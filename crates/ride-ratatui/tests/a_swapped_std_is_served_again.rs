@@ -410,6 +410,13 @@ async fn a_held_version_is_resumed_incrementally_across_the_swap() {
         peer.until_holds("held before the swap").await,
         "the peer holds the conversation before the swap"
     );
+    // Wait for the turn to finish, not just for the words that started it:
+    // the version below must name the whole pre-swap conversation, or the
+    // resume rightfully carries the tail of that turn as well.
+    assert!(
+        peer.until_holds("noted").await,
+        "the peer holds the whole turn before it names a version"
+    );
     let version = peer.version().expect("the peer holds a version");
     let rows_before = peer.doc.get_list("prompts").len();
 

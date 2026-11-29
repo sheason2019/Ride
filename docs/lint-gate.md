@@ -22,9 +22,9 @@
 | 5 | Dart 的 lint | `flutter analyze --fatal-infos --fatal-warnings` | 打印诊断，拒 commit |
 
 第 2 道覆盖的是**十个** wasm crate，不是一个：`ride-std-agent`、
-`ride-std-provider`、`ride-mod-machines`、`ride-std-workspace`、`ride-std-client`、
-`ride-mod-skills`、`ride-mod-persona`、`ride-mod-sources`、`ride-mod-media`、`ride-mod-coding`。
-前四个是 `crates/ride-std/bundle.json` 声明的模块；`ride-mod-*` 是可选 bundle。
+`ride-std-instructions`、`ride-std-provider`、`ride-mod-machines`、`ride-std-workspace`、
+`ride-std-client`、`ride-mod-persona`、`ride-mod-sources`、`ride-mod-media`、`ride-mod-coding`。
+前五个是 `crates/ride-std/bundle.json` 声明的模块；`ride-mod-*` 是可选 bundle。
 它们都被 `default-members` 排除（只对 wasm32-wasip2 编译），所以 workspace 级的
 `cargo clippy` 看不到它们。
 
@@ -217,6 +217,7 @@ jscpd --min-tokens 100 --format rust,dart \
   crates/ride-kernel/src \
   crates/ride-std/ride-std-conversation/src \
   crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
+  crates/ride-std/ride-std-instructions/src \
   crates/ride-modules/*/src crates/ride-std/ride-std-workspace/src \
   crates/ride-std/ride-std-client/src \
   crates/ride-ratatui/src crates/ride-cli/src crates/ride-flutter/lib \
@@ -429,8 +430,8 @@ sh .githooks/pre-commit
 
 # 单独跑某一道
 cargo clippy --tests -- -D warnings
-for c in ride-std-agent ride-std-provider ride-mod-machines \
-         ride-std-workspace ride-std-client ride-mod-skills ride-mod-persona \
+for c in ride-std-agent ride-std-instructions ride-std-provider ride-mod-machines \
+         ride-std-workspace ride-std-client ride-mod-persona \
          ride-mod-sources ride-mod-media ride-mod-coding; do
   cargo clippy -p "$c" --target wasm32-wasip2 --tests -- -D warnings
 done
@@ -451,8 +452,8 @@ cargo fmt
 产物。构建10 个 wasm 供集成测试或磁盘安装：
 
 ```sh
-cargo build --release -p ride-std-agent -p ride-std-provider -p ride-mod-machines \
-    -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
+cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
+    -p ride-mod-machines -p ride-std-workspace -p ride-std-client --target wasm32-wasip2
 cp crates/ride-std/bundle.json target/wasm32-wasip2/release/
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 ```

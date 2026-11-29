@@ -299,7 +299,7 @@ async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> R
         serde_json::from_slice(&raw_frame).map_err(|err| err.to_string())?;
     frame.sections.push(InstructionSection {
         id: "sources".into(),
-        priority: 25,
+        priority: 70,
         content: "外部消息来源由 `sources` 配置；来自来源的消息会带有 `source` 元数据。".into(),
     });
     let response_bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;

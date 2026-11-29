@@ -248,7 +248,9 @@ interface agent {
         effort: option<effort>,
     }
 
-    /// One rendered turn, for the loop to run to its end.
+    /// One rendered turn, for the loop to run to its end. `messages` is the
+    /// history alone: the loop asks `ride-std::agent::make-instruction` for
+    /// the system prompt itself and puts it first.
     record agent-run-request {
         run-id: string,
         agent-id: string,
@@ -278,11 +280,15 @@ interface agent {
         run-id: string,
     }
 
-    /// A compaction the workspace asks for over prompts it rendered.
+    /// A compaction the workspace asks for over the history it rendered,
+    /// without a system prompt: the loop asks for that itself, as a run does.
     record agent-compact-request {
         /// The run asking for the fold: the key a stop names.
         run-id: string,
         agent-id: string,
+        /// Whether the fold runs for a sub-agent: the instructions are
+        /// asked for with it.
+        subagent: bool,
         provider: provider-config,
         model: model-config,
         prompts: list<prompt>,
@@ -340,24 +346,36 @@ interface agent {
 interface ext {
     use types.{content-block, prompt, tool-display-meta, tool-output-delta, tool-spec};
 
+    /// One paragraph of the system prompt. `priority` says where it stands
+    /// among the others, ties going by `id`: 0–9 who the agent is, 10–19 who
+    /// it says it is, 20–29 what the host tells it, 30–39 the skills it can
+    /// reach, 40 and up what to know about a tool.
     record instruction-section {
         id: string,
         priority: s32,
         content: string,
     }
 
+    /// The hook a bundle adds its paragraphs to.
     record instruction-frame {
         agent-id: string,
         subagent: bool,
         sections: list<instruction-section>,
     }
 
+    /// The instructions a turn runs on, asked for on
+    /// `ride-std::agent::make-instruction`. Whoever needs them asks with what
+    /// it knows and reads `prompt` back. Today only the loop asks, and only
+    /// the instructions module listens: it gathers what the bundles
+    /// contribute on `ride-std::ext::instruction`, adds what the host says,
+    /// orders and bounds the whole, and leaves the result in `sections`
+    /// and `prompt`.
     record make-instruction-frame {
         agent-id: string,
         subagent: bool,
-        model: string,
-        effort: option<string>,
-        instructions: list<string>,
+        context-window: option<u32>,
+        sections: list<instruction-section>,
+        prompt: string,
     }
 
     record tool-catalog-frame {
@@ -388,14 +406,6 @@ interface ext {
         agent-id: string,
         call-id: string,
         delta: tool-output-delta,
-    }
-
-    record turn-prepare-frame {
-        agent-id: string,
-        subagent: bool,
-        model: string,
-        effort: option<string>,
-        system-prompt: string,
     }
 
     record compaction-facts-frame {

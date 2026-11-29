@@ -2,6 +2,8 @@
 //! fits (so the request reuses the prompt cache), and otherwise folds the
 //! history in pieces small enough for the window. It owns no sender rendering
 //! and no images — the workspace resolved those before handing it the prompts.
+//! A compaction asks for the system prompt itself, as a run does, and puts it
+//! first: the request carries history only.
 //! It also decides how much of the tail a summary keeps verbatim, over the
 //! prompts it was handed, so the turn loop can call the same rule when it
 //! compacts its own list in place.
@@ -251,7 +253,18 @@ async fn fold(
     mut request: AgentCompactRequest,
     cancel: &mut watch::Receiver<CancelReason>,
 ) -> Result<Folded, Stopped> {
-    let (system, mut history) = split_prompts(std::mem::take(&mut request.prompts));
+    // A compaction runs on the same instructions a turn does: asked for
+    // here, once, and put first.
+    let instructions = super::instructions::system_prompt(
+        &request.agent_id,
+        request.subagent,
+        request.context_window,
+    )
+    .await
+    .map_err(|error| failed(&error))?;
+    let mut prompts = std::mem::take(&mut request.prompts);
+    prompts.insert(0, instructions);
+    let (system, mut history) = split_prompts(prompts);
     if history.is_empty() {
         return Err(failed("there was no history to compact"));
     }

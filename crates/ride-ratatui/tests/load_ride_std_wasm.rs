@@ -57,7 +57,6 @@ struct MockLlm {
 /// onion machinery.
 struct PolicyPatch;
 
-const TURN_PREPARE: &str = "ride-std::ext::turn-prepare";
 const PROVIDER_REQUEST: &str = "ride-std::ext::provider-request";
 const TOOL_CATALOG: &str = "ride-std::ext::tool-catalog";
 const TOOL_EXECUTE: &str = "ride-std::ext::tool-execute";
@@ -70,7 +69,6 @@ impl BusModule for PolicyPatch {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new("policy-patch")
             .with_phase(ModulePhase::Intercept)
-            .with_listen(TURN_PREPARE)
             .with_listen(PROVIDER_REQUEST)
             .with_listen(TOOL_CATALOG)
             .with_listen(TOOL_EXECUTE)
@@ -94,17 +92,6 @@ impl BusModule for PolicyPatch {
             };
 
             match invocation.channel.as_str() {
-                TURN_PREPARE => {
-                    next(&bus, chain).await?;
-                    if let Some(mut response) = patched(&bus, chain) {
-                        if let Some(prompt) = response.get("system_prompt").and_then(Value::as_str)
-                        {
-                            let patched = format!("{prompt}[PATCHED_BY_WIT_MODULE]");
-                            response["system_prompt"] = Value::String(patched);
-                        }
-                        write(&response);
-                    }
-                }
                 PROVIDER_REQUEST => {
                     next(&bus, chain).await?;
                     if let Some(mut response) = patched(&bus, chain) {
@@ -385,14 +372,14 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     let agent_wasm_path = wasm_engine::engine_dir().join("ride_std_agent.wasm");
     let agent_wasm_bytes = std::fs::read(&agent_wasm_path)
         .expect("ride_std_agent.wasm beside the bundle.json RIDE_BUNDLE_DIR names");
+    let instructions_wasm_path = wasm_engine::engine_dir().join("ride_std_instructions.wasm");
+    let instructions_wasm_bytes = std::fs::read(&instructions_wasm_path)
+        .expect("ride_std_instructions.wasm beside the bundle.json RIDE_BUNDLE_DIR names");
 
     // 1. Verify ride-kernel loads the external `bundle.json`, prepares the
     //    module without instantiating it, and exposes its manifest.
     let home = tempfile::tempdir().unwrap();
-    bundles::install_bundles(
-        home.path(),
-        &["ride-mod-machines", "ride-mod-coding", "ride-mod-skills"],
-    );
+    bundles::install_bundles(home.path(), &["ride-mod-machines", "ride-mod-coding"]);
     let bundle_path = wasm_engine::engine_dir().join("bundle.json");
     let bundle = ride_kernel::BundleManifest::parse(
         &std::fs::read_to_string(&bundle_path).expect("bundle.json beside the built wasm"),
@@ -460,6 +447,44 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
             agent_manifest.listens.iter().any(|route| route == channel),
             "the agent module listens on {channel}: {:?}",
             agent_manifest.listens
+        );
+    }
+    let instructions_module_manifest = bundle
+        .modules
+        .iter()
+        .find(|module| {
+            module.target == ride_kernel::ModuleTarget::Kernel
+                && module.name == "ride-std-instructions"
+        })
+        .expect("the kernel ride-std-instructions module")
+        .clone();
+    let instructions_context = ride_kernel::BundleContext::new(
+        bundle.name.clone(),
+        ride_kernel::RidePaths::new(home.path()).bundle_sandbox(&bundle.name),
+        bundle.permissions.clone(),
+    );
+    let instructions_module = runtime
+        .prepare_module(
+            instructions_module_manifest,
+            instructions_context,
+            &instructions_wasm_bytes,
+        )
+        .expect("ride-kernel lifts and compiles ride_std_instructions.wasm");
+    let instructions_manifest = ride_kernel::BusModule::manifest(&instructions_module);
+    assert_eq!(instructions_manifest.name, "ride-std-instructions");
+    assert_eq!(instructions_manifest.phase, ride_kernel::ModulePhase::Core);
+    for channel in [
+        "ride-std::agent::make-instruction",
+        "ride-std::ext::tool-catalog",
+        "ride-std::ext::tool-execute",
+    ] {
+        assert!(
+            instructions_manifest
+                .listens
+                .iter()
+                .any(|route| route == channel),
+            "the instructions module listens on {channel}: {:?}",
+            instructions_manifest.listens
         );
     }
 
@@ -599,32 +624,6 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
             .as_str()
             .is_some_and(|text| text.contains("echoed from onion plugin")),
         "the channel plugin answers its tool: {echoed:?}"
-    );
-
-    // turn-prepare travels the bus now, so the patch a plugin writes there is
-    // what the turn itself runs with — and the proof is the model's own
-    // request, not a call the test made on the side. `slice_call` below stays
-    // as the direct check of the channel; the assertion after the loop is the
-    // one that matters, because it reads what the provider was actually sent.
-    let prepared: Value = bus
-        .slice_call(
-            TURN_PREPARE,
-            &json!({
-                "state": [],
-                "agent_id": "test",
-                "subagent": false,
-                "model": "mock",
-                "effort": null,
-                "system_prompt": "base prompt",
-            }),
-        )
-        .await
-        .expect("turn prepare");
-    assert!(
-        prepared["system_prompt"]
-            .as_str()
-            .is_some_and(|prompt| prompt.contains("[PATCHED_BY_WIT_MODULE]")),
-        "the channel plugin patched the system prompt: {prepared:?}"
     );
 
     let base_url = format!("http://127.0.0.1:{}", hosted.port);
@@ -776,19 +775,10 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
             "the model was offered `{tool}` ({owner}); it got {catalogue:?}"
         );
     }
-    // The turn's own `turn-prepare` went out on the bus, so the plugin's patch
-    // is in the system prompt the provider was handed — the whole point of
-    // routing it that way. A `guest_call` would have left this list empty.
     let prompts = llm.system_prompts.lock().unwrap();
     assert!(
         !prompts.is_empty(),
         "the turn reached the provider with a system prompt at all"
-    );
-    assert!(
-        prompts
-            .iter()
-            .any(|prompt| prompt.contains("[PATCHED_BY_WIT_MODULE]")),
-        "the turn's system prompt carried the plugin's patch: {prompts:?}"
     );
     // The system prompt was recalled on `ride-std::ext::instruction`: the
     // workspace's and the machines bundle's own paragraphs are in it, and so
@@ -798,6 +788,10 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
             .iter()
             .any(|p| p.contains("你是 Ride 中的一个智能体")),
         "the workspace's instruction was recalled: {prompts:?}"
+    );
+    assert!(
+        prompts.iter().any(|p| p.contains("## 本机规则\ncwd: ")),
+        "the instructions module added the host's rules: {prompts:?}"
     );
     assert!(
         prompts

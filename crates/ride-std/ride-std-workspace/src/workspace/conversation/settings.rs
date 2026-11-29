@@ -1,7 +1,7 @@
 //! What agents run on, as last read: the config. It is replaced whole on
 //! reload; a loop in flight keeps what it started on. System prompts are no
-//! longer assembled here — each module contributes its part on the
-//! `ride-std::core::make-instruction` chain.
+//! longer assembled here: the loop asks the instructions module for one when
+//! it starts a run or a compaction.
 
 use ride_std_conversation::config::RideConfig;
 use ride_std_conversation::error::RideError;

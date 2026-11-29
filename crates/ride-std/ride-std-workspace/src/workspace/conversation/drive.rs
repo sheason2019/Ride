@@ -144,13 +144,7 @@ pub(crate) async fn drive(
     let ids = rendered_ids(&entries);
     let resolve = configure.image_resolver();
     let place = data.places_images.then(|| configure.image_placer());
-    let messages = media::prepare_prompts(
-        &entries,
-        data.system_prompt.as_deref(),
-        Some(&resolve),
-        place.as_ref(),
-    )
-    .await;
+    let messages = media::prepare_prompts(&entries, Some(&resolve), place.as_ref()).await;
 
     let request = AgentRunRequest {
         run_id: run_id.clone(),
@@ -482,10 +476,10 @@ fn rendered_ids(entries: &[Entry]) -> Vec<Uuid> {
         .collect()
 }
 
-/// The compaction request: the context exactly as the turn sends it, the model
-/// at the effort this one accepts, and — in the same order as the prompts after
-/// the system prompt — the id of the entry each prompt came from, so a tail
-/// index the loop chooses can be written back onto the right record.
+/// The compaction request: the history exactly as the turn renders it, the
+/// model at the effort this one accepts, and — in the same order as the prompts
+/// — the id of the entry each prompt came from, so a tail index the loop
+/// chooses can be written back onto the right record.
 async fn compact_request(
     configure: &Configure,
     run_id: &str,
@@ -497,19 +491,14 @@ async fn compact_request(
     let ids = rendered_ids(entries);
     let resolve = configure.image_resolver();
     let place = data.places_images.then(|| configure.image_placer());
-    let prompts = media::prepare_prompts(
-        entries,
-        data.system_prompt.as_deref(),
-        Some(&resolve),
-        place.as_ref(),
-    )
-    .await;
+    let prompts = media::prepare_prompts(entries, Some(&resolve), place.as_ref()).await;
     let mut model = data.model.clone();
     model.effort = data.compaction.effort;
     (
         AgentCompactRequest {
             run_id: run_id.to_string(),
             agent_id: agent_id.to_string(),
+            subagent: data.subagent,
             provider: data.provider.clone(),
             model,
             prompts,

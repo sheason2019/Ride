@@ -225,6 +225,12 @@ async fn a_stop_during_a_compaction_leaves_the_agent_interrupted() {
     .await;
     wait_for_state(home.path(), &url, &id, "idle", "the turn settled").await;
 
+    // `/compact` is a write into the client's own copy of the document, and
+    // the daemon has just written `idle` into the same field. The test saw
+    // that on its own socket; the client's copy may not have applied it yet,
+    // and two writes that never saw each other are decided by timestamp —
+    // the wish can simply lose. Give the copy time to catch up.
+    tokio::time::sleep(Duration::from_millis(150)).await;
     client
         .run_slash(&id, "/compact")
         .await

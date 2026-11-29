@@ -1,10 +1,11 @@
 //! A conversation this client has never read, opened for the first time.
 //!
-//! The copy a client keeps lives on disk, under
-//! `~/.ride/cache/<host>_<port>/<agent-id>/`. Every warm fixture has one; a
+//! The copy a client keeps lives on disk, under this home's client-bundle
+//! sandbox at `cache/<the daemon's address>/<agent-id>/`. Every warm fixture has one; a
 //! machine pointed at a daemon for the first time does not. The cold path is
 //! the one no warm fixture covers, which is why it is the one that breaks
-//! after the warm tests pass.
+//! after the warm tests pass. The tests make such a machine by removing the
+//! cache rather than by pointing the reader at a different port.
 //!
 //! What has to be true: a client with no copy selects a conversation and the
 //! rows arrive — nothing asked for first, no version to start from, and the
@@ -72,7 +73,11 @@ fn config(provider_addr: SocketAddr) -> Value {
     })
 }
 
-async fn start(home: &Path, config: Value) -> (SocketAddr, Daemon) {
+/// A daemon serving `home`, and its address. The daemon is forgotten on
+/// purpose: it lives for the rest of the process, so the test never stops
+/// one. (A client of a home may raise a daemon by takeover the moment the
+/// previous one stops, and that boot races a later start on the same home.)
+async fn start(home: &Path, config: Value) -> SocketAddr {
     let daemon = Daemon::new(DaemonConfig {
         home: home.to_path_buf(),
         config: Some(config),
@@ -81,14 +86,27 @@ async fn start(home: &Path, config: Value) -> (SocketAddr, Daemon) {
     })
     .await
     .expect("daemon");
-    (SocketAddr::from(([127, 0, 0, 1], daemon.port)), daemon)
+    let addr = SocketAddr::from(([127, 0, 0, 1], daemon.port));
+    std::mem::forget(daemon);
+    addr
+}
+
+/// What the clients of this home have read so far, kept under the client
+/// bundle's sandbox by the daemon's address. Removed, the next client of
+/// this home starts with no copy of anything: a machine pointed at this
+/// daemon for the first time.
+fn forget_what_was_read(home: &Path) {
+    let cache = RidePaths::new(home.to_path_buf())
+        .bundle_sandbox("ride-std")
+        .join("cache");
+    let _ = std::fs::remove_dir_all(cache);
 }
 
 /// A conversation of `messages` records, written before the client that has to
 /// read them exists: each message is sent, the stub answers, and the message
 /// becomes a record the way a real one does.
-async fn a_conversation_of(home: &Path, config: Value, messages: usize) -> String {
-    let (addr, _daemon) = start(home, config.clone()).await;
+async fn a_conversation_of(home: &Path, config: Value, messages: usize) -> (String, SocketAddr) {
+    let addr = start(home, config).await;
     let writer = DaemonClient::with_files(RidePaths::new(home), format!("http://{addr}"));
     let created = writer.create_agent("alice", None, None).await.unwrap();
     let id = created.id;
@@ -139,7 +157,7 @@ async fn a_conversation_of(home: &Path, config: Value, messages: usize) -> Strin
             "a message written becomes row {want} of the conversation"
         );
     }
-    id
+    (id, addr)
 }
 
 /// A client that has never read this conversation draws it, in time.
@@ -148,12 +166,11 @@ async fn a_conversation_never_read_is_drawn_on_the_first_opening() {
     let home = tempfile::tempdir().unwrap();
     let provider_addr = provider().await;
     let config = config(provider_addr);
-    let id = a_conversation_of(home.path(), config.clone(), 3).await;
+    let (id, addr) = a_conversation_of(home.path(), config, 3).await;
+    forget_what_was_read(home.path());
 
-    // A client of the same home with no copy of its own: this is the first
-    // start. The cache a writer keeps is not this one's — different port,
-    // different directory — so nothing warm is in reach.
-    let (addr, _daemon) = start(home.path(), config).await;
+    // A client of the same home with no copy of its own: the cache is gone,
+    // so nothing warm is in reach.
     let reader = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
     let history = reader.conversation();
     let mut screens = reader.take_moves().expect("the screen's feed");
@@ -194,9 +211,9 @@ async fn the_first_opening_tells_the_screen_how_long_the_listing_is() {
     let home = tempfile::tempdir().unwrap();
     let provider_addr = provider().await;
     let config = config(provider_addr);
-    let id = a_conversation_of(home.path(), config.clone(), 2).await;
+    let (id, addr) = a_conversation_of(home.path(), config, 2).await;
+    forget_what_was_read(home.path());
 
-    let (addr, _daemon) = start(home.path(), config).await;
     let reader = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
     let mut screens = reader.take_moves().expect("the screen's feed");
     reader.select(&id);
@@ -233,10 +250,9 @@ async fn a_copy_kept_is_read_without_the_stream() {
     let home = tempfile::tempdir().unwrap();
     let provider_addr = provider().await;
     let config = config(provider_addr);
-    let id = a_conversation_of(home.path(), config.clone(), 2).await;
+    let (id, addr) = a_conversation_of(home.path(), config, 2).await;
 
     // The first reader keeps a copy under this home and this port.
-    let (addr, _daemon) = start(home.path(), config).await;
     let first = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
     let mut screens = first.take_moves().expect("the screen's feed");
     first.select(&id);
@@ -289,9 +305,9 @@ async fn the_listing_and_the_rows_a_screen_draws_agree() {
     let home = tempfile::tempdir().unwrap();
     let provider_addr = provider().await;
     let config = config(provider_addr);
-    let id = a_conversation_of(home.path(), config.clone(), 3).await;
+    let (id, addr) = a_conversation_of(home.path(), config, 3).await;
+    forget_what_was_read(home.path());
 
-    let (addr, _daemon) = start(home.path(), config).await;
     let reader = DaemonClient::with_files(RidePaths::new(home.path()), format!("http://{addr}"));
     let mut screens = reader.take_moves().expect("the screen's feed");
     let history: tokio::sync::watch::Receiver<Option<ConversationSnapshot>> = reader.conversation();

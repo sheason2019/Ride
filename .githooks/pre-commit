@@ -53,8 +53,8 @@ if ! out=$(cargo clippy --tests --message-format short -- -D warnings 2>&1); the
 fi
 
 for wasm_crate in \
-    ride-std-agent ride-std-provider ride-std-workspace ride-std-client \
-    ride-mod-skills ride-mod-persona ride-mod-sources \
+    ride-std-agent ride-std-instructions ride-std-provider ride-std-workspace \
+    ride-std-client ride-mod-persona ride-mod-sources \
     ride-mod-media ride-mod-coding ride-mod-machines; do
     if ! out=$(cargo clippy -p "$wasm_crate" --target wasm32-wasip2 --tests \
             --message-format short -- -D warnings 2>&1); then
@@ -97,6 +97,7 @@ if command -v jscpd >/dev/null 2>&1; then
             crates/ride-kernel/src \
             crates/ride-std/ride-std-conversation/src \
             crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
+            crates/ride-std/ride-std-instructions/src \
             crates/ride-modules/*/src crates/ride-std/ride-std-workspace/src \
             crates/ride-std/ride-std-client/src \
             crates/ride-ratatui/src crates/ride-cli/src crates/ride-flutter/lib \

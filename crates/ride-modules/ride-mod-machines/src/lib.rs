@@ -230,7 +230,7 @@ async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> R
         serde_json::from_slice(&carried).map_err(|err| err.to_string())?;
     frame.sections.push(InstructionSection {
         id: "machines".into(),
-        priority: 20,
+        priority: 60,
         content: "多机环境下，用 `machines` 查看可用机器；工具参数中的 `machine` 可指定在哪台机器上执行。".into(),
     });
     let encoded = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;

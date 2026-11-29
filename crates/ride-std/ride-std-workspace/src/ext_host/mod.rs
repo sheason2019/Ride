@@ -1,5 +1,6 @@
 //! The standard extension host: the channels optional bundles use to extend
-//! the core without owning any of its state.
+//! the core without owning any of its state. The instruction hook is emitted
+//! by the instructions module, which owns the prompt, rather than from here.
 //!
 //! The hooks (`EXT_*`) are *emitted* by the core and every subscribed bundle
 //! contributes to a frame; with no subscriber the host completes the emit as a
@@ -15,8 +16,7 @@ pub use agent_ops::agent_ops;
 use crate::ride::kernel::ride_network_host::Context;
 use crate::ride::std_protocol::ext::{
     CompactionFactsFrame, ConfigValidateFrame, ExtConfigRequest, ExtConfigResponse, ExtHttpRequest,
-    ExtHttpResponse, ExtStateRequest, ExtStateResponse, InstructionFrame, InstructionSection,
-    ToolCatalogFrame,
+    ExtHttpResponse, ExtStateRequest, ExtStateResponse, ToolCatalogFrame,
 };
 /// Ask the optional hooks on `channel` to contribute to `payload`. An
 /// extension point nobody subscribed to is not an error: the host sees the
@@ -36,22 +36,6 @@ where
         Some(raw) => serde_json::from_slice(&raw).map_err(|e| e.to_string()),
         None => Ok(payload.clone()),
     }
-}
-
-/// The instruction sections every extension contributed, in a deterministic
-/// order: an extension cannot race another for a position in the system prompt.
-pub async fn instruction_sections(agent_id: &str, subagent: bool) -> Vec<InstructionSection> {
-    let frame = InstructionFrame {
-        agent_id: agent_id.to_string(),
-        subagent,
-        sections: Vec::new(),
-    };
-    let mut sections = emit_optional::<InstructionFrame>("ride-std::ext::instruction", &frame)
-        .await
-        .map(|frame| frame.sections)
-        .unwrap_or_default();
-    sections.sort_by(|a, b| a.priority.cmp(&b.priority).then(a.id.cmp(&b.id)));
-    sections
 }
 
 /// The catalog after every extension has added its tools. The turn's context

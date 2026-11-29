@@ -704,33 +704,11 @@ impl Configure {
         let model_name = row.model.clone().ok_or_else(|| RideError::NoModel {
             id: self.id.clone(),
         })?;
-        // The system prompt is recalled from every module that owns part of
-        // it, on the make-instruction onion, then joined in chain order.
-        use crate::ride::std_protocol::ext::MakeInstructionFrame;
-        let recalled = crate::onion::build_instructions(MakeInstructionFrame {
-            agent_id: self.id.clone(),
-            subagent,
-            model: model_name.clone(),
-            effort: row.effort.clone(),
-            instructions: Vec::new(),
-        })
-        .await;
-        let system_prompt = recalled.instructions.join("\n\n");
-        let patched =
-            crate::onion::turn_prepare(crate::ride::std_protocol::ext::TurnPrepareFrame {
-                agent_id: self.id.clone(),
-                subagent,
-                model: model_name.clone(),
-                effort: row.effort.clone(),
-                system_prompt,
-            })
-            .await
-            .map_err(crate::workspace::engine::AgentError::Unconfigured)?;
         let config = self.settings.config();
         let (_provider_name, provider_cfg, model) = config
-            .model_with_provider_name(&patched.model)
+            .model_with_provider_name(&model_name)
             .ok_or_else(|| RideError::UnknownModel {
-                model: patched.model.clone(),
+                model: model_name.clone(),
             })?;
         let resolve = self.image_resolver();
         let place = (!model.sees_images()).then(|| self.image_placer());
@@ -752,15 +730,14 @@ impl Configure {
         Ok(AgentConfigData {
             provider: provider_cfg.endpoint.clone(),
             model: ride_std_conversation::wit::ride::std_protocol::types::ModelConfig {
-                effort: patched
+                effort: row
                     .effort
                     .as_deref()
                     .and_then(Effort::from_name)
                     .filter(|effort| model.effort.contains(effort)),
-                ..model.config(&patched.model)
+                ..model.config(&model_name)
             },
             session: self.id.clone(),
-            system_prompt: Some(patched.system_prompt),
             tool_specs,
             compaction: crate::workspace::engine::CompactionConfig {
                 instructions: prompts::COMPACTION.to_string(),

@@ -51,22 +51,16 @@ fn render_info_lines(prompts: &mut [Prompt]) -> bool {
     rendered
 }
 
-/// Render a conversation into the prompts a turn runs on: the system prompt
-/// leads, each history row is rendered the workspace's way, then images are
-/// resolved or replaced for the model's vision.
+/// Render a conversation into the prompts a turn runs on: each history row is
+/// rendered the workspace's way, then images are resolved or replaced for the
+/// model's vision. There is no system prompt here — the loop asks the
+/// instructions module for it and puts it first.
 pub(crate) async fn prepare_prompts(
     entries: &[Entry],
-    system_prompt: Option<&str>,
     resolve: Option<&ResolveImage>,
     place: Option<&PlaceImage>,
 ) -> Vec<Prompt> {
-    let mut out = Vec::with_capacity(entries.len() + 1);
-    if let Some(system) = system_prompt {
-        out.push(Prompt::new(
-            Role::System,
-            vec![ContentBlock::Text(system.to_string())],
-        ));
-    }
+    let mut out = Vec::with_capacity(entries.len());
     for entry in entries {
         if let Some(prompt) = render(entry) {
             out.push(prompt);

@@ -11,6 +11,25 @@
   },
   "modules": [
     {
+      "name": "ride-std-instructions",
+      "target": "kernel",
+      "wasm": "ride_std_instructions.wasm",
+      "phase": "core",
+      "emits": [
+        "ride:kernel/sys@0.1.0",
+        "ride:kernel/ride-network-host@0.1.0"
+      ],
+      "accepts": [
+        "ride:kernel/ride-network-guest@0.1.0",
+        "ride:kernel/ride-module-guest@0.1.0"
+      ],
+      "listens": [
+        "ride-std::agent::make-instruction",
+        "ride-std::ext::tool-catalog",
+        "ride-std::ext::tool-execute"
+      ]
+    },
+    {
       "name": "ride-std-workspace",
       "target": "kernel",
       "wasm": "ride_std_workspace.wasm",

@@ -83,10 +83,11 @@ struct AttachInput {
     path: String,
 }
 
-const MEDIA_DESC: &str = "读取或更新工作区的全局媒体生成设置，以及这个会话的媒体根目录。\
-    用户要求生成图片或其他媒体时，先读取 `enabled`、`flow` 和 `root`；`root` 是应用给出的绝对\
-    路径，生成的文件直接写在其中，绝不要自己发明或拼接目录。`enabled`/`flow` 也可以修改，但\
-    媒体设置通常只读；只有 `enabled` 为 true 且 `flow` 非空时才按流程执行。生成视频时输出 MP4。";
+const MEDIA_DESC: &str = "读取或更新工作区的全局媒体生成设置，以及这个会话的媒体根目录。用户要求生成图片或其他媒体时，先读取 `enabled`、`flow` 和 \
+    `root`；`root` 是应用给出的绝对路径，生成文件只写在其中，绝不要自己发明或拼接目录，也不要用仓库或相对根。没有资产导入工具：\
+    流程里的导入步骤跳过，文件相对 root 的路径就是句柄。`enabled`/`flow` 也可以修改，但媒体设置通常只读，\
+    只有用户明确要求时才写。只有 `enabled` 为 true 且 `flow` 非空时才按流程执行；未配置时让用户先启用并写入流程，\
+    不要直接编辑 `config.json`，也不要猜测命令、端点或安装生成器。生成视频时输出 MP4。";
 
 const ATTACH_DESC: &str = "把一个你已写好的文件发布成聊天附件：校验文件存在且不超过 32MB，\
     按内容哈希拷入这个会话的媒体目录，返回 `asset:` 引用和大小。文件必须在运行 daemon 的机器上\
@@ -293,7 +294,7 @@ async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> R
     if !frame.subagent {
         frame.sections.push(InstructionSection {
             id: "media-vision".into(),
-            priority: 15,
+            priority: 80,
             content: VISION_NOTE.into(),
         });
     }

@@ -1,8 +1,8 @@
 //! The ride agent wasm module: a stateless turn and compaction runner.
 //!
-//! The workspace renders a turn's prompts and owns the document; this module
-//! only runs what it is handed. Four capability channels replace the old
-//! per-conversation private protocol:
+//! The workspace renders a turn's history and owns the document; this module
+//! runs what it is handed and asks for its own instructions. Five capability
+//! channels replace the old per-conversation private protocol:
 //!
 //! * `ride-std::agent::run` — one turn, its steps reported as
 //!   `AgentEventFrame`s on the caller-named sink, ending in an
@@ -11,6 +11,9 @@
 //! * `ride-std::agent::cancel` — stop a run by its id.
 //! * `ride-std::agent::provider-delta` — the provider module's stream packets,
 //!   routed into the stream their id names.
+//! * `ride-std::agent::make-instruction` — the one channel the loop emits:
+//!   before a run and before a compaction it asks the instructions module for
+//!   the system prompt.
 //!
 //! `init` rebuilds nothing: every static is born empty with the instance.
 //! `teardown` cancels every in-flight run as `Detached`, so the workspace
@@ -19,6 +22,7 @@
 mod ai;
 mod cancel;
 mod compact;
+mod instructions;
 mod runner;
 mod wire;
 

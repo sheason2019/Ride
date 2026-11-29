@@ -1,6 +1,5 @@
 use crate::ride::std_protocol::agent::AgentEventFrame;
-use crate::ride::std_protocol::ext::{MakeInstructionFrame, ToolExecuteFrame};
-use crate::ride::std_protocol::ext::{PromptIngestFrame, TurnPrepareFrame};
+use crate::ride::std_protocol::ext::{PromptIngestFrame, ToolExecuteFrame};
 use crate::workspace::conversation::journal::FoldItem;
 use ride_std_conversation::wit::ride::std_protocol::types::ContentBlock;
 use std::collections::HashMap;
@@ -9,10 +8,6 @@ use tokio::sync::mpsc;
 
 pub(crate) async fn prompt_ingest(ctx: PromptIngestFrame) -> Result<PromptIngestFrame, String> {
     crate::ext_host::emit_optional("ride-std::ext::prompt-ingest", &ctx).await
-}
-
-pub(crate) async fn turn_prepare(ctx: TurnPrepareFrame) -> Result<TurnPrepareFrame, String> {
-    crate::ext_host::emit_optional("ride-std::ext::turn-prepare", &ctx).await
 }
 
 /// The last listener on `ride-std::ext::tool-execute`: every bundle has had
@@ -80,23 +75,6 @@ pub(crate) async fn resolve_tool_images(frame: &mut ToolExecuteFrame) {
         .await;
         frame.content_json = serde_json::to_string(&content).unwrap_or_else(|_| "[]".into());
     }
-}
-
-pub(crate) async fn build_instructions(mut frame: MakeInstructionFrame) -> MakeInstructionFrame {
-    let contributed = crate::ext_host::instruction_sections(&frame.agent_id, frame.subagent).await;
-    frame
-        .instructions
-        .push(crate::workspace::conversation::prompts::SYSTEM.to_string());
-    frame
-        .instructions
-        .push(crate::workspace::conversation::prompts::AUDIT.to_string());
-    frame
-        .instructions
-        .push(crate::workspace::conversation::prompts::WORKSPACE_MEDIA.to_string());
-    for section in contributed {
-        frame.instructions.push(section.content);
-    }
-    frame
 }
 
 /// Walks the prompt-ingest chain once for a message: extensions that know

@@ -78,6 +78,17 @@ async fn run_inner(
     // Folds of this run's own list: two at most, the second keeping no tail.
     let mut folds = 0;
 
+    // The instructions are the loop's to ask for, once per run: every round
+    // and every fold of this run goes on the same prompt.
+    let instructions =
+        match super::instructions::system_prompt(&agent_id, subagent, compaction.context_window)
+            .await
+        {
+            Ok(prompt) => prompt,
+            Err(error) => return AgentRunOutcome::Failed(error),
+        };
+    messages.insert(0, instructions);
+
     // One round: a provider stream, then the tools it asked for. Repeat while
     // the model keeps calling tools, so a turn can be several steps long.
     'round: loop {
@@ -128,6 +139,7 @@ async fn run_inner(
                                 let request = AgentCompactRequest {
                                     run_id: run_id.clone(),
                                     agent_id: agent_id.clone(),
+                                    subagent,
                                     provider: provider.clone(),
                                     model: fold_model,
                                     prompts: Vec::new(),

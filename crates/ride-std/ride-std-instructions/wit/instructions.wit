@@ -1,0 +1,19 @@
+package ride:std-instructions@0.1.0;
+
+/// The instructions module: it owns the system prompt a turn runs on. The
+/// loop asks on `ride-std::agent::make-instruction`; the module gathers what
+/// the bundles contribute on `ride-std::ext::instruction`, adds what the host
+/// says — the rule files that apply to the working directory and the skills
+/// it can reach — orders the whole, and answers with the prompt. It also
+/// offers the `instructions` tool, which reads the same for any directory on
+/// demand. Needs host_fs and host_env to read the host's tree.
+world instructions-guest {
+    import ride:std-protocol/types@0.1.0;
+    import ride:std-protocol/agent@0.1.0;
+    import ride:std-protocol/ext@0.1.0;
+    import ride:kernel/sys@0.1.0;
+    import ride:kernel/ride-network-host@0.1.0;
+
+    export ride:kernel/ride-network-guest@0.1.0;
+    export ride:kernel/ride-module-guest@0.1.0;
+}

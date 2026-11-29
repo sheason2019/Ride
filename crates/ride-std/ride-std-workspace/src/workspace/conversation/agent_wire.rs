@@ -1,6 +1,6 @@
-//! The workspace's side of the agent module's capability channels. One turn
-//! is one bus call: the request goes out as bare JSON under `frame`, the reply
-//! comes back under `response`, and a listener's refusal is returned as the
+//! The workspace's side of the `agent` interface's channels. One call is one
+//! bus trip: the request goes out as bare JSON under `frame`, the reply comes
+//! back under `response`, and a listener's refusal is returned as the
 //! emitter's error. The run's steps arrive separately on the sink named in
 //! the request, which the driver folds into the document.
 
