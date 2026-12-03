@@ -47,7 +47,7 @@ pub(crate) async fn read_agent_info(
                 .map(|at| at.with_timezone(&chrono::Utc))
                 .unwrap_or_else(|| record.created_at.with_timezone(&chrono::Utc));
             (
-                ride_std_conversation::status::Status::Idle,
+                crate::doc::status::Status::Idle,
                 None,
                 record.cached_spent,
                 seen_at,

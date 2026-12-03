@@ -3,9 +3,8 @@
 //! runs on, and who watches it.
 //!
 //! The shapes themselves — the conversation document, the history rows, the
-//! inbox entries — are the conversation library's (`ride-std-conversation`);
-//! what stays here is the runtime that drives them and the wire proxy that
-//! drives the loop.
+//! inbox entries — live in `crate::doc`; what stays here is the runtime that
+//! drives them and the wire proxy that drives the loop.
 
 mod agent_wire;
 mod compaction;
@@ -21,22 +20,22 @@ mod settings;
 
 pub(crate) use journal::{LiveContext, LiveStatus, RuntimeHost};
 
-pub use history::History;
-pub use ride_std_conversation::status::Spent;
-pub use ride_std_conversation::{
+pub use crate::doc::status::Spent;
+pub use crate::doc::{
     Compaction, Conversation, Extra, InboxEntry, Notice, Prompt, RECOVERY_MAX_ATTEMPTS,
     RECOVERY_WINDOW_SECS, State,
 };
+pub use history::History;
 pub use settings::Settings;
 
+use crate::doc::error::RideError;
+use crate::ride::std_provider::types::{ContentBlock, Effort, Usage};
 use crate::workspace::engine::{Ask, BootMode, PlaceImage, RecoveryAction, ResolveImage, Status};
 use crate::workspace::ride::Ride;
 use crate::workspace::store::model::agents;
 use crate::workspace::store::{AGENT, Store};
 use chrono::{DateTime, Utc};
 use config::AgentConfigData;
-use ride_std_conversation::error::RideError;
-use ride_std_conversation::wit::ride::std_provider::types::{ContentBlock, Effort, Usage};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::broadcast;
@@ -698,7 +697,7 @@ impl Configure {
     /// them.
     pub(crate) async fn config_data(
         &self,
-    ) -> Result<AgentConfigData, ride_std_conversation::error::RideError> {
+    ) -> Result<AgentConfigData, crate::doc::error::RideError> {
         let row = record_at(&self.store, &self.home).await?;
         let subagent = row.parent_id.is_some();
         let model_name = row.model.clone().ok_or_else(|| RideError::NoModel {
@@ -729,7 +728,7 @@ impl Configure {
         let tool_specs = catalog.specs;
         Ok(AgentConfigData {
             provider: provider_cfg.endpoint.clone(),
-            model: ride_std_conversation::wit::ride::std_provider::types::ModelConfig {
+            model: crate::ride::std_provider::types::ModelConfig {
                 effort: row
                     .effort
                     .as_deref()

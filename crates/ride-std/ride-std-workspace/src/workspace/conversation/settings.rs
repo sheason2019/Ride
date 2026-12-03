@@ -3,9 +3,9 @@
 //! longer assembled here: the loop asks the instructions module for one when
 //! it starts a run or a compaction.
 
-use ride_std_conversation::config::RideConfig;
-use ride_std_conversation::error::RideError;
-use ride_std_conversation::wit::ride::std_provider::types::Effort;
+use crate::doc::config::RideConfig;
+use crate::doc::error::RideError;
+use crate::ride::std_provider::types::Effort;
 use std::sync::{Arc, RwLock};
 
 pub struct Settings {

@@ -12,9 +12,10 @@ use serde_json::Value;
 pub use super::markdown::MediaStat;
 use super::markdown::{file_name, media_kind, media_path, place_markdown};
 
-use ride_std_conversation::Prompt as WorkspacePrompt;
-use ride_std_conversation::store::model::prompts;
-use ride_std_conversation::wit::ride::std_provider::types::{
+use crate::client::doc::{
+    InboxEntry, InboxItem, Notice, Prompt as WorkspacePrompt, PromptRecord, State,
+};
+use crate::ride::std_provider::types::{
     ContentBlock, ImageSource, Role as CoreRole, ToolDisplayStyle as CoreDisplayStyle, ToolResult,
     ToolResultBlock,
 };
@@ -60,14 +61,14 @@ pub fn draft_of(content: &[ContentBlock]) -> MessageDraft {
 }
 
 /// A message waiting in the document's inbox, as the draft a screen lists.
-pub fn inbox_draft(entry: &ride_std_conversation::InboxEntry) -> MessageDraft {
+pub fn inbox_draft(entry: &InboxEntry) -> MessageDraft {
     draft_of(&entry.content)
 }
 
 /// The draft a take-back puts back in the composer.
-pub fn take_back_draft(item: &ride_std_conversation::InboxItem) -> MessageDraft {
+pub fn take_back_draft(item: &InboxItem) -> MessageDraft {
     match item {
-        ride_std_conversation::InboxItem::Prompt(content) => draft_of(content),
+        InboxItem::Prompt(content) => draft_of(content),
     }
 }
 
@@ -75,7 +76,7 @@ pub fn take_back_draft(item: &ride_std_conversation::InboxItem) -> MessageDraft 
 /// returned. Nothing here serializes a prompt to guess what it said: the
 /// document's own enums are the answer.
 pub fn row(
-    record: &prompts::Model,
+    record: &PromptRecord,
     answers: &HashMap<String, &ToolResult>,
     index: usize,
     len: usize,
@@ -108,10 +109,8 @@ pub fn row(
             }
             WorkspacePrompt::Notice(found) => {
                 let part = match found {
-                    ride_std_conversation::Notice::Interrupted => NoticePart::Interrupted,
-                    ride_std_conversation::Notice::Failed { message } => {
-                        NoticePart::Failed(message.clone())
-                    }
+                    Notice::Interrupted => NoticePart::Interrupted,
+                    Notice::Failed { message } => NoticePart::Failed(message.clone()),
                 };
                 (PromptRole::Notice, &[], Some(part))
             }
@@ -164,8 +163,8 @@ pub fn row(
         id: record.id.to_string(),
         role,
         status: match record.state {
-            ride_std_conversation::State::Writing => PromptStatus::Streaming,
-            ride_std_conversation::State::Cut => PromptStatus::Interrupted,
+            State::Writing => PromptStatus::Streaming,
+            State::Cut => PromptStatus::Interrupted,
             _ => PromptStatus::Complete,
         },
         sender,
@@ -483,7 +482,7 @@ pub fn answers<'a>(
 }
 
 /// Every tool result a record's content carries.
-pub(crate) fn record_results(records: &[prompts::Model]) -> Vec<&ToolResult> {
+pub(crate) fn record_results(records: &[PromptRecord]) -> Vec<&ToolResult> {
     let mut results = Vec::new();
     for result in records {
         if let WorkspacePrompt::Provider(prompt) = &result.prompt {
@@ -498,7 +497,7 @@ pub(crate) fn record_results(records: &[prompts::Model]) -> Vec<&ToolResult> {
 }
 
 /// Who sent a record: its card, and whether it is a sub-agent's report.
-fn sender(record: &prompts::Model) -> Option<(SenderView, bool)> {
+fn sender(record: &PromptRecord) -> Option<(SenderView, bool)> {
     let extra = record.extra();
     let source = extra.get("source").and_then(Value::as_str)?.trim();
     if source.is_empty() || source == "user" {
@@ -519,7 +518,7 @@ fn sender(record: &prompts::Model) -> Option<(SenderView, bool)> {
 
 /// Every `asset:<path>` a record names, in its text, its images and its tool
 /// results.
-pub(crate) fn media_paths(records: &[prompts::Model]) -> Vec<String> {
+pub(crate) fn media_paths(records: &[PromptRecord]) -> Vec<String> {
     let mut paths = std::collections::HashSet::new();
     for record in records {
         if let WorkspacePrompt::Provider(prompt) = &record.prompt {
@@ -584,11 +583,11 @@ fn result_text_of(blocks: &[ToolResultBlock]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_std_conversation::types_ext::Extra;
-    use ride_std_conversation::wit::ride::std_provider::types::Prompt as CorePrompt;
+    use crate::protocol::types_ext::Extra;
+    use crate::ride::std_provider::types::Prompt as CorePrompt;
 
-    fn record_with(extra: Extra) -> prompts::Model {
-        prompts::Model {
+    fn record_with(extra: Extra) -> PromptRecord {
+        PromptRecord {
             id: uuid::Uuid::now_v7(),
             parent_id: None,
             created_at: Utc::now(),

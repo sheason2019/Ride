@@ -13,9 +13,7 @@ use crate::ride::std_agent::agent::{
 };
 use crate::workspace::engine::{Ask, Body, Compaction, Entry};
 
-use ride_std_conversation::wit::ride::std_provider::types::{
-    ContentBlock, Prompt as CorePrompt, Role,
-};
+use crate::ride::std_provider::types::{ContentBlock, Prompt as CorePrompt, Role};
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
@@ -293,7 +291,7 @@ async fn settle_detached(
 /// Settle a stopped run's document: cut what was being written, answer the
 /// calls the round never reached, and note the interruption.
 async fn settle_cancelled(history: &super::History) {
-    use ride_std_conversation::engine::{Notice, State, UNANSWERED};
+    use crate::doc::engine::{Notice, State, UNANSWERED};
     let entries = {
         let ctx = history.context().await.unwrap_or_default();
         super::prompt::entries(&ctx)
@@ -308,14 +306,12 @@ async fn settle_cancelled(history: &super::History) {
         }
         // A call the stop caught mid-flight keeps what it printed and is
         // marked errored, so a reader never sees it as a clean, empty answer.
-        if matches!(&cut.body, Body::Provider(p) if p.role == ride_std_conversation::wit::ride::std_provider::types::Role::ToolResult)
+        if matches!(&cut.body, Body::Provider(p) if p.role == crate::ride::std_provider::types::Role::ToolResult)
         {
-            let result = ride_std_conversation::engine::interrupted(&cut);
-            cut.body = Body::Provider(
-                ride_std_conversation::wit::ride::std_provider::types::Prompt::tool_results(vec![
-                    result,
-                ]),
-            );
+            let result = crate::doc::engine::interrupted(&cut);
+            cut.body = Body::Provider(crate::ride::std_provider::types::Prompt::tool_results(
+                vec![result],
+            ));
         }
         cut.state = State::Cut;
         let _ = history.rewrite(super::prompt::record(&cut, None)).await;
@@ -324,8 +320,7 @@ async fn settle_cancelled(history: &super::History) {
         let ctx = history.context().await.unwrap_or_default();
         super::prompt::entries(&ctx)
     };
-    if let Some(owed) = ride_std_conversation::engine::owed_after_tool_results(&entries, UNANSWERED)
-    {
+    if let Some(owed) = crate::doc::engine::owed_after_tool_results(&entries, UNANSWERED) {
         let entry =
             crate::workspace::engine::Entry::new(crate::workspace::engine::Body::Provider(owed));
         let _ = history
@@ -368,7 +363,7 @@ async fn compact_history(
     // Nothing new to fold (a summary already ended the conversation): skip
     // the request instead of paying for a summary of a summary. Say nothing
     // about compacting — a state write here would only re-ask for a fold.
-    if !ride_std_conversation::engine::any_read(&entries) {
+    if !crate::doc::engine::any_read(&entries) {
         settle_nothing_to_compact(session, configure, events, agent_id).await;
         return;
     }
@@ -471,7 +466,7 @@ async fn settle_nothing_to_compact(
 fn rendered_ids(entries: &[Entry]) -> Vec<Uuid> {
     entries
         .iter()
-        .filter(|entry| ride_std_conversation::engine::render(entry).is_some())
+        .filter(|entry| crate::doc::engine::render(entry).is_some())
         .map(|entry| entry.id)
         .collect()
 }
@@ -524,7 +519,7 @@ async fn settle_compacted(
     entries: &[Entry],
     kept_from: Option<Uuid>,
     summary: Vec<ContentBlock>,
-    usage: ride_std_conversation::wit::ride::std_provider::types::Usage,
+    usage: crate::ride::std_provider::types::Usage,
 ) {
     let summary = super::compaction::summary_with_facts(agent_id, entries, summary).await;
     // The run flag stays set until the summary is on disk: releasing it first

@@ -9,14 +9,14 @@ pub mod ride;
 pub mod store;
 pub(crate) mod tools;
 
+pub use crate::doc::config::{RideConfig, RideConfigPatch};
+pub use crate::doc::error::RideError;
+pub use crate::doc::media::{
+    MAX_MEDIA_BYTES, MAX_VIDEO_BYTES, content_path, image_type, is_safe_relative, media_type,
+};
 pub use conversation::{
     AgentRuntime, AgentRuntimeEvent, Compaction, Conversation, History, InboxEntry, InboxItem,
     Notice, Prompt, Settings, Spent, State,
 };
 pub use engine::{AgentError, Status};
 pub use ride::{AgentSelf, ImportSummary, PersonaState, Ride};
-pub use ride_std_conversation::config::{RideConfig, RideConfigPatch};
-pub use ride_std_conversation::error::RideError;
-pub use ride_std_conversation::media::{
-    MAX_MEDIA_BYTES, MAX_VIDEO_BYTES, content_path, image_type, is_safe_relative, media_type,
-};

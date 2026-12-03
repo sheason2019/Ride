@@ -11,6 +11,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
+use crate::client::doc::{Conversation, RowMove, RowTouched};
 use crate::client::domains::Agents;
 use crate::client::domains::{Bundles, Media};
 use crate::client::replica::{Prompts, Replica};
@@ -18,9 +19,8 @@ use crate::client::session::Session;
 use crate::client::session::SseStream;
 use crate::exports::ride::std_client::view::{ConversationMove, RowsMove};
 use crate::platform::rt::sleep;
+use crate::protocol::wire::{Failure, SyncFrame, decode_bytes as decode};
 use crate::view::{AgentChange, AgentInfo, ModelEntry};
-use ride_std_conversation::wire::{Failure, decode_bytes as decode};
-use ride_std_conversation::{Conversation, RowMove, RowTouched, SyncFrame};
 use wit_bindgen::rt::async_support::{JoinHandle, spawn_local};
 
 /// How long a row's bytes wait before the disk sees them: a burst of listing
@@ -291,7 +291,7 @@ impl State {
         for owner in cache.owners() {
             let dir = cache.owner(&owner);
             if let Some(mut info) = read_row::<AgentInfo>(&dir.join("agent.json")) {
-                info.status = ride_std_conversation::status::Status::Idle;
+                info.status = crate::protocol::status::Status::Idle;
                 agents.push(info);
             }
         }
@@ -871,25 +871,22 @@ async fn next_step(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_std_conversation::Prompt;
-    use ride_std_conversation::store::model::prompts;
-    use ride_std_conversation::wit::ride::std_provider::types::{ContentBlock, Role};
+    use crate::client::doc::{Prompt, PromptRecord};
+    use crate::ride::std_provider::types::{ContentBlock, Role};
     use uuid::Uuid;
 
     /// A conversation holding one message: the copy a client that opened this
     /// agent before already has.
     fn copy_with_a_message() -> Conversation {
-        let record = prompts::Model {
+        let record = PromptRecord {
             id: Uuid::now_v7(),
             parent_id: None,
             created_at: chrono::Utc::now(),
-            prompt: Prompt::Provider(
-                ride_std_conversation::wit::ride::std_provider::types::Prompt {
-                    role: Role::User,
-                    content: vec![ContentBlock::Text("hello".into())],
-                    extra_json: None,
-                },
-            ),
+            prompt: Prompt::Provider(crate::ride::std_provider::types::Prompt {
+                role: Role::User,
+                content: vec![ContentBlock::Text("hello".into())],
+                extra_json: None,
+            }),
             input_tokens: None,
             output_tokens: None,
             cache_read_tokens: None,

@@ -45,7 +45,7 @@
   1. `cargo clippy --tests -- -D warnings`（native crates）
   2. 九个 wasm crate 各 `cargo clippy -p <crate> --target wasm32-wasip2 --tests -- -D warnings`
      （`ride-std-agent` / `ride-std-provider` / `ride-std-workspace` / `ride-std-dispatch` / `ride-std-client` 等）
-  3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 `crates/ride-std/ride-std-*/src`，含 core 与 conversation）
+  3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 `crates/ride-std/ride-std-*/src`）
   4. 文件生产行数 ≤ 1000（超标存量文件冻结，只准缩）
   5. 每个 `wit/deps/*.wit` 与其唯一源逐字节相同（各模块只 vendor 自己需要的契约，拷贝不许漂移）
   6. `flutter analyze --fatal-infos --fatal-warnings`

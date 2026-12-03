@@ -2,10 +2,8 @@
 //! hands the pieces to the agent module on its `run` and `compact` frames.
 //! The system prompt is not among the pieces: the loop asks for it itself.
 
+use crate::ride::std_provider::types::{ModelConfig, ProviderConfig, ToolSpec};
 use crate::workspace::engine::CompactionConfig;
-use ride_std_conversation::wit::ride::std_provider::types::{
-    ModelConfig, ProviderConfig, ToolSpec,
-};
 
 /// What a turn runs with, resolved once by the driver and handed to the loop.
 #[derive(Debug, Clone, PartialEq)]

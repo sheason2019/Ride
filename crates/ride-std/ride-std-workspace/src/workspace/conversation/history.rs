@@ -10,11 +10,11 @@
 //! clone and awaiting `persisted` waits on the same writer, and the watch and
 //! its task stop when the last clone goes away.
 
+use crate::doc::Conversation;
+use crate::doc::error::RideError;
+use crate::doc::store::model::prompts;
 use crate::platform::rt::sleep;
 use chrono::{DateTime, Utc};
-use ride_std_conversation::Conversation;
-use ride_std_conversation::error::RideError;
-use ride_std_conversation::store::model::prompts;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -363,7 +363,7 @@ mod tests {
 
     /// A conversation kept under `home` whose state says `status`: exactly
     /// what a boot reads off the snapshot a dead process left.
-    fn kept_saying(home: &Path, status: ride_std_conversation::status::Status) {
+    fn kept_saying(home: &Path, status: crate::doc::status::Status) {
         let conversation = Conversation::from_records(&[]).expect("a conversation");
         conversation
             .set_state(&status)
@@ -377,8 +377,8 @@ mod tests {
     #[test]
     fn a_run_a_dead_process_left_busy_is_one_to_recover() {
         for status in [
-            ride_std_conversation::status::Status::Answering,
-            ride_std_conversation::status::Status::Compacting,
+            crate::doc::status::Status::Answering,
+            crate::doc::status::Status::Compacting,
         ] {
             let home = Scratch::new();
             kept_saying(home.path(), status.clone());
@@ -392,8 +392,8 @@ mod tests {
     #[test]
     fn a_run_that_ended_is_not_one_to_recover() {
         for status in [
-            ride_std_conversation::status::Status::Idle,
-            ride_std_conversation::status::Status::Interrupted,
+            crate::doc::status::Status::Idle,
+            crate::doc::status::Status::Interrupted,
         ] {
             let home = Scratch::new();
             kept_saying(home.path(), status.clone());

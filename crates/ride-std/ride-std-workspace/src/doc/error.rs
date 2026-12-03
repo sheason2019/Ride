@@ -6,7 +6,7 @@ use uuid::Uuid;
 #[derive(Error, Debug)]
 pub enum RideError {
     #[error(transparent)]
-    Agent(#[from] crate::engine::AgentError),
+    Agent(#[from] crate::doc::engine::AgentError),
 
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -14,7 +14,6 @@ pub enum RideError {
     #[error("invalid stored json: {0}")]
     Json(#[from] serde_json::Error),
 
-    /// A row this code expects and does not find.
     #[error("corrupt store: {0}")]
     Corrupt(String),
 
@@ -24,7 +23,6 @@ pub enum RideError {
     #[error("the workspace is closed")]
     Closed,
 
-    /// Agent names are unique across the workspace.
     #[error("agent name `{name}` is already taken")]
     AgentNameTaken { name: String },
 
@@ -43,24 +41,21 @@ pub enum RideError {
     #[error("usage: {usage}")]
     Usage { usage: String },
 
-    /// A frame the bus refused, or one the far side answered with a refusal:
-    /// what it says, as the caller reads it.
     #[error("bus: {0}")]
     Bus(String),
 }
 
-impl From<&RideError> for crate::wire::Failure {
+impl From<&RideError> for crate::doc::wire::Failure {
     fn from(err: &RideError) -> Self {
-        use crate::wire::Failure;
+        use crate::doc::wire::Failure;
         let status = status_code(err);
         Failure::new(failure_code(err), err.to_string()).with_status(status)
     }
 }
 
-/// The failure code a refusal of this kind reads as.
 fn failure_code(err: &RideError) -> &'static str {
     match err {
-        RideError::Agent(crate::engine::AgentError::Busy) => "agent_busy",
+        RideError::Agent(crate::doc::engine::AgentError::Busy) => "agent_busy",
         RideError::Agent(_) => "agent",
         RideError::Io(_) => "io",
         RideError::Json(_) => "json",
@@ -77,7 +72,6 @@ fn failure_code(err: &RideError) -> &'static str {
     }
 }
 
-/// The status a refusal of this kind answers with.
 fn status_code(err: &RideError) -> u16 {
     match err {
         RideError::UnknownAgent { .. }

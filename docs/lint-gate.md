@@ -55,8 +55,8 @@
   接口，不需要 workspace 自己 world 里的 `wasi:clocks`。
 - host shell（ratatui / flutter）不是 bundle，不拷贝：`path` 指向 client 自己
   的 `wit/` 目录，加载的是 client 声明的依赖，一个不多一个不少。
-- `ride-std-conversation` 是原生 rlib，有自己的 `conversation.wit` 只为拿
-  `provider/types`，`deps/` 里只放 `provider.wit`。
+- 所有 `crates/ride-std/ride-std-*` 都是独立 wasm `cdylib` 模块，不再保留任何
+  跨模块共享的原生 rlib（原 `ride-std-core`、`ride-std-conversation` 均已删除）。
 
 为什么允许拷贝：第三方 bundle 要发行就只能 vendor 自己的依赖，in-tree 的
 模块和它同形，内核加载 bundle 的那条路径才被引擎自己每天证明一遍。为什么
@@ -72,14 +72,11 @@
 
 ## 重复代码扫描覆盖哪些目录（第 3 道）
 
-`crates/ride-kernel/src`、`crates/ride-std/ride-std-conversation/src`、
-九个 wasm crate 的 `src`，加上 `crates/ride-ratatui/src`、`crates/ride-cli/src`、
-`crates/ride-flutter/{lib,rust/src}`。
-`ride-std-core` 已删除，不再扫描。
+`crates/ride-kernel/src`、九个 wasm crate 的 `src`，加上 `crates/ride-ratatui/src`、
+`crates/ride-cli/src`、`crates/ride-flutter/{lib,rust/src}`。
+`ride-std-core` 与 `ride-std-conversation` 均已删除，不再扫描。
 
-`ride-std-conversation` 虽然只是普通 rlib，但它是模块**共享代码真正住的地方**：
-从那里开始的重复会同时扩散到多个模块，所以最值得扫。历史上把 `ride-std-core/src`
-补进扫描范围时抓到过一处真实重复，说明「只扫 wasm crate 的 src」是漏的：
+历史上把共享 rlib 补进扫描范围时抓到过一处真实重复，说明「只扫 wasm crate 的 src」在存在共享 rlib 时是漏的：
 
 **`impl BusError` 有四份。** `ride-std-core/src/types.rs` 里那份纯数据孪生，与
 `ride-std-client/src/lib.rs`、`ride-std-workspace/src/lib.rs`（各自是 WIT 生成
@@ -223,6 +220,8 @@ EOF」这个前提已经不成立，结论却仍然成立，因为前提本身�
 
 **引擎客户端有两份。** `crates/ride-ratatui/src/engine/` 和 `crates/ride-flutter/rust/src/engine/` 出自同一个来源：共用的 `ride-std-types` 取消之后（2026-11-27），每个 shell 在自己的 crate 里调 `ride:std-client` 的 `bindgen!`、各带一份客户端。于是取代理的胶水、错误映射、启动和订阅任务、两边共有的方法各有一份，jscpd 为此多报 14 处重复、654 行。这是有意的重复，已接受进基线。两边同步改一块代码，指纹就变了，jscpd 会把它报成新增：确认两边仍然一致之后重新接受，并在提交说明里写明。
 
+**独立 wasm 模块之间的协议边界有两份（`workspace` ↔ `client` / `agent`）。** 共用的 `ride-std-conversation` rlib 取消之后，每个 `ride-std-*` crate 都是零内部 Rust 依赖的独立 wasm 模块：`ride-std-workspace`（`src/doc/`）持有服务端会话文档读写与状态机，`ride-std-client`（`src/protocol/` + `src/client/doc.rs`）只保留客户端只读副本与 wire 类型，`ride-std-agent`（`src/types_ext.rs`）只保留 turn 所需的最小 WIT 辅助。三者通过同一份 Loro 文档 schema、同一套 RPC/HTTP wire DTO 与同一份 `ride:std-provider/types` WIT 记录协作，天然存在 13 处协议/wire 边界拼写重复（`Usage::merge`、`PromptRecord` 字段、`config`/`time_at`/`Status`/`InboxItem` 文档读取、`RideConfig`/`Provider`/`Model`、`Effort`/`ApiType` 名称映射、RPC/Frame/VV/Media wire 编解码，共 283 行）。这是取消共享 rlib 后的有意重复，已接受进基线。
+
 刷新命令（目录清单必须与 `.githooks/pre-commit` 里的一致，否则基线与门禁各说各话）：
 
 ```sh
@@ -230,7 +229,6 @@ jscpd --min-tokens 100 --format rust,dart \
   --ignore '**/frb_generated.rs,**/l10n/generated/**,**/lib/src/rust/**,**/build/**,**/.dart_tool/**,**/ephemeral/**,**/rust_builder/**' \
   --baseline .jscpd-baseline.json --update-baseline \
   crates/ride-kernel/src \
-  crates/ride-std/ride-std-conversation/src \
   crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
   crates/ride-std/ride-std-instructions/src \
   crates/ride-modules/*/src crates/ride-std/ride-std-workspace/src \
@@ -272,8 +270,7 @@ jscpd --min-tokens 100 --format rust,dart \
 | `crates/ride-flutter/lib/settings/settings_page.dart` | 1090 | 设置页 |
 
 其余全部 ≤ 1000。新文件一落地超 1000 直接拦。
-`crates/ride-std/ride-std-conversation/src/conversation/` 那组（mod 504 / write 435 /
-rows 462 / draft 143 / inbox 195 / collect 129）早已全部 <1000，不在名单里。
+`crates/ride-std/ride-std-workspace/src/doc/conversation/` 与 `crates/ride-std/ride-std-client/src/client/doc.rs` 均 <1000，不在名单里。
 
 `slack=25` 的理由：真实的小改动（补一段 SAFETY 注释、修一行逻辑）会让行数
 动几下，零容忍会把正当提交也拦下；25 行足够小改，不足以塞进一个功能或一层抽象。
@@ -335,7 +332,8 @@ Dart 没有与 Rust `too_many_lines` 对等的成熟 lint（`cyclomatic_complexi
 | 位置 | lint | reason 大意 |
 |---|---|---|
 | `ride-std-agent/src/runner.rs` | `too_many_lines` | 一轮对话的推进就是一个顺序过程，拆开反而要传十几个局部状态 |
-| `ride-std-conversation/src/engine.rs`（`Busy`） | `dead_code` | 每个变体都携带、暂未用到的字段 |
+| `ride-std-workspace/src/doc/engine.rs`（`Busy`） | `dead_code` | 每个变体都携带、暂未用到的字段 |
+| ~~`ride-std-conversation/src/engine.rs`（`Busy`）~~ | ~~`dead_code`~~ | 随 crate 删除，迁入 `ride-std-workspace` |
 | ~~`ride-std-core/src/engine.rs`（`Busy`）~~ | ~~`dead_code`~~ | 随 crate 删除，此豁免已不存在 |
 | `ride-std-workspace/src/workspace/conversation/drive.rs`（×2） | `too_many_arguments` | 推进一轮需要的上下文就是这些，收成 struct 只是给同样这些字段起名字 |
 | `ride-ratatui/src/bus.rs`（×2） | `large_enum_variant` | 事件每次只移动一次、随即丢弃，装箱无收益 |

@@ -19,6 +19,7 @@
 //!   `agent-ops`) — what optional bundles ask the workspace over the bus.
 
 pub mod channel_dispatch;
+mod doc;
 pub mod ext_host;
 pub mod lifecycle;
 pub mod network;
@@ -30,7 +31,6 @@ pub mod workspace;
 wit_bindgen::generate!({
     path: "wit",
     world: "ride:std-workspace/workspace-guest@0.1.0",
-    with: { "ride:std-provider/types@0.1.0": ride_std_conversation::wit::ride::std_provider::types },
     generate_all,
     generate_unused_types: true,
     additional_derives: [

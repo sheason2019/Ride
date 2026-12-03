@@ -10,9 +10,7 @@
 //! now folded there from the events on the caller-named sink.
 
 use crate::ride::std_agent::agent::ToolExecuteFrame;
-use ride_std_conversation::wit::ride::std_provider::types::{
-    ContentBlock, ToolCall, ToolResult, ToolResultBlock,
-};
+use crate::ride::std_provider::types::{ContentBlock, ToolCall, ToolResult, ToolResultBlock};
 
 /// Where the host reads what a call carries, and writes what answers it.
 const FRAME: &str = "frame";

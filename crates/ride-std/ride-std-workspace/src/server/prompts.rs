@@ -7,14 +7,14 @@
 //! From there both ends subscribe to their own document and send what they
 //! wrote.
 
+use crate::doc::SyncFrame;
 use crate::platform::wire::{decode_bytes as decode, decode_vv, encode_bytes as encode, encode_vv};
+use crate::ride::std_provider::types::{ContentBlock, ImageSource};
 use crate::server::response::ServeError;
 use crate::workspace::Ride;
 use base64::Engine;
 use chrono::Utc;
 use futures::stream::BoxStream;
-use ride_std_conversation::SyncFrame;
-use ride_std_conversation::wit::ride::std_provider::types::{ContentBlock, ImageSource};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -141,7 +141,7 @@ async fn take_in(
         return true;
     }
     let item = match entry.role {
-        ride_std_conversation::wit::ride::std_provider::types::Role::User => {
+        crate::ride::std_provider::types::Role::User => {
             crate::workspace::InboxItem::Prompt(entry.content.clone())
         }
         role => {

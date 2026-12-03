@@ -1,10 +1,8 @@
 //! `report`: a sub-agent tells the agent that owns it what its task came to.
 
 use super::display;
-use ride_std_conversation::types_ext::Extra;
-use ride_std_conversation::wit::ride::std_provider::types::{
-    ContentBlock, ToolDisplayStyle, ToolSpec,
-};
+use crate::doc::types_ext::Extra;
+use crate::ride::std_provider::types::{ContentBlock, ToolDisplayStyle, ToolSpec};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

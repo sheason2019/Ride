@@ -196,28 +196,12 @@ done
 已安装 bundle，`checks` 全绿即安装成功。开发和测试用 `RIDE_BUNDLE_DIR` 指向构建目录
 可跳过落盘，但发布分发必须真正安装到 home。
 
-### 4.1 在 wasm 里跑库的单元测试（可选）
+### 4.1 端到端测试与可选 bundle（`crates/ride-ratatui/tests`）
 
-`.cargo/config.toml` 给 `wasm32-wasip2` 配了 runner：`wasmtime run`。给这个 target 编出来的
-测试二进制由 wasmtime 执行，库是作为 `wasm32-wasip2` 的代码被测的，不是原生编译出来的版本：
-
-```sh
-cargo test --target wasm32-wasip2 -p ride-std-conversation
-```
-
-**实测**（macOS arm64，wasmtime 50.0.1）：冷编译 32s，30 个测试 0.02s 跑完。
-
-只有测试组件**不导入 `wasi:*` 以外任何接口**的 crate 能这么跑。今天是
-`ride-std-conversation` 一个：它没有文件 IO、没有自己的运行时，WIT 只用到类型。十个组件
-crate（`ride-std-agent`、`ride-std-instructions`、`ride-std-client`、`ride-std-workspace`、
-`ride-std-provider` 和五个 `ride-mod-*`）都导入 `ride:kernel/*`，wasmtime 提供不了，报的是：
-
-```
-component imports instance `ride:kernel/sys@0.1.0`, but a matching implementation was not found in the linker
-```
-
-它们的代码要在 wasm 里执行，走 `crates/ride-ratatui/tests` 下的端到端测试，
-由内核当宿主；那些测试用的是 TUI 自己的引擎客户端。
+所有 `ride-std-*` 与 `ride-mod-*` 组件 crate 都导入 `ride:kernel/*`，脱离内核直接用
+`wasmtime run` 跑测试会因为宿主接口未提供而链接失败。它们的代码要在 wasm 里执行，
+走 `crates/ride-ratatui/tests` 下的端到端测试，由内核当宿主；那些测试用的是 TUI
+自己的引擎客户端。
 
 其中调用了住在可选 bundle 里的工具的测试（media、sources、persona 的工具），会把自己
 用到的 bundle 装进测试用的 home（`crates/ride-ratatui/tests/common/bundles.rs`），wasm 取自

@@ -3,32 +3,28 @@
 use crate::MessageDraft;
 use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
+use crate::client::doc::{
+    Conversation, InboxEntry, InboxItem, Prompt as WorkspacePrompt, PromptRecord,
+};
 use crate::client::session::Session;
 use crate::client::session::SseStream;
+use crate::protocol::status::Status;
+use crate::protocol::types_ext::Extra;
+use crate::protocol::wire::{
+    Kept, SyncFrame, content_path, decode_bytes as decode, decode_vv, encode_bytes as encode,
+    encode_vv, media_route, media_type,
+};
+use crate::ride::std_provider::types::{ContentBlock, ImageSource, Role};
 use crate::view::row::{MediaStat as AssetStat, PromptView, media_paths};
 use base64::Engine;
-use ride_std_conversation::SyncFrame;
-use ride_std_conversation::error::RideError;
-use ride_std_conversation::store::model::prompts;
-use ride_std_conversation::wire::{decode_bytes as decode, encode_bytes as encode, media_route};
-use ride_std_conversation::wit::ride::std_provider::types::{ContentBlock, Role};
-use ride_std_conversation::{Conversation, InboxItem, Prompt as WorkspacePrompt};
-use ride_std_conversation::{decode_vv, encode_vv};
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
 /// The status name a live stamp carries: unlike `is_busy`, it tells an answer
 /// from a compaction of the same conversation.
-fn status_tag(status: &ride_std_conversation::status::Status) -> &'static str {
-    use ride_std_conversation::status::Status;
-    match status {
-        Status::Idle => "idle",
-        Status::Answering => "answering",
-        Status::Compacting => "compacting",
-        Status::Interrupted => "interrupted",
-        Status::Failed(_) => "failed",
-    }
+fn status_tag(status: &Status) -> &'static str {
+    status.label()
 }
 
 /// One agent's conversation as the daemon has it, as this process holds it:
@@ -49,7 +45,9 @@ impl Replica {
     /// which a screen feels as the conversation freezing. So it runs on a
     /// thread of its own, and the caller waits for it there.
     async fn open(snapshot: &[u8]) -> Result<Self, ApiError> {
-        Self::from_view(Conversation::open_snapshot(snapshot).map_err(settle)?).map_err(settle)
+        Ok(Self::from_view(
+            Conversation::open_snapshot(snapshot).map_err(ApiError::Other)?,
+        ))
     }
 
     /// The document itself, cheap to hold: a copy of it is what the cache
@@ -59,8 +57,8 @@ impl Replica {
         self.view.clone()
     }
 
-    pub(crate) fn from_view(view: Conversation) -> Result<Self, RideError> {
-        Ok(Self { view })
+    pub(crate) fn from_view(view: Conversation) -> Self {
+        Self { view }
     }
 
     /// The conversation a row is read from, by its place.
@@ -71,10 +69,8 @@ impl Replica {
     /// What the document says the agent is doing, and what this client last
     /// asked for when that is newer: a wish is written into the document too,
     /// so the two are one value and this reads the one that stands.
-    fn status(&self) -> ride_std_conversation::status::Status {
-        self.view
-            .state()
-            .unwrap_or(ride_std_conversation::status::Status::Idle)
+    fn status(&self) -> Status {
+        self.view.state().unwrap_or(Status::Idle)
     }
 
     /// A cheap stamp of the state: everything that would make
@@ -110,7 +106,7 @@ impl Replica {
     }
 
     /// The record at place `at`, with how many places there are.
-    pub fn row_at(&self, at: usize) -> Option<(prompts::Model, usize)> {
+    pub fn row_at(&self, at: usize) -> Option<(PromptRecord, usize)> {
         Some((self.view.record_at(at)?, self.view.row_count()))
     }
 }
@@ -124,16 +120,10 @@ impl Replica {
 /// kept. The name is the content's hash, so the same picture is one file
 /// however often it is sent.
 impl Prompts {
-    async fn keep_images(
-        &self,
-        agent_id: &str,
-        content: &[ride_std_conversation::wit::ride::std_provider::types::ContentBlock],
-    ) -> Vec<ride_std_conversation::wit::ride::std_provider::types::ContentBlock> {
+    async fn keep_images(&self, agent_id: &str, content: &[ContentBlock]) -> Vec<ContentBlock> {
         let mut kept = content.to_vec();
         for block in &mut kept {
-            if let ride_std_conversation::wit::ride::std_provider::types::ContentBlock::Image(
-                source,
-            ) = block
+            if let ContentBlock::Image(source) = block
                 && let Some(reference) = self.keep_image(agent_id, source).await
             {
                 *source = reference;
@@ -149,35 +139,22 @@ impl Prompts {
     /// directory: the document names them, and every side that reads the name
     /// reads them from there. A client that kept them only for itself would
     /// write a document no other side could read.
-    async fn keep_image(
-        &self,
-        agent_id: &str,
-        source: &ride_std_conversation::wit::ride::std_provider::types::ImageSource,
-    ) -> Option<ride_std_conversation::wit::ride::std_provider::types::ImageSource> {
-        let ride_std_conversation::wit::ride::std_provider::types::ImageSource::Base64(image) =
-            source
-        else {
+    async fn keep_image(&self, agent_id: &str, source: &ImageSource) -> Option<ImageSource> {
+        let ImageSource::Base64(image) = source else {
             return None;
         };
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(image.data.as_bytes())
             .ok()?;
-        let relative = ride_std_conversation::media::content_path(&bytes);
+        let relative = content_path(&bytes);
         let route = media_route(agent_id, &relative);
-        self.session
-            .post_bytes::<ride_std_conversation::wire::Kept>(&route, bytes)
-            .await
-            .ok()?;
-        Some(
-            ride_std_conversation::wit::ride::std_provider::types::ImageSource::Url(format!(
-                "asset:{relative}"
-            )),
-        )
+        self.session.post_bytes::<Kept>(&route, bytes).await.ok()?;
+        Some(ImageSource::Url(format!("asset:{relative}")))
     }
 }
 
-fn settle(err: RideError) -> ApiError {
-    ApiError::Other(err.to_string())
+fn settle(err: String) -> ApiError {
+    ApiError::Other(err)
 }
 
 /// Why a copy this client does not hold cannot be read or written: every
@@ -509,7 +486,7 @@ impl Prompts {
         let kind = std::fs::File::open(&kept).ok().and_then(|mut file| {
             let mut head = [0u8; 256];
             let read = std::io::Read::read(&mut file, &mut head).ok()?;
-            ride_std_conversation::media::media_type(&head[..read])
+            media_type(&head[..read])
         });
         Some(KeptMedia {
             bytes,
@@ -614,11 +591,7 @@ impl Prompts {
     /// appends it to the inbox and takes it in — the message shows in the
     /// chat stream as the conversation's own event says it did, and the
     /// inbox a screen lists is what the daemon holds, never a local guess.
-    pub async fn chat(
-        &self,
-        agent_id: &str,
-        content: &[ride_std_conversation::wit::ride::std_provider::types::ContentBlock],
-    ) -> Result<(), ApiError> {
+    pub async fn chat(&self, agent_id: &str, content: &[ContentBlock]) -> Result<(), ApiError> {
         self.ensure(agent_id).await?;
         // The pictures a message carries are kept as files here, and the
         // document names them. Bytes in the document are bytes every side
@@ -626,10 +599,7 @@ impl Prompts {
         // kept; a reference is one line, and the file behind it is written
         // once because its name is its hash.
         let content = self.keep_images(agent_id, content).await;
-        let mut entry = self.entry(
-            ride_std_conversation::wit::ride::std_provider::types::Role::User,
-            content,
-        );
+        let mut entry = self.entry(Role::User, content);
         // Enrich the entry's metadata on the client bus: the machine module
         // there fills in `source`, this machine's URL and the time. Going out
         // through the chain is what lets a listener see and patch the frame.
@@ -705,15 +675,10 @@ impl Prompts {
     /// One write rather than two: a state pushed alone is a state whose turn
     /// may not have landed, and the pass it wakes finds nothing to take and
     /// goes back to sleep with the turn still waiting.
-    async fn ask_with_turn(
-        &self,
-        agent_id: &str,
-        entry: ride_std_conversation::InboxEntry,
-    ) -> Result<Uuid, ApiError> {
+    async fn ask_with_turn(&self, agent_id: &str, entry: InboxEntry) -> Result<Uuid, ApiError> {
         self.ensure(agent_id).await?;
         let view = self.on_copy(agent_id, |replica| Ok(replica.view.clone()))?;
-        view.set_state(&ride_std_conversation::status::Status::Answering)
-            .map_err(settle)?;
+        view.set_state(&Status::Answering).map_err(settle)?;
         view.inbox_append(&entry).map_err(settle)?;
         self.send_doc_update(agent_id);
         Ok(entry.id)
@@ -721,18 +686,14 @@ impl Prompts {
 
     /// The entry a client writes of what it asks the agent: one shape, from
     /// the role it says and whatever that role carries.
-    fn entry(
-        &self,
-        role: ride_std_conversation::wit::ride::std_provider::types::Role,
-        content: Vec<ContentBlock>,
-    ) -> ride_std_conversation::InboxEntry {
-        ride_std_conversation::InboxEntry {
+    fn entry(&self, role: Role, content: Vec<ContentBlock>) -> InboxEntry {
+        InboxEntry {
             id: Uuid::new_v4(),
             role,
             content,
             sent_at: chrono::Utc::now(),
             taken: None,
-            extra: ride_std_conversation::types_ext::Extra::new(),
+            extra: Extra::new(),
             notification: false,
         }
     }
@@ -793,25 +754,19 @@ impl Prompts {
     /// the store as somebody else's write, settles the run, and the status
     /// it writes next is what the agent is.
     pub async fn interrupt(&self, agent_id: &str) -> Result<(), ApiError> {
-        self.want(agent_id, ride_std_conversation::status::Status::Interrupted)
-            .await
+        self.want(agent_id, Status::Interrupted).await
     }
 
     /// Asks the agent to summarise its context, the same way: the status a
     /// client writes is what it wants, and `compacting` is the move.
     pub async fn compact(&self, agent_id: &str) -> Result<(), ApiError> {
-        self.want(agent_id, ride_std_conversation::status::Status::Compacting)
-            .await
+        self.want(agent_id, Status::Compacting).await
     }
 
     /// Writes `status` as the client's wish on the live store it holds, and
     /// wakes the syncer: the daemon reads it as an import, which is the whole
     /// of how it tells its own writing from a client's.
-    async fn want(
-        &self,
-        agent_id: &str,
-        status: ride_std_conversation::status::Status,
-    ) -> Result<(), ApiError> {
+    async fn want(&self, agent_id: &str, status: Status) -> Result<(), ApiError> {
         self.ensure(agent_id).await?;
         let view = self.on_copy(agent_id, |replica| Ok(replica.view.clone()))?;
         view.set_state(&status).map_err(settle)?;
@@ -918,18 +873,15 @@ impl Prompts {
     }
 }
 
-/// A screen's history holding `records`, for a test that needs one without a
-/// daemon: the document those records make is what a row is read from.
-#[doc(hidden)]
-pub fn history_of(records: &[prompts::Model]) -> Replica {
-    let view = ride_std_conversation::Conversation::from_records(records).expect("a conversation");
-    Replica::from_view(view).expect("a copy")
+#[cfg(test)]
+pub fn history_of(records: &[PromptRecord]) -> Replica {
+    let view = Conversation::from_records(records).expect("a conversation");
+    Replica::from_view(view)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_std_conversation::status::Status;
 
     #[test]
     fn answering_and_compacting_stamp_differently() {

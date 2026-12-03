@@ -7,15 +7,15 @@
 //! directories with it.
 
 use super::Ride;
+use crate::doc::error::RideError;
+use crate::doc::types_ext::Extra;
+use crate::ride::std_provider::types::{ContentBlock, Role};
 use crate::workspace::conversation::{
     AgentRuntime, AgentRuntimeEvent, Ending, History, InboxItem, Prompt, State, wait_for_item,
 };
 use crate::workspace::engine::{Entry, Status};
 use crate::workspace::store::{AGENT, Store, model::agents};
 use chrono::{DateTime, Utc};
-use ride_std_conversation::error::RideError;
-use ride_std_conversation::types_ext::Extra;
-use ride_std_conversation::wit::ride::std_provider::types::{ContentBlock, Role};
 use serde::Serialize;
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -301,7 +301,7 @@ pub(crate) struct Descendant {
 
 /// The lower-case status word the tools and the HTTP view already speak.
 fn status_json<S: serde::Serializer>(status: &Status, s: S) -> Result<S::Ok, S::Error> {
-    ride_std_conversation::status::status_value(status).serialize(s)
+    crate::doc::status::status_value(status).serialize(s)
 }
 
 /// How one task's run came to an end, as the finish notice says it.
@@ -436,10 +436,7 @@ impl Ride {
     ) -> Result<Vec<Entry>, RideError> {
         let agent = self.agent(agent_id).await?;
         let page = agent.history().page(before, limit).await?;
-        Ok(page
-            .iter()
-            .map(ride_std_conversation::prompt::entry)
-            .collect())
+        Ok(page.iter().map(crate::doc::prompt::entry).collect())
     }
 
     /// One record of `agent_id`'s history, by its id.
@@ -452,7 +449,7 @@ impl Ride {
         agent
             .history()
             .record_by_id(id)
-            .map(|record| ride_std_conversation::prompt::entry(&record))
+            .map(|record| crate::doc::prompt::entry(&record))
             .ok_or(RideError::UnknownRecord {
                 agent_id: agent_id.to_string(),
                 id,
@@ -475,7 +472,7 @@ impl Ride {
             let Some(record) = history.record_at(at) else {
                 continue;
             };
-            let entry = ride_std_conversation::prompt::entry(&record);
+            let entry = crate::doc::prompt::entry(&record);
             if serde_json::to_string(&entry)
                 .unwrap_or_default()
                 .to_lowercase()

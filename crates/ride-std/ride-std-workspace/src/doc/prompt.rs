@@ -1,22 +1,12 @@
-//! What a history row holds, and who sent it.
-//!
-//! A [`Prompt`] is what the provider is sent, where a compaction cut the
-//! history, or a notice the agent never reads. Who sent a prompt is kept on
-//! its row beside it, as the agent's entry carries it; the model reads it as a
-//! line before the prompt. A row and an entry turn into each other. System
-//! prompts are worked out, not kept.
+//! History row ↔ engine Entry conversion and compaction context slicing.
 
-use crate::engine::Entry;
-use crate::store::model;
-use crate::wit::ride::std_provider::types::Usage;
+use crate::doc::engine::Entry;
+use crate::doc::store::model;
+use crate::ride::std_provider::types::Usage;
 use uuid::Uuid;
 
-/// The row body and the per-row state are the shared engine's types. A history
-/// row used to keep its own copies with two `From` impls between them; that
-/// only made two spellings of one wire format, so the engine owns them now.
-pub use crate::engine::{Body as Prompt, Compaction, Notice, State};
+pub use crate::doc::engine::{Body as Prompt, Compaction, Notice, State};
 
-/// The entry `record` keeps.
 pub fn entry(record: &model::prompts::Model) -> Entry {
     Entry {
         id: record.id,
@@ -29,7 +19,6 @@ pub fn entry(record: &model::prompts::Model) -> Entry {
     }
 }
 
-/// The record that keeps `entry`, after the record `after`.
 pub fn record(entry: &Entry, after: Option<Uuid>) -> model::prompts::Model {
     let usage = entry.usage.unwrap_or_else(Usage::empty);
     model::prompts::Model {
@@ -47,10 +36,6 @@ pub fn record(entry: &Entry, after: Option<Uuid>) -> model::prompts::Model {
     }
 }
 
-/// The records the current context is made of: no summary, the whole chain;
-/// with one, the summary first, the tail it kept (`kept_from`) in time order,
-/// then everything written after it. An older summary inside the kept range
-/// is dropped: its content is already folded into the newest one.
 pub fn context_slice(chain: &[model::prompts::Model]) -> Vec<model::prompts::Model> {
     let Some(c_idx) = chain.iter().rposition(compacts) else {
         return chain.to_vec();
@@ -75,13 +60,10 @@ pub fn context_slice(chain: &[model::prompts::Model]) -> Vec<model::prompts::Mod
     out
 }
 
-/// The history an agent goes on from: the chain from its last compaction on,
-/// with the tail that summary chose to keep.
 pub fn entries(chain: &[model::prompts::Model]) -> Vec<Entry> {
     context_slice(chain).iter().map(entry).collect()
 }
 
-/// Whether `record` replaces everything before it: a summary written whole.
 pub fn compacts(record: &model::prompts::Model) -> bool {
     matches!(record.prompt, Prompt::Compaction(_)) && record.state == State::Done
 }
@@ -89,10 +71,10 @@ pub fn compacts(record: &model::prompts::Model) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::State as RecordState;
-    use crate::conversation::Conversation;
-    use crate::store::model::prompts;
-    use crate::wit::ride::std_provider::types::{ContentBlock, Prompt as CorePrompt, Role};
+    use crate::doc::State as RecordState;
+    use crate::doc::conversation::Conversation;
+    use crate::doc::store::model::prompts;
+    use crate::ride::std_provider::types::{ContentBlock, Prompt as CorePrompt, Role};
     use chrono::Utc;
 
     fn message(id: u128, role: Role) -> prompts::Model {

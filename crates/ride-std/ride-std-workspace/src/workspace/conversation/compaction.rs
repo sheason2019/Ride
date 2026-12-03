@@ -4,8 +4,8 @@
 //! extension hook. Pure functions over the entries, so the boundaries are
 //! easy to test.
 
+use crate::ride::std_provider::types::ContentBlock;
 use crate::workspace::engine::{Body, Entry};
-use ride_std_conversation::wit::ride::std_provider::types::ContentBlock;
 use serde_json::Value;
 
 const MACHINE_URLS_MAX: usize = 5;
@@ -75,7 +75,7 @@ pub(crate) async fn summary_with_facts(
             agent_id: agent_id.to_string(),
             entries: entries
                 .iter()
-                .filter_map(ride_std_conversation::engine::render)
+                .filter_map(crate::doc::engine::render)
                 .collect(),
             facts: Vec::new(),
         })
@@ -97,7 +97,7 @@ fn append_text(summary: &mut Vec<ContentBlock>, text: &str) {
 }
 
 fn collect_call(
-    call: &ride_std_conversation::wit::ride::std_provider::types::ToolCall,
+    call: &crate::ride::std_provider::types::ToolCall,
     machines: &mut Vec<String>,
     agents: &mut Vec<String>,
     delegations: &mut usize,
@@ -141,8 +141,8 @@ fn quoted(values: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_std_conversation::types_ext::Extra;
-    use ride_std_conversation::wit::ride::std_provider::types::{Prompt, Role, ToolCall};
+    use crate::doc::types_ext::Extra;
+    use crate::ride::std_provider::types::{Prompt, Role, ToolCall};
     use serde_json::json;
 
     fn message(role: Role, text: &str) -> Entry {

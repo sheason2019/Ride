@@ -4,7 +4,6 @@ members = [
     "crates/ride-modules/ride-mod-persona",
     "crates/ride-modules/ride-mod-sources",
     "crates/ride-modules/ride-mod-media",
-    "crates/ride-std/ride-std-conversation",
     "crates/ride-std/ride-std-agent",
     "crates/ride-std/ride-std-instructions",
     "crates/ride-std/ride-std-provider",
@@ -18,11 +17,9 @@ members = [
 resolver = "2"
 # The ride-std modules and the crates/ride-modules/* bundles are wasm-only
 # components built for wasm32-wasip2 and exercised through
-# ride-kernel integration tests. The conversation library is a plain rlib,
-# so it stays a default member.
+# ride-kernel integration tests.
 default-members = [
     "crates/ride-kernel",
-    "crates/ride-std/ride-std-conversation",
     "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-flutter/rust",

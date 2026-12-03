@@ -11,6 +11,7 @@
 pub mod api_error;
 pub mod cache;
 pub mod daemon_client;
+pub mod doc;
 pub mod domains;
 pub mod replica;
 pub mod session;
@@ -24,19 +25,14 @@ use crate::exports::ride::std_client::view::{
     ModelAssignment, ModelView, PromptView, ReloadOutcome, SlashAnswer, StartAgentRequest,
     WatchEvent,
 };
+use crate::protocol::config::{RideConfig, RideConfigPatch};
+use crate::protocol::wire::Failure;
+use crate::ride::std_provider::types::{ApiType, ContentBlock, Effort, ImageSource};
 use crate::view::row;
 use crate::view::slash::catalog;
 use crate::view::slash::parse as slash;
 use crate::view::{AgentInfo, ModelEntry};
 use crate::{ClientApiError, ClientError, ExternalError, wit_stream};
-use ride_std_conversation::config::{RideConfig, RideConfigPatch};
-use ride_std_conversation::status::{
-    is_busy as status_is_busy, run_state, state_label as status_state_label,
-};
-use ride_std_conversation::wire::Failure;
-use ride_std_conversation::wit::ride::std_provider::types::{
-    ApiType, ContentBlock, Effort, ImageSource,
-};
 use std::sync::{LazyLock, Mutex, RwLock};
 
 static CLIENT: LazyLock<RwLock<Option<DaemonClient>>> = LazyLock::new(|| RwLock::new(None));
@@ -141,11 +137,7 @@ fn prompt_at(agent_id: String, index: u64) -> Result<Option<PromptView>, ClientE
 pub fn config_issues(raw_config: String) -> Result<Vec<String>, ClientError> {
     let config: RideConfig =
         serde_json::from_str(&raw_config).map_err(|e| invalid_err(format!("config: {e}")))?;
-    Ok(config
-        .issues()
-        .iter()
-        .map(|issue| issue.message())
-        .collect())
+    Ok(config.issue_messages())
 }
 
 pub async fn init(url: String) -> Result<String, ClientError> {
@@ -318,9 +310,9 @@ fn current_conversation(rep: Option<&Replica>) -> Option<ConversationSnapshot> {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
             .unwrap_or_default();
-        let state = rep.view().state().as_ref().map(run_state);
-        let state_label = state.as_ref().map(|s| status_state_label(s).to_string());
-        let is_busy = state.as_ref().is_some_and(status_is_busy);
+        let state = rep.view().state();
+        let state_label = state.as_ref().map(|s| s.label().to_string());
+        let is_busy = state.as_ref().is_some_and(|s| s.is_busy());
         ConversationSnapshot {
             agent_id: selected_id,
             doc_id: rep.view().doc_id(),
@@ -809,7 +801,7 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
     }
 
     async fn media_ok(path: String) -> Result<bool, ClientError> {
-        Ok(ride_std_conversation::media::is_safe_relative(&path))
+        Ok(crate::protocol::wire::is_safe_relative(&path))
     }
 }
 

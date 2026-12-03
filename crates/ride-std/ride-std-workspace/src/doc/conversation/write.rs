@@ -1,13 +1,10 @@
-//! The writing half of the conversation: what a record joins the
-//! document through, and the shapes it lands in. Every write is one record
-//! written whole, or one field of one — the document never holds half of a
-//! record.
+//! Workspace writing half of the conversation Loro document.
 
 use super::*;
-use crate::error::RideError;
-use crate::store::model::prompts;
-use crate::wit::ride::std_provider::types::{
-    ContentBlock, ImageSource, Thinking, ToolCall, ToolDisplayMeta,
+use crate::doc::error::RideError;
+use crate::doc::store::model::prompts;
+use crate::ride::std_provider::types::{
+    ContentBlock, ImageSource, Thinking, ToolCall, ToolDisplayMeta, ToolResultBlock,
 };
 use loro::{Container, LoroList, LoroMap};
 
@@ -16,8 +13,6 @@ impl Conversation {
         let (at, entry) = self.list(record)?;
         self.bind_result(record, &entry)?;
         self.count_spent(record)?;
-        // The record just appended is the one a settle would write over: it
-        // is the end of the conversation until something else joins it.
         self.hold_open(at, entry)?;
         if record.state == super::State::Writing {
             self.mark_writing()?;
@@ -31,8 +26,6 @@ impl Conversation {
         let at = prompts.len();
         let entry = prompts.push_container(LoroMap::new()).map_err(corrupt)?;
         self.write_record(&entry, record)?;
-        // The record written is the last the list holds: a reader wanting the
-        // end reads the last place, not a second copy of its id.
         Ok((at, entry))
     }
 
@@ -41,10 +34,10 @@ impl Conversation {
         record: &prompts::Model,
         result_entry: &LoroMap,
     ) -> Result<(), RideError> {
-        let crate::prompt::Prompt::Provider(prompt) = &record.prompt else {
+        let crate::doc::prompt::Prompt::Provider(prompt) = &record.prompt else {
             return Ok(());
         };
-        if prompt.role != crate::wit::ride::std_provider::types::Role::ToolResult {
+        if prompt.role != Role::ToolResult {
             return Ok(());
         }
         let answering: Vec<String> = prompt
@@ -64,10 +57,8 @@ impl Conversation {
                 continue;
             };
             if !row_at(&entry) {
-                // A sibling result: what this answers sits behind it.
                 continue;
             }
-            // The first visible row back is the round's whole ask.
             if tool_calls_of(&entry)
                 .is_some_and(|calls| calls.iter().any(|id| answering.contains(id)))
             {
@@ -91,21 +82,11 @@ impl Conversation {
     }
 
     pub fn settle(&self, record: &prompts::Model) -> Result<(), RideError> {
-        // The record being written, by the handle the draft opened it by: a
-        // settle is the last stroke of the same stream, not a second way of
-        // finding the record it streams into. A document this process just
-        // opened holds no such handle — a boot settling what a dead process
-        // left writing — and the record's own id finds it there, at the end
-        // of the list it is the end of.
         let Some(map) = self.open_map().or_else(|| self.record_map_of(record.id)) else {
             return Ok(());
         };
         let mut record = record.clone();
-        // The place the record holds in the conversation is its own.
         record.parent_id = uuid_at(&map, "parent_id").or(record.parent_id);
-        // What streamed into the record is already in the document; what the
-        // settle adds is the fields it ended with. Writing the whole record
-        // over its own content is one write, and the content is the same.
         self.write_record(&map, &record)?;
         self.draft_end()?;
         self.count_spent(&record)?;
@@ -121,22 +102,14 @@ impl Conversation {
     }
 
     pub fn hold_open(&self, at: usize, entry: LoroMap) -> Result<(), RideError> {
-        // The place, not the id: the document says which record is being
-        // written by where it stands, and a place is one read.
         self.doc
             .get_map(WRITING)
             .insert("at", at as i64)
             .map_err(corrupt)?;
-        // A tool result is opened the way an answer is, and one thing more:
-        // what the call prints streams into the result block the record
-        // carries, so the text container and the call it belongs to are taken
-        // here, once, and no chunk looks either up.
         let mut block = None;
         let mut kind = String::new();
         let mut call = None;
-        // Only a result that is still being written streams anything into it:
-        // one that is done is the answer it came to.
-        if let Some(crate::prompt::Prompt::Provider(prompt)) = prompt_of(&entry)
+        if let Some(crate::doc::prompt::Prompt::Provider(prompt)) = prompt_of(&entry)
             && state_at(&entry) == super::State::Writing
             && let Some(ContentBlock::ToolResult(result)) = prompt.content.first()
         {
@@ -194,10 +167,6 @@ pub(crate) fn append_text(
 
 pub fn put_text(entry: &LoroMap, text: &str) -> Result<(), RideError> {
     let held = entry.ensure_mergeable_text(TEXT).map_err(corrupt)?;
-    // A settle writes the record over the content the stream already put
-    // there. When the text is the same, deleting and re-inserting it is a
-    // pollution of the oplog nothing reads: the tombstones stay and every
-    // reader is told the block changed. One comparison is the whole cost.
     if held.to_string() == text {
         return Ok(());
     }
@@ -208,8 +177,6 @@ pub fn put_text(entry: &LoroMap, text: &str) -> Result<(), RideError> {
     held.insert(0, text).map_err(corrupt)
 }
 
-/// Writes `value` under `key` only when the map does not already hold it: a
-/// rewrite of a record is mostly the fields its stream already wrote.
 fn put_string(map: &LoroMap, key: &str, value: &str) -> Result<(), RideError> {
     if string_at(map, key).as_deref() == Some(value) {
         return Ok(());
@@ -218,7 +185,6 @@ fn put_string(map: &LoroMap, key: &str, value: &str) -> Result<(), RideError> {
     Ok(())
 }
 
-/// Writes `value` under `key` only when the map does not already hold it.
 fn put_bool(map: &LoroMap, key: &str, value: bool) -> Result<(), RideError> {
     if matches!(
         map.get(key),
@@ -301,9 +267,6 @@ pub fn write_block(entry: &LoroMap, block: &ContentBlock) -> Result<(), RideErro
     Ok(())
 }
 
-/// Write a tool's presentation hints as individual Loro fields, keeping the
-/// same lower-case style spelling and optional-field omissions the original
-/// snapshot schema used.
 fn write_display(map: &LoroMap, display: &ToolDisplayMeta) -> Result<(), RideError> {
     let held = map.ensure_mergeable_map("display").map_err(corrupt)?;
     for (key, value) in [
@@ -326,12 +289,7 @@ fn write_display(map: &LoroMap, display: &ToolDisplayMeta) -> Result<(), RideErr
     Ok(())
 }
 
-/// Widen a result's non-recursive blocks to the content shape the Loro
-/// document stores under `blocks`, keeping the on-disk format unchanged.
-pub fn result_blocks_to_content(
-    blocks: &[crate::wit::ride::std_provider::types::ToolResultBlock],
-) -> Vec<ContentBlock> {
-    use crate::wit::ride::std_provider::types::ToolResultBlock;
+pub fn result_blocks_to_content(blocks: &[ToolResultBlock]) -> Vec<ContentBlock> {
     blocks
         .iter()
         .map(|block| match block {
@@ -342,7 +300,7 @@ pub fn result_blocks_to_content(
 }
 
 pub fn put_blocks(map: &LoroMap, blocks: &[ContentBlock]) -> Result<(), RideError> {
-    let kept = crate::media::drop_inline_images(blocks);
+    let kept = crate::doc::media::drop_inline_images(blocks);
     let content = map.ensure_mergeable_list(BLOCKS).map_err(corrupt)?;
     for (at, block) in kept.iter().enumerate() {
         match content.get(at) {
@@ -491,14 +449,12 @@ pub fn write_inbox(map: &LoroMap, entry: &InboxEntry) -> Result<(), RideError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prompt::Prompt as Row;
-    use crate::store::model::prompts;
-    use crate::wit::ride::std_provider::types::{Prompt, Role};
+    use crate::doc::prompt::Prompt as Row;
+    use crate::doc::store::model::prompts;
+    use crate::ride::std_provider::types::{Prompt, Role};
     use chrono::Utc;
     use uuid::Uuid;
 
-    /// What a run that died mid-answer left: one assistant row still marked
-    /// as being written, with the text it got out.
     fn writing_row() -> prompts::Model {
         prompts::Model {
             id: Uuid::now_v7(),
@@ -518,8 +474,6 @@ mod tests {
         }
     }
 
-    /// The document a boot reads: the same record, with no draft open — the
-    /// handle that opened it went with the process that wrote it.
     fn reopened(record: &prompts::Model) -> Conversation {
         let kept =
             Conversation::from_records(std::slice::from_ref(record)).expect("a conversation");
@@ -527,10 +481,6 @@ mod tests {
         Conversation::open_snapshot(&snapshot).expect("the document reads back")
     }
 
-    /// Opening a client's copy of a snapshot must be a pure import: the
-    /// record being streamed keeps its writing mark, and the copy gains no
-    /// local op — a local op would be pushed back over the sync link and wipe
-    /// the daemon's (and every other client's) writing mark mid-answer.
     #[test]
     fn opening_a_snapshot_keeps_the_writing_mark_and_adds_no_local_op() {
         let record = writing_row();
@@ -573,9 +523,6 @@ mod tests {
         assert_eq!(conversation.entries().len(), 1);
     }
 
-    /// A settle writes the block over the text the stream already put there.
-    /// When nothing changed, that rewrite adds no op at all — no delete of the
-    /// text, no re-insert of the fields beside it.
     #[test]
     fn rewriting_a_block_with_the_same_content_adds_no_op() {
         let doc = loro::LoroDoc::new();

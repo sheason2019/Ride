@@ -26,7 +26,7 @@ use crate::ride::kernel::ride_network_host::{self, Context};
 
 // The pure DTOs live in the shared protocol WIT; these re-exports keep every
 // `crate::ai::*` name the rest of this crate spells.
-use ride_std_conversation::wit::ride::std_provider::types::{
+use crate::ride::std_provider::types::{
     ModelConfig, Prompt, PromptDelta, ProviderConfig, ToolSpec,
 };
 
@@ -273,7 +273,7 @@ pub(crate) async fn provider_delta(frame: &[u8]) {
 mod tests {
     use super::*;
     use crate::ride::std_provider::provider::ProviderStreamRequest;
-    use ride_std_conversation::wit::ride::std_provider::types::{ApiType, Role};
+    use crate::ride::std_provider::types::{ApiType, Role};
 
     /// The borrowed frame is the request the provider reads: a field added to
     /// one side without the other would otherwise compile on both and be
@@ -309,7 +309,7 @@ mod tests {
             api_type: ApiType::AnthropicMessages,
             base_url: "http://example.invalid".into(),
             api_key: "key".into(),
-            auth_style: ride_std_conversation::wit::ride::std_provider::types::AuthStyle::default(),
+            auth_style: crate::ride::std_provider::types::AuthStyle::XApiKey,
         };
         let model = ModelConfig {
             id: "m".into(),

@@ -1,8 +1,8 @@
 use crate::ride::std_agent::agent::AgentEventFrame;
 use crate::ride::std_agent::agent::ToolExecuteFrame;
+use crate::ride::std_provider::types::ContentBlock;
 use crate::ride::std_workspace::ext::PromptIngestFrame;
 use crate::workspace::conversation::journal::FoldItem;
-use ride_std_conversation::wit::ride::std_provider::types::ContentBlock;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use tokio::sync::mpsc;
@@ -87,8 +87,8 @@ pub(crate) async fn ingest_prompt(
     agent_id: &str,
     entry_id: String,
     content: Vec<ContentBlock>,
-    extra: ride_std_conversation::types_ext::Extra,
-) -> Result<Option<(Vec<ContentBlock>, ride_std_conversation::types_ext::Extra)>, String> {
+    extra: crate::doc::types_ext::Extra,
+) -> Result<Option<(Vec<ContentBlock>, crate::doc::types_ext::Extra)>, String> {
     let ingest = prompt_ingest(PromptIngestFrame {
         agent_id: agent_id.to_string(),
         entry_id,

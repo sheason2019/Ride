@@ -3,14 +3,12 @@
 //! under that owner; nothing stores the bytes a second time.
 
 use super::Ride;
+use crate::doc::error::RideError;
+pub use crate::doc::media::{MAX_MEDIA_BYTES, MAX_VIDEO_BYTES};
+use crate::ride::std_provider::types::{Base64Image, ContentBlock, ImageSource, ToolResultBlock};
 use crate::workspace::store::{AGENT, Store, model::agents};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use ride_std_conversation::error::RideError;
-pub use ride_std_conversation::media::{MAX_MEDIA_BYTES, MAX_VIDEO_BYTES};
-use ride_std_conversation::wit::ride::std_provider::types::{
-    Base64Image, ContentBlock, ImageSource, ToolResultBlock,
-};
 use std::path::{Path, PathBuf};
 
 /// Reads a media file's bytes and type, refusing anything over its cap: a
@@ -18,10 +16,9 @@ use std::path::{Path, PathBuf};
 pub async fn read_file(path: &Path) -> Result<(Vec<u8>, &'static str), RideError> {
     let meta = std::fs::metadata(path)?;
     let head = read_head(path).await?;
-    let media_type =
-        ride_std_conversation::media::media_type(&head).ok_or_else(|| RideError::Usage {
-            usage: "media must be an image or a video".into(),
-        })?;
+    let media_type = crate::doc::media::media_type(&head).ok_or_else(|| RideError::Usage {
+        usage: "media must be an image or a video".into(),
+    })?;
     let limit = if media_type.starts_with("video/") {
         MAX_VIDEO_BYTES
     } else {
@@ -173,7 +170,7 @@ impl Ride {
         // be kept at all, and an inline image left here is one the document
         // carries for good — so the pictures go, and the words stay.
         let Ok(owner) = self.media_owner(agent_id).await else {
-            return ride_std_conversation::media::drop_inline_images(&content);
+            return crate::doc::media::drop_inline_images(&content);
         };
         let mut content = content;
         externalize_blocks(self, &owner, &mut content).await;
@@ -269,12 +266,12 @@ async fn externalize_image(ride: &Ride, owner: &str, source: ImageSource) -> Opt
     Some(ImageSource::Url(format!("asset:{relative}")))
 }
 
-pub use ride_std_conversation::media::content_path;
+pub use crate::doc::media::content_path;
 
 // The kinds a media file can be are the conversation crate's: a client names
 // an image by the same sniffing a write here does, and two sniffs are two
 // answers waiting to disagree.
-pub use ride_std_conversation::media::media_type;
+pub use crate::doc::media::media_type;
 
 fn safe_owner(owner: &str) -> Result<&str, RideError> {
     let owner = owner.trim();

@@ -6,11 +6,11 @@
 //! nothing here keeps a second history.
 
 use super::{History, LiveContext, LiveStatus};
+use crate::doc::engine;
+use crate::ride::std_provider::types::{ContentBlock, Prompt, Role};
 use crate::workspace::engine::{
     AgentError, Ask, Body, BootMode, Entry, Notice, Queued, RecoveryAction,
 };
-use ride_std_conversation::engine;
-use ride_std_conversation::wit::ride::std_provider::types::{ContentBlock, Prompt, Role};
 use std::collections::VecDeque;
 use uuid::Uuid;
 
@@ -66,7 +66,7 @@ impl Session {
         let had_writing = if let Some(mut cut) = self.take_writing().await {
             self.close_thinking(&mut cut);
             self.end_the_call(&mut cut);
-            cut.state = ride_std_conversation::engine::State::Cut;
+            cut.state = crate::doc::engine::State::Cut;
             self.settle(cut).await?;
             true
         } else {
@@ -106,7 +106,7 @@ impl Session {
         match role {
             Some(Role::ToolResult) => {
                 self.end_the_call(&mut cut);
-                cut.state = ride_std_conversation::engine::State::Cut;
+                cut.state = crate::doc::engine::State::Cut;
                 self.settle(cut).await?;
                 self.answer_missing(engine::RECOVERED_UNRUN_TOOL_NOTE)
                     .await?;
@@ -114,7 +114,7 @@ impl Session {
             }
             Some(Role::Assistant) => {
                 self.close_thinking(&mut cut);
-                cut.state = ride_std_conversation::engine::State::Cut;
+                cut.state = crate::doc::engine::State::Cut;
                 self.settle(cut).await?;
                 if !self
                     .answer_missing(engine::RECOVERED_UNRUN_TOOL_NOTE)
@@ -126,7 +126,7 @@ impl Session {
             }
             _ => {
                 self.close_thinking(&mut cut);
-                cut.state = ride_std_conversation::engine::State::Cut;
+                cut.state = crate::doc::engine::State::Cut;
                 self.settle(cut).await?;
                 Ok(RecoveryAction::ResumeCompacting)
             }
@@ -153,7 +153,7 @@ impl Session {
             .await
             .into_iter()
             .rev()
-            .find(|e| e.state == ride_std_conversation::engine::State::Writing)
+            .find(|e| e.state == crate::doc::engine::State::Writing)
     }
 
     fn end_the_call(&self, entry: &mut Entry) {
@@ -301,9 +301,7 @@ impl Session {
         *self.status.lock().unwrap_or_else(|e| e.into_inner()) = next;
     }
 
-    pub(crate) fn writing_usage(
-        &self,
-    ) -> Option<ride_std_conversation::wit::ride::std_provider::types::Usage> {
+    pub(crate) fn writing_usage(&self) -> Option<crate::ride::std_provider::types::Usage> {
         *self.writing.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -328,18 +326,16 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ride::std_provider::types::{ContentBlock, Prompt, Role, ToolResultBlock};
     use crate::workspace::engine::{BootMode, State};
-    use ride_std_conversation::wit::ride::std_provider::types::{
-        ContentBlock, Prompt, Role, ToolResultBlock,
-    };
 
-    fn entry(body: Body, state: State) -> ride_std_conversation::engine::Entry {
+    fn entry(body: Body, state: State) -> crate::doc::engine::Entry {
         let mut e = Entry::new(body);
         e.state = state;
         e
     }
 
-    fn user(text: &str) -> ride_std_conversation::engine::Entry {
+    fn user(text: &str) -> crate::doc::engine::Entry {
         entry(
             Body::Provider(Prompt::new(
                 Role::User,
@@ -349,7 +345,7 @@ mod tests {
         )
     }
 
-    fn answer(text: &str, state: State) -> ride_std_conversation::engine::Entry {
+    fn answer(text: &str, state: State) -> crate::doc::engine::Entry {
         entry(
             Body::Provider(Prompt::new(
                 Role::Assistant,
@@ -359,10 +355,10 @@ mod tests {
         )
     }
 
-    fn session(entries: Vec<ride_std_conversation::engine::Entry>) -> Session {
+    fn session(entries: Vec<crate::doc::engine::Entry>) -> Session {
         let records: Vec<_> = entries
             .iter()
-            .map(|e| ride_std_conversation::prompt::record(e, None))
+            .map(|e| crate::doc::prompt::record(e, None))
             .collect();
         Session::new(
             History::from_records("a1", &records).expect("a history from records"),
@@ -373,7 +369,7 @@ mod tests {
         )
     }
 
-    fn states(s: &Session) -> Vec<ride_std_conversation::State> {
+    fn states(s: &Session) -> Vec<crate::doc::State> {
         futures::executor::block_on(async {
             s.history
                 .context()
@@ -385,10 +381,10 @@ mod tests {
         })
     }
 
-    fn tool_result(call: &str, text: &str, state: State) -> ride_std_conversation::engine::Entry {
+    fn tool_result(call: &str, text: &str, state: State) -> crate::doc::engine::Entry {
         entry(
             Body::Provider(Prompt::tool_results(vec![
-                ride_std_conversation::wit::ride::std_provider::types::ToolResult {
+                crate::ride::std_provider::types::ToolResult {
                     tool_use_id: call.into(),
                     name: "run".into(),
                     content: vec![ToolResultBlock::Text(text.into())],
@@ -401,26 +397,24 @@ mod tests {
         )
     }
 
-    fn answer_with_calls(calls: &[&str], state: State) -> ride_std_conversation::engine::Entry {
+    fn answer_with_calls(calls: &[&str], state: State) -> crate::doc::engine::Entry {
         let mut content = vec![ContentBlock::Text("running".into())];
         content.extend(calls.iter().map(|id| {
-            ContentBlock::ToolCall(
-                ride_std_conversation::wit::ride::std_provider::types::ToolCall {
-                    id: (*id).to_string(),
-                    name: "run".to_string(),
-                    input_json: "null".into(),
-                    display: None,
-                },
-            )
+            ContentBlock::ToolCall(crate::ride::std_provider::types::ToolCall {
+                id: (*id).to_string(),
+                name: "run".to_string(),
+                input_json: "null".into(),
+                display: None,
+            })
         }));
         entry(Body::Provider(Prompt::new(Role::Assistant, content)), state)
     }
 
-    fn entries(s: &Session) -> Vec<ride_std_conversation::engine::Entry> {
+    fn entries(s: &Session) -> Vec<crate::doc::engine::Entry> {
         futures::executor::block_on(s.entries())
     }
 
-    fn said(entry: &ride_std_conversation::engine::Entry) -> String {
+    fn said(entry: &crate::doc::engine::Entry) -> String {
         let Body::Provider(prompt) = &entry.body else {
             return String::new();
         };
@@ -464,11 +458,11 @@ mod tests {
         let states = states(&s);
         assert_eq!(
             states[1],
-            ride_std_conversation::State::Cut,
+            crate::doc::State::Cut,
             "the writing answer is cut"
         );
         assert!(
-            matches!(states.last().unwrap(), ride_std_conversation::State::Done),
+            matches!(states.last().unwrap(), crate::doc::State::Done),
             "a stop is noted as a record"
         );
     }
@@ -507,7 +501,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(action, RecoveryAction::ResumeAnswering);
-        assert_eq!(states(&s)[1], ride_std_conversation::State::Cut);
+        assert_eq!(states(&s)[1], crate::doc::State::Cut);
     }
 
     #[test]

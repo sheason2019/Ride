@@ -16,8 +16,8 @@ use crate::platform::wire::Failure;
 
 // The sync frames both ends of a conversation's link speak. View projections
 // belong to the client's native contract; the workspace only serves the data.
-pub use ride_std_conversation::frame::SyncFrame;
-pub use ride_std_conversation::status::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
+pub use crate::doc::frame::SyncFrame;
+pub use crate::doc::status::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
 
 use crate::server::response::{ServeError, ServerResponse};
 pub mod bundles;
@@ -610,7 +610,7 @@ impl PeerStream {
 
 /// The refusal a stream that cannot open answers with, as a frame.
 fn error_frame(failure: Failure) -> Result<String, serde_json::Error> {
-    serde_json::to_string(&ride_std_conversation::SyncFrame::Error { failure })
+    serde_json::to_string(&crate::doc::SyncFrame::Error { failure })
 }
 
 #[cfg(test)]

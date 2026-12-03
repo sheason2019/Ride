@@ -9,10 +9,10 @@ pub(crate) mod media;
 pub use crate::ride::std_workspace::ext::{AgentSelf, PersonaState};
 pub use bundle::ImportSummary;
 
+use crate::doc::config::RideConfig;
+use crate::doc::error::RideError;
 use crate::workspace::conversation::{AgentRuntime, Settings};
 use crate::workspace::store::Store;
-use ride_std_conversation::config::RideConfig;
-use ride_std_conversation::error::RideError;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};

@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::{ApiError, Failure};
 
-pub use ride_std_conversation::wire::MAX_SOCKET_FRAME_BYTES;
+pub use crate::protocol::wire::MAX_SOCKET_FRAME_BYTES;
 
 /// One stream of endpoint events, as every domain reads it.
 pub type SseStream<T> = BoxStream<'static, Result<T, ApiError>>;
@@ -56,7 +56,7 @@ struct RpcPending {
     waiters: Mutex<
         std::collections::HashMap<
             String,
-            tokio::sync::oneshot::Sender<ride_std_conversation::wire::RpcResponse>,
+            tokio::sync::oneshot::Sender<crate::protocol::wire::RpcResponse>,
         >,
     >,
     /// The refusal the host's transport last gave a write — a daemon's 401
@@ -78,7 +78,7 @@ impl Session {
         let rpc = Arc::new(RpcPending::default());
         let pending = rpc.clone();
         drop(wit_bindgen::rt::async_support::spawn_local(async move {
-            use ride_std_conversation::wire::{RPC_CHANNEL, RpcResponse};
+            use crate::protocol::wire::{RPC_CHANNEL, RpcResponse};
             let mut answers = crate::network::read(RPC_CHANNEL);
             // The link coming back is what un-refuses this session: a refusal
             // that a working link mends — anything but the gate's own
@@ -106,14 +106,14 @@ impl Session {
                         continue;
                     }
                 };
-                if let Ok(ride_std_conversation::SyncFrame::Error { failure }) =
-                    serde_json::from_str::<ride_std_conversation::SyncFrame>(&text)
+                if let Ok(crate::protocol::wire::SyncFrame::Error { failure }) =
+                    serde_json::from_str::<crate::protocol::wire::SyncFrame>(&text)
                 {
                     // A goodbye is the transport's, not the daemon's: what was
                     // asked of that link fails, but the door is not shut — the
                     // next ask goes out on the next link as if nothing had
                     // been refused.
-                    let dropped = failure.code == ride_std_conversation::wire::LINK_GONE_FAILURE;
+                    let dropped = failure.code == crate::protocol::wire::LINK_GONE_FAILURE;
                     if !dropped {
                         *pending.refused.lock().unwrap_or_else(|e| e.into_inner()) =
                             Some(failure.clone());
@@ -123,11 +123,11 @@ impl Session {
                         let body = serde_json::json!({ "error": failure })
                             .to_string()
                             .into_bytes();
-                        let _ = tx.send(ride_std_conversation::wire::RpcResponse {
+                        let _ = tx.send(crate::protocol::wire::RpcResponse {
                             id: String::new(),
                             status: failure.status.unwrap_or(503),
                             headers: Vec::new(),
-                            body: ride_std_conversation::wire::encode_bytes(&body),
+                            body: crate::protocol::wire::encode_bytes(&body),
                         });
                     }
                     continue;
@@ -170,7 +170,7 @@ impl Session {
         headers: &[(String, String)],
         body: Option<Vec<u8>>,
     ) -> Result<(u16, Vec<u8>), ApiError> {
-        use ride_std_conversation::wire::{RPC_CHANNEL, RpcRequest, decode_bytes, encode_bytes};
+        use crate::protocol::wire::{RPC_CHANNEL, RpcRequest, decode_bytes, encode_bytes};
         let id = Uuid::new_v4().to_string();
         let request = RpcRequest {
             id,

@@ -10,16 +10,78 @@
 
 use super::cancel::CancelReason;
 use crate::ride::std_agent::agent::{AgentCompactOutcome, AgentCompactRequest, AgentFold};
-use futures::{FutureExt, StreamExt};
-use ride_std_conversation::engine::{
-    Body, Compaction, Entry, estimate_block_tokens, estimate_prompt_tokens, estimate_text_tokens,
-    render,
-};
-use ride_std_conversation::wit::ride::std_provider::types::{
+use crate::ride::std_provider::types::{
     ContentBlock, FinishReason, Prompt, PromptDelta, Role, ToolResultBlock, ToolSpec, Usage,
 };
-use std::sync::OnceLock;
+use futures::{FutureExt, StreamExt};
 use tokio::sync::watch;
+
+/// What wraps a summary on its way to the model: the words that say the
+/// summary is the context before this conversation, not a fresh instruction.
+const COMPACTION_WRAP_HEAD: &str = "以下是此前对话的上下文压缩交接记录（并非用户刚刚发出的新指令）。后续消息为紧接其后的原始对话或新输入；请在此基础上无缝延续当前工作，不要重复执行已完成事项。\n\n<compaction_summary>\n";
+const COMPACTION_WRAP_TAIL: &str = "\n</compaction_summary>";
+
+/// What one image costs, whatever it holds: a reference names a file far
+/// heavier than the name of it.
+const IMAGE_ESTIMATE_TOKENS: u64 = 1_024;
+
+fn wrap_summary(content: &[ContentBlock]) -> Prompt {
+    let mut wrapped = Vec::with_capacity(content.len() + 2);
+    wrapped.push(ContentBlock::Text(COMPACTION_WRAP_HEAD.to_string()));
+    wrapped.extend(content.iter().cloned());
+    wrapped.push(ContentBlock::Text(COMPACTION_WRAP_TAIL.to_string()));
+    Prompt::new(Role::User, wrapped)
+}
+
+/// ASCII is about four bytes a token; non-ASCII text (Chinese, emoji) about
+/// two, because a UTF-8 character is several bytes and often one token.
+fn estimate_text_tokens(text: &str) -> u64 {
+    let ascii = text.bytes().filter(u8::is_ascii).count() as u64;
+    let non_ascii = text.len() as u64 - ascii;
+    ascii.div_ceil(4) + non_ascii.div_ceil(2)
+}
+
+fn estimate_block_tokens(block: &ContentBlock) -> u64 {
+    match block {
+        ContentBlock::Text(text) => estimate_text_tokens(text),
+        ContentBlock::Thinking(thinking) => {
+            estimate_text_tokens(&thinking.text)
+                + thinking
+                    .signature
+                    .as_deref()
+                    .map_or(0, estimate_text_tokens)
+        }
+        ContentBlock::ToolCall(call) => {
+            estimate_text_tokens(&call.id)
+                + estimate_text_tokens(&call.name)
+                + estimate_text_tokens(&call.input_json)
+        }
+        ContentBlock::ToolResult(result) => {
+            estimate_text_tokens(&result.tool_use_id)
+                + estimate_text_tokens(&result.name)
+                + result
+                    .content
+                    .iter()
+                    .map(|item| match item {
+                        ToolResultBlock::Text(text) => estimate_text_tokens(text),
+                        ToolResultBlock::Image(_) => IMAGE_ESTIMATE_TOKENS,
+                    })
+                    .sum::<u64>()
+        }
+        ContentBlock::Image(_) => IMAGE_ESTIMATE_TOKENS,
+    }
+}
+
+fn estimate_prompt_tokens(prompt: &Prompt) -> u64 {
+    let extra_tokens = prompt.extra_json.as_deref().map_or(0, estimate_text_tokens);
+    prompt
+        .content
+        .iter()
+        .map(estimate_block_tokens)
+        .sum::<u64>()
+        + extra_tokens
+        + 4
+}
 
 /// What folding a run's list in place produced.
 pub(crate) struct Folded {
@@ -83,13 +145,7 @@ fn refolded(
     summary: &[ContentBlock],
     kept_from: Option<usize>,
 ) -> Vec<Prompt> {
-    system.push(
-        render(&Entry::new(Body::Compaction(Compaction {
-            content: summary.to_vec(),
-            kept_from: None,
-        })))
-        .expect("a compaction always renders"),
-    );
+    system.push(wrap_summary(summary));
     if let Some(at) = kept_from {
         system.extend_from_slice(&history[at..]);
     }
@@ -124,23 +180,10 @@ struct Turn {
     substantive: bool,
 }
 
-/// The sentence the engine wraps every summary in, read from the library so
-/// the two cannot drift. A summary is a user turn that opens with it.
+/// A summary is a user turn that opens with the compaction wrapper heading.
 fn is_summary(prompt: &Prompt) -> bool {
-    static HEAD: OnceLock<String> = OnceLock::new();
-    let head = HEAD.get_or_init(|| {
-        let rendered = render(&Entry::new(Body::Compaction(Compaction {
-            content: Vec::new(),
-            kept_from: None,
-        })))
-        .expect("an empty compaction still renders");
-        match rendered.content.first() {
-            Some(ContentBlock::Text(text)) => text.clone(),
-            _ => panic!("a compaction opens with a text block"),
-        }
-    });
     prompt.role == Role::User
-        && matches!(prompt.content.first(), Some(ContentBlock::Text(text)) if text == head)
+        && matches!(prompt.content.first(), Some(ContentBlock::Text(text)) if text == COMPACTION_WRAP_HEAD)
 }
 
 /// Group the history into atomic turns. The packing groups and the tail policy
@@ -835,9 +878,7 @@ fn cut_result_blocks(blocks: &mut [ToolResultBlock], each: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_std_conversation::wit::ride::std_provider::types::{
-        ImageSource, Thinking, ToolCall, ToolResult,
-    };
+    use crate::ride::std_provider::types::{ImageSource, Thinking, ToolCall, ToolResult};
 
     fn text(role: Role, body: &str) -> Prompt {
         Prompt::new(role, vec![ContentBlock::Text(body.into())])
@@ -851,7 +892,8 @@ mod tests {
                 name: "bash".into(),
                 content: vec![ToolResultBlock::Text("x".repeat(chars))],
                 is_error: false,
-                ..ToolResult::empty()
+                started_at: None,
+                ended_at: None,
             })],
         )
     }
@@ -1121,11 +1163,7 @@ mod tests {
 
     #[test]
     fn a_summary_is_not_a_substantive_prefix() {
-        let summary = render(&Entry::new(Body::Compaction(Compaction {
-            content: Vec::new(),
-            kept_from: None,
-        })))
-        .expect("a summary renders");
+        let summary = wrap_summary(&[]);
         assert!(is_summary(&summary));
         let history = vec![summary, text(Role::User, "a fresh question")];
         assert!(!is_summary(&history[1]));
@@ -1152,11 +1190,7 @@ mod tests {
         assert_eq!(folded[0], system);
         assert_eq!(
             folded[1],
-            render(&Entry::new(Body::Compaction(Compaction {
-                content: summary.clone(),
-                kept_from: None,
-            })))
-            .expect("a compaction renders"),
+            wrap_summary(&summary),
             "the summary is exactly what the document renders"
         );
         assert_eq!(folded[2], history[1]);
@@ -1177,11 +1211,29 @@ mod tests {
         assert_eq!(folded[0], text(Role::System, "system"));
         assert_eq!(
             folded[1],
-            render(&Entry::new(Body::Compaction(Compaction {
-                content: vec![ContentBlock::Text("hand-off".into())],
-                kept_from: None,
-            })))
-            .expect("a compaction renders")
+            wrap_summary(&[ContentBlock::Text("hand-off".into())])
         );
+    }
+
+    #[test]
+    fn text_tokens_weigh_ascii_and_chinese() {
+        assert_eq!(estimate_text_tokens("abcd"), 1);
+        assert_eq!(estimate_text_tokens("中文"), 3);
+        assert_eq!(estimate_text_tokens(""), 0);
+        let mixed = estimate_text_tokens("hello 世界");
+        assert!(mixed > 0 && mixed < 10, "{mixed} tokens");
+    }
+
+    #[test]
+    fn thinking_tokens_include_the_signature() {
+        let bare = ContentBlock::Thinking(Thinking {
+            text: "想".into(),
+            signature: None,
+        });
+        let signed = ContentBlock::Thinking(Thinking {
+            text: "想".into(),
+            signature: Some("c2ln".into()),
+        });
+        assert!(estimate_block_tokens(&signed) > estimate_block_tokens(&bare));
     }
 }

@@ -85,10 +85,9 @@ done
 # duplicate is exactly the smallest thing worth stopping, and a tolerance of 3
 # let it through.
 #
-# Every crate a wasm module compiles from is scanned, `ride-std-conversation`
-# included: it is a plain rlib, but it is where the modules' shared code lives,
-# so a duplicate that starts there is the one that spreads to several modules.
-# A shared rlib that used to be here has since been deleted.
+# Every crate a wasm module compiles from is scanned. Shared rlib crates
+# (`ride-std-core`, `ride-std-conversation`) have since been deleted so every
+# `ride-std-*` crate is an independent wasm module.
 #
 # Only when the tool is installed. `npm install -g jscpd` puts it on PATH; a
 # machine without it gates on everything else rather than refusing to commit.
@@ -98,7 +97,6 @@ if command -v jscpd >/dev/null 2>&1; then
             --baseline .jscpd-baseline.json --fail-on-new-clones 0 \
             --reporters console --no-tips \
             crates/ride-kernel/src \
-            crates/ride-std/ride-std-conversation/src \
             crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
             crates/ride-std/ride-std-instructions/src \
             crates/ride-modules/*/src crates/ride-std/ride-std-workspace/src \

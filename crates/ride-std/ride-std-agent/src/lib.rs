@@ -24,12 +24,12 @@ mod cancel;
 mod compact;
 mod instructions;
 mod runner;
+mod types_ext;
 mod wire;
 
 wit_bindgen::generate!({
     path: "wit",
     world: "ride:std-agent/agent-guest@0.1.0",
-    with: { "ride:std-provider/types@0.1.0": ride_std_conversation::wit::ride::std_provider::types },
     generate_all,
     generate_unused_types: true,
     additional_derives: [

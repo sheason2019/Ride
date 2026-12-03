@@ -8,9 +8,7 @@ mod sub_agent;
 mod sub_agents;
 
 use crate::ride::std_agent::agent::ToolExecuteFrame;
-use ride_std_conversation::wit::ride::std_provider::types::{
-    ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
-};
+use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 
 /// The four tools, offered to every agent but `report`, which only a sub-agent
 /// has a task to make about its parent.

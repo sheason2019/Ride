@@ -5,10 +5,9 @@ use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
 use crate::client::session::Session;
 use crate::client::session::SseStream;
+use crate::protocol::config::{RideConfig, RideConfigPatch, SettingsFile};
+use crate::protocol::wire::{Kept, content_path, media_route};
 use crate::view::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
-use ride_std_conversation::config::SettingsFile;
-use ride_std_conversation::config::{RideConfig, RideConfigPatch};
-use ride_std_conversation::wire::media_route;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -130,22 +129,18 @@ impl Media {
     pub async fn upload(&self, scope: &str, source: &std::path::Path) -> Result<String, ApiError> {
         let bytes = std::fs::read(source)
             .map_err(|err| ApiError::Other(format!("{}: {err}", source.display())))?;
-        let relative = ride_std_conversation::media::content_path(&bytes);
+        let relative = content_path(&bytes);
         let route = media_route(scope, &relative);
-        self.session
-            .post_bytes::<ride_std_conversation::wire::Kept>(&route, bytes)
-            .await?;
+        self.session.post_bytes::<Kept>(&route, bytes).await?;
         Ok(format!("asset:{relative}"))
     }
 
     /// Stage bytes already in memory. A shell uses this instead of writing a
     /// decoded attachment to a host temp file just to upload it.
     pub async fn upload_bytes(&self, scope: &str, bytes: Vec<u8>) -> Result<String, ApiError> {
-        let relative = ride_std_conversation::media::content_path(&bytes);
+        let relative = content_path(&bytes);
         let route = media_route(scope, &relative);
-        self.session
-            .post_bytes::<ride_std_conversation::wire::Kept>(&route, bytes)
-            .await?;
+        self.session.post_bytes::<Kept>(&route, bytes).await?;
         Ok(format!("asset:{relative}"))
     }
 

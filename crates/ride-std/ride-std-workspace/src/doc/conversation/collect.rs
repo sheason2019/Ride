@@ -1,20 +1,21 @@
-//! The tallies the document keeps beside the history: what the provider
-//! counted in all, and where a turn stands between takes.
+//! Tallies, run state, model config and crash-recovery breaker fields on the
+//! workspace conversation document.
 
 use super::*;
-use crate::error::RideError;
-use crate::status::Status;
-use crate::store::model::prompts;
+use crate::doc::error::RideError;
+use crate::doc::status::{Spent, Status};
+use crate::doc::store::model::prompts;
+use crate::ride::std_provider::types::Usage;
 use loro::LoroMap;
 
 impl Conversation {
-    pub fn spent(&self) -> crate::status::Spent {
+    pub fn spent(&self) -> Spent {
         let map = self.doc.get_map(SPENT);
         let count = |key: &str| match map.get(key) {
             Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(n))) => u64::try_from(n).ok(),
             _ => None,
         };
-        crate::status::Spent {
+        Spent {
             input_tokens: count("input_tokens"),
             output_tokens: count("output_tokens"),
             cache_read_tokens: count("cache_read_tokens"),
@@ -32,10 +33,7 @@ impl Conversation {
         }
     }
 
-    pub fn add_spent(
-        &self,
-        usage: crate::wit::ride::std_provider::types::Usage,
-    ) -> Result<(), RideError> {
+    pub fn add_spent(&self, usage: Usage) -> Result<(), RideError> {
         let map = self.doc.get_map(SPENT);
         fn add(map: &LoroMap, key: &str, count: Option<u32>) -> Result<(), RideError> {
             let Some(count) = count else {
@@ -95,8 +93,6 @@ impl Conversation {
             Status::Idle => "idle",
             Status::Answering => "answering",
             Status::Compacting => "compacting",
-            // A failure names a reason, which is a record's to carry: what the
-            // state says is that the run is not going on.
             Status::Interrupted | Status::Failed(_) => "interrupted",
         };
         let held = self.doc.get_map(STATE);
@@ -108,10 +104,6 @@ impl Conversation {
         Ok(())
     }
 
-    /// Counts one attempt at resuming the run the document left busy, and
-    /// says whether it may be made: `RECOVERY_MAX_ATTEMPTS` per
-    /// `RECOVERY_WINDOW_SECS`, so a run that kills the daemon it resumes in
-    /// stops being resumed instead of looping forever.
     pub fn record_recovery_attempt(&self, now_secs: i64) -> Result<bool, RideError> {
         let held = self.doc.get_map(STATE);
         let count = match held.get(RECOVERY_COUNT) {
@@ -136,8 +128,6 @@ impl Conversation {
         Ok(true)
     }
 
-    /// Clears the attempts: the run came back to rest, or a person took the
-    /// conversation in hand, so the count is of a stretch that ended.
     pub fn reset_recovery_attempts(&self) -> Result<(), RideError> {
         let held = self.doc.get_map(STATE);
         let counted = [RECOVERY_COUNT, RECOVERY_WINDOW_AT]
@@ -158,8 +148,6 @@ impl Conversation {
 mod tests {
     use super::*;
 
-    /// A conversation with nothing in it: a document with no records, which
-    /// is all the breaker over it reads.
     fn empty() -> Conversation {
         Conversation::from_records(&[]).expect("a conversation")
     }
@@ -171,7 +159,6 @@ mod tests {
         assert!(conversation.record_recovery_attempt(1_001).unwrap());
         assert!(conversation.record_recovery_attempt(1_002).unwrap());
         assert!(!conversation.record_recovery_attempt(1_003).unwrap());
-        // A refused attempt counts nothing: the window keeps what it had.
         assert!(!conversation.record_recovery_attempt(1_004).unwrap());
     }
 

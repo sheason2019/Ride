@@ -1,9 +1,8 @@
-//! The head being written: what a run streams into the document while it
-//! answers, one increment at a time, until the record settles whole.
+//! The streaming draft head on the workspace conversation document.
 
 use super::*;
-use crate::error::RideError;
-use crate::wit::ride::std_provider::types::{ContentBlock, PromptDelta};
+use crate::doc::error::RideError;
+use crate::ride::std_provider::types::{ContentBlock, PromptDelta};
 use chrono::{DateTime, Utc};
 
 impl Conversation {
@@ -40,8 +39,6 @@ impl Conversation {
                 self.stream("thinking", &more.text, more.signature.as_deref())?
             }
             PromptDelta::ToolCallStop(call) => {
-                // The block the tokens went into ends here, and the call joins
-                // the content whole.
                 self.close_block()?;
                 let Some(map) = self.open_map() else {
                     return Ok(false);
@@ -90,8 +87,6 @@ impl Conversation {
             let Some(at) = at else {
                 continue;
             };
-            // The field belongs to the record itself: a moment is one value,
-            // and a reader takes it without walking anything.
             let held = string_at(&map, key);
             let now = at.to_rfc3339();
             if held.as_deref() == Some(now.as_str()) {

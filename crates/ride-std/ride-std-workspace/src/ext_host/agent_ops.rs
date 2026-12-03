@@ -71,7 +71,7 @@ pub async fn agent_ops(request: Vec<u8>) -> Result<Vec<u8>, String> {
             extra_json,
             notification,
         }) => {
-            let extra: ride_std_conversation::types_ext::Extra =
+            let extra: crate::doc::types_ext::Extra =
                 serde_json::from_str(&extra_json.unwrap_or_else(|| "{}".into())).map_err(fail)?;
             let id = workspace
                 .post(&agent_id, content, extra, notification)
@@ -129,9 +129,8 @@ async fn profile(workspace: &Arc<Ride>, request: AgentOpsRequest) -> Result<Opti
             relative,
             bytes,
         }) => {
-            let relative =
-                relative.unwrap_or_else(|| ride_std_conversation::media::content_path(&bytes));
-            if !ride_std_conversation::media::is_safe_relative(&relative) {
+            let relative = relative.unwrap_or_else(|| crate::doc::media::content_path(&bytes));
+            if !crate::doc::media::is_safe_relative(&relative) {
                 return Err("unsafe media path".to_string());
             }
             let owner = workspace.media_owner(&agent_id).await.map_err(fail)?;

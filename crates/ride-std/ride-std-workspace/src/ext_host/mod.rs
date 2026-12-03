@@ -170,17 +170,18 @@ pub async fn ext_http(request: &ExtHttpRequest) -> ExtHttpResponse {
 
 #[cfg(test)]
 mod tests {
-    use ride_std_conversation::config::{RideConfig, RideConfigPatch};
+    use crate::doc::config::{RideConfig, RideConfigPatch};
 
     #[test]
     fn a_config_patch_persists_one_namespace_without_touching_others() {
         let mut config = RideConfig::default();
         config
-            .set_extension("media", &serde_json::json!({"enabled": true}))
-            .expect("media writes");
-        config
-            .set_extension("sources", &serde_json::json!({"bot": {"enabled": true}}))
-            .expect("sources writes");
+            .extensions
+            .insert("media".into(), serde_json::json!({"enabled": true}));
+        config.extensions.insert(
+            "sources".into(),
+            serde_json::json!({"bot": {"enabled": true}}),
+        );
 
         let patch: RideConfigPatch = serde_json::from_value(serde_json::json!({
             "extensions": { "media": {"enabled": false, "flow": "draw"} }

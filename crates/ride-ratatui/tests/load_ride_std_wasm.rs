@@ -24,9 +24,6 @@ use futures::Stream;
 use futures::future::BoxFuture;
 use ride_kernel::wasm::ListenerInvocation;
 use ride_kernel::{Bus, BusModule, ModuleManifest, ModulePhase, WasmRuntime};
-use ride_std_conversation::wit::ride::std_provider::types::{
-    Base64Image, ContentBlock, ImageSource,
-};
 use serde_json::{Value, json};
 
 #[derive(Clone)]
@@ -144,12 +141,14 @@ impl BusModule for PolicyPatch {
                         .get("tool_name")
                         .and_then(Value::as_str)
                         .unwrap_or("");
-                    let picture = serde_json::to_string(&vec![ContentBlock::Image(
-                        ImageSource::Base64(Base64Image {
-                            media_type: "image/png".into(),
-                            data: PICTURE_BASE64.into(),
-                        }),
-                    )])
+                    let picture = serde_json::to_string(&json!([{
+                        "Image": {
+                            "Base64": {
+                                "media_type": "image/png",
+                                "data": PICTURE_BASE64,
+                            }
+                        }
+                    }]))
                     .unwrap_or_else(|_| "[]".into());
                     let outcome = if arguments.contains("FORBIDDEN") {
                         Some((tool_content("blocked by policy-patch"), true))

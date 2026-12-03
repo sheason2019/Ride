@@ -3,10 +3,8 @@
 //! now comes from the workspace that keeps the histories.
 
 use super::display;
+use crate::ride::std_provider::types::{ContentBlock, ToolDisplayStyle, ToolSpec};
 use crate::workspace::engine::{Body, Entry};
-use ride_std_conversation::wit::ride::std_provider::types::{
-    ContentBlock, ToolDisplayStyle, ToolSpec,
-};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -163,9 +161,7 @@ fn kept(entry: &Entry) -> String {
 }
 
 /// The prompt of a provider row, when the row holds one.
-fn prompt_of(
-    entry: &Entry,
-) -> Option<&ride_std_conversation::wit::ride::std_provider::types::Prompt> {
+fn prompt_of(entry: &Entry) -> Option<&crate::ride::std_provider::types::Prompt> {
     match &entry.body {
         Body::Provider(prompt) => Some(prompt),
         Body::Compaction(_) | Body::Notice(_) => None,
@@ -224,11 +220,11 @@ mod tests {
 
     #[test]
     fn a_listed_entry_reads_at_extra_and_preview_from_its_body() {
-        let mut extra = ride_std_conversation::types_ext::Extra::new();
+        let mut extra = crate::doc::types_ext::Extra::new();
         extra.insert("source".into(), serde_json::json!("web"));
         let entry = Entry::new(Body::Provider(
-            ride_std_conversation::wit::ride::std_provider::types::Prompt::with_extra(
-                ride_std_conversation::wit::ride::std_provider::types::Role::User,
+            crate::ride::std_provider::types::Prompt::with_extra(
+                crate::ride::std_provider::types::Role::User,
                 vec![ContentBlock::Text("look at this".into())],
                 extra,
             ),
