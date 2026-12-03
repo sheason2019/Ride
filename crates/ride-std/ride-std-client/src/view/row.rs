@@ -397,7 +397,7 @@ fn legacy(
     };
     let style = match name {
         "read" | "write" | "edit" => ToolDisplayStyle::Path,
-        "persona" | "audit" | "media" | "instructions" | "report" => ToolDisplayStyle::Prose,
+        "persona" | "audit" | "instructions" | "report" => ToolDisplayStyle::Prose,
         _ => ToolDisplayStyle::Code,
     };
     (

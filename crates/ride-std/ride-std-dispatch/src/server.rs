@@ -164,7 +164,7 @@ pub(crate) async fn execute(ctx: &Context) -> Result<(), String> {
         );
     }
     // Never claim a tool this module does not own: the rest of the onion has
-    // persona, sub-agent, sources and media tools to run.
+    // persona, sub-agent and sources tools to run.
     if !crate::CLAIMED.contains(&frame.tool_name.as_str()) {
         return ctx.next().await;
     }

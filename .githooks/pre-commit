@@ -58,7 +58,7 @@ fi
 for wasm_crate in \
     ride-std-agent ride-std-instructions ride-std-provider ride-std-workspace \
     ride-std-client ride-std-dispatch ride-mod-persona \
-    ride-mod-sources ride-mod-media; do
+    ride-mod-sources; do
     if ! out=$(cargo clippy -p "$wasm_crate" --target wasm32-wasip2 --tests \
             --message-format short -- -D warnings 2>&1); then
         printf '%s\n' "$out" | grep -E ': (error|warning)' | head -25 >&2
@@ -140,7 +140,7 @@ limit=1000
 slack=25
 frozen="crates/ride-ratatui/src/app.rs:1341
 crates/ride-flutter/rust/src/api.rs:1145
-crates/ride-flutter/lib/settings/settings_page.dart:1090"
+crates/ride-flutter/lib/settings/settings_page.dart:1025"
 
 production_lines() {
     total=$(wc -l <"$1")

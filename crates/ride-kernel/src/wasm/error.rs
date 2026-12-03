@@ -158,9 +158,9 @@ mod tests {
 
     #[test]
     fn a_trap_keeps_its_module_as_detail() {
-        let err = KernelError::trapped("ride-mod-media", "boom");
+        let err = KernelError::trapped("ride-mod-persona", "boom");
         assert_eq!(err.code(), "module_trapped");
-        assert_eq!(err.detail(), Some("ride-mod-media"));
+        assert_eq!(err.detail(), Some("ride-mod-persona"));
         assert_eq!(err.status(), Some(500));
         assert_eq!(err.reason(), "boom");
     }
@@ -180,7 +180,7 @@ mod tests {
                 KernelError::Unavailable("the chain is finished".into()),
                 "the chain is finished",
             ),
-            (KernelError::trapped("ride-mod-media", "boom"), "boom"),
+            (KernelError::trapped("ride-mod-persona", "boom"), "boom"),
         ];
         for (error, expected) in cases {
             assert_eq!(error.reason(), expected);

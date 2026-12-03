@@ -296,17 +296,17 @@ mod tests {
     #[test]
     fn the_identity_leads_and_priority_orders_the_rest() {
         let sections = vec![
-            section("media-vision", 80, "media's words"),
+            section("extra", 80, "extra's words"),
             section("persona", 10, "persona's words"),
             section("machines", 60, "machines' words"),
         ];
         let (ordered, prompt) = finish_with(sections, None, None);
         let ids: Vec<_> = ordered.iter().map(|item| item.id.as_str()).collect();
-        assert_eq!(ids, ["ride", "persona", "machines", "media-vision"]);
+        assert_eq!(ids, ["ride", "persona", "machines", "extra"]);
         assert_eq!(
             prompt,
             format!(
-                "{}\n\npersona's words\n\nmachines' words\n\nmedia's words",
+                "{}\n\npersona's words\n\nmachines' words\n\nextra's words",
                 IDENTITY
             )
         );

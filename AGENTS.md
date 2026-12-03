@@ -43,7 +43,7 @@
 - **Commit Message 规范**：使用**全小写、英文祈使句**，一句话说明用户可见的变化或代码简化的事实（例如：`fold waiting state into conversation doc`、`lazily decode and render chat rows by viewport index`）。
 - **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，它跑的不是「能不能编译」，而是「这份代码配不配 commit」：
   1. `cargo clippy --tests -- -D warnings`（native crates）
-  2. 九个 wasm crate 各 `cargo clippy -p <crate> --target wasm32-wasip2 --tests -- -D warnings`
+  2. 八个 wasm crate 各 `cargo clippy -p <crate> --target wasm32-wasip2 --tests -- -D warnings`
      （`ride-std-agent` / `ride-std-provider` / `ride-std-workspace` / `ride-std-dispatch` / `ride-std-client` 等）
   3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 `crates/ride-std/ride-std-*/src`）
   4. 文件生产行数 ≤ 1000（超标存量文件冻结，只准缩）
@@ -53,7 +53,7 @@
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
   只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。门禁在本仓库实测过**零误拦**（干净树 exit 0，热缓存约 5 秒），所以「它挡了我」不是跳过它的理由，是修代码的理由。
 - **内核不含引擎，bundle 全走磁盘**：仓库里没有 `build.rs`，`ride-kernel` 零内嵌 wasm；它启动时从
-  `<home>/bundles/<name>/code/` 扫描并挂载已启用的 bundle。构建 9 个 wasm 用
+  `<home>/bundles/<name>/code/` 扫描并挂载已启用的 bundle。构建 8 个 wasm 用
   `cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider -p ride-std-workspace -p ride-std-client -p ride-std-dispatch --target wasm32-wasip2`，
   开发和集成测试用 `RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release` 指向那个输出目录（先把 `crates/ride-std/bundle.json` 拷进去，见 `BUILD.md` §1）；
   没有这个变量时只加载 home 里安装的 bundle，不回退到 `target/`。

@@ -155,8 +155,7 @@ class AppLocalizationsZh extends AppLocalizations {
       '导出的文件包含 API Key、MCP Token 等敏感凭据，请妥善保管，避免泄露或对外共享。';
 
   @override
-  String get settingsImportConfirm =>
-      '导入会用文件中的模型、媒体和 MCP 服务替换这台 daemon 的配置，继续？';
+  String get settingsImportConfirm => '导入会用文件中的模型和 MCP 服务替换这台 daemon 的配置，继续？';
 
   @override
   String get deleteStory => '删除故事';
@@ -318,15 +317,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get toolReferenceViewing => '正在查看图片';
 
   @override
-  String get toolMediaRead => '读取了媒体设置';
-
-  @override
-  String get toolMediaReading => '正在读取媒体设置';
-
-  @override
-  String get toolMediaUpdated => '更新了媒体设置';
-
-  @override
   String get toolPersonaUpdating => '正在更新人设';
 
   @override
@@ -343,9 +333,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get toolAuditing => '正在审计历史';
-
-  @override
-  String get toolMediaUpdating => '正在更新媒体设置';
 
   @override
   String get toolSourcesRead => '读取了信息源';
@@ -693,18 +680,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deleteSaveBody => '这个存档的角色表、日志和对话会被删除，且无法恢复；Story 与剧本保留。';
 
   @override
-  String get media => '媒体生成';
-
-  @override
-  String get mediaOn => '已开启图片生成';
-
-  @override
-  String get mediaOff => '未开启图片生成';
-
-  @override
-  String get mediaFlow => '生成流程';
-
-  @override
   String get storyDescription => '剧本与大纲';
 
   @override
@@ -853,19 +828,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get languageChinese => '中文';
-
-  @override
-  String get mediaSettingsDescription =>
-      '为 Agent 配置一套媒体生成流程；当你在对话中要求生成图片或其他媒体时，它们会按这里执行。';
-
-  @override
-  String get mediaSettingsNote => 'Agent 和故事会在你要求生成媒体时读取这里；这是工作区唯一的媒体设置。';
-
-  @override
-  String get mediaFlowHint => '命令或端点、模型、输出路径，以及生成结果如何导入…';
-
-  @override
-  String get mediaFlowRequired => '开启媒体生成前必须填写流程。';
 
   @override
   String get models => '模型';
@@ -1085,11 +1047,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get storyAdvancing => '故事推进';
-
-  @override
-  String mediaFlowTooLong(int max) {
-    return '媒体生成流程最多 $max 个字符';
-  }
 
   @override
   String backgroundTasks(int count) {

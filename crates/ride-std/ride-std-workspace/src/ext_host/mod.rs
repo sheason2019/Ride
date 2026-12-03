@@ -177,20 +177,20 @@ mod tests {
         let mut config = RideConfig::default();
         config
             .extensions
-            .insert("media".into(), serde_json::json!({"enabled": true}));
+            .insert("persona".into(), serde_json::json!({"enabled": true}));
         config.extensions.insert(
             "sources".into(),
             serde_json::json!({"bot": {"enabled": true}}),
         );
 
         let patch: RideConfigPatch = serde_json::from_value(serde_json::json!({
-            "extensions": { "media": {"enabled": false, "flow": "draw"} }
+            "extensions": { "persona": {"enabled": false, "flow": "draw"} }
         }))
         .expect("a patch parses");
         patch.apply(&mut config);
 
         assert_eq!(
-            config.extensions.get("media"),
+            config.extensions.get("persona"),
             Some(&serde_json::json!({"enabled": false, "flow": "draw"}))
         );
         assert!(
@@ -199,11 +199,11 @@ mod tests {
         );
 
         let delete: RideConfigPatch = serde_json::from_value(serde_json::json!({
-            "extensions": { "media": null }
+            "extensions": { "persona": null }
         }))
         .expect("a delete parses");
         delete.apply(&mut config);
-        assert!(!config.extensions.contains_key("media"));
+        assert!(!config.extensions.contains_key("persona"));
         let bytes = serde_json::to_vec(&config).expect("config serializes");
         let reread: RideConfig = serde_json::from_slice(&bytes).expect("config round trips");
         assert_eq!(reread.extensions, config.extensions);

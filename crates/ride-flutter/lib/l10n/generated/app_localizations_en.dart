@@ -158,7 +158,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsImportConfirm =>
-      'Importing replaces this daemon\'s models, media and sources with the file\'s. Continue?';
+      'Importing replaces this daemon\'s models and sources with the file\'s. Continue?';
 
   @override
   String get deleteStory => 'Delete Story';
@@ -323,15 +323,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get toolReferenceViewing => 'Viewing an image';
 
   @override
-  String get toolMediaRead => 'Read the media settings';
-
-  @override
-  String get toolMediaReading => 'Reading the media settings';
-
-  @override
-  String get toolMediaUpdated => 'Updated the media settings';
-
-  @override
   String get toolPersonaUpdating => 'Updating persona';
 
   @override
@@ -348,9 +339,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get toolAuditing => 'Auditing the history';
-
-  @override
-  String get toolMediaUpdating => 'Updating the media settings';
 
   @override
   String get toolSourcesRead => 'Read input sources';
@@ -710,18 +698,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'Its cast, logs, and conversation are removed, and this cannot be undone. The Story and its script stay.';
 
   @override
-  String get media => 'Media';
-
-  @override
-  String get mediaOn => 'Image generation is on';
-
-  @override
-  String get mediaOff => 'Image generation is off';
-
-  @override
-  String get mediaFlow => 'Media flow';
-
-  @override
   String get storyDescription => 'Script & outline';
 
   @override
@@ -876,21 +852,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get languageChinese => '中文';
-
-  @override
-  String get mediaSettingsDescription =>
-      'Give agents a media generation flow they can use when you ask for images or other media.';
-
-  @override
-  String get mediaSettingsNote =>
-      'Agents and Stories read this when you ask for media. It is the workspace\'s only media setting.';
-
-  @override
-  String get mediaFlowHint =>
-      'Commands or endpoint, model, output path, and how to import the result…';
-
-  @override
-  String get mediaFlowRequired => 'Media generation needs a flow.';
 
   @override
   String get models => 'Models';
@@ -1113,11 +1074,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get storyAdvancing => 'Story moves on';
-
-  @override
-  String mediaFlowTooLong(int max) {
-    return 'The media flow is at most $max characters';
-  }
 
   @override
   String backgroundTasks(int count) {

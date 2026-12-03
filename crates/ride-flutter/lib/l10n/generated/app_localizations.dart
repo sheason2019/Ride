@@ -377,7 +377,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsImportConfirm.
   ///
   /// In en, this message translates to:
-  /// **'Importing replaces this daemon\'s models, media and sources with the file\'s. Continue?'**
+  /// **'Importing replaces this daemon\'s models and sources with the file\'s. Continue?'**
   String get settingsImportConfirm;
 
   /// No description provided for @deleteStory.
@@ -686,24 +686,6 @@ abstract class AppLocalizations {
   /// **'Viewing an image'**
   String get toolReferenceViewing;
 
-  /// No description provided for @toolMediaRead.
-  ///
-  /// In en, this message translates to:
-  /// **'Read the media settings'**
-  String get toolMediaRead;
-
-  /// No description provided for @toolMediaReading.
-  ///
-  /// In en, this message translates to:
-  /// **'Reading the media settings'**
-  String get toolMediaReading;
-
-  /// No description provided for @toolMediaUpdated.
-  ///
-  /// In en, this message translates to:
-  /// **'Updated the media settings'**
-  String get toolMediaUpdated;
-
   /// No description provided for @toolPersonaUpdating.
   ///
   /// In en, this message translates to:
@@ -739,12 +721,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Auditing the history'**
   String get toolAuditing;
-
-  /// No description provided for @toolMediaUpdating.
-  ///
-  /// In en, this message translates to:
-  /// **'Updating the media settings'**
-  String get toolMediaUpdating;
 
   /// No description provided for @toolSourcesRead.
   ///
@@ -1388,30 +1364,6 @@ abstract class AppLocalizations {
   /// **'Its cast, logs, and conversation are removed, and this cannot be undone. The Story and its script stay.'**
   String get deleteSaveBody;
 
-  /// No description provided for @media.
-  ///
-  /// In en, this message translates to:
-  /// **'Media'**
-  String get media;
-
-  /// No description provided for @mediaOn.
-  ///
-  /// In en, this message translates to:
-  /// **'Image generation is on'**
-  String get mediaOn;
-
-  /// No description provided for @mediaOff.
-  ///
-  /// In en, this message translates to:
-  /// **'Image generation is off'**
-  String get mediaOff;
-
-  /// No description provided for @mediaFlow.
-  ///
-  /// In en, this message translates to:
-  /// **'Media flow'**
-  String get mediaFlow;
-
   /// No description provided for @storyDescription.
   ///
   /// In en, this message translates to:
@@ -1711,30 +1663,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'中文'**
   String get languageChinese;
-
-  /// No description provided for @mediaSettingsDescription.
-  ///
-  /// In en, this message translates to:
-  /// **'Give agents a media generation flow they can use when you ask for images or other media.'**
-  String get mediaSettingsDescription;
-
-  /// No description provided for @mediaSettingsNote.
-  ///
-  /// In en, this message translates to:
-  /// **'Agents and Stories read this when you ask for media. It is the workspace\'s only media setting.'**
-  String get mediaSettingsNote;
-
-  /// No description provided for @mediaFlowHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Commands or endpoint, model, output path, and how to import the result…'**
-  String get mediaFlowHint;
-
-  /// No description provided for @mediaFlowRequired.
-  ///
-  /// In en, this message translates to:
-  /// **'Media generation needs a flow.'**
-  String get mediaFlowRequired;
 
   /// No description provided for @models.
   ///
@@ -2083,12 +2011,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Story moves on'**
   String get storyAdvancing;
-
-  /// No description provided for @mediaFlowTooLong.
-  ///
-  /// In en, this message translates to:
-  /// **'The media flow is at most {max} characters'**
-  String mediaFlowTooLong(int max);
 
   /// No description provided for @backgroundTasks.
   ///

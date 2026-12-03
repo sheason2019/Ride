@@ -1,11 +1,11 @@
 //! A tool's guidance travels with the tool, so an agent is taught only the
-//! tools it is offered. A paragraph about `media` in a sub-agent's system
-//! prompt teaches a tool that sub-agent does not have; a paragraph about
+//! tools it is offered. A paragraph about a tool in a sub-agent's system
+//! prompt teaches something that sub-agent does not have; a paragraph about
 //! `audit` or `sub_agent` in every prompt teaches a tool everyone happens to
 //! share. The real proof is the provider's first request: read the system
-//! message and the tool catalogue a live daemon actually sent, with only the
-//! media bundle installed, and check that the headings are gone from the
-//! prompt and the sentences live in the three tools' own descriptions.
+//! message and the tool catalogue a live daemon actually sent, with no
+//! optional bundle installed, and check that the headings are gone from the
+//! prompt and the sentences live in the built-in tools' own descriptions.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -24,9 +24,6 @@ use ride_ratatui::engine::DaemonClient;
 use serde_json::{Value, json};
 
 mod common;
-
-#[path = "common/bundles.rs"]
-mod bundles;
 
 /// How long the test waits for the run to settle.
 const WAIT: Duration = Duration::from_secs(30);
@@ -109,7 +106,6 @@ fn description<'a>(tools: &'a [(String, String)], name: &str) -> &'a str {
 #[tokio::test]
 async fn a_tools_carry_their_own_guidance() {
     let home = tempfile::tempdir().unwrap();
-    bundles::install_bundles(home.path(), &["ride-mod-media"]);
 
     let stub = Stub::default();
     let app = Router::new()
@@ -178,7 +174,7 @@ async fn a_tools_carry_their_own_guidance() {
         system.contains("你是 Ride 中的一个智能体"),
         "the agent's identity stays in the system prompt: {system}"
     );
-    for heading in ["## 子 agent 与任务", "## 历史与审计", "## 工作区媒体"] {
+    for heading in ["## 子 agent 与任务", "## 历史与审计"] {
         assert!(
             !system.contains(heading),
             "`{heading}` is not taught to every agent: {system}"
@@ -204,15 +200,5 @@ async fn a_tools_carry_their_own_guidance() {
     assert!(
         audit.contains("先用 `sub_agents` 看状态，再用 `audit` 查它到底做了什么"),
         "audit explains a stuck sub-agent: {audit}"
-    );
-
-    let media = description(&tools, "media");
-    assert!(
-        media.contains("没有资产导入工具"),
-        "media says there is no import tool: {media}"
-    );
-    assert!(
-        media.contains("不要直接编辑 `config.json`"),
-        "media says not to edit config.json: {media}"
     );
 }

@@ -67,7 +67,7 @@
   "settingsExport": "Export settings",
   "settingsImport": "Import settings",
   "settingsSensitiveWarning": "The exported file contains sensitive credentials, including API keys. Store it securely and do not share it.",
-  "settingsImportConfirm": "Importing replaces this daemon's models, media and sources with the file's. Continue?",
+  "settingsImportConfirm": "Importing replaces this daemon's models and sources with the file's. Continue?",
   "deleteStory": "Delete Story",
   "deleteStoryTitle": "Delete {name}?",
   "@deleteStoryTitle": {
@@ -141,16 +141,12 @@
   "toolInstructionsReading": "Reading instructions",
   "toolReferenceViewed": "Viewed an image",
   "toolReferenceViewing": "Viewing an image",
-  "toolMediaRead": "Read the media settings",
-  "toolMediaReading": "Reading the media settings",
-  "toolMediaUpdated": "Updated the media settings",
   "toolPersonaUpdating": "Updating persona",
   "toolPersonaUpdated": "Persona updated",
   "toolPersonaReading": "Reading persona",
   "toolPersonaRead": "Read persona",
   "toolAudited": "Audited the history",
   "toolAuditing": "Auditing the history",
-  "toolMediaUpdating": "Updating the media settings",
   "toolSourcesRead": "Read input sources",
   "toolSourcesReading": "Reading input sources",
   "toolSourcesUpdated": "Updated input sources",
@@ -348,10 +344,6 @@
   "deleteSave": "Delete save",
   "deleteSaveTitle": "Delete this save?",
   "deleteSaveBody": "Its cast, logs, and conversation are removed, and this cannot be undone. The Story and its script stay.",
-  "media": "Media",
-  "mediaOn": "Image generation is on",
-  "mediaOff": "Image generation is off",
-  "mediaFlow": "Media flow",
   "storyDescription": "Script & outline",
   "notChosen": "not chosen",
   "storyProfile": "Story profile",
@@ -402,10 +394,6 @@
   "languageDescription": "Follow the system language or choose one for Ride.",
   "languageEnglish": "English",
   "languageChinese": "中文",
-  "mediaSettingsDescription": "Give agents a media generation flow they can use when you ask for images or other media.",
-  "mediaSettingsNote": "Agents and Stories read this when you ask for media. It is the workspace's only media setting.",
-  "mediaFlowHint": "Commands or endpoint, model, output path, and how to import the result…",
-  "mediaFlowRequired": "Media generation needs a flow.",
   "models": "Models",
   "modelsDescription": "Configure model providers and the models agents in this workspace can run.",
   "addProvider": "+ Add provider",
@@ -619,14 +607,6 @@
     }
   },
   "storyAdvancing": "Story moves on",
-  "mediaFlowTooLong": "The media flow is at most {max} characters",
-  "@mediaFlowTooLong": {
-    "placeholders": {
-      "max": {
-        "type": "int"
-      }
-    }
-  },
   "backgroundTasks": "Background tasks {count}",
   "@backgroundTasks": {
     "placeholders": {

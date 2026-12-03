@@ -203,7 +203,7 @@ done
 走 `crates/ride-ratatui/tests` 下的端到端测试，由内核当宿主；那些测试用的是 TUI
 自己的引擎客户端。
 
-其中调用了住在可选 bundle 里的工具的测试（media、sources、persona 的工具），会把自己
+其中调用了住在可选 bundle 里的工具的测试（sources、persona 的工具），会把自己
 用到的 bundle 装进测试用的 home（`crates/ride-ratatui/tests/common/bundles.rs`），wasm 取自
 `RIDE_BUNDLE_DIR`。`instructions`、子 agent 的四个工具、以及 `bash` 与文件工具（`ride-std-dispatch`
 的 server 与 client 两个模块，连 `machines` 列表）都属于 ride-std bundle 自己，不需要装 bundle。
@@ -211,7 +211,7 @@ done
 
 ```sh
 cargo build --release -p ride-mod-sources \
-    -p ride-mod-media -p ride-mod-persona --target wasm32-wasip2
+    -p ride-mod-persona --target wasm32-wasip2
 ```
 
 **实测**（macOS arm64，在 ① 之后逐个编）：sources 6s，其余各 2s 左右。
@@ -272,7 +272,7 @@ dispatch 行为 Windows x86_64；release，`wasm32-wasip2`）：
 5.28 MiB vs 3.57 MiB（**+1.71 MiB**）。原因是每个模块各自链接一份共享词汇（`serde`、`loro`、
 `ride-std-core` 的 DTO、`wit-bindgen` 的胶水），wasm 链接器没有跨模块去重。
 这是**用体积换隔离**：一个模块可以独立重建、独立替换、崩溃不带走别人，
-9 个 wasm 由磁盘分发，不进入原生产物体积。
+8 个 wasm 由磁盘分发，不进入原生产物体积。
 若要压回去，唯一诚实的办法是把共享词汇抽成「以另一个组件导入」的形态，
 那是下一次拆分的事，不在本次范围内。
 

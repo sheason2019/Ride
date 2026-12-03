@@ -4,8 +4,8 @@
 
 use crate::ride::kernel::ride_network_host::Context;
 use crate::ride::std_workspace::ext::{
-    AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, MediaStoreOp, PostToAgentOp,
-    ReadHistoryPageOp, WatchSubAgentOp,
+    AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, PostToAgentOp, ReadHistoryPageOp,
+    WatchSubAgentOp,
 };
 use crate::workspace::store::AGENT;
 use crate::workspace::store::model::agents::Model as AgentRow;
@@ -42,10 +42,9 @@ pub async fn agent_ops(request: Vec<u8>) -> Result<Vec<u8>, String> {
         serde_json::from_slice(&request).map_err(|err| err.to_string())?;
     let workspace = crate::server::workspace().map_err(|err| err.message)?;
     let value = match request {
-        AgentOpsRequest::MediaRoot(_)
-        | AgentOpsRequest::MediaStore(_)
-        | AgentOpsRequest::AgentProfileGet(_)
-        | AgentOpsRequest::AgentProfileSet(_) => profile(&workspace, request).await?,
+        AgentOpsRequest::AgentProfileGet(_) | AgentOpsRequest::AgentProfileSet(_) => {
+            profile(&workspace, request).await?
+        }
         AgentOpsRequest::ReadHistoryPage(ReadHistoryPageOp {
             agent_id,
             before,
@@ -119,27 +118,6 @@ pub async fn agent_ops(request: Vec<u8>) -> Result<Vec<u8>, String> {
 
 async fn profile(workspace: &Arc<Ride>, request: AgentOpsRequest) -> Result<Option<Value>, String> {
     match request {
-        AgentOpsRequest::MediaRoot(agent_id) => {
-            let owner = workspace.media_owner(&agent_id).await.map_err(fail)?;
-            let root = workspace.media_dir(&owner).await.map_err(fail)?;
-            Ok(Some(json!({ "root": root.display().to_string() })))
-        }
-        AgentOpsRequest::MediaStore(MediaStoreOp {
-            agent_id,
-            relative,
-            bytes,
-        }) => {
-            let relative = relative.unwrap_or_else(|| crate::doc::media::content_path(&bytes));
-            if !crate::doc::media::is_safe_relative(&relative) {
-                return Err("unsafe media path".to_string());
-            }
-            let owner = workspace.media_owner(&agent_id).await.map_err(fail)?;
-            workspace
-                .media_write(&owner, &relative, &bytes)
-                .await
-                .map_err(fail)?;
-            Ok(Some(json!({ "asset": format!("asset:{relative}") })))
-        }
         AgentOpsRequest::AgentProfileGet(agent_id) => {
             let home = workspace.agent_home(&agent_id).await.map_err(fail)?;
             let record: AgentRow = workspace

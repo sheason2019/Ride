@@ -109,12 +109,6 @@ interface ext {
         sink-channel: string,
     }
 
-    record media-store-op {
-        agent-id: string,
-        relative: option<string>,
-        bytes: list<u8>,
-    }
-
     record agent-profile-set-op {
         agent-id: string,
         profile-json: string,
@@ -125,8 +119,6 @@ interface ext {
         read-history-page(read-history-page-op),
         post-to-agent(post-to-agent-op),
         watch-sub-agent-finish(watch-sub-agent-op),
-        media-root(string),
-        media-store(media-store-op),
         agent-profile-get(string),
         agent-profile-set(agent-profile-set-op),
     }

@@ -116,13 +116,13 @@ mod error_mapping_tests {
         assert_eq!(invalid, ClientError::InvalidRequest("bad id".into()));
         assert_eq!(invalid.status(), Some(400));
 
-        let trapped: ClientError = KernelError::trapped("ride-mod-media", "boom").into();
+        let trapped: ClientError = KernelError::trapped("ride-mod-persona", "boom").into();
         assert_eq!(trapped.message(), "boom");
         assert_eq!(trapped.status(), Some(500));
         let ClientError::Other(external) = trapped else {
             panic!("a trap has no client variant; it must keep its code and detail");
         };
         assert_eq!(external.code, "module_trapped");
-        assert_eq!(external.detail.as_deref(), Some("ride-mod-media"));
+        assert_eq!(external.detail.as_deref(), Some("ride-mod-persona"));
     }
 }

@@ -29,9 +29,7 @@ class SettingsPage extends StatefulWidget {
 class _SettingsPageState extends State<SettingsPage> {
   final _providers = <ProviderDraft>[];
   final _bundlesKey = GlobalKey();
-  final _mediaFlow = TextEditingController();
   Map<String, dynamic> _extensions = {};
-  bool _mediaEnabled = false;
   bool _loading = true;
   bool _loaded = false;
   bool _saving = false;
@@ -64,7 +62,6 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   void dispose() {
-    _mediaFlow.dispose();
     for (final provider in _providers) {
       provider.dispose();
     }
@@ -77,7 +74,6 @@ class _SettingsPageState extends State<SettingsPage> {
       final config = (reply['config'] as Map?) ?? const {};
       final providers = (config['providers'] as Map?) ?? const {};
       _extensions = Map<String, dynamic>.from((config['extensions'] as Map?) ?? const {});
-      final media = (_extensions['media'] as Map?) ?? const {};
       final drafts = <ProviderDraft>[];
       for (final entry in providers.entries) {
         final value = (entry.value as Map?) ?? const {};
@@ -120,8 +116,6 @@ class _SettingsPageState extends State<SettingsPage> {
         _providers
           ..clear()
           ..addAll(drafts);
-        _mediaEnabled = media['enabled'] == true;
-        _mediaFlow.text = '${media['flow'] ?? ''}';
         _loading = false;
         _loaded = true;
         _error = null;
@@ -196,10 +190,7 @@ class _SettingsPageState extends State<SettingsPage> {
       final l10n = context.l10n;
       setState(() {
         _saving = false;
-        _notice = l10n.savedConfig(
-          '${modelsSummary(l10n, models)} · '
-          '${_mediaEnabled ? l10n.mediaOn : l10n.mediaOff}',
-        );
+        _notice = l10n.savedConfig(modelsSummary(l10n, models));
       });
     } catch (e) {
       if (!mounted) return;
@@ -265,14 +256,11 @@ class _SettingsPageState extends State<SettingsPage> {
         'models': models,
       };
     }
-    final flow = _mediaFlow.text.trim();
     return {
       'providers': providers,
-      'extensions': {
-        ..._extensions, 'media': {'enabled': _mediaEnabled, if (flow.isNotEmpty) 'flow': flow}},
+      'extensions': _extensions,
     };
   }
-
 
   int? _parseLimit(AppLocalizations l10n, String raw, String field) {
     final value = raw.trim();
@@ -310,8 +298,6 @@ class _SettingsPageState extends State<SettingsPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _appearance(context),
-          const SizedBox(height: 24),
-          _media(context),
           const SizedBox(height: 24),
           _models(context),
           const SizedBox(height: 24),
@@ -390,76 +376,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 l10n.language,
                 l10n.languageDescription,
                 LanguageSegment(ride: ride),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  /// The workspace's media generation, offered to every agent beside the
-  /// workspace's models.
-  Widget _media(BuildContext context) {
-    final l10n = context.l10n;
-    final theme = FluentTheme.of(context);
-    final muted = theme.resources.textFillColorSecondary;
-    final enabled = !_loading && !_saving;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        FormHeader(
-          title: l10n.media,
-          description: l10n.mediaSettingsDescription,
-        ),
-        const SizedBox(height: 16),
-        Card(
-          margin: EdgeInsets.zero,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          borderRadius: BorderRadius.circular(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  SizedBox(
-                    height: 32,
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: ToggleSwitch(
-                        checked: _mediaEnabled,
-                        onChanged: enabled
-                            ? (value) => setState(() {
-                                _mediaEnabled = value;
-                                _error = null;
-                                _notice = null;
-                              })
-                            : null,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    _mediaEnabled ? l10n.mediaOn : l10n.mediaOff,
-                    style: TextStyle(fontSize: 13, color: muted),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text(
-                l10n.mediaSettingsNote,
-                style: TextStyle(fontSize: 12.5, height: 1.45, color: muted),
-              ),
-              const SizedBox(height: 14),
-              FormEntry(
-                label: l10n.mediaFlow,
-                child: TextBox(
-                  controller: _mediaFlow,
-                  style: const TextStyle(fontSize: 13, height: 1.5),
-                  placeholder: l10n.mediaFlowHint,
-                  minLines: 6,
-                  maxLines: 10,
-                ),
               ),
             ],
           ),

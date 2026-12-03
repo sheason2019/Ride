@@ -46,7 +46,7 @@
   "settingsExport": "导出设置",
   "settingsImport": "导入设置",
   "settingsSensitiveWarning": "导出的文件包含 API Key、MCP Token 等敏感凭据，请妥善保管，避免泄露或对外共享。",
-  "settingsImportConfirm": "导入会用文件中的模型、媒体和 MCP 服务替换这台 daemon 的配置，继续？",
+  "settingsImportConfirm": "导入会用文件中的模型和 MCP 服务替换这台 daemon 的配置，继续？",
   "deleteStory": "删除故事",
   "deleteStoryTitle": "删除 {name}？",
   "deleteStoryBody": "这个故事、它的全部存档，以及其中的角色表和对话都会被删除，且无法撤销。",
@@ -98,16 +98,12 @@
   "toolInstructionsReading": "正在读取说明",
   "toolReferenceViewed": "查看了图片",
   "toolReferenceViewing": "正在查看图片",
-  "toolMediaRead": "读取了媒体设置",
-  "toolMediaReading": "正在读取媒体设置",
-  "toolMediaUpdated": "更新了媒体设置",
   "toolPersonaUpdating": "正在更新人设",
   "toolPersonaUpdated": "已更新人设",
   "toolPersonaReading": "正在读取人设",
   "toolPersonaRead": "读取了人设",
   "toolAudited": "审计了历史",
   "toolAuditing": "正在审计历史",
-  "toolMediaUpdating": "正在更新媒体设置",
   "toolSourcesRead": "读取了信息源",
   "toolSourcesReading": "正在读取信息源",
   "toolSourcesUpdated": "已更新信息源",
@@ -225,10 +221,6 @@
   "deleteSave": "删除存档",
   "deleteSaveTitle": "删除这个存档？",
   "deleteSaveBody": "这个存档的角色表、日志和对话会被删除，且无法恢复；Story 与剧本保留。",
-  "media": "媒体生成",
-  "mediaOn": "已开启图片生成",
-  "mediaOff": "未开启图片生成",
-  "mediaFlow": "生成流程",
   "storyDescription": "剧本与大纲",
   "notChosen": "未选择",
   "storyProfile": "故事档案",
@@ -279,10 +271,6 @@
   "languageDescription": "跟随系统语言，或为 Ride 指定语言。",
   "languageEnglish": "English",
   "languageChinese": "中文",
-  "mediaSettingsDescription": "为 Agent 配置一套媒体生成流程；当你在对话中要求生成图片或其他媒体时，它们会按这里执行。",
-  "mediaSettingsNote": "Agent 和故事会在你要求生成媒体时读取这里；这是工作区唯一的媒体设置。",
-  "mediaFlowHint": "命令或端点、模型、输出路径，以及生成结果如何导入…",
-  "mediaFlowRequired": "开启媒体生成前必须填写流程。",
   "models": "模型",
   "modelsDescription": "配置模型服务商，以及此工作区中 Agent 可运行的模型。",
   "addProvider": "+ 添加服务商",
@@ -388,7 +376,6 @@
     }
   },
   "storyAdvancing": "故事推进",
-  "mediaFlowTooLong": "媒体生成流程最多 {max} 个字符",
   "backgroundTasks": "后台任务 {count}",
   "@backgroundTasks": {
     "placeholders": {
@@ -731,13 +718,6 @@
     "placeholders": {
       "tokens": {
         "type": "String"
-      }
-    }
-  },
-  "@mediaFlowTooLong": {
-    "placeholders": {
-      "max": {
-        "type": "int"
       }
     }
   },
