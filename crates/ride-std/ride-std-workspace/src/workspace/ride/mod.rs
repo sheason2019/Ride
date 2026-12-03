@@ -1,59 +1,56 @@
-//! A ride: many agents together. Where it is, what its agents run on, and its
-//! slash commands. It reloads what is read from disk: the config. Each agent
-//! runs as its own [`AgentRuntime`], with its history, made on its first use
-//! and kept until it is deleted.
+//! The control plane a ride runs: the config file it owns, the tree of who
+//! delegated to whom, and the gateway state its screens subscribe to.
+//!
+//! What it does not own is any agent: rows, media and conversations are
+//! `ride-std-agent`'s, asked for over `ride-std::agent::api`. This type is the
+//! small part that is about the *ride*.
 
-mod agents;
-mod bundle;
-pub(crate) mod media;
-pub use crate::ride::std_workspace::ext::{AgentSelf, PersonaState};
-pub use bundle::ImportSummary;
+pub mod bundle;
 
 use crate::doc::config::RideConfig;
 use crate::doc::error::RideError;
-use crate::workspace::conversation::{AgentRuntime, Settings};
-use crate::workspace::store::Store;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
-use tokio::sync::{Mutex, broadcast};
+use std::sync::Arc;
+use tokio::sync::broadcast;
 
 const CHANGES: usize = 1024;
 
 pub struct Ride {
     pub root: PathBuf,
-    pub settings: Arc<Settings>,
+    pub settings: Arc<crate::settings::Settings>,
+    /// The agent ids that moved, for the listing's screens. An id here is a
+    /// question ("re-read this row"), never the row itself.
     pub changes: broadcast::Sender<String>,
     pub reloads: broadcast::Sender<()>,
-    pub(crate) store: Store,
-    runtimes: Mutex<HashMap<String, Arc<AgentRuntime>>>,
-    openings: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    me: Weak<Ride>,
+    pub relations: Arc<crate::relations::Relations>,
 }
 
 impl Ride {
+    /// Opens the control plane at `root`, with the config the disk holds and the
+    /// tree beside it.
     pub async fn open(root: impl AsRef<Path>, config: RideConfig) -> Result<Arc<Self>, RideError> {
         let root = root.as_ref().to_path_buf();
-        Self::open_at(root, config).await
-    }
-
-    async fn open_at(root: PathBuf, config: RideConfig) -> Result<Arc<Self>, RideError> {
-        let store = Store::new(&root);
-        let ride = Arc::new_cyclic(|me| Self {
-            settings: Arc::new(Settings::load(config)),
+        let home = crate::platform::config::config_home().ok_or(RideError::Usage {
+            usage: "the workspace has no home".into(),
+        })?;
+        let relations = crate::relations::Relations::load(&home).await?;
+        Ok(Arc::new(Self {
+            settings: Arc::new(crate::settings::Settings::load(config)),
             changes: broadcast::channel(CHANGES).0,
             reloads: broadcast::channel(1).0,
-            store,
-            runtimes: Mutex::new(HashMap::new()),
-            openings: Mutex::new(HashMap::new()),
+            relations: Arc::new(relations),
             root,
-            me: me.clone(),
-        });
-        Ok(ride)
+        }))
     }
 
-    pub fn reload(&self, config: RideConfig) {
+    /// Replaces the config whole. The agent module is told the new provider
+    /// table on the same channel every other write uses, and the model listing
+    /// re-subscribes.
+    pub async fn reload(&self, config: RideConfig) -> Result<(), RideError> {
+        let providers = serde_json::to_value(&config.providers)?;
+        crate::agent_api::set_providers(providers).await?;
         self.settings.reload(config);
         let _ = self.reloads.send(());
+        Ok(())
     }
 }

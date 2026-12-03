@@ -40,8 +40,8 @@ fn stop(run_id: &str, reason: CancelReason) {
     }
 }
 
-/// Cancel one run by id, for `ride-std::agent::cancel`. A compaction registers
-/// under its agent id, so it is the teardown's `detach_all` that stops one.
+/// Cancel one run by id: what an interrupt names. A compaction registers under
+/// its run id too, so a person's stop reaches it the same way.
 pub(crate) fn cancel(run_id: &str) {
     stop(run_id, CancelReason::Cancelled);
 }

@@ -80,23 +80,3 @@ pub async fn save_config(config: &crate::workspace::RideConfig) -> Result<(), St
     }
     std::fs::write(&path, body).map_err(|err| err.to_string())
 }
-
-/// The connect id this instance last booted under, in the private sandbox.
-/// A changed id means a cold boot and the runs a dead daemon left busy are
-/// recovered; an unchanged one is a hot swap over a still-serving predecessor.
-const BOOT_ID_FILE: &str = "/bundle/.boot-id";
-
-/// Whether this `init` is a cold boot: true when the connect id differs from
-/// the one the last instance recorded (or nothing was recorded yet). Read-only;
-/// the id is committed by [`remember_boot`] only after the open succeeds, so a
-/// failed probe does not make the next attempt look like a hot swap.
-pub(crate) fn is_cold_boot(connect_id: &str) -> bool {
-    let previous = std::fs::read_to_string(std::path::Path::new(BOOT_ID_FILE)).ok();
-    previous.as_deref() != Some(connect_id)
-}
-
-/// Commit the connect id after a successful open. A later `init` under the same
-/// id is a hot swap over this live instance, not a fresh boot.
-pub(crate) fn remember_boot(connect_id: &str) {
-    let _ = std::fs::write(BOOT_ID_FILE, connect_id);
-}

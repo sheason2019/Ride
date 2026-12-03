@@ -28,9 +28,8 @@ pub(super) fn spec() -> ToolSpec {
 }
 
 pub(super) async fn run(agent_id: &str) -> Result<Value, String> {
-    let workspace = crate::server::workspace().map_err(|err| err.message)?;
-    let rows = workspace
-        .descendants(agent_id)
+    let ride = crate::server::workspace().map_err(|err| err.message)?;
+    let rows = crate::agent_api::descendants(&ride, agent_id)
         .await
         .map_err(|err| err.to_string())?;
     Ok(json!({ "sub_agents": rows }))

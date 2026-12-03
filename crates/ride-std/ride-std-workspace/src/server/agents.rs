@@ -1,143 +1,107 @@
 //! Serving-side agent HTTP and WebSocket handlers.
+//!
+//! Every one of these is a gateway: the row, its state and its conversation are
+//! `ride-std-agent`'s, so what happens here is one ask on
+//! `ride-std::agent::api` and one answer shaped for the wire. The two facts this
+//! instance adds are `parent_id` (from `relations.json`) and `window` (from this
+//! config), because neither is the agent's to know.
 
-use crate::platform::wire::{heard, json_stream};
+use crate::agent_api::{self, Request};
+use crate::doc::status::{AgentChange, AgentInfo, AgentRecord, Spent, Status};
+use crate::doc::wire::json_stream;
+use crate::platform::wire::heard;
 use crate::server::response::{ServeError, ServerResponse};
-use crate::server::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
-use crate::workspace::store::model::agents;
-use crate::workspace::{Ride, RideConfig, RideConfigPatch, RideError};
-use futures::Stream;
+use crate::server::{CreateAgent, ModelEntry};
+use crate::workspace::Ride;
 use futures::StreamExt;
 use futures::stream::BoxStream;
+use serde::Deserialize;
 use std::sync::Arc;
 
-/// Reads one agent record into the pure display model.
-pub(crate) async fn read_agent_info(
-    workspace: &Ride,
-    record: agents::Model,
-) -> Result<AgentInfo, RideError> {
-    let config = workspace.settings.config();
-    let model = record.model.as_deref().and_then(|name| config.model(name));
-    let window = model.and_then(|(_, model)| model.context_length);
-    // Only an agent whose runtime stands open has live state worth reading.
-    // Opening the others just to list them would load every conversation
-    // snapshot into memory; their settled summary lives on the row instead.
-    let live = workspace
-        .opened()
-        .await
-        .into_iter()
-        .find(|agent| agent.id() == record.id);
-    let (status, context, spent, seen_at) = match live {
-        Some(agent) => {
-            let seen_at = agent
-                .last_active()
-                .await?
-                .unwrap_or_else(|| record.created_at.with_timezone(&chrono::Utc));
-            (
-                agent.status().await,
-                agent.context(),
-                agent.spent().await?,
-                seen_at,
-            )
-        }
-        None => {
-            let seen_at = record
-                .last_active_at
-                .as_deref()
-                .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
-                .map(|at| at.with_timezone(&chrono::Utc))
-                .unwrap_or_else(|| record.created_at.with_timezone(&chrono::Utc));
-            (
-                crate::doc::status::Status::Idle,
-                None,
-                record.cached_spent,
-                seen_at,
-            )
-        }
-    };
-    Ok(AgentInfo {
-        status,
-        seen_at,
-        spent,
-        context,
-        window,
-        record,
+/// The agent module's view of one agent, as `ride-std::agent::api` answers it.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct AgentView {
+    #[serde(flatten)]
+    meta: AgentRecord,
+    pub(crate) status: Status,
+    seen_at: chrono::DateTime<chrono::Utc>,
+    #[serde(default)]
+    spent: Spent,
+    #[serde(default)]
+    context: Option<crate::ride::std_provider::types::Usage>,
+    is_open: bool,
+}
+
+/// Turns one agent's view into what the gateway serves: the parent from
+/// `relations.json`, the window from this config, and the row exactly as the
+/// agent module wrote it.
+async fn info_of(ride: &Ride, view: AgentView) -> AgentInfo {
+    let parent_id = ride.relations.parent_of(&view.meta.id).await;
+    let window = view
+        .meta
+        .model
+        .as_deref()
+        .and_then(|name| ride.settings.config().context_length(name));
+    AgentInfo {
+        record: AgentRecord {
+            parent_id,
+            ..view.meta
+        },
+        live: crate::doc::status::Live {
+            status: view.status,
+            seen_at: view.seen_at,
+            spent: view.spent,
+            context: view.context,
+            window,
+        },
+    }
+}
+
+/// One agent, opened so its live state is real: what `/api/agents/{id}` answers.
+pub(crate) async fn handle_get_agent(ride: &Ride, id: &str) -> Result<ServerResponse, ServeError> {
+    let view: AgentView = agent_api::call_typed(&Request::Get {
+        id: id.to_string(),
+        open: true,
     })
+    .await?;
+    Ok(ServerResponse::json(200, &info_of(ride, view).await))
 }
 
-pub(crate) async fn handle_get_agent(
-    workspace: &Ride,
-    id: &str,
-) -> Result<ServerResponse, ServeError> {
-    let record = workspace.agent(id).await?.record().await?;
-    Ok(ServerResponse::json(
-        200,
-        &read_agent_info(workspace, record).await?,
-    ))
-}
-
-/// The ids of the agents whose runtime stands open right now: the ones a
-/// pass over the listing may carry without waking anything.
-async fn open_ids(workspace: &Ride) -> std::collections::HashSet<String> {
-    workspace
-        .opened()
-        .await
-        .iter()
-        .map(|agent| agent.id().to_string())
-        .collect()
-}
-
-/// Every agent a listing carries: the top-level agents whole, and the
-/// sub-agents whose runtime stands open — one that is running, or one a screen
-/// is reading. A sub-agent at rest is not woken to be listed: it belongs to a
-/// conversation, not to the workspace's own listing, and waking every one of
-/// them on every listing change would open the whole tree off the disk.
-async fn every_agent(workspace: &Ride) -> Result<Vec<AgentInfo>, RideError> {
-    let opened = open_ids(workspace).await;
-    let records: Vec<_> = workspace
-        .agents()
-        .await?
-        .into_iter()
-        .filter(|record| record.parent_id.is_none() || opened.contains(&record.id))
-        .collect();
-    let mut agents = Vec::new();
-    for read in futures::future::join_all(
-        records
-            .into_iter()
-            .map(|record| read_agent_info(workspace, record)),
-    )
-    .await
-    {
-        match read {
-            Ok(info) => agents.push(info),
-            Err(RideError::UnknownAgent { .. }) => {}
-            Err(err) => return Err(err),
+/// Every agent a listing carries: the top-level ones whole, and the sub-agents
+/// whose runtime stands open — one that is running, or one a screen is reading.
+/// A sub-agent at rest is not woken to be listed. A cold agent's snapshot is
+/// never opened to answer this.
+async fn every_agent(ride: &Ride) -> Result<Vec<AgentInfo>, crate::doc::error::RideError> {
+    let views: Vec<AgentView> = agent_api::call_typed(&Request::List).await?;
+    let mut agents = Vec::with_capacity(views.len());
+    for view in views {
+        // Whether this id is one the listing carries is a question about the
+        // tree, answered here where the tree is.
+        let parent = ride.relations.parent_of(&view.meta.id).await;
+        if parent.is_some() && !view.is_open {
+            continue;
         }
+        agents.push(info_of(ride, view).await);
     }
     Ok(agents)
 }
 
-pub(crate) async fn handle_create(
-    workspace: &Ride,
-    body: &[u8],
-) -> Result<ServerResponse, ServeError> {
+pub(crate) async fn handle_create(ride: &Ride, body: &[u8]) -> Result<ServerResponse, ServeError> {
     let body: CreateAgent = ServeError::parse_json(body)?;
-    let record = workspace
-        .create_agent(
-            &body.name,
-            body.model.as_deref(),
-            body.effort.as_deref(),
-            None,
-        )
-        .await?;
-    Ok(ServerResponse::json(
-        200,
-        &read_agent_info(workspace, record).await?,
-    ))
+    let view: AgentView = agent_api::call_typed(&Request::Create {
+        name: body.name,
+        model: body.model,
+        effort: body.effort,
+        media_owner: None,
+        subagent: false,
+    })
+    .await?;
+    Ok(ServerResponse::json(200, &info_of(ride, view).await))
 }
 
 pub(crate) async fn handle_self_state(id: &str) -> Result<ServerResponse, ServeError> {
-    // The persona bundle owns the self route now; the old URL keeps working
-    // by forwarding onto the extension channel.
+    // The persona bundle owns the self route; the old URL keeps working by
+    // forwarding onto the extension channel.
     let response = crate::ext_host::ext_http(&crate::ride::std_workspace::ext::ExtHttpRequest {
         module: "persona".into(),
         method: "GET".into(),
@@ -150,67 +114,83 @@ pub(crate) async fn handle_self_state(id: &str) -> Result<ServerResponse, ServeE
 }
 
 pub(crate) async fn handle_delete_agent(
-    workspace: &Ride,
+    ride: &Ride,
     id: &str,
 ) -> Result<ServerResponse, ServeError> {
-    Ok(ServerResponse::json(
-        200,
-        &workspace.delete_agent(id).await?,
-    ))
+    // The tree first: the workspace is the only side that knows which agents a
+    // delete takes with it. Each is deleted by the module that owns it.
+    let family = ride.relations.take_subtree(id).await?;
+    for member in &family {
+        let ask = agent_api::call(&Request::Delete { id: member.clone() }).await;
+        match ask {
+            // A child the tree named but whose row is already gone is nothing
+            // to refuse: the delete it asked for is what the caller wanted.
+            Err(crate::doc::error::RideError::Agent { ref code, .. })
+                if code == "unknown_agent" =>
+            {
+                continue;
+            }
+            Err(err) => return Err(err.into()),
+            Ok(_) => {}
+        }
+    }
+    Ok(ServerResponse::json(200, &family))
 }
 
-pub(crate) fn ws_models(workspace: Arc<Ride>) -> BoxStream<'static, String> {
-    let reloads = heard(workspace.reloads.subscribe());
+pub(crate) fn ws_models(ride: Arc<Ride>) -> BoxStream<'static, String> {
+    let reloads = heard(ride.reloads.subscribe());
     let lists = futures::stream::once(async {})
         .chain(reloads)
-        .map(move |()| ModelEntry::list(&workspace.settings.config()));
+        .map(move |()| ModelEntry::list(&ride.settings.config()));
     json_stream(lists)
 }
 
-pub(crate) fn handle_get_config(workspace: &Ride) -> ServerResponse {
-    ServerResponse::json(200, &(*workspace.settings.config()).clone())
+pub(crate) fn handle_get_config(ride: &Ride) -> ServerResponse {
+    ServerResponse::json(200, &(*ride.settings.config()).clone())
 }
 
 pub(crate) async fn handle_put_config(
-    workspace: &Ride,
+    ride: &Arc<Ride>,
     body: &[u8],
 ) -> Result<ServerResponse, ServeError> {
-    let config: RideConfig = ServeError::parse_json(body)?;
+    let config: crate::workspace::RideConfig = ServeError::parse_json(body)?;
     validate_config(&config).await?;
     crate::platform::config::save_config(&config)
         .await
         .map_err(ServeError::InvalidRequest)?;
-    workspace.reload(config);
+    ride.reload(config).await?;
     Ok(ServerResponse::json(
         200,
-        &ModelEntry::list(&workspace.settings.config()),
+        &ModelEntry::list(&ride.settings.config()),
     ))
 }
 
 pub(crate) async fn handle_patch_config(
-    workspace: &Ride,
+    ride: &Arc<Ride>,
     body: &[u8],
 ) -> Result<ServerResponse, ServeError> {
-    let patch: RideConfigPatch = ServeError::parse_json(body)?;
-    let mut config = (*workspace.settings.config()).clone();
+    let patch: crate::doc::config::RideConfigPatch = ServeError::parse_json(body)?;
+    let mut config = (*ride.settings.config()).clone();
     patch.apply(&mut config);
     validate_config(&config).await?;
     crate::platform::config::save_config(&config)
         .await
         .map_err(ServeError::InvalidRequest)?;
-    workspace.reload(config);
+    ride.reload(config).await?;
     Ok(ServerResponse::json(
         200,
-        &ModelEntry::list(&workspace.settings.config()),
+        &ModelEntry::list(&ride.settings.config()),
     ))
 }
 
-pub(crate) async fn validate_config(config: &RideConfig) -> Result<(), ServeError> {
+pub(crate) async fn validate_config(
+    config: &crate::workspace::RideConfig,
+) -> Result<(), ServeError> {
     if let Some(issue) = config.issues().first() {
         return Err(ServeError::InvalidRequest(issue.message()));
     }
-    // Extensions that own a namespace get the last word on its shape. With
-    // none mounted the hook is a no-op and this check is the core's own.
+    // Extensions that own a namespace get the last word on its shape. With none
+    // mounted the hook is a no-op and this check is the core's own.
     let from_extensions =
         crate::ext_host::config_issues(&crate::ride::std_workspace::ext::ConfigValidateFrame {
             extensions_json: serde_json::to_string(&config.extensions).unwrap_or_default(),
@@ -223,46 +203,44 @@ pub(crate) async fn validate_config(config: &RideConfig) -> Result<(), ServeErro
     }
 }
 
-pub(crate) async fn handle_reload(workspace: &Ride) -> Result<ServerResponse, ServeError> {
+pub(crate) async fn handle_reload(ride: &Arc<Ride>) -> Result<ServerResponse, ServeError> {
     let config = crate::platform::config::load_config()
         .await
         .map_err(ServeError::InvalidRequest)?;
-    workspace.reload(config);
+    ride.reload(config).await?;
     Ok(ServerResponse::json(
         200,
-        &ModelEntry::list(&workspace.settings.config()),
+        &ModelEntry::list(&ride.settings.config()),
     ))
 }
 
-pub(crate) async fn ws_changes(
-    workspace: Arc<Ride>,
-) -> Result<BoxStream<'static, String>, ServeError> {
+pub(crate) async fn ws_changes(ride: Arc<Ride>) -> Result<BoxStream<'static, String>, ServeError> {
     if std::env::var_os("RIDE_LIFE_LOG").is_some() {
         eprintln!("ws_changes: snapshot begin");
     }
-    let changed = heard(workspace.changes.subscribe());
-    let first = AgentChange::Snapshot(every_agent(&workspace).await?);
+    let changed = heard(ride.changes.subscribe());
+    let first = AgentChange::Snapshot(every_agent(&ride).await?);
     let changes = throttled(changed).filter_map(move |id| {
-        let workspace = workspace.clone();
-        async move { change(&workspace, id).await }
+        let ride = ride.clone();
+        async move { change(&ride, id).await }
     });
     Ok(json_stream(
         futures::stream::once(async { first }).chain(changes),
     ))
 }
 
-/// How long one agent's changes wait before a second read of its row: the
-/// first move reaches the screens the moment it happens, and a burst behind
-/// it — usage counts, context meters ticking while a sub-agent works —
-/// collapses into at most one read each window.
+/// How long one agent's changes wait before a second read of its row: the first
+/// move reaches the screens the moment it happens, and a burst behind it —
+/// usage counts, context meters ticking while a sub-agent works — collapses into
+/// at most one read each window.
 const CHANGE_WINDOW: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// The ids `changed` names, thinned per agent: an id nobody named inside the
-/// window reads through at once; one still cooling down is held, and
-/// everything it did lands as a single read when its window closes.
+/// window reads through at once; one still cooling down is held, and everything
+/// it did lands as a single read when its window closes.
 fn throttled(
-    changed: impl Stream<Item = String> + Send + 'static,
-) -> impl Stream<Item = String> + Send + 'static {
+    changed: impl futures::Stream<Item = String> + Send + 'static,
+) -> impl futures::Stream<Item = String> + Send + 'static {
     async_stream::stream! {
         use std::collections::{HashMap, HashSet};
         let mut changed = std::pin::pin!(changed);
@@ -287,8 +265,8 @@ fn throttled(
                         .is_none_or(|at| now.duration_since(*at) >= CHANGE_WINDOW);
                     if cooled {
                         // Already held and now cooled again counts once: the
-                        // held entry goes, or the window's flush would repeat
-                        // a read this yield already made.
+                        // held entry goes, or the window's flush would repeat a
+                        // read this yield already made.
                         pending.remove(&id);
                         last_sent.insert(id.clone(), now);
                         yield id;
@@ -306,8 +284,7 @@ fn throttled(
                         yield id;
                     }
                     // An agent nobody has named since its window closed owes
-                    // the map nothing: the ids a workspace churns through do
-                    // not gather here for good.
+                    // the map nothing.
                     last_sent.retain(|_, at| now.duration_since(*at) < CHANGE_WINDOW);
                 }
             }
@@ -315,26 +292,31 @@ fn throttled(
     }
 }
 
-async fn change(workspace: &Ride, id: String) -> Option<AgentChange> {
-    let read = async {
-        // The row off the disk, not through a runtime: whether this id is one
-        // the listing carries is a question about the tree, and opening an
-        // agent to answer it would wake every sub-agent that ever moved.
-        let record = workspace.agent_record(&id).await?;
-        if record.parent_id.is_some() && !open_ids(workspace).await.contains(&id) {
-            return Ok(None);
+/// One agent's row as the listing re-reads it, or its removal when the row is
+/// gone.
+async fn change(ride: &Ride, id: String) -> Option<AgentChange> {
+    let read: Result<AgentView, _> = agent_api::call_typed(&Request::Get {
+        id: id.clone(),
+        open: false,
+    })
+    .await;
+    match read {
+        Ok(view) => {
+            // Whether this id is one the listing carries is a question about
+            // the tree, and the tree is here.
+            let parent = ride.relations.parent_of(&view.meta.id).await;
+            if parent.is_some() && !view.is_open {
+                return None;
+            }
+            Some(AgentChange::Changed(Box::new(info_of(ride, view).await)))
         }
-        Ok(Some(read_agent_info(workspace, record).await?))
-    };
-    match read.await {
-        Ok(Some(info)) => Some(AgentChange::Changed(Box::new(info))),
-        Ok(None) => None,
-        Err(RideError::UnknownAgent { .. }) => Some(AgentChange::Removed(id)),
+        Err(crate::doc::error::RideError::Agent { ref code, .. }) if code == "unknown_agent" => {
+            Some(AgentChange::Removed(id))
+        }
         Err(err) => {
             // A row that would not read is not one the listing carries any
-            // more — a sub-agent's file half written, or gone. Saying nothing
-            // leaves the last row this id had in place, which is a lie about
-            // an agent that is no longer there.
+            // more. Saying nothing leaves the last row this id had in place,
+            // which is a lie about an agent that is no longer there.
             eprintln!("warning: read agent {id}: {err}");
             None
         }

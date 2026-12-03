@@ -1,154 +1,28 @@
 package ride:std-agent@0.1.0;
 
-/// Frames between the workspace and the turn loop (`ride-std-agent`). The loop
-/// holds no document, no file and no clock: the workspace renders a turn's
-/// prompts, the loop runs them and reports each step on the sink it was
-/// handed, and the workspace folds those steps into the document.
+/// The two frames this module still exchanges with other wasm modules.
 ///
-/// The loop also owns the two frames it emits onto the extension points:
-/// the question it asks the instructions module, and the call it hands
-/// every tool owner on `ride-std::ext::tool-execute`.
+/// The agent owns the turn loop, the conversation documents and the agent rows,
+/// so the frames it once exchanged with the workspace *about a run* — its
+/// request, its steps, its outcome, its cancel — are in-process calls now.
+///
+/// The workspace reaches this module over `ride-std::agent::api` instead, whose
+/// frames are bare JSON: an agent row has an exact JSON shape the gateway serves
+/// untouched, and a WIT record would rename every field on the way through.
 interface agent {
-    use ride:std-provider/types@0.1.0.{content-block, effort, model-config, prompt, prompt-delta, provider-config, tool-call, tool-result, tool-spec, usage, tool-display-meta};
-
-    /// How a summary is asked for when the run's window overflows.
-    record agent-compaction-config {
-        instructions: string,
-        context-window: option<u32>,
-        effort: option<effort>,
-    }
-
-    /// One rendered turn, for the loop to run to its end. `messages` is the
-    /// history alone: the loop asks `ride-std::agent::make-instruction` for
-    /// the system prompt itself and puts it first.
-    record agent-run-request {
-        run-id: string,
-        agent-id: string,
-        provider: provider-config,
-        model: model-config,
-        messages: list<prompt>,
-        tools: list<tool-spec>,
-        compaction: agent-compaction-config,
-        vision: bool,
-        subagent: bool,
-        /// Where the run's `agent-event-frame`s go, each marked `callback`.
-        sink-channel: string,
-        tool-output-sink: option<string>,
-    }
-
-    /// How a run ended. `detached` leaves the document saying it is still
-    /// answering, so a restart resumes the run.
-    variant agent-run-outcome {
-        completed(usage),
-        cancelled,
-        detached,
-        failed(string),
-    }
-
-    /// Stop the run `run-id`.
-    record agent-cancel-request {
-        run-id: string,
-    }
-
-    /// A compaction the workspace asks for over the history it rendered,
-    /// without a system prompt: the loop asks for that itself, as a run does.
-    record agent-compact-request {
-        /// The run asking for the fold: the key a stop names.
-        run-id: string,
-        agent-id: string,
-        /// Whether the fold runs for a sub-agent: the instructions are
-        /// asked for with it.
-        subagent: bool,
-        provider: provider-config,
-        model: model-config,
-        prompts: list<prompt>,
-        /// Fold everything, keeping no tail.
-        whole: bool,
-        /// Whether tool results wait for a reply: the tail keeps their whole
-        /// round even when it outgrows the budget.
-        answer-due: bool,
-        tools: list<tool-spec>,
-        instructions: string,
-        context-window: option<u32>,
-    }
-
-    /// A summary, what it cost, and the first non-system message kept after
-    /// it (`none`: nothing was kept).
-    record agent-fold {
-        summary: list<content-block>,
-        usage: usage,
-        kept-from: option<u32>,
-    }
-
-    variant agent-compact-outcome {
-        compacted(agent-fold),
-        cancelled,
-        detached,
-        failed(string),
-    }
-
-    /// An answer the provider finished, and what this round spent.
-    record agent-answer {
-        content: list<content-block>,
-        usage: usage,
-    }
-
-    /// One step of a run, in the order the loop took it. No step carries a
-    /// time: the fold stamps the moment it writes.
-    variant agent-event {
-        assistant-start,
-        deltas(list<prompt-delta>),
-        thinking-started,
-        thinking-ended,
-        assistant-done(agent-answer),
-        tool-start(tool-call),
-        tool-done(tool-result),
-        compacted(agent-fold),
-    }
-
-    record agent-event-frame {
-        run-id: string,
-        event: agent-event,
-    }
-
-    /// One paragraph of the system prompt. `priority` says where it stands
-    /// among the others, ties going by `id`: 0–9 who the agent is, 10–19 who
-    /// it says it is, 20–29 what the host tells it, 30–39 the skills it can
-    /// reach, 40 and up what to know about a tool.
-    record instruction-section {
-        id: string,
-        priority: s32,
-        content: string,
-    }
+    use ride:std-workspace/ext@0.1.0.{instruction-section, tool-execute-frame};
 
     /// The instructions a turn runs on, asked for on
     /// `ride-std::agent::make-instruction`. Whoever needs them asks with what
-    /// it knows and reads `prompt` back. Today only the loop asks, and only
-    /// the instructions module listens: it gathers what the bundles
-    /// contribute on `ride-std::ext::instruction`, adds what the host says,
-    /// orders and bounds the whole, and leaves the result in `sections`
-    /// and `prompt`.
+    /// it knows and reads `prompt` back. Today only the loop asks, and only the
+    /// instructions module listens: it gathers what the bundles contribute on
+    /// `ride-std::ext::instruction`, adds what the host says, orders and bounds
+    /// the whole, and leaves the result in `sections` and `prompt`.
     record make-instruction-frame {
         agent-id: string,
         subagent: bool,
         context-window: option<u32>,
         sections: list<instruction-section>,
         prompt: string,
-    }
-
-    record tool-execute-frame {
-        state: list<tuple<string, string>>,
-        agent-id: string,
-        call-id: string,
-        tool-name: string,
-        arguments-json: string,
-        content-json: string,
-        is-error: bool,
-        vision: bool,
-        subagent: bool,
-        output-sink: option<string>,
-        cwd: option<string>,
-        handled: bool,
-        display: option<tool-display-meta>,
     }
 }

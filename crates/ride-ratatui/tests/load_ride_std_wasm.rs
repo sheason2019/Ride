@@ -401,12 +401,36 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     let manifest = ride_kernel::BusModule::manifest(&module);
     assert_eq!(manifest.name, "ride-std-workspace");
     assert_eq!(manifest.phase, ride_kernel::ModulePhase::Core);
-    assert!(
-        manifest
-            .listens
-            .iter()
-            .any(|route| route == "ride-std::workspace::tool-output")
-    );
+    // The workspace is the control plane now: it owns `config.json`, the tree
+    // and the gateway, and it reaches an agent only over the agent channel.
+    for channel in [
+        "models",
+        "agents",
+        "rpc",
+        "ride-std::agent::changed",
+        "ride-std::workspace::providers",
+        "ride-std::core::agent-ops",
+        "ride-std::ext::tool-execute",
+    ] {
+        assert!(
+            manifest.listens.iter().any(|route| route == channel),
+            "the workspace listens on {channel}: {:?}",
+            manifest.listens
+        );
+    }
+    for stale in [
+        "ride-std::persist::agent-home",
+        "ride-std::persist::event",
+        "ride-std::workspace::tool-output",
+        "ride-std::workspace::agent-event",
+        "ride-std::core::tool-result",
+    ] {
+        assert!(
+            !manifest.listens.iter().any(|route| route == stale),
+            "the workspace no longer listens on {stale}: {:?}",
+            manifest.listens
+        );
+    }
     assert!(
         manifest
             .emits
@@ -433,10 +457,11 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     assert_eq!(agent_manifest.name, "ride-std-agent");
     assert_eq!(agent_manifest.phase, ride_kernel::ModulePhase::Core);
     for channel in [
-        "ride-std::agent::run",
-        "ride-std::agent::compact",
-        "ride-std::agent::cancel",
+        "ride-std::agent::api",
         "ride-std::agent::provider-delta",
+        "ride-std::persist::agent-home",
+        "ride-std::persist::event",
+        "ride-std::workspace::tool-output",
     ] {
         assert!(
             agent_manifest.listens.iter().any(|route| route == channel),

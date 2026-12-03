@@ -4,7 +4,6 @@ package ride:std-workspace@0.1.0;
 /// they run — the store a ride keeps and the daemon that serves it.
 world workspace-guest {
     import ride:std-provider/types@0.1.0;
-    import ride:std-agent/agent@0.1.0;
     import ext;
     import ride:kernel/sys@0.1.0;
     import ride:kernel/ride-network-host@0.1.0;

@@ -1,22 +1,11 @@
-//! Ride: many agents together ([`Ride`]), each running as its own
-//! [`AgentRuntime`]; what is written about them, the tools they carry, and the
-//! slash commands that drive them. Where a tool runs is the host's. No HTTP,
-//! no UI.
+//! The ride: the config it owns, the tree of who delegated to whom, and the
+//! gateway state its screens subscribe to. The agents themselves — rows, media,
+//! conversations, the turn loop — are `ride-std-agent`'s, asked for over
+//! `ride-std::agent::api`.
 
-pub mod conversation;
-pub mod engine;
 pub mod ride;
-pub mod store;
 pub(crate) mod tools;
 
-pub use crate::doc::config::{RideConfig, RideConfigPatch};
+pub use crate::doc::config::RideConfig;
 pub use crate::doc::error::RideError;
-pub use crate::doc::media::{
-    MAX_MEDIA_BYTES, MAX_VIDEO_BYTES, content_path, image_type, is_safe_relative, media_type,
-};
-pub use conversation::{
-    AgentRuntime, AgentRuntimeEvent, Compaction, History, InboxEntry, InboxItem, Notice, Prompt,
-    Settings, Spent, State,
-};
-pub use engine::{AgentError, Status};
-pub use ride::{AgentSelf, ImportSummary, PersonaState, Ride};
+pub use ride::Ride;

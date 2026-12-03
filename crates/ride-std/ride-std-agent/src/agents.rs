@@ -1,0 +1,414 @@
+//! The agents one ride holds: one flat `agents/<id>/` directory each, its row
+//! in `agent.json`, its conversation beside it, and each one's
+//! [`AgentRuntime`].
+//!
+//! Who a sub-agent's parent is is not here: `relations.json` is the
+//! workspace's, because that file is the tree the workspace walks when it
+//! answers a listing. This module knows every agent by id, runs them, and never
+//! asks which one belongs to which.
+
+use crate::doc::AgentRecord;
+use crate::doc::status::{AgentView, Status};
+use crate::media::Media;
+use crate::ride::std_provider::types::ContentBlock;
+use crate::store::{AGENT, Store, StoreError};
+use crate::turn::settings::Settings;
+use crate::turn::{AgentRuntime, Ending, InboxItem};
+use crate::turn::{last_answer, wait_for_item};
+use chrono::{DateTime, Utc};
+use std::sync::{Arc, Weak};
+use tokio::sync::{Mutex, broadcast};
+
+const CHANGES: usize = 1024;
+
+/// Every agent this instance holds open, and the store their rows live in.
+pub struct Agents {
+    store: Store,
+    media: Media,
+    settings: Arc<Settings>,
+    changes: broadcast::Sender<String>,
+    runtimes: Mutex<std::collections::HashMap<String, Arc<AgentRuntime>>>,
+    openings: Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>,
+    me: Weak<Agents>,
+}
+
+impl Agents {
+    pub fn new(store: Store, settings: Arc<Settings>) -> Arc<Self> {
+        let media = Media::new(store.clone());
+        Arc::new_cyclic(|me| Self {
+            store,
+            media,
+            settings,
+            changes: broadcast::channel(CHANGES).0,
+            runtimes: Mutex::new(std::collections::HashMap::new()),
+            openings: Mutex::new(std::collections::HashMap::new()),
+            me: me.clone(),
+        })
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn media(&self) -> &Media {
+        &self.media
+    }
+
+    pub fn settings(&self) -> &Arc<Settings> {
+        &self.settings
+    }
+
+    pub fn changes(&self) -> &broadcast::Sender<String> {
+        &self.changes
+    }
+
+    /// Agent `id`, made on its first use, going on from the conversation it
+    /// keeps.
+    pub async fn agent(&self, id: &str) -> Result<Arc<AgentRuntime>, StoreError> {
+        self.agent_open(id, !crate::lifecycle::is_reopening()).await
+    }
+
+    /// Agent `id` for a reader: a stream or a listing reads the conversation,
+    /// it does not own the run. During a lifecycle rebuild the busy state stays
+    /// exactly as it is — the run belongs to the retiring instance — but on a
+    /// fresh boot nobody owns it, so a reader that opens first says what a
+    /// writer would: nobody is answering this.
+    pub async fn agent_open(
+        &self,
+        id: &str,
+        settle: bool,
+    ) -> Result<Arc<AgentRuntime>, StoreError> {
+        if let Some(runtime) = self.runtimes.lock().await.get(id) {
+            return Ok(runtime.clone());
+        }
+        // The open runs without the map held, one opener at a time: whoever
+        // waits finds it made, and no other agent waits on this one's
+        // conversation.
+        let _one = self.one_at_a_time(id).await;
+        if let Some(runtime) = self.runtimes.lock().await.get(id) {
+            return Ok(runtime.clone());
+        }
+        if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+            eprintln!("agents: opening agent {id} settle={settle}");
+        }
+        let runtime = AgentRuntime::open(crate::turn::OpenArgs {
+            id: id.to_string(),
+            store: self.store.clone(),
+            media: self.media.clone(),
+            settings: self.settings.clone(),
+            changes: self.changes.clone(),
+            agents: self.me.clone(),
+            settle,
+        })
+        .await?;
+        let runtime = Arc::new(runtime);
+        self.runtimes
+            .lock()
+            .await
+            .insert(id.to_string(), runtime.clone());
+        // An agent that just opened is one the pass that takes conversations
+        // in has to watch: what a client wrote before its runtime stood — the
+        // daemon restarting over a document, a first message to a cold agent —
+        // is waiting in its inbox, and no subscription could have heard a write
+        // older than itself.
+        let _ = self.changes.send(id.to_string());
+        Ok(runtime)
+    }
+
+    /// The agent's own turn: held while a runtime of `id` is opened or taken
+    /// out, so each is made once though the map of them is not held across the
+    /// work.
+    async fn one_at_a_time(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let gate = {
+            let mut openings = self.openings.lock().await;
+            openings.entry(id.to_string()).or_default().clone()
+        };
+        gate.lock_owned().await
+    }
+
+    /// The agents a runtime is already open for, in no order: what a pass over
+    /// them reads without opening anything.
+    pub async fn opened(&self) -> Vec<Arc<AgentRuntime>> {
+        self.runtimes.lock().await.values().cloned().collect()
+    }
+
+    /// Agent `id` if a runtime of it already stands: what the persistence
+    /// module's events are answered with. An agent nobody opened is not opened
+    /// here — its conversation has no run to settle and no queue to hand a turn
+    /// to, and waking it would spend a snapshot for nothing.
+    pub async fn opened_agent(&self, id: &str) -> Option<Arc<AgentRuntime>> {
+        self.runtimes.lock().await.get(id).cloned()
+    }
+
+    pub async fn record(&self, id: &str) -> Result<AgentRecord, StoreError> {
+        let home = self
+            .store
+            .agent_home(id)
+            .ok_or_else(|| StoreError::UnknownAgent { id: id.to_string() })?;
+        crate::store::record_at(&self.store, &home).await
+    }
+
+    /// Every agent, in the order they were created.
+    pub async fn rows(&self) -> Result<Vec<AgentRecord>, StoreError> {
+        self.store.agent_rows().await
+    }
+
+    /// The row of the agent named `name`, if there is one.
+    pub async fn named(&self, name: &str) -> Result<Option<AgentRecord>, StoreError> {
+        Ok(self.rows().await?.into_iter().find(|row| row.name == name))
+    }
+
+    /// A new agent, with the name and model a caller asked for. An empty name
+    /// is generated, and a generated one that is taken is tried again.
+    pub async fn create(&self, ask: CreateAgent<'_>) -> Result<AgentRecord, StoreError> {
+        let model = ask
+            .model
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                self.settings
+                    .providers()
+                    .default_model()
+                    .map(str::to_string)
+            });
+        let name = ask.name.trim();
+        if !name.is_empty() {
+            return self.insert(name, model.as_deref(), &ask).await;
+        }
+        for _ in 0..8 {
+            let generated = format!("agent-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+            match self.insert(&generated, model.as_deref(), &ask).await {
+                Ok(record) => return Ok(record),
+                Err(StoreError::AgentNameTaken { .. }) => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(StoreError::AgentNameTaken {
+            name: "agent".into(),
+        })
+    }
+
+    async fn insert(
+        &self,
+        name: &str,
+        model: Option<&str>,
+        ask: &CreateAgent<'_>,
+    ) -> Result<AgentRecord, StoreError> {
+        self.settings.check_model(model)?;
+        let effort = self.settings.check_effort(model, ask.effort)?;
+        let _naming = self.store.naming().await;
+        if self.named(name).await?.is_some() {
+            return Err(StoreError::AgentNameTaken {
+                name: name.to_string(),
+            });
+        }
+        let record = crate::store::new_record(
+            name,
+            model.map(str::to_string),
+            effort.map(|effort| crate::config::effort_name(effort).to_string()),
+            ask.media_owner.map(str::to_string),
+            ask.subagent,
+        );
+        let home = self.store.agent(&record.id);
+        self.store.write(&home.join(AGENT), &record).await?;
+        let _ = self.changes.send(record.id.clone());
+        Ok(record)
+    }
+
+    /// Deletes one agent: its run stopped, its document released, its directory
+    /// gone. Which sub-agents went with it is the workspace's to decide — this
+    /// answers only the id it was handed.
+    pub async fn delete(&self, id: &str) -> Result<(), StoreError> {
+        let home = self
+            .store
+            .agent_home(id)
+            .ok_or_else(|| StoreError::UnknownAgent { id: id.to_string() })?;
+        // One at a time per agent: a delete and an open of the same agent take
+        // turns, so nothing is made again for a directory on its way out.
+        let _held = self.one_at_a_time(id).await;
+        let removed = {
+            let mut runtimes = self.runtimes.lock().await;
+            runtimes.remove(id)
+        };
+        // The document is released with the runtime, before its directory goes:
+        // a writer still holding the file the delete removes is how a deleted
+        // agent's snapshot grows back. A cold agent's document is closed too, so
+        // a copy a stream left open here does not outlive the row.
+        match &removed {
+            Some(runtime) => {
+                runtime.stop().await;
+                runtime.history().close().await;
+            }
+            None => crate::turn::close_cold_document(&home).await,
+        }
+        self.store.remove_dir(&home).await?;
+        let _ = self.changes.send(id.to_string());
+        drop(_held);
+        if let Ok(mut openings) = self.openings.try_lock() {
+            openings.remove(id);
+        }
+        Ok(())
+    }
+
+    /// What one agent looks like to a listing: read off its row and its live
+    /// runtime, opening nothing when `open` is false.
+    pub async fn view(&self, id: &str, open: bool) -> Result<AgentView, StoreError> {
+        if !open {
+            return self.cold_view(id).await;
+        }
+        self.agent(id).await?.view().await
+    }
+
+    /// The view of an agent nobody holds open: its row's own summary, and the
+    /// status it is not running under.
+    pub async fn cold_view(&self, id: &str) -> Result<AgentView, StoreError> {
+        let meta = self.record(id).await?;
+        let seen_at = meta
+            .last_active_at
+            .as_deref()
+            .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+            .map(|at| at.with_timezone(&Utc))
+            .unwrap_or_else(|| meta.created_at.with_timezone(&Utc));
+        Ok(AgentView {
+            status: Status::Idle,
+            seen_at,
+            spent: meta.cached_spent,
+            context: None,
+            is_open: false,
+            meta,
+        })
+    }
+
+    /// Every agent, cold or open, in creation order. A cold agent's snapshot is
+    /// never opened to answer this.
+    pub async fn views(&self) -> Result<Vec<AgentView>, StoreError> {
+        let opened: std::collections::HashSet<String> = self
+            .opened()
+            .await
+            .iter()
+            .map(|agent| agent.id().to_string())
+            .collect();
+        let mut views = Vec::with_capacity(1);
+        for row in self.rows().await? {
+            let id = row.id.clone();
+            let view = if opened.contains(&id) {
+                match self.opened_agent(&id).await {
+                    Some(runtime) => runtime.view().await?,
+                    None => self.cold_view(&id).await?,
+                }
+            } else {
+                self.cold_view(&id).await?
+            };
+            views.push(view);
+        }
+        Ok(views)
+    }
+
+    /// Stops and releases every runtime, waiting out the turns still running.
+    /// What a retiring instance does before its documents are let go.
+    pub async fn retire(&self) {
+        let runtimes: Vec<Arc<AgentRuntime>> = self.opened().await;
+        for runtime in &runtimes {
+            runtime.history().persisted().await;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(55);
+        loop {
+            let busy = runtimes.iter().any(|runtime| runtime.is_running());
+            if !busy || std::time::Instant::now() >= deadline {
+                break;
+            }
+            crate::platform::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        for runtime in &runtimes {
+            runtime.stop().await;
+        }
+        for runtime in &runtimes {
+            runtime.history().close().await;
+        }
+    }
+
+    /// Posts a turn to `id` and answers the queued item's id.
+    pub(crate) async fn post(
+        &self,
+        id: &str,
+        content: Vec<ContentBlock>,
+        extra: crate::doc::Extra,
+        notification: bool,
+    ) -> Result<uuid::Uuid, StoreError> {
+        let agent = self.agent(id).await?;
+        let (content, extra) = if notification {
+            (content, extra)
+        } else {
+            // A non-notification is an untrusted turn from an external source:
+            // it must walk the same ingest chain as any other.
+            crate::onion::ingest_prompt(id, uuid::Uuid::new_v4().to_string(), content, extra)
+                .await
+                .map_err(StoreError::Bus)?
+                .ok_or_else(|| StoreError::Bus("turn refused by ingest policy".into()))?
+        };
+        let item = InboxItem::Prompt(content);
+        let item_id = if notification {
+            agent.notify(item, extra).await?
+        } else {
+            agent.send(item, extra).await?
+        };
+        item_id
+            .parse()
+            .map_err(|_| StoreError::Bus("the delivery returned no item id".into()))
+    }
+
+    /// Waits for the item `item` of agent `id` to settle, then says how the run
+    /// ended on `sink`.
+    pub(crate) async fn watch_finish(
+        &self,
+        id: &str,
+        item: &str,
+        sink: &str,
+    ) -> Result<(), StoreError> {
+        let agent = self.agent(id).await?;
+        let updates = agent.watch().await?;
+        let agent_id = id.to_string();
+        let item_id = item.to_string();
+        let sink = sink.to_string();
+        drop(wit_bindgen::rt::async_support::spawn_local(async move {
+            // The runtime stays alive for the whole wait: dropping it here
+            // would unload the very agent whose ending is watched.
+            let ended = wait_for_item(updates, &item_id).await;
+            let answer = if matches!(ended, Ok(Ending::Idle)) {
+                last_answer(agent.history()).await
+            } else {
+                None
+            };
+            let error = match &ended {
+                Ok(Ending::Failed(message)) | Err(message) => Some(message.clone()),
+                _ => None,
+            };
+            let status = match &ended {
+                Ok(Ending::Idle) => "idle",
+                Ok(Ending::Interrupted) => "interrupted",
+                Ok(Ending::Failed(_)) | Err(_) => "failed",
+            };
+            let frame = serde_json::json!({
+                "agent_id": agent_id,
+                "item_id": item_id,
+                "status": status,
+                "answer": answer,
+                "error": error,
+            });
+            if let Ok(frame) = serde_json::to_vec(&frame) {
+                crate::network::callback(&sink, &frame).await;
+            }
+        }));
+        Ok(())
+    }
+}
+
+/// What a caller asks a create for.
+pub struct CreateAgent<'a> {
+    pub name: &'a str,
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub media_owner: Option<&'a str>,
+    pub subagent: bool,
+}

@@ -2,10 +2,10 @@
 //!
 //! A swap replaces the instance whole: every guest static is born empty, and
 //! what survives is on disk. `init` is where a replacement rebuilds itself —
-//! for the daemon that means opening the workspace again from its sandbox,
-//! which doubles as the swap's health probe: a config the new instance cannot
-//! read refuses the swap and leaves the old one serving. A client rebuilds
-//! nothing: its routing tables refill as subscribers ask again.
+//! for the daemon that means reading the config file again, which doubles as the
+//! swap's health probe: a config the new instance cannot read refuses the swap
+//! and leaves the old one serving. The agents are `ride-std-agent`'s, and that
+//! module's own `init` decides its cold boot.
 
 /// The name this component reports in the lifecycle log.
 const MODULE_NAME: &str = "ride-std-workspace";
@@ -35,10 +35,9 @@ impl crate::exports::ride::kernel::ride_module_guest::Guest for crate::Workspace
     }
 
     /// The instance is retiring: its calls have drained, and the store is
-    /// about to be aborted. Flush what the documents still owe the disk and
-    /// let the state go. In-flight turns belong to the agent module now; its
-    /// own teardown detaches them, and this instance resumes them under the
-    /// breaker unless it is retiring here too.
+    /// about to be aborted. Say goodbye on every stream this instance holds and
+    /// let the state go. In-flight turns belong to the agent module; its own
+    /// teardown holds still for them.
     async fn teardown() -> Result<(), String> {
         if std::env::var_os("RIDE_LIFE_LOG").is_some() {
             eprintln!("life: teardown begin {MODULE_NAME}");

@@ -1,30 +1,64 @@
-//! Workspace `config.json`: provider endpoints, models, validation and
-//! extension-owned settings namespaces.
+//! Workspace `config.json`: the provider endpoints, the models they serve, and
+//! the extension-owned settings namespaces.
+//!
+//! The file is kept as JSON, not as a typed table. This module serves
+//! `/api/config` verbatim and writes the same bytes back, so what it needs from
+//! a provider is *validation* and the two lookups its gateway makes: a model's
+//! context window, and the default model a new agent starts on. The typed table
+//! — api types, auth styles, efforts, modalities — belongs to `ride-std-agent`,
+//! which is the side that actually builds a provider request; keeping a second
+//! copy here would be a copy that must not drift.
 
-use crate::ride::std_provider::types::{ApiType, AuthStyle, Effort, ModelConfig, ProviderConfig};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
-const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8192;
-
+/// `config.json`, as it is read and written.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RideConfig {
+    /// One entry per provider, each holding its endpoint and its models.
     #[serde(default)]
-    pub providers: BTreeMap<String, Provider>,
+    pub providers: BTreeMap<String, Value>,
+    /// One entry per extension that owns a settings namespace.
     #[serde(default)]
     pub extensions: BTreeMap<String, Value>,
 }
 
 impl RideConfig {
+    /// The first model any provider offers: what an agent created without a
+    /// model runs on.
     pub fn default_model(&self) -> Option<&str> {
-        self.providers
-            .values()
-            .flat_map(|provider| provider.models.keys())
-            .map(String::as_str)
-            .next()
+        self.models().next().map(|(name, _)| name)
     }
 
+    /// Every model any provider serves, by name and the entry that declares it.
+    pub fn models(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.providers.values().flat_map(|provider| {
+            provider
+                .get("models")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .map(|(name, model)| (name.as_str(), model))
+        })
+    }
+
+    /// The model `name` names, wherever a provider declares it.
+    pub fn model(&self, name: &str) -> Option<&Value> {
+        self.models()
+            .find(|(held, _)| *held == name)
+            .map(|(_, model)| model)
+    }
+
+    /// How many tokens `name`'s window holds, when its entry says.
+    pub fn context_length(&self, name: &str) -> Option<u32> {
+        let length = self.model(name)?.get("context_length")?;
+        u32::try_from(length.as_u64()?).ok()
+    }
+
+    /// Everything wrong with the file, in reading order. A config with any issue
+    /// is refused rather than defaulted: a misspelt endpoint would otherwise
+    /// reach a model as a request nobody can serve.
     pub fn issues(&self) -> Vec<ConfigIssue> {
         let mut issues = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -32,12 +66,17 @@ impl RideConfig {
             if provider_name.trim().is_empty() {
                 issues.push(ConfigIssue::ProviderNameEmpty);
             }
-            if provider.endpoint.base_url.trim().is_empty() {
+            let endpoint = provider
+                .get("base_url")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if endpoint.trim().is_empty() {
                 issues.push(ConfigIssue::ProviderBaseUrlEmpty {
                     provider: provider_name.clone(),
                 });
             }
-            for model_name in provider.models.keys() {
+            let models = provider.get("models").and_then(Value::as_object);
+            for model_name in models.into_iter().flat_map(Map::keys) {
                 if model_name.trim().is_empty() {
                     issues.push(ConfigIssue::ModelNameEmpty {
                         provider: provider_name.clone(),
@@ -51,20 +90,6 @@ impl RideConfig {
             }
         }
         issues
-    }
-
-    pub fn model(&self, name: &str) -> Option<(&Provider, &Model)> {
-        self.model_with_provider_name(name)
-            .map(|(_, provider, model)| (provider, model))
-    }
-
-    pub fn model_with_provider_name(&self, name: &str) -> Option<(&str, &Provider, &Model)> {
-        self.providers.iter().find_map(|(provider_name, provider)| {
-            provider
-                .models
-                .get(name)
-                .map(|model| (provider_name.as_str(), provider, model))
-        })
     }
 }
 
@@ -94,10 +119,12 @@ impl ConfigIssue {
     }
 }
 
+/// What a `PATCH /api/config` changes: the namespaces it names, and nothing
+/// else. A `null` value removes its namespace.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RideConfigPatch {
     #[serde(default)]
-    pub providers: Option<BTreeMap<String, Provider>>,
+    pub providers: Option<BTreeMap<String, Value>>,
     #[serde(default)]
     pub extensions: Option<BTreeMap<String, Value>>,
 }
@@ -119,141 +146,6 @@ impl RideConfigPatch {
     }
 }
 
-mod effort_names {
-    use super::Effort;
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S: Serializer>(efforts: &[Effort], s: S) -> Result<S::Ok, S::Error> {
-        s.collect_seq(efforts.iter().map(|effort| effort.name()))
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Effort>, D::Error> {
-        Vec::<String>::deserialize(d)?
-            .iter()
-            .map(|name| {
-                Effort::from_name(name)
-                    .ok_or_else(|| serde::de::Error::custom(format!("unknown effort `{name}`")))
-            })
-            .collect()
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-struct ProviderDisk {
-    #[serde(rename = "apiType")]
-    api_type: String,
-    base_url: String,
-    api_key: String,
-    #[serde(
-        rename = "authHeader",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    auth_header: Option<String>,
-    #[serde(default)]
-    models: BTreeMap<String, Model>,
-}
-
-fn api_type_from_name(name: &str) -> Option<ApiType> {
-    match name {
-        "openai_chat_complete" => Some(ApiType::OpenaiChatComplete),
-        "openai_responses" => Some(ApiType::OpenaiResponses),
-        "anthropic_messages" => Some(ApiType::AnthropicMessages),
-        _ => None,
-    }
-}
-
-fn auth_style_from_name(name: Option<&str>) -> Option<AuthStyle> {
-    match name {
-        None | Some("x_api_key") => Some(AuthStyle::XApiKey),
-        Some("bearer") => Some(AuthStyle::Bearer),
-        _ => None,
-    }
-}
-
-impl TryFrom<ProviderDisk> for Provider {
-    type Error = String;
-
-    fn try_from(disk: ProviderDisk) -> Result<Self, Self::Error> {
-        let api_type = api_type_from_name(&disk.api_type)
-            .ok_or_else(|| format!("unknown apiType `{}`", disk.api_type))?;
-        let auth_style = auth_style_from_name(disk.auth_header.as_deref()).ok_or_else(|| {
-            format!(
-                "unknown authHeader `{}`",
-                disk.auth_header.as_deref().unwrap_or("")
-            )
-        })?;
-        Ok(Self {
-            endpoint: ProviderConfig {
-                api_type,
-                base_url: disk.base_url,
-                api_key: disk.api_key,
-                auth_style,
-            },
-            models: disk.models,
-        })
-    }
-}
-
-impl From<Provider> for ProviderDisk {
-    fn from(provider: Provider) -> Self {
-        let style = provider.endpoint.auth_style;
-        Self {
-            api_type: provider.endpoint.api_type.name().into(),
-            base_url: provider.endpoint.base_url,
-            api_key: provider.endpoint.api_key,
-            auth_header: (!style.is_default()).then(|| match style {
-                AuthStyle::Bearer => "bearer".into(),
-                AuthStyle::XApiKey => "x_api_key".into(),
-            }),
-            models: provider.models,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "ProviderDisk", into = "ProviderDisk")]
-pub struct Provider {
-    pub endpoint: ProviderConfig,
-    #[serde(default)]
-    pub models: BTreeMap<String, Model>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Model {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_length: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_output_tokens: Option<u32>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "effort_names")]
-    pub effort: Vec<Effort>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub input: Vec<Modality>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Modality {
-    Text,
-    Image,
-}
-
-impl Model {
-    pub fn config(&self, name: &str) -> ModelConfig {
-        ModelConfig {
-            id: self.id.clone().unwrap_or_else(|| name.to_string()),
-            max_output_tokens: self.max_output_tokens.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
-            effort: None,
-        }
-    }
-
-    pub fn sees_images(&self) -> bool {
-        self.input.contains(&Modality::Image)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,49 +159,74 @@ mod tests {
                     "base_url": "http://localhost:1234",
                     "api_key": "stub",
                     "models": {
-                        "small": { "effort": ["low", "xhigh"] }
+                        "small": { "effort": ["low", "xhigh"], "context_length": 128000 }
                     }
                 }
             }
         }"#;
         let config: RideConfig = serde_json::from_str(raw).expect("a legacy config");
-        let provider = &config.providers["stub"];
-        assert_eq!(provider.endpoint.api_type, ApiType::OpenaiChatComplete);
-        assert_eq!(provider.endpoint.auth_style, AuthStyle::XApiKey);
         assert_eq!(
-            provider.models["small"].effort,
-            vec![Effort::Low, Effort::Xhigh]
+            config.model("small").and_then(|model| model.get("effort")),
+            Some(&serde_json::json!(["low", "xhigh"]))
         );
+        assert_eq!(config.context_length("small"), Some(128_000));
+        assert_eq!(config.default_model(), Some("small"));
+        assert!(config.issues().is_empty());
 
         let written = serde_json::to_value(&config).expect("serialize");
-        let endpoint = &written["providers"]["stub"];
         assert_eq!(
-            endpoint["apiType"],
+            written["providers"]["stub"]["apiType"],
             serde_json::json!("openai_chat_complete")
-        );
-        assert!(
-            endpoint.get("authHeader").is_none(),
-            "default style is omitted"
-        );
-        assert_eq!(
-            endpoint["models"]["small"]["effort"],
-            serde_json::json!(["low", "xhigh"])
         );
     }
 
     #[test]
-    fn an_unknown_api_type_is_rejected_instead_of_defaulted() {
-        let raw = r#"{
-            "providers": {
-                "stub": {
-                    "apiType": "anthropic",
-                    "base_url": "http://localhost:1234",
-                    "api_key": "stub",
-                    "models": {}
-                }
-            }
-        }"#;
-        let error = serde_json::from_str::<RideConfig>(raw).expect_err("an invalid config");
-        assert!(error.to_string().contains("unknown apiType"), "{error}");
+    fn a_provider_without_an_endpoint_is_an_issue() {
+        let raw = r#"{"providers": {"stub": {"models": {"small": {}}}}}"#;
+        let config: RideConfig = serde_json::from_str(raw).expect("a config");
+        let issues = config.issues();
+        assert!(
+            issues
+                .iter()
+                .any(|issue| matches!(issue, ConfigIssue::ProviderBaseUrlEmpty { .. })),
+            "the empty endpoint is named: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn a_config_patch_persists_one_namespace_without_touching_others() {
+        let mut config = RideConfig::default();
+        config
+            .extensions
+            .insert("persona".into(), serde_json::json!({"enabled": true}));
+        config.extensions.insert(
+            "sources".into(),
+            serde_json::json!({"bot": {"enabled": true}}),
+        );
+
+        let patch: RideConfigPatch = serde_json::from_value(serde_json::json!({
+            "extensions": { "persona": {"enabled": false, "flow": "draw"} }
+        }))
+        .expect("a patch parses");
+        patch.apply(&mut config);
+
+        assert_eq!(
+            config.extensions.get("persona"),
+            Some(&serde_json::json!({"enabled": false, "flow": "draw"}))
+        );
+        assert!(
+            config.extensions.contains_key("sources"),
+            "other namespaces stay"
+        );
+
+        let delete: RideConfigPatch = serde_json::from_value(serde_json::json!({
+            "extensions": { "persona": null }
+        }))
+        .expect("a delete parses");
+        delete.apply(&mut config);
+        assert!(!config.extensions.contains_key("persona"));
+        let bytes = serde_json::to_vec(&config).expect("config serializes");
+        let reread: RideConfig = serde_json::from_slice(&bytes).expect("config round trips");
+        assert_eq!(reread.extensions, config.extensions);
     }
 }

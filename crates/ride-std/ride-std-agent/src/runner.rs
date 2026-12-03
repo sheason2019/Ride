@@ -1,46 +1,24 @@
-//! The turn runner. The workspace hands it a fully-rendered turn and a sink:
-//! every step the loop takes goes back as an event frame, which the workspace
-//! folds into the document and stamps with the moment it writes. The loop
-//! holds no document, no file and no clock. An overflowing window is folded
-//! inside the loop over its own prompt list, and the run goes on without
-//! resting or starting another one. It still calls tools through the extension
-//! chain, since that is a real component boundary.
+//! The turn runner. The runtime hands it a fully-rendered turn and the sink its
+//! events go to: every step the loop takes is emitted there, and the fold in
+//! this module writes it into the document and stamps the moment it writes. An
+//! overflowing window is folded inside the loop over its own prompt list, and
+//! the run goes on without resting or starting another one. It still calls
+//! tools through the extension chain, since that is a real component boundary.
 
 use super::cancel::CancelReason;
-use crate::ride::kernel::ride_network_host::{self, Context};
-use crate::ride::std_agent::agent::{
-    AgentAnswer, AgentCompactRequest, AgentEvent, AgentEventFrame, AgentFold, AgentRunOutcome,
-    AgentRunRequest,
-};
+use crate::engine::{Answer, CompactRequest, Event, Fold, RunOutcome, RunRequest};
 use crate::ride::std_provider::types::{ContentBlock, PromptDelta, ToolCall, Usage};
 use futures::FutureExt;
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
-
-/// One event frame onto the caller's sink, marked `callback` so it reaches the
-/// instance that started the run even across a swap. The await is the order:
-/// no later step leaves before this one landed. Nobody listening is fine —
-/// the run's owner already went away.
-async fn emit_frame(run_id: &str, sink: &str, event: AgentEvent) {
-    let frame = match serde_json::to_vec(&AgentEventFrame {
-        run_id: run_id.to_string(),
-        event,
-    }) {
-        Ok(frame) => frame,
-        Err(_) => return,
-    };
-    let ctx = Context::new();
-    ctx.set_value("frame", frame.as_slice());
-    ctx.set_value("callback", b"1".as_slice());
-    let _ = ride_network_host::emit(sink.to_string(), &ctx).await;
-}
 
 /// Run one turn to its end. Returns when the provider stream ends: completed,
 /// `Cancelled`/`Detached` if stopped, `Failed` if the stream, a tool or a fold
 /// refused. A full window is folded in place and the loop goes on.
-pub(crate) async fn run(request: AgentRunRequest) -> AgentRunOutcome {
+pub(crate) async fn run(request: RunRequest, events: UnboundedSender<Event>) -> RunOutcome {
     let run_id = request.run_id.clone();
     let mut cancel = super::cancel::begin(&run_id);
-    let outcome = run_inner(request, &mut cancel).await;
+    let outcome = run_inner(request, &mut cancel, &events).await;
     super::cancel::forget(&run_id);
     outcome
 }
@@ -50,14 +28,15 @@ pub(crate) async fn run(request: AgentRunRequest) -> AgentRunOutcome {
     reason = "one turn is one multi-round loop: stream, deltas, tools, repeat"
 )]
 async fn run_inner(
-    request: AgentRunRequest,
+    request: RunRequest,
     cancel: &mut watch::Receiver<CancelReason>,
-) -> AgentRunOutcome {
+    events: &UnboundedSender<Event>,
+) -> RunOutcome {
     use crate::ride::std_provider::types::{Prompt, Role};
     // The request is taken apart here: the messages the turn grows are the
     // ones it reads, so no round clones the whole conversation to send it.
     // The run id and the sink stay for the events this loop emits.
-    let AgentRunRequest {
+    let RunRequest {
         run_id,
         agent_id,
         provider,
@@ -68,11 +47,20 @@ async fn run_inner(
         vision,
         tool_output_sink,
         subagent,
-        sink_channel,
     } = request;
-    let emit = |event| emit_frame(&run_id, &sink_channel, event);
+    // The fold runs on the other end of this channel: an event a reader has
+    // gone from is an event nobody will write, which is the run being torn
+    // down.
+    let emit = |event| {
+        let _ = events.send(event);
+    };
     let ai = super::ai::AiProvider::new(provider.clone());
-    let mut total_usage = Usage::empty();
+    let mut total_usage = Usage {
+        input_tokens: None,
+        output_tokens: None,
+        cache_read_tokens: None,
+        cache_write_tokens: None,
+    };
     // Folds of this run's own list: two at most, the second keeping no tail.
     let mut folds = 0;
 
@@ -83,7 +71,7 @@ async fn run_inner(
             .await
         {
             Ok(prompt) => prompt,
-            Err(error) => return AgentRunOutcome::Failed(error),
+            Err(error) => return RunOutcome::Failed(error),
         };
     messages.insert(0, instructions);
 
@@ -99,7 +87,12 @@ async fn run_inner(
 
         let mut answer: Vec<ContentBlock> = Vec::new();
         let mut calls: Vec<ToolCall> = Vec::new();
-        let mut usage = Usage::empty();
+        let mut usage = Usage {
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+        };
         let mut thinking_started = false;
         let mut thinking_ended = false;
         let mut started = false;
@@ -127,14 +120,14 @@ async fn run_inner(
                                 // and go on. Two folds at most, the second
                                 // keeping no tail; a third overflow is final.
                                 if folds == 2 {
-                                    return AgentRunOutcome::Failed(
+                                    return RunOutcome::Failed(
                                         "context still exceeds the model window after compaction".into(),
                                     );
                                 }
                                 folds += 1;
                                 let mut fold_model = model.clone();
                                 fold_model.effort = compaction.effort;
-                                let request = AgentCompactRequest {
+                                let request = CompactRequest {
                                     run_id: run_id.clone(),
                                     agent_id: agent_id.clone(),
                                     subagent,
@@ -155,30 +148,30 @@ async fn run_inner(
                                 .await
                                 {
                                     Ok(super::compact::Folded { summary, usage, kept_from }) => {
-                                        emit(AgentEvent::Compacted(AgentFold {
+                                        emit(Event::Compacted(Fold {
                                             summary,
                                             usage,
                                             kept_from: kept_from.and_then(|at| u32::try_from(at).ok()),
-                                        })).await;
+                                        }));
                                     }
                                     Err(super::compact::Stopped::Cancelled) => {
-                                        return AgentRunOutcome::Cancelled;
+                                        return RunOutcome::Cancelled;
                                     }
                                     Err(super::compact::Stopped::Detached) => {
-                                        return AgentRunOutcome::Detached;
+                                        return RunOutcome::Detached;
                                     }
                                     Err(super::compact::Stopped::Failed(error)) => {
-                                        return AgentRunOutcome::Failed(error);
+                                        return RunOutcome::Failed(error);
                                     }
                                 }
                                 continue 'round;
                             }
-                            return AgentRunOutcome::Failed(msg);
+                            return RunOutcome::Failed(msg);
                         }
                     };
                 if !started {
                     started = true;
-                    emit(AgentEvent::AssistantStart).await;
+                    emit(Event::AssistantStart);
                 }
                 // The boundary rule sees every delta — including the ones the
                 // fold never hears about, like arguments and usage — so it
@@ -203,8 +196,8 @@ async fn run_inner(
                 // A thought's boundary is queued before the delta that closed
                 // it, so the fold sees the mark before the prose it belongs to.
                 match thinking {
-                    ThinkingChange::Started => emit(AgentEvent::ThinkingStarted).await,
-                    ThinkingChange::Ended => emit(AgentEvent::ThinkingEnded).await,
+                    ThinkingChange::Started => emit(Event::ThinkingStarted),
+                    ThinkingChange::Ended => emit(Event::ThinkingEnded),
                     ThinkingChange::None => {}
                 }
                 // The fold keeps the text, the thinking and the whole tool
@@ -218,7 +211,7 @@ async fn run_inner(
                         | PromptDelta::ToolCallArgument(_)
                         | PromptDelta::Finish(_)
                 ) {
-                    emit(AgentEvent::Deltas(vec![delta.clone()])).await;
+                    emit(Event::Deltas(vec![delta.clone()]));
                 }
                 delta.fold_into(&mut answer);
                 }
@@ -227,15 +220,14 @@ async fn run_inner(
         total_usage.merge(usage);
 
         if started {
-            emit(AgentEvent::AssistantDone(AgentAnswer {
+            emit(Event::AssistantDone(Answer {
                 content: answer.clone(),
                 usage,
-            }))
-            .await;
+            }));
         }
 
         if calls.is_empty() {
-            return AgentRunOutcome::Completed(total_usage);
+            return RunOutcome::Completed(total_usage);
         }
 
         // Persist every Writing record before any call starts. A `ToolDone`
@@ -247,7 +239,7 @@ async fn run_inner(
             if let Some(reason) = super::cancel::stopping(cancel) {
                 return stopped(reason);
             }
-            emit(AgentEvent::ToolStart(call.clone())).await;
+            emit(Event::ToolStart(call.clone()));
             starts.push(call);
         }
         let calls = starts.into_iter().map(|call| {
@@ -274,7 +266,7 @@ async fn run_inner(
 
         let mut results = Vec::with_capacity(completed.len());
         for result in completed {
-            emit(AgentEvent::ToolDone(result.clone())).await;
+            emit(Event::ToolDone(result.clone()));
             results.push(ContentBlock::ToolResult(result));
         }
 
@@ -306,10 +298,10 @@ pub(crate) fn is_context_overflow(message: &str) -> bool {
 }
 
 /// Map a cancel reason to the outcome the workspace acts on.
-fn stopped(reason: CancelReason) -> AgentRunOutcome {
+fn stopped(reason: CancelReason) -> RunOutcome {
     match reason {
-        CancelReason::Cancelled => AgentRunOutcome::Cancelled,
-        CancelReason::Detached => AgentRunOutcome::Detached,
+        CancelReason::Cancelled => RunOutcome::Cancelled,
+        CancelReason::Detached => RunOutcome::Detached,
     }
 }
 
@@ -402,7 +394,12 @@ mod tests {
     fn the_next_delta_of_another_kind_closes_the_thought() {
         let others = [
             PromptDelta::Text("answer".into()),
-            PromptDelta::Usage(Usage::empty()),
+            PromptDelta::Usage(Usage {
+                input_tokens: None,
+                output_tokens: None,
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+            }),
             PromptDelta::ToolCallStart(ToolCallStart {
                 id: "call".into(),
                 name: "bash".into(),
@@ -439,7 +436,12 @@ mod tests {
         let (mut started, mut ended) = (false, false);
         for delta in [
             PromptDelta::Text("answer".into()),
-            PromptDelta::Usage(Usage::empty()),
+            PromptDelta::Usage(Usage {
+                input_tokens: None,
+                output_tokens: None,
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+            }),
             PromptDelta::Finish(FinishReason::Stop),
         ] {
             assert_eq!(

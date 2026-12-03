@@ -1,32 +1,36 @@
-//! The workspace's own tools. They run beside the agents they act on, so a
-//! delegation reaches its sub-agent, its history and its parent through the
-//! workspace directly — no bus round trip and no watcher installed too late.
+//! The workspace's own tools. They reach an agent, its history and its parent
+//! through `ride-std::agent::api` — the module that owns all three — and are
+//! the last listener on the tool chain, so a call nobody else answered is
+//! either one of these or an `unknown tool` error.
 
 mod audit;
 mod report;
 mod sub_agent;
 mod sub_agents;
 
-use crate::ride::std_agent::agent::ToolExecuteFrame;
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
+use crate::ride::std_workspace::ext::ToolExecuteFrame;
 
-/// The four tools, offered to every agent but `report`, which only a sub-agent
-/// has a task to make about its parent.
+/// The callback a watched sub-agent's ending arrives on.
+pub(crate) use report::Finish;
+pub(crate) use report::ended_line;
+
+/// Whether `name` is one of this module's tools.
+pub(crate) fn owns(name: &str) -> bool {
+    matches!(
+        name,
+        sub_agent::NAME | sub_agents::NAME | audit::NAME | report::NAME
+    )
+}
+
+/// The specs this module offers to one turn: `report` only to a sub-agent,
+/// which has a task to make about its parent.
 pub(crate) fn specs(subagent: bool) -> Vec<ToolSpec> {
     let mut all = vec![sub_agent::spec(), sub_agents::spec(), audit::spec()];
     if subagent {
         all.push(report::spec());
     }
     all
-}
-
-/// Whether `name` is one of this module's tools: the last listener on the
-/// tool chain only steps in for a call nobody else answered.
-pub(crate) fn owns(name: &str) -> bool {
-    matches!(
-        name,
-        sub_agent::NAME | sub_agents::NAME | audit::NAME | report::NAME
-    )
 }
 
 /// The shared display fields, filled once for every tool the workspace owns.
@@ -41,28 +45,18 @@ pub(crate) fn display(verb: &str, style: ToolDisplayStyle) -> Option<ToolDisplay
     })
 }
 
-/// Run the named tool and fill the frame with what it answered. A refusal is
-/// a text answer marked as an error, exactly as the tool chain expects.
+/// Run the named tool and fill the frame with what it answered. A refusal is a
+/// text answer marked as an error, exactly as the tool chain expects.
 pub(crate) async fn execute(frame: &mut ToolExecuteFrame) -> Result<(), String> {
     let done = match frame.tool_name.as_str() {
-        sub_agent::NAME => {
-            let input: sub_agent::SubAgentInput = serde_json::from_str(&frame.arguments_json)
-                .map_err(|err| format!("invalid sub_agent arguments: {err}"))?;
-            sub_agent::run(&frame.agent_id, input).await
-        }
+        sub_agent::NAME => sub_agent::run(&frame.agent_id, &frame.arguments_json).await,
         sub_agents::NAME => sub_agents::run(&frame.agent_id).await,
-        audit::NAME => {
-            let input: audit::AuditInput = serde_json::from_str(&frame.arguments_json)
-                .map_err(|err| format!("invalid audit arguments: {err}"))?;
-            audit::run(&frame.agent_id, input).await
-        }
+        audit::NAME => audit::run(&frame.agent_id, &frame.arguments_json).await,
         report::NAME => {
             if !frame.subagent {
                 Err("only a sub-agent has a task to report".into())
             } else {
-                let input: report::ReportInput = serde_json::from_str(&frame.arguments_json)
-                    .map_err(|err| format!("invalid report arguments: {err}"))?;
-                report::run(&frame.agent_id, input).await
+                report::run(&frame.agent_id, &frame.arguments_json).await
             }
         }
         other => return Err(format!("unknown workspace tool: {other}")),
@@ -72,14 +66,13 @@ pub(crate) async fn execute(frame: &mut ToolExecuteFrame) -> Result<(), String> 
             let text = serde_json::to_string(&value).map_err(|err| err.to_string())?;
             frame.content_json = serde_json::to_string(&vec![ContentBlock::Text(text)])
                 .map_err(|err| err.to_string())?;
-            frame.handled = true;
         }
         Err(err) => {
             frame.is_error = true;
             frame.content_json = serde_json::to_string(&vec![ContentBlock::Text(err)])
                 .map_err(|err| err.to_string())?;
-            frame.handled = true;
         }
     }
+    frame.handled = true;
     Ok(())
 }

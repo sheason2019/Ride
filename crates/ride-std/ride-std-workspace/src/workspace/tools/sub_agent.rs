@@ -1,9 +1,11 @@
 //! `sub_agent`: work handed to a sub-agent of the caller's own. The call
-//! returns at once with the task id; the task's ending is watched here and
-//! posted back to the parent as a finish notice.
+//! returns at once with the task id; the task's ending is watched through the
+//! agent module and posted back to the parent as a finish notice.
+//!
+//! Who the children are is the workspace's `relations.json`; who the agents are
+//! and what they run is `ride-std-agent`'s. This tool asks both.
 
 use super::display;
-use crate::doc::types_ext::Extra;
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayStyle, ToolSpec};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -22,8 +24,8 @@ pub(super) const DESCRIPTION: &str = "把一个任务交给在独立上下文中
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub(super) struct SubAgentInput {
-    pub(super) name: String,
-    pub(super) prompt: String,
+    pub(super) name: Option<String>,
+    pub(super) prompt: Option<String>,
     /// 创建该子 agent 时使用的模型 id；缺省继承创建者当前的模型。
     #[serde(default)]
     pub(super) model: Option<String>,
@@ -43,79 +45,80 @@ fn fail(err: impl std::fmt::Display) -> String {
     err.to_string()
 }
 
-pub(super) async fn run(agent_id: &str, input: SubAgentInput) -> Result<Value, String> {
-    let requested = input.name.trim().to_string();
+pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, String> {
+    let input: SubAgentInput = serde_json::from_str(arguments_json)
+        .map_err(|err| format!("invalid sub_agent arguments: {err}"))?;
+    let requested = input.name.unwrap_or_default().trim().to_string();
     if requested.is_empty() {
         return Err("the sub-agent needs a name".into());
     }
-    let workspace = crate::server::workspace().map_err(|err| err.message)?;
-    let owner_name = workspace.agent_record(agent_id).await.map_err(fail)?.name;
+    let prompt = input
+        .prompt
+        .filter(|prompt| !prompt.trim().is_empty())
+        .ok_or_else(|| "the sub-agent needs a task".to_string())?;
+    let ride = crate::server::workspace().map_err(|err| err.message)?;
+    let owner_name = crate::agent_api::record(&ride, agent_id)
+        .await
+        .map_err(fail)?
+        .name;
 
     // Reuse a sub-agent of the same name when it is already ours; never take
-    // over somebody else's agent.
-    let children = workspace.descendants(agent_id).await.map_err(fail)?;
-    let existing = children.iter().find(|row| row.name == requested);
+    // over somebody else's agent. The tree is the workspace's, so the walk is
+    // here.
+    let existing = crate::agent_api::descendants(&ride, agent_id)
+        .await
+        .map_err(fail)?
+        .into_iter()
+        .find(|row| row.name == requested);
     let child_id = match existing {
-        Some(row) => row.agent_id.clone(),
+        Some(row) => row.agent_id,
         None => {
-            workspace
-                .create_sub_agent(agent_id, Some(requested.clone()), input.model.clone())
+            let parent_model = crate::agent_api::record(&ride, agent_id)
                 .await
                 .map_err(fail)?
-                .id
+                .model;
+            let model = input.model.or(parent_model);
+            let child = crate::agent_api::create(
+                &ride,
+                &requested,
+                model.as_deref(),
+                None,
+                Some(agent_id),
+                true,
+            )
+            .await
+            .map_err(fail)?;
+            ride.relations
+                .set_parent(&child.id, Some(agent_id))
+                .await
+                .map_err(fail)?;
+            child.id
         }
     };
 
-    // Subscribe before the task is posted: `wait_for_item` has to see this
-    // item's `TookIn` before it can watch the status that ends it. Posting
-    // first loses that event and the watcher waits forever.
-    let agent = workspace.agent(&child_id).await.map_err(fail)?;
-    let updates = agent.watch().await.map_err(fail)?;
-
-    let mut extra = Extra::new();
+    let mut extra = crate::doc::Extra::new();
     extra.insert(
         "source".into(),
         Value::String(format!("agent:{owner_name}")),
     );
     extra.insert("kind".into(), Value::String("task".into()));
-    let item = workspace
-        .post(
-            &child_id,
-            vec![ContentBlock::Text(input.prompt)],
-            extra,
-            false,
-        )
+    let item = crate::agent_api::post(
+        &ride,
+        &child_id,
+        vec![ContentBlock::Text(prompt)],
+        extra,
+        false,
+    )
+    .await
+    .map_err(fail)?;
+
+    // Subscribe before the task is posted: the watcher has to see this item's
+    // `TookIn` before it can watch the status that ends it.
+    crate::agent_api::watch_finish(&ride, &child_id, &item.to_string())
         .await
-        .map_err(fail)?
-        .to_string();
-
-    let parent = agent_id.to_string();
-    let name = requested.clone();
-    let watcher = workspace.clone();
-    drop(wit_bindgen::rt::async_support::spawn_local(async move {
-        // The runtime stays alive for the whole wait, and the ending travels
-        // to the parent that assigned the task, not to a top-level owner the
-        // task may not have come from.
-        let finish = watcher.watched_finish(agent, updates, &item).await;
-        let line = super::report::ended_line(
-            &name,
-            finish.status,
-            finish.answer.as_deref(),
-            finish.error.as_deref(),
-        );
-        let mut extra = Extra::new();
-        // The notice is a report from the sub-agent that finished, not from
-        // the parent that assigned the task: the UI and the compaction facts
-        // read the name from this field.
-        extra.insert("source".into(), Value::String(format!("agent:{name}")));
-        extra.insert("kind".into(), Value::String("report".into()));
-        let _ = watcher
-            .post(&parent, vec![ContentBlock::Text(line)], extra, true)
-            .await;
-    }));
-
+        .map_err(fail)?;
     Ok(json!({
-        "task_id": uuid::Uuid::new_v4().to_string(),
+        "task_id": super::report::task_id(),
         "sub_agent": requested,
         "status": "started"
     }))

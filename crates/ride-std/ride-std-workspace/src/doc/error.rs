@@ -1,12 +1,23 @@
-//! The workspace's refusal vocabulary, as the wire translation layer reports it.
+//! The workspace's refusal vocabulary: what its own control plane can refuse,
+//! and how a refusal from the agent module is carried without being flattened.
+//!
+//! The agent module owns the agent-side vocabulary (`unknown_agent`,
+//! `agent_name_taken`, …) and answers with the code and the HTTP status each
+//! one becomes. They arrive here as [`RideError::Agent`] — the code and status
+//! kept whole — so the gateway answers with exactly what the agent said.
 
 use thiserror::Error;
-use uuid::Uuid;
 
 #[derive(Error, Debug)]
 pub enum RideError {
-    #[error(transparent)]
-    Agent(#[from] crate::doc::engine::AgentError),
+    /// A refusal the agent module gave, kept with its code and status: the
+    /// gateway serves both, so nothing here re-derives them.
+    #[error("{message}")]
+    Agent {
+        code: String,
+        message: String,
+        status: u16,
+    },
 
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -20,26 +31,8 @@ pub enum RideError {
     #[error("agent `{id}` not found")]
     UnknownAgent { id: String },
 
-    #[error("the workspace is closed")]
-    Closed,
-
-    #[error("agent name `{name}` is already taken")]
-    AgentNameTaken { name: String },
-
     #[error("model `{model}` is not in the workspace's config.json")]
     UnknownModel { model: String },
-
-    #[error("agent `{id}` has no model")]
-    NoModel { id: String },
-
-    /// A refusal the persistence module gave, kept with the code it came
-    /// with: a screen switches on that code, so the vocabulary crosses the
-    /// bus instead of being flattened here.
-    #[error("{message}")]
-    Persist { code: String, message: String },
-
-    #[error("record `{id}` is not in agent `{agent_id}`'s history")]
-    UnknownRecord { agent_id: String, id: Uuid },
 
     #[error("unknown command `/{name}`")]
     UnknownCommand { name: String },
@@ -51,46 +44,44 @@ pub enum RideError {
     Bus(String),
 }
 
+impl RideError {
+    /// A refusal from the agent module, as the channel carried it.
+    pub fn agent(code: impl Into<String>, message: impl Into<String>, status: u16) -> Self {
+        Self::Agent {
+            code: code.into(),
+            message: message.into(),
+            status,
+        }
+    }
+
+    /// The HTTP status this refusal becomes at the gateway.
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::Agent { status, .. } => *status,
+            Self::UnknownAgent { .. } => 404,
+            Self::UnknownModel { .. } | Self::UnknownCommand { .. } | Self::Usage { .. } => 400,
+            Self::Corrupt(_) | Self::Json(_) | Self::Io(_) | Self::Bus(_) => 500,
+        }
+    }
+
+    /// The word a screen switches on.
+    pub fn code(&self) -> &str {
+        match self {
+            Self::Agent { code, .. } => code,
+            Self::Io(_) => "io",
+            Self::Json(_) => "json",
+            Self::Corrupt(_) => "corrupt",
+            Self::UnknownAgent { .. } => "unknown_agent",
+            Self::UnknownModel { .. } => "unknown_model",
+            Self::UnknownCommand { .. } => "unknown_command",
+            Self::Usage { .. } => "usage",
+            Self::Bus(_) => "bus",
+        }
+    }
+}
+
 impl From<&RideError> for crate::doc::wire::Failure {
     fn from(err: &RideError) -> Self {
-        use crate::doc::wire::Failure;
-        let status = status_code(err);
-        Failure::new(failure_code(err), err.to_string()).with_status(status)
-    }
-}
-
-fn failure_code(err: &RideError) -> &str {
-    match err {
-        RideError::Agent(crate::doc::engine::AgentError::Busy) => "agent_busy",
-        RideError::Agent(_) => "agent",
-        RideError::Io(_) => "io",
-        RideError::Json(_) => "json",
-        RideError::Corrupt(_) => "corrupt",
-        RideError::UnknownAgent { .. } => "unknown_agent",
-        RideError::Closed => "closed",
-        RideError::AgentNameTaken { .. } => "agent_name_taken",
-        RideError::UnknownModel { .. } => "unknown_model",
-        RideError::NoModel { .. } => "no_model",
-        RideError::Persist { code, .. } => code,
-        RideError::UnknownRecord { .. } => "unknown_record",
-        RideError::UnknownCommand { .. } => "unknown_command",
-        RideError::Usage { .. } => "usage",
-        RideError::Bus(_) => "bus",
-    }
-}
-
-fn status_code(err: &RideError) -> u16 {
-    match err {
-        RideError::Persist { code, .. } => match code.as_str() {
-            "unknown_agent" | "unknown_record" => 404,
-            "unopened" | "invalid_request" => 409,
-            _ => 500,
-        },
-        RideError::UnknownAgent { .. }
-        | RideError::UnknownModel { .. }
-        | RideError::UnknownRecord { .. }
-        | RideError::UnknownCommand { .. } => 404,
-        RideError::NoModel { .. } | RideError::AgentNameTaken { .. } => 409,
-        _ => 500,
+        crate::doc::wire::Failure::new(err.code(), err.to_string()).with_status(err.status())
     }
 }

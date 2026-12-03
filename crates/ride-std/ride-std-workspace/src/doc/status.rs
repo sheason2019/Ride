@@ -1,12 +1,17 @@
-//! Agent status, token spend, agent listing records and model entries served by
-//! the workspace gateway.
+//! Agent status, token spend, the listing records served by the gateway, and
+//! the model entries its config resolves to.
+//!
+//! The row itself is `ride-std-agent`'s; what is here is the shape the HTTP
+//! contract speaks. `parent_id` is filled from `relations.json` and `window`
+//! from this instance's config, because those two are the workspace's facts —
+//! an agent knows neither.
 
-use crate::doc::config::{Model, RideConfig};
+use crate::doc::config::RideConfig;
 use crate::ride::std_provider::types::Usage;
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     Idle,
     Answering,
@@ -29,20 +34,8 @@ pub struct Spent {
     pub cache_write_tokens: Option<u64>,
 }
 
-impl Spent {
-    pub fn add(&mut self, usage: Usage) {
-        fn add(total: &mut Option<u64>, count: Option<u32>) {
-            if let Some(count) = count {
-                *total = Some(total.unwrap_or(0) + u64::from(count));
-            }
-        }
-        add(&mut self.input_tokens, usage.input_tokens);
-        add(&mut self.output_tokens, usage.output_tokens);
-        add(&mut self.cache_read_tokens, usage.cache_read_tokens);
-        add(&mut self.cache_write_tokens, usage.cache_write_tokens);
-    }
-}
-
+/// One agent's row, exactly as `/api/agents` serves it. Every field the agent
+/// module writes is here verbatim; `parent_id` is the one this instance adds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentRecord {
     pub id: String,
@@ -51,6 +44,7 @@ pub struct AgentRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     pub created_at: DateTime<FixedOffset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
     pub description: Option<String>,
     pub avatar: Option<String>,
@@ -60,11 +54,23 @@ pub struct AgentRecord {
     pub last_active_at: Option<String>,
 }
 
+/// One agent as the listing serves it: the row the agent module wrote, the two
+/// facts this instance adds (`parent_id`, `window`), and how the run stands.
+///
+/// It is built by flattening what `ride-std::agent::api` answered, so there is
+/// no second struct to keep in step with the row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename = "AgentInfo")]
 pub struct AgentInfo {
     #[serde(flatten)]
     pub record: AgentRecord,
-    #[serde(with = "status_wire")]
+    #[serde(flatten)]
+    pub live: Live,
+}
+
+/// What a listing reads about a run, beside the row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Live {
     pub status: Status,
     pub seen_at: chrono::DateTime<chrono::Utc>,
     #[serde(default)]
@@ -77,40 +83,50 @@ pub struct AgentInfo {
 
 pub fn status_value(status: &Status) -> serde_json::Value {
     match status {
-        Status::Idle => serde_json::json!("idle"),
-        Status::Answering => serde_json::json!("answering"),
-        Status::Compacting => serde_json::json!("compacting"),
-        Status::Interrupted => serde_json::json!("interrupted"),
+        Status::Idle => "idle".into(),
+        Status::Answering => "answering".into(),
+        Status::Compacting => "compacting".into(),
+        Status::Interrupted => "interrupted".into(),
         Status::Failed(message) => serde_json::json!({ "failed": message }),
     }
 }
 
-mod status_wire {
-    use super::*;
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S: Serializer>(status: &Status, s: S) -> Result<S::Ok, S::Error> {
-        status_value(status).serialize(s)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Status, D::Error> {
+/// The status word as the wire spells it: `"idle"`, or `{"failed": "..."}`.
+impl<'de> Deserialize<'de> for Status {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(d)?;
-        let unknown = || serde::de::Error::custom("unknown agent status");
-        match value {
-            serde_json::Value::String(name) => match name.as_str() {
-                "idle" => Ok(Status::Idle),
-                "answering" => Ok(Status::Answering),
-                "compacting" => Ok(Status::Compacting),
-                "interrupted" => Ok(Status::Interrupted),
-                _ => Err(unknown()),
+        serde_json::from_value::<StatusWire>(value)
+            .map(StatusWire::into)
+            .map_err(|err| serde::de::Error::custom(err.to_string()))
+    }
+}
+
+/// The wire's own spelling of a status: an untagged enum, so one decoder reads
+/// both the word and the object a failure is written as.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StatusWire {
+    Word(String),
+    Failure { failed: String },
+}
+
+impl From<StatusWire> for Status {
+    fn from(wire: StatusWire) -> Self {
+        match wire {
+            StatusWire::Word(word) => match word.as_str() {
+                "answering" => Status::Answering,
+                "compacting" => Status::Compacting,
+                "interrupted" => Status::Interrupted,
+                _ => Status::Idle,
             },
-            serde_json::Value::Object(mut fields) => fields
-                .remove("failed")
-                .and_then(|value| value.as_str().map(str::to_string))
-                .map(Status::Failed)
-                .ok_or_else(unknown),
-            _ => Err(unknown()),
+            StatusWire::Failure { failed } => Status::Failed(failed),
         }
+    }
+}
+
+impl Serialize for Status {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        status_value(self).serialize(s)
     }
 }
 
@@ -122,6 +138,9 @@ pub enum AgentChange {
     Removed(String),
 }
 
+/// One model a config serves, as `/api/models` and the websocket list it: the
+/// name it is called by, the provider that serves it, whether it is the default,
+/// and its own entry verbatim.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelEntry {
     pub name: String,
@@ -129,7 +148,7 @@ pub struct ModelEntry {
     #[serde(default)]
     pub default: bool,
     #[serde(flatten)]
-    pub model: Model,
+    pub model: serde_json::Value,
 }
 
 impl ModelEntry {
@@ -139,12 +158,18 @@ impl ModelEntry {
             .providers
             .iter()
             .flat_map(|(provider, entry)| {
-                entry.models.iter().map(|(name, model)| Self {
-                    name: name.clone(),
-                    provider: provider.clone(),
-                    default: name == default,
-                    model: model.clone(),
-                })
+                entry
+                    .get("models")
+                    .and_then(serde_json::Value::as_object)
+                    .into_iter()
+                    .flatten()
+                    .map(move |(name, model)| (provider, name, model))
+            })
+            .map(|(provider, name, model)| Self {
+                name: name.clone(),
+                provider: provider.clone(),
+                default: name == default,
+                model: model.clone(),
             })
             .collect()
     }

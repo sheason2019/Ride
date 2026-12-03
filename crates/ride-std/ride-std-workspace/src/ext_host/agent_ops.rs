@@ -1,67 +1,51 @@
-//! The controlled agent operations a zero-permission bundle may ask the core
-//! to perform. Every one goes through the workspace that owns the files and
-//! the documents; the bundle never opens either itself.
+//! The controlled agent operations a zero-permission bundle may ask the core to
+//! perform. Every one is a request on `ride-std::agent::api`: the bundle never
+//! opens a row, a media file or a document itself.
 
-use crate::ride::kernel::ride_network_host::Context;
+use crate::agent_api::{self, Request};
 use crate::ride::std_workspace::ext::{
     AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, PostToAgentOp, ReadHistoryPageOp,
     WatchSubAgentOp,
 };
-use crate::workspace::store::AGENT;
-use crate::workspace::store::model::agents::Model as AgentRow;
 use serde_json::{Value, json};
-use std::sync::Arc;
-
-use crate::workspace::Ride;
-
-/// The media type and bytes of a base64 data URL, as the persona tool sends
-/// when it picks an image out of a conversation.
-fn data_url(url: &str) -> Option<(&str, Vec<u8>)> {
-    use base64::Engine;
-    let rest = url.strip_prefix("data:")?;
-    let (meta, data) = rest.split_once(',')?;
-    let media_type = meta.strip_suffix(";base64")?;
-    Some((
-        media_type,
-        base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .ok()?,
-    ))
-}
 
 fn fail(err: impl std::fmt::Display) -> String {
     err.to_string()
 }
 
-/// The remaining operation set, each answered from the one workspace that owns
-/// the agent rows and their conversations. The tools the workspace owns call
-/// its functions directly; only what another bundle still asks for crosses
-/// this bus.
+/// The remaining operation set, each answered from the one module that owns the
+/// agent rows and their conversations. The tools the workspace owns call its
+/// functions directly; only what another bundle still asks for crosses this bus.
 pub async fn agent_ops(request: Vec<u8>) -> Result<Vec<u8>, String> {
     let request: AgentOpsRequest =
         serde_json::from_slice(&request).map_err(|err| err.to_string())?;
-    let workspace = crate::server::workspace().map_err(|err| err.message)?;
+    let ride = crate::server::workspace().map_err(|err| err.message)?;
     let value = match request {
-        AgentOpsRequest::AgentProfileGet(_) | AgentOpsRequest::AgentProfileSet(_) => {
-            profile(&workspace, request).await?
+        AgentOpsRequest::AgentProfileGet(agent_id) => Some(profile_get(&ride, &agent_id).await?),
+        AgentOpsRequest::AgentProfileSet(op) => {
+            profile_set(&ride, op).await?;
+            None
         }
         AgentOpsRequest::ReadHistoryPage(ReadHistoryPageOp {
             agent_id,
             before,
             limit,
         }) => {
-            // The same cursor the `audit` tool uses: a record id, not an
-            // index. A malformed id refuses instead of silently starting over.
+            // The same cursor the `audit` tool uses: a record id, not an index.
+            // A malformed id refuses instead of silently starting over.
             let before = before
                 .map(|id| {
                     id.parse()
                         .map_err(|_| "before must be a record id".to_string())
                 })
                 .transpose()?;
-            let page = workspace
-                .history_page(&agent_id, before, limit)
-                .await
-                .map_err(fail)?;
+            let page: Vec<Value> = agent_api::call_typed(&Request::HistoryPage {
+                id: agent_id,
+                before,
+                limit,
+            })
+            .await
+            .map_err(fail)?;
             Some(serde_json::to_value(page).map_err(fail)?)
         }
         AgentOpsRequest::PostToAgent(PostToAgentOp {
@@ -70,10 +54,9 @@ pub async fn agent_ops(request: Vec<u8>) -> Result<Vec<u8>, String> {
             extra_json,
             notification,
         }) => {
-            let extra: crate::doc::types_ext::Extra =
+            let extra: crate::doc::Extra =
                 serde_json::from_str(&extra_json.unwrap_or_else(|| "{}".into())).map_err(fail)?;
-            let id = workspace
-                .post(&agent_id, content, extra, notification)
+            let id = agent_api::post(&ride, &agent_id, content, extra, notification)
                 .await
                 .map_err(fail)?;
             Some(json!({ "item_id": id }))
@@ -83,30 +66,10 @@ pub async fn agent_ops(request: Vec<u8>) -> Result<Vec<u8>, String> {
             item_id,
             sink_channel,
         }) => {
-            let agent = workspace.agent(&agent_id).await.map_err(fail)?;
-            let updates = agent.watch().await.map_err(fail)?;
-            drop(wit_bindgen::rt::async_support::spawn_local(async move {
-                // Keep the runtime alive for the whole wait: dropping it here
-                // would unload the very agent whose ending we are watching.
-                let finish = workspace.watched_finish(agent, updates, &item_id).await;
-                let frame = json!({
-                    "agent_id": agent_id,
-                    "item_id": item_id,
-                    "status": finish.status,
-                    "answer": finish.answer,
-                    "error": finish.error,
-                });
-                // A callback goes out on its own context: writing it onto the
-                // inbound one would overwrite the frame this listener arrived
-                // with. The `callback` mark keeps it routed to the stream's
-                // owner even across a swap.
-                if let Ok(frame) = serde_json::to_vec(&frame) {
-                    let out = Context::new();
-                    out.set_value("frame", &frame);
-                    out.set_value("callback", b"1".as_slice());
-                    let _ = crate::ride::kernel::ride_network_host::emit(sink_channel, &out).await;
-                }
-            }));
+            let _ = sink_channel;
+            agent_api::watch_finish(&ride, &agent_id, &item_id)
+                .await
+                .map_err(fail)?;
             None
         }
     };
@@ -116,112 +79,93 @@ pub async fn agent_ops(request: Vec<u8>) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
-async fn profile(workspace: &Arc<Ride>, request: AgentOpsRequest) -> Result<Option<Value>, String> {
-    match request {
-        AgentOpsRequest::AgentProfileGet(agent_id) => {
-            let home = workspace.agent_home(&agent_id).await.map_err(fail)?;
-            let record: AgentRow = workspace
-                .store
-                .read(&home.join(AGENT))
-                .await
-                .map_err(fail)?
-                .ok_or_else(|| "agent not found".to_string())?;
-            let top = workspace.top_agent_id(&agent_id).await.map_err(fail)?;
-            Ok(Some(json!({
-                "agent_id": record.id,
-                "name": record.name,
-                "description": record.description,
-                "avatar": record.avatar,
-                "parent_id": record.parent_id,
-                "top_agent_id": top,
-            })))
-        }
-        AgentOpsRequest::AgentProfileSet(AgentProfileSetOp {
-            agent_id,
-            profile_json,
-            avatar_image,
-        }) => {
-            let mut profile: Value = serde_json::from_str(&profile_json).map_err(fail)?;
-            // The guest picked an image out of the history but cannot touch a
-            // file: the core stores its bytes (or validates an asset handle)
-            // under the agent's own media directory.
-            if let Some(handle) = avatar_image {
-                let owner = workspace.media_owner(&agent_id).await.map_err(fail)?;
-                let stored = if let Some(relative) = handle.strip_prefix("asset:") {
-                    // An already-externalized image: read it back to prove the
-                    // handle exists under this owner before accepting it.
-                    workspace
-                        .media_read(&owner, relative)
-                        .await
-                        .map_err(|err| {
-                            format!("avatar asset `{relative}` is not readable: {err}").to_string()
-                        })?;
-                    handle
-                } else {
-                    let (media_type, bytes) = data_url(&handle).ok_or_else(|| {
-                        "avatar must be a data URL or an `asset:<path>` handle".to_string()
-                    })?;
-                    let ext = match media_type {
-                        "image/png" => "png",
-                        "image/jpeg" => "jpg",
-                        "image/webp" => "webp",
-                        "image/gif" => "gif",
-                        _ => {
-                            return Err(
-                                format!("unsupported avatar media type `{media_type}`").to_string()
-                            );
-                        }
-                    };
-                    let relative = format!("avatars/{}.{ext}", uuid::Uuid::new_v4());
-                    workspace
-                        .media_write(&owner, &relative, &bytes)
-                        .await
-                        .map_err(fail)?;
-                    format!("asset:{relative}")
-                };
-                if let Some(map) = profile.as_object_mut() {
-                    map.insert("avatar".into(), Value::String(stored));
-                }
-            } else if let Some(handle) = profile.get("avatar").and_then(Value::as_str)
-                && let Some(relative) = handle.strip_prefix("asset:")
-            {
-                // A bare `avatar_asset` from the guest: validate it too.
-                let owner = workspace.media_owner(&agent_id).await.map_err(fail)?;
-                workspace
-                    .media_read(&owner, relative)
-                    .await
-                    .map_err(|err| {
-                        format!("avatar asset `{relative}` is not readable: {err}").to_string()
-                    })?;
-            }
-            write_profile(workspace, agent_id, profile).await
-        }
-        _ => unreachable!("profile only handles profile operations"),
-    }
-}
-
-async fn write_profile(
-    workspace: &Arc<Ride>,
-    agent_id: String,
-    profile: Value,
-) -> Result<Option<Value>, String> {
-    let home = workspace.agent_home(&agent_id).await.map_err(fail)?;
-    workspace
-        .store
-        .modify(&home.join(AGENT), |record: &mut AgentRow| {
-            if let Some(name) = profile.get("name").and_then(Value::as_str) {
-                record.name = name.to_string();
-            }
-            if let Some(description) = profile.get("description") {
-                record.description = description.as_str().map(str::to_string);
-            }
-            if let Some(avatar) = profile.get("avatar") {
-                record.avatar = avatar.as_str().map(str::to_string);
-            }
-            Ok(())
-        })
+async fn profile_get(
+    ride: &std::sync::Arc<crate::workspace::Ride>,
+    agent_id: &str,
+) -> Result<Value, String> {
+    let record = agent_api::record(ride, agent_id).await.map_err(fail)?;
+    let top = agent_api::top_agent_id(ride, agent_id)
         .await
         .map_err(fail)?;
-    let _ = workspace.changes.send(agent_id);
-    Ok(None)
+    let parent_id = ride.relations.parent_of(agent_id).await;
+    Ok(json!({
+        "agent_id": record.id,
+        "name": record.name,
+        "description": record.description,
+        "avatar": record.avatar,
+        "parent_id": parent_id,
+        "top_agent_id": top,
+    }))
+}
+
+async fn profile_set(
+    ride: &std::sync::Arc<crate::workspace::Ride>,
+    op: AgentProfileSetOp,
+) -> Result<(), String> {
+    let mut profile: Value = serde_json::from_str(&op.profile_json).map_err(fail)?;
+    // The guest picked an image out of the history but cannot touch a file: the
+    // core stores its bytes (or validates an asset handle) under the agent's own
+    // media directory, through the module that owns it.
+    if let Some(handle) = op.avatar_image {
+        let stored = store_avatar(ride, &op.agent_id, &handle).await?;
+        if let Some(map) = profile.as_object_mut() {
+            map.insert("avatar".into(), Value::String(stored));
+        }
+    }
+    // One atomic write on the row the agent module owns: the fields this call
+    // names, and nothing else.
+    let name = profile
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let description = profile
+        .get("description")
+        .map(|value| value.as_str().map(str::to_string));
+    let avatar = profile
+        .get("avatar")
+        .map(|value| value.as_str().map(str::to_string));
+    agent_api::put(
+        ride,
+        &op.agent_id,
+        agent_api::Put {
+            name,
+            description,
+            avatar,
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(fail)?;
+    Ok(())
+}
+
+/// The `asset:` handle an avatar image becomes. A data URL's bytes are written
+/// under the owner's media by the module that owns it, and a handle already
+/// externalised is kept as it stands — the module checks it names a file.
+async fn store_avatar(
+    ride: &std::sync::Arc<crate::workspace::Ride>,
+    agent_id: &str,
+    handle: &str,
+) -> Result<String, String> {
+    if handle.starts_with("asset:") {
+        return Ok(handle.to_string());
+    }
+    if !handle.starts_with("data:") {
+        return Err("avatar must be a data URL or an `asset:<path>` handle".to_string());
+    }
+    agent_api::put(
+        ride,
+        agent_id,
+        agent_api::Put {
+            avatar_data_url: Some(handle.to_string()),
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(fail)?;
+    // The handle the module wrote is on the row it just answered with.
+    let record = agent_api::record(ride, agent_id).await.map_err(fail)?;
+    record
+        .avatar
+        .ok_or_else(|| "the avatar was not kept".to_string())
 }

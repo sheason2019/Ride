@@ -1,4 +1,5 @@
-//! Portable Agent bundles, both ends.
+//! Portable Agent bundles, both ends of `/api/bundles/import` and
+//! `/api/agents/{id}/export`.
 
 use crate::server::response::{ServeError, ServerResponse};
 use crate::workspace::Ride;
@@ -6,18 +7,18 @@ use crate::workspace::Ride;
 const MAX_IMPORT_BYTES: usize = 512 * 1024 * 1024;
 
 pub(crate) async fn handle_export_agent(
-    workspace: &Ride,
+    ride: &Ride,
     id: &str,
 ) -> Result<ServerResponse, ServeError> {
     Ok(ServerResponse::bytes(
         200,
         "application/zip",
-        workspace.export_agent(id).await?,
+        crate::workspace::ride::bundle::export_agent(ride, id).await?,
     ))
 }
 
 pub(crate) async fn handle_import_bundle(
-    workspace: &Ride,
+    ride: &Ride,
     body: Vec<u8>,
 ) -> Result<ServerResponse, ServeError> {
     if body.len() > MAX_IMPORT_BYTES {
@@ -25,6 +26,6 @@ pub(crate) async fn handle_import_bundle(
     }
     Ok(ServerResponse::json(
         200,
-        &workspace.import_bundle(body).await?,
+        &crate::workspace::ride::bundle::import_bundle(ride, body).await?,
     ))
 }

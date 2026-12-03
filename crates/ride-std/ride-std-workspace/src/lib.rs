@@ -1,28 +1,31 @@
-//! The ride workspace wasm module: the agents, their conversations, and the
-//! tools they run — the store a ride keeps and the daemon that serves it.
+//! The workspace wasm module: the control plane a ride runs on top of its
+//! agents.
+//!
+//! What it keeps is the part that is about the *ride* rather than about one
+//! agent: `config.json` (providers, models, extension namespaces), the tree of
+//! who delegated to whom (`relations.json`), and the HTTP/WebSocket/RPC
+//! gateway a shell talks to. What it does not keep is any agent's row, media or
+//! conversation — those are `ride-std-agent`'s, asked for over
+//! `ride-std::agent::api`.
 //!
 //! Channels, all declared in this bundle's `listens`:
 //!
 //! * the network streams (`models`, `agents`, `rpc`) and the link notices
 //!   (`link-gone`, `link-error`) — frames from clients, served off this
 //!   instance's state;
-//! * `ride-std::persist::agent-home` — the persistence module asking where an
-//!   agent's files live, for a conversation nobody has opened here;
-//! * `ride-std::persist::event` — what a conversation did without being asked:
-//!   rows that moved, a state or a config a screen wrote, an inbox as the far
-//!   end left it, a turn waiting to be taken in;
-//! * `ride-std::workspace::agent-event` — one step of a run the agent module
-//!   reported, routed by run id into the fold writing that agent's document;
-//! * `ride-std::core::tool-result` — the image work of a tool result the agent
-//!   module asks for, done here where the files and the model's vision are;
-//! * `ride-std::workspace::tool-output` — a dispatched call's streamed
-//!   output, folded into the conversation as it runs;
-//! * `ride-std::ext::tool-execute` — the last listener of the tool chain,
-//!   which runs the workspace's own tools and answers anything else with the
-//!   unknown-tool fallback;
+//! * `ride-std::agent::changed` — one agent moved, so its row is re-read and
+//!   pushed to the listing's screens;
+//! * `ride-std::workspace::providers` — the agent module asking for the provider
+//!   table this instance owns;
+//! * `ride-std::workspace::sub-agent-finish` — a watched sub-agent's task
+//!   ending, posted back to the parent that assigned it;
+//! * `ride-std::ext::tool-execute` — the last listener of the tool chain, which
+//!   runs the workspace's own tools (`sub_agent`, `sub_agents`, `audit`,
+//!   `report`) and answers anything else with the unknown-tool fallback;
 //! * the controlled host APIs (`ride-std::core::ext-state`, `ext-config`,
-//!   `agent-ops`) — what optional bundles ask the workspace over the bus.
+//!   `agent-ops`) — what optional bundles ask the core over the bus.
 
+pub mod agent_api;
 pub mod channel_dispatch;
 mod doc;
 pub mod ext_host;
@@ -30,7 +33,9 @@ pub mod lifecycle;
 pub mod network;
 pub mod onion;
 pub mod platform;
+pub mod relations;
 pub mod server;
+pub mod settings;
 pub mod workspace;
 
 wit_bindgen::generate!({

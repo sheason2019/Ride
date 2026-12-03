@@ -1,10 +1,12 @@
-//! `audit`: what an agent said and did, read back from the records themselves.
-//! The same three actions and the same full input schema as before; the data
-//! now comes from the workspace that keeps the histories.
+//! `audit`: read an agent's raw conversation — its records, not a summary.
+//!
+//! The records are `ride-std-agent`'s; this tool asks for a page, a record or a
+//! search over the same channel every other agent operation uses.
 
 use super::display;
-use crate::ride::std_provider::types::{ContentBlock, ToolDisplayStyle, ToolSpec};
-use crate::workspace::engine::{Body, Entry};
+use crate::agent_api::{self, Request};
+use crate::doc::error::RideError;
+use crate::ride::std_provider::types::{ToolDisplayStyle, ToolSpec};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -73,8 +75,10 @@ pub(super) fn spec() -> ToolSpec {
     }
 }
 
-pub(super) async fn run(agent_id: &str, input: AuditInput) -> Result<Value, String> {
-    let workspace = crate::server::workspace().map_err(|err| err.message)?;
+pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, String> {
+    let input: AuditInput = serde_json::from_str(arguments_json)
+        .map_err(|err| format!("invalid audit arguments: {err}"))?;
+    let ride = crate::server::workspace().map_err(|err| err.message)?;
     let target = match input
         .agent
         .as_deref()
@@ -82,8 +86,7 @@ pub(super) async fn run(agent_id: &str, input: AuditInput) -> Result<Value, Stri
         .filter(|s| !s.is_empty())
     {
         None => agent_id.to_string(),
-        Some(name) => workspace
-            .descendants(agent_id)
+        Some(name) => crate::agent_api::descendants(&ride, agent_id)
             .await
             .map_err(|err| err.to_string())?
             .into_iter()
@@ -101,10 +104,13 @@ pub(super) async fn run(agent_id: &str, input: AuditInput) -> Result<Value, Stri
                         .map_err(|_| "before must be a record id".to_string())
                 })
                 .transpose()?;
-            let rows = workspace
-                .history_page(&target, before, limit)
-                .await
-                .map_err(|err| err.to_string())?;
+            let rows: Vec<Value> = agent_api::call_typed(&Request::HistoryPage {
+                id: target.clone(),
+                before,
+                limit,
+            })
+            .await
+            .map_err(|err| err.to_string())?;
             let more = rows.len() == limit as usize;
             let entries: Vec<Value> = rows.iter().rev().map(listed).collect();
             Ok(json!({ "records": entries, "more": more }))
@@ -112,10 +118,15 @@ pub(super) async fn run(agent_id: &str, input: AuditInput) -> Result<Value, Stri
         AuditAction::Read => {
             let record = input.record.as_deref().ok_or("read needs a record UUID")?;
             let id = record.parse().map_err(|_| "bad id".to_string())?;
-            let entry = workspace
-                .history_record(&target, id)
-                .await
-                .map_err(|_| "record not found".to_string())?;
+            let entry: Value = agent_api::call_typed(&Request::HistoryRecord {
+                id: target.clone(),
+                record_id: id,
+            })
+            .await
+            .map_err(|err| match err {
+                RideError::Agent { .. } => "record not found".to_string(),
+                other => other.to_string(),
+            })?;
             let text = kept(&entry);
             let offset = input.offset.unwrap_or(0);
             let max = input.max_chars.unwrap_or(4000).min(8000);
@@ -137,62 +148,60 @@ pub(super) async fn run(agent_id: &str, input: AuditInput) -> Result<Value, Stri
                 .filter(|q| !q.is_empty())
                 .ok_or("search needs a query")?;
             let limit = input.limit.unwrap_or(SEARCH_HITS).clamp(1, 100);
-            // The workspace scans the whole history, not just a page, and
-            // reports case-insensitive hits as record entries.
-            let entries = workspace
-                .search_history(&target, query, limit)
-                .await
-                .map_err(|err| err.to_string())?;
-            let hits: Vec<Value> = entries
-                .iter()
-                .map(|entry| serde_json::to_value(entry).unwrap_or_default())
-                .collect();
-            let total = hits.len();
-            Ok(json!({ "query": query, "total": total, "hits": hits }))
+            let entries: Vec<Value> = agent_api::call_typed(&Request::SearchHistory {
+                id: target.clone(),
+                query: query.to_string(),
+                limit,
+            })
+            .await
+            .map_err(|err| err.to_string())?;
+            let total = entries.len();
+            Ok(json!({ "query": query, "total": total, "hits": entries }))
         }
     }
 }
 
 /// The whole row as the JSON text `read` and a non-provider preview print.
 /// Going through `Value` keeps the sorted keys the audit answers have always
-/// had: the wire used to arrive that way from the agent-ops slice.
-fn kept(entry: &Entry) -> String {
-    serde_json::to_string(&serde_json::to_value(entry).unwrap_or_default()).unwrap_or_default()
+/// had.
+fn kept(entry: &Value) -> String {
+    serde_json::to_string(entry).unwrap_or_default()
 }
 
 /// The prompt of a provider row, when the row holds one.
-fn prompt_of(entry: &Entry) -> Option<&crate::ride::std_provider::types::Prompt> {
-    match &entry.body {
-        Body::Provider(prompt) => Some(prompt),
-        Body::Compaction(_) | Body::Notice(_) => None,
-    }
+fn prompt_of(entry: &Value) -> Option<&Value> {
+    let body = entry.get("body")?;
+    (body.get("kind").and_then(Value::as_str) == Some("provider")).then_some(body)
 }
 
-fn listed(entry: &Entry) -> Value {
+fn listed(entry: &Value) -> Value {
     let text = said(entry);
     // `extra_json` is stored on the row as text; that is data read from the
     // document, not JSON this tool just wrote and parsed back.
     let extra = prompt_of(entry)
-        .and_then(|prompt| prompt.extra_json.as_deref())
+        .and_then(|prompt| prompt.get("extra_json"))
+        .and_then(Value::as_str)
         .and_then(|text| serde_json::from_str::<Value>(text).ok());
     json!({
-        "record": entry.id,
-        "at": entry.at,
+        "record": entry.get("id"),
+        "at": entry.get("at"),
         "extra": extra,
-        "state": entry.state,
+        "state": entry.get("state"),
         "total_chars": kept(entry).chars().count(),
         "preview": clip(&text, PREVIEW_CHARS),
     })
 }
 
-fn said(entry: &Entry) -> String {
+fn said(entry: &Value) -> String {
     let text = prompt_of(entry)
-        .map(|prompt| {
-            prompt
-                .content
+        .and_then(|prompt| prompt.get("content"))
+        .and_then(Value::as_array)
+        .map(|blocks| {
+            blocks
                 .iter()
                 .filter_map(|block| match block {
-                    ContentBlock::Text(text) => Some(text.as_str()),
+                    Value::Object(map) => map.get("text").and_then(Value::as_str),
+                    Value::String(text) => Some(text.as_str()),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -212,29 +221,4 @@ fn clip(text: &str, max: usize) -> String {
         clipped.push('…');
     }
     clipped
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_listed_entry_reads_at_extra_and_preview_from_its_body() {
-        let mut extra = crate::doc::types_ext::Extra::new();
-        extra.insert("source".into(), serde_json::json!("web"));
-        let entry = Entry::new(Body::Provider(
-            crate::ride::std_provider::types::Prompt::with_extra(
-                crate::ride::std_provider::types::Role::User,
-                vec![ContentBlock::Text("look at this".into())],
-                extra,
-            ),
-        ));
-        let row = listed(&entry);
-        assert_eq!(
-            row["at"],
-            serde_json::to_value(entry.at).expect("the time serializes")
-        );
-        assert_eq!(row["extra"]["source"], serde_json::json!("web"));
-        assert_eq!(row["preview"], serde_json::json!("look at this"));
-    }
 }

@@ -1,18 +1,25 @@
-//! Portable Agent bundles. A bundle is a zip holding one `manifest.json` and
-//! the owner's `media/` files. Import always creates new agent ids; each
-//! agent's conversation comes along to its own directory.
+//! Portable Agent bundles: the zip a ride exports and imports whole.
+//!
+//! A bundle is one `manifest.json` plus the owner's `media/` files. What it
+//! carries beyond that is one `AgentRecord` per agent, the parent each one
+//! hangs off (the tree is this instance's `relations.json`, so the bundle
+//! flattens it into the manifest), and each conversation's snapshot bytes.
+//!
+//! The snapshots and the media are `ride-std-agent`'s to hand over and to land:
+//! this side reads a snapshot file straight off the disk and asks the agent
+//! module where that file and those bytes belong, so a conversation of tens of
+//! megabytes is never carried across the bus.
 
-use super::Ride;
+use crate::agent_api::{self, Request};
 use crate::doc::error::RideError;
-use crate::workspace::conversation::History;
-use crate::workspace::store::{AGENT, model::agents};
+use crate::doc::status::AgentRecord;
+use crate::server::media::MediaFile;
+use crate::workspace::Ride;
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{Cursor, Read, Write};
-use std::path::{Path, PathBuf};
-use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -22,6 +29,11 @@ const MEDIA: &str = "media/";
 const MAX_BUNDLE_BYTES: usize = 512 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 4096;
+/// The largest image one agent's media may hold.
+const MAX_MEDIA_BYTES: usize = 32 * 1024 * 1024;
+/// The largest video: streamed a range at a time, so its file is never held
+/// whole.
+const MAX_VIDEO_BYTES: usize = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,19 +54,22 @@ struct ConversationBundle {
     snapshot: String,
 }
 
+/// One agent in the bundle: its row, the agent it hangs off (the bundle's own
+/// id space), and its conversation.
+#[derive(Debug, Serialize, Deserialize)]
+struct BundledAgent {
+    agent: AgentRecord,
+    parent_id: Option<String>,
+    conversation: ConversationBundle,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct AgentBundle {
     schema: u32,
     kind: BundleKind,
     exported_at: DateTime<Utc>,
-    agents: Vec<AgentRecord>,
+    agents: Vec<BundledAgent>,
     media: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct AgentRecord {
-    agent: agents::Model,
-    conversation: ConversationBundle,
 }
 
 /// What an import made, and anything it could not carry over.
@@ -74,346 +89,330 @@ pub struct ImportedAgent {
     pub name: String,
     pub agents: usize,
 }
-
-struct MediaFile {
-    relative: String,
-    bytes: Vec<u8>,
+/// A full Agent bundle: one top-level Agent, every descendant, the conversation
+/// each keeps, and the owner's media.
+pub async fn export_agent(ride: &Ride, agent_id: &str) -> Result<Vec<u8>, RideError> {
+    let root: AgentRecord = agent_api::call_typed(&Request::Get {
+        id: agent_id.to_string(),
+        open: false,
+    })
+    .await?;
+    if ride.relations.parent_of(agent_id).await.is_some() {
+        return Err(RideError::Usage {
+            usage: "export a top-level Agent".into(),
+        });
+    }
+    let edges = ride.relations.edges().await;
+    let mut queue = VecDeque::from([root]);
+    let mut tree = Vec::new();
+    while let Some(record) = queue.pop_front() {
+        let view: crate::server::agents::AgentView = agent_api::call_typed(&Request::Get {
+            id: record.id.clone(),
+            open: true,
+        })
+        .await?;
+        if view.status.is_busy() {
+            return Err(RideError::Usage {
+                usage: "cannot export an Agent while it or a sub-agent is running".into(),
+            });
+        }
+        // The document is compacted and flushed first, then read from the file
+        // it was written to: a conversation of tens of megabytes is not carried
+        // across the bus just to be base64'd here.
+        let path = agent_api::path(&Request::SnapshotFile {
+            id: record.id.clone(),
+        })
+        .await?;
+        let bytes = std::fs::read(&path).map_err(|err| {
+            RideError::Io(std::io::Error::new(err.kind(), format!("{path}: {err}")))
+        })?;
+        let parent_id = edges.get(&record.id).cloned();
+        for child in ride.relations.children_of(&record.id).await {
+            if let Ok(child_row) = agent_api::call_typed::<AgentRecord>(&Request::Get {
+                id: child,
+                open: false,
+            })
+            .await
+            {
+                queue.push_back(child_row);
+            }
+        }
+        tree.push(BundledAgent {
+            agent: record,
+            parent_id,
+            conversation: ConversationBundle {
+                snapshot: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            },
+        });
+    }
+    let media = collect_media(agent_id).await?;
+    let media_names = media.iter().map(|file| file.relative.clone()).collect();
+    build_zip(
+        serde_json::to_vec(&AgentBundle {
+            schema: SCHEMA,
+            kind: BundleKind::Agent,
+            exported_at: Utc::now(),
+            agents: tree,
+            media: media_names,
+        })?,
+        media,
+    )
+    .map_err(|usage| RideError::Usage { usage })
 }
 
-impl Ride {
-    /// A full Agent bundle: one top-level Agent, every descendant, their self
-    /// state, the conversation each keeps, and the owner's media.
-    pub async fn export_agent(&self, agent_id: &str) -> Result<Vec<u8>, RideError> {
-        let root = self.agent_record(agent_id).await?;
-        if root.parent_id.is_some() {
-            return Err(RideError::Usage {
-                usage: "export a top-level Agent".into(),
-            });
-        }
-        let all = self.agents().await?;
-        let mut children: HashMap<String, Vec<agents::Model>> = HashMap::new();
-        for agent in all {
-            if let Some(parent) = agent.parent_id.clone() {
-                children.entry(parent).or_default().push(agent);
-            }
-        }
-        let owner = root.id.clone();
-        let mut queue = VecDeque::from([root]);
-        let mut tree = Vec::new();
-        while let Some(agent) = queue.pop_front() {
-            let runtime = self.agent(&agent.id).await?;
-            if runtime.status().await.is_busy() {
-                return Err(RideError::Usage {
-                    usage: "cannot export an Agent while it or a sub-agent is running".into(),
-                });
-            }
-            // The document is compacted and flushed first, then read from the
-            // file it was written to: a conversation of tens of megabytes is
-            // not carried across the bus just to be base64'd here.
-            let path = runtime.history().snapshot_file().await?;
-            let bytes = std::fs::read(&path).map_err(|err| {
-                RideError::Io(std::io::Error::new(
-                    err.kind(),
-                    format!("{}: {err}", path.display()),
-                ))
-            })?;
-            let conversation = ConversationBundle {
-                snapshot: base64::engine::general_purpose::STANDARD.encode(&bytes),
-            };
-            if let Some(kids) = children.remove(&agent.id) {
-                queue.extend(kids);
-            }
-            tree.push(AgentRecord {
-                agent,
-                conversation,
-            });
-        }
-        let media = self.collect_media(&owner, "agent").await?;
-        let media_names = media.iter().map(|file| file.relative.clone()).collect();
-        self.pack(
-            AgentBundle {
-                schema: SCHEMA,
-                kind: BundleKind::Agent,
-                exported_at: Utc::now(),
-                agents: tree,
-                media: media_names,
-            },
-            media,
-        )
-        .await
+/// Imports one Agent bundle. Every object is new; names that already exist are
+/// suffixed, and references are remapped.
+pub async fn import_bundle(ride: &Ride, bytes: Vec<u8>) -> Result<ImportSummary, RideError> {
+    if bytes.len() > MAX_BUNDLE_BYTES {
+        return Err(RideError::Usage {
+            usage: "the bundle is too large".into(),
+        });
     }
-
-    /// Imports one Agent bundle. Every object is new; names that already
-    /// exist are suffixed, and references are remapped.
-    pub async fn import_bundle(&self, bytes: Vec<u8>) -> Result<ImportSummary, RideError> {
-        if bytes.len() > MAX_BUNDLE_BYTES {
-            return Err(RideError::Usage {
-                usage: "the bundle is too large".into(),
-            });
-        }
-        let (manifest, media) = read_zip(bytes).map_err(|usage| RideError::Usage { usage })?;
-        let envelope: Envelope = serde_json::from_slice(&manifest).map_err(invalid_bundle)?;
-        if envelope.schema != SCHEMA {
-            return Err(RideError::Usage {
-                usage: format!("unsupported bundle schema {}", envelope.schema),
-            });
-        }
-        match envelope.kind {
-            BundleKind::Agent => {
-                let bundle: AgentBundle =
-                    serde_json::from_slice(&manifest).map_err(invalid_bundle)?;
-                self.import_agent(bundle, media).await
-            }
+    let (manifest, media) = read_zip(bytes).map_err(|usage| RideError::Usage { usage })?;
+    let envelope: Envelope = serde_json::from_slice(&manifest).map_err(invalid_bundle)?;
+    if envelope.schema != SCHEMA {
+        return Err(RideError::Usage {
+            usage: format!("unsupported bundle schema {}", envelope.schema),
+        });
+    }
+    match envelope.kind {
+        BundleKind::Agent => {
+            let bundle: AgentBundle = serde_json::from_slice(&manifest).map_err(invalid_bundle)?;
+            import_agent(ride, bundle, media).await
         }
     }
+}
 
-    /// Every media file `owner` holds, each named in the bundle under
-    /// `prefix` so two owners cannot claim one name.
-    async fn collect_media(&self, owner: &str, prefix: &str) -> Result<Vec<MediaFile>, RideError> {
-        let dir = self.media_dir(owner).await?;
-        let files = collect_dir(&dir).map_err(|usage| RideError::Usage { usage })?;
-        Ok(files
-            .into_iter()
-            .map(|file| MediaFile {
-                relative: format!("{prefix}/{}", file.relative),
-                bytes: file.bytes,
-            })
-            .collect())
+async fn import_agent(
+    ride: &Ride,
+    bundle: AgentBundle,
+    media: BTreeMap<String, Vec<u8>>,
+) -> Result<ImportSummary, RideError> {
+    if bundle.schema != SCHEMA || bundle.kind != BundleKind::Agent {
+        return Err(RideError::Usage {
+            usage: "the manifest is not an Agent bundle".into(),
+        });
     }
-
-    async fn pack<T: Serialize>(
-        &self,
-        bundle: T,
-        media: Vec<MediaFile>,
-    ) -> Result<Vec<u8>, RideError> {
-        let manifest = serde_json::to_vec(&bundle)?;
-        build_zip(manifest, media).map_err(|usage| RideError::Usage { usage })
+    if bundle.agents.is_empty() {
+        return Err(RideError::Usage {
+            usage: "the Agent bundle is empty".into(),
+        });
     }
+    // The tree arrives flattened: one root, every other record naming a parent
+    // the bundle itself holds.
+    let by_id: HashMap<String, BundledAgent> = bundle
+        .agents
+        .into_iter()
+        .map(|record| (record.agent.id.clone(), record))
+        .collect();
+    let agent_count = by_id.len();
+    let roots: Vec<String> = by_id
+        .iter()
+        .filter(|(_, record)| record.parent_id.is_none())
+        .map(|(id, _)| id.clone())
+        .collect();
+    if roots.len() != 1 {
+        return Err(RideError::Usage {
+            usage: "an Agent bundle must have exactly one top-level Agent".into(),
+        });
+    }
+    let old_root = roots.into_iter().next().expect("checked above");
+    let root_name = bundle_root_name(&by_id, &old_root);
 
-    async fn import_agent(
-        &self,
-        bundle: AgentBundle,
-        media: BTreeMap<String, Vec<u8>>,
-    ) -> Result<ImportSummary, RideError> {
-        if bundle.schema != SCHEMA || bundle.kind != BundleKind::Agent {
-            return Err(RideError::Usage {
-                usage: "the manifest is not an Agent bundle".into(),
-            });
-        }
-        if bundle.agents.is_empty() {
-            return Err(RideError::Usage {
-                usage: "the Agent bundle is empty".into(),
-            });
-        }
-        let roots: Vec<&AgentRecord> = bundle
-            .agents
+    // Every agent is one create: a row the agent module writes, and an id it
+    // generates. The bundle's ids are only used to walk its own tree.
+    let new_root_id = agent_api::call_typed::<AgentRecord>(&Request::Create {
+        name: root_name.clone(),
+        model: by_id[&old_root].agent.model.clone(),
+        effort: by_id[&old_root].agent.effort.clone(),
+        media_owner: None,
+        subagent: false,
+    })
+    .await?
+    .id;
+    let mut created = vec![new_root_id.clone()];
+    let mut warnings = Vec::new();
+    let mut remap: HashMap<String, String> =
+        HashMap::from([(old_root.clone(), new_root_id.clone())]);
+    // The root's conversation lands first; then each child under its parent.
+    let mut queue = VecDeque::from([old_root.clone()]);
+    let mut ordered = vec![old_root];
+    while let Some(parent) = queue.pop_front() {
+        let children: Vec<String> = by_id
             .iter()
-            .filter(|record| record.agent.parent_id.is_none())
+            .filter(|(_, record)| record.parent_id.as_deref() == Some(parent.as_str()))
+            .map(|(id, _)| id.clone())
             .collect();
-        if roots.len() != 1 {
+        for child in children {
+            queue.push_back(child.clone());
+            ordered.push(child);
+        }
+    }
+    if ordered.len() != agent_count {
+        return Err(RideError::Usage {
+            usage: "an Agent bundle is not one tree".into(),
+        });
+    }
+    for old_id in ordered.iter().skip(1) {
+        let record = &by_id[old_id];
+        let parent = record.parent_id.clone();
+        let new_parent = parent
+            .as_ref()
+            .and_then(|parent| remap.get(parent))
+            .cloned();
+        if parent.is_some() && new_parent.is_none() {
             return Err(RideError::Usage {
-                usage: "an Agent bundle must have exactly one top-level Agent".into(),
+                usage: "an Agent bundle has a missing parent".into(),
             });
         }
-        let mut warnings = Vec::new();
-        let agent_map: HashMap<String, String> = bundle
-            .agents
-            .iter()
-            .map(|record| (record.agent.id.clone(), Uuid::new_v4().to_string()))
-            .collect();
-        let mut children: HashMap<String, Vec<AgentRecord>> = HashMap::new();
-        let mut root = None;
-        let agent_count = bundle.agents.len();
-        for record in bundle.agents {
-            match record.agent.parent_id.clone() {
-                Some(parent) if agent_map.contains_key(&parent) => {
-                    children.entry(parent).or_default().push(record);
-                }
-                Some(_) => {
-                    return Err(RideError::Usage {
-                        usage: "an Agent bundle has a missing parent".into(),
-                    });
-                }
-                None if root.is_none() => root = Some(record),
-                None => {
-                    return Err(RideError::Usage {
-                        usage: "an Agent bundle has more than one root".into(),
-                    });
-                }
-            }
+        if let Some(model) = record.agent.model.as_deref()
+            && ride.settings.config().model(model).is_none()
+        {
+            warnings.push(format!("model `{model}` is not configured"));
         }
-        let mut ordered = Vec::new();
-        let mut queue = VecDeque::from([root.expect("checked above")]);
-        while let Some(record) = queue.pop_front() {
-            if let Some(kids) = children.remove(&record.agent.id) {
-                queue.extend(kids);
-            }
-            ordered.push(record);
-        }
-        if ordered.len() != agent_map.len() {
-            return Err(RideError::Usage {
-                usage: "an Agent bundle is not one tree".into(),
-            });
-        }
-        let root_id = agent_map[&ordered[0].agent.id].clone();
-        let mut new_agent_ids = Vec::new();
-        let mut written: Vec<String> = Vec::new();
-        let mut snapshots: Vec<(std::path::PathBuf, ConversationBundle)> = Vec::new();
-        let root_name = self
-            .unique_agent_name(&ordered[0].agent.name, &root_id)
-            .await?;
-        for record in ordered {
-            let agent = record.agent;
-            let new_id = agent_map[&agent.id].clone();
-            let name = if agent.parent_id.is_none() {
-                root_name.clone()
-            } else {
-                self.unique_agent_name(&agent.name, &new_id).await?
-            };
-            let parent = agent
-                .parent_id
-                .as_ref()
-                .and_then(|parent| agent_map.get(parent).cloned());
-            if let Some(model) = agent.model.as_deref()
-                && self.settings.config().model(model).is_none()
-            {
-                warnings.push(format!("model `{model}` is not configured"));
-            }
-            let written_agent = agents::Model {
-                id: new_id.clone(),
-                name,
-                model: agent.model,
-                effort: agent.effort,
-                created_at: agent.created_at,
-                parent_id: parent,
-                description: agent.description,
-                avatar: agent.avatar,
-                cached_spent: Default::default(),
-                last_active_at: None,
-            };
-            let home = match self
-                .home_for(&new_id, written_agent.parent_id.as_deref())
-                .await
-            {
-                Ok(home) => home,
-                Err(err) => {
-                    for id in &written {
-                        self.remove_agent_files(id).await;
-                    }
-                    return Err(err);
-                }
-            };
-            if let Err(err) = self.store.write(&home.join(AGENT), &written_agent).await {
-                for id in &written {
-                    self.remove_agent_files(id).await;
-                }
+        let created_child = agent_api::call_typed::<AgentRecord>(&Request::Create {
+            name: record.agent.name.clone(),
+            model: record.agent.model.clone(),
+            effort: record.agent.effort.clone(),
+            media_owner: new_parent.clone(),
+            subagent: true,
+        })
+        .await;
+        let child = match created_child {
+            Ok(child) => child,
+            Err(err) => {
+                cleanup(ride, &created).await;
                 return Err(err);
             }
-            written.push(new_id.clone());
-            new_agent_ids.push(new_id.clone());
-            snapshots.push((home, record.conversation));
+        };
+        if let Some(parent) = new_parent.as_deref() {
+            ride.relations.set_parent(&child.id, Some(parent)).await?;
         }
+        remap.insert(old_id.clone(), child.id.clone());
+        created.push(child.id.clone());
+    }
 
-        let restored = self.write_snapshots(&snapshots).await;
-        if let Err(err) = restored {
-            for id in &written {
-                self.remove_agent_files(id).await;
-            }
+    // The conversations land whole, through the module that validates them
+    // before replacing anything.
+    for old_id in &ordered {
+        let Some(new_id) = remap.get(old_id) else {
+            continue;
+        };
+        let record = &by_id[old_id];
+        if let Err(err) = land_snapshot(new_id, &record.conversation).await {
+            cleanup(ride, &created).await;
             return Err(err);
         }
-        for id in new_agent_ids {
-            let _ = self.changes.send(id);
-        }
-        let media_files = self
-            .write_agent_media(&media, &root_id, &mut warnings)
-            .await;
-        Ok(ImportSummary {
-            kind: "agent".into(),
-            agent: Some(ImportedAgent {
-                id: root_id,
-                name: root_name,
-                agents: agent_count,
-            }),
-            media_files,
-            warnings,
-        })
     }
+    let media_files = write_agent_media(&new_root_id, &media, &mut warnings).await;
+    Ok(ImportSummary {
+        kind: "agent".into(),
+        agent: Some(ImportedAgent {
+            id: new_root_id,
+            name: root_name,
+            agents: agent_count,
+        }),
+        media_files,
+        warnings,
+    })
+}
 
-    /// Lands each imported agent's conversation, whole, under its directory.
-    ///
-    /// The bytes go to a staging file under the agent's own home and are then
-    /// handed to the persistence module, which reads and validates them before
-    /// replacing what is there: a bundle's conversation may name a file that
-    /// is not a conversation, and that arrival has to be refused without
-    /// taking the one already in place with it.
-    async fn write_snapshots(
-        &self,
-        snapshots: &[(std::path::PathBuf, ConversationBundle)],
-    ) -> Result<(), RideError> {
-        for (home, conversation) in snapshots {
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(&conversation.snapshot)
-                .map_err(|err| RideError::Usage {
-                    usage: format!("a bundle's conversation is not base64: {err}"),
-                })?;
-            let staging = History::conversation(home).join("import.staging");
-            if let Some(parent) = staging.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(&staging, &bytes)?;
-            let landed = History::import_snapshot(home, &staging).await;
-            let _ = std::fs::remove_file(&staging);
-            landed?;
-        }
-        Ok(())
-    }
-
-    /// Writes an Agent bundle's `agent/<path>` files under `owner`.
-    async fn write_agent_media(
-        &self,
-        media: &BTreeMap<String, Vec<u8>>,
-        owner: &str,
-        warnings: &mut Vec<String>,
-    ) -> usize {
-        let mut copied = 0;
-        for (key, bytes) in media {
-            let Some(path) = key.strip_prefix("agent/") else {
-                warnings.push(format!("media `{key}` names no owner"));
-                continue;
-            };
-            match self.media_write(owner, path, bytes).await {
-                Ok(()) => copied += 1,
-                Err(err) => warnings.push(format!("media `{key}`: {err}")),
-            }
-        }
-        copied
-    }
-
-    async fn unique_agent_name(&self, name: &str, id: &str) -> Result<String, RideError> {
-        let base = name.trim();
-        let base = if base.is_empty() { "Agent" } else { base };
-        let taken: Vec<String> = self
-            .agents()
-            .await?
-            .into_iter()
-            .map(|agent| agent.name)
-            .collect();
-        Ok(unique(base, id, |name| {
-            taken.iter().any(|taken| taken == name)
-        }))
+fn bundle_root_name(by_id: &HashMap<String, BundledAgent>, root: &str) -> String {
+    let name = by_id
+        .get(root)
+        .map(|record| record.agent.name.trim().to_string())
+        .unwrap_or_default();
+    if name.is_empty() {
+        "Agent".into()
+    } else {
+        name
     }
 }
 
-/// `base`, or `base · <8 of id>` until no name in `taken` holds it.
-fn unique(base: &str, id: &str, taken: impl Fn(&str) -> bool) -> String {
-    let mut candidate = base.to_string();
-    for _ in 0..100 {
-        if !taken(&candidate) {
-            return candidate;
-        }
-        candidate = format!("{base} · {}", &id[..8]);
+/// Undoes a half-landed import: every agent it created goes, and the edges it
+/// wrote with them.
+async fn cleanup(ride: &Ride, created: &[String]) {
+    for id in created.iter().rev() {
+        let _ = ride.relations.set_parent(id, None).await;
+        let _ = agent_api::call(&Request::Delete { id: id.clone() }).await;
     }
-    format!("{base} · {id}")
+}
+
+/// Lands one imported conversation under `id`: the bytes go to a staging file
+/// under the agent's own home, then to the module that reads and validates them
+/// before replacing what is there — a bundle's conversation may name a file that
+/// is not a conversation, and that arrival has to be refused without taking the
+/// one already in place.
+async fn land_snapshot(id: &str, conversation: &ConversationBundle) -> Result<(), RideError> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&conversation.snapshot)
+        .map_err(|err| RideError::Usage {
+            usage: format!("a bundle's conversation is not base64: {err}"),
+        })?;
+    let media = agent_api::path(&Request::MediaDir {
+        owner: id.to_string(),
+    })
+    .await?;
+    let dir = std::path::PathBuf::from(media).with_file_name("conversation");
+    let staging = dir.join("import.staging");
+    if let Some(parent) = staging.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&staging, &bytes)?;
+    let landed = agent_api::call(&Request::ImportSnapshot {
+        id: id.to_string(),
+        path: staging.display().to_string(),
+    })
+    .await;
+    let _ = std::fs::remove_file(&staging);
+    landed?;
+    Ok(())
+}
+
+/// Every media file `owner` holds, each named in the bundle under `agent/` so
+/// two owners cannot claim one name.
+async fn collect_media(owner: &str) -> Result<Vec<MediaFile>, RideError> {
+    let dir = agent_api::path(&Request::MediaDir {
+        owner: owner.to_string(),
+    })
+    .await?;
+    let files = crate::server::media::collect_dir(std::path::Path::new(&dir))
+        .map_err(|usage| RideError::Usage { usage })?;
+    Ok(files
+        .into_iter()
+        .map(|file| MediaFile {
+            relative: format!("agent/{}", file.relative),
+            bytes: file.bytes,
+        })
+        .collect())
+}
+
+/// Writes an Agent bundle's `agent/<path>` files under `owner`.
+async fn write_agent_media(
+    owner: &str,
+    media: &BTreeMap<String, Vec<u8>>,
+    warnings: &mut Vec<String>,
+) -> usize {
+    let mut copied = 0;
+    for (key, bytes) in media {
+        let Some(path) = key.strip_prefix("agent/") else {
+            warnings.push(format!("media `{key}` names no owner"));
+            continue;
+        };
+        let relative = path.to_string();
+        let bytes_base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        match agent_api::call(&Request::MediaWrite {
+            owner: owner.to_string(),
+            relative,
+            bytes_base64,
+        })
+        .await
+        {
+            Ok(_) => copied += 1,
+            Err(err) => warnings.push(format!("media `{key}`: {err}")),
+        }
+    }
+    copied
 }
 
 fn invalid_bundle(err: serde_json::Error) -> RideError {
@@ -444,59 +443,6 @@ fn build_zip(manifest: Vec<u8>, media: Vec<MediaFile>) -> Result<Vec<u8>, String
     zip.finish()
         .map(Cursor::into_inner)
         .map_err(|err| err.to_string())
-}
-
-fn collect_dir(root: &Path) -> Result<Vec<MediaFile>, String> {
-    if !root.exists() {
-        return Ok(Vec::new());
-    }
-    let mut files = Vec::new();
-    let mut total = 0usize;
-    walk(root, root, &mut files, &mut total)?;
-    files.sort_by(|left, right| left.relative.cmp(&right.relative));
-    Ok(files)
-}
-
-fn walk(
-    root: &Path,
-    dir: &Path,
-    files: &mut Vec<MediaFile>,
-    total: &mut usize,
-) -> Result<(), String> {
-    let entries = std::fs::read_dir(dir).map_err(|err| err.to_string())?;
-    for entry in entries {
-        let entry = entry.map_err(|err| err.to_string())?;
-        let path = entry.path();
-        let meta = std::fs::symlink_metadata(&path).map_err(|err| err.to_string())?;
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_dir() {
-            walk(root, &path, files, total)?;
-            continue;
-        }
-        if !meta.is_file() {
-            continue;
-        }
-        if meta.len() > media_limit(&path) as u64 {
-            return Err(format!("media `{}` is too large", path.display()));
-        }
-        let relative = path
-            .strip_prefix(root)
-            .map_err(|_| "a media path left its owner".to_string())?
-            .to_string_lossy()
-            .replace('\\', "/");
-        safe_relative(&relative)?;
-        let bytes = std::fs::read(&path).map_err(|err| err.to_string())?;
-        *total = total
-            .checked_add(bytes.len())
-            .ok_or_else(|| "the bundle is too large".to_string())?;
-        if *total > MAX_BUNDLE_BYTES {
-            return Err("the bundle is too large".into());
-        }
-        files.push(MediaFile { relative, bytes });
-    }
-    Ok(())
 }
 
 /// What a bundle's zip unpacks to: the manifest bytes and every file by path.
@@ -554,12 +500,13 @@ fn read_zip(bytes: Vec<u8>) -> Result<Unpacked, String> {
     Ok((manifest, media))
 }
 
-fn safe_relative(relative: &str) -> Result<PathBuf, String> {
+/// A bundle's media path, checked: relative, no climb, no drive.
+pub(crate) fn safe_relative(relative: &str) -> Result<std::path::PathBuf, String> {
     let relative = relative.trim().replace('\\', "/");
     if relative.is_empty() || relative.starts_with('/') || relative.contains('\0') {
         return Err("a bundle media path must be relative".into());
     }
-    let mut path = PathBuf::new();
+    let mut path = std::path::PathBuf::new();
     for part in relative.split('/') {
         if part.is_empty() || part == "." || part == ".." || part.contains(':') {
             return Err("a bundle media path must stay inside its owner".into());
@@ -569,10 +516,6 @@ fn safe_relative(relative: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// A video is streamed a range at a time, so its file is never held whole;
-/// images and other media stay under the smaller cap.
-const MAX_VIDEO_BYTES: usize = 512 * 1024 * 1024;
-
 fn media_limit(path: &std::path::Path) -> usize {
     let video = matches!(
         path.extension().and_then(|ext| ext.to_str()),
@@ -581,6 +524,6 @@ fn media_limit(path: &std::path::Path) -> usize {
     if video {
         MAX_VIDEO_BYTES
     } else {
-        super::media::MAX_MEDIA_BYTES
+        MAX_MEDIA_BYTES
     }
 }

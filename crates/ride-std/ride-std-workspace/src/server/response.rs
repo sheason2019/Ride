@@ -57,7 +57,7 @@ impl ServerResponse {
 
 // The serving adapter's error: maps domain errors onto HTTP status codes.
 
-use crate::workspace::{AgentError, RideError};
+use crate::workspace::RideError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
@@ -76,20 +76,14 @@ impl ServeError {
         serde_json::from_slice(body).map_err(|e| Self::Body(e.to_string()))
     }
 
+    /// The HTTP status this refusal answers with. A domain refusal carries
+    /// its own, because the agent module decided it: a caller switching on a
+    /// code gets the same word and the same status as when the gateway served
+    /// the row itself.
     pub(crate) fn status_code(&self) -> u16 {
         match self {
             ServeError::InvalidRequest(_) | ServeError::Body(_) => 400,
-            ServeError::Domain(err) => match err {
-                RideError::UnknownAgent { .. } => 404,
-                RideError::AgentNameTaken { .. }
-                | RideError::UnknownModel { .. }
-                | RideError::NoModel { .. }
-                | RideError::UnknownRecord { .. }
-                | RideError::UnknownCommand { .. }
-                | RideError::Usage { .. } => 400,
-                RideError::Agent(AgentError::Busy) => 409,
-                _ => 500,
-            },
+            ServeError::Domain(err) => err.status(),
         }
     }
 

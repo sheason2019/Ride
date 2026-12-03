@@ -9,7 +9,7 @@
 //! compacts its own list in place.
 
 use super::cancel::CancelReason;
-use crate::ride::std_agent::agent::{AgentCompactOutcome, AgentCompactRequest, AgentFold};
+use crate::engine::{CompactOutcome, CompactRequest, Fold};
 use crate::ride::std_provider::types::{
     ContentBlock, FinishReason, Prompt, PromptDelta, Role, ToolResultBlock, ToolSpec, Usage,
 };
@@ -100,7 +100,7 @@ pub(crate) enum Stopped {
 /// Fold one history into a summary and answer how it went. The run id is the
 /// cancel key, so a person stopping the `/compact` reaches this fold by the
 /// same channel that stops a turn.
-pub(crate) async fn compact(request: AgentCompactRequest) -> AgentCompactOutcome {
+pub(crate) async fn compact(request: CompactRequest) -> CompactOutcome {
     let run_id = request.run_id.clone();
     let mut cancel = super::cancel::begin(&run_id);
     let folded = fold(request, &mut cancel).await;
@@ -110,14 +110,14 @@ pub(crate) async fn compact(request: AgentCompactRequest) -> AgentCompactOutcome
             summary,
             usage,
             kept_from,
-        }) => AgentCompactOutcome::Compacted(AgentFold {
+        }) => CompactOutcome::Compacted(Fold {
             summary,
             usage,
             kept_from: kept_from.and_then(|at| u32::try_from(at).ok()),
         }),
-        Err(Stopped::Cancelled) => AgentCompactOutcome::Cancelled,
-        Err(Stopped::Detached) => AgentCompactOutcome::Detached,
-        Err(Stopped::Failed(error)) => AgentCompactOutcome::Failed(error),
+        Err(Stopped::Cancelled) => CompactOutcome::Cancelled,
+        Err(Stopped::Detached) => CompactOutcome::Detached,
+        Err(Stopped::Failed(error)) => CompactOutcome::Failed(error),
     }
 }
 
@@ -125,7 +125,7 @@ pub(crate) async fn compact(request: AgentCompactRequest) -> AgentCompactOutcome
 /// the run goes on with: the system prompts, the summary as the document
 /// renders one, then the tail the policy kept.
 pub(crate) async fn compact_in_place(
-    mut request: AgentCompactRequest,
+    mut request: CompactRequest,
     messages: &mut Vec<Prompt>,
     cancel: &mut watch::Receiver<CancelReason>,
 ) -> Result<Folded, Stopped> {
@@ -293,7 +293,7 @@ fn compaction_instructions(base: &str, kept_message_count: usize) -> String {
 }
 
 async fn fold(
-    mut request: AgentCompactRequest,
+    mut request: CompactRequest,
     cancel: &mut watch::Receiver<CancelReason>,
 ) -> Result<Folded, Stopped> {
     // A compaction runs on the same instructions a turn does: asked for
@@ -371,7 +371,7 @@ async fn fold(
 /// One pass over the context exactly as the turn sends it: only the closing
 /// instruction is new, so the provider serves everything before it from cache.
 async fn fast_path(
-    request: &AgentCompactRequest,
+    request: &CompactRequest,
     system: Vec<Prompt>,
     history: Vec<Prompt>,
     instructions: &str,
@@ -389,7 +389,7 @@ async fn fast_path(
 /// replaces, strip what no summary needs, prune the largest tool outputs, and
 /// fold the remainder in pieces.
 async fn overflow_path(
-    request: &AgentCompactRequest,
+    request: &CompactRequest,
     system: Vec<Prompt>,
     history: &mut Vec<Prompt>,
     budget: &Budget,
@@ -421,14 +421,19 @@ async fn overflow_path(
 }
 
 async fn fold_pieces(
-    request: &AgentCompactRequest,
+    request: &CompactRequest,
     system: &[Prompt],
     pieces: Vec<Vec<Prompt>>,
     instructions: &str,
     split: &TailSplit,
     cancel: &mut watch::Receiver<CancelReason>,
 ) -> Result<Folded, Stopped> {
-    let mut usage = Usage::empty();
+    let mut usage = Usage {
+        input_tokens: None,
+        output_tokens: None,
+        cache_read_tokens: None,
+        cache_write_tokens: None,
+    };
     let mut summary: Option<Vec<ContentBlock>> = None;
     for piece in pieces {
         if let Some(reason) = super::cancel::stopping(cancel) {
@@ -461,7 +466,7 @@ async fn fold_pieces(
 /// One request, one streamed summary. The empty answer is a failure, and a
 /// summary cut at the output ceiling says so in its own text.
 async fn stream_once(
-    request: &AgentCompactRequest,
+    request: &CompactRequest,
     prompts: Vec<Prompt>,
     tools: Vec<ToolSpec>,
     cancel: &mut watch::Receiver<CancelReason>,
@@ -469,7 +474,12 @@ async fn stream_once(
     let provider = super::ai::AiProvider::new(request.provider.clone());
     let mut stream = provider.stream(&request.model, &request.agent_id, &prompts, &tools, true);
     let mut text = String::new();
-    let mut usage = Usage::empty();
+    let mut usage = Usage {
+        input_tokens: None,
+        output_tokens: None,
+        cache_read_tokens: None,
+        cache_write_tokens: None,
+    };
     let mut truncated = false;
     let peek = cancel.clone();
     loop {

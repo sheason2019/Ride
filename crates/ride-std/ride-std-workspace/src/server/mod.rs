@@ -9,7 +9,6 @@
 
 pub mod agents;
 pub mod media;
-pub mod prompts;
 pub mod response;
 
 use crate::platform::wire::Failure;
@@ -32,29 +31,6 @@ struct HostedDaemonState {
 static STATE: LazyLock<RwLock<Option<Arc<HostedDaemonState>>>> =
     LazyLock::new(|| RwLock::new(None));
 
-/// Whether a lifecycle `init` is rebuilding this instance right now: a
-/// replacement under probe, whose predecessor may still be answering. Opens
-/// made during that window keep the busy states the documents hold — those
-/// runs belong to the retiring instance. It is true only for the duration of
-/// that one `init`, then cleared, so the instance's later lazy opens behave
-/// normally.
-static REOPENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Whether a lifecycle `init` is rebuilding this instance right now.
-pub(crate) fn is_reopening() -> bool {
-    REOPENING.load(std::sync::atomic::Ordering::Acquire)
-}
-
-/// Whether this instance is retiring: `retire` has begun, because its module
-/// is being swapped or unmounted or the whole engine is. Never cleared — the
-/// instance is not used again.
-static RETIRING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Whether this instance is retiring.
-pub(crate) fn is_retiring() -> bool {
-    RETIRING.load(std::sync::atomic::Ordering::Acquire)
-}
-
 fn daemon_state() -> Result<Arc<HostedDaemonState>, Failure> {
     STATE
         .read()
@@ -70,53 +46,40 @@ pub(crate) fn workspace() -> Result<Arc<Ride>, Failure> {
     Ok(Arc::clone(&daemon_state()?.workspace))
 }
 
-/// Opens the workspace this instance serves. The kernel injects `RIDE_HOME`
-/// for a bundle granted `host_fs`, and `sys::env` carries this orchestrator's
-/// `connect_id`; nothing arrives through a `workspace-open` channel. The
-/// `connect_id` decides cold versus hot: a new process owns the runs the disk
-/// left busy, a replacement over a still-serving predecessor leaves them to it.
+/// The provider table this instance owns, as the agent module asks for it on a
+/// cold boot: the `providers` object out of `config.json`.
+pub(crate) async fn answer_providers(_frame: Vec<u8>) -> Result<Vec<u8>, String> {
+    let config = crate::platform::config::load_config().await?;
+    let providers = serde_json::to_value(&config.providers).map_err(|err| err.to_string())?;
+    serde_json::to_vec(&crate::agent_api::ProvidersFrame {
+        providers: Some(providers),
+    })
+    .map_err(|err| err.to_string())
+}
+
+/// One agent moved: the listing's screens re-read its row. What the news is to
+/// them is one id, never a row.
+pub(crate) async fn agent_changed(frame: &[u8]) {
+    let Ok(changed) = serde_json::from_slice::<crate::agent_api::ChangedFrame>(frame) else {
+        return;
+    };
+    if let Ok(workspace) = workspace() {
+        let _ = workspace.changes.send(changed.agent_id);
+    }
+}
+
+/// Opens the control plane this instance serves. The kernel injects
+/// `RIDE_HOME` for a bundle granted `host_fs`. What this open does is read the
+/// config file: a missing one is a first boot, and a broken one refuses this
+/// instance's init, which is the swap's health probe. The agents themselves are
+/// `ride-std-agent`'s to open, and it decides its own cold boot from the same
+/// `connect_id`.
 pub async fn open_workspace() -> Result<(), Failure> {
     let home = std::path::PathBuf::from(
         std::env::var("RIDE_HOME")
             .map_err(|err| Failure::new("internal", format!("RIDE_HOME: {err}")))?,
     );
-    let connect_id = crate::ride::kernel::sys::env().connect_id;
-    let cold = crate::platform::config::is_cold_boot(&connect_id);
-    // Mark the rebuild window before touching the document: a lazy open during
-    // `init` must not take over a run the retiring instance still answers.
-    if !cold {
-        REOPENING.store(true, std::sync::atomic::Ordering::Release);
-    }
-    let opened = open_workspace_inner(home).await;
-    // Only commit the boot id after a successful open: a failed probe must not
-    // make the next attempt look like a hot swap over this half-built instance.
-    if opened.is_ok() {
-        crate::platform::config::remember_boot(&connect_id);
-    }
-    let result = match opened {
-        Ok(()) => {
-            // Only the cold boot repairs and schedules the runs a dead process
-            // left answering. A hot swap's replacement would otherwise take
-            // over a turn its predecessor still answers and answer one message
-            // twice.
-            if cold {
-                let workspace = STATE
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_ref()
-                    .map(|state| state.workspace.clone());
-                if let Some(workspace) = workspace {
-                    workspace.recover_interrupted_agents().await;
-                }
-            }
-            Ok(())
-        }
-        Err(err) => Err(err),
-    };
-    // The rebuild window ends with this init, whatever its outcome: later lazy
-    // opens by this instance settle abandoned runs as usual.
-    REOPENING.store(false, std::sync::atomic::Ordering::Release);
-    result
+    open_workspace_inner(home).await
 }
 
 struct HttpRequest {
@@ -144,65 +107,14 @@ pub async fn serve_ws(
     Ok(text_stream)
 }
 
-/// Let the served state go: wait out the turns this instance is still
-/// answering, flush what every opened conversation still owes the disk, say
-/// goodbye on each stream this daemon holds so its reader reopens on the
-/// successor, then drop the state. Called from `teardown`, whose host-side
-/// allowance is the drain's own; a turn that outruns it is cut by the abort,
-/// as an interrupt would be.
+/// Let the served state go: say goodbye on each stream this daemon holds so its
+/// reader reopens on the successor, then drop the state.
+///
+/// The turns are not waited out here any more: they are `ride-std-agent`'s, and
+/// that module's own `teardown` holds still for them. What is left for this
+/// instance is its streams and the state behind them.
 pub(crate) async fn retire() {
-    RETIRING.store(true, std::sync::atomic::Ordering::Release);
-    // What the document says right now is what the successor reads first, so
-    // the pending snapshot goes to disk before anything waits: a boot that
-    // races this teardown — a restart, whose successor starts the moment the
-    // claim lets go — opens the conversation against this state, not against
-    // the stale one an earlier snapshot left.
-    {
-        let workspace = STATE
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|state| state.workspace.clone());
-        if let Some(workspace) = workspace {
-            for agent in workspace.opened().await {
-                agent.history().persisted().await;
-            }
-        }
-    }
-    // A turn the old instance is still answering belongs to it: its words
-    // reach the disk through this instance's own persisting, which only a
-    // live store can do. The host's actor-level drain cannot see a turn —
-    // the call that started one returns long before the turn does — so this
-    // wait is what makes a swap hold still for it.
-    let turns_within = std::time::Duration::from_secs(55);
-    let deadline = std::time::Instant::now() + turns_within;
-    loop {
-        // The workspace is cloned out of the state before the await: a read
-        // guard must not ride an await point, and the map is what says busy.
-        let workspace = STATE
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|state| state.workspace.clone());
-        let busy = match workspace {
-            Some(workspace) => workspace
-                .opened()
-                .await
-                .iter()
-                .any(|agent| agent.is_running()),
-            None => false,
-        };
-        if !busy || std::time::Instant::now() >= deadline {
-            break;
-        }
-        crate::platform::rt::sleep(std::time::Duration::from_millis(100)).await;
-    }
     let state = STATE.write().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(state) = &state {
-        for agent in state.workspace.opened().await {
-            agent.history().persisted().await;
-        }
-    }
     let held: Vec<Arc<PeerStream>> = STREAMS
         .write()
         .unwrap_or_else(|e| e.into_inner())
@@ -240,8 +152,6 @@ async fn open_workspace_inner(home: std::path::PathBuf) -> Result<(), Failure> {
     let workspace = Ride::open(&root, config)
         .await
         .map_err(|e| Failure::new("internal", e.to_string()))?;
-
-    prompts::serve_inboxes(workspace.clone());
 
     *STATE.write().unwrap_or_else(|e| e.into_inner()) =
         Some(Arc::new(HostedDaemonState { workspace }));
@@ -317,8 +227,8 @@ async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
                 let ctx = percent_decode(ctx_enc);
                 let rel = decode_media_path(rel_enc);
                 match method {
-                    "GET" => Ok(media::handle_get_media(ws, &ctx, &rel, &req.headers).await),
-                    "POST" => media::handle_post_media(ws, &ctx, &rel, &body).await,
+                    "GET" => Ok(media::handle_get_media(&ctx, &rel, &req.headers).await),
+                    "POST" => media::handle_post_media(&ctx, &rel, &body).await,
                     _ => return ServerResponse::text(405, "method not allowed"),
                 }
             } else {
@@ -602,44 +512,6 @@ fn error_frame(failure: Failure) -> Result<String, serde_json::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Recovery belongs to the one open that owns the disk: a cold boot.
-    ///
-    /// A hot swap's replacement opens over runs the retiring instance is
-    /// still answering, and opening any of them ahead of it would take over a
-    /// live turn and hand back the inbox marks that keep one queued message
-    /// from becoming two answers. The open both entries share is
-    /// `open_workspace_inner`, so the call cannot live there: the guard is
-    /// that the first open makes it and the shared one does not.
-    ///
-    /// How the two bodies are read: each is taken from its `fn` line up to
-    /// the first line that is a `}` alone, which is where a top-level
-    /// function of this file ends. A body that grew a closing brace of its
-    /// own at column zero — an inline closure, a `match` written flush left —
-    /// would end this read early, and the check would pass over a body it
-    /// never saw. Whoever adds one to either function re-reads this test.
-    #[test]
-    fn only_the_first_open_recovers_the_runs_on_disk() {
-        let source = include_str!("mod.rs");
-        let cold = source
-            .split("pub async fn open_workspace(")
-            .nth(1)
-            .and_then(|rest| rest.split("\n}\n").next())
-            .expect("the first open is spelled here");
-        assert!(
-            cold.contains("recover_interrupted_agents"),
-            "the first open is where a dead process's runs are recovered"
-        );
-        let shared = source
-            .split("async fn open_workspace_inner(")
-            .nth(1)
-            .and_then(|rest| rest.split("\n}\n").next())
-            .expect("the shared open is spelled here");
-        assert!(
-            !shared.contains("recover_interrupted_agents"),
-            "a rebuild by a live daemon recovers nothing: those runs are its own"
-        );
-    }
 
     /// The goodbye for a peer takes every stream the peer holds — the
     /// machine's `dispatch`, and each channel a client keeps — and takes them

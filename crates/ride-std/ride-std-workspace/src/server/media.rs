@@ -1,69 +1,71 @@
-//! Media files, served and uploaded by path.
+//! Media files, served and uploaded by path over `/api/media/{ctx}/{rel}`.
+//!
+//! The bytes are `ride-std-agent`'s: it owns `agents/<id>/media/`. This gateway
+//! asks for the directory once, then reads (or writes) the file straight off
+//! the disk — a video streams a range at a time, and no range read should carry
+//! a file across the bus.
 
+use crate::agent_api::{self, Request};
 use crate::platform::wire::header_value;
 use crate::server::response::{ServeError, ServerResponse};
-use crate::workspace::Ride;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path as FsPath;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MediaStat {
-    #[serde(default)]
-    pub width: Option<u32>,
-    #[serde(default)]
-    pub height: Option<u32>,
-    #[serde(default)]
-    pub bytes: Option<u64>,
-}
+/// The largest image a message may carry.
+const MAX_MEDIA_BYTES: u64 = 32 * 1024 * 1024;
+/// The largest video a range read may name: its file is never held whole.
+const MAX_VIDEO_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Kept {
     pub path: String,
 }
 
+/// The owner whose media a request names: an agent's id, which is also the
+/// directory its files sit under.
 pub(crate) async fn handle_post_media(
-    workspace: &Ride,
     context: &str,
     path: &str,
     body: &[u8],
 ) -> Result<ServerResponse, ServeError> {
-    if body.len() > crate::workspace::MAX_MEDIA_BYTES {
+    if body.len() as u64 > MAX_MEDIA_BYTES {
         return Ok(ServerResponse::text(413, "media file is too large"));
     }
     let relative = path.trim_start_matches('/').to_string();
-    let owner = workspace.media_owner(context).await?;
-    workspace.media_write(&owner, &relative, body).await?;
+    let bytes_base64 = crate::doc::wire::encode_bytes(body);
+    agent_api::call(&Request::MediaWrite {
+        owner: context.to_string(),
+        relative: relative.clone(),
+        bytes_base64,
+    })
+    .await?;
     Ok(ServerResponse::json(200, &Kept { path: relative }))
 }
 
 pub(crate) async fn handle_get_media(
-    workspace: &Ride,
     context: &str,
     path: &str,
     headers: &[(String, String)],
 ) -> ServerResponse {
     let path = path.trim_start_matches('/');
-    let owner = match workspace.media_owner(context).await {
-        Ok(owner) => owner,
-        Err(err) => return ServeError::Domain(err).into_response(),
+    let dir = match media_dir(context).await {
+        Ok(dir) => dir,
+        Err(err) => return err.into_response(),
     };
-    let file = match workspace.media_find(&owner, path).await {
-        Ok(file) => file,
-        Err(crate::workspace::RideError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => {
-            return ServerResponse::text(404, "media file not found");
-        }
-        Err(err) => return ServeError::Domain(err).into_response(),
-    };
+    let file = dir.join(path);
     let len = match std::fs::metadata(&file) {
         Ok(meta) => meta.len(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return ServerResponse::text(404, "media file not found");
+        }
         Err(err) => return io_response(err),
     };
-    if len > crate::workspace::MAX_VIDEO_BYTES as u64 {
+    if len > MAX_VIDEO_BYTES {
         return ServerResponse::text(413, "media file is too large");
     }
     let media_type = match read_head(&file) {
-        Ok(head) => crate::workspace::media_type(&head).unwrap_or("application/octet-stream"),
+        Ok(head) => media_type(&head).unwrap_or("application/octet-stream"),
         Err(err) => return io_response(err),
     };
     let range = match parse_range(header_value(headers, "range"), len) {
@@ -109,12 +111,111 @@ pub(crate) async fn handle_get_media(
     resp
 }
 
+/// The directory `owner` keeps its media in, asked of the agent module once.
+pub(crate) async fn media_dir(owner: &str) -> Result<std::path::PathBuf, ServeError> {
+    let path = agent_api::path(&Request::MediaDir {
+        owner: owner.to_string(),
+    })
+    .await?;
+    Ok(std::path::PathBuf::from(path))
+}
+
+/// Every file under `root`, named relative to it, refusing anything past its
+/// own cap. What a bundle packs and what a media directory holds, one walk.
+pub(crate) fn collect_dir(root: &FsPath) -> Result<Vec<MediaFile>, String> {
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut files = Vec::new();
+    let mut total = 0usize;
+    walk(root, root, &mut files, &mut total)?;
+    files.sort_by(|left, right| left.relative.cmp(&right.relative));
+    Ok(files)
+}
+
+/// One file a walk found: its path under the root it walked, and its bytes.
+pub(crate) struct MediaFile {
+    pub(crate) relative: String,
+    pub(crate) bytes: Vec<u8>,
+}
+
+fn walk(
+    root: &FsPath,
+    dir: &FsPath,
+    files: &mut Vec<MediaFile>,
+    total: &mut usize,
+) -> Result<(), String> {
+    let entries = std::fs::read_dir(dir).map_err(|err| err.to_string())?;
+    for entry in entries {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path).map_err(|err| err.to_string())?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            walk(root, &path, files, total)?;
+            continue;
+        }
+        if !meta.is_file() {
+            continue;
+        }
+        if meta.len() > MAX_VIDEO_BYTES {
+            return Err(format!("media `{}` is too large", path.display()));
+        }
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|_| "a media path left its owner".to_string())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        crate::workspace::ride::bundle::safe_relative(&relative)?;
+        let bytes = std::fs::read(&path).map_err(|err| err.to_string())?;
+        *total = total
+            .checked_add(bytes.len())
+            .ok_or_else(|| "the bundle is too large".to_string())?;
+        files.push(MediaFile { relative, bytes });
+    }
+    Ok(())
+}
+
 fn read_head(path: &FsPath) -> std::io::Result<Vec<u8>> {
     let mut file = std::fs::File::open(path)?;
     let mut head = vec![0u8; 256];
     let read = file.read(&mut head)?;
     head.truncate(read);
     Ok(head)
+}
+
+/// What a file's first bytes say it is, by magic number: the same sniffing the
+/// agent module writes with, so a client and the daemon never disagree.
+fn media_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        return Some(if &bytes[8..12] == b"qt  " {
+            "video/quicktime"
+        } else {
+            "video/mp4"
+        });
+    }
+    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return Some(if bytes.windows(4).any(|window| window == b"webm") {
+            "video/webm"
+        } else {
+            "video/x-matroska"
+        });
+    }
+    None
 }
 
 fn parse_range(raw: Option<&str>, len: u64) -> Result<Option<(u64, u64)>, ()> {

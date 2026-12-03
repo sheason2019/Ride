@@ -1,29 +1,42 @@
-//! The ride agent wasm module: a stateless turn and compaction runner.
+//! The agent module: the turn loop, the conversation documents, the agent rows
+//! and their media — everything one ride keeps per agent, on the daemon's side.
 //!
-//! The workspace renders a turn's history and owns the document; this module
-//! runs what it is handed and asks for its own instructions. Five capability
-//! channels replace the old per-conversation private protocol:
+//! A wasm module cannot link another, so what used to be a conversation crate
+//! and a workspace's agent half are one module now:
 //!
-//! * `ride-std::agent::run` — one turn, its steps reported as
-//!   `AgentEventFrame`s on the caller-named sink, ending in an
-//!   `AgentRunOutcome`.
-//! * `ride-std::agent::compact` — fold prompts into a summary.
-//! * `ride-std::agent::cancel` — stop a run by its id.
-//! * `ride-std::agent::provider-delta` — the provider module's stream packets,
-//!   routed into the stream their id names.
-//! * `ride-std::agent::make-instruction` — the one channel the loop emits:
-//!   before a run and before a compaction it asks the instructions module for
-//!   the system prompt.
+//! * the **agent entity** — `agents/<id>/agent.json`, its media, its live
+//!   state — answered to the workspace over `ride-std::agent::api`;
+//! * the **turn** — the queue, the loop, the fold, the recovery breaker, over
+//!   one Loro document per agent that `ride-std-persist` keeps;
+//! * the **channels** other modules still speak: `make-instruction` to the
+//!   instructions module, `tool-execute` to every tool owner, `provider-delta`
+//!   from the provider, and the two the persistence module asks
+//!   (`agent-home`, `persist::event`).
 //!
-//! `init` rebuilds nothing: every static is born empty with the instance.
-//! `teardown` cancels every in-flight run as `Detached`, so the workspace
-//! leaves the document as it stands and resumes the turn itself.
+//! `init` decides cold from hot by the orchestrator's `connect_id`: a cold boot
+//! repairs the runs a dead process left busy, a hot swap leaves them to the
+//! instance that is still answering.
 
+mod agents;
 mod ai;
+mod api;
 mod cancel;
 mod compact;
+mod config;
+mod doc;
+mod engine;
+mod inbox;
 mod instructions;
+mod lifecycle;
+mod media;
+mod network;
+mod onion;
+mod platform;
+mod rpc;
 mod runner;
+mod state;
+mod store;
+mod turn;
 mod types_ext;
 mod wire;
 
@@ -40,13 +53,9 @@ wit_bindgen::generate!({
 });
 
 use crate::ride::kernel::ride_network_host::Context;
-use crate::ride::std_agent::agent::{AgentCancelRequest, AgentCompactRequest, AgentRunRequest};
 
 const FRAME: &str = "frame";
 const RESPONSE: &str = "response";
-const RUN: &str = "ride-std::agent::run";
-const COMPACT: &str = "ride-std::agent::compact";
-const CANCEL: &str = "ride-std::agent::cancel";
 const PROVIDER_DELTA: &str = "ride-std::agent::provider-delta";
 
 pub struct AgentComponent;
@@ -55,21 +64,22 @@ impl exports::ride::kernel::ride_network_guest::Guest for AgentComponent {
     async fn handle(channel: String, ctx: &Context) -> Result<(), String> {
         let frame = ctx.get_value(FRAME).unwrap_or_default();
         match channel.as_str() {
-            RUN => {
-                let request: AgentRunRequest = serde_json::from_slice(&frame)
-                    .map_err(|err| format!("invalid run request: {err}"))?;
-                reply(ctx, runner::run(request).await)
+            api::API => {
+                let answer = api::handle(&frame).await;
+                ctx.set_value(RESPONSE, answer.as_slice());
+                Ok(())
             }
-            COMPACT => {
-                let request: AgentCompactRequest = serde_json::from_slice(&frame)
-                    .map_err(|err| format!("invalid compact request: {err}"))?;
-                reply(ctx, compact::compact(request).await)
+            rpc::HOME_CHANNEL => {
+                let answer = onion::agent_home(frame).await?;
+                ctx.set_value(RESPONSE, answer.as_slice());
+                Ok(())
             }
-            CANCEL => {
-                let request: AgentCancelRequest = serde_json::from_slice(&frame)
-                    .map_err(|err| format!("invalid cancel request: {err}"))?;
-                cancel::cancel(&request.run_id);
-                ctx.set_value(RESPONSE, b"{}".as_slice());
+            rpc::EVENT_CHANNEL => {
+                onion::persist_event(frame).await;
+                Ok(())
+            }
+            onion::TOOL_OUTPUT => {
+                onion::tool_output(&frame).await;
                 Ok(())
             }
             PROVIDER_DELTA => {
@@ -81,24 +91,13 @@ impl exports::ride::kernel::ride_network_guest::Guest for AgentComponent {
     }
 }
 
-/// A bare JSON reply on the caller's context. A refusal travels back on
-/// `handle`'s result, which the bus hands to the emitter as its own error.
-fn reply<T: serde::Serialize>(ctx: &Context, value: T) -> Result<(), String> {
-    let bytes = serde_json::to_vec(&value).map_err(|err| err.to_string())?;
-    ctx.set_value(RESPONSE, bytes.as_slice());
-    Ok(())
-}
-
 impl exports::ride::kernel::ride_module_guest::Guest for AgentComponent {
     async fn init() -> Result<(), String> {
-        Ok(())
+        lifecycle::init().await
     }
 
     async fn teardown() -> Result<(), String> {
-        // Both the turn and the compaction hand back `Detached`, so the
-        // workspace leaves the document saying it is still answering.
-        cancel::detach_all();
-        Ok(())
+        lifecycle::teardown().await
     }
 }
 

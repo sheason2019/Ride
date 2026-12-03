@@ -74,31 +74,23 @@ pub async fn ext_state(request: Vec<u8>) -> Result<Vec<u8>, String> {
         ExtStateRequest::Get(key) | ExtStateRequest::Delete(key) => key.agent_id.clone(),
         ExtStateRequest::Set(write) => write.agent_id.clone(),
     };
-    let agent = workspace
-        .agent(&agent_id)
-        .await
-        .map_err(|err| err.to_string())?;
-    let history = agent.history();
     let response = match request {
-        ExtStateRequest::Get(key) => ExtStateResponse {
-            value_json: history.ext_get(&key.namespace).await.map(|v| v.to_string()),
-        },
-        ExtStateRequest::Set(write) => {
-            let value: serde_json::Value =
-                serde_json::from_str(&write.value_json).map_err(|e| e.to_string())?;
-            history
-                .ext_set(&write.namespace, &value)
+        ExtStateRequest::Get(key) => {
+            let value_json = crate::agent_api::ext_get(&workspace, &agent_id, &key.namespace)
                 .await
                 .map_err(|err| err.to_string())?;
-            history.persisted().await;
+            ExtStateResponse { value_json }
+        }
+        ExtStateRequest::Set(write) => {
+            crate::agent_api::ext_set(&workspace, &agent_id, &write.namespace, &write.value_json)
+                .await
+                .map_err(|err| err.to_string())?;
             ExtStateResponse { value_json: None }
         }
         ExtStateRequest::Delete(key) => {
-            history
-                .ext_delete(&key.namespace)
+            crate::agent_api::ext_delete(&workspace, &agent_id, &key.namespace)
                 .await
                 .map_err(|err| err.to_string())?;
-            history.persisted().await;
             ExtStateResponse { value_json: None }
         }
     };
@@ -131,7 +123,10 @@ pub async fn ext_config(request: Vec<u8>) -> Result<Vec<u8>, String> {
             crate::platform::config::save_config(&config)
                 .await
                 .map_err(|err| err.to_string())?;
-            workspace.reload(config);
+            workspace
+                .reload(config)
+                .await
+                .map_err(|err| err.to_string())?;
             ExtConfigResponse { value_json: None }
         }
     };
@@ -167,47 +162,5 @@ pub async fn ext_http(request: &ExtHttpRequest) -> ExtHttpResponse {
             .filter(|response| response.handled)
             .unwrap_or(not_handled),
         None => not_handled,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::doc::config::{RideConfig, RideConfigPatch};
-
-    #[test]
-    fn a_config_patch_persists_one_namespace_without_touching_others() {
-        let mut config = RideConfig::default();
-        config
-            .extensions
-            .insert("persona".into(), serde_json::json!({"enabled": true}));
-        config.extensions.insert(
-            "sources".into(),
-            serde_json::json!({"bot": {"enabled": true}}),
-        );
-
-        let patch: RideConfigPatch = serde_json::from_value(serde_json::json!({
-            "extensions": { "persona": {"enabled": false, "flow": "draw"} }
-        }))
-        .expect("a patch parses");
-        patch.apply(&mut config);
-
-        assert_eq!(
-            config.extensions.get("persona"),
-            Some(&serde_json::json!({"enabled": false, "flow": "draw"}))
-        );
-        assert!(
-            config.extensions.contains_key("sources"),
-            "other namespaces stay"
-        );
-
-        let delete: RideConfigPatch = serde_json::from_value(serde_json::json!({
-            "extensions": { "persona": null }
-        }))
-        .expect("a delete parses");
-        delete.apply(&mut config);
-        assert!(!config.extensions.contains_key("persona"));
-        let bytes = serde_json::to_vec(&config).expect("config serializes");
-        let reread: RideConfig = serde_json::from_slice(&bytes).expect("config round trips");
-        assert_eq!(reread.extensions, config.extensions);
     }
 }
