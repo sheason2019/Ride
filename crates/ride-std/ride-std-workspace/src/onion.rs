@@ -95,7 +95,7 @@ pub(crate) async fn watch_finish(frame: &[u8]) {
     let Some(parent) = ride.relations.parent_of(&finish.agent_id).await else {
         return;
     };
-    let Ok(row) = crate::agent_api::record(&ride, &finish.agent_id).await else {
+    let Ok(row) = crate::agent_api::record(&finish.agent_id).await else {
         return;
     };
     let line = crate::workspace::tools::ended_line(&finish, &row.name);
@@ -109,5 +109,5 @@ pub(crate) async fn watch_finish(frame: &[u8]) {
     );
     extra.insert("kind".into(), serde_json::Value::String("report".into()));
     let _ =
-        crate::agent_api::post(&ride, &parent, vec![ContentBlock::Text(line)], extra, true).await;
+        crate::agent_api::post(&parent, vec![ContentBlock::Text(line)], extra, true, None).await;
 }

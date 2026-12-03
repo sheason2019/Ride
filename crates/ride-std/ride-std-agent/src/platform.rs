@@ -1,7 +1,7 @@
 //! Host/WIT primitives this module needs: the monotonic clock it waits on.
 //!
 //! Nothing else: `config.json` belongs to the workspace, and the home this
-//! module serves arrives through `RIDE_HOME` in `init`.
+//! module serves is the bundle sandbox, `/bundle`, opened in `init`.
 
 /// Wait on this component's monotonic clock, without yielding for a zero wait.
 pub(crate) async fn sleep(dur: std::time::Duration) {

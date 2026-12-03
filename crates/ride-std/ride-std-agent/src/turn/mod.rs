@@ -359,37 +359,6 @@ impl AgentRuntime {
         );
     }
 
-    pub async fn interrupt(&self) -> bool {
-        // The stop outranks a turn a boot repaired and has not resumed yet:
-        // it is not a run the agent can interrupt, so the document is told
-        // here.
-        self.cancel_recovery
-            .store(true, std::sync::atomic::Ordering::Release);
-        let running = self
-            .session
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .running();
-        let maybe_run = self
-            .session
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .run_id();
-        if let Some(run_id) = maybe_run {
-            crate::cancel::cancel(&run_id);
-        }
-        if !running
-            && self
-                .history
-                .state()
-                .await
-                .is_some_and(|state| state.is_busy())
-        {
-            let _ = self.history.set_state(&Status::Interrupted).await;
-        }
-        running
-    }
-
     pub fn retain_inbox(&self, keep: std::collections::HashSet<uuid::Uuid>) {
         self.session
             .lock()
@@ -703,6 +672,7 @@ impl Configure {
     /// exists in the workspace's config. What a turn actually runs with is
     /// `config_data`'s answer, resolved when the loop asks.
     async fn config(&self) -> Result<(), StoreError> {
+        crate::state::ensure_providers().await;
         let row = crate::store::record_at(&self.store, &self.home).await?;
         let model_name = row.model.ok_or_else(|| StoreError::NoModel {
             id: self.id.clone(),
@@ -719,6 +689,7 @@ impl Configure {
     /// compaction it folds by. The tool catalog is resolved here (the onion's
     /// rings both seen); the images a request carries resolve here too.
     pub(crate) async fn config_data(&self) -> Result<AgentConfigData, StoreError> {
+        crate::state::ensure_providers().await;
         let row = crate::store::record_at(&self.store, &self.home).await?;
         let subagent = row.subagent;
         let model_name = row.model.clone().ok_or_else(|| StoreError::NoModel {

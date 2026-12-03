@@ -30,10 +30,10 @@ impl Ride {
     /// tree beside it.
     pub async fn open(root: impl AsRef<Path>, config: RideConfig) -> Result<Arc<Self>, RideError> {
         let root = root.as_ref().to_path_buf();
-        let home = crate::platform::config::config_home().ok_or(RideError::Usage {
-            usage: "the workspace has no home".into(),
-        })?;
-        let relations = crate::relations::Relations::load(&home).await?;
+        // `root` is the bundle sandbox (`/bundle` inside the guest): the tree of
+        // who delegated to whom sits beside the agents' own directories, which
+        // is where every integration test puts its fixtures too.
+        let relations = crate::relations::Relations::load(&root).await?;
         Ok(Arc::new(Self {
             settings: Arc::new(crate::settings::Settings::load(config)),
             changes: broadcast::channel(CHANGES).0,

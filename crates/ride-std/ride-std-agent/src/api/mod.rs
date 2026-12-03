@@ -75,10 +75,6 @@ pub(crate) enum Request {
     Delete {
         id: String,
     },
-    /// Stop whatever run `id` has in flight. Answers whether one was running.
-    Interrupt {
-        id: String,
-    },
     Post {
         id: String,
         content: Vec<ContentBlock>,
@@ -86,6 +82,11 @@ pub(crate) enum Request {
         extra: serde_json::Value,
         #[serde(default)]
         notification: bool,
+        /// Where the turn's ending is posted back, when the caller waits for
+        /// it. The run is subscribed *before* the turn is queued, so a turn
+        /// that ends at once cannot finish before its watcher is listening.
+        #[serde(default)]
+        watch_sink: Option<String>,
     },
     WatchFinish {
         id: String,

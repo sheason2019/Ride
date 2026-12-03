@@ -1,5 +1,5 @@
-//! What this instance holds: the agents, the provider table a model resolves
-//! against, and the home they all live under.
+//! What this instance holds: the agents and the provider table a model resolves
+//! against.
 //!
 //! Every static here is born empty with the instance, and a hot swap's
 //! replacement rebuilds them from `init`. Reads are cheap and fallible: a
@@ -9,11 +9,8 @@
 use crate::agents::Agents;
 use crate::store::Store;
 use crate::turn::settings::Settings;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, RwLock};
-
-/// The `RIDE_HOME` this instance serves, injected by the kernel for a bundle
-/// granted `host_fs`.
-static HOME: LazyLock<RwLock<Option<std::path::PathBuf>>> = LazyLock::new(|| RwLock::new(None));
 
 /// The agents this instance runs, and the store their rows live in.
 static AGENTS: LazyLock<RwLock<Option<Arc<Agents>>>> = LazyLock::new(|| RwLock::new(None));
@@ -22,9 +19,10 @@ static AGENTS: LazyLock<RwLock<Option<Arc<Agents>>>> = LazyLock::new(|| RwLock::
 /// `config.json`'s `providers`, as the workspace hands them over.
 static SETTINGS: LazyLock<RwLock<Option<Arc<Settings>>>> = LazyLock::new(|| RwLock::new(None));
 
-pub(crate) fn set_home(home: std::path::PathBuf) {
-    *HOME.write().unwrap_or_else(|e| e.into_inner()) = Some(home);
-}
+/// Whether a provider table has ever been pushed or fetched. A hot swap's
+/// replacement starts with none and must ask for them before it resolves a
+/// model — but only after the swap, never during the probe.
+static LOADED: AtomicBool = AtomicBool::new(false);
 
 /// The agents this instance runs, once `init` has opened the store.
 pub(crate) fn agents() -> Option<Arc<Agents>> {
@@ -53,7 +51,18 @@ pub(crate) fn set_providers(providers: serde_json::Value) -> Result<(), String> 
     let providers = crate::config::Providers::read(providers)?;
     let settings = settings().ok_or_else(|| "the agent module is not open".to_string())?;
     settings.reload(providers);
+    LOADED.store(true, Ordering::Release);
     Ok(())
+}
+
+/// Fetches the provider table from the workspace when this instance has never
+/// held one. A swap's replacement reaches here on its first request rather than
+/// in `init`, where the probe would reach the *retiring* workspace.
+pub(crate) async fn ensure_providers() {
+    if LOADED.load(Ordering::Acquire) {
+        return;
+    }
+    crate::api::fetch_providers().await;
 }
 
 /// Forgives every static: what a test that mounts this module twice needs, and
@@ -61,4 +70,5 @@ pub(crate) fn set_providers(providers: serde_json::Value) -> Result<(), String> 
 pub(crate) fn clear() {
     *AGENTS.write().unwrap_or_else(|e| e.into_inner()) = None;
     *SETTINGS.write().unwrap_or_else(|e| e.into_inner()) = None;
+    LOADED.store(false, Ordering::Release);
 }

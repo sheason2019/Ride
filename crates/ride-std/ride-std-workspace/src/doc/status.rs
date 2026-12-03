@@ -91,13 +91,17 @@ pub fn status_value(status: &Status) -> serde_json::Value {
     }
 }
 
-/// The status word as the wire spells it: `"idle"`, or `{"failed": "..."}`.
+/// The status word as the wire spells it: `"idle"`, or `{"failed": "..."}`. An
+/// unknown word is refused rather than read as rest — a status this side cannot
+/// name is a bug in the contract, and calling it `idle` would hide a running
+/// turn from every screen.
 impl<'de> Deserialize<'de> for Status {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(d)?;
-        serde_json::from_value::<StatusWire>(value)
-            .map(StatusWire::into)
-            .map_err(|err| serde::de::Error::custom(err.to_string()))
+        let wire: StatusWire = serde_json::from_value(value).map_err(|err| {
+            serde::de::Error::custom(format!("an agent status did not read: {err}"))
+        })?;
+        Status::try_from(wire).map_err(serde::de::Error::custom)
     }
 }
 
@@ -110,16 +114,19 @@ enum StatusWire {
     Failure { failed: String },
 }
 
-impl From<StatusWire> for Status {
-    fn from(wire: StatusWire) -> Self {
+impl TryFrom<StatusWire> for Status {
+    type Error = String;
+
+    fn try_from(wire: StatusWire) -> Result<Self, Self::Error> {
         match wire {
             StatusWire::Word(word) => match word.as_str() {
-                "answering" => Status::Answering,
-                "compacting" => Status::Compacting,
-                "interrupted" => Status::Interrupted,
-                _ => Status::Idle,
+                "idle" => Ok(Status::Idle),
+                "answering" => Ok(Status::Answering),
+                "compacting" => Ok(Status::Compacting),
+                "interrupted" => Ok(Status::Interrupted),
+                other => Err(format!("unknown agent status `{other}`")),
             },
-            StatusWire::Failure { failed } => Status::Failed(failed),
+            StatusWire::Failure { failed } => Ok(Status::Failed(failed)),
         }
     }
 }
@@ -182,4 +189,45 @@ pub struct CreateAgent {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode(value: serde_json::Value) -> Result<Status, serde_json::Error> {
+        serde_json::from_value(value)
+    }
+
+    #[test]
+    fn every_status_word_round_trips() {
+        for (word, status) in [
+            ("idle", Status::Idle),
+            ("answering", Status::Answering),
+            ("compacting", Status::Compacting),
+            ("interrupted", Status::Interrupted),
+        ] {
+            assert_eq!(
+                decode(serde_json::json!(word)).expect("a word reads"),
+                status
+            );
+        }
+        assert_eq!(
+            decode(serde_json::json!({ "failed": "no model" })).expect("a failure reads"),
+            Status::Failed("no model".into())
+        );
+    }
+
+    /// An unknown word is refused rather than read as rest: calling a status
+    /// this side cannot name `idle` would hide a running turn from every screen.
+    #[test]
+    fn an_unknown_status_word_is_refused() {
+        let refused = decode(serde_json::json!("sleeping"));
+        let error = refused.expect_err("an unknown word is refused");
+        assert!(error.to_string().contains("sleeping"), "{error}");
+        assert!(
+            decode(serde_json::json!(7)).is_err(),
+            "a number is no status"
+        );
+    }
 }

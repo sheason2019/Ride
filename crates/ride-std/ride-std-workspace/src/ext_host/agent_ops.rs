@@ -23,7 +23,7 @@ pub async fn agent_ops(request: Vec<u8>) -> Result<Vec<u8>, String> {
     let value = match request {
         AgentOpsRequest::AgentProfileGet(agent_id) => Some(profile_get(&ride, &agent_id).await?),
         AgentOpsRequest::AgentProfileSet(op) => {
-            profile_set(&ride, op).await?;
+            profile_set(op).await?;
             None
         }
         AgentOpsRequest::ReadHistoryPage(ReadHistoryPageOp {
@@ -56,7 +56,7 @@ pub async fn agent_ops(request: Vec<u8>) -> Result<Vec<u8>, String> {
         }) => {
             let extra: crate::doc::Extra =
                 serde_json::from_str(&extra_json.unwrap_or_else(|| "{}".into())).map_err(fail)?;
-            let id = agent_api::post(&ride, &agent_id, content, extra, notification)
+            let id = agent_api::post(&agent_id, content, extra, notification, None)
                 .await
                 .map_err(fail)?;
             Some(json!({ "item_id": id }))
@@ -66,8 +66,10 @@ pub async fn agent_ops(request: Vec<u8>) -> Result<Vec<u8>, String> {
             item_id,
             sink_channel,
         }) => {
-            let _ = sink_channel;
-            agent_api::watch_finish(&ride, &agent_id, &item_id)
+            // The bundle named where the ending goes, and that is where it goes:
+            // a reply to `sink_channel` is a stream the bundle still holds, and
+            // redirecting it to this module's own would strand it.
+            agent_api::watch_finish(&agent_id, &item_id, &sink_channel)
                 .await
                 .map_err(fail)?;
             None
@@ -83,7 +85,7 @@ async fn profile_get(
     ride: &std::sync::Arc<crate::workspace::Ride>,
     agent_id: &str,
 ) -> Result<Value, String> {
-    let record = agent_api::record(ride, agent_id).await.map_err(fail)?;
+    let record = agent_api::record(agent_id).await.map_err(fail)?;
     let top = agent_api::top_agent_id(ride, agent_id)
         .await
         .map_err(fail)?;
@@ -98,22 +100,35 @@ async fn profile_get(
     }))
 }
 
-async fn profile_set(
-    ride: &std::sync::Arc<crate::workspace::Ride>,
-    op: AgentProfileSetOp,
-) -> Result<(), String> {
-    let mut profile: Value = serde_json::from_str(&op.profile_json).map_err(fail)?;
-    // The guest picked an image out of the history but cannot touch a file: the
-    // core stores its bytes (or validates an asset handle) under the agent's own
-    // media directory, through the module that owns it.
-    if let Some(handle) = op.avatar_image {
-        let stored = store_avatar(ride, &op.agent_id, &handle).await?;
-        if let Some(map) = profile.as_object_mut() {
-            map.insert("avatar".into(), Value::String(stored));
-        }
-    }
-    // One atomic write on the row the agent module owns: the fields this call
-    // names, and nothing else.
+/// Applies a profile in one write. An avatar the guest picked out of a
+/// conversation arrives as a data URL or an `asset:` handle, and the agent
+/// module stores the bytes under the owner's media while it writes the row — so
+/// the row never names bytes that are not there, and this is one request rather
+/// than three.
+async fn profile_set(op: AgentProfileSetOp) -> Result<(), String> {
+    let profile: Value = serde_json::from_str(&op.profile_json).map_err(fail)?;
+    // A data URL's bytes are written by the module that owns the media; a bare
+    // `asset:` handle is checked to still name a file this owner holds. Either
+    // way the avatar and the rest of the profile land in one write.
+    let avatar_data_url = op
+        .avatar_image
+        .as_ref()
+        .filter(|handle| handle.starts_with("data:"))
+        .cloned();
+    let avatar = match avatar_data_url.is_some() {
+        true => None,
+        false => op
+            .avatar_image
+            .as_ref()
+            .filter(|handle| handle.starts_with("asset:"))
+            .cloned()
+            .map(Some)
+            .or_else(|| {
+                profile
+                    .get("avatar")
+                    .map(|value| value.as_str().map(str::to_string))
+            }),
+    };
     let name = profile
         .get("name")
         .and_then(Value::as_str)
@@ -121,51 +136,17 @@ async fn profile_set(
     let description = profile
         .get("description")
         .map(|value| value.as_str().map(str::to_string));
-    let avatar = profile
-        .get("avatar")
-        .map(|value| value.as_str().map(str::to_string));
     agent_api::put(
-        ride,
         &op.agent_id,
         agent_api::Put {
             name,
             description,
             avatar,
+            avatar_data_url,
             ..Default::default()
         },
     )
     .await
     .map_err(fail)?;
     Ok(())
-}
-
-/// The `asset:` handle an avatar image becomes. A data URL's bytes are written
-/// under the owner's media by the module that owns it, and a handle already
-/// externalised is kept as it stands — the module checks it names a file.
-async fn store_avatar(
-    ride: &std::sync::Arc<crate::workspace::Ride>,
-    agent_id: &str,
-    handle: &str,
-) -> Result<String, String> {
-    if handle.starts_with("asset:") {
-        return Ok(handle.to_string());
-    }
-    if !handle.starts_with("data:") {
-        return Err("avatar must be a data URL or an `asset:<path>` handle".to_string());
-    }
-    agent_api::put(
-        ride,
-        agent_id,
-        agent_api::Put {
-            avatar_data_url: Some(handle.to_string()),
-            ..Default::default()
-        },
-    )
-    .await
-    .map_err(fail)?;
-    // The handle the module wrote is on the row it just answered with.
-    let record = agent_api::record(ride, agent_id).await.map_err(fail)?;
-    record
-        .avatar
-        .ok_or_else(|| "the avatar was not kept".to_string())
 }

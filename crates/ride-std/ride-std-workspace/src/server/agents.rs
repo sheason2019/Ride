@@ -6,8 +6,8 @@
 //! instance adds are `parent_id` (from `relations.json`) and `window` (from this
 //! config), because neither is the agent's to know.
 
-use crate::agent_api::{self, Request};
-use crate::doc::status::{AgentChange, AgentInfo, AgentRecord, Spent, Status};
+use crate::agent_api::{self, View};
+use crate::doc::status::{AgentChange, AgentInfo, AgentRecord};
 use crate::doc::wire::json_stream;
 use crate::platform::wire::heard;
 use crate::server::response::{ServeError, ServerResponse};
@@ -15,27 +15,12 @@ use crate::server::{CreateAgent, ModelEntry};
 use crate::workspace::Ride;
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use serde::Deserialize;
 use std::sync::Arc;
-
-/// The agent module's view of one agent, as `ride-std::agent::api` answers it.
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct AgentView {
-    #[serde(flatten)]
-    meta: AgentRecord,
-    pub(crate) status: Status,
-    seen_at: chrono::DateTime<chrono::Utc>,
-    #[serde(default)]
-    spent: Spent,
-    #[serde(default)]
-    context: Option<crate::ride::std_provider::types::Usage>,
-    is_open: bool,
-}
 
 /// Turns one agent's view into what the gateway serves: the parent from
 /// `relations.json`, the window from this config, and the row exactly as the
 /// agent module wrote it.
-async fn info_of(ride: &Ride, view: AgentView) -> AgentInfo {
+async fn info_of(ride: &Ride, view: View) -> AgentInfo {
     let parent_id = ride.relations.parent_of(&view.meta.id).await;
     let window = view
         .meta
@@ -59,11 +44,7 @@ async fn info_of(ride: &Ride, view: AgentView) -> AgentInfo {
 
 /// One agent, opened so its live state is real: what `/api/agents/{id}` answers.
 pub(crate) async fn handle_get_agent(ride: &Ride, id: &str) -> Result<ServerResponse, ServeError> {
-    let view: AgentView = agent_api::call_typed(&Request::Get {
-        id: id.to_string(),
-        open: true,
-    })
-    .await?;
+    let view = agent_api::view(id, true).await?;
     Ok(ServerResponse::json(200, &info_of(ride, view).await))
 }
 
@@ -72,7 +53,7 @@ pub(crate) async fn handle_get_agent(ride: &Ride, id: &str) -> Result<ServerResp
 /// A sub-agent at rest is not woken to be listed. A cold agent's snapshot is
 /// never opened to answer this.
 async fn every_agent(ride: &Ride) -> Result<Vec<AgentInfo>, crate::doc::error::RideError> {
-    let views: Vec<AgentView> = agent_api::call_typed(&Request::List).await?;
+    let views: Vec<View> = agent_api::call_typed(&agent_api::Request::List).await?;
     let mut agents = Vec::with_capacity(views.len());
     for view in views {
         // Whether this id is one the listing carries is a question about the
@@ -88,13 +69,13 @@ async fn every_agent(ride: &Ride) -> Result<Vec<AgentInfo>, crate::doc::error::R
 
 pub(crate) async fn handle_create(ride: &Ride, body: &[u8]) -> Result<ServerResponse, ServeError> {
     let body: CreateAgent = ServeError::parse_json(body)?;
-    let view: AgentView = agent_api::call_typed(&Request::Create {
-        name: body.name,
-        model: body.model,
-        effort: body.effort,
-        media_owner: None,
-        subagent: false,
-    })
+    let view = agent_api::create(
+        &body.name,
+        body.model.as_deref(),
+        body.effort.as_deref(),
+        None,
+        false,
+    )
     .await?;
     Ok(ServerResponse::json(200, &info_of(ride, view).await))
 }
@@ -121,7 +102,7 @@ pub(crate) async fn handle_delete_agent(
     // delete takes with it. Each is deleted by the module that owns it.
     let family = ride.relations.take_subtree(id).await?;
     for member in &family {
-        let ask = agent_api::call(&Request::Delete { id: member.clone() }).await;
+        let ask = agent_api::call(&agent_api::Request::Delete { id: member.clone() }).await;
         match ask {
             // A child the tree named but whose row is already gone is nothing
             // to refuse: the delete it asked for is what the caller wanted.
@@ -295,11 +276,7 @@ fn throttled(
 /// One agent's row as the listing re-reads it, or its removal when the row is
 /// gone.
 async fn change(ride: &Ride, id: String) -> Option<AgentChange> {
-    let read: Result<AgentView, _> = agent_api::call_typed(&Request::Get {
-        id: id.clone(),
-        open: false,
-    })
-    .await;
+    let read = agent_api::view(&id, false).await;
     match read {
         Ok(view) => {
             // Whether this id is one the listing carries is a question about

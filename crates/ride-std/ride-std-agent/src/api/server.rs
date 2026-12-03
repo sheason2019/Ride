@@ -41,7 +41,6 @@ async fn answer(request: Request) -> Result<Reply, ApiFailure> {
         | Request::List
         | Request::Put { .. }
         | Request::Delete { .. }
-        | Request::Interrupt { .. }
         | Request::Post { .. }
         | Request::WatchFinish { .. } => entity(&agents, request).await,
         // The conversation: its records, its extension namespaces, and the
@@ -92,7 +91,7 @@ async fn entity(
                 .await
                 .map_err(|err| ApiFailure::from_store(&err))?;
             announce(&record.id).await;
-            Ok(Reply::Views(vec![view]))
+            Ok(Reply::View(Box::new(view)))
         }
         Request::Get { id, open } => {
             let view = agents
@@ -135,7 +134,7 @@ async fn entity(
             )
             .await?;
             let view = agents
-                .cold_view(&id)
+                .view(&id, false)
                 .await
                 .map_err(|err| ApiFailure::from_store(&err))?;
             announce(&id).await;
@@ -149,24 +148,16 @@ async fn entity(
             announce(&id).await;
             Ok(Reply::Done {})
         }
-        Request::Interrupt { id } => {
-            let runtime = agents
-                .agent_open(&id, false)
-                .await
-                .map_err(|err| ApiFailure::from_store(&err))?;
-            Ok(Reply::Interrupted {
-                running: runtime.interrupt().await,
-            })
-        }
         Request::Post {
             id,
             content,
             extra,
             notification,
+            watch_sink,
         } => {
             let extra = parse_extra(&extra)?;
             let item_id = agents
-                .post(&id, content, extra, notification)
+                .post(&id, content, extra, notification, watch_sink.as_deref())
                 .await
                 .map_err(|err| ApiFailure::from_store(&err))?;
             Ok(Reply::ItemId { item_id })
@@ -268,6 +259,14 @@ async fn conversation(
             Ok(Reply::Done {})
         }
         Request::MediaDir { owner } => {
+            // A sub-agent's files live under its owner's media, however deep it
+            // sits: the caller names any agent id, and this answers with the
+            // directory the top of that agent's chain keeps.
+            let owner = agents
+                .media()
+                .owner_of(&owner)
+                .await
+                .map_err(|err| ApiFailure::from_store(&err))?;
             let dir = agents
                 .media()
                 .dir(&owner)
@@ -287,6 +286,11 @@ async fn conversation(
                 .map_err(|err| {
                     ApiFailure::new("usage", format!("the bytes are not base64: {err}"), 400)
                 })?;
+            let owner = agents
+                .media()
+                .owner_of(&owner)
+                .await
+                .map_err(|err| ApiFailure::from_store(&err))?;
             agents
                 .media()
                 .write(&owner, &relative, &bytes)
@@ -547,7 +551,7 @@ pub(crate) async fn announce(agent_id: &str) {
         agent_id: agent_id.to_string(),
     })
     .unwrap_or_default();
-    let _ = crate::network::call(CHANGED, &frame).await;
+    crate::network::emit_optional(CHANGED, &frame).await;
 }
 
 /// The providers the workspace holds, asked for when nothing has pushed them

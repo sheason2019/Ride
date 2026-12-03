@@ -161,6 +161,9 @@ impl Agents {
     /// A new agent, with the name and model a caller asked for. An empty name
     /// is generated, and a generated one that is taken is tried again.
     pub async fn create(&self, ask: CreateAgent<'_>) -> Result<AgentRecord, StoreError> {
+        // A model is resolved against the provider table, and a swap's
+        // replacement holds none until it asks: the first request fetches them.
+        crate::state::ensure_providers().await;
         let model = ask
             .model
             .map(str::trim)
@@ -251,13 +254,22 @@ impl Agents {
         Ok(())
     }
 
-    /// What one agent looks like to a listing: read off its row and its live
-    /// runtime, opening nothing when `open` is false.
+    /// What one agent looks like to a listing: its live runtime's answer when
+    /// one stands, its row's own summary otherwise. `open` says whether a cold
+    /// agent may be opened to answer — a listing never does, a screen asking
+    /// for one agent does.
+    ///
+    /// An agent that *is* open is never answered from its row: a listing's
+    /// screens would draw a running turn as idle, and a sub-agent that is
+    /// working would be filtered out of the list it belongs in.
     pub async fn view(&self, id: &str, open: bool) -> Result<AgentView, StoreError> {
-        if !open {
-            return self.cold_view(id).await;
+        if let Some(runtime) = self.opened_agent(id).await {
+            return runtime.view().await;
         }
-        self.agent(id).await?.view().await
+        if open {
+            return self.agent(id).await?.view().await;
+        }
+        self.cold_view(id).await
     }
 
     /// The view of an agent nobody holds open: its row's own summary, and the
@@ -323,20 +335,30 @@ impl Agents {
         for runtime in &runtimes {
             runtime.stop().await;
         }
-        for runtime in &runtimes {
-            runtime.history().close().await;
-        }
+        // The documents stay open: a hot swap's successor reads the same
+        // conversations, and every client's `agent-events` stream is reading
+        // them through the persistence module. Only a delete closes one.
     }
 
     /// Posts a turn to `id` and answers the queued item's id.
+    ///
+    /// `watch_sink` is where the turn's ending goes, when the caller waits for
+    /// it. The subscription is taken *before* the turn is queued, in the same
+    /// call: a turn that ends at once would otherwise finish before a separate
+    /// `watch_finish` could subscribe, and the caller would wait forever.
     pub(crate) async fn post(
         &self,
         id: &str,
         content: Vec<ContentBlock>,
         extra: crate::doc::Extra,
         notification: bool,
+        watch_sink: Option<&str>,
     ) -> Result<uuid::Uuid, StoreError> {
         let agent = self.agent(id).await?;
+        // An image a caller pasted inline is written under the owner's media
+        // first, so the document names bytes rather than carrying them: a
+        // snapshot every client copies must not hold a screenshot.
+        let content = self.media.externalize(id, content).await;
         let (content, extra) = if notification {
             (content, extra)
         } else {
@@ -347,12 +369,25 @@ impl Agents {
                 .map_err(StoreError::Bus)?
                 .ok_or_else(|| StoreError::Bus("turn refused by ingest policy".into()))?
         };
+        // Subscribed before the turn is queued, whenever the caller waits for
+        // the ending.
+        let watching = match watch_sink {
+            Some(sink) => Some((agent.watch().await?, sink.to_string())),
+            None => None,
+        };
         let item = InboxItem::Prompt(content);
         let item_id = if notification {
             agent.notify(item, extra).await?
         } else {
             agent.send(item, extra).await?
         };
+        if let Some((updates, sink)) = watching {
+            let agent_id = id.to_string();
+            let item_id = item_id.clone();
+            drop(wit_bindgen::rt::async_support::spawn_local(async move {
+                report_finish(&agent_id, &item_id, &sink, updates, agent).await;
+            }));
+        }
         item_id
             .parse()
             .map_err(|_| StoreError::Bus("the delivery returned no item id".into()))
@@ -372,35 +407,46 @@ impl Agents {
         let item_id = item.to_string();
         let sink = sink.to_string();
         drop(wit_bindgen::rt::async_support::spawn_local(async move {
-            // The runtime stays alive for the whole wait: dropping it here
-            // would unload the very agent whose ending is watched.
-            let ended = wait_for_item(updates, &item_id).await;
-            let answer = if matches!(ended, Ok(Ending::Idle)) {
-                last_answer(agent.history()).await
-            } else {
-                None
-            };
-            let error = match &ended {
-                Ok(Ending::Failed(message)) | Err(message) => Some(message.clone()),
-                _ => None,
-            };
-            let status = match &ended {
-                Ok(Ending::Idle) => "idle",
-                Ok(Ending::Interrupted) => "interrupted",
-                Ok(Ending::Failed(_)) | Err(_) => "failed",
-            };
-            let frame = serde_json::json!({
-                "agent_id": agent_id,
-                "item_id": item_id,
-                "status": status,
-                "answer": answer,
-                "error": error,
-            });
-            if let Ok(frame) = serde_json::to_vec(&frame) {
-                crate::network::callback(&sink, &frame).await;
-            }
+            report_finish(&agent_id, &item_id, &sink, updates, agent).await;
         }));
         Ok(())
+    }
+}
+
+/// Waits for `item` to settle, then says how the run ended on `sink`. The
+/// runtime is held for the whole wait: dropping it would unload the very agent
+/// whose ending is being watched.
+async fn report_finish(
+    agent_id: &str,
+    item_id: &str,
+    sink: &str,
+    updates: broadcast::Receiver<crate::turn::AgentRuntimeEvent>,
+    agent: Arc<crate::turn::AgentRuntime>,
+) {
+    let ended = wait_for_item(updates, item_id).await;
+    let answer = if matches!(ended, Ok(Ending::Idle)) {
+        last_answer(agent.history()).await
+    } else {
+        None
+    };
+    let error = match &ended {
+        Ok(Ending::Failed(message)) | Err(message) => Some(message.clone()),
+        _ => None,
+    };
+    let status = match &ended {
+        Ok(Ending::Idle) => "idle",
+        Ok(Ending::Interrupted) => "interrupted",
+        Ok(Ending::Failed(_)) | Err(_) => "failed",
+    };
+    let frame = serde_json::json!({
+        "agent_id": agent_id,
+        "item_id": item_id,
+        "status": status,
+        "answer": answer,
+        "error": error,
+    });
+    if let Ok(frame) = serde_json::to_vec(&frame) {
+        crate::network::callback(sink, &frame).await;
     }
 }
 

@@ -92,11 +92,7 @@ pub struct ImportedAgent {
 /// A full Agent bundle: one top-level Agent, every descendant, the conversation
 /// each keeps, and the owner's media.
 pub async fn export_agent(ride: &Ride, agent_id: &str) -> Result<Vec<u8>, RideError> {
-    let root: AgentRecord = agent_api::call_typed(&Request::Get {
-        id: agent_id.to_string(),
-        open: false,
-    })
-    .await?;
+    let root: AgentRecord = agent_api::record(agent_id).await?;
     if ride.relations.parent_of(agent_id).await.is_some() {
         return Err(RideError::Usage {
             usage: "export a top-level Agent".into(),
@@ -106,11 +102,7 @@ pub async fn export_agent(ride: &Ride, agent_id: &str) -> Result<Vec<u8>, RideEr
     let mut queue = VecDeque::from([root]);
     let mut tree = Vec::new();
     while let Some(record) = queue.pop_front() {
-        let view: crate::server::agents::AgentView = agent_api::call_typed(&Request::Get {
-            id: record.id.clone(),
-            open: true,
-        })
-        .await?;
+        let view = agent_api::view(&record.id, true).await?;
         if view.status.is_busy() {
             return Err(RideError::Usage {
                 usage: "cannot export an Agent while it or a sub-agent is running".into(),
@@ -128,12 +120,7 @@ pub async fn export_agent(ride: &Ride, agent_id: &str) -> Result<Vec<u8>, RideEr
         })?;
         let parent_id = edges.get(&record.id).cloned();
         for child in ride.relations.children_of(&record.id).await {
-            if let Ok(child_row) = agent_api::call_typed::<AgentRecord>(&Request::Get {
-                id: child,
-                open: false,
-            })
-            .await
-            {
+            if let Ok(child_row) = agent_api::record(&child).await {
                 queue.push_back(child_row);
             }
         }
@@ -221,14 +208,15 @@ async fn import_agent(
 
     // Every agent is one create: a row the agent module writes, and an id it
     // generates. The bundle's ids are only used to walk its own tree.
-    let new_root_id = agent_api::call_typed::<AgentRecord>(&Request::Create {
-        name: root_name.clone(),
-        model: by_id[&old_root].agent.model.clone(),
-        effort: by_id[&old_root].agent.effort.clone(),
-        media_owner: None,
-        subagent: false,
-    })
+    let new_root_id = agent_api::create(
+        &root_name,
+        by_id[&old_root].agent.model.as_deref(),
+        by_id[&old_root].agent.effort.as_deref(),
+        None,
+        false,
+    )
     .await?
+    .meta
     .id;
     let mut created = vec![new_root_id.clone()];
     let mut warnings = Vec::new();
@@ -270,16 +258,16 @@ async fn import_agent(
         {
             warnings.push(format!("model `{model}` is not configured"));
         }
-        let created_child = agent_api::call_typed::<AgentRecord>(&Request::Create {
-            name: record.agent.name.clone(),
-            model: record.agent.model.clone(),
-            effort: record.agent.effort.clone(),
-            media_owner: new_parent.clone(),
-            subagent: true,
-        })
+        let created_child = agent_api::create(
+            &record.agent.name,
+            record.agent.model.as_deref(),
+            record.agent.effort.as_deref(),
+            Some(&new_root_id),
+            true,
+        )
         .await;
         let child = match created_child {
-            Ok(child) => child,
+            Ok(child) => child.meta,
             Err(err) => {
                 cleanup(ride, &created).await;
                 return Err(err);

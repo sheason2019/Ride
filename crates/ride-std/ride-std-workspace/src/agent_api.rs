@@ -7,7 +7,9 @@
 //! on and its `status` is the HTTP status the gateway answers, so a refusal
 //! never degrades into a bare string with a guess at the status.
 
+use crate::doc::Status;
 use crate::doc::error::RideError;
+use crate::doc::status::AgentRecord;
 use crate::ride::std_provider::types::ContentBlock;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -52,11 +54,16 @@ pub(crate) enum Request {
     Delete {
         id: String,
     },
+    /// Deliver one turn. `watch_sink` names a channel the turn's ending is
+    /// posted back on, and the agent subscribes to the run *before* it queues
+    /// the turn — so a fast turn cannot finish before its watcher is listening.
     Post {
         id: String,
         content: Vec<ContentBlock>,
         extra: Value,
         notification: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        watch_sink: Option<String>,
     },
     WatchFinish {
         id: String,
@@ -107,8 +114,8 @@ pub(crate) enum Request {
     },
 }
 
-/// What an answer carries, under `response`. The variants are spelled by the
-/// field each one holds, so a caller asks for the shape it expects.
+/// What an answer carries under `response`, where the shape is a named field
+/// rather than a whole object.
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(untagged)]
 pub(crate) enum Reply {
@@ -116,6 +123,23 @@ pub(crate) enum Reply {
     Path { path: String },
     ValueJson { value_json: Option<String> },
     Done {},
+}
+
+/// One agent as `Get`, `List`, `Create` and `Put` answer it: the row's own
+/// fields at the top level, the same flattening `agent.json` and `/api/agents`
+/// use.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub(crate) struct View {
+    #[serde(flatten)]
+    pub(crate) meta: AgentRecord,
+    pub(crate) status: Status,
+    pub(crate) seen_at: chrono::DateTime<chrono::Utc>,
+    #[serde(default)]
+    pub(crate) spent: crate::doc::Spent,
+    #[serde(default)]
+    pub(crate) context: Option<crate::ride::std_provider::types::Usage>,
+    #[serde(default)]
+    pub(crate) is_open: bool,
 }
 
 /// A refusal from the agent module: the code a caller switches on, and the HTTP
@@ -138,25 +162,6 @@ struct Frame {
 /// One request, answered with the `response` value as it stands. A refusal
 /// keeps its code and status as the error a gateway turns into a response.
 pub(crate) async fn call(request: &Request) -> Result<Value, RideError> {
-    call_value(request).await
-}
-
-/// One request whose answer is a path: a snapshot file, a media directory.
-pub(crate) async fn path(request: &Request) -> Result<String, RideError> {
-    let value = call_value(request).await?;
-    serde_json::from_value::<Reply>(value)
-        .map(|reply| match reply {
-            Reply::Path { path } => Ok(path),
-            _ => Err(RideError::Bus(
-                "the agent answered a path with something else".into(),
-            )),
-        })
-        .map_err(|err| RideError::Bus(format!("the agent's reply did not read: {err}")))?
-}
-
-/// One request, answered with the `response` value as it stands: what a caller
-/// decodes itself when the shape is not one [`Reply`] names.
-pub(crate) async fn call_value(request: &Request) -> Result<Value, RideError> {
     let frame = serde_json::to_vec(request)?;
     let answer = crate::network::call(AGENT_API, &frame)
         .await
@@ -177,9 +182,23 @@ pub(crate) async fn call_value(request: &Request) -> Result<Value, RideError> {
 
 /// One request, decoded into the shape its caller asked for.
 pub(crate) async fn call_typed<T: DeserializeOwned>(request: &Request) -> Result<T, RideError> {
-    let value = call_value(request).await?;
+    let value = call(request).await?;
     serde_json::from_value(value)
         .map_err(|err| RideError::Bus(format!("the agent's reply did not read: {err}")))
+}
+
+/// One request whose answer is a path: a snapshot file, a media directory.
+pub(crate) async fn path(request: &Request) -> Result<String, RideError> {
+    let value = call(request).await?;
+    match serde_json::from_value::<Reply>(value) {
+        Ok(Reply::Path { path }) => Ok(path),
+        Ok(_) => Err(RideError::Bus(
+            "the agent answered a path with something else".into(),
+        )),
+        Err(err) => Err(RideError::Bus(format!(
+            "the agent's reply did not read: {err}"
+        ))),
+    }
 }
 
 /// Pushes the provider table this instance owns. Called after every write of
@@ -202,65 +221,83 @@ pub(crate) struct ChangedFrame {
 }
 
 /// One agent's row, as the module that owns it wrote it.
-pub(crate) async fn record(ride: &crate::workspace::Ride, id: &str) -> Result<Row, RideError> {
-    let view: RowView = call_typed(&Request::Get {
+pub(crate) async fn record(id: &str) -> Result<AgentRecord, RideError> {
+    Ok(view(id, false).await?.meta)
+}
+
+/// One agent, cold or open, exactly as the listing serves it.
+pub(crate) async fn view(id: &str, open: bool) -> Result<View, RideError> {
+    call_typed(&Request::Get {
         id: id.to_string(),
-        open: false,
+        open,
     })
-    .await?;
-    let _ = ride;
-    Ok(view.meta)
+    .await
 }
 
-/// The row shape both `Get` and `List` answer with: the agent's own fields,
-/// flattened exactly as they sit in `agent.json`.
-#[derive(Debug, Clone, serde::Deserialize)]
-pub(crate) struct RowView {
-    #[serde(flatten)]
-    pub(crate) meta: Row,
-}
-
-pub(crate) use crate::doc::status::AgentRecord as Row;
-
-/// The id, name and model a create answered with.
+/// A new agent. The answer is the one row the create made.
 pub(crate) async fn create(
-    ride: &crate::workspace::Ride,
     name: &str,
     model: Option<&str>,
     effort: Option<&str>,
     media_owner: Option<&str>,
     subagent: bool,
-) -> Result<Row, RideError> {
-    let views: Vec<RowView> = call_typed(&Request::Create {
+) -> Result<View, RideError> {
+    call_typed(&Request::Create {
         name: name.to_string(),
         model: model.map(str::to_string),
         effort: effort.map(str::to_string),
         media_owner: media_owner.map(str::to_string),
         subagent,
     })
-    .await?;
-    let _ = ride;
-    views
-        .into_iter()
-        .next()
-        .map(|view| view.meta)
-        .ok_or_else(|| RideError::Bus("the agent answered a create with no row".into()))
+    .await
 }
 
-/// Posts one turn to `id`, answering the queued item's id.
+/// What a `Put` changes. Every field says how far it reaches: a plain `None`
+/// leaves the field alone, a `Some(None)` clears it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Put {
+    pub(crate) name: Option<String>,
+    pub(crate) model: Option<Option<String>>,
+    pub(crate) effort: Option<Option<String>>,
+    pub(crate) description: Option<Option<String>>,
+    pub(crate) avatar: Option<Option<String>>,
+    pub(crate) avatar_data_url: Option<String>,
+    pub(crate) media_owner: Option<Option<String>>,
+    pub(crate) subagent: Option<bool>,
+}
+
+/// One atomic write of an agent's row, answered with the row as it now reads.
+pub(crate) async fn put(id: &str, put: Put) -> Result<View, RideError> {
+    call_typed(&Request::Put {
+        id: id.to_string(),
+        name: put.name,
+        model: put.model,
+        effort: put.effort,
+        description: put.description,
+        avatar: put.avatar,
+        avatar_data_url: put.avatar_data_url,
+        media_owner: put.media_owner,
+        subagent: put.subagent,
+    })
+    .await
+}
+
+/// Delivers one turn. `watch_sink` is the channel its ending is posted back on,
+/// or none for a turn nobody waits for; the agent subscribes to the run before
+/// it queues the turn, so the ending cannot be missed.
 pub(crate) async fn post(
-    ride: &crate::workspace::Ride,
     id: &str,
     content: Vec<ContentBlock>,
     extra: crate::doc::Extra,
     notification: bool,
+    watch_sink: Option<&str>,
 ) -> Result<uuid::Uuid, RideError> {
-    let _ = ride;
-    let value = call_value(&Request::Post {
+    let value = call(&Request::Post {
         id: id.to_string(),
         content,
         extra: serde_json::to_value(extra)?,
         notification,
+        watch_sink: watch_sink.map(str::to_string),
     })
     .await?;
     match serde_json::from_value::<Reply>(value)? {
@@ -271,36 +308,30 @@ pub(crate) async fn post(
     }
 }
 
-/// Watches the item `item` of `id`, with its ending posted back to this
-/// instance on `ride-std::workspace::sub-agent-finish`.
-pub(crate) async fn watch_finish(
-    ride: &crate::workspace::Ride,
-    id: &str,
-    item: &str,
-) -> Result<(), RideError> {
-    let _ = ride;
+/// Watches the item `item` of `id`, with its ending posted back on `sink`.
+pub(crate) async fn watch_finish(id: &str, item: &str, sink: &str) -> Result<(), RideError> {
     call(&Request::WatchFinish {
         id: id.to_string(),
         item_id: item.to_string(),
-        sink_channel: SUB_AGENT_FINISH.to_string(),
+        sink_channel: sink.to_string(),
     })
     .await
     .map(|_| ())
 }
 
-/// One agent as a listing's tree needs it: the id, the name, and the row.
+/// One agent as a listing's tree needs it: the id, the name, and how it stands.
 #[derive(Debug, Clone, serde::Serialize)]
 pub(crate) struct Descendant {
     pub(crate) agent_id: String,
     pub(crate) name: String,
     #[serde(serialize_with = "status_json")]
-    pub(crate) status: crate::doc::Status,
+    pub(crate) status: Status,
     pub(crate) seen_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) description: Option<String>,
 }
 
-fn status_json<S: serde::Serializer>(status: &crate::doc::Status, s: S) -> Result<S::Ok, S::Error> {
+fn status_json<S: serde::Serializer>(status: &Status, s: S) -> Result<S::Ok, S::Error> {
     crate::doc::status::status_value(status).serialize(s)
 }
 
@@ -358,84 +389,9 @@ pub(crate) async fn top_agent_id(
     Ok(id)
 }
 
-/// One agent as `Get` and `List` answer it, for the walks above.
-#[derive(Debug, Clone, serde::Deserialize)]
-pub(crate) struct View {
-    #[serde(flatten)]
-    pub(crate) meta: Row,
-    #[serde(with = "view_status")]
-    pub(crate) status: crate::doc::Status,
-    pub(crate) seen_at: chrono::DateTime<chrono::Utc>,
-}
-
-mod view_status {
-    use serde::{Deserialize, Deserializer};
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<crate::doc::Status, D::Error> {
-        let value = serde_json::Value::deserialize(d)?;
-        let unknown = || serde::de::Error::custom("unknown agent status");
-        match value {
-            serde_json::Value::String(name) => match name.as_str() {
-                "idle" => Ok(crate::doc::Status::Idle),
-                "answering" => Ok(crate::doc::Status::Answering),
-                "compacting" => Ok(crate::doc::Status::Compacting),
-                "interrupted" => Ok(crate::doc::Status::Interrupted),
-                _ => Err(unknown()),
-            },
-            serde_json::Value::Object(mut fields) => fields
-                .remove("failed")
-                .and_then(|value| value.as_str().map(str::to_string))
-                .map(crate::doc::Status::Failed)
-                .ok_or_else(unknown),
-            _ => Err(unknown()),
-        }
-    }
-}
-
-/// What a `Put` changes. Every field says how far it reaches: a plain `None`
-/// leaves the field alone, a `Some(None)` clears it.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Put {
-    pub(crate) name: Option<String>,
-    pub(crate) model: Option<Option<String>>,
-    pub(crate) effort: Option<Option<String>>,
-    pub(crate) description: Option<Option<String>>,
-    pub(crate) avatar: Option<Option<String>>,
-    pub(crate) avatar_data_url: Option<String>,
-    pub(crate) media_owner: Option<Option<String>>,
-    pub(crate) subagent: Option<bool>,
-}
-
-/// One atomic write of an agent's row, answered with the row as it now reads.
-pub(crate) async fn put(
-    ride: &crate::workspace::Ride,
-    id: &str,
-    put: Put,
-) -> Result<Row, RideError> {
-    let _ = ride;
-    let view: RowView = call_typed(&Request::Put {
-        id: id.to_string(),
-        name: put.name,
-        model: put.model,
-        effort: put.effort,
-        description: put.description,
-        avatar: put.avatar,
-        avatar_data_url: put.avatar_data_url,
-        media_owner: put.media_owner,
-        subagent: put.subagent,
-    })
-    .await?;
-    Ok(view.meta)
-}
-
 /// One extension namespace's value, as a bundle asked for it.
-pub(crate) async fn ext_get(
-    ride: &crate::workspace::Ride,
-    id: &str,
-    namespace: &str,
-) -> Result<Option<String>, RideError> {
-    let _ = ride;
-    let value = call_value(&Request::ExtStateGet {
+pub(crate) async fn ext_get(id: &str, namespace: &str) -> Result<Option<String>, RideError> {
+    let value = call(&Request::ExtStateGet {
         id: id.to_string(),
         namespace: namespace.to_string(),
     })
@@ -449,13 +405,7 @@ pub(crate) async fn ext_get(
 }
 
 /// Writes one extension namespace's value.
-pub(crate) async fn ext_set(
-    ride: &crate::workspace::Ride,
-    id: &str,
-    namespace: &str,
-    value_json: &str,
-) -> Result<(), RideError> {
-    let _ = ride;
+pub(crate) async fn ext_set(id: &str, namespace: &str, value_json: &str) -> Result<(), RideError> {
     call(&Request::ExtStateSet {
         id: id.to_string(),
         namespace: namespace.to_string(),
@@ -466,16 +416,76 @@ pub(crate) async fn ext_set(
 }
 
 /// Removes one extension namespace.
-pub(crate) async fn ext_delete(
-    ride: &crate::workspace::Ride,
-    id: &str,
-    namespace: &str,
-) -> Result<(), RideError> {
-    let _ = ride;
+pub(crate) async fn ext_delete(id: &str, namespace: &str) -> Result<(), RideError> {
     call(&Request::ExtStateDelete {
         id: id.to_string(),
         namespace: namespace.to_string(),
     })
     .await
     .map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A view is one flat object: a screen reads `id` and `name` at the top
+    /// level, and every caller here decodes the row with `#[serde(flatten)]`.
+    #[test]
+    fn a_view_reads_flattened() {
+        let frame = serde_json::json!({
+            "id": "alice",
+            "name": "Alice",
+            "model": "small",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "description": null,
+            "avatar": null,
+            "cached_spent": {},
+            "status": "answering",
+            "seen_at": "2026-01-01T00:00:01Z",
+            "is_open": true,
+        });
+        let view: View = serde_json::from_value(frame).expect("a flat view reads back");
+        assert_eq!(view.meta.id, "alice");
+        assert_eq!(view.meta.name, "Alice");
+        assert_eq!(view.status, Status::Answering);
+        assert!(view.is_open);
+    }
+
+    /// The create's answer is one object, not a list: `POST /api/agents` serves
+    /// the row it made.
+    #[test]
+    fn a_create_answers_one_row() {
+        let frame = serde_json::json!({
+            "id": "bob",
+            "name": "Bob",
+            "model": null,
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "description": null,
+            "avatar": null,
+            "cached_spent": {},
+            "status": "idle",
+            "seen_at": "2026-01-01T00:00:01Z",
+            "is_open": false,
+        });
+        let view: View = serde_json::from_value(frame).expect("a create's row reads back");
+        assert_eq!(view.meta.id, "bob");
+    }
+
+    /// An agent's refusal keeps the code and status the gateway answers with.
+    #[test]
+    fn a_failure_keeps_its_code_and_status() {
+        let frame: Frame = serde_json::from_value(serde_json::json!({
+            "error": {
+                "code": "unknown_agent",
+                "message": "agent `ghost` is unknown",
+                "status": 404
+            }
+        }))
+        .expect("a refusal reads back");
+        let failure = frame.error.expect("a refusal");
+        assert_eq!(failure.code, "unknown_agent");
+        assert_eq!(failure.status, 404);
+        assert!(frame.response.is_none());
+    }
 }

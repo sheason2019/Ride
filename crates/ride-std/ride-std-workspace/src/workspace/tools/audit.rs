@@ -6,7 +6,7 @@
 use super::display;
 use crate::agent_api::{self, Request};
 use crate::doc::error::RideError;
-use crate::ride::std_provider::types::{ToolDisplayStyle, ToolSpec};
+use crate::ride::std_provider::types::{ContentBlock, ToolDisplayStyle, ToolResultBlock, ToolSpec};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -192,6 +192,10 @@ fn listed(entry: &Value) -> Value {
     })
 }
 
+/// What a row says, in its own words: the text blocks of the prompt it holds,
+/// decoded through the generated `ContentBlock` the wire actually carries. A row
+/// with no text (a bare tool call, a summary, a notice) prints as its whole JSON,
+/// which is what `audit` promises for anything that is not prose.
 fn said(entry: &Value) -> String {
     let text = prompt_of(entry)
         .and_then(|prompt| prompt.get("content"))
@@ -199,9 +203,20 @@ fn said(entry: &Value) -> String {
         .map(|blocks| {
             blocks
                 .iter()
+                .filter_map(|block| serde_json::from_value::<ContentBlock>(block.clone()).ok())
                 .filter_map(|block| match block {
-                    Value::Object(map) => map.get("text").and_then(Value::as_str),
-                    Value::String(text) => Some(text.as_str()),
+                    ContentBlock::Text(text) => Some(text),
+                    ContentBlock::ToolResult(result) => Some(
+                        result
+                            .content
+                            .into_iter()
+                            .filter_map(|item| match item {
+                                ToolResultBlock::Text(text) => Some(text),
+                                ToolResultBlock::Image(_) => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    ),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -221,4 +236,71 @@ fn clip(text: &str, max: usize) -> String {
         clipped.push('…');
     }
     clipped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ride::std_provider::types::{Prompt, Role};
+    use serde_json::json;
+
+    /// One history row as the agent module answers it: the engine `Entry` with
+    /// its internally tagged `body`.
+    fn row(prompt: Prompt) -> Value {
+        json!({
+            "id": "01900000-0000-7000-8000-000000000001",
+            "at": "2026-01-01T00:00:00Z",
+            "body": { "kind": "provider", "data": prompt },
+            "state": "done",
+        })
+    }
+
+    fn prompt(role: Role, content: Vec<ContentBlock>) -> Prompt {
+        Prompt {
+            role,
+            content,
+            extra_json: None,
+        }
+    }
+
+    /// The preview is the row's prose, decoded through the `ContentBlock` the
+    /// wire actually carries. A hand-written field guess would silently print
+    /// the whole JSON instead.
+    #[test]
+    fn a_listed_row_previews_its_text() {
+        let entry = row(prompt(Role::User, vec![ContentBlock::Text("hello".into())]));
+        let listed = listed(&entry);
+        assert_eq!(listed["preview"], json!("hello"));
+        assert_eq!(listed["state"], json!("done"));
+    }
+
+    /// A tool result's own text blocks read as prose too: that is what an
+    /// `audit` of a running turn is looking for.
+    #[test]
+    fn a_tool_result_previews_the_output_it_kept() {
+        let entry = row(prompt(
+            Role::ToolResult,
+            vec![ContentBlock::ToolResult(
+                crate::ride::std_provider::types::ToolResult {
+                    tool_use_id: "call".into(),
+                    name: "bash".into(),
+                    content: vec![ToolResultBlock::Text("half the output".into())],
+                    is_error: false,
+                    started_at: None,
+                    ended_at: None,
+                },
+            )],
+        ));
+        let listed = listed(&entry);
+        assert_eq!(listed["preview"], json!("half the output"));
+    }
+
+    /// A row with no prose prints as its whole JSON rather than as nothing.
+    #[test]
+    fn a_row_without_text_previews_its_json() {
+        let entry = row(prompt(Role::Assistant, Vec::new()));
+        let listed = listed(&entry);
+        let preview = listed["preview"].as_str().expect("a preview");
+        assert!(preview.contains("\"id\""), "the row itself: {preview}");
+    }
 }

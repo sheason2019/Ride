@@ -24,6 +24,16 @@ pub(crate) async fn callback(channel: &str, frame: &[u8]) {
     let _ = ride_network_host::emit(channel.to_string(), &ctx).await;
 }
 
+/// A one-way frame with the `optional` mark: a listener nobody mounted is not
+/// an error, and the host completes the emit without a response. What a notice
+/// uses — nobody has to be listening for a screen to be told nothing.
+pub(crate) async fn emit_optional(channel: &str, frame: &[u8]) {
+    let ctx = Context::new();
+    ctx.set_value("frame", frame);
+    ctx.set_value("optional", b"1".as_slice());
+    let _ = ride_network_host::emit(channel.to_string(), &ctx).await;
+}
+
 /// A frame with the `optional` mark: a hook nobody subscribed to is not an
 /// error, and the host completes the emit without a response.
 pub(crate) async fn optional<T>(channel: &str, payload: &T) -> Result<Option<T>, String>

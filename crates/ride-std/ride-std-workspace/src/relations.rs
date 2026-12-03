@@ -1,4 +1,6 @@
-//! Who delegated to whom: `$RIDE_HOME/workspace/relations.json`.
+//! Who delegated to whom: `workspace/relations.json` under the bundle sandbox
+//! (`/bundle/workspace/relations.json` in the guest), beside the agents' own
+//! directories so one sandbox holds everything about one ride.
 //!
 //! A parent is not a property of an agent — it is a property of the *ride*, and
 //! the workspace is the side that walks a tree when a listing or a bundle needs

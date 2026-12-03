@@ -69,26 +69,25 @@ pub async fn config_issues(frame: &ConfigValidateFrame) -> Vec<String> {
 /// one, and flushes the document after a write.
 pub async fn ext_state(request: Vec<u8>) -> Result<Vec<u8>, String> {
     let request: ExtStateRequest = serde_json::from_slice(&request).map_err(|e| e.to_string())?;
-    let workspace = crate::server::workspace().map_err(|err| err.message)?;
     let agent_id = match &request {
         ExtStateRequest::Get(key) | ExtStateRequest::Delete(key) => key.agent_id.clone(),
         ExtStateRequest::Set(write) => write.agent_id.clone(),
     };
     let response = match request {
         ExtStateRequest::Get(key) => {
-            let value_json = crate::agent_api::ext_get(&workspace, &agent_id, &key.namespace)
+            let value_json = crate::agent_api::ext_get(&agent_id, &key.namespace)
                 .await
                 .map_err(|err| err.to_string())?;
             ExtStateResponse { value_json }
         }
         ExtStateRequest::Set(write) => {
-            crate::agent_api::ext_set(&workspace, &agent_id, &write.namespace, &write.value_json)
+            crate::agent_api::ext_set(&agent_id, &write.namespace, &write.value_json)
                 .await
                 .map_err(|err| err.to_string())?;
             ExtStateResponse { value_json: None }
         }
         ExtStateRequest::Delete(key) => {
-            crate::agent_api::ext_delete(&workspace, &agent_id, &key.namespace)
+            crate::agent_api::ext_delete(&agent_id, &key.namespace)
                 .await
                 .map_err(|err| err.to_string())?;
             ExtStateResponse { value_json: None }

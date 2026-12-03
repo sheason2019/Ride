@@ -49,6 +49,11 @@ pub(crate) async fn handle_get_media(
     headers: &[(String, String)],
 ) -> ServerResponse {
     let path = path.trim_start_matches('/');
+    // The path is joined onto a directory this process may read: `..` or an
+    // absolute path would step out of it and serve any file the daemon can.
+    if let Some(reason) = unsafe_relative(path) {
+        return ServerResponse::text(400, reason);
+    }
     let dir = match media_dir(context).await {
         Ok(dir) => dir,
         Err(err) => return err.into_response(),
@@ -109,6 +114,24 @@ pub(crate) async fn handle_get_media(
         resp = resp.with_header("content-range", format!("bytes {start}-{end}/{len}"));
     }
     resp
+}
+
+/// Why `path` may not be joined onto a media directory, or none when it may.
+/// A bundle import's own check has the same rules; a ranged read has to apply
+/// them too, because the URL is a caller's.
+pub(crate) fn unsafe_relative(path: &str) -> Option<&'static str> {
+    if path.is_empty() {
+        return Some("a media path must name a file");
+    }
+    if path.starts_with('/') || path.contains('\\') || path.contains('\0') {
+        return Some("a media path must be relative");
+    }
+    for part in path.split('/') {
+        if part.is_empty() || part == "." || part == ".." || part.contains(':') {
+            return Some("a media path must stay inside its owner");
+        }
+    }
+    None
 }
 
 /// The directory `owner` keeps its media in, asked of the agent module once.
@@ -262,5 +285,37 @@ fn io_response(err: std::io::Error) -> ServerResponse {
         ServerResponse::text(404, "media file not found")
     } else {
         ServerResponse::text(500, err.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The URL a caller names must not step out of the owner's media
+    /// directory: a ranged read is served off the daemon's own filesystem, so a
+    /// `..` or an absolute path would read any file it can.
+    #[test]
+    fn a_media_path_may_not_climb_out() {
+        for bad in [
+            "../config.json",
+            "images/../../config.json",
+            "/etc/passwd",
+            "..",
+            ".",
+            "",
+            "images//x.png",
+            "C:/x",
+            "media\\..\\x",
+        ] {
+            assert!(unsafe_relative(bad).is_some(), "`{bad}` must be refused");
+        }
+    }
+
+    #[test]
+    fn a_plain_relative_media_path_is_allowed() {
+        for good in ["images/abc.png", "avatars/x.webp", "a/b/c.jpg"] {
+            assert!(unsafe_relative(good).is_none(), "`{good}` must be served");
+        }
     }
 }

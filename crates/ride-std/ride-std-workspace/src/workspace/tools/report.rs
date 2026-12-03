@@ -14,7 +14,7 @@ pub(super) const DESCRIPTION: &str = "向分配任务的顶级 agent 汇报进�
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub(super) struct ReportInput {
-    pub(super) text: Option<String>,
+    pub(super) text: String,
 }
 
 pub(super) fn spec() -> ToolSpec {
@@ -30,8 +30,7 @@ pub(super) fn spec() -> ToolSpec {
 pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, String> {
     let input: ReportInput = serde_json::from_str(arguments_json)
         .map_err(|err| format!("invalid report arguments: {err}"))?;
-    let text = input.text.unwrap_or_default();
-    let text = text.trim();
+    let text = input.text.trim();
     if text.is_empty() {
         return Err("a report needs some text".into());
     }
@@ -39,7 +38,7 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
     let top = crate::agent_api::top_agent_id(&ride, agent_id)
         .await
         .map_err(|err| err.to_string())?;
-    let name = crate::agent_api::record(&ride, agent_id)
+    let name = crate::agent_api::record(agent_id)
         .await
         .map_err(|err| err.to_string())?
         .name;
@@ -47,11 +46,11 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
     extra.insert("source".into(), Value::String(format!("agent:{name}")));
     extra.insert("kind".into(), Value::String("report".into()));
     crate::agent_api::post(
-        &ride,
         &top,
         vec![ContentBlock::Text(text.to_string())],
         extra,
         true,
+        None,
     )
     .await
     .map_err(|err| err.to_string())?;

@@ -96,6 +96,9 @@ pub fn status_value(status: &Status) -> serde_json::Value {
 /// what it last said its context was, and whether this instance holds it open.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentView {
+    /// The row, flattened into the same object: a screen reads `id`, `name` and
+    /// `model` at the top level, which is exactly how `agent.json` files them.
+    #[serde(flatten)]
     pub meta: AgentRecord,
     #[serde(with = "status_wire")]
     pub status: Status,
@@ -133,5 +136,71 @@ mod status_wire {
                 .ok_or_else(unknown),
             _ => Err(unknown()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row() -> AgentRecord {
+        AgentRecord {
+            id: "alice".into(),
+            name: "Alice".into(),
+            model: Some("small".into()),
+            effort: None,
+            created_at: chrono::Utc::now().fixed_offset(),
+            description: None,
+            avatar: None,
+            media_owner: None,
+            subagent: false,
+            cached_spent: Spent::default(),
+            last_active_at: None,
+        }
+    }
+
+    /// One flat object: a screen reads `id`, `name` and `status` at the top
+    /// level, which is what the gateway serves and what every caller flattens
+    /// the row back out of. A `meta` wrapper would break all of them at once.
+    #[test]
+    fn a_view_serializes_flat() {
+        let view = AgentView {
+            meta: row(),
+            status: Status::Idle,
+            seen_at: chrono::Utc::now(),
+            spent: Spent::default(),
+            context: None,
+            is_open: false,
+        };
+        let frame: serde_json::Value = serde_json::to_value(&view).expect("a view serializes");
+        assert_eq!(frame["id"], serde_json::json!("alice"));
+        assert_eq!(frame["name"], serde_json::json!("Alice"));
+        assert_eq!(frame["status"], serde_json::json!("idle"));
+        assert_eq!(frame["is_open"], serde_json::json!(false));
+        assert!(
+            frame.get("meta").is_none(),
+            "the row is not nested under a key: {frame}"
+        );
+
+        let read: AgentView = serde_json::from_value(frame).expect("a flat view reads back");
+        assert_eq!(read.meta.id, "alice");
+        assert_eq!(read.status, Status::Idle);
+    }
+
+    /// A failure keeps its message through the same flat shape.
+    #[test]
+    fn a_failed_status_keeps_its_message() {
+        let view = AgentView {
+            meta: row(),
+            status: Status::Failed("no model".into()),
+            seen_at: chrono::Utc::now(),
+            spent: Spent::default(),
+            context: None,
+            is_open: true,
+        };
+        let frame = serde_json::to_value(&view).expect("a view serializes");
+        assert_eq!(frame["status"], serde_json::json!({ "failed": "no model" }));
+        let read: AgentView = serde_json::from_value(frame).expect("a failed view reads back");
+        assert_eq!(read.status, Status::Failed("no model".into()));
     }
 }

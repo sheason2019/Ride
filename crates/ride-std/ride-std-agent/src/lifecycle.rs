@@ -45,10 +45,11 @@ pub(crate) async fn init() -> Result<(), String> {
     if std::env::var_os("RIDE_LIFE_LOG").is_some() {
         eprintln!("life: init begin {MODULE_NAME}");
     }
-    let home = std::path::PathBuf::from(
-        std::env::var("RIDE_HOME").map_err(|err| format!("RIDE_HOME: {err}"))?,
-    );
-    crate::state::set_home(home.clone());
+    // The bundle sandbox, mounted at `/bundle` for a module granted `host_fs`:
+    // agent rows, media and conversation snapshots all live under it, which is
+    // also where every integration test puts its fixtures.
+    let root = std::path::PathBuf::from("/bundle");
+    std::fs::create_dir_all(&root).map_err(|err| format!("/bundle: {err}"))?;
     let connect_id = crate::ride::kernel::sys::env().connect_id;
     let cold = is_cold_boot(&connect_id);
     // Mark the rebuild window before touching a document: a lazy open during
@@ -56,28 +57,47 @@ pub(crate) async fn init() -> Result<(), String> {
     if !cold {
         REOPENING.store(true, Ordering::Release);
     }
-    let agents = crate::state::open_agents(home);
+    let agents = crate::state::open_agents(root);
     // Every opened agent's inbox is walked once, and the persistence module's
     // `inbox_waiting` names the rest: a message reaches its agent whether or
     // not a screen is reading.
     crate::inbox::serve(agents.clone());
-    // The providers the workspace owns: asked for here, where a cold boot has
-    // no other way to learn them. It is asked inside `init` and not before, so
-    // a swap's `probe` reaches the *new* instance rather than answering from
-    // the old one's table.
-    crate::api::fetch_providers().await;
-    let opened = if cold {
+    // A cold boot has no other way to learn the providers, so it asks for them
+    // here. A hot swap does not: its `probe` would reach the *retiring*
+    // workspace, and the replacement's first real request fetches them instead
+    // (`state::ensure_providers`).
+    if cold {
+        crate::state::ensure_providers().await;
+    }
+    if cold {
         recover_interrupted(&agents).await;
         remember_boot(&connect_id);
-        true
-    } else {
-        true
-    };
-    REOPENING.store(false, Ordering::Release);
+    }
+    // What the workspace is told when an agent moves, on the channel it
+    // listens to. Every status and config change lands in `agents.changes`, and
+    // this is the one place that turns one into a listing update.
+    announce_changes(agents.clone());
     if std::env::var_os("RIDE_LIFE_LOG").is_some() {
-        eprintln!("life: init done {MODULE_NAME} opened={opened}");
+        eprintln!("life: init done {MODULE_NAME} cold={cold}");
     }
     Ok(())
+}
+
+/// Turns every id `agents.changes` names into a `ride-std::agent::changed`
+/// frame: a run that starts answering, settles to idle or fails has to reach
+/// the listing's screens, and a status nobody announced is a row a screen draws
+/// with yesterday's word.
+fn announce_changes(agents: std::sync::Arc<crate::agents::Agents>) {
+    let mut changes = agents.changes().subscribe();
+    drop(wit_bindgen::rt::async_support::spawn_local(async move {
+        loop {
+            match changes.recv().await {
+                Ok(agent_id) => crate::api::announce(&agent_id).await,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(_) => return,
+            }
+        }
+    }));
 }
 
 /// Reopens every agent whose conversation on disk holds a run a dead process
