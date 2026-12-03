@@ -512,10 +512,10 @@ fn read_zip(bytes: Vec<u8>) -> Result<Unpacked, String> {
     let mut total = 0usize;
     for index in 0..archive.len() {
         let mut file = archive.by_index(index).map_err(|err| err.to_string())?;
-        if file.name().ends_with('/') {
+        let name = file.name().map_err(|err| err.to_string())?.into_owned();
+        if name.ends_with('/') {
             continue;
         }
-        let name = file.name().to_string();
         if name == MANIFEST {
             if manifest.is_some() {
                 return Err("the bundle has more than one manifest".into());

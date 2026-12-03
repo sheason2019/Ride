@@ -29,7 +29,7 @@ enum DocError {
     Unclosed,
 
     #[error("invalid frontmatter: {0}")]
-    Yaml(#[from] serde_yaml::Error),
+    Yaml(#[from] serde_saphyr::Error),
 }
 
 #[derive(Default, Deserialize)]
@@ -163,7 +163,7 @@ fn frontmatter(path: &Path) -> Result<Frontmatter, DocError> {
         .find_map(|close| rest.find(close).map(|at| &rest[..at]))
         .or_else(|| rest.strip_suffix("\n---"))
         .ok_or(DocError::Unclosed)?;
-    Ok(serde_yaml::from_str(yaml)?)
+    Ok(serde_saphyr::from_str(yaml)?)
 }
 
 #[cfg(test)]

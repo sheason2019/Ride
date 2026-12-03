@@ -34,8 +34,8 @@
 - 能直接调用的，**绝不写一层一模一样的转发包装函数**。
 - 替换旧逻辑时，**必须在同一个 commit 里把旧函数、旧枚举变体、旧参数彻底删干净**。
 
-### Step 4：仅用 `cargo check` 验证（Format & Check Only）
-- **铁律**：**只允许运行 `cargo fmt`、`cargo check --tests` 和 `cargo clippy --tests` 验证编译与 lint**。除非用户明确要求，**严禁运行 `cargo build` 或 `cargo test`**（测试和构建由用户统一调度）。
+### Step 4：格式化、编译检查与测试验证（Format, Check, Build & Test）
+- **验证要求**：使用 `cargo fmt`、`cargo check --tests`、`cargo clippy --tests` 检查编译与 lint，并按需运行 `cargo build` 与 `cargo test` 验证改动无回归（涉及 wasm 引擎/集成测试时，先按 `BUILD.md` §1 / §4.1 构建 wasm 并设置 `RIDE_BUNDLE_DIR`）。
 - **零警告要求**：`cargo check --tests` 必须 **0 error、0 warning**。出现 unused 警告时，**直接删掉未使用的代码/参数/字段**，严禁加 `#[allow(dead_code)]` 或给参数加 `_` 前缀糊弄编译器！
 
 ### Step 5：在 Worktree 分支提交并等待用户 Review（Commit & Wait for User Review）

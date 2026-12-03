@@ -13,9 +13,8 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use chrono::Utc;
 use ed25519_dalek::pkcs8::{DecodePrivateKey, EncodePrivateKey};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use hmac::{Hmac, Mac};
-use rand::RngCore;
-use rand::rngs::OsRng;
+use hmac::{Hmac, KeyInit, Mac};
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::{HashMap, VecDeque};
@@ -99,7 +98,7 @@ pub struct Stretch {
 impl Stretch {
     fn fresh() -> Self {
         let mut salt = [0u8; 16];
-        OsRng.fill_bytes(&mut salt);
+        rand::rng().fill_bytes(&mut salt);
         Self {
             salt: STANDARD.encode(salt),
             memory_kib: Params::DEFAULT_M_COST,
@@ -162,7 +161,7 @@ struct Challenges {
 impl Challenges {
     fn ask(&self) -> String {
         let mut bytes = [0u8; 32];
-        OsRng.fill_bytes(&mut bytes);
+        rand::rng().fill_bytes(&mut bytes);
         let nonce = URL_SAFE_NO_PAD.encode(bytes);
         let mut nonces = self.nonces.lock().unwrap_or_else(|e| e.into_inner());
         nonces.retain(|_, asked| asked.elapsed() < NONCE_TTL);
@@ -224,7 +223,7 @@ impl TokenIssuer {
         let der = match std::fs::read_to_string(path) {
             Ok(raw) if !raw.trim().is_empty() => STANDARD.decode(raw.trim())?,
             _ => {
-                let sk = SigningKey::generate(&mut OsRng);
+                let sk = SigningKey::generate(&mut rand::rng());
                 let der = sk.to_pkcs8_der()?.as_bytes().to_vec();
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent)?;

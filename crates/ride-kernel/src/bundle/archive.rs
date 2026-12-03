@@ -57,12 +57,15 @@ pub fn unpack(bytes: &[u8]) -> Result<Unpacked, String> {
         let mut entry = archive
             .by_index(index)
             .map_err(|err| format!("entry {index} of the bundle is unreadable: {err}"))?;
+        let name = entry
+            .name()
+            .map_err(|err| format!("entry {index} of the bundle has an invalid name: {err}"))?
+            .into_owned();
         // Directory entries carry no bytes; their contents arrive as their own
         // entries, so there is nothing to recreate.
-        if entry.name().ends_with('/') {
+        if name.ends_with('/') {
             continue;
         }
-        let name = entry.name().to_string();
         safe_relative(&name)?;
         if files.contains_key(&name) || (name == MANIFEST && manifest.is_some()) {
             return Err(format!("the bundle repeats `{name}`"));

@@ -6,7 +6,7 @@ use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolSpec};
 use crate::ride::std_workspace::ext::ToolOutputDelta;
 use futures::stream::{self, BoxStream, StreamExt};
 use schemars::JsonSchema;
-use schemars::r#gen::SchemaSettings;
+use schemars::generate::SchemaSettings;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -84,9 +84,9 @@ impl<T: TypedTool> Tool for T {
 }
 
 fn field_error(err: &jsonschema::ValidationError<'_>) -> String {
-    let field = err.instance_path.to_string();
+    let field = err.instance_path().to_string();
     let field = field.trim_start_matches('/').replace('/', ".");
-    match &err.kind {
+    match err.kind() {
         jsonschema::error::ValidationErrorKind::Type { kind } => {
             let expected = match kind {
                 jsonschema::error::TypeKind::Single(t) => format!("{t}"),
@@ -97,7 +97,7 @@ fn field_error(err: &jsonschema::ValidationError<'_>) -> String {
             };
             format!(
                 "field \"{field}\": expect {expected} but got {}",
-                type_of(&err.instance)
+                type_of(err.instance())
             )
         }
         _ => format!("field \"{field}\": {err}"),

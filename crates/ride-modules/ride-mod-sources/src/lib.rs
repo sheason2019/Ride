@@ -122,7 +122,7 @@ const DESCRIPTION: &str = "读取、增加/修改或删除工作区的外部信�
     信息源，否则不要改。注意：`command`/`args` 会被当成进程执行。";
 
 fn sources_spec() -> ToolSpec {
-    let schema = schemars::schema::Schema::Object(schemars::schema_for!(SourcesInput).schema);
+    let schema = schemars::schema_for!(SourcesInput);
     ToolSpec {
         name: SOURCES_TOOL.into(),
         description: DESCRIPTION.into(),

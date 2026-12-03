@@ -64,7 +64,7 @@ pub(super) struct AuditInput {
 }
 
 pub(super) fn spec() -> ToolSpec {
-    let schema = schemars::schema::Schema::Object(schemars::schema_for!(AuditInput).schema);
+    let schema = schemars::schema_for!(AuditInput);
     ToolSpec {
         name: NAME.into(),
         description: DESCRIPTION.into(),

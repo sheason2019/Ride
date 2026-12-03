@@ -60,7 +60,7 @@ impl<T: wasmtime::component::Lift + Send + Sync + 'static, S> StreamConsumer<S>
         mut source: Source<'_, Self::Item>,
         _finish: bool,
     ) -> Poll<wasmtime::Result<StreamResult>> {
-        let count = source.remaining(&mut store).max(1);
+        let count = source.remaining(&mut store)?.max(1);
         let mut batch = Vec::with_capacity(count);
         source.read(&mut store, &mut batch)?;
         for item in batch {

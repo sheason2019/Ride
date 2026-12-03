@@ -98,5 +98,4 @@ impl ModelSelector {
 
 ## 验证
 
-`cargo fmt`、`cargo check -p ride-ratatui --all-targets`、`cargo clippy -p ride-ratatui --all-targets`。
-仓库规则默认不跑测试，用户授权后才跑 `cargo test -p ride-ratatui`。
+`cargo fmt`、`cargo check -p ride-ratatui --all-targets`、`cargo clippy -p ride-ratatui --all-targets`、`cargo test -p ride-ratatui`（端到端集成测试需按 `BUILD.md` 先构建 wasm 并设置 `RIDE_BUNDLE_DIR`）。

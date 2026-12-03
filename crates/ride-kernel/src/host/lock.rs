@@ -5,9 +5,7 @@
 //! wanted here: a second `ride daemon` on the same home exits with "already
 //! running" instead of fighting the first over the engine and the port.
 
-use fs2::FileExt;
-use std::fs::{File, OpenOptions};
-use std::io::ErrorKind;
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::Path;
 
 pub fn acquire_exclusive_lock(lock_path: &Path) -> std::io::Result<Result<File, ()>> {
@@ -20,10 +18,10 @@ pub fn acquire_exclusive_lock(lock_path: &Path) -> std::io::Result<Result<File, 
         .read(true)
         .write(true)
         .open(lock_path)?;
-    match file.try_lock_exclusive() {
+    match file.try_lock() {
         Ok(()) => Ok(Ok(file)),
-        Err(err) if is_locked_error(&err) => Ok(Err(())),
-        Err(err) => Err(err),
+        Err(TryLockError::WouldBlock) => Ok(Err(())),
+        Err(TryLockError::Error(err)) => Err(err),
     }
 }
 
@@ -31,16 +29,5 @@ pub fn is_file_locked(lock_path: &Path) -> bool {
     let Ok(file) = File::open(lock_path) else {
         return false;
     };
-    matches!(FileExt::try_lock_shared(&file), Err(e) if is_locked_error(&e))
-}
-
-fn is_locked_error(err: &std::io::Error) -> bool {
-    #[cfg(windows)]
-    {
-        err.kind() == ErrorKind::WouldBlock || err.raw_os_error() == Some(33)
-    }
-    #[cfg(not(windows))]
-    {
-        err.kind() == ErrorKind::WouldBlock
-    }
+    matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock))
 }

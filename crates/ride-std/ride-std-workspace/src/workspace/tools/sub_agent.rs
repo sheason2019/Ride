@@ -30,7 +30,7 @@ pub(super) struct SubAgentInput {
 }
 
 pub(super) fn spec() -> ToolSpec {
-    let schema = schemars::schema::Schema::Object(schemars::schema_for!(SubAgentInput).schema);
+    let schema = schemars::schema_for!(SubAgentInput);
     ToolSpec {
         name: NAME.into(),
         description: DESCRIPTION.into(),

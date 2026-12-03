@@ -19,7 +19,7 @@ pub(super) struct ReportInput {
 }
 
 pub(super) fn spec() -> ToolSpec {
-    let schema = schemars::schema::Schema::Object(schemars::schema_for!(ReportInput).schema);
+    let schema = schemars::schema_for!(ReportInput);
     ToolSpec {
         name: NAME.into(),
         description: DESCRIPTION.into(),

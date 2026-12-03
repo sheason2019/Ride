@@ -25,10 +25,15 @@ impl Default for ClientSocket {
     }
 }
 
+pub(crate) fn http_client() -> reqwest::Client {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::new()
+}
+
 impl ClientSocket {
     pub fn new() -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: http_client(),
         }
     }
 

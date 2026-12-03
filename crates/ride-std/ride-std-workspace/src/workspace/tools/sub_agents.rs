@@ -18,7 +18,7 @@ pub(super) const DESCRIPTION: &str = "列出你的下级 agent（含孙辈）和
 pub(super) struct SubAgentsInput {}
 
 pub(super) fn spec() -> ToolSpec {
-    let schema = schemars::schema::Schema::Object(schemars::schema_for!(SubAgentsInput).schema);
+    let schema = schemars::schema_for!(SubAgentsInput);
     ToolSpec {
         name: NAME.into(),
         description: DESCRIPTION.into(),

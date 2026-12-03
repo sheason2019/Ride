@@ -307,8 +307,7 @@ fn persona_spec() -> ToolSpec {
     ToolSpec {
         name: PERSONA_TOOL.into(),
         description: DESCRIPTION.into(),
-        input_schema_json: serde_json::to_string(&schemars::schema::Schema::Object(schema.schema))
-            .expect("a JSON schema is serializable"),
+        input_schema_json: serde_json::to_string(&schema).expect("a JSON schema is serializable"),
         display: Some(ToolDisplayMeta {
             verb: Some("persona".into()),
             style: ToolDisplayStyle::Prose,

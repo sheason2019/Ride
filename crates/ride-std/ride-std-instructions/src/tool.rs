@@ -26,8 +26,7 @@ fn spec() -> ToolSpec {
     ToolSpec {
         name: NAME.into(),
         description: DESCRIPTION.into(),
-        input_schema_json: serde_json::to_string(&schemars::schema::Schema::Object(schema.schema))
-            .expect("a JSON schema is serializable"),
+        input_schema_json: serde_json::to_string(&schema).expect("a JSON schema is serializable"),
         display: Some(ToolDisplayMeta {
             verb: Some("instructions".into()),
             style: ToolDisplayStyle::Prose,
