@@ -2,9 +2,9 @@
 //! it runs as, how what it does is written into its [`History`], what it
 //! runs on, and who watches it.
 //!
-//! The shapes themselves — the conversation document, the history rows, the
-//! inbox entries — live in `crate::doc`; what stays here is the runtime that
-//! drives them and the wire proxy that drives the loop.
+//! The shapes themselves — the history rows, the inbox entries — live in
+//! `crate::doc`; what stays here is the runtime that drives them and the wire
+//! proxy that drives the loop.
 
 mod agent_wire;
 mod compaction;
@@ -22,8 +22,8 @@ pub(crate) use journal::{LiveContext, LiveStatus, RuntimeHost};
 
 pub use crate::doc::status::Spent;
 pub use crate::doc::{
-    Compaction, Conversation, Extra, InboxEntry, Notice, Prompt, RECOVERY_MAX_ATTEMPTS,
-    RECOVERY_WINDOW_SECS, State,
+    Compaction, Extra, InboxEntry, Notice, Prompt, RECOVERY_MAX_ATTEMPTS, RECOVERY_WINDOW_SECS,
+    State,
 };
 pub use history::History;
 pub use settings::Settings;
@@ -115,7 +115,6 @@ pub struct AgentRuntime {
     /// the resume of a detached turn clears it, because the words that set it
     /// are the turn being resumed.
     cancel_recovery: Arc<std::sync::atomic::AtomicBool>,
-    _wanted: loro::Subscription,
 }
 
 impl AgentRuntime {
@@ -132,7 +131,7 @@ impl AgentRuntime {
             .await?
             .ok_or_else(|| RideError::UnknownAgent { id: id.to_string() })?;
         let history = History::open(&home, id).await?;
-        let (model, effort) = history.config();
+        let (model, effort) = history.config().await;
         let row = record_at(&store, &home).await?;
         if row.model != model || row.effort != effort {
             if model.is_some() || effort.is_some() {
@@ -145,7 +144,9 @@ impl AgentRuntime {
                         Ok(())
                     })
                     .await?;
-            } else if let Err(err) = history.set_config(row.model.as_deref(), row.effort.as_deref())
+            } else if let Err(err) = history
+                .set_config(row.model.as_deref(), row.effort.as_deref())
+                .await
             {
                 eprintln!("warning: agent {id} config was not kept: {err}");
             }
@@ -157,16 +158,16 @@ impl AgentRuntime {
         // cold boot reads an abandoned run as its own — repaired and
         // resumed, or settled when the breaker says a restart would only
         // happen again.
-        let disk_state = history.state();
+        let disk_state = history.state().await;
         if std::env::var_os("RIDE_LIFE_LOG").is_some() {
             eprintln!("runtime open {id}: settle={settle} state={disk_state:?}");
         }
         let decision = if settle {
-            Boot::over(&history, disk_state.as_ref(), id)
+            Boot::over(&history, disk_state.as_ref(), id).await
         } else {
             Boot::ReadOnly
         };
-        if let Err(err) = history.inbox_release_taken() {
+        if let Err(err) = history.inbox_release_taken().await {
             eprintln!("warning: agent {id} could not release its taken turns: {err}");
         }
         let events = broadcast::channel(UPDATES).0;
@@ -212,14 +213,6 @@ impl AgentRuntime {
             recovery,
         )
         .await;
-        let wanted = wanted(
-            session.clone(),
-            configure.clone(),
-            events.clone(),
-            &history,
-            &status,
-            &cancel_recovery,
-        );
         Ok(Self {
             id: id.to_string(),
             store,
@@ -232,7 +225,6 @@ impl AgentRuntime {
             status,
             context,
             cancel_recovery,
-            _wanted: wanted,
         })
     }
 
@@ -300,10 +292,15 @@ impl AgentRuntime {
             // and whatever stretch of restarts came before this is over.
             self.cancel_recovery
                 .store(true, std::sync::atomic::Ordering::Release);
-            let _ = self.history.reset_recovery_attempts();
-            if matches!(self.history.state(), Some(Status::Interrupted)) {
-                let _ = self.history.set_state(&Status::Answering);
+            let _ = self.history.reset_recovery_attempts().await;
+            // A word addressed to the agent starts a run: say so in the
+            // document before this returns, so a listing taken right after a
+            // send sees the turn already underway. A notice about work done
+            // elsewhere does not wake a stopped agent.
+            if !matches!(self.history.state().await, Some(Status::Answering)) {
+                let _ = self.history.set_state(&Status::Answering).await;
             }
+            *self.status.lock().unwrap_or_else(|e| e.into_inner()) = Status::Answering;
         }
         let id = {
             let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
@@ -312,7 +309,7 @@ impl AgentRuntime {
         // A notice about work done elsewhere queues behind a turn but does
         // not wake an agent a person stopped: it waits for the person's next
         // words. A word addressed to the agent starts a run right away.
-        let stopped = matches!(self.history.state(), Some(Status::Interrupted));
+        let stopped = matches!(self.history.state().await, Some(Status::Interrupted));
         if !notification || !stopped {
             let _ = self.changes.send(self.id.clone());
             self.kick();
@@ -357,8 +354,14 @@ impl AgentRuntime {
         if let Some(run_id) = maybe_run {
             let _ = agent_wire::cancel(&run_id).await;
         }
-        if !running && self.history.state().is_some_and(|state| state.is_busy()) {
-            let _ = self.history.set_state(&Status::Interrupted);
+        if !running
+            && self
+                .history
+                .state()
+                .await
+                .is_some_and(|state| state.is_busy())
+        {
+            let _ = self.history.set_state(&Status::Interrupted).await;
         }
         running
     }
@@ -370,8 +373,63 @@ impl AgentRuntime {
             .retain_inbox(keep);
     }
 
-    pub fn status(&self) -> Status {
-        self.history.state().unwrap_or_else(|| {
+    /// A state written from the far end: a stop or a compaction a screen asked
+    /// for, arriving as an import. Only the daemon can act on it, so it acts
+    /// here — and never on a state this instance wrote itself, which is why the
+    /// persistence module only announces imports.
+    pub(crate) async fn state_imported(&self, status: Status) {
+        match status {
+            Status::Interrupted => {
+                self.cancel_recovery
+                    .store(true, std::sync::atomic::Ordering::Release);
+                let running = self
+                    .status
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if !matches!(running, Status::Interrupted) {
+                    let maybe_run = self
+                        .session
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .run_id();
+                    if let Some(run_id) = maybe_run {
+                        let _ = agent_wire::cancel(&run_id).await;
+                    }
+                }
+            }
+            Status::Compacting => {
+                let item = Uuid::now_v7();
+                let (queued, already_running) = {
+                    let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
+                    if s.has_compaction_pending() {
+                        return;
+                    }
+                    let running = s.running();
+                    let ok = s.enqueue(Ask::Compaction, Some(item), true).is_ok();
+                    (ok, running)
+                };
+                if queued {
+                    if already_running {
+                        // A turn is still writing: put the document back to
+                        // Answering and let that turn carry on before the
+                        // compaction takes over.
+                        let _ = self.history.set_state(&Status::Answering).await;
+                    }
+                    drive::spawn_drive(
+                        self.session.clone(),
+                        self.configure.clone(),
+                        self.events.clone(),
+                        self.id.clone(),
+                    );
+                }
+            }
+            Status::Idle | Status::Answering | Status::Failed(_) => {}
+        }
+    }
+
+    pub async fn status(&self) -> Status {
+        self.history.state().await.unwrap_or_else(|| {
             self.status
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -401,7 +459,7 @@ impl AgentRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .writing_usage();
-        let mut spent = self.history.spent();
+        let mut spent = self.history.spent().await;
         if let Some(live) = live {
             spent.add(live);
         }
@@ -409,13 +467,18 @@ impl AgentRuntime {
     }
 
     pub async fn last_active(&self) -> Result<Option<DateTime<Utc>>, RideError> {
-        Ok(self.history.last_created_at())
+        Ok(self.history.last_created_at().await)
     }
 
     pub async fn watch(&self) -> Result<broadcast::Receiver<AgentRuntimeEvent>, RideError> {
         Ok(self.events.subscribe())
     }
 
+    /// Lets this instance go: the turn in flight is stopped, the host this
+    /// instance registered is dropped, and what the document owes the disk is
+    /// written. The document itself stays open — a hot swap's successor reads
+    /// the same conversation, and closing it here would take that away from it.
+    /// A deleted agent closes its own, after this.
     pub(super) async fn stop(&self) {
         let maybe_run = self
             .session
@@ -442,7 +505,8 @@ impl AgentRuntime {
     /// does. The inbox is not touched: its taken marks belong to turns this
     /// instance still has queued.
     pub(crate) async fn resume_detached(&self) {
-        let decision = Boot::over(&self.history, self.history.state().as_ref(), &self.id);
+        let decision =
+            Boot::over(&self.history, self.history.state().await.as_ref(), &self.id).await;
         // The repair writes through the history alone. It runs on a session of
         // its own, as a boot's does, so the live session's lock is never held
         // across an await.
@@ -495,10 +559,10 @@ impl AgentRuntime {
     }
 
     pub async fn settle_config(&self) -> Result<(), RideError> {
-        if self.history.document().get_map("config").is_empty() {
+        if !self.history.has_config().await {
             return Ok(());
         }
-        let (model, effort) = self.history.config();
+        let (model, effort) = self.history.config().await;
         let held = self.record().await?;
         if held.model == model && held.effort == effort {
             return Ok(());
@@ -539,6 +603,7 @@ impl AgentRuntime {
         if let Err(err) = self
             .history
             .set_config(held.model.as_deref(), held.effort.as_deref())
+            .await
         {
             eprintln!("warning: agent {} config was not kept: {err}", self.id);
         }
@@ -564,7 +629,7 @@ async fn finish_recovery(
         // The workspace's settle wrote the record's stop; the document
         // says a run is not going on, and the reason is the record's to
         // carry.
-        let _ = history.set_state(&Status::Failed(message.clone()));
+        let _ = history.set_state(&Status::Failed(message.clone())).await;
         history.persisted().await;
     }
     match recovery {
@@ -576,8 +641,8 @@ async fn finish_recovery(
             // breaker for a turn there was never anything to resume.
 
             if matches!(decision, Boot::Recover { .. }) {
-                let _ = history.set_state(&Status::Idle);
-                let _ = history.reset_recovery_attempts();
+                let _ = history.set_state(&Status::Idle).await;
+                let _ = history.reset_recovery_attempts().await;
                 history.persisted().await;
             }
         }
@@ -596,72 +661,6 @@ async fn finish_recovery(
             );
         }
     }
-}
-
-fn wanted(
-    session: Arc<std::sync::Mutex<session::Session>>,
-    configure: Configure,
-    events: broadcast::Sender<AgentRuntimeEvent>,
-    history: &History,
-    live: &LiveStatus,
-    cancel: &Arc<std::sync::atomic::AtomicBool>,
-) -> loro::Subscription {
-    let history = history.clone();
-    let live = live.clone();
-    let cancel = cancel.clone();
-    let watching = history.clone();
-    watching.subscribe_state(move || {
-        let session = session.clone();
-        let configure = configure.clone();
-        let events = events.clone();
-        let history = history.clone();
-        let live = live.clone();
-        let cancel = cancel.clone();
-        drop(wit_bindgen::rt::async_support::spawn_local(async move {
-            let Some(state) = history.state() else {
-                return;
-            };
-            match state {
-                Status::Interrupted => {
-                    cancel.store(true, std::sync::atomic::Ordering::Release);
-                    let running = live.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    if !matches!(running, Status::Interrupted) {
-                        let maybe_run = session.lock().unwrap_or_else(|e| e.into_inner()).run_id();
-                        if let Some(run_id) = maybe_run {
-                            let _ = agent_wire::cancel(&run_id).await;
-                        }
-                    }
-                }
-                Status::Compacting => {
-                    let item = Uuid::now_v7();
-                    let (queued, already_running) = {
-                        let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
-                        if s.has_compaction_pending() {
-                            return;
-                        }
-                        let running = s.running();
-                        let ok = s.enqueue(Ask::Compaction, Some(item), true).is_ok();
-                        (ok, running)
-                    };
-                    if queued {
-                        if already_running {
-                            // A turn is still writing: put the document back
-                            // to Answering and let that turn carry on before
-                            // the compaction takes over.
-                            let _ = history.set_state(&Status::Answering);
-                        }
-                        drive::spawn_drive(
-                            session.clone(),
-                            configure.clone(),
-                            events.clone(),
-                            configure.id.clone(),
-                        );
-                    }
-                }
-                _ => {}
-            }
-        }));
-    })
 }
 
 #[derive(Clone)]
@@ -689,7 +688,7 @@ impl Configure {
         Ok(())
     }
 
-    /// What a turn in this conversation runs with, as the turn loop.s
+    /// What a turn in this conversation runs with, as the turn loop's
     /// config frame answers: the model and the endpoint it streams from, the
     /// tools it may call, the compaction it folds by. The tool catalog is
     /// resolved here (the onion's rings both seen); the images a request
@@ -801,11 +800,14 @@ impl Boot {
     /// still going is counted against the breaker: resumed while the breaker
     /// allows it, settled with the breaker's reason once it does not. A
     /// document that is not busy is settled with nothing to say.
-    fn over(history: &History, state: Option<&Status>, id: &str) -> Self {
+    async fn over(history: &History, state: Option<&Status>, id: &str) -> Self {
         let Some(state) = state.filter(|state| state.is_busy()) else {
             return Self::Settle(None);
         };
-        match history.record_recovery_attempt(Utc::now().timestamp()) {
+        match history
+            .record_recovery_attempt(Utc::now().timestamp())
+            .await
+        {
             Ok(true) => Self::Recover {
                 was_compacting: matches!(state, Status::Compacting),
             },
@@ -870,13 +872,13 @@ fn resume(
         // An instance that began retiring during the grace period leaves the
         // turn to its successor, the document still saying it is going on.
         if cancel.load(std::sync::atomic::Ordering::Acquire)
-            || matches!(history.state(), Some(Status::Interrupted))
+            || matches!(history.state().await, Some(Status::Interrupted))
             || crate::server::is_retiring()
         {
             return;
         }
         if let Err(err) = configure.config().await {
-            let _ = history.set_state(&Status::Failed(err.to_string()));
+            let _ = history.set_state(&Status::Failed(err.to_string())).await;
             return;
         }
         let ask = match recovery {

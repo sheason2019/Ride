@@ -3,9 +3,14 @@
 //!
 //! Channels, all declared in this bundle's `listens`:
 //!
-//! * the network streams (`models`, `agents`, `agent-events`, `rpc`) and the
-//!   link notices (`link-gone`, `link-error`) — frames from clients, served
-//!   off this instance's state;
+//! * the network streams (`models`, `agents`, `rpc`) and the link notices
+//!   (`link-gone`, `link-error`) — frames from clients, served off this
+//!   instance's state;
+//! * `ride-std::persist::agent-home` — the persistence module asking where an
+//!   agent's files live, for a conversation nobody has opened here;
+//! * `ride-std::persist::event` — what a conversation did without being asked:
+//!   rows that moved, a state or a config a screen wrote, an inbox as the far
+//!   end left it, a turn waiting to be taken in;
 //! * `ride-std::workspace::agent-event` — one step of a run the agent module
 //!   reported, routed by run id into the fold writing that agent's document;
 //! * `ride-std::core::tool-result` — the image work of a tool result the agent

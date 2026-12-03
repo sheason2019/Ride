@@ -1,24 +1,25 @@
 //! Complete Wasm client runtime (`ModuleTarget::Client`) executing inside
 //! `ride-kernel` (Wasmtime 50).
 //!
-//! Hosts `DaemonClient`, Loro CRDT `Replica`s, `Cache`, `row::row` semantic
-//! projection, `/slash` command resolution, and client-side tool dispatch
-//! without any native linkage in TUI (`ride-ratatui`) or GUI
-//! (`ride-flutter`). A screen drives all of it through the typed
-//! `ride:std-client/{session,api,view}` interfaces — no JSON envelope, no
-//! slice channel.
+//! Hosts `DaemonClient`, the `Cache` of what this side has read, `row::row`
+//! semantic projection, `/slash` command resolution, and client-side tool
+//! dispatch without any native linkage in TUI (`ride-ratatui`) or GUI
+//! (`ride-flutter`). The conversation itself is the persistence module's copy,
+//! asked for over `ride-std::persist::client`. A screen drives all of it
+//! through the typed `ride:std-client/{session,api,view}` interfaces — no JSON
+//! envelope, no slice channel.
 
 pub mod api_error;
 pub mod cache;
+pub mod conversation;
 pub mod daemon_client;
-pub mod doc;
 pub mod domains;
-pub mod replica;
+pub mod media;
 pub mod session;
 
 use crate::client::api_error::ApiError;
+use crate::client::conversation::Snapshot;
 use crate::client::daemon_client::DaemonClient;
-use crate::client::replica::Replica;
 use crate::exports::ride::std_client::view::{
     AgentSelf, ClientMeta, CommandAction, ConversationMove, ConversationSnapshot, ConversationStep,
     CreateAgentRequest, EffortAssignment, ImportSummary, MediaUploadBytes, MessageDraft,
@@ -26,9 +27,10 @@ use crate::exports::ride::std_client::view::{
     WatchEvent,
 };
 use crate::protocol::config::{RideConfig, RideConfigPatch};
+use crate::protocol::status::Status;
+use crate::protocol::types_ext::Extra;
 use crate::protocol::wire::Failure;
-use crate::ride::std_provider::types::{ApiType, ContentBlock, Effort, ImageSource};
-use crate::view::row;
+use crate::ride::std_provider::types::{ApiType, ContentBlock, Effort, ImageSource, Role};
 use crate::view::slash::catalog;
 use crate::view::slash::parse as slash;
 use crate::view::{AgentInfo, ModelEntry};
@@ -105,33 +107,29 @@ fn invalid_err(msg: impl Into<String>) -> ClientError {
 }
 
 /// The row at `index` of `agent_id`'s conversation, projected for a screen:
-/// one record read from the copy this client holds, and the results its calls
-/// answered. `None` at an index that holds an absorbed tool-result record.
-fn prompt_at(agent_id: String, index: u64) -> Result<Option<PromptView>, ClientError> {
+/// one record read from the copy the persistence module holds, and the results
+/// its calls answered. `None` at an index that holds an absorbed tool-result
+/// record.
+async fn prompt_at(agent_id: String, index: u64) -> Result<Option<PromptView>, ClientError> {
     let client = current_client()?;
     let selected = SELECTED_AGENT
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let agent_id = if agent_id.is_empty() {
-        selected.clone().unwrap_or_default()
+        selected.unwrap_or_default()
     } else {
         agent_id
     };
-    let replica = {
-        let history = client.history();
-        let held = history.borrow();
-        if selected.as_deref() == Some(agent_id.as_str()) {
-            held.clone()
-                .or_else(|| client.prompts.replica_of(&agent_id))
-        } else {
-            client
-                .prompts
-                .replica_of(&agent_id)
-                .or_else(|| held.clone())
-        }
-    };
-    Ok(replica.and_then(|replica| client.prompts.row_view(&replica, &agent_id, index as usize)))
+    let reply = conversation::rows(&agent_id, index as usize)
+        .await
+        .map_err(from_api_err)?;
+    Ok(conversation::row_view(
+        &client.media_cache,
+        &agent_id,
+        index as usize,
+        reply,
+    ))
 }
 
 pub fn config_issues(raw_config: String) -> Result<Vec<String>, ClientError> {
@@ -147,20 +145,21 @@ pub async fn init(url: String) -> Result<String, ClientError> {
     Ok(url)
 }
 
-pub fn select(agent_id: String) -> Result<(), ClientError> {
+pub async fn select(agent_id: String) -> Result<(), ClientError> {
     *SELECTED_AGENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(agent_id.clone());
-    current_client()?.select(&agent_id);
-    Ok(())
+    current_client()?
+        .select(&agent_id)
+        .await
+        .map_err(from_api_err)
 }
 
-pub fn unselect() -> Result<(), ClientError> {
+pub async fn unselect() -> Result<(), ClientError> {
     *SELECTED_AGENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    current_client()?.unselect();
-    Ok(())
+    current_client()?.unselect().await.map_err(from_api_err)
 }
 
 pub fn media_size(context: String, path: String) -> Result<Option<(u32, u32)>, ClientError> {
-    Ok(current_client()?.prompts.held_size(&context, &path))
+    Ok(current_client()?.media_cache.size(&context, &path))
 }
 
 pub async fn media_path(context: String, path: String) -> Result<String, ClientError> {
@@ -196,7 +195,7 @@ pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, ClientErro
     let mut agents = client.agent_list();
     let mut models = client.models();
     let mut errors = client.errors();
-    let mut history = client.history();
+    let mut held = client.conversation();
     let mut moves = client.watch_moves();
 
     drop(wit_bindgen::rt::async_support::spawn_local(async move {
@@ -225,7 +224,7 @@ pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, ClientErro
 
         // The conversation as it stands when the stream opens, said whole:
         // this reader has seen none of it yet.
-        if let Some(snapshot) = current_conversation(history.borrow_and_update().as_ref())
+        if let Some(snapshot) = current_conversation(held.borrow_and_update().as_ref())
             && writer
                 .write_one(Ok(WatchEvent::Conversation(ConversationStep {
                     snapshot: Some(snapshot),
@@ -285,7 +284,7 @@ pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, ClientErro
                         // The client is gone, and with it its conversation.
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     };
-                    let snapshot = current_conversation(history.borrow().as_ref());
+                    let snapshot = current_conversation(held.borrow().as_ref());
                     if writer
                         .write_one(Ok(WatchEvent::Conversation(ConversationStep {
                             snapshot,
@@ -303,24 +302,18 @@ pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, ClientErro
     Ok(reader)
 }
 
-fn current_conversation(rep: Option<&Replica>) -> Option<ConversationSnapshot> {
-    rep.map(|rep| {
-        let selected_id = SELECTED_AGENT
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .unwrap_or_default();
-        let state = rep.view().state();
-        let state_label = state.as_ref().map(|s| s.label().to_string());
-        let is_busy = state.as_ref().is_some_and(|s| s.is_busy());
-        ConversationSnapshot {
-            agent_id: selected_id,
-            doc_id: rep.view().doc_id(),
-            row_count: rep.row_len() as u64,
-            inbox: rep.inbox(),
-            state_label,
-            is_busy,
-        }
+fn current_conversation(held: Option<&Snapshot>) -> Option<ConversationSnapshot> {
+    held.map(|held| ConversationSnapshot {
+        agent_id: held.agent_id.clone(),
+        doc_id: held.doc_id,
+        row_count: held.row_count as u64,
+        inbox: held
+            .inbox
+            .iter()
+            .map(crate::view::row::inbox_draft)
+            .collect(),
+        state_label: held.status.as_ref().map(|s| s.label().to_string()),
+        is_busy: held.status.as_ref().is_some_and(|s| s.is_busy()),
     })
 }
 
@@ -468,15 +461,11 @@ async fn run_slash(agent_id: String, line: String) -> Result<(), ClientError> {
     };
     let first = slash::first_arg(args);
     match name.as_str() {
-        "compact" => current_client()?
-            .prompts
-            .compact(&agent_id)
+        "compact" => conversation::set_state(&agent_id, Status::Compacting)
             .await
             .map_err(from_api_err),
         "models" => match first {
-            Some(model) => current_client()?
-                .prompts
-                .set_model(&agent_id, model)
+            Some(model) => conversation::set_model(&agent_id, model)
                 .await
                 .map_err(from_api_err),
             None => Ok(()),
@@ -486,9 +475,7 @@ async fn run_slash(agent_id: String, line: String) -> Result<(), ClientError> {
                 Some("default") | None => None,
                 other => other,
             };
-            current_client()?
-                .prompts
-                .set_effort(&agent_id, effort)
+            conversation::set_effort(&agent_id, effort)
                 .await
                 .map_err(from_api_err)
         }
@@ -535,13 +522,64 @@ async fn send_chat(
     let client = current_client()?;
     let draft = staged(&agent_id, draft).await?;
     let content = draft_blocks(&draft);
-    client
-        .prompts
-        .chat(&agent_id, &content)
+    chat(&client, &agent_id, content).await?;
+    client.refresh_pending(&agent_id).await;
+    Ok(current_conversation(
+        client.conversation().borrow().as_ref(),
+    ))
+}
+
+/// Sends `content` to the conversation as this client's turn: the pictures it
+/// carries are kept as files first, and the entry's metadata is offered to the
+/// bus so a listener may fill in who sent it.
+async fn chat(
+    client: &DaemonClient,
+    agent_id: &str,
+    content: Vec<ContentBlock>,
+) -> Result<(), ClientError> {
+    let mut content = content;
+    for block in &mut content {
+        if let ContentBlock::Image(source) = block
+            && let Some(kept) = client.media.keep(agent_id, source).await
+        {
+            *source = kept;
+        }
+    }
+    let mut entry = conversation::entry(Role::User, content);
+    entry.extra = enriched(agent_id, &entry.id.to_string()).await;
+    conversation::ask_with_turn(agent_id, entry)
         .await
         .map_err(from_api_err)?;
-    client.refresh_pending(&agent_id);
-    Ok(current_conversation(client.history().borrow().as_ref()))
+    Ok(())
+}
+
+/// The metadata an entry carries, as the bus fills it in: the machine module
+/// there names the source, this machine's URL and the time. Going out through
+/// the chain is what lets a listener see and patch the frame.
+async fn enriched(agent_id: &str, entry_id: &str) -> Extra {
+    let frame = crate::ride::std_workspace::ext::PromptExtraFrame {
+        agent_id: agent_id.to_string(),
+        entry_id: entry_id.to_string(),
+        extra_json: Some(serde_json::to_string(&Extra::new()).unwrap_or_default()),
+    };
+    let Ok(frame_bytes) = serde_json::to_vec(&frame) else {
+        return Extra::new();
+    };
+    let ctx = crate::ride::kernel::ride_network_host::Context::new();
+    ctx.set_value("frame", &frame_bytes);
+    ctx.set_value("optional", b"1".as_slice());
+    if crate::ride::kernel::ride_network_host::emit("ride-std::ext::prompt-extra".to_string(), &ctx)
+        .await
+        .is_err()
+    {
+        return Extra::new();
+    }
+    ctx.get_value("response")
+        .and_then(|raw| {
+            serde_json::from_slice::<crate::ride::std_workspace::ext::PromptExtraFrame>(&raw).ok()
+        })
+        .and_then(|enriched| serde_json::from_str(&enriched.extra_json.unwrap_or_default()).ok())
+        .unwrap_or_default()
 }
 
 /// The draft with every local file it names staged under `agent_id`: a
@@ -584,11 +622,11 @@ impl crate::exports::ride::std_client::session::Guest for crate::ClientComponent
     }
 
     async fn select(agent_id: String) -> Result<(), ClientError> {
-        crate::client::select(agent_id)
+        crate::client::select(agent_id).await
     }
 
     async fn unselect() -> Result<(), ClientError> {
-        crate::client::unselect()
+        crate::client::unselect().await
     }
 
     async fn watch()
@@ -613,35 +651,29 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
     }
 
     async fn interrupt(agent_id: String) -> Result<(), ClientError> {
-        current_client()?
-            .prompts
-            .interrupt(&agent_id)
+        conversation::set_state(&agent_id, Status::Interrupted)
             .await
             .map_err(from_api_err)
     }
 
     async fn compact(agent_id: String) -> Result<(), ClientError> {
-        current_client()?
-            .prompts
-            .compact(&agent_id)
+        conversation::set_state(&agent_id, Status::Compacting)
             .await
             .map_err(from_api_err)
     }
 
     async fn withdraw(agent_id: String) -> Result<Option<MessageDraft>, ClientError> {
         let client = current_client()?;
-        let item = client
-            .prompts
-            .withdraw(&agent_id)
+        let item = conversation::withdraw(&agent_id)
             .await
             .map_err(from_api_err)?;
-        let withdrawn = item.as_ref().map(row::take_back_draft);
-        client.refresh_pending(&agent_id);
+        let withdrawn = item.as_ref().map(conversation::take_back);
+        client.refresh_pending(&agent_id).await;
         Ok(withdrawn)
     }
 
     async fn prompt_at(agent_id: String, index: u64) -> Result<Option<PromptView>, ClientError> {
-        crate::client::prompt_at(agent_id, index)
+        crate::client::prompt_at(agent_id, index).await
     }
 
     async fn run_slash(agent_id: String, line: String) -> Result<(), ClientError> {
@@ -684,11 +716,10 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
     }
 
     async fn delete_agent(id: String) -> Result<Vec<String>, ClientError> {
-        current_client()?
-            .agents
-            .delete(&id)
-            .await
-            .map_err(from_api_err)
+        let client = current_client()?;
+        let removed = client.agents.delete(&id).await.map_err(from_api_err)?;
+        client.forget(&id).await;
+        Ok(removed)
     }
 
     async fn self_state(id: String) -> Result<AgentSelf, ClientError> {
@@ -701,17 +732,13 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
     }
 
     async fn set_model(assignment: ModelAssignment) -> Result<(), ClientError> {
-        current_client()?
-            .prompts
-            .set_model(&assignment.agent_id, &assignment.model)
+        conversation::set_model(&assignment.agent_id, &assignment.model)
             .await
             .map_err(from_api_err)
     }
 
     async fn set_effort(assignment: EffortAssignment) -> Result<(), ClientError> {
-        current_client()?
-            .prompts
-            .set_effort(&assignment.agent_id, assignment.effort.as_deref())
+        conversation::set_effort(&assignment.agent_id, assignment.effort.as_deref())
             .await
             .map_err(from_api_err)
     }

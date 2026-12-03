@@ -1,22 +1,28 @@
-//! The in-memory conversation engine owned by the workspace module: one Loro
-//! document per agent holding the history, inbox, tallies, config and
-//! extension namespaces, plus the wire shapes spoken over `ride-network`.
+//! The workspace's own shapes: the history rows a turn is written and read as,
+//! the inbox entries waiting to be taken in, the agent status, and the wire
+//! helpers this crate serves with.
+//!
+//! The conversation document itself is not here any more — it lives in
+//! `ride-std-persist`, and this crate asks for rows rather than holding them.
 
 pub mod config;
-pub mod conversation;
 pub mod engine;
 pub mod error;
-pub mod frame;
+pub mod inbox;
 pub mod media;
 pub mod prompt;
+pub(crate) mod rpc;
 pub mod status;
 pub mod store;
 pub mod types_ext;
-pub mod vv;
 pub mod wire;
 
+pub use crate::doc::inbox::InboxEntry;
+pub use crate::doc::prompt::{Compaction, Notice, Prompt, State};
 pub use crate::doc::types_ext::Extra;
-pub use conversation::{Conversation, InboxEntry, RECOVERY_MAX_ATTEMPTS, RECOVERY_WINDOW_SECS};
-pub use frame::SyncFrame;
-pub use prompt::{Compaction, Notice, Prompt, State};
-pub use vv::{decode_vv, encode_vv};
+
+/// How long a recovery window lasts, and how many restarts within it are
+/// tried before the breaker stops resuming a turn that keeps dying. The
+/// document counts them; this crate only names the shape of the answer.
+pub const RECOVERY_WINDOW_SECS: i64 = 300;
+pub const RECOVERY_MAX_ATTEMPTS: u32 = 3;

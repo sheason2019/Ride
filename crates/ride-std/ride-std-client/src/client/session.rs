@@ -28,26 +28,8 @@ const STEADY: Duration = Duration::from_secs(10);
 /// hears that instead of waiting on a daemon that stopped speaking.
 const RPC_TIMEOUT: Duration = Duration::from_secs(60);
 
-#[derive(Clone)]
-pub struct WsEgress {
-    channel: String,
-}
-
-impl WsEgress {
-    pub async fn send(&self, text: String) -> Result<(), crate::ClientError> {
-        if crate::network::emit(&self.channel, None, text).await {
-            Ok(())
-        } else {
-            Err(crate::ClientError::Transport(
-                "no live connection took the frame".into(),
-            ))
-        }
-    }
-}
-
 pub struct Session {
     base_url: String,
-    egress: Mutex<Option<WsEgress>>,
     rpc: Arc<RpcPending>,
 }
 
@@ -147,7 +129,6 @@ impl Session {
         }));
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
-            egress: Mutex::new(None),
             rpc,
         }
     }
@@ -329,7 +310,7 @@ impl Session {
         channel: &str,
         subscribe: String,
     ) -> Result<SseStream<T>, ApiError> {
-        Ok(self.socket::<T>(channel, subscribe).await?.0)
+        self.socket::<T>(channel, subscribe).await
     }
 
     pub(crate) fn live<T: DeserializeOwned + Send + 'static>(
@@ -345,38 +326,11 @@ impl Session {
         })
     }
 
-    pub(crate) fn live_duplex<T: DeserializeOwned + Send + 'static>(
-        self: &Arc<Self>,
-        channel: &'static str,
-        subscribe: impl Fn() -> String + Send + Sync + 'static,
-    ) -> SseStream<T> {
-        let opening = self.clone();
-        self.retrying(move || {
-            let opening = opening.clone();
-            let subscribe = subscribe();
-            Box::pin(async move {
-                let (events, egress) = opening.socket::<T>(channel, subscribe).await?;
-                if let Ok(mut held) = opening.egress.lock() {
-                    *held = Some(egress);
-                }
-                Ok(events)
-            })
-        })
-    }
-
-    pub(crate) async fn write(&self, frame: String) -> bool {
-        let egress = self.egress.lock().ok().and_then(|held| held.clone());
-        match egress {
-            Some(egress) => egress.send(frame).await.is_ok(),
-            None => false,
-        }
-    }
-
     pub(crate) async fn socket<T: DeserializeOwned + Send + 'static>(
         &self,
         channel: &str,
         subscribe: String,
-    ) -> Result<(SseStream<T>, WsEgress), ApiError> {
+    ) -> Result<SseStream<T>, ApiError> {
         // Open the reader before asking, so a frame the daemon answers at once
         // still finds it; a reader nothing was sent to is dropped with the
         // stream it belongs to.
@@ -384,9 +338,6 @@ impl Session {
         if !crate::network::emit(channel, None, subscribe).await {
             return Err(ApiError::Other("no daemon took the subscription".into()));
         }
-        let egress = WsEgress {
-            channel: channel.to_string(),
-        };
         let stream = async_stream::stream! {
             while let Some(text) = inbound.recv().await {
                 match serde_json::from_str::<T>(&text) {
@@ -414,7 +365,7 @@ impl Session {
             }
         }
         .boxed();
-        Ok((stream, egress))
+        Ok(stream)
     }
 
     fn retrying<T: DeserializeOwned + Send + 'static>(

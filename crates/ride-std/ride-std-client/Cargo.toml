@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "The ride client wasm module: the daemon client a screen drives — the replica of the conversation it reads, the slash commands it resolves, and the session streams it subscribes to."
+description = "The ride client wasm module: the daemon client a screen drives — the conversation it reads through the persistence module, the slash commands it resolves, and the session streams it subscribes to."
 
 [lib]
 crate-type = ["cdylib"]
@@ -15,7 +15,6 @@ async-stream = "0.3"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 futures = "0.3"
-loro = "1.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

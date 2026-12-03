@@ -15,8 +15,8 @@ pub use crate::doc::media::{
     MAX_MEDIA_BYTES, MAX_VIDEO_BYTES, content_path, image_type, is_safe_relative, media_type,
 };
 pub use conversation::{
-    AgentRuntime, AgentRuntimeEvent, Compaction, Conversation, History, InboxEntry, InboxItem,
-    Notice, Prompt, Settings, Spent, State,
+    AgentRuntime, AgentRuntimeEvent, Compaction, History, InboxEntry, InboxItem, Notice, Prompt,
+    Settings, Spent, State,
 };
 pub use engine::{AgentError, Status};
 pub use ride::{AgentSelf, ImportSummary, PersonaState, Ride};

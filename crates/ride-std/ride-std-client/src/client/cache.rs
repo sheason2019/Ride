@@ -1,17 +1,16 @@
 //! What this client has read of one daemon, kept as the daemon keeps it.
 //!
 //! A host's files hang under `/bundle/cache/<host>`, and an owner's — an
-//! agent — under its id there: its row (`agent.json`), its conversation and
-//! its media. Reads are served from here and the pushes fill it, so a client
-//! starts on what it already has and a daemon that is away still leaves its
-//! conversations open.
+//! agent — under its id there: its row (`agent.json`) and its media. Reads are
+//! served from here and the pushes fill it, so a client starts on what it
+//! already has and a daemon that is away still leaves its listings open. The
+//! conversation itself is the persistence module's copy, kept under the same
+//! root by that module.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-/// The conversation, as a client keeps it: a single Loro snapshot file.
-const SNAPSHOT: &str = "snapshot.loro";
 const MEDIA: &str = "media";
 
 /// Where every client keeps what it has read: its bundle's private sandbox.
@@ -41,13 +40,9 @@ impl Cache {
         self.owner(owner).join(file)
     }
 
-    /// The conversation of `owner`: the snapshot this client keeps.
-    pub fn conversation(&self, owner: &str) -> PathBuf {
-        self.owner(owner).join("conversation")
-    }
-
-    pub fn snapshot(&self, owner: &str) -> PathBuf {
-        self.conversation(owner).join(SNAPSHOT)
+    /// This daemon's cache root, as the persistence module names its copies.
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// One file of `owner`'s media, as the conversation names it; none when
@@ -56,26 +51,6 @@ impl Cache {
         let mut path = self.owner(owner).join(MEDIA);
         for part in relative.split('/') {
             if part.is_empty() || part == "." || part == ".." || part.contains('\\') {
-                return None;
-            }
-            path.push(part);
-        }
-        Some(path)
-    }
-
-    /// The file `name`, a relative path under `owner`'s directory, when every
-    /// part of it is one a path can hold: what a record names never reaches
-    /// out of it.
-    pub fn file(&self, owner: &str, name: &str) -> Option<PathBuf> {
-        let mut path = self.owner(owner);
-        for part in name.split('/') {
-            let safe = !part.is_empty()
-                && part != "."
-                && part != ".."
-                && part
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-            if !safe {
                 return None;
             }
             path.push(part);
@@ -95,10 +70,6 @@ impl Cache {
             .collect();
         owners.sort();
         owners
-    }
-
-    pub async fn read(&self, path: &Path) -> Option<Vec<u8>> {
-        std::fs::read(path).ok()
     }
 
     pub async fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {

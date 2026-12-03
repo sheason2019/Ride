@@ -102,14 +102,23 @@ impl Ride {
         let mut tree = Vec::new();
         while let Some(agent) = queue.pop_front() {
             let runtime = self.agent(&agent.id).await?;
-            if runtime.status().is_busy() {
+            if runtime.status().await.is_busy() {
                 return Err(RideError::Usage {
                     usage: "cannot export an Agent while it or a sub-agent is running".into(),
                 });
             }
+            // The document is compacted and flushed first, then read from the
+            // file it was written to: a conversation of tens of megabytes is
+            // not carried across the bus just to be base64'd here.
+            let path = runtime.history().snapshot_file().await?;
+            let bytes = std::fs::read(&path).map_err(|err| {
+                RideError::Io(std::io::Error::new(
+                    err.kind(),
+                    format!("{}: {err}", path.display()),
+                ))
+            })?;
             let conversation = ConversationBundle {
-                snapshot: base64::engine::general_purpose::STANDARD
-                    .encode(runtime.history().snapshot().await?),
+                snapshot: base64::engine::general_purpose::STANDARD.encode(&bytes),
             };
             if let Some(kids) = children.remove(&agent.id) {
                 queue.extend(kids);
@@ -330,7 +339,13 @@ impl Ride {
         })
     }
 
-    /// Writes each imported agent's conversation, whole, into its directory.
+    /// Lands each imported agent's conversation, whole, under its directory.
+    ///
+    /// The bytes go to a staging file under the agent's own home and are then
+    /// handed to the persistence module, which reads and validates them before
+    /// replacing what is there: a bundle's conversation may name a file that
+    /// is not a conversation, and that arrival has to be refused without
+    /// taking the one already in place with it.
     async fn write_snapshots(
         &self,
         snapshots: &[(std::path::PathBuf, ConversationBundle)],
@@ -341,7 +356,14 @@ impl Ride {
                 .map_err(|err| RideError::Usage {
                     usage: format!("a bundle's conversation is not base64: {err}"),
                 })?;
-            History::write_snapshot(home, &bytes).await?;
+            let staging = History::conversation(home).join("import.staging");
+            if let Some(parent) = staging.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&staging, &bytes)?;
+            let landed = History::import_snapshot(home, &staging).await;
+            let _ = std::fs::remove_file(&staging);
+            landed?;
         }
         Ok(())
     }

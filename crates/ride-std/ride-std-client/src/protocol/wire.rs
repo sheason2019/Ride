@@ -135,19 +135,6 @@ pub fn decode_bytes(text: &str) -> Result<Vec<u8>, Failure> {
         .map_err(|err| Failure::new("conversation", format!("conversation: {err}")))
 }
 
-pub fn encode_vv(vv: &loro::VersionVector) -> Option<String> {
-    serde_json::to_vec(vv)
-        .ok()
-        .map(|bytes| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
-}
-
-pub fn decode_vv(text: &str) -> Option<loro::VersionVector> {
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(text)
-        .ok()?;
-    serde_json::from_slice(&bytes).ok()
-}
-
 pub fn media_route(context: &str, path: &str) -> String {
     let encoded_path = path
         .split('/')

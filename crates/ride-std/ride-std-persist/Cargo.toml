@@ -1,0 +1,28 @@
+[package]
+name = "ride-std-persist"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The ride persistence wasm module: the conversation document both ends of a ride hold — its Loro schema, the snapshot it is kept as, and the agent-events stream that keeps two copies one."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.63", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
+async-stream = "0.3"
+base64 = "0.22"
+chrono = { workspace = true }
+futures = "0.3"
+form_urlencoded = "1"
+loro = "1.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", default-features = false, features = ["sync", "macros"] }
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+
+[lints]
+workspace = true

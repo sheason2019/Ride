@@ -279,3 +279,64 @@ pub(crate) fn drop_agent_images(agent_id: &str) {
         .unwrap_or_else(|e| e.into_inner())
         .remove(agent_id);
 }
+
+// ---- what the persistence module says without being asked ----
+
+/// Where an agent's files live, asked by the persistence module for a
+/// conversation nobody has opened here yet.
+///
+/// Only this crate can answer: an agent's home is a place in the `sub-agent/`
+/// tree, and the tree is walked here.
+pub(crate) async fn agent_home(frame: Vec<u8>) -> Result<Vec<u8>, String> {
+    let Ok(request) = serde_json::from_slice::<crate::doc::rpc::HomeRequest>(&frame) else {
+        return Err("the agent-home frame did not read".to_string());
+    };
+    let workspace = crate::server::workspace().map_err(|err| err.message)?;
+    match workspace.agent_home(&request.agent_id).await {
+        Ok(home) => Ok(crate::doc::rpc::home_reply(&home)),
+        Err(err) => Ok(crate::doc::rpc::home_refusal(
+            &crate::doc::rpc::Failure::from_error(&err),
+        )),
+    }
+}
+
+/// One thing a conversation did without being asked. Whatever names an agent
+/// nobody has open is dropped: a closed conversation has no run to settle and
+/// no queue to hand a turn to, and opening one here would wake an agent the
+/// workspace had deliberately let rest.
+pub(crate) async fn persist_event(frame: Vec<u8>) {
+    let Ok(event) = serde_json::from_slice::<crate::doc::rpc::PersistEvent>(&frame) else {
+        return;
+    };
+    let agent_id = event.agent_id().to_string();
+    let Ok(workspace) = crate::server::workspace() else {
+        return;
+    };
+    let Some(agent) = workspace.opened_agent(&agent_id).await else {
+        return;
+    };
+    match event {
+        // The rows moved: a listing re-reads the agent's row. Nothing else on
+        // this side reads the document's shape, so a move is only news to it.
+        crate::doc::rpc::PersistEvent::Moved { .. } => {
+            let _ = workspace.changes.send(agent_id);
+        }
+        crate::doc::rpc::PersistEvent::StateImported { status, .. } => {
+            agent.state_imported(status).await;
+        }
+        crate::doc::rpc::PersistEvent::ConfigImported { .. } => {
+            if let Err(err) = agent.settle_config().await {
+                eprintln!("warning: agent {agent_id} config did not settle: {err}");
+            }
+        }
+        crate::doc::rpc::PersistEvent::InboxChanged { keep, .. } => {
+            agent.retain_inbox(keep.into_iter().collect());
+        }
+        crate::doc::rpc::PersistEvent::InboxWaiting { .. } => {
+            crate::server::prompts::consume_inbox(&workspace, &agent_id, &agent).await;
+        }
+        // A screen's own stream broke: what it shows on its error line, and
+        // nothing the daemon acts on.
+        crate::doc::rpc::PersistEvent::SyncFailed { .. } => {}
+    }
+}

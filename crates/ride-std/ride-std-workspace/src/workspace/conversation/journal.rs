@@ -66,7 +66,7 @@ impl RuntimeHost {
     async fn fold_event(&self, event: AgentEvent, round: &mut Round) {
         match event {
             AgentEvent::AssistantStart => {
-                let after = self.head_id();
+                let after = self.history.last_id().await;
                 let mut entry =
                     Entry::new(Body::Provider(Prompt::new(Role::Assistant, Vec::new())));
                 // Each round of a multi-round run is its own record. Reusing
@@ -105,7 +105,7 @@ impl RuntimeHost {
                         *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = Some(usage);
                         *self.context.lock().unwrap_or_else(|e| e.into_inner()) = Some(usage);
                     } else {
-                        let _ = self.history.draft_apply(delta);
+                        let _ = self.history.draft_apply(delta).await;
                     }
                 }
                 let _ = self.changes.send(self.agent_id.clone());
@@ -113,13 +113,16 @@ impl RuntimeHost {
             AgentEvent::ThinkingStarted => {
                 let started = chrono::Utc::now();
                 round.thinking = Some((started, None));
-                let _ = self.history.draft_thinking(Some(started), None);
+                let _ = self.history.draft_thinking(Some(started), None).await;
             }
             AgentEvent::ThinkingEnded => {
                 if let Some((started, _)) = round.thinking {
                     let ended = chrono::Utc::now();
                     round.thinking = Some((started, Some(ended)));
-                    let _ = self.history.draft_thinking(Some(started), Some(ended));
+                    let _ = self
+                        .history
+                        .draft_thinking(Some(started), Some(ended))
+                        .await;
                 }
             }
             AgentEvent::AssistantDone(crate::ride::std_agent::agent::AgentAnswer {
@@ -132,6 +135,7 @@ impl RuntimeHost {
                 let Some(mut head) = self
                     .history
                     .record_by_id(id)
+                    .await
                     .map(|record| prompt::entry(&record))
                 else {
                     return;
@@ -148,14 +152,14 @@ impl RuntimeHost {
                 head.thinking_started_at = thinking_started_at;
                 head.thinking_ended_at = thinking_ended_at;
                 let _ = self.history.rewrite(prompt::record(&head, None)).await;
-                let _ = self.history.draft_end();
+                let _ = self.history.draft_end().await;
                 *self.context.lock().unwrap_or_else(|e| e.into_inner()) = Some(usage);
                 *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 self.remember_summary().await;
                 let _ = self.changes.send(self.agent_id.clone());
             }
             AgentEvent::ToolStart(call) => {
-                let after = self.head_id();
+                let after = self.history.last_id().await;
                 let result = ToolResult {
                     tool_use_id: call.id.clone(),
                     name: call.name.clone(),
@@ -193,6 +197,7 @@ impl RuntimeHost {
         let Some(mut entry) = self
             .history
             .record_by_id(id)
+            .await
             .map(|record| prompt::entry(&record))
         else {
             return;
@@ -242,12 +247,8 @@ impl RuntimeHost {
     }
 
     /// Fold one streamed increment of a running tool into its open record.
-    pub(crate) fn fold_output(&self, call_id: &str, chunk: &str) {
-        let _ = self.history.draft_output(call_id, chunk);
-    }
-
-    fn head_id(&self) -> Option<Uuid> {
-        self.history.last_id()
+    pub(crate) async fn fold_output(&self, call_id: &str, chunk: &str) {
+        let _ = self.history.draft_output(call_id, chunk).await;
     }
 
     /// Refresh the agent row's cached summary when a turn settles. A listing
@@ -260,8 +261,12 @@ impl RuntimeHost {
         let Ok(home) = workspace.agent_home(&self.agent_id).await else {
             return;
         };
-        let spent = self.history.spent();
-        let last_active_at = self.history.last_created_at().map(|at| at.to_rfc3339());
+        let spent = self.history.spent().await;
+        let last_active_at = self
+            .history
+            .last_created_at()
+            .await
+            .map(|at| at.to_rfc3339());
         let _ = workspace
             .store
             .modify(
@@ -311,7 +316,9 @@ pub(crate) async fn fold_events(
     while let Some(item) = items.recv().await {
         match item {
             FoldItem::Event(event) => state.fold(event).await,
-            FoldItem::ToolOutput { call_id, chunk } => state.host.fold_output(&call_id, &chunk),
+            FoldItem::ToolOutput { call_id, chunk } => {
+                state.host.fold_output(&call_id, &chunk).await
+            }
             FoldItem::Barrier(done) => {
                 let _ = done.send(());
             }
@@ -419,10 +426,11 @@ impl FoldState {
             .and_then(|at| self.record_of(at));
         let mut entry = Entry::new(Body::Compaction(Compaction { content, kept_from }));
         entry.usage = (!usage.is_empty()).then_some(usage);
+        let after = self.host.history.last_id().await;
         let _ = self
             .host
             .history
-            .insert(prompt::record(&entry, self.host.history.last_id()))
+            .insert(prompt::record(&entry, after))
             .await;
         self.host.clear_context();
         let _ = self.host.changes.send(self.host.agent_id.clone());

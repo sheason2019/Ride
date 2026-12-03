@@ -49,6 +49,17 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
         "ride-std::core::ext-state" => crate::ext_host::ext_state(request).await.map(Some),
         "ride-std::core::ext-config" => crate::ext_host::ext_config(request).await.map(Some),
         "ride-std::core::agent-ops" => crate::ext_host::agent_ops(request).await.map(Some),
+        // Where an agent's files live: the persistence module asks this when a
+        // client names a conversation nobody has opened here, and only this
+        // crate walks the `sub-agent/` tree that answers it.
+        "ride-std::persist::agent-home" => crate::onion::agent_home(request).await.map(Some),
+        // What a conversation did without being asked: rows that moved, a
+        // state a screen asked for, an inbox as the far end left it. A
+        // callback answers nobody, so it writes no response.
+        "ride-std::persist::event" => {
+            crate::onion::persist_event(request).await;
+            return Ok(());
+        }
         // The turn loop's tool call. The workspace is the last listener on
         // this channel, so it walks the chain itself and writes its own
         // response; it is not a frame-in/response-out slice like the rest.
@@ -77,5 +88,6 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
 pub fn is_slice(name: &str) -> bool {
     name.starts_with("ride-std::core::")
         || name.starts_with("ride-std::workspace::")
+        || name.starts_with("ride-std::persist::")
         || name.starts_with("ride-std::ext::")
 }

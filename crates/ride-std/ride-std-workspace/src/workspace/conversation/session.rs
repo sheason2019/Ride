@@ -202,7 +202,7 @@ impl Session {
     /// Append a new record after the current head.
     async fn append(&mut self, body: Body) -> Result<(), AgentError> {
         let entry = Entry::new(body);
-        let after = self.history.last_id();
+        let after = self.history.last_id().await;
         self.history
             .insert(super::prompt::record(&entry, after))
             .await
@@ -241,17 +241,6 @@ impl Session {
             from_inbox,
             notification,
         });
-        // A word addressed to the agent starts a run: say so in the document
-        // synchronously, before the caller returns, so a listing taken right
-        // after a send sees the turn already underway. A notice about work
-        // done elsewhere does not wake a stopped agent.
-        if !notification {
-            let _ = self
-                .history
-                .set_state(&crate::workspace::engine::Status::Answering);
-            *self.status.lock().unwrap_or_else(|e| e.into_inner()) =
-                crate::workspace::engine::Status::Answering;
-        }
         Ok(id)
     }
 
@@ -275,7 +264,6 @@ impl Session {
                 .iter()
                 .any(|queued| matches!(queued.ask, Ask::Compaction))
     }
-
     pub(crate) fn set_compacting(&mut self, active: bool) {
         self.compacting = active;
         if active {

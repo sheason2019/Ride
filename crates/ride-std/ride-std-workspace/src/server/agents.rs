@@ -19,8 +19,8 @@ pub(crate) async fn read_agent_info(
     let model = record.model.as_deref().and_then(|name| config.model(name));
     let window = model.and_then(|(_, model)| model.context_length);
     // Only an agent whose runtime stands open has live state worth reading.
-    // Opening the others just to list them would load every `snapshot.loro`
-    // into memory; their settled summary lives on the row instead.
+    // Opening the others just to list them would load every conversation
+    // snapshot into memory; their settled summary lives on the row instead.
     let live = workspace
         .opened()
         .await
@@ -33,7 +33,7 @@ pub(crate) async fn read_agent_info(
                 .await?
                 .unwrap_or_else(|| record.created_at.with_timezone(&chrono::Utc));
             (
-                agent.status(),
+                agent.status().await,
                 agent.context(),
                 agent.spent().await?,
                 seen_at,

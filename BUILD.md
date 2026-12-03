@@ -6,7 +6,7 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 
 标「**实测**」的在构建机上真跑过并附耗时/字节数；标「**未实测**」的只经代码审查。
 
-**引擎现在是 7 个模块、6 个 wasm，不是一个。** `crates/ride-std/bundle.json` 声明哪些模块（含派发的
+**引擎现在是 9 个模块、7 个 wasm，不是一个。** `crates/ride-std/bundle.json` 声明哪些模块（含派发的
 server 与 client 两个独立模块，共用一个 wasm）、各自哪个文件；下面所有命令都按那个声明来。
 
 ---
@@ -15,11 +15,11 @@ server 与 client 两个独立模块，共用一个 wasm）、各自哪个文件
 
 ```
 ① cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
-       -p ride-std-workspace -p ride-std-client -p ride-std-dispatch \
+       -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
        --target wasm32-wasip2
-        →  target/wasm32-wasip2/release/ride_std_{agent,instructions,provider,workspace,client}.wasm
+        →  target/wasm32-wasip2/release/ride_std_{agent,instructions,provider,workspace,client,persist}.wasm
            开发/测试不安装：把 bundle.json 拷进同一个目录，RIDE_BUNDLE_DIR 指向它（§3）
-        ↓   把 bundle.json + 6 个 wasm 安装到目标 home 的 bundles/ride-std/
+        ↓   把 bundle.json + 7 个 wasm 安装到目标 home 的 bundles/ride-std/
 ② cargo build -p ride-cli          →  target/<profile>/ride      TUI
    flutter build apk               →  app-*-<profile>.apk         手机端
 ```
@@ -29,7 +29,7 @@ server 与 client 两个独立模块，共用一个 wasm）、各自哪个文件
 危险权限全部批准的 bundle。所以「引擎」和第三方 bundle 完全平等，都靠磁盘分发。
 
 这带来一条新纪律：**原生二进制不再自带引擎**。任何要跑 daemon 的 home 都必须先
-把 `bundle.json` 与 6 个 wasm 放进 `bundles/ride-std/code/`，并写一份 `state.json`
+把 `bundle.json` 与 7 个 wasm 放进 `bundles/ride-std/code/`，并写一份 `state.json`
 （启用、批准 manifest 声明的权限）。`ride bundle install` 会替你做这件事；各 native
 shell 首次启动时也会把打包好的 bundle 预置进去。
 
@@ -53,11 +53,11 @@ shell 首次启动时也会把打包好的 bundle 预置进去。
 
 ```sh
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
-    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch \
+    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
     --target wasm32-wasip2
 cp crates/ride-std/bundle.json target/wasm32-wasip2/release/
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
-#   增量 11.57s（原先五个 crate 都已编过一遍后）→ 六个文件，字节数见 §7
+#   增量 11.57s（原先五个 crate 都已编过一遍后）→ 七个文件，字节数见 §7
 ```
 
 ---
@@ -82,20 +82,20 @@ export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 ### 3.1 Linux（服务器，主构建机）
 
 ```bash
-# ① 七个模块、六个 wasm（一条命令，六个 -p；顺序无关，cargo 自己排）
+# ① 九个模块、七个 wasm（一条命令，七个 -p；顺序无关，cargo 自己排）
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
-    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch \
+    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
     --target wasm32-wasip2
-#   冷 ~40s / 增量 11.57s（原先五个）→ target/wasm32-wasip2/release/ 下六个 .wasm（§7 有字节数）
+#   冷 ~40s / 增量 11.57s（原先五个）→ target/wasm32-wasip2/release/ 下七个 .wasm（§7 有字节数）
 cp crates/ride-std/bundle.json target/wasm32-wasip2/release/
 
-# ② TUI（显式给目录：要跑的就是刚建的那六个）
+# ② TUI（显式给目录：要跑的就是刚建的那七个）
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 cargo build --release -p ride-cli
 #   → target/release/ride
 
 # ② 手机端（构建机的 RIDE_BUNDLE_DIR 不会进入 APK；bundle 必须作为 asset 打包）
-#    构建脚本把 bundle.json + 6 个 wasm 放进 crates/ride-flutter/assets/bundle/，
+#    构建脚本把 bundle.json + 7 个 wasm 放进 crates/ride-flutter/assets/bundle/，
 #    App 首次启动释放到 app-files/bundles/ride-std/，内核从磁盘加载。
 export JAVA_HOME=$HOME/jdk-21.0.13+9     # 指向 JDK，不是 JRE
 export ANDROID_HOME=$HOME/android-sdk
@@ -110,7 +110,7 @@ flutter build apk --release --target-platform android-arm64,android-arm --split-
 
 ```bash
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
-    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch \
+    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
     --target wasm32-wasip2
 cp crates/ride-std/bundle.json target/wasm32-wasip2/release/
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
@@ -135,9 +135,9 @@ macOS 特有陷阱（**均实测**）：
 标准行为。
 
 ```powershell
-# ① 七个模块、六个 wasm
+# ① 九个模块、七个 wasm
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider `
-    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch `
+    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist `
     --target wasm32-wasip2
 Copy-Item crates\ride-std\bundle.json target\wasm32-wasip2\release\
 
@@ -170,7 +170,7 @@ Copy-Item target\release\ride.exe "$env:USERPROFILE\.cargo\bin\ride.exe" -Force
 
 - **开发/CLI/TUI**：`ride bundle install <zip>` 安装；或导出 `RIDE_BUNDLE_DIR` 直接指向
   `target/wasm32-wasip2/release`。
-- **Flutter/手机**：构建时把 `bundle.json` 与 6 个 wasm 作为 asset 打进 APK/IPA，首次启动
+- **Flutter/手机**：构建时把 `bundle.json` 与 7 个 wasm 作为 asset 打进 APK/IPA，首次启动
   由 shell 释放到 app-files 目录的 `bundles/ride-std/code/`，之后 `ride-kernel` 按磁盘加载。
   发布流程负责填充这些 asset（构建产物不进 git），shell 只做「缺失时释放、版本变更时替换」。
 
@@ -207,7 +207,7 @@ done
 用到的 bundle 装进测试用的 home（`crates/ride-ratatui/tests/common/bundles.rs`），wasm 取自
 `RIDE_BUNDLE_DIR`。`instructions`、子 agent 的四个工具、以及 `bash` 与文件工具（`ride-std-dispatch`
 的 server 与 client 两个模块，连 `machines` 列表）都属于 ride-std bundle 自己，不需要装 bundle。
-所以第 ① 步的六个之外，下面这些 bundle 也要编进同一个目录：
+所以第 ① 步的七个之外，下面这些 bundle 也要编进同一个目录：
 
 ```sh
 cargo build --release -p ride-mod-sources \
@@ -223,7 +223,7 @@ cargo build --release -p ride-mod-sources \
 
 | 症状 | 原因 | 修法 |
 |---|---|---|
-| `RIDE_BUNDLE_DIR names …, which is missing the declared ["ride_std_workspace.wasm"]` | 目录里少了某个模块 | 建全六个，或改对该目录 |
+| `RIDE_BUNDLE_DIR names …, which is missing the declared ["ride_std_workspace.wasm"]` | 目录里少了某个模块 | 建全七个，或改对该目录 |
 | `no module handles \`ride:std-client/session@0.1.0\``（启动 TUI 或跑测试时） | 没导出 `RIDE_BUNDLE_DIR`，目标 home 里也没有已安装的 bundle；或者那个目录里只有 wasm、没有 `bundle.json` | 按 §4 安装 ride-std，或导出 `RIDE_BUNDLE_DIR`（目录里要有清单，见 §3 第 ① 步） |
 | 跑 `crates/ride-ratatui/tests` 时 `the bundle's wasm is built: … No such file or directory` | `RIDE_BUNDLE_DIR` 里没有那个测试要装的可选 bundle 的 wasm | 按 §4.1 把其余 `ride-mod-*` 也编进 ① 的输出目录 |
 | `declares \`ride:…\` in accepts but does not export it` / `no module handles \`ride:std/…\`` | 磁盘 `bundle.json` 与 wasm 来自不同构建 | 按 §4 重装同一批 |
@@ -239,16 +239,16 @@ cargo build --release -p ride-mod-sources \
 1. 先读 §1，接受「不能跳步」：**不要**跳过 ① 直接建 ②。
 2. 按 §3 选本平台一节逐条跑，每步确认产物文件存在（`ls -l` / `Get-Item`）。
 3. ② 之前若 `crates/ride-std*/`、`crates/ride-std/bundle.json` 或 `Cargo.lock` 有
-   改动，**必须**重建 ① 的全部六个。
+   改动，**必须**重建 ① 的全部七个。
 4. 导出 `RIDE_BUNDLE_DIR` 指向 ① 的输出目录（`bundle.json` 和 wasm 都在里面）。
 5. 收尾跑 §4。**不跑等于没构建**：里面可能是上周的引擎，而构建期零报警。
 6. 验证红 → 按 §4 四步排查，不要先去猜代码有 bug。
-7. 汇报：平台、profile、**六个** wasm 的字节数与 sha256、②的产物字节数、验证输出
+7. 汇报：平台、profile、**七个** wasm 的字节数与 sha256、②的产物字节数、验证输出
    原文（含四行 `want … sha256`）。
 
 ---
 
-## 7. 引擎 6 个 wasm 的体积
+## 7. 引擎 7 个 wasm 的体积
 
 **实测**（provider、client、workspace 行为 Linux x86_64，agent 与 instructions 行为 macOS arm64，
 dispatch 行为 Windows x86_64；release，`wasm32-wasip2`）：
@@ -261,18 +261,19 @@ dispatch 行为 Windows x86_64；release，`wasm32-wasip2`）：
 | `ride_std_workspace.wasm` | 10 985 571 | 3 020 045 |
 | `ride_std_agent.wasm` | 805 386 | 226 710 |
 | `ride_std_instructions.wasm` | 736 588 | 220 506 |
-| **合计** | **19 967 230 (19.04 MiB)** | **5 535 492 (5.28 MiB)** |
+| `ride_std_persist.wasm` | 未实测 | 未实测 |
+| **合计** | 未重测 | 未重测 |
 
-`bundle.json` 的七个模块与 6 个 wasm 一一对应（dispatch 的 server 与 client 共用一个）。
+`bundle.json` 的九个模块与 7 个 wasm 一一对应（dispatch 与 persist 的 server / client 各自是两个模块、共用一个 wasm）。
 
 **拆分前**：单体 `ride_std.wasm` 12 621 331 B（12.04 MiB），gzip ≈ 3.0 MiB
 （3 738 125 B，在 `253f34e` 的产物上实测）。
 
-所以**拆分后总量变大**：19.04 MiB vs 12.04 MiB（**1.58×**），gzip 后
-5.28 MiB vs 3.57 MiB（**+1.71 MiB**）。原因是每个模块各自链接一份共享词汇（`serde`、`loro`、
+所以**拆分后总量变大**：上次实测的 19.04 MiB vs 12.04 MiB（**1.58×**），gzip 后
+5.28 MiB vs 3.57 MiB（**+1.71 MiB**）；`ride-std-persist` 抽出后多一个 wasm，总量只增不减。原因是每个模块各自链接一份共享词汇（`serde`、`loro`、
 `ride-std-core` 的 DTO、`wit-bindgen` 的胶水），wasm 链接器没有跨模块去重。
 这是**用体积换隔离**：一个模块可以独立重建、独立替换、崩溃不带走别人，
-8 个 wasm 由磁盘分发，不进入原生产物体积。
+这些 wasm 由磁盘分发，不进入原生产物体积。
 若要压回去，唯一诚实的办法是把共享词汇抽成「以另一个组件导入」的形态，
 那是下一次拆分的事，不在本次范围内。
 
@@ -284,7 +285,7 @@ dispatch 行为 Windows x86_64；release，`wasm32-wasip2`）：
 
 | 命令 / 场景 | 平台 | 结果 |
 |---|---|---|
-| 建 ①（六个 `-p`） | Linux | 全编一次 ~40s；增量 **11.57s**（原先五个），六个文件字节数见 §7 |
+| 建 ①（七个 `-p`） | Linux | 全编一次 ~40s；增量 **11.57s**（原先五个），七个文件字节数见 §7 |
 | 建 ② TUI（带 `RIDE_BUNDLE_DIR`） | Linux | 通过 |
 | 建 ② APK | Linux | 通过（历史记录：281s，91.2 MB + 79.1 MB） |
 | `RIDE_BUNDLE_DIR` 缺一个模块 | Linux | **panic 拒绝**：`which is missing the declared […]` |

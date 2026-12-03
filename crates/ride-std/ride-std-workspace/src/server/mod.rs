@@ -14,9 +14,6 @@ pub mod response;
 
 use crate::platform::wire::Failure;
 
-// The sync frames both ends of a conversation's link speak. View projections
-// belong to the client's native contract; the workspace only serves the data.
-pub use crate::doc::frame::SyncFrame;
 pub use crate::doc::status::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
 
 use crate::server::response::{ServeError, ServerResponse};
@@ -132,8 +129,8 @@ struct HttpRequest {
 pub async fn serve_ws(
     channel: &str,
     _source: &str,
-    value: &str,
-    in_rx: UnboundedReceiver<String>,
+    _value: &str,
+    _in_rx: UnboundedReceiver<String>,
 ) -> Result<BoxStream<'static, String>, Failure> {
     let state = daemon_state()?;
 
@@ -142,21 +139,6 @@ pub async fn serve_ws(
         "agents" => agents::ws_changes(state.workspace.clone())
             .await
             .map_err(|err| err.failure())?,
-        "agent-events" => {
-            let parsed: serde_json::Value = serde_json::from_str(value)
-                .map_err(|err| Failure::new("bad_request", err.to_string()))?;
-            let id = parsed
-                .get("id")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| Failure::new("bad_request", "agent-events needs an id"))?;
-            let query = parsed
-                .get("query")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            prompts::ws_stream(state.workspace.clone(), id.to_string(), query, in_rx)
-                .await
-                .map_err(|err| err.failure())?
-        }
         _ => return Err(Failure::new("not_found", "not found").with_status(404)),
     };
     Ok(text_stream)
@@ -383,7 +365,7 @@ fn decode_media_path(path: &str) -> String {
 /// `rpc` answers each frame on its own; every other channel belongs to the
 /// stream one peer holds for it, opened by the first frame and written to by
 /// the ones after it. A peer holds one stream per channel — it reads `agents`
-/// and `agent-events` at once — so the two together name a stream.
+/// and `models` at once — so the two together name a stream.
 ///
 /// The goodbye a link sends takes every stream the peer holds. It can: the
 /// hub only announces a goodbye when the peer's *newest* generation left —
@@ -608,15 +590,18 @@ impl PeerStream {
     }
 }
 
-/// The refusal a stream that cannot open answers with, as a frame.
+/// The refusal a stream that cannot open answers with, as a frame: the shape
+/// both sync frames and the listing wire share, tagged `type`.
 fn error_frame(failure: Failure) -> Result<String, serde_json::Error> {
-    serde_json::to_string(&crate::doc::SyncFrame::Error { failure })
+    serde_json::to_string(&serde_json::json!({
+        "type": "error",
+        "failure": failure,
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     /// Recovery belongs to the one open that owns the disk: a cold boot.
     ///
@@ -670,7 +655,7 @@ mod tests {
     fn a_dropped_link_ends_all_streams_a_peer_holds() {
         let mut streams = STREAMS.write().unwrap_or_else(|e| e.into_inner());
         let mut held = Vec::new();
-        for channel in ["dispatch", "agent-events", "agents"] {
+        for channel in ["dispatch", "rpc", "agents"] {
             let key = (channel.to_string(), "machine@goodbye".to_string());
             let (inbox, _incoming) = unbounded_channel();
             let stream = Arc::new(PeerStream::held_at(key.clone(), inbox));
@@ -679,7 +664,7 @@ mod tests {
         }
         // A peer that did not leave holds its stream still.
         let (kept_inbox, mut kept_incoming) = unbounded_channel();
-        let kept_key = ("agent-events".to_string(), "machine@stays".to_string());
+        let kept_key = ("rpc".to_string(), "machine@stays".to_string());
         let kept = Arc::new(PeerStream::held_at(kept_key.clone(), kept_inbox));
         streams.insert(kept_key.clone(), Arc::clone(&kept));
         drop(streams);
@@ -690,7 +675,7 @@ mod tests {
             String::new(),
         ));
 
-        for channel in ["dispatch", "agent-events", "agents"] {
+        for channel in ["dispatch", "rpc", "agents"] {
             assert!(
                 PeerStream::held(channel, "machine@goodbye").is_none(),
                 "the goodbye takes the {channel} stream the peer held"
@@ -703,10 +688,10 @@ mod tests {
             );
         }
         assert!(
-            PeerStream::held("agent-events", "machine@stays").is_some() && !kept.abort.is_aborted(),
+            PeerStream::held("rpc", "machine@stays").is_some() && !kept.abort.is_aborted(),
             "a peer the goodbye does not name keeps its stream"
         );
-        PeerStream::write("agent-events", "machine@stays", "a write".to_string());
+        PeerStream::write("rpc", "machine@stays", "a write".to_string());
         assert_eq!(
             kept_incoming.try_recv().ok().as_deref(),
             Some("a write"),
@@ -716,48 +701,6 @@ mod tests {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&kept_key);
-    }
-
-    /// A conversation re-subscribed by the same peer opens a new stream, so the
-    /// frames go into the inbox that peer reads now.
-    ///
-    /// The stream kept here may be an orphan: its reader is the client's link,
-    /// and a link that dropped is only found when a frame fails to arrive, which
-    /// a quiet conversation never gives it. A client redials under the same uid
-    /// and names the conversation it holds again. Answering that into the orphan
-    /// is what left a resumed phone waiting on frames nobody sent.
-    #[test]
-    fn a_resubscribed_conversation_replaces_the_stream_that_stopped_serving() {
-        let peer = "machine@resub".to_string();
-        let key = ("agent-events".to_string(), peer.clone());
-        let (old, mut old_incoming) = unbounded_channel();
-        let held = Arc::new(PeerStream::held_at(key.clone(), old));
-        STREAMS
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key.clone(), held.clone());
-
-        // The same peer names the same conversation again.
-        PeerStream::open(
-            "agent-events",
-            peer.clone(),
-            json!({ "id": "alice" }).to_string(),
-        );
-
-        let replaced = PeerStream::held("agent-events", &peer).expect("a stream is still held");
-        assert!(
-            replaced.inbox.send("new frame".to_string()).is_ok(),
-            "the peer has a stream to read"
-        );
-        assert_eq!(
-            old_incoming.try_recv().ok().as_deref(),
-            None,
-            "the stream that stopped serving is not written to any more"
-        );
-        STREAMS
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&key);
     }
 
     /// A listing re-subscribed by the same peer is served by a new stream:

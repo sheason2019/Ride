@@ -61,9 +61,16 @@ pub(crate) async fn handle(channel: &str, ctx: &Context) {
     route(channel, &peer, text).await;
 }
 
-/// Where a frame on `channel` goes: to the readers the session holds. A
-/// client instance reads frames; nothing here serves them.
+/// Where a frame on `channel` goes: the persistence module's events to the one
+/// client this instance holds, every other frame to the readers the session
+/// keeps for it. A client instance reads frames; nothing here serves them.
 pub(crate) async fn route(channel: &str, _peer: &str, text: String) {
+    // What the persistence module says a document did: the one reader is the
+    // client's own, and it turns the frame into the move a screen applies.
+    if channel == crate::protocol::persist::EVENT_CHANNEL {
+        crate::client::daemon_client::on_event(text);
+        return;
+    }
     let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
     // The daemon this client reads from is gone for good. A channel's reader
     // is a subscription on that link, so ending it lets its stream reopen and

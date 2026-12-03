@@ -1,25 +1,28 @@
 //! The daemon client: one session, the dialing end of every domain, and the
 //! background tasks serving the live state streams.
+//!
+//! The conversation itself is not held here. The persistence module keeps this
+//! side's copy of it; what this client does is ask that module for the rows a
+//! screen draws, tell it what a screen decided, and hear what moved.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::StreamExt;
-use futures::future::pending;
 use tokio::sync::{mpsc, watch};
 
 use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
-use crate::client::doc::{Conversation, RowMove, RowTouched};
+use crate::client::conversation::{self, Snapshot};
 use crate::client::domains::Agents;
 use crate::client::domains::{Bundles, Media};
-use crate::client::replica::{Prompts, Replica};
+use crate::client::media::MediaCache;
 use crate::client::session::Session;
-use crate::client::session::SseStream;
 use crate::exports::ride::std_client::view::{ConversationMove, RowsMove};
 use crate::platform::rt::sleep;
-use crate::protocol::wire::{Failure, SyncFrame, decode_bytes as decode};
+use crate::protocol::persist::{ClientRequest, PersistEvent};
+use crate::protocol::wire::Failure;
 use crate::view::{AgentChange, AgentInfo, ModelEntry};
 use wit_bindgen::rt::async_support::{JoinHandle, spawn_local};
 
@@ -36,14 +39,14 @@ pub struct DaemonClient {
     pub agents: Agents,
     pub bundles: Bundles,
     pub media: Media,
-    pub prompts: Prompts,
+    /// What the pictures this client keeps came to, read once per file.
+    pub(crate) media_cache: MediaCache,
     running: Arc<Running>,
 }
 
 struct Running {
     url: String,
     state: Arc<State>,
-    selects: mpsc::UnboundedSender<Option<String>>,
     streams: Mutex<JoinHandle<()>>,
 }
 
@@ -61,38 +64,37 @@ impl DaemonClient {
         let session = Arc::new(Session::new(base_url));
         let url = session.base_url().to_string();
         let cache = Cache::of(&url);
-        let (agents, bundles, media, prompts) = (
+        crate::protocol::persist::point_at(cache.root().display().to_string());
+        let (agents, bundles, media) = (
             Agents::new(session.clone()),
             Bundles::new(session.clone()),
             Media::new(session.clone(), cache.clone()),
-            Prompts::new(session.clone(), cache.clone()),
         );
         let state = State {
-            cache: Some(cache),
+            cache: Some(cache.clone()),
             ..State::default()
         };
         state.seed();
         let state = Arc::new(state);
-        let (selects, selected) = mpsc::unbounded_channel();
+        let (events, heard) = mpsc::unbounded_channel();
+        *lock(&HEARD) = Some(events);
         let follow = follow(
             state.clone(),
             Followed {
                 agents: agents.clone(),
-                prompts: prompts.clone(),
             },
-            selected,
+            heard,
         );
         let running = Running {
             url,
             state,
-            selects,
             streams: Mutex::new(spawn_local(follow)),
         };
         Self {
             agents,
             bundles,
             media,
-            prompts,
+            media_cache: MediaCache::new(cache),
             running: Arc::new(running),
         }
     }
@@ -109,55 +111,81 @@ impl DaemonClient {
         self.running.state.models.subscribe()
     }
 
-    pub fn history(&self) -> watch::Receiver<Option<Replica>> {
-        self.running.state.history.subscribe()
+    /// The selected conversation as it stood when it last changed: what a
+    /// screen draws its rows by.
+    pub(crate) fn conversation(&self) -> watch::Receiver<Option<Snapshot>> {
+        self.running.state.conversation.subscribe()
     }
 
     pub fn errors(&self) -> watch::Receiver<StreamErrors> {
         self.running.state.errors.subscribe()
     }
 
-    pub fn refresh_pending(&self, agent_id: &str) {
-        self.running.state.publish_live(agent_id);
+    /// Reads the live state again and says so when it moved: a write of this
+    /// side's own asks, since its own move is the screen's to see at once.
+    pub async fn refresh_pending(&self, agent_id: &str) {
+        self.running.state.refresh(agent_id).await;
     }
 
-    pub fn select(&self, agent_id: &str) {
+    /// Selects `agent_id`: the module opens its copy, subscribes it, and this
+    /// side reads the conversation as it stands.
+    pub async fn select(&self, agent_id: &str) -> Result<(), ApiError> {
         if lock(&self.running.state.selected).as_deref() == Some(agent_id) {
-            return;
+            return Ok(());
         }
         self.running.state.select(Some(agent_id));
-        let state = self.running.state.clone();
-        let prompts = self.prompts.clone();
-        let selects = self.running.selects.clone();
-        let id = agent_id.to_string();
-        drop(spawn_local(async move {
-            let cached = prompts.load_cached(&id).await;
-            if lock(&state.selected).as_deref() != Some(id.as_str()) {
-                return;
-            }
-            // What this client already holds is what the stream is asked from:
-            // the daemon then answers with the ops that moved since, not with
-            // the whole conversation again. It is written before the selection
-            // is announced, since announcing it is what opens the stream — and
-            // nothing between the check above and the send waits, so no other
-            // selection can slip in between and leave its version here.
-            state.seed_server_vv(cached.as_ref());
-            let _ = selects.send(Some(id.clone()));
-            // Another conversation stands here: landed whole, since every
-            // half of it is news to the screen.
-            state.land(&id, &prompts);
-        }));
+        let opened = crate::protocol::persist::call(&ClientRequest::Select {
+            agent_id: agent_id.to_string(),
+        })
+        .await;
+        if let Err(err) = opened {
+            // No conversation stands here: the selection goes with the copy
+            // that would not open, or a screen would draw rows of an agent
+            // this side never read.
+            self.running.state.select(None);
+            return Err(err);
+        }
+        self.running.state.land(agent_id).await;
+        Ok(())
     }
 
-    pub fn unselect(&self) {
+    pub async fn unselect(&self) -> Result<(), ApiError> {
         self.running.state.select(None);
-        let _ = self.running.selects.send(None);
+        crate::protocol::persist::call(&ClientRequest::Unselect).await?;
+        Ok(())
+    }
+
+    /// Forgets this agent's cached copy: what a delete leaves behind.
+    pub async fn forget(&self, agent_id: &str) {
+        if lock(&self.running.state.selected).as_deref() == Some(agent_id) {
+            self.running.state.select(None);
+        }
+        let _ = crate::protocol::persist::call(&ClientRequest::Forget {
+            agent_id: agent_id.to_string(),
+        })
+        .await;
+        self.running.state.forget_row(agent_id);
     }
 
     /// Every move the engine publishes for the selected conversation, as
     /// this stream's own copy of it: each reader is told each move.
     pub fn watch_moves(&self) -> tokio::sync::broadcast::Receiver<ConversationMove> {
         self.running.state.moves.subscribe()
+    }
+}
+
+/// Where a frame on the event channel goes: the one client this instance
+/// holds, which reads it as the move it names.
+static HEARD: LazyLock<Mutex<Option<mpsc::UnboundedSender<PersistEvent>>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+/// A frame the persistence module announced on the event channel.
+pub(crate) fn on_event(text: String) {
+    let Ok(event) = serde_json::from_str::<PersistEvent>(&text) else {
+        return;
+    };
+    if let Some(heard) = lock(&HEARD).as_ref() {
+        let _ = heard.send(event);
     }
 }
 
@@ -178,59 +206,20 @@ impl StreamErrors {
 
 type Slot = fn(&mut StreamErrors) -> &mut Option<Failure>;
 
-/// A large update being assembled: which one, how big, and what has arrived.
-struct Pending {
-    id: String,
-    total: usize,
-    bytes: Vec<u8>,
-}
-
 struct State {
     agent_list: watch::Sender<Option<Vec<AgentInfo>>>,
     models: watch::Sender<Option<Vec<ModelEntry>>>,
-    history: watch::Sender<Option<Replica>>,
+    conversation: watch::Sender<Option<Snapshot>>,
     errors: watch::Sender<StreamErrors>,
-    resync: watch::Sender<u64>,
     selected: Mutex<Option<String>>,
     moves: tokio::sync::broadcast::Sender<ConversationMove>,
-    sent: Mutex<Sent>,
-    server_vv: std::sync::Arc<Mutex<Option<loro::VersionVector>>>,
-    /// A chunked update this reader is in the middle of: which update it is,
-    /// how many bytes it holds, and the bytes so far.
-    pending: Mutex<Option<Pending>>,
+    /// What the live state came to the last time a screen was told: a move
+    /// that leaves it standing is not said again.
+    stamp: Mutex<Option<String>>,
     cache: Option<Cache>,
     /// The latest row bytes this client owes the disk, per row: a burst of
     /// listing changes leaves one write waiting, carrying the last word.
     row_writes: RowWrites,
-    /// The watch on the selected conversation's document, for the rows its
-    /// changes move. Rebound whenever another document stands here.
-    rows: Mutex<Option<RowWatch>>,
-}
-
-#[derive(Debug, Default)]
-struct Sent {
-    live_stamp: Option<String>,
-    listing: Option<usize>,
-}
-
-/// The watch on one document, and what it has reported since the move before.
-struct RowWatch {
-    touched: Arc<Mutex<RowTouched>>,
-    /// Held for its drop alone: dropped, the document is no longer watched.
-    _watch: loro::Subscription,
-}
-
-impl RowWatch {
-    fn bind(view: &Conversation) -> Self {
-        let touched = Arc::default();
-        let _watch = view.watch_rows(Arc::clone(&touched));
-        Self { touched, _watch }
-    }
-
-    /// What the document reported since this was last asked.
-    fn take(&self) -> RowTouched {
-        std::mem::take(&mut *self.touched.lock().unwrap_or_else(|err| err.into_inner()))
-    }
 }
 
 impl Default for State {
@@ -238,17 +227,13 @@ impl Default for State {
         Self {
             agent_list: watch::channel(None).0,
             models: watch::channel(None).0,
-            history: watch::channel(None).0,
+            conversation: watch::channel(None).0,
             errors: watch::channel(StreamErrors::default()).0,
-            resync: watch::channel(0).0,
             selected: Mutex::new(None),
             moves: tokio::sync::broadcast::channel(1024).0,
-            sent: Mutex::new(Sent::default()),
-            server_vv: std::sync::Arc::new(Mutex::new(None)),
-            pending: Mutex::new(None),
+            stamp: Mutex::new(None),
             cache: None,
             row_writes: RowWrites::default(),
-            rows: Mutex::new(None),
         }
     }
 }
@@ -257,30 +242,112 @@ impl State {
     fn select(&self, agent_id: Option<&str>) {
         let mut selected = lock(&self.selected);
         *selected = agent_id.map(str::to_string);
-        self.history.send_replace(None);
-        *lock(&self.sent) = Sent::default();
-        *lock(&self.rows) = None;
-        self.forget_server_vv();
-        *lock(&self.pending) = None;
+        self.conversation.send_replace(None);
+        *lock(&self.stamp) = None;
         self.set_error(|e| &mut e.agent, None);
         // No conversation stands here now: said whole, as a screen reads it.
         self.deliver(ConversationMove::Whole);
     }
 
-    /// Takes what this client already holds of the conversation as the version
-    /// its stream is asked from: the daemon then answers with the ops that
-    /// moved since, not with the whole conversation again. Nothing is written
-    /// for a client that holds no copy — it knows no version, and asks for
-    /// everything, which is what a first opening is.
-    fn seed_server_vv(&self, copy: Option<&Conversation>) {
-        let Some(copy) = copy else { return };
-        *self.server_vv.lock().unwrap_or_else(|e| e.into_inner()) = Some(copy.version_now());
+    fn listening(&self, agent_id: &str) -> bool {
+        lock(&self.selected).as_deref() == Some(agent_id)
     }
 
-    /// Drops the version the stream is asked from: the next subscription reads
-    /// the whole conversation instead of a delta.
-    fn forget_server_vv(&self) {
-        *self.server_vv.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    /// The conversation as the module holds it now, said whole: a selection
+    /// opened on it, or another document stands here.
+    async fn land(&self, agent_id: &str) {
+        let Ok(snapshot) = conversation::snapshot(agent_id).await else {
+            return;
+        };
+        if !self.listening(agent_id) {
+            return;
+        }
+        let stamp = conversation::live_stamp(agent_id).await.ok().flatten();
+        *lock(&self.stamp) = stamp;
+        self.conversation.send_replace(Some(snapshot));
+        self.deliver(ConversationMove::Whole);
+    }
+
+    /// Reads the live state — the inbox, the length, the status — and says so
+    /// when it moved. The stamp is what makes the read cheap: a token that
+    /// streamed into a row moves none of it, so no snapshot is built.
+    async fn refresh(&self, agent_id: &str) {
+        if !self.listening(agent_id) {
+            return;
+        }
+        let Ok(stamp) = conversation::live_stamp(agent_id).await else {
+            return;
+        };
+        {
+            let mut sent = lock(&self.stamp);
+            if sent.is_some() && *sent == stamp {
+                return;
+            }
+            *sent = stamp;
+        }
+        if let Ok(snapshot) = conversation::snapshot(agent_id).await {
+            if !self.listening(agent_id) {
+                return;
+            }
+            self.conversation.send_replace(Some(snapshot));
+        }
+        self.deliver(ConversationMove::Live);
+    }
+
+    /// What the persistence module announced: the document moved, or its
+    /// stream broke.
+    async fn heard_event(&self, event: PersistEvent) {
+        match event {
+            PersistEvent::Moved {
+                agent_id,
+                whole,
+                listing,
+                changed,
+            } => {
+                if !self.listening(&agent_id) {
+                    return;
+                }
+                if whole {
+                    // A whole move stands for every row: the conversation it
+                    // names is the one a screen draws now, and one it already
+                    // drew is not said again.
+                    let before = self.conversation.borrow().clone();
+                    let Ok(snapshot) = conversation::snapshot(&agent_id).await else {
+                        return;
+                    };
+                    if before.as_ref() == Some(&snapshot) {
+                        return;
+                    }
+                    *lock(&self.stamp) = conversation::live_stamp(&agent_id).await.ok().flatten();
+                    self.conversation.send_replace(Some(snapshot));
+                    self.deliver(ConversationMove::Whole);
+                    return;
+                }
+                // A move with nothing to say is not sent: a write to the
+                // state or the inbox moves no row and no listing.
+                if listing.is_some() || !changed.is_empty() {
+                    self.deliver(ConversationMove::Rows(RowsMove {
+                        listing: listing.map(|at| at as u64),
+                        changed: changed.into_iter().map(|at| at as u64).collect(),
+                    }));
+                }
+                self.refresh(&agent_id).await;
+            }
+            PersistEvent::SyncFailed { agent_id, failure } => {
+                if self.listening(&agent_id) {
+                    self.set_error(|e| &mut e.agent, Some(failure));
+                }
+            }
+            PersistEvent::Unread => {}
+        }
+    }
+
+    fn deliver(&self, moved: ConversationMove) -> bool {
+        let delivered = self.moves.send(moved).is_ok();
+        if !delivered {
+            *lock(&self.stamp) = None;
+        }
+        delivered
     }
 
     fn seed(&self) {
@@ -366,327 +433,6 @@ impl State {
         drop(spawn_local(async move { cache.remove(&owner).await }));
     }
 
-    async fn push(&self, agent_id: &str, prompts: &Prompts) {
-        if lock(&self.selected).as_deref() != Some(agent_id) {
-            return;
-        }
-        let from = self
-            .server_vv
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .unwrap_or_default();
-        let Some(bytes) = prompts.delta_since(agent_id, &from).await else {
-            return;
-        };
-        if bytes.is_empty() {
-            return;
-        }
-        if prompts.write_update(&bytes).await
-            && let Some(view) = prompts.view_of(agent_id)
-        {
-            *self.server_vv.lock().unwrap_or_else(|e| e.into_inner()) = Some(view.version_now());
-        }
-    }
-
-    fn land(&self, agent_id: &str, prompts: &Prompts) {
-        let held = prompts.replica_of(agent_id);
-        let same_handle = matches!(
-            (self.history.borrow().as_ref(), held.as_ref()),
-            (Some(held_now), Some(held)) if held_now.view().shares_document(held.view())
-        );
-        match self.rows_moved(&held, same_handle) {
-            // Another document stands here: said whole, since every half of
-            // it is news to the screen.
-            RowMove::Whole => {
-                lock(&self.sent).listing =
-                    Some(held.as_ref().map(|replica| replica.row_len()).unwrap_or(0));
-                self.history.send_modify(|h| *h = held);
-                self.publish_whole(agent_id);
-            }
-            RowMove::Rows { listing, changed } => {
-                // The listing moved: the screen's copy is replaced with the
-                // one that says so. A move inside the listing leaves it be:
-                // every handle reads the same document.
-                if let Some(listing) = listing {
-                    lock(&self.sent).listing = Some(listing);
-                    self.history.send_modify(|h| *h = held);
-                }
-                // A move with nothing to say is not sent: a write to the
-                // state or the inbox moves no row and no listing.
-                if !changed.is_empty() || listing.is_some() {
-                    self.publish_moved(agent_id, listing, changed);
-                }
-            }
-        }
-        self.publish_live(agent_id);
-    }
-
-    /// The move the document made since the one before, as far as rows go.
-    /// Another document standing here is every row's news, and a new watch
-    /// goes on it.
-    fn rows_moved(&self, held: &Option<Replica>, same_handle: bool) -> RowMove {
-        if !same_handle {
-            *lock(&self.rows) = held.as_ref().map(|replica| RowWatch::bind(replica.view()));
-            return RowMove::Whole;
-        }
-        let Some(replica) = held.as_ref() else {
-            return RowMove::Rows {
-                listing: None,
-                changed: Vec::new(),
-            };
-        };
-        let mut rows = lock(&self.rows);
-        if rows.is_none() {
-            *rows = Some(RowWatch::bind(replica.view()));
-        }
-        let previous = lock(&self.sent).listing.unwrap_or(0);
-        replica
-            .view()
-            .row_move(rows.as_ref().expect("bound just above").take(), previous)
-    }
-
-    /// The frame a stream sent after its refusal is the old stream's last
-    /// word: a subscription is one reader per channel, and a switch leaves
-    /// the replaced daemon stream's in-flight frames queued ahead of the new
-    /// stream's. Once the opening was refused the read is over — the frames
-    /// behind the refusal belong to the conversation being switched away
-    /// from, and applying them would answer the new agent with the old one's
-    /// words and wipe its refusal.
-    async fn apply_step(
-        state: Arc<State>,
-        agent_id: &str,
-        frame: SyncFrame,
-        prompts: &Prompts,
-        refused: &mut bool,
-    ) {
-        if lock(&state.selected).as_deref() != Some(agent_id) {
-            return;
-        }
-        if matches!(frame, SyncFrame::Error { .. }) {
-            *refused = true;
-        } else if *refused {
-            return;
-        }
-        match frame {
-            SyncFrame::Update { update } => {
-                let landed = prompts.apply_update(agent_id, &update).await;
-                State::apply_landed(state, agent_id, landed, prompts).await;
-            }
-            SyncFrame::UpdateStart { id, total } => {
-                let mut bytes = Vec::new();
-                let _ = bytes.try_reserve_exact(total);
-                *lock(&state.pending) = Some(Pending { id, total, bytes });
-            }
-            SyncFrame::UpdateChunk { id, offset, update } => {
-                let Ok(bytes) = decode(&update) else {
-                    *lock(&state.pending) = None;
-                    state.agent_stream_broke(
-                        agent_id,
-                        ApiError::from(Failure::new(
-                            "conversation",
-                            "conversation: a chunk did not decode",
-                        )),
-                    );
-                    state.request_resync_because("an update chunk would not decode");
-                    return;
-                };
-                let acked = {
-                    let mut pending = lock(&state.pending);
-                    let Some(held) = pending.as_mut().filter(|held| held.id == id) else {
-                        // A slice of an update this reader is not in: it lost the
-                        // start, or the boundary fell between two reads. Saying so
-                        // is what gets it resumed from where it actually got to,
-                        // instead of a document stitched from two halves.
-                        drop(pending);
-                        state.request_resync_because("an update slice arrived out of its update");
-                        return;
-                    };
-                    // A slice that does not begin where the held bytes end is a
-                    // gap: refuse it and ask again from the end of what is here.
-                    if held.bytes.len() != offset {
-                        drop(pending);
-                        state.request_resync_because("an update slice did not meet the bytes held");
-                        return;
-                    }
-                    held.bytes.extend_from_slice(&bytes);
-                    held.bytes.len()
-                };
-                prompts.write_ack(&id, acked).await;
-            }
-            SyncFrame::UpdateEnd { id } => {
-                // The whole of it arrived: the bytes leave the lock before the
-                // import, which waits.
-                let whole = {
-                    let mut pending = lock(&state.pending);
-                    match pending.as_ref().filter(|held| held.id == id) {
-                        Some(held) if held.total == held.bytes.len() => {
-                            pending.take().map(|held| held.bytes)
-                        }
-                        // The update ended early, or it is not the one this
-                        // reader is in: ask for the rest from what it holds.
-                        Some(_) => None,
-                        None => return,
-                    }
-                };
-                match whole {
-                    Some(bytes) => {
-                        let landed = prompts.apply_bytes(agent_id, bytes).await;
-                        State::apply_landed(state, agent_id, landed, prompts).await;
-                    }
-                    None => state.request_resync_because("an update ended before its bytes did"),
-                }
-            }
-            SyncFrame::UpdateAck { .. } => {}
-            SyncFrame::Ready { vv } => {
-                *lock(&state.pending) = None;
-                if prompts.view_of(agent_id).is_none() {
-                    let empty = loro::LoroDoc::new()
-                        .export(loro::ExportMode::Snapshot)
-                        .unwrap_or_default();
-                    let _ = prompts.attach(agent_id, &empty).await;
-                }
-                if let Some(decoded) = Prompts::decode_vv(&vv) {
-                    *state.server_vv.lock().unwrap_or_else(|e| e.into_inner()) = Some(decoded);
-                }
-                state.set_error(|e| &mut e.agent, None);
-                state.land(agent_id, prompts);
-                state.push(agent_id, prompts).await;
-            }
-            SyncFrame::Error { failure } => {
-                *lock(&state.pending) = None;
-                // A replaced daemon module says goodbye with `stream_gone`:
-                // the conversation is intact on its disk, and the successor
-                // serves it. Ask for the reopen now, from the version this
-                // copy holds — waiting for the stream to end would wait on a
-                // reader the aborted instance can no longer end.
-                if failure.code == "stream_gone" {
-                    state.request_resync_because("the daemon module was replaced");
-                }
-                state.agent_stream_broke(agent_id, ApiError::from(failure));
-            }
-        }
-    }
-
-    async fn apply_landed(
-        state: Arc<State>,
-        agent_id: &str,
-        landed: Result<loro::VersionVector, ApiError>,
-        prompts: &Prompts,
-    ) {
-        match landed {
-            Ok(landed) => state
-                .server_vv
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get_or_insert_with(loro::VersionVector::new)
-                .merge(&landed),
-            Err(err) => {
-                state.update_would_not_apply(agent_id, err);
-                return;
-            }
-        }
-        state.set_error(|e| &mut e.agent, None);
-        state.land(agent_id, prompts);
-    }
-
-    /// The conversation was replaced under the screen, or opened on it:
-    /// every half of it is news.
-    fn publish_whole(&self, agent_id: &str) {
-        if !self.listening(agent_id) {
-            return;
-        }
-        self.deliver(ConversationMove::Whole);
-    }
-
-    fn publish_moved(&self, agent_id: &str, listing: Option<usize>, changed: Vec<usize>) {
-        if !self.listening(agent_id) {
-            return;
-        }
-        self.deliver(ConversationMove::Rows(RowsMove {
-            listing: listing.map(|listing| listing as u64),
-            changed: changed.into_iter().map(|at| at as u64).collect(),
-        }));
-    }
-
-    fn publish_live(&self, agent_id: &str) {
-        if !self.listening(agent_id) {
-            return;
-        }
-        let stamp = self
-            .history
-            .borrow()
-            .as_ref()
-            .map(|replica| replica.live_stamp())
-            .unwrap_or_default();
-        {
-            let mut sent = lock(&self.sent);
-            if sent.live_stamp.as_deref() == Some(stamp.as_str()) {
-                return;
-            }
-            sent.live_stamp = Some(stamp);
-        }
-        self.deliver(ConversationMove::Live);
-    }
-
-    fn listening(&self, agent_id: &str) -> bool {
-        lock(&self.selected).as_deref() == Some(agent_id)
-    }
-
-    fn deliver(&self, moved: ConversationMove) -> bool {
-        let delivered = self.moves.send(moved).is_ok();
-        if !delivered {
-            *lock(&self.sent) = Sent::default();
-        }
-        delivered
-    }
-
-    fn agent_stream_broke(&self, agent_id: &str, err: ApiError) {
-        if lock(&self.selected).as_deref() == Some(agent_id) {
-            self.set_error(|e| &mut e.agent, Some(err.failure()));
-        }
-    }
-
-    fn request_resync_because(&self, why: &'static str) {
-        if std::env::var_os("RIDE_RESYNC_LOG").is_some() {
-            eprintln!("resync: {why}");
-        }
-        self.request_resync();
-    }
-
-    /// What an update that arrived whole and would not apply leaves behind:
-    /// nothing, and a read of the whole conversation.
-    ///
-    /// The copy this client holds would not take what the daemon sent, so the
-    /// version it names is one the daemon cannot aim from — a copy that wrote
-    /// past it, or a history rewritten under it — and asking from that version
-    /// again leaves the same gap and fails the same way, round after round.
-    /// The version goes, and whatever part of an update was being assembled
-    /// with it: the next read is the whole conversation, which the copy takes
-    /// as its own.
-    ///
-    /// The other resync — a large update that broke while it arrived — keeps
-    /// both, and is what `resume_at` and `server_vv` are for.
-    fn update_would_not_apply(&self, agent_id: &str, err: ApiError) {
-        self.agent_stream_broke(agent_id, err);
-        *lock(&self.pending) = None;
-        self.forget_server_vv();
-        self.request_resync_because("an update would not apply");
-    }
-
-    /// Where a resume should pick up: the update this reader is in the middle
-    /// of, and the byte it got to. None when it is not mid-update.
-    fn resume_at(&self) -> Option<(String, usize)> {
-        lock(&self.pending)
-            .as_ref()
-            .map(|held| (held.id.clone(), held.bytes.len()))
-    }
-
-    fn request_resync(&self) {
-        self.resync
-            .send_modify(|round| *round = round.wrapping_add(1));
-    }
-
     fn set_error(&self, slot: Slot, error: Option<Failure>) {
         self.errors.send_if_modified(|errors| {
             let current = slot(errors);
@@ -734,48 +480,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 struct Followed {
     agents: Agents,
-    prompts: Prompts,
 }
 
 async fn follow(
     state: Arc<State>,
     domains: Followed,
-    mut selected: mpsc::UnboundedReceiver<Option<String>>,
+    mut events: mpsc::UnboundedReceiver<PersistEvent>,
 ) {
     let mut changes = domains.agents.changes();
     let mut model_lists = domains.agents.watch_models();
-    let mut watched: Option<(String, SseStream<SyncFrame>)> = None;
-    // Whether the open stream was refused: its trailing frames are the old
-    // conversation's, dropped until the next stream opens.
-    let mut refused = false;
-    let mut resync = state.resync.subscribe();
-    let prompts = domains.prompts.clone();
-    let (written, mut writes) = mpsc::unbounded_channel::<String>();
-    prompts.watch_writes(written);
     loop {
         tokio::select! {
-            Some(agent_id) = selected.recv() => {
-                let unchanged = match (&watched, &agent_id) {
-                    (Some((id, _)), Some(new)) => id == new,
-                    (None, None) => true,
-                    _ => false,
-                };
-                if !unchanged {
-                    *lock(&state.pending) = None;
-                    refused = false;
-                    // The first open is a resume like any other: a 50 MB
-                    // snapshot that breaks mid-flight is picked up from the
-                    // byte it got to on the next open, not read whole again.
-                    watched = agent_id.map(|id| {
-                        let steps = domains.prompts.events_resumable(
-                            &id,
-                            state.server_vv.clone(),
-                            resume_ask(&state),
-                        );
-                        (id, steps)
-                    });
-                }
-            }
             Some(change) = changes.next() => match change {
                 Ok(change) => state.apply_change(&change),
                 Err(err) => state.set_error(|e| &mut e.agents, Some(err.failure())),
@@ -785,205 +500,80 @@ async fn follow(
                     state.models.send_replace(Some(models));
                 });
             }
-            (agent_id, step) = next_step(&mut watched) => {
-                match step {
-                    Some(Ok(step)) => {
-                        State::apply_step(state.clone(), &agent_id, step, &prompts, &mut refused)
-                            .await;
-                    }
-                    Some(Err(err)) => {
-                        *lock(&state.pending) = None;
-                        state.agent_stream_broke(&agent_id, err);
-                    }
-                    None => {
-                        // The stream ended for good. A retrying ends its
-                        // stream only on a failure no redial mends — an agent
-                        // deleted, a credential refused — so re-subscribing
-                        // here would hear the same answer forever, every half
-                        // second. The error stays on the board for the
-                        // reader; selecting this agent again opens a stream
-                        // anew.
-                        watched = None;
-                        refused = false;
-                    }
-                }
-            }
-            Some(written) = writes.recv() => {
-                // A write of this client's own moved the copy: said before
-                // it is pushed, so the rows it moved are news now.
-                state.land(&written, &prompts);
-                state.push(&written, &prompts).await;
-            }
-            _ = resync.changed() => {
-                // Two failures ask for this, and they ask for different
-                // things. A large update that broke while it arrived — a
-                // slice that would not decode, a gap between slices, an end
-                // that came early — keeps what this reader already assembled
-                // and the version it is catching up from, and asks for the
-                // rest of it: that is what carrying the offset is for, and a
-                // 50 MB opening that broke at 40 MB sends 10. An update that
-                // arrived whole and would not apply has already dropped both
-                // (the copy cannot take that version), so the read that
-                // follows is the whole conversation. Nothing is cleared here:
-                // what a resync starts from is what the failure left, read
-                // where the stream opens — every reopen of this stream asks
-                // from what the reader holds then, not from what it held
-                // when the resync was asked for.
-                refused = false;
-                if let Some((agent_id, _)) = watched.take()
-                    && lock(&state.selected).as_deref() == Some(agent_id.as_str()) {
-                        watched = Some((
-                            agent_id.clone(),
-                            domains.prompts.events_resumable(
-                                &agent_id,
-                                state.server_vv.clone(),
-                                resume_ask(&state),
-                            ),
-                        ));
-                    }
-            },
+            Some(event) = events.recv() => state.heard_event(event).await,
         }
     }
-}
-
-/// What an opening of an agent's stream asks to resume from: what the reader
-/// holds *where the stream opens* — every reopen of the stream, whichever of
-/// its paths opens it, reads the state as it stands then, not as it stood
-/// when the stream was first asked for.
-fn resume_ask(state: &Arc<State>) -> impl Fn() -> Option<(String, usize)> + Send + Sync + 'static {
-    let state = Arc::clone(state);
-    move || state.resume_at()
 }
 
 fn read_row<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-async fn next_step(
-    watched: &mut Option<(String, SseStream<SyncFrame>)>,
-) -> (String, Option<Result<SyncFrame, ApiError>>) {
-    match watched {
-        Some((agent_id, steps)) => (agent_id.clone(), steps.next().await),
-        None => pending().await,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::doc::{Prompt, PromptRecord};
+    use crate::protocol::persist::InboxEntry;
+    use crate::protocol::status::Status;
     use crate::ride::std_provider::types::{ContentBlock, Role};
-    use uuid::Uuid;
 
-    /// A conversation holding one message: the copy a client that opened this
-    /// agent before already has.
-    fn copy_with_a_message() -> Conversation {
-        let record = PromptRecord {
-            id: Uuid::now_v7(),
-            parent_id: None,
-            created_at: chrono::Utc::now(),
-            prompt: Prompt::Provider(crate::ride::std_provider::types::Prompt {
+    fn snapshot_of(agent_id: &str, rows: usize) -> Snapshot {
+        Snapshot {
+            agent_id: agent_id.to_string(),
+            doc_id: 7,
+            row_count: rows,
+            inbox: vec![InboxEntry {
+                id: uuid::Uuid::now_v7(),
                 role: Role::User,
                 content: vec![ContentBlock::Text("hello".into())],
-                extra_json: None,
-            }),
-            input_tokens: None,
-            output_tokens: None,
-            cache_read_tokens: None,
-            cache_write_tokens: None,
-            state: Default::default(),
-            thinking_started_at: None,
-            thinking_ended_at: None,
-        };
-        Conversation::from_records(&[record]).expect("a conversation")
+                sent_at: chrono::Utc::now(),
+                extra: Default::default(),
+                taken: None,
+                notification: false,
+            }],
+            status: Some(Status::Answering),
+        }
     }
 
-    /// The version the stream would be asked from.
-    fn asked_from(state: &State) -> Option<loro::VersionVector> {
-        state
-            .server_vv
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
-    /// The point of the seed: a conversation this client already holds is
-    /// asked for from the version it stands at, so the daemon answers with
-    /// what moved since instead of the whole of it again.
+    /// A move that names no row and no listing is not worth a frame: the
+    /// screen would rebuild nothing from it.
     #[test]
-    fn a_copy_a_client_holds_names_the_version_its_opening_asks_from() {
+    fn a_named_row_move_is_sent_as_the_move_it_is() {
         let state = State::default();
-        let copy = copy_with_a_message();
-        state.seed_server_vv(Some(&copy));
-        let seeded = asked_from(&state).expect("the copy names a version");
-        assert_eq!(seeded, copy.version_now());
-        assert!(
-            !seeded.is_empty(),
-            "a copy holding a message stands past version zero"
-        );
-    }
-
-    /// A conversation this client holds nothing of is asked for whole: it
-    /// knows no version, and a first opening is unchanged by the seed.
-    #[test]
-    fn a_conversation_held_nowhere_is_still_read_whole() {
-        let state = State::default();
-        state.seed_server_vv(None);
-        assert!(
-            asked_from(&state).is_none(),
-            "no copy, no version: the daemon sends it all"
-        );
-    }
-
-    /// The version names the copy of one agent, so a selection that moves
-    /// leaves none behind for the agent it moved to.
-    #[test]
-    fn a_selection_that_moves_forgets_the_version_it_held() {
-        let state = State::default();
-        state.seed_server_vv(Some(&copy_with_a_message()));
-        state.select(Some("another"));
-        assert!(asked_from(&state).is_none(), "another agent, another copy");
-    }
-
-    /// The two failures ask for different things: a large update that broke
-    /// while it arrived asks again from where it got to, and one that arrived
-    /// whole and would not apply is worth nothing to ask from.
-    #[test]
-    fn an_update_that_will_not_apply_is_read_whole_where_a_broken_one_asks_again() {
-        let state = State::default();
-        // A selection, then the copy it found: the order an opening runs in.
         state.select(Some("an-agent"));
-        state.seed_server_vv(Some(&copy_with_a_message()));
-        *lock(&state.pending) = Some(Pending {
-            id: "one".into(),
-            total: 9,
-            bytes: b"half".to_vec(),
-        });
-
-        // A slice that arrived out of the update it belongs to: what the
-        // reader holds and the version it catches up from both stand, or the
-        // rest of a large opening would be lost with it.
-        state.request_resync_because("an update slice arrived out of its update");
-        assert!(
-            asked_from(&state).is_some(),
-            "a broken read keeps the version it catches up from"
-        );
-        assert!(
-            state.resume_at().is_some(),
-            "and the update it is in the middle of"
+        let mut moves = state.moves.subscribe();
+        assert_eq!(
+            moves.try_recv(),
+            Ok(ConversationMove::Whole),
+            "the selection"
         );
 
-        // An update that arrived whole and would not apply: neither is worth
-        // keeping, since the copy cannot take the version it names. It goes,
-        // and the next read is the whole conversation.
-        state.update_would_not_apply("an-agent", ApiError::Other("it would not apply".into()));
+        state.deliver(ConversationMove::Rows(RowsMove {
+            listing: Some(4),
+            changed: vec![3],
+        }));
+        assert!(matches!(
+            moves.try_recv(),
+            Ok(ConversationMove::Rows(rows)) if rows.changed == vec![3] && rows.listing == Some(4)
+        ));
+    }
+
+    /// A selection that moves leaves no conversation for the next agent to
+    /// inherit: a screen applies the whole of whatever it is told next.
+    #[test]
+    fn a_selection_that_moves_drops_the_conversation_it_held() {
+        let state = State::default();
+        state.conversation.send_replace(Some(snapshot_of("one", 3)));
+        *lock(&state.stamp) = Some("3|3|answering".into());
+
+        state.select(Some("two"));
+
         assert!(
-            asked_from(&state).is_none(),
-            "an update that will not apply drops the version"
+            state.conversation.borrow().is_none(),
+            "another agent, another copy"
         );
         assert!(
-            state.resume_at().is_none(),
-            "and the bytes it was assembling"
+            lock(&state.stamp).is_none(),
+            "and nothing to compare against"
         );
     }
 }

@@ -81,13 +81,14 @@ pub async fn ext_state(request: Vec<u8>) -> Result<Vec<u8>, String> {
     let history = agent.history();
     let response = match request {
         ExtStateRequest::Get(key) => ExtStateResponse {
-            value_json: history.ext_get(&key.namespace).map(|v| v.to_string()),
+            value_json: history.ext_get(&key.namespace).await.map(|v| v.to_string()),
         },
         ExtStateRequest::Set(write) => {
             let value: serde_json::Value =
                 serde_json::from_str(&write.value_json).map_err(|e| e.to_string())?;
             history
                 .ext_set(&write.namespace, &value)
+                .await
                 .map_err(|err| err.to_string())?;
             history.persisted().await;
             ExtStateResponse { value_json: None }
@@ -95,6 +96,7 @@ pub async fn ext_state(request: Vec<u8>) -> Result<Vec<u8>, String> {
         ExtStateRequest::Delete(key) => {
             history
                 .ext_delete(&key.namespace)
+                .await
                 .map_err(|err| err.to_string())?;
             history.persisted().await;
             ExtStateResponse { value_json: None }

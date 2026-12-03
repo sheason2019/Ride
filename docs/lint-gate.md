@@ -22,10 +22,10 @@
 | 5 | 漂移的 `wit/deps/*.wit` 拷贝 | pre-commit 内对每个拷贝 `cmp` 它的唯一源 | 列出漂移的拷贝与源，拒 commit |
 | 6 | Dart 的 lint | `flutter analyze --fatal-infos --fatal-warnings` | 打印诊断，拒 commit |
 
-第 2 道覆盖的是**八个** wasm crate，不是一个：`ride-std-agent`、
+第 2 道覆盖的是**九个** wasm crate，不是一个：`ride-std-agent`、
 `ride-std-instructions`、`ride-std-provider`、`ride-std-workspace`、`ride-std-client`、
-`ride-std-dispatch`、`ride-mod-persona`、`ride-mod-sources`。
-前六个 crate 由 `crates/ride-std/bundle.json` 声明为七个模块（派发的 server 与 client 是两个独立模块，共用一个 wasm）；`ride-mod-*` 是可选 bundle。
+`ride-std-dispatch`、`ride-std-persist`、`ride-mod-persona`、`ride-mod-sources`。
+前七个 crate 由 `crates/ride-std/bundle.json` 声明为九个模块（派发与持久化的 server 与 client 各自是两个独立模块，共用一个 wasm）；`ride-mod-*` 是可选 bundle。
 它们都被 `default-members` 排除（只对 wasm32-wasip2 编译），所以 workspace 级的
 `cargo clippy` 看不到它们。
 
@@ -220,7 +220,9 @@ EOF」这个前提已经不成立，结论却仍然成立，因为前提本身�
 
 **引擎客户端有两份。** `crates/ride-ratatui/src/engine/` 和 `crates/ride-flutter/rust/src/engine/` 出自同一个来源：共用的 `ride-std-types` 取消之后（2026-11-27），每个 shell 在自己的 crate 里调 `ride:std-client` 的 `bindgen!`、各带一份客户端。于是取代理的胶水、错误映射、启动和订阅任务、两边共有的方法各有一份，jscpd 为此多报 14 处重复、654 行。这是有意的重复，已接受进基线。两边同步改一块代码，指纹就变了，jscpd 会把它报成新增：确认两边仍然一致之后重新接受，并在提交说明里写明。
 
-**独立 wasm 模块之间的协议边界有两份（`workspace` ↔ `client` / `agent`）。** 共用的 `ride-std-conversation` rlib 取消之后，每个 `ride-std-*` crate 都是零内部 Rust 依赖的独立 wasm 模块：`ride-std-workspace`（`src/doc/`）持有服务端会话文档读写与状态机，`ride-std-client`（`src/protocol/` + `src/client/doc.rs`）只保留客户端只读副本与 wire 类型，`ride-std-agent`（`src/types_ext.rs`）只保留 turn 所需的最小 WIT 辅助。三者通过同一份 Loro 文档 schema、同一套 RPC/HTTP wire DTO 与同一份 `ride:std-provider/types` WIT 记录协作，天然存在 13 处协议/wire 边界拼写重复（`Usage::merge`、`PromptRecord` 字段、`config`/`time_at`/`Status`/`InboxItem` 文档读取、`RideConfig`/`Provider`/`Model`、`Effort`/`ApiType` 名称映射、RPC/Frame/VV/Media wire 编解码，共 283 行）。这是取消共享 rlib 后的有意重复，已接受进基线。
+**独立 wasm 模块之间的协议边界有两份（`workspace` ↔ `persist` ↔ `client` / `agent`）。** 共用的 `ride-std-conversation` rlib 取消之后，每个 `ride-std-*` crate 都是零内部 Rust 依赖的独立 wasm 模块：`ride-std-persist` 持有 Loro 文档与 schema，`ride-std-workspace`（`src/doc/`）持有服务端会话读写与状态机，`ride-std-client`（`src/protocol/`）只保留客户端请求/回复镜像与 wire 类型，`ride-std-agent`（`src/types_ext.rs`）只保留 turn 所需的最小 WIT 辅助。它们通过同一份 Loro 文档 schema、同一套 RPC/HTTP wire DTO 与同一份 `ride:std-provider/types` WIT 记录协作，天然存在协议/wire 边界拼写重复（`PromptRecord` / `Record` 字段、`Status` / `InboxEntry`、`config` / `time_at` 文档读取、`RideConfig` / `Provider` / `Model`、`Effort` / `ApiType` 名称映射、RPC/Frame wire 编解码）。这是取消共享 rlib 后的有意重复，已接受进基线；`ride-std-client/src/client/` 内部自己的重复**不**接受，必须复用一个函数。
+
+`ride-std-persist` 抽出时，`.jscpd-baseline.json` 一并刷新：`ride-std-client` 的 `PromptRecord`、`InboxEntry`、`Prompt` / `Notice` / `Compaction` 与 `Status` 的 serde 形状，现在与 `ride-std-persist/src/types.rs` 的 `Record` / `InboxEntry` / `Prompt` / `Status` 逐字相同——镜像一份 JSON 契约是跨 wasm 模块边界的必然代价，不是可以在 crate 内复用的东西。同一次刷新删掉了 `ride-std-client/src/client/doc.rs`、`replica.rs` 删除后留下的 5 个过期指纹，新增 11 个（`protocol/persist.rs` ↔ `types.rs`、`client/media.rs` ↔ `doc/media.rs` 等镜像对），指纹数 32 → 38。**同一次核对已确认 `crates/ride-std/ride-std-client/src` 单独跑 jscpd 是 0 clone**：client 内部的重复没有一条进基线。
 
 刷新命令（目录清单必须与 `.githooks/pre-commit` 里的一致，否则基线与门禁各说各话）：
 
@@ -232,7 +234,7 @@ jscpd --min-tokens 100 --format rust,dart \
   crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
   crates/ride-std/ride-std-instructions/src \
   crates/ride-modules/*/src crates/ride-std/ride-std-workspace/src \
-  crates/ride-std/ride-std-client/src \
+  crates/ride-std/ride-std-client/src crates/ride-std/ride-std-persist/src \
   crates/ride-ratatui/src crates/ride-cli/src crates/ride-flutter/lib \
   crates/ride-flutter/rust/src
 ```
@@ -443,7 +445,7 @@ sh .githooks/pre-commit
 # 单独跑某一道
 cargo clippy --tests -- -D warnings
 for c in ride-std-agent ride-std-instructions ride-std-provider ride-std-workspace \
-         ride-std-dispatch ride-std-client ride-mod-persona \
+         ride-std-dispatch ride-std-client ride-std-persist ride-mod-persona \
          ride-mod-sources; do
   cargo clippy -p "$c" --target wasm32-wasip2 --tests -- -D warnings
 done
@@ -461,11 +463,12 @@ cargo fmt
 
 `ride-kernel` 没有 `build.rs`（仓库里哪个 crate 都没有），运行时零内嵌 wasm：它从 `<home>/bundles/<name>/code/`
 扫描并挂载已启用的 bundle，所以 `cargo check -p ride-kernel --tests` 不依赖任何 wasm
-产物。构建 8 个 wasm 供集成测试或磁盘安装：
+产物。构建 7 个 `ride-std` wasm 供集成测试或磁盘安装：
 
 ```sh
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
-    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch --target wasm32-wasip2
+    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
+    --target wasm32-wasip2
 cp crates/ride-std/bundle.json target/wasm32-wasip2/release/
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 ```

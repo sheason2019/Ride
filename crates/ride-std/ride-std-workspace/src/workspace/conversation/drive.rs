@@ -69,7 +69,7 @@ pub(crate) async fn drive(
             s.set_run(None);
             s.history.clone()
         };
-        let _ = hist.set_state(&Status::Idle);
+        let _ = hist.set_state(&Status::Idle).await;
         hist.persisted().await;
         let _ = events.send(AgentRuntimeEvent::Status(Status::Idle));
         notify_status(&agent_id, Status::Idle);
@@ -106,14 +106,14 @@ pub(crate) async fn drive(
                 crate::workspace::engine::Entry::new(crate::workspace::engine::Body::Provider(
                     CorePrompt::with_extra(Role::User, content.clone(), extra.clone()),
                 ));
-            let after = hist.last_id();
+            let after = hist.last_id().await;
             let _ = hist.insert(super::prompt::record(&entry, after)).await;
-            let _ = hist.set_state(&Status::Answering);
+            let _ = hist.set_state(&Status::Answering).await;
             // The turn is now a record: the inbox entry it came from can go.
             // Both writes land in one snapshot — a snapshot replaces the file
             // atomically, so a crash leaves the record and the removal both
             // there or both gone, never one without the other.
-            let _ = hist.inbox_remove(&queued.id.to_string());
+            let _ = hist.inbox_remove(&queued.id.to_string()).await;
             hist.persisted().await;
             let _ = events.send(AgentRuntimeEvent::Status(Status::Answering));
             notify_status(&agent_id, Status::Answering);
@@ -233,8 +233,8 @@ async fn settle_outcome(
                 s.set_run(None);
                 s.history.clone()
             };
-            let _ = hist.set_state(&Status::Idle);
-            let _ = hist.reset_recovery_attempts();
+            let _ = hist.set_state(&Status::Idle).await;
+            let _ = hist.reset_recovery_attempts().await;
             hist.persisted().await;
             let _ = events.send(AgentRuntimeEvent::Status(Status::Idle));
             notify_status(agent_id, Status::Idle);
@@ -323,16 +323,15 @@ async fn settle_cancelled(history: &super::History) {
     if let Some(owed) = crate::doc::engine::owed_after_tool_results(&entries, UNANSWERED) {
         let entry =
             crate::workspace::engine::Entry::new(crate::workspace::engine::Body::Provider(owed));
-        let _ = history
-            .insert(super::prompt::record(&entry, history.last_id()))
-            .await;
+        let after = history.last_id().await;
+        let _ = history.insert(super::prompt::record(&entry, after)).await;
     }
     let notice = crate::workspace::engine::Entry::new(crate::workspace::engine::Body::Notice(
         Notice::Interrupted,
     ));
-    let after = history.last_id();
+    let after = history.last_id().await;
     let _ = history.insert(super::prompt::record(&notice, after)).await;
-    let _ = history.set_state(&Status::Interrupted);
+    let _ = history.set_state(&Status::Interrupted).await;
     history.persisted().await;
 }
 
@@ -373,7 +372,7 @@ async fn compact_history(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .set_compacting(true);
-    let _ = hist.set_state(&Status::Compacting);
+    let _ = hist.set_state(&Status::Compacting).await;
     hist.persisted().await;
     let _ = events.send(AgentRuntimeEvent::Status(Status::Compacting));
     notify_status(agent_id, Status::Compacting);
@@ -442,7 +441,7 @@ async fn settle_nothing_to_compact(
             .history
             .clone()
     };
-    let _ = hist.set_state(&Status::Idle);
+    let _ = hist.set_state(&Status::Idle).await;
     hist.persisted().await;
     let _ = events.send(AgentRuntimeEvent::Status(Status::Idle));
     notify_status(agent_id, Status::Idle);
@@ -538,10 +537,11 @@ async fn settle_compacted(
     }));
     entry.usage = (!usage.is_empty()).then_some(usage);
     // Append, never rewrite: the summary is a new head.
-    let _ = hist.insert(prompt::record(&entry, hist.last_id())).await;
-    let _ = hist.persisted().await;
-    let _ = hist.set_state(&Status::Idle);
-    let _ = hist.reset_recovery_attempts();
+    let after = hist.last_id().await;
+    let _ = hist.insert(prompt::record(&entry, after)).await;
+    hist.persisted().await;
+    let _ = hist.set_state(&Status::Idle).await;
+    let _ = hist.reset_recovery_attempts().await;
     // The window is no longer full: a count from before the fold would say it
     // still is until the next round starts.
     if let Some(host) = crate::onion::agent_host_for(agent_id) {
@@ -576,14 +576,14 @@ async fn settle_failed(
         s.set_run(None);
         s.history.clone()
     };
-    let after = hist.last_id();
+    let after = hist.last_id().await;
     let notice = crate::workspace::engine::Entry::new(crate::workspace::engine::Body::Notice(
         crate::workspace::engine::Notice::Failed {
             message: message.clone(),
         },
     ));
     let _ = hist.insert(super::prompt::record(&notice, after)).await;
-    let _ = hist.set_state(&Status::Failed(message.clone()));
+    let _ = hist.set_state(&Status::Failed(message.clone())).await;
     hist.persisted().await;
     let _ = events.send(AgentRuntimeEvent::Status(Status::Failed(message.clone())));
     notify_status(agent_id, Status::Failed(message));

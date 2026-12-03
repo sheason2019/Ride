@@ -40,7 +40,7 @@ impl Ride {
             let Ok(Some(home)) = self.store.agent_home(&row.id).await else {
                 continue;
             };
-            if !History::needs_recovery_on_disk(&home) {
+            if !History::needs_recovery_on_disk(&home).await {
                 continue;
             }
             if let Err(err) = self.agent(&row.id).await {
@@ -114,6 +114,14 @@ impl Ride {
     /// for the asking — it opens when someone comes for it.
     pub async fn opened(&self) -> Vec<Arc<AgentRuntime>> {
         self.runtimes.lock().await.values().cloned().collect()
+    }
+
+    /// Agent `id` if a runtime of it already stands: what the persistence
+    /// module's events are answered with. An agent nobody opened is not opened
+    /// here — its conversation has no run to settle and no queue to hand a turn
+    /// to, and waking it would spend a snapshot for nothing.
+    pub(crate) async fn opened_agent(&self, id: &str) -> Option<Arc<AgentRuntime>> {
+        self.runtimes.lock().await.get(id).cloned()
     }
 
     pub async fn agent_record(&self, id: &str) -> Result<agents::Model, RideError> {
@@ -191,6 +199,12 @@ impl Ride {
         let removed: Vec<_> = family.iter().filter_map(|id| runtimes.remove(id)).collect();
         for runtime in &removed {
             runtime.stop().await;
+        }
+        // The document is released with the runtime, before its directory
+        // goes: a writer still holding the file the delete removes is how a
+        // deleted agent's snapshot grows back.
+        for runtime in &removed {
+            runtime.history().close().await;
         }
         for id in &family {
             self.remove_agent_files(id).await;
@@ -381,7 +395,10 @@ impl Ride {
                 agent_id: id,
                 name: record.map(|row| row.name.clone()).unwrap_or_default(),
                 description: record.and_then(|row| row.description.clone()),
-                status: live.map(|agent| agent.status()).unwrap_or(Status::Idle),
+                status: match live {
+                    Some(agent) => agent.status().await,
+                    None => Status::Idle,
+                },
                 seen_at: match live {
                     Some(agent) => agent.last_active().await.ok().flatten(),
                     None => record
@@ -449,6 +466,7 @@ impl Ride {
         agent
             .history()
             .record_by_id(id)
+            .await
             .map(|record| crate::doc::prompt::entry(&record))
             .ok_or(RideError::UnknownRecord {
                 agent_id: agent_id.to_string(),
@@ -468,8 +486,8 @@ impl Ride {
         let history = agent.history();
         let needle = query.to_lowercase();
         let mut hits = Vec::new();
-        for at in 0..history.row_count() {
-            let Some(record) = history.record_at(at) else {
+        for at in 0..history.row_count().await {
+            let Some(record) = history.record_at(at).await else {
                 continue;
             };
             let entry = crate::doc::prompt::entry(&record);
@@ -498,7 +516,7 @@ impl Ride {
     ) -> Finish {
         let ended = wait_for_item(updates, item).await;
         let answer = if matches!(ended, Ok(Ending::Idle)) {
-            last_answer(agent.history())
+            last_answer(agent.history()).await
         } else {
             None
         };
@@ -522,11 +540,11 @@ impl Ride {
 /// The answer a settled turn ended on, read backwards from the end of the
 /// conversation and stopping at the turn's own prompt or a compaction — so an
 /// earlier turn's answer is never relayed again. Moved from `sources/stdio.rs`.
-fn last_answer(history: &History) -> Option<String> {
-    let mut at = history.row_count();
+async fn last_answer(history: &History) -> Option<String> {
+    let mut at = history.row_count().await;
     while at > 0 {
         at -= 1;
-        let record = history.record_at(at)?;
+        let record = history.record_at(at).await?;
         match &record.prompt {
             Prompt::Provider(prompt) if prompt.role == Role::Assistant => {
                 if record.state != State::Done {

@@ -7,7 +7,9 @@ use crate::client::session::Session;
 use crate::client::session::SseStream;
 use crate::protocol::config::{RideConfig, RideConfigPatch, SettingsFile};
 use crate::protocol::wire::{Kept, content_path, media_route};
+use crate::ride::std_provider::types::ImageSource;
 use crate::view::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
+use base64::Engine;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -156,5 +158,24 @@ impl Media {
         let remote = media_route(context, relative);
         self.session.download(&remote, &kept).await?;
         Ok(kept)
+    }
+
+    /// The reference `source` becomes once its bytes are kept: none for one
+    /// that is a reference already, or whose bytes cannot be read or written.
+    ///
+    /// The bytes go to the daemon, which keeps them under the agent's media
+    /// directory: the conversation names them, and every side that reads the
+    /// name reads them from there.
+    pub(crate) async fn keep(&self, scope: &str, source: &ImageSource) -> Option<ImageSource> {
+        let ImageSource::Base64(image) = source else {
+            return None;
+        };
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(image.data.as_bytes())
+            .ok()?;
+        let relative = content_path(&bytes);
+        let route = media_route(scope, &relative);
+        self.session.post_bytes::<Kept>(&route, bytes).await.ok()?;
+        Some(ImageSource::Url(format!("asset:{relative}")))
     }
 }

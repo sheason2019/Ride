@@ -32,6 +32,12 @@ pub enum RideError {
     #[error("agent `{id}` has no model")]
     NoModel { id: String },
 
+    /// A refusal the persistence module gave, kept with the code it came
+    /// with: a screen switches on that code, so the vocabulary crosses the
+    /// bus instead of being flattened here.
+    #[error("{message}")]
+    Persist { code: String, message: String },
+
     #[error("record `{id}` is not in agent `{agent_id}`'s history")]
     UnknownRecord { agent_id: String, id: Uuid },
 
@@ -53,7 +59,7 @@ impl From<&RideError> for crate::doc::wire::Failure {
     }
 }
 
-fn failure_code(err: &RideError) -> &'static str {
+fn failure_code(err: &RideError) -> &str {
     match err {
         RideError::Agent(crate::doc::engine::AgentError::Busy) => "agent_busy",
         RideError::Agent(_) => "agent",
@@ -65,6 +71,7 @@ fn failure_code(err: &RideError) -> &'static str {
         RideError::AgentNameTaken { .. } => "agent_name_taken",
         RideError::UnknownModel { .. } => "unknown_model",
         RideError::NoModel { .. } => "no_model",
+        RideError::Persist { code, .. } => code,
         RideError::UnknownRecord { .. } => "unknown_record",
         RideError::UnknownCommand { .. } => "unknown_command",
         RideError::Usage { .. } => "usage",
@@ -74,6 +81,11 @@ fn failure_code(err: &RideError) -> &'static str {
 
 fn status_code(err: &RideError) -> u16 {
     match err {
+        RideError::Persist { code, .. } => match code.as_str() {
+            "unknown_agent" | "unknown_record" => 404,
+            "unopened" | "invalid_request" => 409,
+            _ => 500,
+        },
         RideError::UnknownAgent { .. }
         | RideError::UnknownModel { .. }
         | RideError::UnknownRecord { .. }

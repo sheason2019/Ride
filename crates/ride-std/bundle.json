@@ -31,6 +31,25 @@
       ]
     },
     {
+      "name": "ride-std-persist-server",
+      "target": "kernel",
+      "wasm": "ride_std_persist.wasm",
+      "phase": "core",
+      "emits": [
+        "ride:kernel/sys@0.1.0",
+        "ride:kernel/ride-network-host@0.1.0"
+      ],
+      "accepts": [
+        "ride:kernel/ride-network-guest@0.1.0",
+        "ride:kernel/ride-module-guest@0.1.0"
+      ],
+      "listens": [
+        "ride-std::persist::server",
+        "agent-events",
+        "link-gone"
+      ]
+    },
+    {
       "name": "ride-std-workspace",
       "target": "kernel",
       "wasm": "ride_std_workspace.wasm",
@@ -46,10 +65,11 @@
       "listens": [
         "models",
         "agents",
-        "agent-events",
         "rpc",
         "link-gone",
         "link-error",
+        "ride-std::persist::agent-home",
+        "ride-std::persist::event",
         "ride-std::workspace::tool-output",
         "ride-std::workspace::agent-event",
         "ride-std::core::tool-result",
@@ -57,6 +77,27 @@
         "ride-std::core::ext-config",
         "ride-std::core::agent-ops",
         "ride-std::ext::tool-execute"
+      ]
+    },
+    {
+      "name": "ride-std-persist-client",
+      "target": "client",
+      "wasm": "ride_std_persist.wasm",
+      "phase": "core",
+      "emits": [
+        "ride:kernel/sys@0.1.0",
+        "ride:kernel/ride-network-host@0.1.0"
+      ],
+      "accepts": [
+        "ride:kernel/ride-network-guest@0.1.0",
+        "ride:kernel/ride-module-guest@0.1.0"
+      ],
+      "listens": [
+        "ride-std::persist::client",
+        "agent-events",
+        "link-up",
+        "link-gone",
+        "link-error"
       ]
     },
     {
@@ -77,11 +118,11 @@
       "listens": [
         "models",
         "agents",
-        "agent-events",
         "rpc",
         "link-gone",
         "link-error",
-        "link-up"
+        "link-up",
+        "ride-std::persist::event"
       ]
     },
     {

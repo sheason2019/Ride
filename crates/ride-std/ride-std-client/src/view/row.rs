@@ -12,9 +12,7 @@ use serde_json::Value;
 pub use super::markdown::MediaStat;
 use super::markdown::{file_name, media_kind, media_path, place_markdown};
 
-use crate::client::doc::{
-    InboxEntry, InboxItem, Notice, Prompt as WorkspacePrompt, PromptRecord, State,
-};
+use crate::protocol::persist::{InboxEntry, Notice, Prompt as WorkspacePrompt, Record, State};
 use crate::ride::std_provider::types::{
     ContentBlock, ImageSource, Role as CoreRole, ToolDisplayStyle as CoreDisplayStyle, ToolResult,
     ToolResultBlock,
@@ -65,18 +63,11 @@ pub fn inbox_draft(entry: &InboxEntry) -> MessageDraft {
     draft_of(&entry.content)
 }
 
-/// The draft a take-back puts back in the composer.
-pub fn take_back_draft(item: &InboxItem) -> MessageDraft {
-    match item {
-        InboxItem::Prompt(content) => draft_of(content),
-    }
-}
-
 /// Shapes one row from the record's typed prompt and the results its calls
 /// returned. Nothing here serializes a prompt to guess what it said: the
 /// document's own enums are the answer.
 pub fn row(
-    record: &PromptRecord,
+    record: &Record,
     answers: &HashMap<String, &ToolResult>,
     index: usize,
     len: usize,
@@ -482,7 +473,7 @@ pub fn answers<'a>(
 }
 
 /// Every tool result a record's content carries.
-pub(crate) fn record_results(records: &[PromptRecord]) -> Vec<&ToolResult> {
+pub(crate) fn record_results(records: &[Record]) -> Vec<&ToolResult> {
     let mut results = Vec::new();
     for result in records {
         if let WorkspacePrompt::Provider(prompt) = &result.prompt {
@@ -497,7 +488,7 @@ pub(crate) fn record_results(records: &[PromptRecord]) -> Vec<&ToolResult> {
 }
 
 /// Who sent a record: its card, and whether it is a sub-agent's report.
-fn sender(record: &PromptRecord) -> Option<(SenderView, bool)> {
+fn sender(record: &Record) -> Option<(SenderView, bool)> {
     let extra = record.extra();
     let source = extra.get("source").and_then(Value::as_str)?.trim();
     if source.is_empty() || source == "user" {
@@ -518,7 +509,7 @@ fn sender(record: &PromptRecord) -> Option<(SenderView, bool)> {
 
 /// Every `asset:<path>` a record names, in its text, its images and its tool
 /// results.
-pub(crate) fn media_paths(records: &[PromptRecord]) -> Vec<String> {
+pub(crate) fn media_paths(records: &[Record]) -> Vec<String> {
     let mut paths = std::collections::HashSet::new();
     for record in records {
         if let WorkspacePrompt::Provider(prompt) = &record.prompt {
@@ -586,8 +577,8 @@ mod tests {
     use crate::protocol::types_ext::Extra;
     use crate::ride::std_provider::types::Prompt as CorePrompt;
 
-    fn record_with(extra: Extra) -> PromptRecord {
-        PromptRecord {
+    fn record_with(extra: Extra) -> Record {
+        Record {
             id: uuid::Uuid::now_v7(),
             parent_id: None,
             created_at: Utc::now(),

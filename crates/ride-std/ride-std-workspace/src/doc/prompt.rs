@@ -72,7 +72,6 @@ pub fn compacts(record: &model::prompts::Model) -> bool {
 mod tests {
     use super::*;
     use crate::doc::State as RecordState;
-    use crate::doc::conversation::Conversation;
     use crate::doc::store::model::prompts;
     use crate::ride::std_provider::types::{ContentBlock, Prompt as CorePrompt, Role};
     use chrono::Utc;
@@ -176,22 +175,5 @@ mod tests {
         ];
         let once = context_slice(&chain);
         assert_eq!(context_slice(&once), once);
-    }
-
-    #[test]
-    fn a_snapshot_roundtrip_keeps_the_tail_anchor() {
-        let chain = vec![
-            message(0, Role::User),
-            message(1, Role::Assistant),
-            summary(2, Some(1)),
-        ];
-        let conversation = Conversation::from_records(&chain).expect("a conversation");
-        let snapshot = conversation.snapshot().expect("a snapshot");
-        let reopened = Conversation::open_snapshot(&snapshot).expect("the snapshot opens");
-        let entries = reopened.entries();
-        let Prompt::Compaction(compaction) = &entries[2].prompt else {
-            panic!("the third record is the summary");
-        };
-        assert_eq!(compaction.kept_from, Some(Uuid::from_u128(1)));
     }
 }

@@ -1,7 +1,8 @@
 //! The ride client wasm module: the daemon client a screen drives through the
-//! native `ride:std-client/{view,session,api}` contract. It owns the replica
-//! of the conversation, the slash catalog, the display formatting and the
-//! session streams; it keeps no host paths and speaks no JSON slice channel.
+//! native `ride:std-client/{view,session,api}` contract. It owns the rows it
+//! reads of the conversation through the persistence module, the slash
+//! catalog, the display formatting and the session streams; it keeps no host
+//! paths and speaks no JSON slice channel.
 
 pub mod client;
 pub mod network;

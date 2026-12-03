@@ -1,13 +1,14 @@
-//! Workspace inbox operations and Loro update import.
+//! The conversation's inbox: the turns waiting to be taken in, their marks,
+//! and the removal that carries a taken turn out of the document.
 
 use super::*;
-use crate::doc::error::RideError;
 use crate::ride::std_provider::types::Role;
+use crate::types::InboxEntry;
 use chrono::{DateTime, Utc};
 use loro::{Container, ExportMode, LoroDoc, LoroMap};
 
 impl Conversation {
-    pub fn inbox_remove(&self, id: &str) -> Result<bool, RideError> {
+    pub fn inbox_remove(&self, id: &str) -> Result<bool, String> {
         let Some(at) = self.inbox_position(id) else {
             return Ok(false);
         };
@@ -16,7 +17,7 @@ impl Conversation {
         Ok(true)
     }
 
-    pub fn inbox_append(&self, entry: &InboxEntry) -> Result<Vec<u8>, RideError> {
+    pub fn inbox_append(&self, entry: &InboxEntry) -> Result<Vec<u8>, String> {
         let before = self.doc.state_vv();
         let map = self
             .doc
@@ -27,10 +28,10 @@ impl Conversation {
         self.doc.commit();
         self.doc
             .export(ExportMode::updates(&before))
-            .map_err(|err| RideError::Corrupt(format!("inbox update: {err}")))
+            .map_err(|err| format!("inbox update: {err}"))
     }
 
-    pub fn inbox_mark_taken(&self, id: &str, at: DateTime<Utc>) -> Result<bool, RideError> {
+    pub fn inbox_mark_taken(&self, id: &str, at: DateTime<Utc>) -> Result<bool, String> {
         let Some(position) = self.inbox_position(id) else {
             return Ok(false);
         };
@@ -47,7 +48,9 @@ impl Conversation {
         Ok(true)
     }
 
-    pub fn inbox_release_taken(&self) -> Result<(), RideError> {
+    /// Clears every taken mark: what a boot does so a turn that was taken in
+    /// but never recorded waits again rather than vanishing with the mark.
+    pub fn inbox_release_taken(&self) -> Result<(), String> {
         let list = self.doc.get_list(INBOX);
         let mut released = false;
         for at in 0..list.len() {
@@ -72,19 +75,35 @@ impl Conversation {
         inbox_position_of(&self.doc, id)
     }
 
-    pub fn apply(&self, update: &[u8]) -> Result<loro::VersionVector, RideError> {
-        let landed = self.doc.import(update).map_err(corrupt)?;
-        let mut vv = loro::VersionVector::new();
-        for (peer, (_start, end)) in landed.success.iter() {
-            vv.insert(*peer, *end);
-        }
-        Ok(vv)
+    /// Takes the newest entry out of the inbox and answers it: what a client's
+    /// take-back does.
+    pub fn inbox_take(&self) -> Result<Option<InboxEntry>, String> {
+        let list = self.doc.get_list(INBOX);
+        let last = list.len().checked_sub(1);
+        let Some(last) = last else {
+            return Ok(None);
+        };
+        let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = list.get(last) else {
+            return Ok(None);
+        };
+        let Some(entry) = inbox_at(&entry) else {
+            return Ok(None);
+        };
+        list.delete(last, 1).map_err(corrupt)?;
+        self.doc.commit();
+        Ok(Some(entry))
     }
 
     pub fn inbox(&self) -> Vec<InboxEntry> {
         inbox_of(&self.doc)
     }
 
+    pub fn inbox_count(&self) -> usize {
+        self.doc.get_list(INBOX).len()
+    }
+
+    /// Whether a turn waits to be taken in: the one thing a pass over
+    /// conversations wakes on.
     pub fn inbox_has_waiting(&self) -> bool {
         let list = self.doc.get_list(INBOX);
         (0..list.len()).any(|at| {
@@ -99,7 +118,7 @@ impl Conversation {
     }
 }
 
-pub fn inbox_at(map: &LoroMap) -> Option<InboxEntry> {
+fn inbox_at(map: &LoroMap) -> Option<InboxEntry> {
     Some(InboxEntry {
         id: uuid_at(map, "id")?,
         role: role_of(map).unwrap_or(Role::User),
@@ -114,7 +133,7 @@ pub fn inbox_at(map: &LoroMap) -> Option<InboxEntry> {
     })
 }
 
-pub fn inbox_of(doc: &LoroDoc) -> Vec<InboxEntry> {
+fn inbox_of(doc: &LoroDoc) -> Vec<InboxEntry> {
     let list = doc.get_list(INBOX);
     (0..list.len())
         .filter_map(|at| match list.get(at) {
@@ -124,7 +143,7 @@ pub fn inbox_of(doc: &LoroDoc) -> Vec<InboxEntry> {
         .collect()
 }
 
-pub fn inbox_position_of(doc: &LoroDoc, id: &str) -> Option<usize> {
+fn inbox_position_of(doc: &LoroDoc, id: &str) -> Option<usize> {
     let list = doc.get_list(INBOX);
     (0..list.len()).position(|at| {
         matches!(
@@ -133,4 +152,43 @@ pub fn inbox_position_of(doc: &LoroDoc, id: &str) -> Option<usize> {
                 if inbox_at(&map).is_some_and(|entry| entry.id.to_string() == id)
         )
     })
+}
+
+fn role_of(map: &LoroMap) -> Option<Role> {
+    match string_at(map, "role")?.as_str() {
+        "user" => Some(Role::User),
+        "tool_result" => Some(Role::ToolResult),
+        "assistant" => Some(Role::Assistant),
+        "system" => Some(Role::System),
+        _ => None,
+    }
+}
+
+pub(crate) fn write_inbox(map: &LoroMap, entry: &InboxEntry) -> Result<(), String> {
+    map.insert("id", entry.id.to_string().as_str())
+        .map_err(corrupt)?;
+    map.insert("role", role_name(entry.role)).map_err(corrupt)?;
+    map.insert("sent_at", entry.sent_at.to_rfc3339())
+        .map_err(corrupt)?;
+    match entry.taken {
+        Some(at) => map.insert("taken", at.to_rfc3339()).map_err(corrupt)?,
+        None => {
+            map.delete("taken").map_err(corrupt)?;
+        }
+    };
+    if entry.notification {
+        map.insert("notification", true).map_err(corrupt)?;
+    } else {
+        map.delete("notification").map_err(corrupt)?;
+    }
+    if entry.extra.is_empty() {
+        map.delete("extra").map_err(corrupt)?;
+    } else {
+        put_data(
+            map,
+            "extra",
+            &serde_json::to_value(&entry.extra).unwrap_or(serde_json::Value::Null),
+        )?;
+    }
+    put_blocks(map, &entry.content)
 }
