@@ -73,6 +73,12 @@ pub(crate) async fn init() -> Result<(), String> {
         recover_interrupted(&agents).await;
         remember_boot(&connect_id);
     }
+    // The rebuild window ends with this `init`, whatever it found: later lazy
+    // opens by this instance settle the runs the predecessor left, which is
+    // exactly what a hot swap's replacement exists to do. A window left open
+    // would make every open from here on a reader's, and no turn would ever be
+    // recovered again.
+    REOPENING.store(false, Ordering::Release);
     // What the workspace is told when an agent moves, on the channel it
     // listens to. Every status and config change lands in `agents.changes`, and
     // this is the one place that turns one into a listing update.

@@ -107,27 +107,23 @@ async fn profile_get(
 /// than three.
 async fn profile_set(op: AgentProfileSetOp) -> Result<(), String> {
     let profile: Value = serde_json::from_str(&op.profile_json).map_err(fail)?;
-    // A data URL's bytes are written by the module that owns the media; a bare
-    // `asset:` handle is checked to still name a file this owner holds. Either
-    // way the avatar and the rest of the profile land in one write.
-    let avatar_data_url = op
-        .avatar_image
-        .as_ref()
-        .filter(|handle| handle.starts_with("data:"))
-        .cloned();
-    let avatar = match avatar_data_url.is_some() {
-        true => None,
-        false => op
-            .avatar_image
-            .as_ref()
-            .filter(|handle| handle.starts_with("asset:"))
-            .cloned()
-            .map(Some)
-            .or_else(|| {
-                profile
-                    .get("avatar")
-                    .map(|value| value.as_str().map(str::to_string))
-            }),
+    // A data URL's bytes are written by the module that owns the media; an
+    // `asset:` handle is checked by that module to still name a file this owner
+    // holds. Either way the avatar and the rest of the profile land in one
+    // write. A handle naming neither is refused, not silently dropped: a guest
+    // that sends one has a bug, and a picture that vanishes without a word is
+    // the worst way to learn it.
+    let (avatar_data_url, avatar) = match op.avatar_image.as_deref() {
+        Some(handle) => {
+            let picked = AvatarHandle::classify(handle)?;
+            (picked.data_url, picked.avatar)
+        }
+        None => (
+            None,
+            profile
+                .get("avatar")
+                .map(|value| value.as_str().map(str::to_string)),
+        ),
     };
     let name = profile
         .get("name")
@@ -149,4 +145,70 @@ async fn profile_set(op: AgentProfileSetOp) -> Result<(), String> {
     .await
     .map_err(fail)?;
     Ok(())
+}
+
+/// An avatar a guest asked to store, sorted into the two shapes the agent
+/// module accepts: bytes to write, or a handle to verify. A scheme neither
+/// names is refused.
+#[derive(Debug, PartialEq, Eq)]
+struct AvatarHandle {
+    data_url: Option<String>,
+    avatar: Option<Option<String>>,
+}
+
+impl AvatarHandle {
+    fn classify(handle: &str) -> Result<Self, String> {
+        if handle.starts_with("data:") {
+            return Ok(Self {
+                data_url: Some(handle.to_string()),
+                avatar: None,
+            });
+        }
+        if handle.starts_with("asset:") {
+            return Ok(Self {
+                data_url: None,
+                avatar: Some(Some(handle.to_string())),
+            });
+        }
+        Err("avatar must be a data URL or an `asset:<path>` handle".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_data_url_is_bytes_to_store() {
+        let picked = AvatarHandle::classify("data:image/png;base64,AAAA").expect("a data URL");
+        assert_eq!(
+            picked.data_url.as_deref(),
+            Some("data:image/png;base64,AAAA")
+        );
+        assert_eq!(picked.avatar, None, "nothing is named until the bytes land");
+    }
+
+    #[test]
+    fn an_asset_handle_is_named_on_the_row() {
+        let picked = AvatarHandle::classify("asset:avatars/x.png").expect("an asset handle");
+        assert_eq!(picked.data_url, None, "there are no bytes to write");
+        assert_eq!(
+            picked.avatar,
+            Some(Some("asset:avatars/x.png".to_string())),
+            "the handle is the value the row takes"
+        );
+    }
+
+    /// A guest that sends a URL or garbage is told, rather than having its
+    /// avatar silently dropped.
+    #[test]
+    fn any_other_scheme_is_refused() {
+        for bad in ["http://example.com/a.png", "avatars/x.png", "", "file:/a"] {
+            let error = AvatarHandle::classify(bad).expect_err("a foreign scheme is refused");
+            assert!(
+                error.contains("data URL") && error.contains("asset:"),
+                "the refusal names both shapes: {error}"
+            );
+        }
+    }
 }

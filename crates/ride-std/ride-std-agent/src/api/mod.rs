@@ -151,19 +151,9 @@ pub(crate) enum Reply {
     View(Box<AgentView>),
     Entries(Vec<crate::engine::Entry>),
     Entry(Box<crate::engine::Entry>),
-    ItemId {
-        item_id: Uuid,
-    },
-    Path {
-        path: String,
-    },
-    ValueJson {
-        value_json: Option<String>,
-    },
-    /// Whether an interrupt found a run to stop.
-    Interrupted {
-        running: bool,
-    },
+    ItemId { item_id: Uuid },
+    Path { path: String },
+    ValueJson { value_json: Option<String> },
     Done {},
 }
 

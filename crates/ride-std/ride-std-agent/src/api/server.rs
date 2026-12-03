@@ -377,10 +377,18 @@ async fn put(
         .await
         .map_err(|err| ApiFailure::from_store(&err))?;
     // The avatar first: a data URL is written to the owner's media before the
-    // row names it, so a row never points at bytes that never landed.
+    // row names it, and a handle already externalised is read back to prove it
+    // names a file this owner holds — so a row never points at bytes that are
+    // not there.
     let avatar = match put.avatar_data_url {
         Some(data_url) => Some(Some(store_avatar(agents, id, &data_url).await?)),
-        None => put.avatar,
+        None => match put.avatar {
+            Some(Some(handle)) if handle.starts_with("asset:") => {
+                check_asset(agents, id, &handle).await?;
+                Some(Some(handle))
+            }
+            other => other,
+        },
     };
     // A rename is a naming decision: the look for a free name and the write are
     // one, so two renames cannot both take the same word.
@@ -460,6 +468,10 @@ async fn config_change(
     if model.is_none() && effort.is_none() {
         return Ok(None);
     }
+    // A model and its effort are checked against the provider table, and a
+    // swap's replacement holds none until it asks: the first `Put` after a hot
+    // swap would otherwise refuse a model the config does hold.
+    crate::state::ensure_providers().await;
     let held = runtime
         .record()
         .await
@@ -488,6 +500,34 @@ async fn config_change(
     Ok(Some((next_model, next_effort)))
 }
 
+/// Reads `handle` back under the owner `id`'s media, so an avatar the row is
+/// about to name is one that exists. A handle that names nothing is refused
+/// rather than written: a broken picture a screen cannot load is worse than a
+/// clear refusal at the write that asked for it.
+async fn check_asset(
+    agents: &std::sync::Arc<crate::agents::Agents>,
+    id: &str,
+    handle: &str,
+) -> Result<(), ApiFailure> {
+    let owner = agents
+        .media()
+        .owner_of(id)
+        .await
+        .map_err(|err| ApiFailure::from_store(&err))?;
+    agents
+        .media()
+        .read_handle(&owner, handle)
+        .await
+        .map(|_| ())
+        .map_err(|err| {
+            ApiFailure::new(
+                "usage",
+                format!("avatar asset `{handle}` is not readable: {err}"),
+                400,
+            )
+        })
+}
+
 /// The `asset:` handle an avatar data URL becomes: the bytes land in the
 /// owner's media under a fresh name, and the row names them.
 async fn store_avatar(
@@ -510,9 +550,9 @@ async fn store_avatar(
         }
     };
     let owner = agents
-        .record(id)
+        .media()
+        .owner_of(id)
         .await
-        .map(|row| row.media_owner().to_string())
         .map_err(|err| ApiFailure::from_store(&err))?;
     let relative = format!("avatars/{}.{extension}", Uuid::new_v4());
     agents

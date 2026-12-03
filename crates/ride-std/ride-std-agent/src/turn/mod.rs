@@ -545,6 +545,11 @@ impl AgentRuntime {
         if held.model == model && held.effort == effort {
             return Ok(());
         }
+        // What a screen wrote into the document is settled against the provider
+        // table, and a swap's replacement holds none until it asks: without
+        // this, the first config edit after a hot swap reads as an unknown
+        // model.
+        crate::state::ensure_providers().await;
         if let Some(model) = model.as_deref() {
             self.configure.settings.check_model(Some(model))?;
         }
