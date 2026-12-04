@@ -27,10 +27,9 @@ use crate::exports::ride::std_client::view::{
     WatchEvent,
 };
 use crate::protocol::config::{RideConfig, RideConfigPatch};
-use crate::protocol::status::Status;
 use crate::protocol::types_ext::Extra;
 use crate::protocol::wire::Failure;
-use crate::ride::std_provider::types::{ApiType, ContentBlock, Effort, ImageSource, Role};
+use crate::ride::std_provider::types::{ApiType, ContentBlock, Effort, ImageSource};
 use crate::view::slash::catalog;
 use crate::view::slash::parse as slash;
 use crate::view::{AgentInfo, ModelEntry};
@@ -445,13 +444,15 @@ async fn run_slash(agent_id: String, line: String) -> Result<(), ClientError> {
         return Ok(());
     };
     let first = slash::first_arg(args);
+    let client = current_client()?;
     match name.as_str() {
-        "compact" => conversation::set_state(&agent_id, Status::Compacting)
-            .await
-            .map_err(from_api_err),
+        "compact" => client.agents.compact(&agent_id).await.map_err(from_api_err),
         "models" => match first {
-            Some(model) => conversation::set_model(&agent_id, model)
+            Some(model) => client
+                .agents
+                .set_model(&agent_id, model)
                 .await
+                .map(|_| ())
                 .map_err(from_api_err),
             None => Ok(()),
         },
@@ -460,12 +461,15 @@ async fn run_slash(agent_id: String, line: String) -> Result<(), ClientError> {
                 Some("default") | None => None,
                 other => other,
             };
-            conversation::set_effort(&agent_id, effort)
+            client
+                .agents
+                .set_effort(&agent_id, effort)
                 .await
+                .map(|_| ())
                 .map_err(from_api_err)
         }
         "new" => {
-            current_client()?
+            client
                 .agents
                 .create(first.unwrap_or("agent"), None, None)
                 .await
@@ -530,9 +534,10 @@ async fn chat(
             *source = kept;
         }
     }
-    let mut entry = conversation::entry(Role::User, content);
-    entry.extra = enriched(agent_id, &entry.id.to_string()).await;
-    conversation::ask_with_turn(agent_id, entry)
+    let extra = enriched(agent_id, &uuid::Uuid::new_v4().to_string()).await;
+    client
+        .agents
+        .send_message(agent_id, &content, &extra)
         .await
         .map_err(from_api_err)?;
     Ok(())
@@ -636,20 +641,26 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
     }
 
     async fn interrupt(agent_id: String) -> Result<(), ClientError> {
-        conversation::set_state(&agent_id, Status::Interrupted)
+        current_client()?
+            .agents
+            .interrupt(&agent_id)
             .await
             .map_err(from_api_err)
     }
 
     async fn compact(agent_id: String) -> Result<(), ClientError> {
-        conversation::set_state(&agent_id, Status::Compacting)
+        current_client()?
+            .agents
+            .compact(&agent_id)
             .await
             .map_err(from_api_err)
     }
 
     async fn withdraw(agent_id: String) -> Result<Option<MessageDraft>, ClientError> {
         let client = current_client()?;
-        let item = conversation::withdraw(&agent_id)
+        let item = client
+            .agents
+            .withdraw(&agent_id)
             .await
             .map_err(from_api_err)?;
         let withdrawn = item.as_ref().map(conversation::take_back);
@@ -716,14 +727,20 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
     }
 
     async fn set_model(assignment: ModelAssignment) -> Result<(), ClientError> {
-        conversation::set_model(&assignment.agent_id, &assignment.model)
+        current_client()?
+            .agents
+            .set_model(&assignment.agent_id, &assignment.model)
             .await
+            .map(|_| ())
             .map_err(from_api_err)
     }
 
     async fn set_effort(assignment: EffortAssignment) -> Result<(), ClientError> {
-        conversation::set_effort(&assignment.agent_id, assignment.effort.as_deref())
+        current_client()?
+            .agents
+            .set_effort(&assignment.agent_id, assignment.effort.as_deref())
             .await
+            .map(|_| ())
             .map_err(from_api_err)
     }
 

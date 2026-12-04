@@ -8,6 +8,7 @@
 use super::cancel::CancelReason;
 use crate::engine::{Answer, CompactRequest, Event, Fold, RunOutcome, RunRequest};
 use crate::ride::std_provider::types::{ContentBlock, PromptDelta, ToolCall, Usage};
+use crate::turn::journal::FoldItem;
 use futures::FutureExt;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
@@ -15,7 +16,11 @@ use tokio::sync::watch;
 /// Run one turn to its end. Returns when the provider stream ends: completed,
 /// `Cancelled`/`Detached` if stopped, `Failed` if the stream, a tool or a fold
 /// refused. A full window is folded in place and the loop goes on.
-pub(crate) async fn run(request: RunRequest, events: UnboundedSender<Event>) -> RunOutcome {
+///
+/// Every step goes straight onto the run's fold queue: a streamed tool
+/// increment from a machine module joins the same queue, so the document takes
+/// them in the order they were queued.
+pub(crate) async fn run(request: RunRequest, events: UnboundedSender<FoldItem>) -> RunOutcome {
     let run_id = request.run_id.clone();
     let mut cancel = super::cancel::begin(&run_id);
     let outcome = run_inner(request, &mut cancel, &events).await;
@@ -30,7 +35,7 @@ pub(crate) async fn run(request: RunRequest, events: UnboundedSender<Event>) -> 
 async fn run_inner(
     request: RunRequest,
     cancel: &mut watch::Receiver<CancelReason>,
-    events: &UnboundedSender<Event>,
+    events: &UnboundedSender<FoldItem>,
 ) -> RunOutcome {
     use crate::ride::std_provider::types::{Prompt, Role};
     // The request is taken apart here: the messages the turn grows are the
@@ -45,6 +50,8 @@ async fn run_inner(
         tools,
         compaction,
         vision,
+        resolve,
+        place,
         tool_output_sink,
         subagent,
     } = request;
@@ -52,7 +59,7 @@ async fn run_inner(
     // gone from is an event nobody will write, which is the run being torn
     // down.
     let emit = |event| {
-        let _ = events.send(event);
+        let _ = events.send(FoldItem::Event(event));
     };
     let ai = super::ai::AiProvider::new(provider.clone());
     let mut total_usage = Usage {
@@ -67,9 +74,7 @@ async fn run_inner(
     // The instructions are the loop's to ask for, once per run: every round
     // and every fold of this run goes on the same prompt.
     let instructions =
-        match super::instructions::system_prompt(&agent_id, subagent, compaction.context_window)
-            .await
-        {
+        match crate::network::system_prompt(&agent_id, subagent, compaction.context_window).await {
             Ok(prompt) => prompt,
             Err(error) => return RunOutcome::Failed(error),
         };
@@ -147,11 +152,15 @@ async fn run_inner(
                                 )
                                 .await
                                 {
-                                    Ok(super::compact::Folded { summary, usage, kept_from }) => {
+                                    Ok(Fold {
+                                        summary,
+                                        usage,
+                                        kept_from,
+                                    }) => {
                                         emit(Event::Compacted(Fold {
                                             summary,
                                             usage,
-                                            kept_from: kept_from.and_then(|at| u32::try_from(at).ok()),
+                                            kept_from,
                                         }));
                                     }
                                     Err(super::compact::Stopped::Cancelled) => {
@@ -245,9 +254,19 @@ async fn run_inner(
         let calls = starts.into_iter().map(|call| {
             let session = agent_id.clone();
             let output_sink = tool_output_sink.clone();
+            let resolve = resolve.clone();
+            let place = place.clone();
             async move {
-                super::wire::call_tool(&session, call, vision, subagent, output_sink.as_deref())
-                    .await
+                crate::network::call_tool(
+                    &resolve,
+                    place.as_ref(),
+                    call,
+                    vision,
+                    subagent,
+                    output_sink.as_deref(),
+                    &session,
+                )
+                .await
             }
         });
         let mut running = Box::pin(futures::future::join_all(calls).fuse());

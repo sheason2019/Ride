@@ -239,19 +239,15 @@ async fn a_take_back_leaves_no_consumed_message_waiting_in_both_segments() {
         .send_chat(&main_id, "first", &[])
         .await
         .expect("the message is appended");
-    {
-        let lines = pending(&client, &main_id).await;
-        assert!(
-            lines.iter().any(|said| said.contains("first")),
-            "the message waits in the inbox it was appended to: {lines:?}"
-        );
-    }
     wait_for(
         || {
+            let lines = pending(&client, &main_id);
             let held = held(home.path(), &url, &main_id);
-            async move { held.await.iter().any(|(_, taken)| *taken) }
+            async move {
+                lines.await.iter().any(|said| said.contains("first")) && held.await.len() == 1
+            }
         },
-        "the pass marks the message taken",
+        "the message waits in both the client's copy and the document's inbox",
         WAIT,
     )
     .await;

@@ -53,6 +53,48 @@ pub enum BootMode {
     Recover { was_compacting: bool },
 }
 
+impl BootMode {
+    /// How to stand over a run the document says is `state`. One that is still
+    /// going is counted against the breaker: resumed while the breaker allows
+    /// it, settled with the breaker's reason once it does not. A document that
+    /// is not busy is settled with nothing to say.
+    pub(crate) async fn over(
+        history: &crate::persist::History,
+        state: Option<&Status>,
+        id: &str,
+    ) -> Self {
+        let Some(state) = state.filter(|state| state.is_busy()) else {
+            return Self::Settle { reason: None };
+        };
+        match history
+            .record_recovery_attempt(chrono::Utc::now().timestamp())
+            .await
+        {
+            Ok(true) => Self::Recover {
+                was_compacting: matches!(state, Status::Compacting),
+            },
+            Ok(false) => Self::Settle {
+                reason: Self::breaker_reason(),
+            },
+            Err(err) => {
+                eprintln!("warning: agent {id} recovery was not counted: {err}");
+                Self::Settle {
+                    reason: Self::breaker_reason(),
+                }
+            }
+        }
+    }
+
+    /// Why a run is not resumed, when the breaker is what stopped it.
+    fn breaker_reason() -> Option<String> {
+        Some(format!(
+            "auto-recovery paused after {} restarts within {} minutes",
+            crate::doc::RECOVERY_MAX_ATTEMPTS,
+            crate::doc::RECOVERY_WINDOW_SECS / 60
+        ))
+    }
+}
+
 /// What `recover_on_boot` tells the runtime to schedule after repair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,7 +122,6 @@ pub struct CompactionConfig {
 }
 
 /// One turn, rendered: everything the loop needs to run it to its end.
-#[derive(Debug, Clone)]
 pub struct RunRequest {
     pub run_id: String,
     pub agent_id: String,
@@ -89,7 +130,11 @@ pub struct RunRequest {
     pub messages: Vec<Prompt>,
     pub tools: Vec<ToolSpec>,
     pub compaction: CompactionConfig,
+    /// Whether a tool result's images are resolved for the model or replaced
+    /// by the note naming their file.
     pub vision: bool,
+    pub resolve: ResolveImage,
+    pub place: Option<PlaceImage>,
     pub subagent: bool,
     /// Where a dispatched call's streamed output goes, when it wants one.
     pub tool_output_sink: Option<String>,
@@ -106,12 +151,13 @@ pub enum RunOutcome {
 }
 
 /// A summary, what it cost, and the first non-system message kept after it
-/// (`None`: nothing was kept).
+/// (`None`: nothing was kept). `kept_from` indexes the non-system prompts the
+/// fold was handed, and is what a caller maps back onto its own records.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fold {
     pub summary: Vec<ContentBlock>,
     pub usage: Usage,
-    pub kept_from: Option<u32>,
+    pub kept_from: Option<usize>,
 }
 
 /// A compaction asked over a rendered history, without a system prompt: the
@@ -135,14 +181,6 @@ pub struct CompactRequest {
     pub tools: Vec<ToolSpec>,
     pub instructions: String,
     pub context_window: Option<u32>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum CompactOutcome {
-    Compacted(Fold),
-    Cancelled,
-    Detached,
-    Failed(String),
 }
 
 /// An answer the provider finished, and what this round spent.

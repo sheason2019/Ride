@@ -7,34 +7,28 @@
 //! the driver takes a turn off the queue, the loop streams it, and the fold
 //! writes each step back into the document as it lands.
 
-mod compaction;
-mod config;
+pub(crate) mod compaction;
 pub(crate) mod drive;
-pub(crate) mod history;
 pub(crate) mod journal;
 pub(crate) mod media;
-mod prompt;
-pub(crate) mod prompts;
-mod session;
-pub(crate) mod settings;
+pub(crate) mod session;
 
 pub(crate) use drive::last_answer;
-pub(crate) use history::close_cold_document;
 pub(crate) use journal::{LiveContext, LiveStatus, RuntimeHost};
 
 pub use crate::doc::status::{AgentView, Spent};
-pub use crate::doc::{Extra, RECOVERY_MAX_ATTEMPTS, RECOVERY_WINDOW_SECS};
-pub use history::History;
-pub use settings::Settings;
+pub use crate::persist::History;
+pub(crate) use crate::persist::close_cold_document;
 
+use crate::config::Settings;
 use crate::doc::status::{AgentRecord, Status};
-use crate::engine::{Ask, PlaceImage, ResolveImage};
-use crate::engine::{BootMode, RecoveryAction};
+use crate::engine::{Ask, BootMode, PlaceImage, RecoveryAction, ResolveImage};
 use crate::media::Media;
-use crate::ride::std_provider::types::{ContentBlock, Effort, Usage};
+use crate::ride::std_provider::types::{
+    ContentBlock, Effort, ModelConfig, ProviderConfig, ToolSpec, Usage,
+};
 use crate::store::{AGENT, Store, StoreError};
 use chrono::{DateTime, Utc};
-use config::AgentConfigData;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::broadcast;
@@ -42,6 +36,20 @@ use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
 const UPDATES: usize = 1024;
+
+/// What a conversation's turns run with, resolved once by the driver from the
+/// row, the provider table and the extensions' catalogs.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AgentConfigData {
+    pub(crate) provider: ProviderConfig,
+    pub(crate) model: ModelConfig,
+    pub(crate) tool_specs: Vec<ToolSpec>,
+    pub(crate) compaction: crate::engine::CompactionConfig,
+    /// Whether the model cannot see images and a placer should turn each into
+    /// the note naming its file.
+    pub(crate) places_images: bool,
+    pub(crate) subagent: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
@@ -87,12 +95,6 @@ pub(crate) async fn wait_for_item(
             }
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
-pub enum InboxItem {
-    Prompt(Vec<ContentBlock>),
 }
 
 pub struct AgentRuntime {
@@ -141,25 +143,12 @@ impl AgentRuntime {
             .agent_home(&id)
             .ok_or_else(|| StoreError::UnknownAgent { id: id.clone() })?;
         let history = History::open(&home, &id, settle).await?;
-        let (model, effort) = history.config().await;
         let row = crate::store::record_at(&store, &home).await?;
-        if row.model != model || row.effort != effort {
-            if model.is_some() || effort.is_some() {
-                let mut wrote = row.clone();
-                wrote.model = model;
-                wrote.effort = effort;
-                let _ = store
-                    .modify(&home.join(AGENT), |agent: &mut AgentRecord| {
-                        *agent = wrote.clone();
-                        Ok(())
-                    })
-                    .await;
-            } else if let Err(err) = history
-                .set_config(row.model.as_deref(), row.effort.as_deref())
-                .await
-            {
-                eprintln!("warning: agent {id} config was not kept: {err}");
-            }
+        if let Err(err) = history
+            .set_config(row.model.as_deref(), row.effort.as_deref())
+            .await
+        {
+            eprintln!("warning: agent {id} config was not kept: {err}");
         }
         // A busy state belongs to the instance running it. A reader's open (a
         // stream, a listing) never touches it, and neither does an open during
@@ -172,18 +161,15 @@ impl AgentRuntime {
             eprintln!("runtime open {id}: settle={settle} state={disk_state:?}");
         }
         let decision = if settle {
-            Boot::over(&history, disk_state.as_ref(), &id).await
+            BootMode::over(&history, disk_state.as_ref(), &id).await
         } else {
-            Boot::ReadOnly
+            BootMode::ReadOnly
         };
-        if let Err(err) = history.inbox_release_taken().await {
-            eprintln!("warning: agent {id} could not release its taken turns: {err}");
-        }
         let events = broadcast::channel(UPDATES).0;
         let status: LiveStatus = Arc::new(Mutex::new(Status::Idle));
         let context: LiveContext = Arc::new(Mutex::new(None));
         let writing: LiveContext = Arc::new(Mutex::new(None));
-        let host = RuntimeHost {
+        let host = Arc::new(RuntimeHost {
             agent_id: id.clone(),
             history: history.clone(),
             events: events.clone(),
@@ -193,33 +179,27 @@ impl AgentRuntime {
             writing: writing.clone(),
             writing_id: Arc::new(Mutex::new(None)),
             tool_entries: Arc::new(Mutex::new(std::collections::HashMap::new())),
-            media: media.clone(),
+            media,
             store: store.clone(),
             home: home.clone(),
-        };
+        });
         let configure = Configure {
             id: id.clone(),
             store: store.clone(),
             home: home.clone(),
             settings,
-            agents: agents.clone(),
-            media,
+            agents,
+            host: host.clone(),
         };
         // Recovery belongs to the one that owns the document. The runtime
         // repairs a run a dead daemon left writing through its local session;
         // the turn loop only serves the resulting turns.
         let mut session_local = session::Session::new(history.clone(), status.clone(), writing);
         let recovery = session_local
-            .recover_on_boot(decision.mode())
+            .recover_on_boot(decision.clone())
             .await
             .map_err(|err| StoreError::Bus(format!("the history could not be repaired: {err}")))?;
         let session = Arc::new(std::sync::Mutex::new(session_local));
-        crate::onion::register_agent_host(
-            &id,
-            crate::onion::AgentHost {
-                host: Arc::new(host),
-            },
-        );
         let cancel_recovery = Arc::new(std::sync::atomic::AtomicBool::new(false));
         finish_recovery(
             &session,
@@ -231,7 +211,7 @@ impl AgentRuntime {
             recovery,
         )
         .await;
-        Ok(Self {
+        let runtime = Self {
             id,
             store,
             home,
@@ -243,7 +223,11 @@ impl AgentRuntime {
             status,
             context,
             cancel_recovery,
-        })
+        };
+        if settle {
+            runtime.resume_inbox().await;
+        }
+        Ok(runtime)
     }
 
     pub fn history(&self) -> &History {
@@ -278,38 +262,57 @@ impl AgentRuntime {
         Ok(())
     }
 
-    pub async fn send(&self, item: InboxItem, extra: Extra) -> Result<String, StoreError> {
-        self.send_as(item, extra, Uuid::now_v7()).await
-    }
-
-    pub async fn send_as(
+    pub async fn send(
         &self,
-        item: InboxItem,
-        extra: Extra,
-        as_id: Uuid,
+        content: Vec<ContentBlock>,
+        extra: crate::doc::Extra,
     ) -> Result<String, StoreError> {
-        self.deliver(item, extra, as_id, false).await
+        self.deliver(content, extra, Uuid::now_v7(), false).await
     }
 
     /// A notice about work done elsewhere — a sub-agent's task ending: taken
     /// in like any turn, but it never wakes an agent the user stopped. What
     /// the user stopped stays stopped until the user speaks again; the notice
     /// waits in the inbox for that turn and is read with it.
-    pub async fn notify(&self, item: InboxItem, extra: Extra) -> Result<String, StoreError> {
-        self.deliver(item, extra, Uuid::now_v7(), true).await
+    pub async fn notify(
+        &self,
+        content: Vec<ContentBlock>,
+        extra: crate::doc::Extra,
+    ) -> Result<String, StoreError> {
+        self.deliver(content, extra, Uuid::now_v7(), true).await
     }
 
     async fn deliver(
         &self,
-        item: InboxItem,
-        extra: Extra,
+        content: Vec<ContentBlock>,
+        extra: crate::doc::Extra,
         as_id: Uuid,
         notification: bool,
     ) -> Result<String, StoreError> {
-        self.configure.config().await?;
-        let ask = match item {
-            InboxItem::Prompt(content) => Ask::Prompt(content, extra),
+        let entry = crate::doc::InboxEntry {
+            id: as_id,
+            role: crate::ride::std_provider::types::Role::User,
+            content: content.clone(),
+            sent_at: Utc::now(),
+            extra: extra.clone(),
+            taken: None,
+            notification,
         };
+        self.history.inbox_append(&entry).await?;
+        match self.configure.config().await {
+            Ok(_) => {}
+            Err(StoreError::NoModel { .. }) => {
+                // An agent without a model keeps the message in its inbox
+                // until a model is assigned or the user withdraws it.
+                self.history.persisted().await;
+                let _ = self.changes.send(self.id.clone());
+                return Ok(as_id.to_string());
+            }
+            Err(err) => {
+                let _ = self.history.inbox_remove(&as_id.to_string()).await;
+                return Err(err);
+            }
+        }
         if !notification {
             // Words addressed to the agent are a person taking the
             // conversation in hand: no repaired turn is resumed over them, and
@@ -317,10 +320,6 @@ impl AgentRuntime {
             self.cancel_recovery
                 .store(true, std::sync::atomic::Ordering::Release);
             let _ = self.history.reset_recovery_attempts().await;
-            // A word addressed to the agent starts a run: say so in the
-            // document before this returns, so a listing taken right after a
-            // send sees the turn already underway. A notice about work done
-            // elsewhere does not wake a stopped agent.
             if !matches!(self.history.state().await, Some(Status::Answering)) {
                 let _ = self.history.set_state(&Status::Answering).await;
             }
@@ -328,17 +327,49 @@ impl AgentRuntime {
         }
         let id = {
             let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
-            session.enqueue(ask, Some(as_id), notification)?
+            session.enqueue(Ask::Prompt(content, extra), Some(as_id), notification)?
         };
-        // A notice about work done elsewhere queues behind a turn but does not
-        // wake an agent a person stopped: it waits for the person's next
-        // words. A word addressed to the agent starts a run right away.
         let stopped = matches!(self.history.state().await, Some(Status::Interrupted));
         if !notification || !stopped {
             let _ = self.changes.send(self.id.clone());
             self.kick();
         }
         Ok(id.to_string())
+    }
+
+    /// Re-enqueues any inbox turns left waiting (after a restart, or once a
+    /// model is assigned to an agent that already had queued messages).
+    pub(crate) async fn resume_inbox(&self) {
+        if self.configure.config().await.is_err() {
+            return;
+        }
+        let entries = self.history.inbox().await;
+        if entries.is_empty() {
+            return;
+        }
+        let stopped = matches!(self.history.state().await, Some(Status::Interrupted));
+        let mut wake = false;
+        {
+            let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
+            let active = session.active_item();
+            for entry in entries {
+                if Some(entry.id) == active {
+                    continue;
+                }
+                if !entry.notification || !stopped {
+                    wake = true;
+                }
+                let _ = session.enqueue(
+                    Ask::Prompt(entry.content, entry.extra),
+                    Some(entry.id),
+                    entry.notification,
+                );
+            }
+        }
+        if wake {
+            let _ = self.changes.send(self.id.clone());
+            self.kick();
+        }
     }
 
     /// Start driving the queue if no run is in flight.
@@ -355,70 +386,65 @@ impl AgentRuntime {
             self.session.clone(),
             self.configure.clone(),
             self.events.clone(),
-            self.id.clone(),
         );
     }
 
-    pub fn retain_inbox(&self, keep: std::collections::HashSet<uuid::Uuid>) {
-        self.session
+    /// Stops any in-flight run or recovery, settling the conversation as
+    /// interrupted.
+    pub(crate) async fn interrupt(&self) {
+        self.cancel_recovery
+            .store(true, std::sync::atomic::Ordering::Release);
+        let maybe_run = self
+            .session
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain_inbox(keep);
+            .run_id();
+        if let Some(run_id) = maybe_run {
+            crate::cancel::cancel(&run_id);
+            return;
+        }
+        if !matches!(self.history.state().await, Some(Status::Interrupted)) {
+            let _ = self.history.set_state(&Status::Interrupted).await;
+            self.history.persisted().await;
+        }
+        self.configure.host().notify_status(Status::Interrupted);
+        let _ = self
+            .events
+            .send(AgentRuntimeEvent::Status(Status::Interrupted));
     }
 
-    /// A state written from the far end: a stop or a compaction a screen asked
-    /// for, arriving as an import. Only the daemon can act on it, so it acts
-    /// here — and never on a state this instance wrote itself, which is why the
-    /// persistence module only announces imports.
-    pub(crate) async fn state_imported(&self, status: Status) {
-        match status {
-            Status::Interrupted => {
-                self.cancel_recovery
-                    .store(true, std::sync::atomic::Ordering::Release);
-                let running = self
-                    .status
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                if !matches!(running, Status::Interrupted) {
-                    let maybe_run = self
-                        .session
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .run_id();
-                    if let Some(run_id) = maybe_run {
-                        crate::cancel::cancel(&run_id);
-                    }
-                }
+    /// Queues a manual compaction, starting it immediately if idle.
+    pub(crate) fn compact(&self) {
+        let queued = {
+            let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
+            if s.has_compaction_pending() {
+                return;
             }
-            Status::Compacting => {
-                let item = Uuid::now_v7();
-                let (queued, already_running) = {
-                    let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
-                    if s.has_compaction_pending() {
-                        return;
-                    }
-                    let running = s.running();
-                    let ok = s.enqueue(Ask::Compaction, Some(item), true).is_ok();
-                    (ok, running)
-                };
-                if queued {
-                    if already_running {
-                        // A turn is still writing: put the document back to
-                        // Answering and let that turn carry on before the
-                        // compaction takes over.
-                        let _ = self.history.set_state(&Status::Answering).await;
-                    }
-                    drive::spawn_drive(
-                        self.session.clone(),
-                        self.configure.clone(),
-                        self.events.clone(),
-                        self.id.clone(),
-                    );
-                }
-            }
-            Status::Idle | Status::Answering | Status::Failed(_) => {}
+            s.enqueue(Ask::Compaction, None, true).is_ok()
+        };
+        if queued {
+            self.kick();
         }
+    }
+
+    /// Withdraws the newest queued user prompt that has not started running yet.
+    pub(crate) async fn withdraw(&self) -> Option<crate::doc::InboxEntry> {
+        let (popped, active) = {
+            let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
+            (s.withdraw_last_inbox(), s.active_item())
+        };
+        let inbox = self.history.inbox().await;
+        let entry = match popped {
+            Some(id) => inbox.into_iter().find(|entry| entry.id == id),
+            None => inbox
+                .into_iter()
+                .rev()
+                .find(|entry| !entry.notification && Some(entry.id) != active),
+        }?;
+        let _ = self.history.inbox_remove(&entry.id.to_string()).await;
+        self.history.persisted().await;
+        let _ = self.changes.send(self.id.clone());
+        Some(entry)
     }
 
     pub async fn status(&self) -> Status {
@@ -467,26 +493,27 @@ impl AgentRuntime {
         Ok(self.events.subscribe())
     }
 
-    /// Lets this instance go: the turn in flight is stopped, the host this
+    /// Lets this instance go: the turn in flight is stopped, the fold this
     /// instance registered is dropped, and what the document owes the disk is
     /// written. The document itself stays open — a hot swap's successor reads
     /// the same conversation, and closing it here would take that away from it.
     /// A deleted agent closes its own, after this.
-    pub(super) async fn stop(&self) {
-        let maybe_run = self
-            .session
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .run_id();
-        if let Some(run_id) = maybe_run {
-            crate::cancel::cancel(&run_id);
+    pub(super) async fn stop(&self, detach: bool) {
+        if !detach {
+            let maybe_run = self
+                .session
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .run_id();
+            if let Some(run_id) = maybe_run {
+                crate::cancel::cancel(&run_id);
+            }
         }
         self.session
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .close();
-        crate::onion::drop_agent_host(&self.id);
-        crate::onion::drop_agent_images(&self.id);
+        crate::onion::drop_fold(&self.id);
         self.history.persisted().await;
     }
 
@@ -499,7 +526,7 @@ impl AgentRuntime {
     /// has queued.
     pub(crate) async fn resume_detached(&self) {
         let decision =
-            Boot::over(&self.history, self.history.state().await.as_ref(), &self.id).await;
+            BootMode::over(&self.history, self.history.state().await.as_ref(), &self.id).await;
         // The repair writes through the history alone. It runs on a session of
         // its own, as a boot's does, so the live session's lock is never held
         // across an await.
@@ -514,7 +541,7 @@ impl AgentRuntime {
         // while the repaired turn waits sets it again.
         self.cancel_recovery
             .store(false, std::sync::atomic::Ordering::Release);
-        let recovery = match repair.recover_on_boot(decision.mode()).await {
+        let recovery = match repair.recover_on_boot(decision.clone()).await {
             Ok(recovery) => recovery,
             Err(err) => {
                 eprintln!(
@@ -534,49 +561,6 @@ impl AgentRuntime {
             recovery,
         )
         .await;
-    }
-
-    pub async fn settle_config(&self) -> Result<(), StoreError> {
-        if !self.history.has_config().await {
-            return Ok(());
-        }
-        let (model, effort) = self.history.config().await;
-        let held = self.record().await?;
-        if held.model == model && held.effort == effort {
-            return Ok(());
-        }
-        // What a screen wrote into the document is settled against the provider
-        // table, and a swap's replacement holds none until it asks: without
-        // this, the first config edit after a hot swap reads as an unknown
-        // model.
-        crate::state::ensure_providers().await;
-        if let Some(model) = model.as_deref() {
-            self.configure.settings.check_model(Some(model))?;
-        }
-        let effort = match self
-            .configure
-            .settings
-            .check_effort(model.as_deref(), effort.as_deref())
-        {
-            Ok(valid) => valid.map(|effort| crate::config::effort_name(effort).to_string()),
-            Err(_) if held.model != model => None,
-            Err(err) => return Err(err),
-        };
-        let mut wrote = held;
-        wrote.model = model;
-        wrote.effort = effort;
-        self.store
-            .modify(&self.home.join(AGENT), |agent: &mut AgentRecord| {
-                *agent = wrote.clone();
-                Ok(())
-            })
-            .await?
-            .ok_or_else(|| StoreError::UnknownAgent {
-                id: self.id.clone(),
-            })?;
-        self.publish_config().await;
-        let _ = self.changes.send(self.id.clone());
-        Ok(())
     }
 
     /// The row as a listing reads it, without opening anything the document
@@ -623,10 +607,13 @@ async fn finish_recovery(
     history: &History,
     events: &broadcast::Sender<AgentRuntimeEvent>,
     cancel_recovery: &Arc<std::sync::atomic::AtomicBool>,
-    decision: &Boot,
+    decision: &BootMode,
     recovery: RecoveryAction,
 ) {
-    if let Boot::Settle(Some(message)) = decision {
+    if let BootMode::Settle {
+        reason: Some(message),
+    } = decision
+    {
         // The settle wrote the record's stop; the document says a run is not
         // going on, and the reason is the record's to carry.
         let _ = history.set_state(&Status::Failed(message.clone())).await;
@@ -639,7 +626,7 @@ async fn finish_recovery(
             // that nobody is doing: a screen waits for a reply that will never
             // come, and every restart counts against the breaker for a turn
             // there was never anything to resume.
-            if matches!(decision, Boot::Recover { .. }) {
+            if matches!(decision, BootMode::Recover { .. }) {
                 let _ = history.set_state(&Status::Idle).await;
                 let _ = history.reset_recovery_attempts().await;
                 history.persisted().await;
@@ -669,15 +656,25 @@ pub(crate) struct Configure {
     home: std::path::PathBuf,
     settings: Arc<Settings>,
     agents: Weak<crate::agents::Agents>,
-    media: Media,
+    /// The host this conversation's fold writes through: what the driver
+    /// settles a run on, without a global table lookup.
+    host: Arc<RuntimeHost>,
 }
 
 impl Configure {
+    pub(crate) fn host(&self) -> &Arc<RuntimeHost> {
+        &self.host
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
     /// Whether the conversation can run a turn at all: the model it names
     /// exists in the workspace's config. What a turn actually runs with is
     /// `config_data`'s answer, resolved when the loop asks.
     async fn config(&self) -> Result<(), StoreError> {
-        crate::state::ensure_providers().await;
+        crate::lifecycle::ensure_providers().await;
         let row = crate::store::record_at(&self.store, &self.home).await?;
         let model_name = row.model.ok_or_else(|| StoreError::NoModel {
             id: self.id.clone(),
@@ -694,7 +691,7 @@ impl Configure {
     /// compaction it folds by. The tool catalog is resolved here (the onion's
     /// rings both seen); the images a request carries resolve here too.
     pub(crate) async fn config_data(&self) -> Result<AgentConfigData, StoreError> {
-        crate::state::ensure_providers().await;
+        crate::lifecycle::ensure_providers().await;
         let row = crate::store::record_at(&self.store, &self.home).await?;
         let subagent = row.subagent;
         let model_name = row.model.clone().ok_or_else(|| StoreError::NoModel {
@@ -707,9 +704,6 @@ impl Configure {
             .ok_or_else(|| StoreError::UnknownModel {
                 model: model_name.clone(),
             })?;
-        let resolve = self.image_resolver();
-        let place = (!resolved.sees_images).then(|| self.image_placer());
-        crate::onion::register_agent_images(&self.id, crate::onion::AgentImages { resolve, place });
         // The catalog over the bus: this crate writes its own half, the machine
         // module's listener appends its tools on the same chain, and an
         // interceptor between them sees one catalog rather than two halves
@@ -723,14 +717,13 @@ impl Configure {
             .await;
         Ok(AgentConfigData {
             provider: resolved.endpoint.clone(),
-            model: crate::ride::std_provider::types::ModelConfig {
+            model: ModelConfig {
                 effort: row.effort.as_deref().and_then(|name| resolved.effort(name)),
                 ..resolved.config()
             },
-            session: self.id.clone(),
             tool_specs: catalog,
             compaction: crate::engine::CompactionConfig {
-                instructions: prompts::COMPACTION.to_string(),
+                instructions: compaction::COMPACTION.to_string(),
                 context_window: resolved.context_length,
                 // Only ask for an effort this model accepts; never guess.
                 effort: resolved
@@ -744,7 +737,7 @@ impl Configure {
     }
 
     fn image_placer(&self) -> PlaceImage {
-        let media = self.media.clone();
+        let media = self.host.media.clone();
         let agent_id = self.id.clone();
         Arc::new(move |url: String| {
             let media = media.clone();
@@ -753,8 +746,8 @@ impl Configure {
         })
     }
 
-    fn image_resolver(&self) -> ResolveImage {
-        let media = self.media.clone();
+    pub(crate) fn image_resolver(&self) -> ResolveImage {
+        let media = self.host.media.clone();
         let agent_id = self.id.clone();
         Arc::new(move |url: String| {
             let media = media.clone();
@@ -762,63 +755,9 @@ impl Configure {
             Box::pin(async move { media.resolve(&agent_id, &url).await })
         })
     }
-}
 
-/// How this open stands over a run the document left writing, and — when it
-/// settles one — what a person is told of the stop.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Boot {
-    /// A reader's open, or a hot swap's: the run belongs to another instance.
-    ReadOnly,
-    /// Settled without resuming: a document that was not busy, or one whose
-    /// breaker tripped — which says why, so the screen does.
-    Settle(Option<String>),
-    /// Repaired and resumed, `was_compacting` naming the turn to run.
-    Recover { was_compacting: bool },
-}
-
-impl Boot {
-    /// How to stand over a run the document says is `state`. One that is still
-    /// going is counted against the breaker: resumed while the breaker allows
-    /// it, settled with the breaker's reason once it does not. A document that
-    /// is not busy is settled with nothing to say.
-    async fn over(history: &History, state: Option<&Status>, id: &str) -> Self {
-        let Some(state) = state.filter(|state| state.is_busy()) else {
-            return Self::Settle(None);
-        };
-        match history
-            .record_recovery_attempt(Utc::now().timestamp())
-            .await
-        {
-            Ok(true) => Self::Recover {
-                was_compacting: matches!(state, Status::Compacting),
-            },
-            Ok(false) => Self::Settle(Self::breaker_message()),
-            Err(err) => {
-                eprintln!("warning: agent {id} recovery was not counted: {err}");
-                Self::Settle(Self::breaker_message())
-            }
-        }
-    }
-
-    fn mode(&self) -> BootMode {
-        match self {
-            Self::ReadOnly => BootMode::ReadOnly,
-            Self::Settle(reason) => BootMode::Settle {
-                reason: reason.clone(),
-            },
-            Self::Recover { was_compacting } => BootMode::Recover {
-                was_compacting: *was_compacting,
-            },
-        }
-    }
-
-    /// Why a run is not resumed, when the breaker is what stopped it.
-    fn breaker_message() -> Option<String> {
-        Some(format!(
-            "auto-recovery paused after {RECOVERY_MAX_ATTEMPTS} restarts within {} minutes",
-            RECOVERY_WINDOW_SECS / 60
-        ))
+    pub(crate) fn image_placer_if_blind(&self, places_images: bool) -> Option<PlaceImage> {
+        places_images.then(|| self.image_placer())
     }
 }
 
@@ -849,7 +788,7 @@ fn resume(
     let events = events.clone();
     let cancel = cancel.clone();
     drop(wit_bindgen::rt::async_support::spawn_local(async move {
-        crate::platform::sleep(std::time::Duration::from_millis(recovery_delay_ms())).await;
+        crate::network::sleep(std::time::Duration::from_millis(recovery_delay_ms())).await;
         // An instance that began retiring during the grace period leaves the
         // turn to its successor, the document still saying it is going on.
         if cancel.load(std::sync::atomic::Ordering::Acquire)
@@ -875,11 +814,6 @@ fn resume(
             }
         }
         // Drive the recovered turn on this session.
-        drive::spawn_drive(
-            session.clone(),
-            configure.clone(),
-            events.clone(),
-            configure.id.clone(),
-        );
+        drive::spawn_drive(session.clone(), configure.clone(), events.clone());
     }));
 }

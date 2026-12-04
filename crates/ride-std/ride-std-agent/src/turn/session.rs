@@ -7,11 +7,12 @@
 //! that writes it. Keeping the two apart is what makes a crash story testable
 //! without a document.
 
-use super::{History, LiveContext, LiveStatus};
+use super::{LiveContext, LiveStatus};
 use crate::doc::engine;
 use crate::engine::{
     AgentError, Ask, Body, BootMode, Entry, Notice, Queued, RecoveryAction, Status,
 };
+use crate::persist::History;
 use crate::ride::std_provider::types::{ContentBlock, Prompt, Role};
 use std::collections::VecDeque;
 use uuid::Uuid;
@@ -24,13 +25,15 @@ pub(crate) struct Session {
     queue: VecDeque<Queued>,
     closed: bool,
     run: Option<String>,
+    /// The queued turn currently being driven, so a withdraw cannot pull an
+    /// entry the driver already claimed.
+    active_item: Option<Uuid>,
     /// The live status the instance retiring on a swap reads to know a turn is
     /// still in flight.
     status: LiveStatus,
     /// Usage of the turn in flight, not yet in history; cleared on settle.
     writing: LiveContext,
-    /// A compaction is under way, either queued or already driving: keeps a
-    /// document's `Compacting` state from re-queuing itself on every write.
+    /// A compaction is under way, either queued or already driving.
     compacting: bool,
 }
 
@@ -41,6 +44,7 @@ impl Session {
             queue: VecDeque::new(),
             closed: false,
             run: None,
+            active_item: None,
             status,
             writing,
             compacting: false,
@@ -65,16 +69,13 @@ impl Session {
 
     /// Read the history as engine entries; the Loro document is the source.
     async fn entries(&self) -> Vec<Entry> {
-        let context = self.history.context().await.unwrap_or_default();
-        super::prompt::entries(&context)
+        self.history.context().await.unwrap_or_default()
     }
 
     /// Append a new record after the current head.
     async fn append(&mut self, body: Body) -> Result<(), AgentError> {
-        let entry = Entry::new(body);
-        let after = self.history.last_id().await;
         self.history
-            .insert(super::prompt::record(&entry, after))
+            .insert(Entry::new(body))
             .await
             .map_err(|err| AgentError::Unrecorded(err.to_string()))?;
         self.history.persisted().await;
@@ -84,7 +85,7 @@ impl Session {
     /// Rewrite an existing record (the one being written) as it ended.
     async fn settle(&mut self, entry: Entry) -> Result<(), AgentError> {
         self.history
-            .rewrite(super::prompt::record(&entry, None))
+            .rewrite(&entry)
             .await
             .map_err(|err| AgentError::Unrecorded(err.to_string()))?;
         self.history.persisted().await;
@@ -115,12 +116,24 @@ impl Session {
         Ok(id)
     }
 
-    pub(crate) fn retain_inbox(&mut self, keep: std::collections::HashSet<Uuid>) {
-        self.queue.retain(|q| !q.from_inbox || keep.contains(&q.id));
+    /// Removes and returns the newest queued user prompt that has not started
+    /// running yet.
+    pub(crate) fn withdraw_last_inbox(&mut self) -> Option<Uuid> {
+        let pos = self
+            .queue
+            .iter()
+            .rposition(|q| q.from_inbox && !q.notification)?;
+        self.queue.remove(pos).map(|q| q.id)
+    }
+
+    pub(crate) fn active_item(&self) -> Option<Uuid> {
+        self.active_item
     }
 
     pub(crate) fn take_next(&mut self) -> Option<Queued> {
-        self.queue.pop_front()
+        let next = self.queue.pop_front();
+        self.active_item = next.as_ref().map(|q| q.id);
+        next
     }
 
     pub(crate) fn has_queued(&self) -> bool {
@@ -154,6 +167,7 @@ impl Session {
         };
         self.run = id;
         if next == Status::Idle {
+            self.active_item = None;
             self.compacting = false;
             *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
@@ -172,9 +186,17 @@ impl Session {
         self.run.clone()
     }
 
+    /// Whether this session has been let go: `close` ran because the agent was
+    /// stopped, deleted, or the whole instance is tearing down. A driver that
+    /// wakes to a closed session has nothing left to answer.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed
+    }
+
     pub(crate) fn close(&mut self) {
         self.closed = true;
         self.run = None;
+        self.active_item = None;
         self.compacting = false;
         *self.status.lock().unwrap_or_else(|e| e.into_inner()) = Status::Idle;
         *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -220,10 +242,7 @@ pub(crate) fn repair(entries: &[Entry], mode: &BootMode) -> Repair {
 /// Ends the run the document left writing without resuming it.
 fn settle(entries: &[Entry], reason: Option<&str>) -> Repair {
     let mut planned = Repair::nothing();
-    let had_writing = take_writing(entries).is_some_and(|mut cut| {
-        close_thinking(&mut cut);
-        end_the_call(&mut cut);
-        cut.state = engine::State::Cut;
+    let had_writing = cut_writing(entries, Some(engine::RECOVERED_TOOL_NOTE)).is_some_and(|cut| {
         planned.settle = Some(cut);
         true
     });
@@ -266,7 +285,7 @@ fn recover(entries: &[Entry], was_compacting: bool) -> Repair {
     let mut planned = Repair::nothing();
     let resume = match role {
         Some(Role::ToolResult) => {
-            end_the_call(&mut cut);
+            end_the_call(&mut cut, Some(engine::RECOVERED_TOOL_NOTE));
             cut.state = engine::State::Cut;
             planned.append = owed(entries, engine::RECOVERED_UNRUN_TOOL_NOTE);
             RecoveryAction::ResumeAnswering
@@ -336,12 +355,30 @@ fn take_writing(entries: &[Entry]) -> Option<Entry> {
         .cloned()
 }
 
-fn end_the_call(entry: &mut Entry) {
-    if matches!(&entry.body, Body::Provider(prompt) if prompt.role == Role::ToolResult) {
-        entry.body = Body::Provider(Prompt::tool_results(vec![
-            engine::interrupted_preserving_output(entry, engine::RECOVERED_TOOL_NOTE),
-        ]));
+/// The record a stop caught `State::Writing`, closed: its thought clock
+/// stopped, the tool call it was running ended, and its state cut.
+///
+/// `tool_note` is the one thing a stop chooses. `Some(note)` keeps what the
+/// tool already printed and appends the note — a crash or the breaker cut a
+/// tool that really ran. `None` replaces the output with [`engine::UNANSWERED`]
+/// — a person stopped it, and what it half-printed is not an answer.
+pub(crate) fn cut_writing(entries: &[Entry], tool_note: Option<&str>) -> Option<Entry> {
+    let mut cut = take_writing(entries)?;
+    close_thinking(&mut cut);
+    end_the_call(&mut cut, tool_note);
+    cut.state = engine::State::Cut;
+    Some(cut)
+}
+
+fn end_the_call(entry: &mut Entry, tool_note: Option<&str>) {
+    if !matches!(&entry.body, Body::Provider(prompt) if prompt.role == Role::ToolResult) {
+        return;
     }
+    let result = match tool_note {
+        Some(note) => engine::interrupted_preserving_output(entry, note),
+        None => engine::interrupted(entry),
+    };
+    entry.body = Body::Provider(Prompt::tool_results(vec![result]));
 }
 
 fn close_thinking(entry: &mut Entry) {
@@ -645,21 +682,56 @@ mod tests {
     }
 
     #[test]
-    fn retain_inbox_keeps_turns_no_client_left() {
+    fn withdraw_last_inbox_pops_newest_user_prompt_only() {
         let mut session = Session::new(
             History::of_agent("a1"),
             std::sync::Arc::new(std::sync::Mutex::new(Status::Idle)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
         );
-        // A resume carries an id but is not from the inbox: a take-back that
-        // keeps nothing must still leave it queued.
+        let first = uuid::Uuid::now_v7();
+        let second = uuid::Uuid::now_v7();
+        let notice = uuid::Uuid::now_v7();
         session
-            .enqueue(Ask::Resume, Some(uuid::Uuid::now_v7()), true)
+            .enqueue(
+                Ask::Prompt(vec![ContentBlock::Text("one".into())], Default::default()),
+                Some(first),
+                false,
+            )
             .unwrap();
-        session.retain_inbox(std::collections::HashSet::new());
-        assert!(
-            session.take_next().is_some(),
-            "a non-inbox turn survives take-back"
+        session
+            .enqueue(
+                Ask::Prompt(vec![ContentBlock::Text("two".into())], Default::default()),
+                Some(second),
+                false,
+            )
+            .unwrap();
+        session
+            .enqueue(
+                Ask::Prompt(vec![ContentBlock::Text("done".into())], Default::default()),
+                Some(notice),
+                true,
+            )
+            .unwrap();
+        session.enqueue(Ask::Resume, None, true).unwrap();
+
+        assert_eq!(session.withdraw_last_inbox(), Some(second));
+        assert_eq!(session.withdraw_last_inbox(), Some(first));
+        assert_eq!(session.withdraw_last_inbox(), None);
+        assert!(session.take_next().is_some());
+    }
+
+    /// A driver that woke up to a closed session must see it: `stop` closes the
+    /// session while a turn may be awaiting its config, and that is what tells
+    /// the driver not to start the run.
+    #[test]
+    fn a_session_knows_when_it_was_closed() {
+        let mut session = Session::new(
+            History::of_agent("a1"),
+            std::sync::Arc::new(std::sync::Mutex::new(Status::Idle)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
         );
+        assert!(!session.is_closed(), "a fresh session is open");
+        session.close();
+        assert!(session.is_closed(), "a closed session says so");
     }
 }

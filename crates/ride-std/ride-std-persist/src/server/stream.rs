@@ -7,8 +7,8 @@
 use super::registry::Opened;
 use super::sessions;
 use crate::wire::{
-    AckWindow, Failure, STREAM_GONE, SyncFrame, UPDATE_WINDOW_BYTES, UpdateFrames, decode_bytes,
-    decode_vv, encode_vv, update_id,
+    AckWindow, Failure, STREAM_GONE, SyncFrame, UPDATE_WINDOW_BYTES, UpdateFrames, decode_vv,
+    encode_vv, update_id,
 };
 use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -62,7 +62,7 @@ pub(crate) fn frames(
                 .then(|| AckWindow::new(frames.id().to_string(), from, UPDATE_WINDOW_BYTES));
             while let Some((text, chunk_start)) = frames.next_frame() {
                 if let (Some(win), Some(start)) = (window.as_mut(), chunk_start)
-                    && !wait_window(&held, &mut inbound, start, win).await
+                    && !wait_window(&mut inbound, start, win).await
                 {
                     return;
                 }
@@ -78,7 +78,7 @@ pub(crate) fn frames(
                 biased;
                 incoming = inbound.recv() => {
                     let Some(text) = incoming else { break };
-                    handle_inbound(&held, &text, None).await;
+                    handle_inbound(&text, None);
                 }
                 Some(()) = writes.recv() => {
                     crate::platform::sleep(sessions::PUSH_WINDOW).await;
@@ -99,7 +99,7 @@ pub(crate) fn frames(
                         .then(|| AckWindow::new(frames.id().to_string(), 0, UPDATE_WINDOW_BYTES));
                     while let Some((text, chunk_start)) = frames.next_frame() {
                         if let (Some(win), Some(start)) = (window.as_mut(), chunk_start)
-                            && !wait_window(&held, &mut inbound, start, win).await
+                            && !wait_window(&mut inbound, start, win).await
                         {
                             return;
                         }
@@ -112,65 +112,15 @@ pub(crate) fn frames(
     }
 }
 
-async fn handle_inbound(held: &Arc<Opened>, text: &str, window: Option<&mut AckWindow>) {
-    match serde_json::from_str::<SyncFrame>(text) {
-        Ok(SyncFrame::UpdateAck { id, offset }) => {
-            if let Some(window) = window {
-                window.record_ack(&id, offset);
-            }
-        }
-        Ok(SyncFrame::Update { update }) => {
-            let Ok(bytes) = decode_bytes(&update) else {
-                return;
-            };
-            // A client's write lands as an import; what it came to is told to
-            // the workspace here, because only this side can act on it: a
-            // config to settle the run on, an inbox a message left or was
-            // taken from, a turn waiting for the pass to take in.
-            if held.conversation.apply(&bytes).is_err() {
-                return;
-            }
-            announce_import(held).await;
-        }
-        _ => {}
-    }
-}
-
-/// What an imported write came to, told to the workspace: the writes only the
-/// daemon can act on. A config lands so the next run uses it; the inbox as the
-/// far end left it is what the daemon must take back from its own copy; and a
-/// turn waiting there is one its pass wakes for.
-async fn announce_import(held: &Opened) {
-    let agent_id = held.agent_id.clone();
-    if !held
-        .conversation
-        .document()
-        .get_map(crate::doc::CONFIG)
-        .is_empty()
+fn handle_inbound(text: &str, window: Option<&mut AckWindow>) {
+    if let Ok(SyncFrame::UpdateAck { id, offset }) = serde_json::from_str::<SyncFrame>(text)
+        && let Some(window) = window
     {
-        super::watchers::announce(crate::channels::PersistEvent::ConfigImported {
-            agent_id: agent_id.clone(),
-        })
-        .await;
-    }
-    let keep = held
-        .conversation
-        .inbox()
-        .into_iter()
-        .map(|entry| entry.id)
-        .collect();
-    super::watchers::announce(crate::channels::PersistEvent::InboxChanged {
-        agent_id: agent_id.clone(),
-        keep,
-    })
-    .await;
-    if held.conversation.inbox_has_waiting() {
-        super::watchers::announce(crate::channels::PersistEvent::InboxWaiting { agent_id }).await;
+        window.record_ack(&id, offset);
     }
 }
 
 async fn wait_window(
-    held: &Arc<Opened>,
     inbound: &mut UnboundedReceiver<String>,
     chunk_start: usize,
     window: &mut AckWindow,
@@ -179,7 +129,7 @@ async fn wait_window(
         let Some(incoming) = inbound.recv().await else {
             return false;
         };
-        handle_inbound(held, &incoming, Some(window)).await;
+        handle_inbound(&incoming, Some(window));
     }
     true
 }

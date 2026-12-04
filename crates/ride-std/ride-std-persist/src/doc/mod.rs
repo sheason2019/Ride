@@ -121,11 +121,6 @@ impl Conversation {
         Ok(vv)
     }
 
-    /// The ops this document holds past `from`, whole.
-    pub fn update_since(&self, from: &loro::VersionVector) -> Option<Vec<u8>> {
-        self.doc.export(ExportMode::updates(from)).ok()
-    }
-
     /// The ops this document holds past `from`, split into pieces no larger
     /// than a frame: a reader catches up a piece at a time instead of waiting
     /// on one export of everything it missed.
@@ -171,21 +166,6 @@ impl Conversation {
     /// that arrived from the far end.
     pub fn subscribe(&self, wake: impl Fn() + Send + Sync + 'static) -> Subscription {
         self.doc.subscribe_root(Arc::new(move |_| wake()))
-    }
-
-    /// Wakes `wake` only for a state written from the far end — a client
-    /// asking for a stop or a compaction, arriving as an import. A state this
-    /// instance writes itself is not a request from anybody.
-    pub fn subscribe_state(&self, wake: impl Fn() + Send + Sync + 'static) -> Subscription {
-        let state = self.doc.get_map(STATE);
-        self.doc.subscribe(
-            &state.id(),
-            Arc::new(move |event| {
-                if event.triggered_by.is_import() {
-                    wake();
-                }
-            }),
-        )
     }
 
     fn open_map(&self) -> Option<LoroMap> {

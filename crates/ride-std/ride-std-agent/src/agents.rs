@@ -7,13 +7,13 @@
 //! answers a listing. This module knows every agent by id, runs them, and never
 //! asks which one belongs to which.
 
+use crate::config::Settings;
 use crate::doc::AgentRecord;
 use crate::doc::status::{AgentView, Status};
 use crate::media::Media;
 use crate::ride::std_provider::types::ContentBlock;
 use crate::store::{AGENT, Store, StoreError};
-use crate::turn::settings::Settings;
-use crate::turn::{AgentRuntime, Ending, InboxItem};
+use crate::turn::{AgentRuntime, Ending};
 use crate::turn::{last_answer, wait_for_item};
 use chrono::{DateTime, Utc};
 use std::sync::{Arc, Weak};
@@ -163,7 +163,7 @@ impl Agents {
     pub async fn create(&self, ask: CreateAgent<'_>) -> Result<AgentRecord, StoreError> {
         // A model is resolved against the provider table, and a swap's
         // replacement holds none until it asks: the first request fetches them.
-        crate::state::ensure_providers().await;
+        crate::lifecycle::ensure_providers().await;
         let model = ask
             .model
             .map(str::trim)
@@ -240,7 +240,7 @@ impl Agents {
         // a copy a stream left open here does not outlive the row.
         match &removed {
             Some(runtime) => {
-                runtime.stop().await;
+                runtime.stop(false).await;
                 runtime.history().close().await;
             }
             None => crate::turn::close_cold_document(&home).await,
@@ -317,9 +317,10 @@ impl Agents {
         Ok(views)
     }
 
-    /// Stops and releases every runtime, waiting out the turns still running.
-    /// What a retiring instance does before its documents are let go.
-    pub async fn retire(&self) {
+    /// Stops and releases every runtime, waiting out the turns still running,
+    /// and returns the ids whose turns were still in flight and had to be
+    /// detached for the successor to resume.
+    pub async fn retire(&self) -> Vec<String> {
         let runtimes: Vec<Arc<AgentRuntime>> = self.opened().await;
         for runtime in &runtimes {
             runtime.history().persisted().await;
@@ -330,14 +331,23 @@ impl Agents {
             if !busy || std::time::Instant::now() >= deadline {
                 break;
             }
-            crate::platform::sleep(std::time::Duration::from_millis(100)).await;
+            crate::network::sleep(std::time::Duration::from_millis(100)).await;
         }
+        let detached: Vec<String> = runtimes
+            .iter()
+            .filter(|runtime| runtime.is_running())
+            .map(|runtime| runtime.id().to_string())
+            .collect();
+        // Detach before stopping so in-flight turns exit as `Detached` instead
+        // of settling `Interrupted`.
+        crate::cancel::detach_all();
         for runtime in &runtimes {
-            runtime.stop().await;
+            runtime.stop(true).await;
         }
         // The documents stay open: a hot swap's successor reads the same
         // conversations, and every client's `agent-events` stream is reading
         // them through the persistence module. Only a delete closes one.
+        detached
     }
 
     /// Posts a turn to `id` and answers the queued item's id.
@@ -354,12 +364,13 @@ impl Agents {
         notification: bool,
         watch_sink: Option<&str>,
     ) -> Result<uuid::Uuid, StoreError> {
+        check_images(&content).map_err(|usage| StoreError::Usage { usage })?;
         let agent = self.agent(id).await?;
         // An image a caller pasted inline is written under the owner's media
         // first, so the document names bytes rather than carrying them: a
         // snapshot every client copies must not hold a screenshot.
         let content = self.media.externalize(id, content).await;
-        let (content, extra) = if notification {
+        let (content, mut extra) = if notification {
             (content, extra)
         } else {
             // A non-notification is an untrusted turn from an external source:
@@ -369,17 +380,22 @@ impl Agents {
                 .map_err(StoreError::Bus)?
                 .ok_or_else(|| StoreError::Bus("turn refused by ingest policy".into()))?
         };
+        if !notification {
+            crate::turn::media::normalize_ingest_extra(
+                &mut extra,
+                crate::turn::media::now_rfc3339(),
+            );
+        }
         // Subscribed before the turn is queued, whenever the caller waits for
         // the ending.
         let watching = match watch_sink {
             Some(sink) => Some((agent.watch().await?, sink.to_string())),
             None => None,
         };
-        let item = InboxItem::Prompt(content);
         let item_id = if notification {
-            agent.notify(item, extra).await?
+            agent.notify(content, extra).await?
         } else {
-            agent.send(item, extra).await?
+            agent.send(content, extra).await?
         };
         if let Some((updates, sink)) = watching {
             let agent_id = id.to_string();
@@ -391,6 +407,26 @@ impl Agents {
         item_id
             .parse()
             .map_err(|_| StoreError::Bus("the delivery returned no item id".into()))
+    }
+
+    pub(crate) async fn interrupt(&self, id: &str) -> Result<(), StoreError> {
+        let agent = self.agent(id).await?;
+        agent.interrupt().await;
+        Ok(())
+    }
+
+    pub(crate) async fn compact(&self, id: &str) -> Result<(), StoreError> {
+        let agent = self.agent(id).await?;
+        agent.compact();
+        Ok(())
+    }
+
+    pub(crate) async fn withdraw(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::doc::InboxEntry>, StoreError> {
+        let agent = self.agent(id).await?;
+        Ok(agent.withdraw().await)
     }
 
     /// Waits for the item `item` of agent `id` to settle, then says how the run
@@ -457,4 +493,29 @@ pub struct CreateAgent<'a> {
     pub effort: Option<&'a str>,
     pub media_owner: Option<&'a str>,
     pub subagent: bool,
+}
+
+/// An attached image must be base64 that decodes, under a MIME type.
+fn check_images(content: &[ContentBlock]) -> Result<(), String> {
+    use base64::Engine;
+    for (i, block) in content.iter().enumerate() {
+        let ContentBlock::Image(crate::ride::std_provider::types::ImageSource::Base64(image)) =
+            block
+        else {
+            continue;
+        };
+        let media_type = image.media_type.trim();
+        if media_type.is_empty() || !media_type.contains('/') {
+            return Err(format!(
+                "block #{i}: media_type must be a non-empty MIME type, got {media_type:?}"
+            ));
+        }
+        if image.data.is_empty() {
+            return Err(format!("block #{i}: empty base64 data"));
+        }
+        base64::engine::general_purpose::STANDARD
+            .decode(image.data.as_bytes())
+            .map_err(|e| format!("block #{i}: invalid base64 ({e})"))?;
+    }
+    Ok(())
 }

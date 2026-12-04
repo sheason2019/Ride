@@ -8,11 +8,10 @@
 //! and an import is the one thing this side tells the workspace about without
 //! being asked — a stop or a compaction a screen decided.
 
+pub(crate) mod project;
 pub(crate) mod registry;
 pub(crate) mod sessions;
 mod stream;
-mod watchers;
-mod write;
 
 use crate::channels::{ExtStateRequest, ServerRead, ServerReply, ServerRequest};
 use crate::wire::Failure;
@@ -45,11 +44,19 @@ pub(crate) async fn handle(request: ServerRequest) -> Result<ServerReply, Failur
             )),
             ..Default::default()
         }),
-        ServerRequest::Read(read) => read_one(read),
-        ServerRequest::Write(write) => write::apply(write).await,
+        ServerRequest::RecordRecovery { agent_id, now_secs } => Ok(ServerReply {
+            accepted: Some(
+                opened(&agent_id)?
+                    .conversation
+                    .record_recovery_attempt(now_secs)
+                    .map_err(|err| Failure::new("corrupt", err))?,
+            ),
+            ..Default::default()
+        }),
+        ServerRequest::Read(read) => read_one(read).await,
         ServerRequest::ExtState(ext) => ext_state(ext).await,
         ServerRequest::SnapshotFile { agent_id } => {
-            let held = opened(&agent_id)?;
+            let held = ensure_open(&agent_id).await?;
             // Nothing dirty means the debounced writer has nothing to do, and
             // a conversation nobody wrote yet has no file at all: the export
             // below is what makes the answer exist, compacted, whatever the
@@ -77,12 +84,8 @@ pub(crate) async fn handle(request: ServerRequest) -> Result<ServerReply, Failur
     }
 }
 
-fn read_one(read: ServerRead) -> Result<ServerReply, Failure> {
+async fn read_one(read: ServerRead) -> Result<ServerReply, Failure> {
     Ok(match read {
-        ServerRead::Entries { agent_id } => ServerReply {
-            records: Some(opened(&agent_id)?.conversation.entries()),
-            ..Default::default()
-        },
         ServerRead::Context { agent_id } => ServerReply {
             records: Some(opened(&agent_id)?.conversation.context_entries()),
             ..Default::default()
@@ -93,7 +96,8 @@ fn read_one(read: ServerRead) -> Result<ServerReply, Failure> {
             limit,
         } => ServerReply {
             records: Some(
-                opened(&agent_id)?
+                ensure_open(&agent_id)
+                    .await?
                     .conversation
                     .page(before, limit)
                     .map_err(|err| Failure::new("unknown_record", err))?,
@@ -101,19 +105,43 @@ fn read_one(read: ServerRead) -> Result<ServerReply, Failure> {
             ..Default::default()
         },
         ServerRead::RecordById { agent_id, id } => ServerReply {
-            record: opened(&agent_id)?.conversation.record_by_id(id),
+            record: ensure_open(&agent_id).await?.conversation.record_by_id(id),
             ..Default::default()
         },
+        ServerRead::Search {
+            agent_id,
+            query,
+            limit,
+        } => {
+            let held = ensure_open(&agent_id).await?;
+            let needle = query.to_lowercase();
+            let mut hits = Vec::new();
+            for at in 0..held.conversation.row_count() {
+                let Some(record) = held.conversation.record_at(at) else {
+                    continue;
+                };
+                if serde_json::to_string(&record)
+                    .unwrap_or_default()
+                    .to_lowercase()
+                    .contains(&needle)
+                {
+                    hits.push(record);
+                    if hits.len() >= limit as usize {
+                        break;
+                    }
+                }
+            }
+            ServerReply {
+                records: Some(hits),
+                ..Default::default()
+            }
+        }
         ServerRead::RecordAt { agent_id, at } => ServerReply {
             record: opened(&agent_id)?.conversation.record_at(at),
             ..Default::default()
         },
         ServerRead::RowCount { agent_id } => ServerReply {
             count: Some(opened(&agent_id)?.conversation.row_count()),
-            ..Default::default()
-        },
-        ServerRead::LastId { agent_id } => ServerReply {
-            id: opened(&agent_id)?.conversation.last_id(),
             ..Default::default()
         },
         ServerRead::LastCreatedAt { agent_id } => ServerReply {
@@ -128,32 +156,8 @@ fn read_one(read: ServerRead) -> Result<ServerReply, Failure> {
             status: opened(&agent_id)?.conversation.state(),
             ..Default::default()
         },
-        ServerRead::Config { agent_id } => {
-            let held = opened(&agent_id)?;
-            ServerReply {
-                config: Some(held.conversation.config()),
-                // Whether the conversation names a model at all: what tells a
-                // far end that settled its config from one that never had any.
-                accepted: Some(
-                    !held
-                        .conversation
-                        .document()
-                        .get_map(crate::doc::CONFIG)
-                        .is_empty(),
-                ),
-                ..Default::default()
-            }
-        }
-        ServerRead::Writing { agent_id } => ServerReply {
-            writing: opened(&agent_id)?.conversation.writing(),
-            ..Default::default()
-        },
         ServerRead::Inbox { agent_id } => ServerReply {
             inbox: Some(opened(&agent_id)?.conversation.inbox()),
-            ..Default::default()
-        },
-        ServerRead::InboxHasWaiting { agent_id } => ServerReply {
-            waiting: Some(opened(&agent_id)?.conversation.inbox_has_waiting()),
             ..Default::default()
         },
     })
@@ -166,7 +170,7 @@ async fn ext_state(request: ExtStateRequest) -> Result<ServerReply, Failure> {
             agent_id,
             namespace,
         } => {
-            let held = opened(&agent_id)?;
+            let held = ensure_open(&agent_id).await?;
             Ok(ServerReply {
                 value_json: held
                     .conversation
@@ -182,7 +186,7 @@ async fn ext_state(request: ExtStateRequest) -> Result<ServerReply, Failure> {
         } => {
             let value: serde_json::Value = serde_json::from_str(&value_json)
                 .map_err(|err| Failure::new("invalid_request", err.to_string()))?;
-            let held = opened(&agent_id)?;
+            let held = ensure_open(&agent_id).await?;
             if value.is_null() {
                 held.conversation.ext_delete(&namespace).map_err(corrupt)?;
             } else {
@@ -197,12 +201,23 @@ async fn ext_state(request: ExtStateRequest) -> Result<ServerReply, Failure> {
             agent_id,
             namespace,
         } => {
-            let held = opened(&agent_id)?;
+            let held = ensure_open(&agent_id).await?;
             held.conversation.ext_delete(&namespace).map_err(corrupt)?;
             held.persister.persisted().await;
             Ok(ServerReply::default())
         }
     }
+}
+
+/// `agent_id`'s conversation as this instance holds it, opened as a reader when
+/// nobody has: the workspace asks about agents nobody has running, and a
+/// reader's open never touches a run left writing.
+async fn ensure_open(agent_id: &str) -> Result<std::sync::Arc<registry::Opened>, Failure> {
+    if let Some(held) = registry::get(agent_id) {
+        return Ok(held);
+    }
+    let home = home_of(agent_id).await?;
+    open(agent_id, &home.display().to_string(), false).await
 }
 
 /// Where `agent_id`'s files live, asked of the workspace when this instance has

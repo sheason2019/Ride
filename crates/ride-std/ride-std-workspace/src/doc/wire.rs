@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::broadcast;
 
-pub const RPC_CHANNEL: &str = "ride.std.rpc";
+pub const RPC_CHANNEL: &str = "rpc";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Kept {

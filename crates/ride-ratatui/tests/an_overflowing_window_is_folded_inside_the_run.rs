@@ -251,12 +251,19 @@ async fn an_overflowing_window_is_folded_inside_the_run() {
         let client = client.clone();
         let id = id.clone();
         tokio::spawn(async move {
+            let mut started = false;
             while watching.load(Ordering::SeqCst) {
                 if let Ok(agent) = client.get_agent(&id).await {
-                    sampled
-                        .lock()
-                        .expect("sample lock poisoned")
-                        .push(agent.state_label().to_string());
+                    let label = agent.state_label();
+                    if label == "answering" {
+                        started = true;
+                    }
+                    if started {
+                        sampled
+                            .lock()
+                            .expect("sample lock poisoned")
+                            .push(label.to_string());
+                    }
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }

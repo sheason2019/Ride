@@ -1,8 +1,8 @@
 //! The controlled agent operations a zero-permission bundle may ask the core to
-//! perform. Every one is a request on `ride-std::agent::api`: the bundle never
-//! opens a row, a media file or a document itself.
+//! perform: a row, a media file, or a page of a conversation the bundle never
+//! opens itself.
 
-use crate::agent_api::{self, Request};
+use crate::agent_api;
 use crate::ride::std_workspace::ext::{
     AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, PostToAgentOp, ReadHistoryPageOp,
     WatchSubAgentOp,
@@ -39,13 +39,9 @@ pub async fn agent_ops(request: Vec<u8>) -> Result<Vec<u8>, String> {
                         .map_err(|_| "before must be a record id".to_string())
                 })
                 .transpose()?;
-            let page: Vec<Value> = agent_api::call_typed(&Request::HistoryPage {
-                id: agent_id,
-                before,
-                limit,
-            })
-            .await
-            .map_err(fail)?;
+            let page = crate::persist_api::history_page(&agent_id, before, limit)
+                .await
+                .map_err(fail)?;
             Some(serde_json::to_value(page).map_err(fail)?)
         }
         AgentOpsRequest::PostToAgent(PostToAgentOp {

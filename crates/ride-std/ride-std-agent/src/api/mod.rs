@@ -55,22 +55,8 @@ pub(crate) enum Request {
     /// `Some(None)` clears it.
     Put {
         id: String,
-        #[serde(default)]
-        name: Option<String>,
-        #[serde(default)]
-        model: Option<Option<String>>,
-        #[serde(default)]
-        effort: Option<Option<String>>,
-        #[serde(default)]
-        description: Option<Option<String>>,
-        #[serde(default)]
-        avatar: Option<Option<String>>,
-        #[serde(default)]
-        avatar_data_url: Option<String>,
-        #[serde(default)]
-        media_owner: Option<Option<String>>,
-        #[serde(default)]
-        subagent: Option<bool>,
+        #[serde(flatten)]
+        patch: PutPatch,
     },
     Delete {
         id: String,
@@ -93,43 +79,14 @@ pub(crate) enum Request {
         item_id: String,
         sink_channel: String,
     },
-    HistoryPage {
-        id: String,
-        #[serde(default)]
-        before: Option<Uuid>,
-        limit: u32,
-    },
-    HistoryRecord {
-        id: String,
-        record_id: Uuid,
-    },
-    SearchHistory {
-        id: String,
-        query: String,
-        limit: u32,
-    },
-    ExtStateGet {
-        id: String,
-        namespace: String,
-    },
-    ExtStateSet {
-        id: String,
-        namespace: String,
-        value_json: String,
-    },
-    ExtStateDelete {
-        id: String,
-        namespace: String,
-    },
-    /// Compact and flush `id`'s snapshot, answering where the file is: an
-    /// export reads it there rather than carrying tens of megabytes over the
-    /// bus.
-    SnapshotFile {
+    Interrupt {
         id: String,
     },
-    ImportSnapshot {
+    Compact {
         id: String,
-        path: String,
+    },
+    Withdraw {
+        id: String,
     },
     /// The directory `owner` keeps its media in, for a range read or a bundle
     /// packing files straight off the disk.
@@ -143,17 +100,44 @@ pub(crate) enum Request {
     },
 }
 
+/// What a `Put` changes, flattened into the request beside its `id`. Every
+/// field says how far it reaches: a plain `None` leaves the field alone, a
+/// `Some(None)` clears it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PutPatch {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub model: Option<Option<String>>,
+    #[serde(default)]
+    pub effort: Option<Option<String>>,
+    #[serde(default)]
+    pub description: Option<Option<String>>,
+    #[serde(default)]
+    pub avatar: Option<Option<String>>,
+    #[serde(default)]
+    pub avatar_data_url: Option<String>,
+    #[serde(default)]
+    pub media_owner: Option<Option<String>>,
+    #[serde(default)]
+    pub subagent: Option<bool>,
+}
+
 /// What a request answers with.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum Reply {
     Views(Vec<AgentView>),
     View(Box<AgentView>),
-    Entries(Vec<crate::engine::Entry>),
-    Entry(Box<crate::engine::Entry>),
-    ItemId { item_id: Uuid },
-    Path { path: String },
-    ValueJson { value_json: Option<String> },
+    ItemId {
+        item_id: Uuid,
+    },
+    Withdrawn {
+        entry: Option<crate::doc::InboxEntry>,
+    },
+    Path {
+        path: String,
+    },
     Done {},
 }
 
@@ -239,4 +223,79 @@ pub(crate) struct AgentChangedEvent {
 pub(crate) struct ProvidersResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub providers: Option<serde_json::Value>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `Put` is one flat object on the wire: the id beside every field it
+    /// changes, no nested `patch`. The gateway and its screens read this shape
+    /// as it stands, so a wrapper added here would break all of them at once.
+    #[test]
+    fn a_put_flattens_its_patch_into_the_request() {
+        let frame = serde_json::json!({
+            "op": "put",
+            "id": "agent-1",
+            "name": "Alice",
+            "model": "small",
+            "effort": null,
+            "description": null,
+            "avatar": "asset:avatars/a.png",
+            "avatar_data_url": null,
+            "media_owner": null,
+            "subagent": true,
+        });
+        let request: Request = serde_json::from_value(frame.clone()).expect("a put reads");
+        let Request::Put { id, patch } = &request else {
+            panic!("the op tag names a put: {request:?}");
+        };
+        assert_eq!(id, "agent-1");
+        assert_eq!(patch.name.as_deref(), Some("Alice"));
+        assert_eq!(patch.model, Some(Some("small".into())));
+        // A JSON `null` reads as "leave it alone" for these double options —
+        // the shape every gateway client already sends — and writes back as
+        // the same `null`, so a round trip does not shift a field's meaning.
+        assert_eq!(patch.effort, None);
+        assert_eq!(patch.description, None);
+        assert_eq!(patch.avatar, Some(Some("asset:avatars/a.png".into())));
+        assert_eq!(patch.avatar_data_url, None);
+        assert_eq!(patch.media_owner, None);
+        assert_eq!(patch.subagent, Some(true));
+
+        let written = serde_json::to_value(&request).expect("a put writes");
+        for key in [
+            "op",
+            "id",
+            "name",
+            "model",
+            "effort",
+            "description",
+            "avatar",
+            "avatar_data_url",
+            "media_owner",
+            "subagent",
+        ] {
+            assert_eq!(written.get(key), frame.get(key), "`{key}` keeps its place");
+        }
+        assert!(
+            written.get("patch").is_none(),
+            "the patch is flat, not nested: {written}"
+        );
+    }
+
+    /// A field the caller leaves out reaches no field of the patch: what a
+    /// partial write is.
+    #[test]
+    fn a_put_names_only_what_it_changes() {
+        let request: Request =
+            serde_json::from_value(serde_json::json!({ "op": "put", "id": "a", "name": "B" }))
+                .expect("a put reads");
+        let Request::Put { patch, .. } = request else {
+            panic!("the op tag names a put");
+        };
+        assert_eq!(patch.name.as_deref(), Some("B"));
+        assert!(patch.model.is_none());
+        assert!(patch.subagent.is_none());
+    }
 }

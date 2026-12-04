@@ -8,7 +8,6 @@
 use super::{AgentChangedEvent, Answer, ApiFailure, CHANGED, PROVIDERS, ProvidersResponse};
 use super::{Reply, Request};
 use crate::store::StoreError;
-use crate::turn::History;
 use base64::Engine;
 use serde_json::Value;
 use uuid::Uuid;
@@ -33,7 +32,7 @@ pub(crate) async fn handle(request: &[u8]) -> Vec<u8> {
 }
 
 async fn answer(request: Request) -> Result<Reply, ApiFailure> {
-    let agents = crate::state::agents().ok_or_else(not_ready)?;
+    let agents = crate::lifecycle::agents().ok_or_else(not_ready)?;
     match request {
         // The agent entity: rows, their media, and the turns posted to them.
         Request::Create { .. }
@@ -42,21 +41,17 @@ async fn answer(request: Request) -> Result<Reply, ApiFailure> {
         | Request::Put { .. }
         | Request::Delete { .. }
         | Request::Post { .. }
-        | Request::WatchFinish { .. } => entity(&agents, request).await,
-        // The conversation: its records, its extension namespaces, and the
-        // snapshot file a bundle reads and lands.
-        Request::HistoryPage { .. }
-        | Request::HistoryRecord { .. }
-        | Request::SearchHistory { .. }
-        | Request::ExtStateGet { .. }
-        | Request::ExtStateSet { .. }
-        | Request::ExtStateDelete { .. }
-        | Request::SnapshotFile { .. }
-        | Request::ImportSnapshot { .. }
-        | Request::MediaDir { .. }
-        | Request::MediaWrite { .. } => conversation(&agents, request).await,
+        | Request::WatchFinish { .. }
+        | Request::Interrupt { .. }
+        | Request::Compact { .. }
+        | Request::Withdraw { .. } => entity(&agents, request).await,
+        // The agent's media: the directory a range read or a bundle pack names,
+        // and the bytes a bundle import writes.
+        Request::MediaDir { .. } | Request::MediaWrite { .. } => {
+            conversation(&agents, request).await
+        }
         Request::SetProviders { providers } => {
-            crate::state::set_providers(providers)
+            crate::lifecycle::set_providers(providers)
                 .map_err(|message| ApiFailure::new("usage", message, 400))?;
             Ok(Reply::Done {})
         }
@@ -107,32 +102,8 @@ async fn entity(
                 .map_err(|err| ApiFailure::from_store(&err))?;
             Ok(Reply::Views(views))
         }
-        Request::Put {
-            id,
-            name,
-            model,
-            effort,
-            description,
-            avatar,
-            avatar_data_url,
-            media_owner,
-            subagent,
-        } => {
-            put(
-                agents,
-                &id,
-                Put {
-                    name,
-                    model,
-                    effort,
-                    description,
-                    avatar,
-                    avatar_data_url,
-                    media_owner,
-                    subagent,
-                },
-            )
-            .await?;
+        Request::Put { id, patch } => {
+            put(agents, &id, patch).await?;
             let view = agents
                 .view(&id, false)
                 .await
@@ -173,91 +144,37 @@ async fn entity(
                 .map_err(|err| ApiFailure::from_store(&err))?;
             Ok(Reply::Done {})
         }
+        Request::Interrupt { id } => {
+            agents
+                .interrupt(&id)
+                .await
+                .map_err(|err| ApiFailure::from_store(&err))?;
+            Ok(Reply::Done {})
+        }
+        Request::Compact { id } => {
+            agents
+                .compact(&id)
+                .await
+                .map_err(|err| ApiFailure::from_store(&err))?;
+            Ok(Reply::Done {})
+        }
+        Request::Withdraw { id } => {
+            let entry = agents
+                .withdraw(&id)
+                .await
+                .map_err(|err| ApiFailure::from_store(&err))?;
+            Ok(Reply::Withdrawn { entry })
+        }
         _ => unreachable!("the entity half answered a conversation ask"),
     }
 }
 
-/// The conversation's half: records and the files they name.
+/// The media half: where an agent's files live, and the bytes a bundle writes.
 async fn conversation(
     agents: &std::sync::Arc<crate::agents::Agents>,
     request: Request,
 ) -> Result<Reply, ApiFailure> {
     match request {
-        Request::HistoryPage { id, before, limit } => {
-            let history = open_history(agents, &id).await?;
-            let page = history
-                .page(before, limit)
-                .await
-                .map_err(|err| ApiFailure::from_store(&err))?;
-            Ok(Reply::Entries(
-                page.iter().map(crate::doc::prompt::entry).collect(),
-            ))
-        }
-        Request::HistoryRecord { id, record_id } => {
-            let history = open_history(agents, &id).await?;
-            let record = history.record_by_id(record_id).await.ok_or_else(|| {
-                ApiFailure::new(
-                    "unknown_record",
-                    format!("record `{record_id}` is not in agent `{id}`'s history"),
-                    404,
-                )
-            })?;
-            Ok(Reply::Entry(Box::new(crate::doc::prompt::entry(&record))))
-        }
-        Request::SearchHistory { id, query, limit } => {
-            let history = open_history(agents, &id).await?;
-            let hits = search(&history, &query, limit).await?;
-            Ok(Reply::Entries(hits))
-        }
-        Request::ExtStateGet { id, namespace } => {
-            let history = open_history(agents, &id).await?;
-            let value_json = history.ext_get(&namespace).await.map(|v| v.to_string());
-            Ok(Reply::ValueJson { value_json })
-        }
-        Request::ExtStateSet {
-            id,
-            namespace,
-            value_json,
-        } => {
-            let value: Value = serde_json::from_str(&value_json).map_err(|err| {
-                ApiFailure::new("usage", format!("the value did not read: {err}"), 400)
-            })?;
-            let history = open_history(agents, &id).await?;
-            history
-                .ext_set(&namespace, &value)
-                .await
-                .map_err(|err| ApiFailure::from_store(&err))?;
-            history.persisted().await;
-            Ok(Reply::Done {})
-        }
-        Request::ExtStateDelete { id, namespace } => {
-            let history = open_history(agents, &id).await?;
-            history
-                .ext_delete(&namespace)
-                .await
-                .map_err(|err| ApiFailure::from_store(&err))?;
-            history.persisted().await;
-            Ok(Reply::Done {})
-        }
-        Request::SnapshotFile { id } => {
-            let history = open_history(agents, &id).await?;
-            let path = history
-                .snapshot_file()
-                .await
-                .map_err(|err| ApiFailure::from_store(&err))?;
-            Ok(Reply::Path {
-                path: path.display().to_string(),
-            })
-        }
-        Request::ImportSnapshot { id, path } => {
-            let home = agents.store().agent_home(&id).ok_or_else(|| {
-                ApiFailure::from_store(&StoreError::UnknownAgent { id: id.clone() })
-            })?;
-            History::import_snapshot(&home, std::path::Path::new(&path))
-                .await
-                .map_err(|err| ApiFailure::from_store(&err))?;
-            Ok(Reply::Done {})
-        }
         Request::MediaDir { owner } => {
             // A sub-agent's files live under its owner's media, however deep it
             // sits: the caller names any agent id, and this answers with the
@@ -314,63 +231,10 @@ fn parse_extra(extra: &Value) -> Result<crate::doc::Extra, ApiFailure> {
         .map_err(|err| ApiFailure::new("usage", format!("the extra did not read: {err}"), 400))
 }
 
-/// The history an ask reads: a reader's open of the document a cold agent
-/// keeps — never an owner's open, because a gateway's question must not settle
-/// a run.
-async fn open_history(
-    agents: &std::sync::Arc<crate::agents::Agents>,
-    id: &str,
-) -> Result<History, ApiFailure> {
-    let runtime = agents
-        .agent_open(id, false)
-        .await
-        .map_err(|err| ApiFailure::from_store(&err))?;
-    Ok(runtime.history().clone())
-}
-
-async fn search(
-    history: &History,
-    query: &str,
-    limit: u32,
-) -> Result<Vec<crate::engine::Entry>, ApiFailure> {
-    let needle = query.to_lowercase();
-    let mut hits = Vec::new();
-    for at in 0..history.row_count().await {
-        let Some(record) = history.record_at(at).await else {
-            continue;
-        };
-        let entry = crate::doc::prompt::entry(&record);
-        if serde_json::to_string(&entry)
-            .unwrap_or_default()
-            .to_lowercase()
-            .contains(&needle)
-        {
-            hits.push(entry);
-            if hits.len() >= limit as usize {
-                break;
-            }
-        }
-    }
-    Ok(hits)
-}
-
-/// What a `Put` changes. Every field says how far it reaches: a plain `None`
-/// leaves the field alone, a `Some(None)` clears it.
-struct Put {
-    name: Option<String>,
-    model: Option<Option<String>>,
-    effort: Option<Option<String>>,
-    description: Option<Option<String>>,
-    avatar: Option<Option<String>>,
-    avatar_data_url: Option<String>,
-    media_owner: Option<Option<String>>,
-    subagent: Option<bool>,
-}
-
 async fn put(
     agents: &std::sync::Arc<crate::agents::Agents>,
     id: &str,
-    put: Put,
+    put: super::PutPatch,
 ) -> Result<(), ApiFailure> {
     let runtime = agents
         .agent_open(id, false)
@@ -418,6 +282,7 @@ async fn put(
             .map_err(|err| ApiFailure::from_store(&err))?;
     }
     if let Some(settled) = config_change(&runtime, agents, put.model, put.effort).await? {
+        let has_model = settled.0.is_some();
         runtime
             .update(|row| {
                 row.model = settled.0;
@@ -425,6 +290,9 @@ async fn put(
             })
             .await
             .map_err(|err| ApiFailure::from_store(&err))?;
+        if has_model {
+            runtime.resume_inbox().await;
+        }
     }
     let touches_row = put.description.is_some()
         || avatar.is_some()
@@ -471,7 +339,7 @@ async fn config_change(
     // A model and its effort are checked against the provider table, and a
     // swap's replacement holds none until it asks: the first `Put` after a hot
     // swap would otherwise refuse a model the config does hold.
-    crate::state::ensure_providers().await;
+    crate::lifecycle::ensure_providers().await;
     let held = runtime
         .record()
         .await
@@ -487,6 +355,7 @@ async fn config_change(
             .map_err(|err| ApiFailure::from_store(&err))?;
     }
     let next_effort = match &effort {
+        Some(Some(s)) if s.is_empty() => None,
         Some(given) => given.clone(),
         None if model.is_some() => None,
         None => held.effort.clone(),
@@ -605,7 +474,7 @@ pub(crate) async fn fetch_providers() {
         return;
     };
     if let Some(providers) = response.providers
-        && let Err(err) = crate::state::set_providers(providers)
+        && let Err(err) = crate::lifecycle::set_providers(providers)
     {
         eprintln!("warning: the providers were not read: {err}");
     }

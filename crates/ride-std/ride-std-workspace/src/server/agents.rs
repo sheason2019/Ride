@@ -94,6 +94,67 @@ pub(crate) async fn handle_self_state(id: &str) -> Result<ServerResponse, ServeE
     Ok(crate::server::response::ext_http(response))
 }
 
+pub(crate) async fn handle_post_message(
+    id: &str,
+    body: &[u8],
+) -> Result<ServerResponse, ServeError> {
+    #[derive(serde::Deserialize)]
+    struct PostMessage {
+        content: Vec<crate::ride::std_provider::types::ContentBlock>,
+        #[serde(default)]
+        extra: crate::doc::Extra,
+    }
+    let body: PostMessage = ServeError::parse_json(body)?;
+    let item_id = agent_api::post(id, body.content, body.extra, false, None).await?;
+    Ok(ServerResponse::json(
+        200,
+        &serde_json::json!({ "item_id": item_id }),
+    ))
+}
+
+pub(crate) async fn handle_withdraw(id: &str) -> Result<ServerResponse, ServeError> {
+    let reply = agent_api::call(&agent_api::Request::Withdraw { id: id.to_string() }).await?;
+    Ok(ServerResponse::json(200, &reply))
+}
+
+pub(crate) async fn handle_interrupt(id: &str) -> Result<ServerResponse, ServeError> {
+    agent_api::call(&agent_api::Request::Interrupt { id: id.to_string() }).await?;
+    Ok(ServerResponse::json(200, &serde_json::json!({})))
+}
+
+pub(crate) async fn handle_compact(id: &str) -> Result<ServerResponse, ServeError> {
+    agent_api::call(&agent_api::Request::Compact { id: id.to_string() }).await?;
+    Ok(ServerResponse::json(200, &serde_json::json!({})))
+}
+
+pub(crate) async fn handle_patch_agent(
+    ride: &Ride,
+    id: &str,
+    body: &[u8],
+) -> Result<ServerResponse, ServeError> {
+    let value: serde_json::Value = ServeError::parse_json(body)?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| ServeError::InvalidRequest("expected a JSON object".into()))?;
+    let model = obj.get("model").map(|v| v.as_str().map(str::to_string));
+    // An explicit `null` clears effort back to model default; empty string
+    // carries that clear across `PutPatch`'s serde representation.
+    let effort = obj.get("effort").map(|v| match v.as_str() {
+        Some(s) => Some(s.to_string()),
+        None => Some(String::new()),
+    });
+    let view = agent_api::put(
+        id,
+        agent_api::Put {
+            model,
+            effort,
+            ..Default::default()
+        },
+    )
+    .await?;
+    Ok(ServerResponse::json(200, &info_of(ride, view).await))
+}
+
 pub(crate) async fn handle_delete_agent(
     ride: &Ride,
     id: &str,

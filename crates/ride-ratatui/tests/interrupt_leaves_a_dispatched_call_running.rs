@@ -387,18 +387,19 @@ fn pid_at(path: &Path) -> Option<u32> {
 /// The id of agent `name` among `parent`'s sub-agents, from the workspace on
 /// disk.
 fn sub_agent_id(home: &Path, parent: &str, name: &str) -> Option<String> {
-    let sub_agents = RidePaths::new(home)
-        .bundle_sandbox("ride-std")
-        .join("agents")
-        .join(parent)
-        .join("sub-agent");
-    let rows = std::fs::read_dir(sub_agents).ok()?;
-    rows.flatten()
-        .map(|row| row.path().join("agent.json"))
-        .filter_map(|path| std::fs::read_to_string(path).ok())
-        .filter_map(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .find(|row| row["name"] == json!(name))
-        .and_then(|row| row["id"].as_str().map(str::to_string))
+    let sandbox = RidePaths::new(home).bundle_sandbox("ride-std");
+    let raw = std::fs::read_to_string(sandbox.join("workspace/relations.json")).ok()?;
+    let parents = serde_json::from_str::<Value>(&raw).ok()?["parents"]
+        .as_object()?
+        .clone();
+    parents
+        .into_iter()
+        .filter(|(_, p)| p.as_str() == Some(parent))
+        .find_map(|(child, _)| {
+            let path = sandbox.join("agents").join(&child).join("agent.json");
+            let row: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+            (row["name"] == json!(name)).then_some(child)
+        })
 }
 
 /// The daemon's view of agent `id`, as a client asking about it reads it.

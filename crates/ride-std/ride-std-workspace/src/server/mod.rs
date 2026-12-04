@@ -211,10 +211,27 @@ async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
                     && method == "GET"
                 {
                     bundles::handle_export_agent(ws, &percent_decode(id)).await
+                } else if let Some(id) = rest.strip_suffix("/messages")
+                    && method == "POST"
+                {
+                    agents::handle_post_message(&percent_decode(id), &body).await
+                } else if let Some(id) = rest.strip_suffix("/withdraw")
+                    && method == "POST"
+                {
+                    agents::handle_withdraw(&percent_decode(id)).await
+                } else if let Some(id) = rest.strip_suffix("/interrupt")
+                    && method == "POST"
+                {
+                    agents::handle_interrupt(&percent_decode(id)).await
+                } else if let Some(id) = rest.strip_suffix("/compact")
+                    && method == "POST"
+                {
+                    agents::handle_compact(&percent_decode(id)).await
                 } else if !rest.contains('/') {
                     let id = percent_decode(rest);
                     match method {
                         "GET" => agents::handle_get_agent(ws, &id).await,
+                        "PATCH" => agents::handle_patch_agent(ws, &id, &body).await,
                         "DELETE" => agents::handle_delete_agent(ws, &id).await,
                         _ => return ServerResponse::text(405, "method not allowed"),
                     }

@@ -338,7 +338,6 @@ impl State {
                     self.set_error(|e| &mut e.agent, Some(failure));
                 }
             }
-            PersistEvent::Unread => {}
         }
     }
 

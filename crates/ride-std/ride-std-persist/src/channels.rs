@@ -10,8 +10,10 @@ use crate::types::{InboxEntry, Record, Status};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// Requests the workspace makes of the daemon-side documents.
+/// Requests the workspace and agent make of the daemon-side documents.
 pub const SERVER_CHANNEL: &str = "ride-std::persist::server";
+/// Domain events emitted by `ride-std-agent` and projected into Loro here.
+pub const AGENT_EVENT_CHANNEL: &str = "ride-std::agent::event";
 /// Requests a client makes of its cached documents.
 pub const CLIENT_CHANNEL: &str = "ride-std::persist::client";
 /// What a side is told when a document moved without it writing.
@@ -68,8 +70,13 @@ pub enum ServerRequest {
     NeedsRecovery {
         home: String,
     },
+    /// Counts one cold-boot recovery attempt against the breaker and answers
+    /// whether recovery may proceed.
+    RecordRecovery {
+        agent_id: String,
+        now_secs: i64,
+    },
     Read(ServerRead),
-    Write(ServerWrite),
     ExtState(ExtStateRequest),
     /// Compact and flush `agent_id`'s snapshot, and answer where the file is:
     /// an export reads it there instead of carrying it across the bus.
@@ -88,9 +95,6 @@ pub enum ServerRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "read", rename_all = "snake_case")]
 pub enum ServerRead {
-    Entries {
-        agent_id: String,
-    },
     Context {
         agent_id: String,
     },
@@ -103,14 +107,18 @@ pub enum ServerRead {
         agent_id: String,
         id: Uuid,
     },
+    /// Every record whose own JSON names `query`, case-insensitively, up to
+    /// `limit` of them: what an audit searches a whole conversation for.
+    Search {
+        agent_id: String,
+        query: String,
+        limit: u32,
+    },
     RecordAt {
         agent_id: String,
         at: usize,
     },
     RowCount {
-        agent_id: String,
-    },
-    LastId {
         agent_id: String,
     },
     LastCreatedAt {
@@ -122,102 +130,77 @@ pub enum ServerRead {
     State {
         agent_id: String,
     },
-    Config {
-        agent_id: String,
-    },
-    Writing {
-        agent_id: String,
-    },
     Inbox {
-        agent_id: String,
-    },
-    InboxHasWaiting {
         agent_id: String,
     },
 }
 
+/// One domain event emitted by `ride-std-agent` on `ride-std::agent::event`
+/// and projected onto the daemon's Loro conversation document here.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "write", rename_all = "snake_case")]
-pub enum ServerWrite {
-    Append {
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum AgentEvent {
+    EntryAppended {
         agent_id: String,
         record: Box<Record>,
     },
-    Rewrite {
+    EntryRewritten {
         agent_id: String,
         record: Box<Record>,
     },
-    DraftApply {
+    DraftDelta {
         agent_id: String,
         delta: Box<crate::ride::std_provider::types::PromptDelta>,
     },
-    DraftOutput {
+    ToolOutput {
         agent_id: String,
         call_id: String,
         chunk: String,
     },
-    DraftThinking {
+    ThinkingMarked {
         agent_id: String,
         started_at: Option<chrono::DateTime<chrono::Utc>>,
         ended_at: Option<chrono::DateTime<chrono::Utc>>,
     },
-    DraftEnd {
+    DraftEnded {
         agent_id: String,
     },
-    SetState {
+    StatusChanged {
         agent_id: String,
         status: Status,
     },
-    SetConfig {
+    ConfigChanged {
         agent_id: String,
         model: Option<String>,
         effort: Option<String>,
     },
-    RecordRecovery {
-        agent_id: String,
-        now_secs: i64,
-    },
-    ResetRecovery {
-        agent_id: String,
-    },
-    InboxAppend {
+    InboxQueued {
         agent_id: String,
         entry: Box<InboxEntry>,
     },
-    InboxMarkTaken {
+    InboxRemoved {
         agent_id: String,
         id: String,
     },
-    InboxReleaseTaken {
-        agent_id: String,
-    },
-    InboxRemove {
-        agent_id: String,
-        id: String,
-    },
-    ClearWriting {
+    RecoveryReset {
         agent_id: String,
     },
 }
 
-impl ServerWrite {
+impl AgentEvent {
     pub fn agent_id(&self) -> &str {
         match self {
-            ServerWrite::Append { agent_id, .. }
-            | ServerWrite::Rewrite { agent_id, .. }
-            | ServerWrite::DraftApply { agent_id, .. }
-            | ServerWrite::DraftOutput { agent_id, .. }
-            | ServerWrite::DraftThinking { agent_id, .. }
-            | ServerWrite::DraftEnd { agent_id }
-            | ServerWrite::SetState { agent_id, .. }
-            | ServerWrite::SetConfig { agent_id, .. }
-            | ServerWrite::RecordRecovery { agent_id, .. }
-            | ServerWrite::ResetRecovery { agent_id }
-            | ServerWrite::InboxAppend { agent_id, .. }
-            | ServerWrite::InboxMarkTaken { agent_id, .. }
-            | ServerWrite::InboxReleaseTaken { agent_id }
-            | ServerWrite::InboxRemove { agent_id, .. }
-            | ServerWrite::ClearWriting { agent_id } => agent_id,
+            AgentEvent::EntryAppended { agent_id, .. }
+            | AgentEvent::EntryRewritten { agent_id, .. }
+            | AgentEvent::DraftDelta { agent_id, .. }
+            | AgentEvent::ToolOutput { agent_id, .. }
+            | AgentEvent::ThinkingMarked { agent_id, .. }
+            | AgentEvent::DraftEnded { agent_id }
+            | AgentEvent::StatusChanged { agent_id, .. }
+            | AgentEvent::ConfigChanged { agent_id, .. }
+            | AgentEvent::InboxQueued { agent_id, .. }
+            | AgentEvent::InboxRemoved { agent_id, .. }
+            | AgentEvent::RecoveryReset { agent_id } => agent_id,
         }
     }
 }
@@ -256,21 +239,13 @@ pub struct ServerReply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spent: Option<crate::types::Spent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<Status>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub config: Option<(Option<String>, Option<String>)>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub writing: Option<Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox: Option<Vec<InboxEntry>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waiting: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value_json: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -311,24 +286,6 @@ pub enum ClientRequest {
     LiveStamp {
         agent_id: String,
     },
-    /// A write of this side's own: the state and the turn, in one write, so a
-    /// pass woken by the state finds the turn to run on already there.
-    AskWithTurn {
-        agent_id: String,
-        entry: Box<InboxEntry>,
-    },
-    Withdraw {
-        agent_id: String,
-    },
-    SetState {
-        agent_id: String,
-        status: Status,
-    },
-    SetConfig {
-        agent_id: String,
-        model: Option<String>,
-        effort: Option<String>,
-    },
     Inbox {
         agent_id: String,
     },
@@ -356,15 +313,12 @@ pub struct ClientReply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamp: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<(Option<String>, Option<String>)>,
 }
 
-// ---- what a side is told ----
+// ---- what a client is told ----
 
-/// What a side is told when a document moved: the move a screen applies to its
-/// rows, and — on the daemon's side — the writes only it can act on.
+/// What a client is told when its cached copy moved or its sync stream broke.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum PersistEvent {
@@ -376,17 +330,6 @@ pub enum PersistEvent {
         listing: Option<usize>,
         changed: Vec<usize>,
     },
-    /// A state written from the far end: a client's wish the daemon acts on.
-    StateImported { agent_id: String, status: Status },
-    /// A model or effort written from the far end: the daemon settles the
-    /// conversation on it.
-    ConfigImported { agent_id: String },
-    /// The inbox as the far end left it: the entries named are the ones it
-    /// kept, and the daemon takes back whatever it holds that is not among
-    /// them — a message a screen withdrew.
-    InboxChanged { agent_id: String, keep: Vec<Uuid> },
-    /// A turn landed in the inbox: the daemon's pass wakes and takes it.
-    InboxWaiting { agent_id: String },
     /// A stream broke: what a screen shows on its error line.
     SyncFailed {
         agent_id: String,
@@ -399,33 +342,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_server_request_round_trips_through_json() {
-        let request = ServerRequest::Write(ServerWrite::SetState {
+    fn an_agent_event_round_trips_through_json() {
+        let event = AgentEvent::StatusChanged {
             agent_id: "alice".into(),
             status: Status::Interrupted,
-        });
-        let text = serde_json::to_string(&request).expect("a request serializes");
-        let read: ServerRequest = serde_json::from_str(&text).expect("a request reads back");
+        };
+        let text = serde_json::to_string(&event).expect("an event serializes");
+        let read: AgentEvent = serde_json::from_str(&text).expect("an event reads back");
         assert!(matches!(
             read,
-            ServerRequest::Write(ServerWrite::SetState {
+            AgentEvent::StatusChanged {
                 status: Status::Interrupted,
                 ..
-            })
+            }
+        ));
+    }
+
+    /// A search is one read of the server request, tagged twice: `op` names
+    /// the family, `read` names the search itself.
+    #[test]
+    fn a_search_read_names_both_of_its_tags() {
+        let request = ServerRequest::Read(ServerRead::Search {
+            agent_id: "alice".into(),
+            query: "needle".into(),
+            limit: 7,
+        });
+        let frame: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&request).expect("a request serializes"))
+                .expect("a frame");
+        assert_eq!(frame["op"], "read");
+        assert_eq!(frame["read"], "search");
+        assert_eq!(frame["agent_id"], "alice");
+        assert_eq!(frame["query"], "needle");
+        assert_eq!(frame["limit"], 7);
+        let read: ServerRequest = serde_json::from_value(frame).expect("a request reads back");
+        assert!(matches!(
+            read,
+            ServerRequest::Read(ServerRead::Search { agent_id, query, limit })
+                if agent_id == "alice" && query == "needle" && limit == 7
         ));
     }
 
     #[test]
     fn a_failed_status_keeps_its_message_across_the_wire() {
-        let event = PersistEvent::StateImported {
+        let event = AgentEvent::StatusChanged {
             agent_id: "alice".into(),
             status: Status::Failed("no model".into()),
         };
         let text = serde_json::to_string(&event).expect("an event serializes");
-        let read: PersistEvent = serde_json::from_str(&text).expect("an event reads back");
+        let read: AgentEvent = serde_json::from_str(&text).expect("an event reads back");
         assert!(matches!(
             read,
-            PersistEvent::StateImported { status: Status::Failed(message), .. }
+            AgentEvent::StatusChanged { status: Status::Failed(message), .. }
                 if message == "no model"
         ));
     }
@@ -494,54 +462,5 @@ mod tests {
             ),
             "an ext delete survives the wire"
         );
-    }
-
-    #[test]
-    fn a_config_import_names_its_agent_and_tag() {
-        let event = PersistEvent::ConfigImported {
-            agent_id: "alice".into(),
-        };
-        let frame: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&event).expect("an event serializes"))
-                .expect("a frame");
-        assert_eq!(frame["event"], "config_imported");
-        assert_eq!(frame["agent_id"], "alice");
-        let read: PersistEvent = serde_json::from_value(frame).expect("an event reads back");
-        assert!(matches!(read, PersistEvent::ConfigImported { agent_id } if agent_id == "alice"));
-    }
-
-    #[test]
-    fn an_inbox_change_carries_the_entry_ids_kept() {
-        let kept = [Uuid::new_v4(), Uuid::new_v4()];
-        let event = PersistEvent::InboxChanged {
-            agent_id: "alice".into(),
-            keep: kept.to_vec(),
-        };
-        let frame: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&event).expect("an event serializes"))
-                .expect("a frame");
-        assert_eq!(frame["event"], "inbox_changed");
-        assert_eq!(frame["agent_id"], "alice");
-        assert_eq!(frame["keep"].as_array().map(Vec::len), Some(2));
-        let read: PersistEvent = serde_json::from_value(frame).expect("an event reads back");
-        assert!(matches!(read, PersistEvent::InboxChanged { keep, .. } if keep == kept));
-    }
-
-    #[test]
-    fn an_inbox_waiting_names_its_agent_and_tag() {
-        let event = PersistEvent::InboxWaiting {
-            agent_id: "alice".into(),
-        };
-        let frame: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&event).expect("an event serializes"))
-                .expect("a frame");
-        assert_eq!(frame["event"], "inbox_waiting");
-        assert_eq!(frame["agent_id"], "alice");
-        assert!(
-            frame.get("keep").is_none(),
-            "a waiting turn names no entries"
-        );
-        let read: PersistEvent = serde_json::from_value(frame).expect("an event reads back");
-        assert!(matches!(read, PersistEvent::InboxWaiting { agent_id } if agent_id == "alice"));
     }
 }

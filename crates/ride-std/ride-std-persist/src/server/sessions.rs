@@ -12,6 +12,7 @@
 
 use futures::StreamExt;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, RwLock};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -19,7 +20,10 @@ use tokio::sync::mpsc::UnboundedSender;
 /// update: a stream writing a token at a time is one frame a window.
 pub(crate) const PUSH_WINDOW: std::time::Duration = std::time::Duration::from_millis(16);
 
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
 struct Session {
+    id: u64,
     agent_id: String,
     /// What the peer wrote, handed to the reader that applies it.
     inbound: UnboundedSender<String>,
@@ -38,6 +42,7 @@ pub(crate) fn open(
     frames: impl futures::Stream<Item = String> + Send + 'static,
     inbound: UnboundedSender<String>,
 ) {
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let mut sessions = SESSIONS.write().unwrap_or_else(|e| e.into_inner());
     if let Some(old) = sessions.remove(peer) {
         old.abort.abort();
@@ -46,6 +51,7 @@ pub(crate) fn open(
     sessions.insert(
         peer.to_string(),
         Session {
+            id,
             agent_id: agent_id.to_string(),
             inbound,
             abort,
@@ -66,10 +72,13 @@ pub(crate) fn open(
             }
         };
         let _ = futures::future::Abortable::new(serving, registration).await;
-        SESSIONS
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&retired_peer);
+        let mut sessions = SESSIONS.write().unwrap_or_else(|e| e.into_inner());
+        if sessions
+            .get(&retired_peer)
+            .is_some_and(|session| session.id == id)
+        {
+            sessions.remove(&retired_peer);
+        }
     }));
 }
 

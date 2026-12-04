@@ -9,29 +9,17 @@
 //! compacts its own list in place.
 
 use super::cancel::CancelReason;
-use crate::engine::{CompactOutcome, CompactRequest, Fold};
+use crate::doc::engine::{COMPACTION_WRAP_HEAD, wrap_summary};
+use crate::engine::{CompactRequest, Fold};
 use crate::ride::std_provider::types::{
     ContentBlock, FinishReason, Prompt, PromptDelta, Role, ToolResultBlock, ToolSpec, Usage,
 };
 use futures::{FutureExt, StreamExt};
 use tokio::sync::watch;
 
-/// What wraps a summary on its way to the model: the words that say the
-/// summary is the context before this conversation, not a fresh instruction.
-const COMPACTION_WRAP_HEAD: &str = "以下是此前对话的上下文压缩交接记录（并非用户刚刚发出的新指令）。后续消息为紧接其后的原始对话或新输入；请在此基础上无缝延续当前工作，不要重复执行已完成事项。\n\n<compaction_summary>\n";
-const COMPACTION_WRAP_TAIL: &str = "\n</compaction_summary>";
-
 /// What one image costs, whatever it holds: a reference names a file far
 /// heavier than the name of it.
 const IMAGE_ESTIMATE_TOKENS: u64 = 1_024;
-
-fn wrap_summary(content: &[ContentBlock]) -> Prompt {
-    let mut wrapped = Vec::with_capacity(content.len() + 2);
-    wrapped.push(ContentBlock::Text(COMPACTION_WRAP_HEAD.to_string()));
-    wrapped.extend(content.iter().cloned());
-    wrapped.push(ContentBlock::Text(COMPACTION_WRAP_TAIL.to_string()));
-    Prompt::new(Role::User, wrapped)
-}
 
 /// ASCII is about four bytes a token; non-ASCII text (Chinese, emoji) about
 /// two, because a UTF-8 character is several bytes and often one token.
@@ -83,14 +71,8 @@ fn estimate_prompt_tokens(prompt: &Prompt) -> u64 {
         + 4
 }
 
-/// What folding a run's list in place produced.
-pub(crate) struct Folded {
-    pub(crate) summary: Vec<ContentBlock>,
-    pub(crate) usage: Usage,
-    pub(crate) kept_from: Option<usize>,
-}
-
-/// Why a compaction stopped before it had a summary.
+/// Why a compaction stopped before it had a summary: a person's stop, this
+/// process going away, or the provider refusing.
 pub(crate) enum Stopped {
     Cancelled,
     Detached,
@@ -100,25 +82,12 @@ pub(crate) enum Stopped {
 /// Fold one history into a summary and answer how it went. The run id is the
 /// cancel key, so a person stopping the `/compact` reaches this fold by the
 /// same channel that stops a turn.
-pub(crate) async fn compact(request: CompactRequest) -> CompactOutcome {
+pub(crate) async fn compact(request: CompactRequest) -> Result<Fold, Stopped> {
     let run_id = request.run_id.clone();
     let mut cancel = super::cancel::begin(&run_id);
     let folded = fold(request, &mut cancel).await;
     super::cancel::forget(&run_id);
-    match folded {
-        Ok(Folded {
-            summary,
-            usage,
-            kept_from,
-        }) => CompactOutcome::Compacted(Fold {
-            summary,
-            usage,
-            kept_from: kept_from.and_then(|at| u32::try_from(at).ok()),
-        }),
-        Err(Stopped::Cancelled) => CompactOutcome::Cancelled,
-        Err(Stopped::Detached) => CompactOutcome::Detached,
-        Err(Stopped::Failed(error)) => CompactOutcome::Failed(error),
-    }
+    folded
 }
 
 /// Fold `messages` for a run whose window overflowed, and rewrite it to what
@@ -128,7 +97,7 @@ pub(crate) async fn compact_in_place(
     mut request: CompactRequest,
     messages: &mut Vec<Prompt>,
     cancel: &mut watch::Receiver<CancelReason>,
-) -> Result<Folded, Stopped> {
+) -> Result<Fold, Stopped> {
     // The folding paths truncate and strip what they are given; the kept tail
     // has to come from the untouched list.
     request.prompts = messages.clone();
@@ -295,16 +264,13 @@ fn compaction_instructions(base: &str, kept_message_count: usize) -> String {
 async fn fold(
     mut request: CompactRequest,
     cancel: &mut watch::Receiver<CancelReason>,
-) -> Result<Folded, Stopped> {
+) -> Result<Fold, Stopped> {
     // A compaction runs on the same instructions a turn does: asked for
     // here, once, and put first.
-    let instructions = super::instructions::system_prompt(
-        &request.agent_id,
-        request.subagent,
-        request.context_window,
-    )
-    .await
-    .map_err(|error| failed(&error))?;
+    let instructions =
+        crate::network::system_prompt(&request.agent_id, request.subagent, request.context_window)
+            .await
+            .map_err(|error| failed(&error))?;
     let mut prompts = std::mem::take(&mut request.prompts);
     prompts.insert(0, instructions);
     let (system, mut history) = split_prompts(prompts);
@@ -377,7 +343,7 @@ async fn fast_path(
     instructions: &str,
     split: &TailSplit,
     cancel: &mut watch::Receiver<CancelReason>,
-) -> Result<Folded, Stopped> {
+) -> Result<Fold, Stopped> {
     let prompts = fast_messages(system, history, instructions);
     match stream_once(request, prompts, request.tools.clone(), cancel).await {
         Ok((text, usage)) => Ok(compacted(text, usage, split.kept_from)),
@@ -396,7 +362,7 @@ async fn overflow_path(
     instructions: &str,
     split: &TailSplit,
     cancel: &mut watch::Receiver<CancelReason>,
-) -> Result<Folded, Stopped> {
+) -> Result<Fold, Stopped> {
     if let Some(count) = split.prefix_message_count
         && count > 0
         && count < history.len()
@@ -427,7 +393,7 @@ async fn fold_pieces(
     instructions: &str,
     split: &TailSplit,
     cancel: &mut watch::Receiver<CancelReason>,
-) -> Result<Folded, Stopped> {
+) -> Result<Fold, Stopped> {
     let mut usage = Usage {
         input_tokens: None,
         output_tokens: None,
@@ -454,7 +420,7 @@ async fn fold_pieces(
         }
     }
     match summary {
-        Some(summary) => Ok(Folded {
+        Some(summary) => Ok(Fold {
             summary,
             usage,
             kept_from: split.kept_from,
@@ -830,8 +796,8 @@ fn cut_text(text: &mut String, tokens: u64) {
     *text = format!("{head}{CUT_MARKER}{tail}");
 }
 
-fn compacted(text: String, usage: Usage, kept_from: Option<usize>) -> Folded {
-    Folded {
+fn compacted(text: String, usage: Usage, kept_from: Option<usize>) -> Fold {
+    Fold {
         summary: vec![ContentBlock::Text(text)],
         usage,
         kept_from,

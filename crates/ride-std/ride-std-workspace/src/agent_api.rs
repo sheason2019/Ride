@@ -70,40 +70,17 @@ pub(crate) enum Request {
         item_id: String,
         sink_channel: String,
     },
-    HistoryPage {
-        id: String,
-        before: Option<uuid::Uuid>,
-        limit: u32,
-    },
-    HistoryRecord {
-        id: String,
-        record_id: uuid::Uuid,
-    },
-    SearchHistory {
-        id: String,
-        query: String,
-        limit: u32,
-    },
-    ExtStateGet {
-        id: String,
-        namespace: String,
-    },
-    ExtStateSet {
-        id: String,
-        namespace: String,
-        value_json: String,
-    },
-    ExtStateDelete {
-        id: String,
-        namespace: String,
-    },
-    SnapshotFile {
+    Interrupt {
         id: String,
     },
-    ImportSnapshot {
+    Compact {
         id: String,
-        path: String,
     },
+    Withdraw {
+        id: String,
+    },
+    /// The directory `owner` keeps its media in, for a range read or a bundle
+    /// packing files straight off the disk.
     MediaDir {
         owner: String,
     },
@@ -121,7 +98,6 @@ pub(crate) enum Request {
 pub(crate) enum Reply {
     ItemId { item_id: uuid::Uuid },
     Path { path: String },
-    ValueJson { value_json: Option<String> },
     Done {},
 }
 
@@ -387,42 +363,6 @@ pub(crate) async fn top_agent_id(
         id = parent.clone();
     }
     Ok(id)
-}
-
-/// One extension namespace's value, as a bundle asked for it.
-pub(crate) async fn ext_get(id: &str, namespace: &str) -> Result<Option<String>, RideError> {
-    let value = call(&Request::ExtStateGet {
-        id: id.to_string(),
-        namespace: namespace.to_string(),
-    })
-    .await?;
-    match serde_json::from_value::<Reply>(value)? {
-        Reply::ValueJson { value_json } => Ok(value_json),
-        _ => Err(RideError::Bus(
-            "the agent answered an ext get with something else".into(),
-        )),
-    }
-}
-
-/// Writes one extension namespace's value.
-pub(crate) async fn ext_set(id: &str, namespace: &str, value_json: &str) -> Result<(), RideError> {
-    call(&Request::ExtStateSet {
-        id: id.to_string(),
-        namespace: namespace.to_string(),
-        value_json: value_json.to_string(),
-    })
-    .await
-    .map(|_| ())
-}
-
-/// Removes one extension namespace.
-pub(crate) async fn ext_delete(id: &str, namespace: &str) -> Result<(), RideError> {
-    call(&Request::ExtStateDelete {
-        id: id.to_string(),
-        namespace: namespace.to_string(),
-    })
-    .await
-    .map(|_| ())
 }
 
 #[cfg(test)]

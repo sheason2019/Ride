@@ -4,15 +4,97 @@
 //!
 //! A sub-agent shares its owner's directory (`AgentRecord::media_owner`), so a
 //! picture a conversation names stays one file however deep the family runs.
+//!
+//! The sniffing half — naming a file by its bytes, dropping inline images — has
+//! no opinion about an owner and is what both ends of the bus read a file with.
 
-use crate::doc::media::{
-    MAX_MEDIA_BYTES, MAX_VIDEO_BYTES, content_path, drop_inline_images, media_type,
-};
 use crate::ride::std_provider::types::{Base64Image, ContentBlock, ImageSource, ToolResultBlock};
 use crate::store::{AGENT, MEDIA, Store, StoreError};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+
+pub const MAX_MEDIA_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_VIDEO_BYTES: usize = 512 * 1024 * 1024;
+
+/// The file a content-addressed image is kept at, named by its own bytes.
+pub fn content_path(bytes: &[u8]) -> String {
+    let hash = Sha256::digest(bytes);
+    let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    let extension = media_type(bytes).map_or("bin", |media_type| match media_type {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "video/mp4" => "mp4",
+        "video/quicktime" => "mov",
+        "video/webm" => "webm",
+        "video/x-matroska" => "mkv",
+        _ => "bin",
+    });
+    format!("images/{hex}.{extension}")
+}
+
+fn video_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        return Some(if &bytes[8..12] == b"qt  " {
+            "video/quicktime"
+        } else {
+            "video/mp4"
+        });
+    }
+    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return Some(if bytes.windows(4).any(|window| window == b"webm") {
+            "video/webm"
+        } else {
+            "video/x-matroska"
+        });
+    }
+    None
+}
+
+pub fn media_type(bytes: &[u8]) -> Option<&'static str> {
+    image_type(bytes).or_else(|| video_type(bytes))
+}
+
+pub fn image_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else {
+        None
+    }
+}
+
+/// The blocks with every inline image dropped: what an owner-less write keeps.
+pub fn drop_inline_images(blocks: &[ContentBlock]) -> Vec<ContentBlock> {
+    fn drop_result(block: &ToolResultBlock) -> Option<ToolResultBlock> {
+        match block {
+            ToolResultBlock::Image(ImageSource::Base64(_)) => None,
+            other => Some(other.clone()),
+        }
+    }
+
+    fn drop(block: &ContentBlock) -> Option<ContentBlock> {
+        match block {
+            ContentBlock::Image(ImageSource::Base64(_)) => None,
+            ContentBlock::ToolResult(result) => {
+                let mut kept = result.clone();
+                kept.content.retain(|block| drop_result(block).is_some());
+                Some(ContentBlock::ToolResult(kept))
+            }
+            other => Some(other.clone()),
+        }
+    }
+
+    blocks.iter().filter_map(drop).collect()
+}
 
 /// Reads a media file's bytes and type, refusing anything over its cap: a
 /// video streams in ranges, so its file is not held whole.

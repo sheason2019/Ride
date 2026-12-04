@@ -5,10 +5,10 @@
 //! hangs off (the tree is this instance's `relations.json`, so the bundle
 //! flattens it into the manifest), and each conversation's snapshot bytes.
 //!
-//! The snapshots and the media are `ride-std-agent`'s to hand over and to land:
-//! this side reads a snapshot file straight off the disk and asks the agent
-//! module where that file and those bytes belong, so a conversation of tens of
-//! megabytes is never carried across the bus.
+//! The snapshots are `ride-std-persist`'s to hand over and to land, and the
+//! media `ride-std-agent`'s: this side reads a snapshot file straight off the
+//! disk and asks each module where its own part belongs, so a conversation of
+//! tens of megabytes is never carried across the bus.
 
 use crate::agent_api::{self, Request};
 use crate::doc::error::RideError;
@@ -111,10 +111,7 @@ pub async fn export_agent(ride: &Ride, agent_id: &str) -> Result<Vec<u8>, RideEr
         // The document is compacted and flushed first, then read from the file
         // it was written to: a conversation of tens of megabytes is not carried
         // across the bus just to be base64'd here.
-        let path = agent_api::path(&Request::SnapshotFile {
-            id: record.id.clone(),
-        })
-        .await?;
+        let path = crate::persist_api::snapshot_file(&record.id).await?;
         let bytes = std::fs::read(&path).map_err(|err| {
             RideError::Io(std::io::Error::new(err.kind(), format!("{path}: {err}")))
         })?;
@@ -337,21 +334,14 @@ async fn land_snapshot(id: &str, conversation: &ConversationBundle) -> Result<()
         .map_err(|err| RideError::Usage {
             usage: format!("a bundle's conversation is not base64: {err}"),
         })?;
-    let media = agent_api::path(&Request::MediaDir {
-        owner: id.to_string(),
-    })
-    .await?;
-    let dir = std::path::PathBuf::from(media).with_file_name("conversation");
+    let home = crate::persist_api::agent_home(id).await?;
+    let dir = std::path::PathBuf::from(&home).join("conversation");
     let staging = dir.join("import.staging");
     if let Some(parent) = staging.parent() {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(&staging, &bytes)?;
-    let landed = agent_api::call(&Request::ImportSnapshot {
-        id: id.to_string(),
-        path: staging.display().to_string(),
-    })
-    .await;
+    let landed = crate::persist_api::import_snapshot(&home, &staging.display().to_string()).await;
     let _ = std::fs::remove_file(&staging);
     landed?;
     Ok(())

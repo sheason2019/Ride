@@ -78,8 +78,19 @@ pub enum Notice {
     Failed { message: String },
 }
 
-const COMPACTION_WRAP_HEAD: &str = "以下是此前对话的上下文压缩交接记录（并非用户刚刚发出的新指令）。后续消息为紧接其后的原始对话或新输入；请在此基础上无缝延续当前工作，不要重复执行已完成事项。\n\n<compaction_summary>\n";
-const COMPACTION_WRAP_TAIL: &str = "\n</compaction_summary>";
+/// What wraps a summary on its way to the model: the words that say the
+/// summary is the context before this conversation, not a fresh instruction.
+pub(crate) const COMPACTION_WRAP_HEAD: &str = "以下是此前对话的上下文压缩交接记录（并非用户刚刚发出的新指令）。后续消息为紧接其后的原始对话或新输入；请在此基础上无缝延续当前工作，不要重复执行已完成事项。\n\n<compaction_summary>\n";
+pub(crate) const COMPACTION_WRAP_TAIL: &str = "\n</compaction_summary>";
+
+/// A summary as the prompt the model reads: the wrap, the summary, the wrap.
+pub(crate) fn wrap_summary(content: &[ContentBlock]) -> Prompt {
+    let mut wrapped = Vec::with_capacity(content.len() + 2);
+    wrapped.push(ContentBlock::Text(COMPACTION_WRAP_HEAD.to_string()));
+    wrapped.extend(content.iter().cloned());
+    wrapped.push(ContentBlock::Text(COMPACTION_WRAP_TAIL.to_string()));
+    Prompt::new(Role::User, wrapped)
+}
 
 pub fn render(entry: &Entry) -> Option<Prompt> {
     if !entry.read() {
@@ -87,13 +98,7 @@ pub fn render(entry: &Entry) -> Option<Prompt> {
     }
     match &entry.body {
         Body::Provider(prompt) => Some(prompt.clone()),
-        Body::Compaction(Compaction { content, .. }) => {
-            let mut wrapped = Vec::with_capacity(content.len() + 2);
-            wrapped.push(ContentBlock::Text(COMPACTION_WRAP_HEAD.to_string()));
-            wrapped.extend(content.iter().cloned());
-            wrapped.push(ContentBlock::Text(COMPACTION_WRAP_TAIL.to_string()));
-            Some(Prompt::new(Role::User, wrapped))
-        }
+        Body::Compaction(Compaction { content, .. }) => Some(wrap_summary(content)),
         Body::Notice(_) => None,
     }
 }

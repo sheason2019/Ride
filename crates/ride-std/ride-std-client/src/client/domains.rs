@@ -6,8 +6,10 @@ use crate::client::cache::Cache;
 use crate::client::session::Session;
 use crate::client::session::SseStream;
 use crate::protocol::config::{RideConfig, RideConfigPatch, SettingsFile};
+use crate::protocol::persist::InboxEntry;
+use crate::protocol::types_ext::Extra;
 use crate::protocol::wire::{Kept, content_path, media_route};
-use crate::ride::std_provider::types::ImageSource;
+use crate::ride::std_provider::types::{ContentBlock, ImageSource};
 use crate::view::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
 use base64::Engine;
 use std::path::PathBuf;
@@ -58,6 +60,75 @@ impl Agents {
     pub async fn export(&self, agent_id: &str) -> Result<Vec<u8>, ApiError> {
         self.session
             .bytes(&format!("/api/agents/{agent_id}/export"))
+            .await
+    }
+
+    pub async fn send_message(
+        &self,
+        agent_id: &str,
+        content: &[ContentBlock],
+        extra: &Extra,
+    ) -> Result<(), ApiError> {
+        let _: serde_json::Value = self
+            .session
+            .send(
+                "POST",
+                &format!("/api/agents/{agent_id}/messages"),
+                &serde_json::json!({ "content": content, "extra": extra }),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn withdraw(&self, agent_id: &str) -> Result<Option<InboxEntry>, ApiError> {
+        #[derive(serde::Deserialize)]
+        struct Withdrawn {
+            entry: Option<InboxEntry>,
+        }
+        let reply: Withdrawn = self
+            .session
+            .send("POST", &format!("/api/agents/{agent_id}/withdraw"), &())
+            .await?;
+        Ok(reply.entry)
+    }
+
+    pub async fn interrupt(&self, agent_id: &str) -> Result<(), ApiError> {
+        let _: serde_json::Value = self
+            .session
+            .send("POST", &format!("/api/agents/{agent_id}/interrupt"), &())
+            .await?;
+        Ok(())
+    }
+
+    pub async fn compact(&self, agent_id: &str) -> Result<(), ApiError> {
+        let _: serde_json::Value = self
+            .session
+            .send("POST", &format!("/api/agents/{agent_id}/compact"), &())
+            .await?;
+        Ok(())
+    }
+
+    pub async fn set_model(&self, agent_id: &str, model: &str) -> Result<AgentInfo, ApiError> {
+        self.session
+            .send(
+                "PATCH",
+                &format!("/api/agents/{agent_id}"),
+                &serde_json::json!({ "model": model }),
+            )
+            .await
+    }
+
+    pub async fn set_effort(
+        &self,
+        agent_id: &str,
+        effort: Option<&str>,
+    ) -> Result<AgentInfo, ApiError> {
+        self.session
+            .send(
+                "PATCH",
+                &format!("/api/agents/{agent_id}"),
+                &serde_json::json!({ "effort": effort }),
+            )
             .await
     }
 

@@ -3,12 +3,12 @@
 //! moments as it goes. Streamed tool output joins the same queue, so an
 //! increment lands after the events the run queued before it.
 
-use super::prompt;
-use super::{AgentRuntimeEvent, History};
+use super::AgentRuntimeEvent;
 use crate::doc::engine::{Body, Compaction, Entry, State};
 use crate::doc::status::Status;
 use crate::engine::Event;
 use crate::media::Media;
+use crate::persist::History;
 use crate::ride::std_provider::types::{
     ContentBlock, Prompt, PromptDelta, Role, ToolResult, ToolResultBlock, Usage,
 };
@@ -76,7 +76,6 @@ impl RuntimeHost {
     async fn fold_event(&self, event: Event, round: &mut Round) {
         match event {
             Event::AssistantStart => {
-                let after = self.history.last_id().await;
                 let mut entry =
                     Entry::new(Body::Provider(Prompt::new(Role::Assistant, Vec::new())));
                 // Each round of a multi-round run is its own record. Reusing
@@ -86,7 +85,7 @@ impl RuntimeHost {
                 entry.at = chrono::Utc::now();
                 entry.state = State::Writing;
                 round.thinking = None;
-                let _ = self.history.insert(prompt::record(&entry, after)).await;
+                let _ = self.history.insert(entry).await;
                 // A new round starts a fresh usage count for both the live
                 // window display and the not-yet-settled spend.
                 *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -144,12 +143,7 @@ impl RuntimeHost {
                 let Some(id) = *self.writing_id.lock().unwrap_or_else(|e| e.into_inner()) else {
                     return;
                 };
-                let Some(mut head) = self
-                    .history
-                    .record_by_id(id)
-                    .await
-                    .map(|record| prompt::entry(&record))
-                else {
+                let Some(mut head) = self.history.entry_by_id(id).await else {
                     return;
                 };
                 if let Body::Provider(prompt) = &mut head.body {
@@ -163,7 +157,7 @@ impl RuntimeHost {
                 };
                 head.thinking_started_at = thinking_started_at;
                 head.thinking_ended_at = thinking_ended_at;
-                let _ = self.history.rewrite(prompt::record(&head, None)).await;
+                let _ = self.history.rewrite(&head).await;
                 let _ = self.history.draft_end().await;
                 *self.context.lock().unwrap_or_else(|e| e.into_inner()) = Some(usage);
                 *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -171,7 +165,6 @@ impl RuntimeHost {
                 let _ = self.changes.send(self.agent_id.clone());
             }
             Event::ToolStart(call) => {
-                let after = self.history.last_id().await;
                 let result = ToolResult {
                     tool_use_id: call.id.clone(),
                     name: call.name.clone(),
@@ -182,11 +175,12 @@ impl RuntimeHost {
                 };
                 let mut entry = Entry::new(Body::Provider(Prompt::tool_results(vec![result])));
                 entry.state = State::Writing;
-                let _ = self.history.insert(prompt::record(&entry, after)).await;
+                let entry_id = entry.id;
+                let _ = self.history.insert(entry).await;
                 self.tool_entries
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .insert(call.id.clone(), entry.id);
+                    .insert(call.id.clone(), entry_id);
                 let _ = self.changes.send(self.agent_id.clone());
             }
             Event::ToolDone(result) => self.fold_tool_done(result).await,
@@ -206,12 +200,7 @@ impl RuntimeHost {
         let Some(id) = id else {
             return;
         };
-        let Some(mut entry) = self
-            .history
-            .record_by_id(id)
-            .await
-            .map(|record| prompt::entry(&record))
-        else {
+        let Some(mut entry) = self.history.entry_by_id(id).await else {
             return;
         };
         // The call began at the `ToolStart` record's moment, which the loop no
@@ -252,7 +241,7 @@ impl RuntimeHost {
             .collect();
         entry.body = Body::Provider(Prompt::tool_results(vec![result]));
         entry.state = State::Done;
-        let _ = self.history.rewrite(prompt::record(&entry, None)).await;
+        let _ = self.history.rewrite(&entry).await;
         self.remember_summary().await;
         let _ = self.changes.send(self.agent_id.clone());
     }
@@ -415,28 +404,15 @@ impl FoldState {
         &mut self,
         summary: Vec<ContentBlock>,
         usage: Usage,
-        kept_from: Option<u32>,
+        kept_from: Option<usize>,
     ) {
-        let entries = self
-            .host
-            .history
-            .context()
-            .await
-            .map(|context| prompt::entries(&context))
-            .unwrap_or_default();
+        let entries = self.host.history.context().await.unwrap_or_default();
         let content =
             super::compaction::summary_with_facts(&self.host.agent_id, &entries, summary).await;
-        let kept_from = kept_from
-            .and_then(|at| usize::try_from(at).ok())
-            .and_then(|at| self.record_of(at));
+        let kept_from = kept_from.and_then(|at| self.record_of(at));
         let mut entry = Entry::new(Body::Compaction(Compaction { content, kept_from }));
         entry.usage = usage.counted().then_some(usage);
-        let after = self.host.history.last_id().await;
-        let _ = self
-            .host
-            .history
-            .insert(prompt::record(&entry, after))
-            .await;
+        let _ = self.host.history.insert(entry).await;
         self.host.clear_context();
         let _ = self.host.changes.send(self.host.agent_id.clone());
     }

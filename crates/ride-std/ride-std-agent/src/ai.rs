@@ -37,9 +37,6 @@ const CANCEL_CHANNEL: &str = "ride-std::provider::cancel";
 /// Where a stream's packets come back: this module's own listener.
 const DELTA_CHANNEL: &str = "ride-std::agent::provider-delta";
 
-/// The request key, the host's own, spelled once here.
-const REQUEST: &str = "request";
-
 /// One open stream: the sender the delta listener feeds, and whether the
 /// stream has said its goodbye (a done packet, or the failure that ended
 /// it). The receiver is the engine's stream.
@@ -140,7 +137,7 @@ impl AiProvider {
         let opened = stream_id.clone();
         drop(wit_bindgen::rt::async_support::spawn_local(async move {
             let ctx = Context::new();
-            ctx.set_value(REQUEST, frame.as_slice());
+            ctx.set_value(crate::network::REQUEST, frame.as_slice());
             // The emit returns when the provider's stream handler does —
             // the EOF of this stream, whatever became of it. A goodbye
             // already reached the reader (done or failure); without one the
@@ -215,7 +212,7 @@ impl Drop for CancelOnDrop {
         };
         drop(wit_bindgen::rt::async_support::spawn_local(async move {
             let ctx = Context::new();
-            ctx.set_value(REQUEST, frame.as_slice());
+            ctx.set_value(crate::network::REQUEST, frame.as_slice());
             let _ = ride_network_host::emit(CANCEL_CHANNEL.to_string(), &ctx).await;
         }));
     }

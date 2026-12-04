@@ -19,7 +19,6 @@ use crate::wire::Failure;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
-use uuid::Uuid;
 
 /// One agent's conversation as this client holds it: the document, the writer
 /// that keeps its cached snapshot, and what it moved since the screen last read.
@@ -386,97 +385,10 @@ pub(crate) fn failed(agent_id: &str, failure: Failure) {
     });
 }
 
-// ---- writes a screen decides ----
-//
-// A write lands in this client's copy first and reaches the daemon after: the
-// screen reads its own message at once, and a daemon that is away is a push
-// still to make, not a write refused. `Ready` is what makes the push possible,
-// and the push is what it does then.
-
-/// The turn and the state it asks for, in one write: a pass woken by the state
-/// finds the turn to run on already there.
-pub(crate) async fn ask_with_turn(agent_id: &str, entry: &InboxEntry) -> Result<Uuid, Failure> {
-    ensure(agent_id).await?;
-    let replica = of(agent_id)?;
-    replica
-        .view
-        .set_state(&Status::Answering)
-        .map_err(corrupt)?;
-    replica.view.inbox_append(entry).map_err(corrupt)?;
-    moved(agent_id, &replica);
-    push_pending(agent_id).await;
-    Ok(entry.id)
-}
-
-/// Takes back the newest message the daemon has not read yet.
-pub(crate) async fn withdraw(agent_id: &str) -> Result<Option<InboxEntry>, Failure> {
-    ensure(agent_id).await?;
-    let replica = of(agent_id)?;
-    let taken = replica.view.inbox_take().map_err(corrupt)?;
-    if taken.is_none() {
-        return Ok(None);
-    }
-    moved(agent_id, &replica);
-    push_pending(agent_id).await;
-    Ok(taken)
-}
-
-pub(crate) async fn set_state(agent_id: &str, status: &Status) -> Result<(), Failure> {
-    ensure(agent_id).await?;
-    let replica = of(agent_id)?;
-    replica.view.set_state(status).map_err(corrupt)?;
-    moved(agent_id, &replica);
-    push_pending(agent_id).await;
-    Ok(())
-}
-
-pub(crate) async fn set_config(
-    agent_id: &str,
-    model: Option<&str>,
-    effort: Option<&str>,
-) -> Result<(), Failure> {
-    ensure(agent_id).await?;
-    let replica = of(agent_id)?;
-    replica.view.set_config(model, effort).map_err(corrupt)?;
-    moved(agent_id, &replica);
-    push_pending(agent_id).await;
-    Ok(())
-}
-
-/// Pushes this copy's ops the daemon lacks, as an `Update` frame on its stream.
-/// Best effort: a copy with no link, or one the daemon has not named a version
-/// for yet, is a write still to send, and the `Ready` that follows the next
-/// subscription sends it. A screen's write never fails for want of a wire.
-pub(crate) async fn push_pending(agent_id: &str) {
-    let Some(server_vv) = stream::server_version(agent_id) else {
-        return;
-    };
-    let Ok(replica) = of(agent_id) else {
-        return;
-    };
-    let Some(bytes) = replica.view.update_since(&server_vv) else {
-        return;
-    };
-    if bytes.is_empty() {
-        return;
-    }
-    let Ok(text) = serde_json::to_string(&crate::wire::SyncFrame::Update {
-        update: crate::wire::encode_bytes(&bytes),
-    }) else {
-        return;
-    };
-    if stream::write(agent_id, text).await {
-        stream::note_pushed(agent_id, replica.view.version_now());
-    }
-}
-
-fn corrupt(err: String) -> Failure {
-    Failure::new("corrupt", err)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uuid::Uuid;
 
     fn hold(agent_id: &str, replica: Replica) {
         lock_mut().insert(agent_id.to_string(), replica);
@@ -511,49 +423,5 @@ mod tests {
         assert!(has_base(&agent_id));
         let version = version_of(&agent_id).expect("a copy with a base names one");
         assert!(!version.is_empty());
-    }
-
-    #[test]
-    fn a_ready_makes_a_copy_into_one_the_daemon_can_aim_from() {
-        let agent_id = format!("ready-{}", Uuid::new_v4());
-        let view = Conversation::from_doc(loro::LoroDoc::new());
-        view.set_state(&Status::Interrupted).expect("a state");
-        hold(&agent_id, Replica::from_view(&agent_id, view, false));
-        assert!(!has_base(&agent_id));
-
-        note_ready(&agent_id);
-
-        assert!(has_base(&agent_id), "the daemon named a version for it");
-        assert_eq!(version_of(&agent_id).map(|vv| vv.is_empty()), Some(false));
-    }
-
-    #[test]
-    fn a_screen_writes_into_a_copy_it_never_read() {
-        let agent_id = format!("write-{}", Uuid::new_v4());
-        hold(
-            &agent_id,
-            Replica::from_view(
-                &agent_id,
-                Conversation::from_doc(loro::LoroDoc::new()),
-                false,
-            ),
-        );
-        let entry = InboxEntry {
-            id: Uuid::new_v4(),
-            role: crate::ride::std_provider::types::Role::User,
-            content: vec![crate::ride::std_provider::types::ContentBlock::Text(
-                "hello".into(),
-            )],
-            sent_at: chrono::Utc::now(),
-            extra: Default::default(),
-            taken: None,
-            notification: false,
-        };
-        let written = wit_bindgen::rt::async_support::block_on(ask_with_turn(&agent_id, &entry));
-        assert_eq!(written.expect("the write lands"), entry.id);
-        let replica = of(&agent_id).expect("a copy");
-        assert_eq!(replica.inbox().len(), 1);
-        // Nothing has named a version yet, so the push is still to send.
-        assert!(!has_base(&agent_id));
     }
 }

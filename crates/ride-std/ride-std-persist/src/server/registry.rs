@@ -1,7 +1,5 @@
-//! Every opened conversation this instance holds, its writer, and the watches
-//! that keep the workspace told.
+//! Every opened conversation this instance holds and its writer.
 
-use super::watchers;
 use crate::doc::Conversation;
 use crate::persist::{Persister, conversation_dir, read_doc, start_persisting};
 use crate::wire::Failure;
@@ -11,14 +9,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 /// One agent's conversation as this instance holds it open.
 pub(crate) struct Opened {
-    pub(crate) agent_id: String,
     pub(crate) conversation: Conversation,
     pub(crate) persister: Persister,
     pub(crate) home: PathBuf,
-    /// The watches telling the workspace what this conversation did. Dropping
-    /// the open ends them: a `Close` releases the document and its readers at
-    /// once instead of leaving a task behind for the instance's life.
-    _watches: watchers::Watches,
 }
 
 static OPEN: LazyLock<Mutex<HashMap<String, Arc<Opened>>>> =
@@ -75,8 +68,6 @@ pub(crate) async fn open(
             .map_err(|err| Failure::new("corrupt", err))?;
     }
     let opened = Arc::new(Opened {
-        agent_id: agent_id.to_string(),
-        _watches: watchers::watch(agent_id, &conversation),
         conversation,
         persister,
         home,

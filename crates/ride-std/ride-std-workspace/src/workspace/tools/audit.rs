@@ -1,11 +1,12 @@
 //! `audit`: read an agent's raw conversation — its records, not a summary.
 //!
-//! The records are `ride-std-agent`'s; this tool asks for a page, a record or a
-//! search over the same channel every other agent operation uses.
+//! The records are the persistence module's; this tool asks the documents
+//! themselves for a page, a record or a search, so an agent nobody has running
+//! is just as auditable as one mid-turn.
 
 use super::display;
-use crate::agent_api::{self, Request};
 use crate::doc::error::RideError;
+use crate::persist_api;
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayStyle, ToolResultBlock, ToolSpec};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -104,13 +105,9 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
                         .map_err(|_| "before must be a record id".to_string())
                 })
                 .transpose()?;
-            let rows: Vec<Value> = agent_api::call_typed(&Request::HistoryPage {
-                id: target.clone(),
-                before,
-                limit,
-            })
-            .await
-            .map_err(|err| err.to_string())?;
+            let rows = persist_api::history_page(&target, before, limit)
+                .await
+                .map_err(|err| err.to_string())?;
             let more = rows.len() == limit as usize;
             let entries: Vec<Value> = rows.iter().rev().map(listed).collect();
             Ok(json!({ "records": entries, "more": more }))
@@ -118,15 +115,13 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
         AuditAction::Read => {
             let record = input.record.as_deref().ok_or("read needs a record UUID")?;
             let id = record.parse().map_err(|_| "bad id".to_string())?;
-            let entry: Value = agent_api::call_typed(&Request::HistoryRecord {
-                id: target.clone(),
-                record_id: id,
-            })
-            .await
-            .map_err(|err| match err {
-                RideError::Agent { .. } => "record not found".to_string(),
-                other => other.to_string(),
-            })?;
+            let entry =
+                persist_api::history_record(&target, id)
+                    .await
+                    .map_err(|err| match err {
+                        RideError::Agent { .. } => "record not found".to_string(),
+                        other => other.to_string(),
+                    })?;
             let text = kept(&entry);
             let offset = input.offset.unwrap_or(0);
             let max = input.max_chars.unwrap_or(4000).min(8000);
@@ -148,13 +143,9 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
                 .filter(|q| !q.is_empty())
                 .ok_or("search needs a query")?;
             let limit = input.limit.unwrap_or(SEARCH_HITS).clamp(1, 100);
-            let entries: Vec<Value> = agent_api::call_typed(&Request::SearchHistory {
-                id: target.clone(),
-                query: query.to_string(),
-                limit,
-            })
-            .await
-            .map_err(|err| err.to_string())?;
+            let entries = persist_api::search_history(&target, query, limit)
+                .await
+                .map_err(|err| err.to_string())?;
             let total = entries.len();
             Ok(json!({ "query": query, "total": total, "hits": entries }))
         }

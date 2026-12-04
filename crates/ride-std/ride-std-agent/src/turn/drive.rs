@@ -3,23 +3,18 @@
 //! the loop over its own prompt list, so a run goes on without resting; the
 //! only compaction left here is the one a person asks for with `/compact`.
 
+use super::session::cut_writing;
 use super::{AgentRuntimeEvent, Configure, Status};
-use super::{config::AgentConfigData, media, prompt, session};
-use crate::engine::{Ask, Body, Compaction, Entry};
-use crate::engine::{CompactOutcome, CompactRequest, Event, Fold, RunOutcome, RunRequest};
+use super::{media, session};
+use crate::doc::engine::UNANSWERED;
+use crate::engine::CompactRequest;
+use crate::engine::{Ask, Body, Compaction, Entry, Fold, Notice, RunOutcome, RunRequest};
+use crate::persist::History;
+use crate::ride::std_provider::types::{ContentBlock, Prompt as CorePrompt, Role, Usage};
 use crate::turn::journal::FoldItem;
-
-use crate::ride::std_provider::types::{ContentBlock, Prompt as CorePrompt, Role};
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
-
-/// Keep the host's live status in step with the status the driver settled.
-fn notify_status(agent_id: &str, status: Status) {
-    if let Some(host) = crate::onion::agent_host_for(agent_id) {
-        host.host.notify_status(status);
-    }
-}
 
 /// Claim the session for a new run and spawn its driver. Checking `running`
 /// outside the lock lets two quick messages start two drivers on the same
@@ -28,7 +23,6 @@ pub(crate) fn spawn_drive(
     session: Arc<std::sync::Mutex<session::Session>>,
     configure: Configure,
     events: broadcast::Sender<AgentRuntimeEvent>,
-    agent_id: String,
 ) {
     let run_id = Uuid::now_v7().to_string();
     {
@@ -39,15 +33,35 @@ pub(crate) fn spawn_drive(
         s.set_run(Some(run_id.clone()));
     }
     drop(wit_bindgen::rt::async_support::spawn_local(async move {
-        drive(session, configure, events, agent_id, run_id).await;
+        drive(session, configure, events, run_id).await;
     }));
 }
 
-pub(crate) async fn drive(
+fn history_of(session: &Arc<std::sync::Mutex<session::Session>>) -> History {
+    session
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .history
+        .clone()
+}
+
+/// Whether the agent this driver was started for has been let go meanwhile —
+/// stopped, deleted, or the instance torn down. Its session is closed by then,
+/// and a closed session has no queue left to answer: the run is not started and
+/// nothing is registered for a fold.
+fn stopped(session: &Arc<std::sync::Mutex<session::Session>>) -> bool {
+    let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
+    if !s.is_closed() {
+        return false;
+    }
+    s.set_run(None);
+    true
+}
+
+async fn drive(
     session: Arc<std::sync::Mutex<session::Session>>,
     configure: Configure,
     events: broadcast::Sender<AgentRuntimeEvent>,
-    agent_id: String,
     run_id: String,
 ) {
     // Take the next turn to answer.
@@ -63,8 +77,7 @@ pub(crate) async fn drive(
         };
         let _ = hist.set_state(&Status::Idle).await;
         hist.persisted().await;
-        let _ = events.send(AgentRuntimeEvent::Status(Status::Idle));
-        notify_status(&agent_id, Status::Idle);
+        settle_status(&events, configure.host(), Status::Idle);
         return;
     };
     // A watcher (notably a parent agent waiting for this sub-agent's report)
@@ -78,7 +91,7 @@ pub(crate) async fn drive(
     let data = match configure.config_data().await {
         Ok(data) => data,
         Err(err) => {
-            settle_failed(&session, &events, &agent_id, err.to_string()).await;
+            settle_failed(&session, &configure, &events, err.to_string()).await;
             return;
         }
     };
@@ -89,18 +102,13 @@ pub(crate) async fn drive(
     let is_compaction = matches!(queued.ask, Ask::Compaction);
     match &queued.ask {
         Ask::Prompt(content, extra) => {
-            let hist = session
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .history
-                .clone();
+            let hist = history_of(&session);
             let entry = Entry::new(Body::Provider(CorePrompt::with_extra(
                 Role::User,
                 content.clone(),
                 extra.clone(),
             )));
-            let after = hist.last_id().await;
-            let _ = hist.insert(super::prompt::record(&entry, after)).await;
+            let _ = hist.insert(entry).await;
             let _ = hist.set_state(&Status::Answering).await;
             // The turn is now a record: the inbox entry it came from can go.
             // Both writes land in one snapshot — a snapshot replaces the file
@@ -108,8 +116,7 @@ pub(crate) async fn drive(
             // there or both gone, never one without the other.
             let _ = hist.inbox_remove(&queued.id.to_string()).await;
             hist.persisted().await;
-            let _ = events.send(AgentRuntimeEvent::Status(Status::Answering));
-            notify_status(&agent_id, Status::Answering);
+            settle_status(&events, configure.host(), Status::Answering);
         }
         Ask::Compaction | Ask::Resume => {}
     }
@@ -117,80 +124,76 @@ pub(crate) async fn drive(
     // A compaction reads the history itself and resolves images only for the
     // prompts it sends; preparing a turn here would be thrown away.
     if is_compaction {
-        compact_history(&session, &configure, &events, &agent_id, &run_id, &data).await;
+        if stopped(&session) {
+            return;
+        }
+        compact_history(&session, &configure, &events, &run_id, &data).await;
         return;
     }
 
-    let entries = {
-        let hist = session
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .history
-            .clone();
-        match hist.context().await {
-            Ok(c) => prompt::entries(&c),
-            Err(_) => Vec::new(),
-        }
-    };
+    let entries = history_of(&session).context().await.unwrap_or_default();
     let ids = rendered_ids(&entries);
     let resolve = configure.image_resolver();
-    let place = data.places_images.then(|| configure.image_placer());
+    let place = configure.image_placer_if_blind(data.places_images);
     let messages = media::prepare_prompts(&entries, Some(&resolve), place.as_ref()).await;
 
     let request = RunRequest {
         run_id: run_id.clone(),
-        agent_id: agent_id.clone(),
+        agent_id: configure.id().to_string(),
         provider: data.provider.clone(),
         model: data.model.clone(),
         messages,
         tools: data.tool_specs.clone(),
         compaction: data.compaction.clone(),
         vision: !data.places_images,
+        resolve,
+        place,
         subagent: data.subagent,
         tool_output_sink: Some(crate::onion::TOOL_OUTPUT.to_string()),
     };
-    let Some(host) = crate::onion::agent_host_for(&agent_id).map(|held| held.host) else {
-        // No host means this instance was torn down mid-turn. Leave the
-        // document saying `answering`: the successor's first open resumes it.
-        session
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .set_run(None);
+    // The agent can be stopped, deleted or torn down while this driver was
+    // awaiting the config and the images above: `stop` closes the session the
+    // moment it runs. A closed session is a runtime that no longer exists here,
+    // so nothing is registered for a fold and no stopped agent is sent to the
+    // provider again. The document is left saying `answering` — the successor's
+    // first open resumes it.
+    if stopped(&session) {
         return;
-    };
-    let (steps, mut folded) = mpsc::unbounded_channel::<Event>();
+    }
+    let host = configure.host().clone();
     let (folds, fold_items) = mpsc::unbounded_channel::<FoldItem>();
     drop(wit_bindgen::rt::async_support::spawn_local(
         super::journal::fold_events((*host).clone(), ids, fold_items),
     ));
-    // The loop's own events join the same queue the machine module's streamed
-    // output lands on, so an increment is written after the step it followed.
-    let forward = folds.clone();
-    drop(wit_bindgen::rt::async_support::spawn_local(async move {
-        while let Some(event) = folded.recv().await {
-            if forward.send(FoldItem::Event(event)).is_err() {
-                return;
-            }
-        }
-    }));
-    crate::onion::register_fold(&agent_id, folds.clone());
-    let outcome = crate::runner::run(request, steps).await;
+    crate::onion::register_fold(host.agent_id.as_str(), folds.clone());
+    let outcome = crate::runner::run(request, folds.clone()).await;
     // Everything the loop emitted is in the document before anything is
     // settled on it — including a streamed tool increment that arrived during
     // a call. Late events after this point find no run and are dropped.
     let (done, waited) = tokio::sync::oneshot::channel();
     let _ = folds.send(FoldItem::Barrier(done));
     let _ = waited.await;
-    crate::onion::drop_fold(&agent_id);
+    crate::onion::drop_fold(host.agent_id.as_str());
     drop(folds);
-    settle_outcome(&session, &configure, &events, &agent_id, outcome).await;
+    settle_outcome(&session, &configure, &events, outcome).await;
+}
+
+/// Send a status to the runtime's watchers and put it in the live status the
+/// listener and the listing read. The watchers hear it first: a parent agent
+/// waiting for this run accepts its ending the moment the event lands.
+fn settle_status(
+    events: &broadcast::Sender<AgentRuntimeEvent>,
+    host: &super::RuntimeHost,
+    status: Status,
+) {
+    let _ = events.send(AgentRuntimeEvent::Status(status.clone()));
+    host.notify_status(status);
 }
 
 async fn settle_outcome(
     session: &Arc<std::sync::Mutex<session::Session>>,
     configure: &Configure,
     events: &broadcast::Sender<AgentRuntimeEvent>,
-    agent_id: &str,
     outcome: RunOutcome,
 ) {
     match outcome {
@@ -201,14 +204,13 @@ async fn settle_outcome(
                 s.history.clone()
             };
             settle_cancelled(&hist).await;
-            let _ = events.send(AgentRuntimeEvent::Status(Status::Interrupted));
-            notify_status(agent_id, Status::Interrupted);
+            settle_status(events, configure.host(), Status::Interrupted);
         }
         RunOutcome::Detached => {
-            settle_detached(session, configure, agent_id).await;
+            settle_detached(session, configure).await;
         }
         RunOutcome::Failed(error) => {
-            settle_failed(session, events, agent_id, error).await;
+            settle_failed(session, configure, events, error).await;
         }
         RunOutcome::Completed(_) => {
             let hist = {
@@ -219,20 +221,14 @@ async fn settle_outcome(
             let _ = hist.set_state(&Status::Idle).await;
             let _ = hist.reset_recovery_attempts().await;
             hist.persisted().await;
-            let _ = events.send(AgentRuntimeEvent::Status(Status::Idle));
-            notify_status(agent_id, Status::Idle);
+            settle_status(events, configure.host(), Status::Idle);
             // Another turn may have queued behind this one while it ran.
             let more = session
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .has_queued();
             if more {
-                spawn_drive(
-                    session.clone(),
-                    configure.clone(),
-                    events.clone(),
-                    agent_id.to_string(),
-                );
+                spawn_drive(session.clone(), configure.clone(), events.clone());
             }
         }
     }
@@ -243,11 +239,7 @@ async fn settle_outcome(
 /// or the whole engine's, where the successor's first open resumes the turn —
 /// the turn is repaired and resumed here the way a boot resumes one, under the
 /// same breaker.
-async fn settle_detached(
-    session: &Arc<std::sync::Mutex<session::Session>>,
-    configure: &Configure,
-    agent_id: &str,
-) {
+async fn settle_detached(session: &Arc<std::sync::Mutex<session::Session>>, configure: &Configure) {
     session
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -258,6 +250,7 @@ async fn settle_detached(
     let Some(agents) = configure.agents.upgrade() else {
         return;
     };
+    let agent_id = configure.id();
     // Never `Agents::agent`: it opens a runtime that is gone, which runs a
     // boot's recovery a second time — or wakes an agent that was deleted.
     let Some(agent) = agents.opened_agent(agent_id).await else {
@@ -267,45 +260,21 @@ async fn settle_detached(
 }
 
 /// Settle a stopped run's document: cut what was being written, answer the
-/// calls the round never reached, and note the interruption.
-async fn settle_cancelled(history: &super::History) {
-    use crate::doc::engine::{Notice, State, UNANSWERED};
-    let entries = {
-        let ctx = history.context().await.unwrap_or_default();
-        super::prompt::entries(&ctx)
-    };
-    if let Some(mut cut) = entries
-        .into_iter()
-        .rev()
-        .find(|e| e.state == State::Writing)
-    {
-        if cut.thinking_started_at.is_some() && cut.thinking_ended_at.is_none() {
-            cut.thinking_ended_at = Some(chrono::Utc::now());
-        }
-        // A call the stop caught mid-flight keeps what it printed and is
-        // marked errored, so a reader never sees it as a clean, empty answer.
-        if matches!(&cut.body, Body::Provider(p) if p.role == crate::ride::std_provider::types::Role::ToolResult)
-        {
-            let result = crate::doc::engine::interrupted(&cut);
-            cut.body = Body::Provider(crate::ride::std_provider::types::Prompt::tool_results(
-                vec![result],
-            ));
-        }
-        cut.state = State::Cut;
-        let _ = history.rewrite(super::prompt::record(&cut, None)).await;
+/// calls the round never reached, and note the interruption. A person's stop
+/// replaces a running tool's output — what a stop caught is not an answer —
+/// where a crash or the breaker keeps it; that is the one difference from a
+/// boot's settle, and it is the note passed to [`cut_writing`].
+async fn settle_cancelled(history: &History) {
+    let mut entries = history.context().await.unwrap_or_default();
+    if let Some(cut) = cut_writing(&entries, None) {
+        let _ = history.rewrite(&cut).await;
     }
-    let entries = {
-        let ctx = history.context().await.unwrap_or_default();
-        super::prompt::entries(&ctx)
-    };
+    entries = history.context().await.unwrap_or_default();
     if let Some(owed) = crate::doc::engine::owed_after_tool_results(&entries, UNANSWERED) {
-        let entry = Entry::new(Body::Provider(owed));
-        let after = history.last_id().await;
-        let _ = history.insert(super::prompt::record(&entry, after)).await;
+        let _ = history.insert(Entry::new(Body::Provider(owed))).await;
     }
     let notice = Entry::new(Body::Notice(Notice::Interrupted));
-    let after = history.last_id().await;
-    let _ = history.insert(super::prompt::record(&notice, after)).await;
+    let _ = history.insert(notice).await;
     let _ = history.set_state(&Status::Interrupted).await;
     history.persisted().await;
 }
@@ -318,27 +287,19 @@ async fn compact_history(
     session: &Arc<std::sync::Mutex<session::Session>>,
     configure: &Configure,
     events: &broadcast::Sender<AgentRuntimeEvent>,
-    agent_id: &str,
     run_id: &str,
-    data: &AgentConfigData,
+    data: &super::AgentConfigData,
 ) {
-    let hist = session
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .history
-        .clone();
+    let hist = history_of(session);
 
     // Re-read the history: this run has already written its answer and tool
     // results since the entries the run started with were captured.
-    let entries = match hist.context().await {
-        Ok(context) => prompt::entries(&context),
-        Err(_) => Vec::new(),
-    };
+    let entries = hist.context().await.unwrap_or_default();
     // Nothing new to fold (a summary already ended the conversation): skip the
     // request instead of paying for a summary of a summary. Say nothing about
     // compacting — a state write here would only re-ask for a fold.
     if !crate::doc::engine::any_read(&entries) {
-        settle_nothing_to_compact(session, configure, events, agent_id).await;
+        settle_nothing_to_compact(session, configure, events).await;
         return;
     }
     // Only now that a fold is really needed: the document and the live state
@@ -349,13 +310,11 @@ async fn compact_history(
         .set_compacting(true);
     let _ = hist.set_state(&Status::Compacting).await;
     hist.persisted().await;
-    let _ = events.send(AgentRuntimeEvent::Status(Status::Compacting));
-    notify_status(agent_id, Status::Compacting);
+    settle_status(events, configure.host(), Status::Compacting);
 
-    let (request, ids) = compact_request(configure, run_id, agent_id, data, &entries, false).await;
-    let outcome = crate::compact::compact(request).await;
-    match outcome {
-        CompactOutcome::Compacted(Fold {
+    let (request, ids) = compact_request(configure, run_id, data, &entries, false).await;
+    match crate::compact::compact(request).await {
+        Ok(Fold {
             summary,
             usage,
             kept_from,
@@ -363,14 +322,11 @@ async fn compact_history(
             // The loop names a prompt; the document names the entry that
             // rendered it. These ids are in prompt order, after the system
             // prompt the loop splits off.
-            let kept_from = kept_from
-                .and_then(|at| usize::try_from(at).ok())
-                .and_then(|at| ids.get(at).copied());
+            let kept_from = kept_from.and_then(|at| ids.get(at).copied());
             settle_compacted(
                 session,
                 configure,
                 events,
-                agent_id,
                 Compacted {
                     entries: &entries,
                     kept_from,
@@ -380,7 +336,7 @@ async fn compact_history(
             )
             .await;
         }
-        CompactOutcome::Cancelled => {
+        Err(crate::compact::Stopped::Cancelled) => {
             // A person stopped the compaction: settle the interruption.
             let hist = {
                 let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
@@ -388,14 +344,13 @@ async fn compact_history(
                 s.history.clone()
             };
             settle_cancelled(&hist).await;
-            let _ = events.send(AgentRuntimeEvent::Status(Status::Interrupted));
-            notify_status(agent_id, Status::Interrupted);
+            settle_status(events, configure.host(), Status::Interrupted);
         }
-        CompactOutcome::Detached => {
-            settle_detached(session, configure, agent_id).await;
+        Err(crate::compact::Stopped::Detached) => {
+            settle_detached(session, configure).await;
         }
-        CompactOutcome::Failed(error) => {
-            settle_failed(session, events, agent_id, error).await;
+        Err(crate::compact::Stopped::Failed(error)) => {
+            settle_failed(session, configure, events, error).await;
         }
     }
 }
@@ -407,33 +362,20 @@ async fn settle_nothing_to_compact(
     session: &Arc<std::sync::Mutex<session::Session>>,
     configure: &Configure,
     events: &broadcast::Sender<AgentRuntimeEvent>,
-    agent_id: &str,
 ) {
     // The run flag stays set until the document says the compaction is over:
     // releasing it first would let a new turn start over a dying run.
-    let hist = {
-        session
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .history
-            .clone()
-    };
+    let hist = history_of(session);
     let _ = hist.set_state(&Status::Idle).await;
     hist.persisted().await;
-    let _ = events.send(AgentRuntimeEvent::Status(Status::Idle));
-    notify_status(agent_id, Status::Idle);
+    settle_status(events, configure.host(), Status::Idle);
     let more = {
         let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
         s.set_run(None);
         s.has_queued()
     };
     if more {
-        spawn_drive(
-            session.clone(),
-            configure.clone(),
-            events.clone(),
-            agent_id.to_string(),
-        );
+        spawn_drive(session.clone(), configure.clone(), events.clone());
     }
 }
 
@@ -454,21 +396,20 @@ fn rendered_ids(entries: &[Entry]) -> Vec<Uuid> {
 async fn compact_request(
     configure: &Configure,
     run_id: &str,
-    agent_id: &str,
-    data: &AgentConfigData,
+    data: &super::AgentConfigData,
     entries: &[Entry],
     whole: bool,
 ) -> (CompactRequest, Vec<Uuid>) {
     let ids = rendered_ids(entries);
     let resolve = configure.image_resolver();
-    let place = data.places_images.then(|| configure.image_placer());
+    let place = configure.image_placer_if_blind(data.places_images);
     let prompts = media::prepare_prompts(entries, Some(&resolve), place.as_ref()).await;
     let mut model = data.model.clone();
     model.effort = data.compaction.effort;
     (
         CompactRequest {
             run_id: run_id.to_string(),
-            agent_id: agent_id.to_string(),
+            agent_id: configure.id().to_string(),
             subagent: data.subagent,
             provider: data.provider.clone(),
             model,
@@ -489,14 +430,13 @@ struct Compacted<'a> {
     entries: &'a [Entry],
     kept_from: Option<Uuid>,
     summary: Vec<ContentBlock>,
-    usage: crate::ride::std_provider::types::Usage,
+    usage: Usage,
 }
 
 async fn settle_compacted(
     session: &Arc<std::sync::Mutex<session::Session>>,
     configure: &Configure,
     events: &broadcast::Sender<AgentRuntimeEvent>,
-    agent_id: &str,
     compacted: Compacted<'_>,
 ) {
     let Compacted {
@@ -505,35 +445,25 @@ async fn settle_compacted(
         summary,
         usage,
     } = compacted;
-    let summary = super::compaction::summary_with_facts(agent_id, entries, summary).await;
+    let summary = super::compaction::summary_with_facts(configure.id(), entries, summary).await;
     // The run flag stays set until the summary is on disk: releasing it first
     // would let a new turn write a message ahead of the summary and lose it to
     // the compaction that follows.
-    let hist = {
-        session
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .history
-            .clone()
-    };
+    let hist = history_of(session);
     let mut entry = Entry::new(Body::Compaction(Compaction {
         content: summary,
         kept_from,
     }));
     entry.usage = usage.counted().then_some(usage);
     // Append, never rewrite: the summary is a new head.
-    let after = hist.last_id().await;
-    let _ = hist.insert(prompt::record(&entry, after)).await;
+    let _ = hist.insert(entry).await;
     hist.persisted().await;
     let _ = hist.set_state(&Status::Idle).await;
     let _ = hist.reset_recovery_attempts().await;
     // The window is no longer full: a count from before the fold would say it
     // still is until the next round starts.
-    if let Some(host) = crate::onion::agent_host_for(agent_id) {
-        host.host.clear_context();
-    }
-    let _ = events.send(AgentRuntimeEvent::Status(Status::Idle));
-    notify_status(agent_id, Status::Idle);
+    configure.host().clear_context();
+    settle_status(events, configure.host(), Status::Idle);
     // A turn that arrived while folding is already in the queue.
     let more = {
         let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
@@ -541,19 +471,14 @@ async fn settle_compacted(
         s.has_queued()
     };
     if more {
-        spawn_drive(
-            session.clone(),
-            configure.clone(),
-            events.clone(),
-            agent_id.to_string(),
-        );
+        spawn_drive(session.clone(), configure.clone(), events.clone());
     }
 }
 
 async fn settle_failed(
     session: &Arc<std::sync::Mutex<session::Session>>,
+    configure: &Configure,
     events: &broadcast::Sender<AgentRuntimeEvent>,
-    agent_id: &str,
     message: String,
 ) {
     let hist = {
@@ -561,28 +486,26 @@ async fn settle_failed(
         s.set_run(None);
         s.history.clone()
     };
-    let after = hist.last_id().await;
-    let notice = Entry::new(Body::Notice(crate::doc::engine::Notice::Failed {
+    let notice = Entry::new(Body::Notice(Notice::Failed {
         message: message.clone(),
     }));
-    let _ = hist.insert(super::prompt::record(&notice, after)).await;
+    let _ = hist.insert(notice).await;
     let _ = hist.set_state(&Status::Failed(message.clone())).await;
     hist.persisted().await;
-    let _ = events.send(AgentRuntimeEvent::Status(Status::Failed(message.clone())));
-    notify_status(agent_id, Status::Failed(message));
+    settle_status(events, configure.host(), Status::Failed(message));
 }
 
 /// The answer a settled turn ended on, read backwards from the end of the
 /// conversation and stopping at the turn's own prompt or a compaction — so an
 /// earlier turn's answer is never relayed again.
-pub(crate) async fn last_answer(history: &super::History) -> Option<String> {
+pub(crate) async fn last_answer(history: &History) -> Option<String> {
     let mut at = history.row_count().await;
     while at > 0 {
         at -= 1;
-        let record = history.record_at(at).await?;
-        match &record.prompt {
+        let entry = history.entry_at(at).await?;
+        match &entry.body {
             Body::Provider(prompt) if prompt.role == Role::Assistant => {
-                if record.state != crate::doc::State::Done {
+                if entry.state != crate::doc::State::Done {
                     return None;
                 }
                 let text = prompt

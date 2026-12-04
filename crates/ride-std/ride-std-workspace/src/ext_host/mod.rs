@@ -68,19 +68,19 @@ pub async fn ext_state(request: Vec<u8>) -> Result<Vec<u8>, String> {
     };
     let response = match request {
         ExtStateRequest::Get(key) => {
-            let value_json = crate::agent_api::ext_get(&agent_id, &key.namespace)
+            let value_json = crate::persist_api::ext_get(&agent_id, &key.namespace)
                 .await
                 .map_err(|err| err.to_string())?;
             ExtStateResponse { value_json }
         }
         ExtStateRequest::Set(write) => {
-            crate::agent_api::ext_set(&agent_id, &write.namespace, &write.value_json)
+            crate::persist_api::ext_set(&agent_id, &write.namespace, &write.value_json)
                 .await
                 .map_err(|err| err.to_string())?;
             ExtStateResponse { value_json: None }
         }
         ExtStateRequest::Delete(key) => {
-            crate::agent_api::ext_delete(&agent_id, &key.namespace)
+            crate::persist_api::ext_delete(&agent_id, &key.namespace)
                 .await
                 .map_err(|err| err.to_string())?;
             ExtStateResponse { value_json: None }

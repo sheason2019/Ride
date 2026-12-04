@@ -10,8 +10,7 @@
 //!   one Loro document per agent that `ride-std-persist` keeps;
 //! * the **channels** other modules still speak: `make-instruction` to the
 //!   instructions module, `tool-execute` to every tool owner, `provider-delta`
-//!   from the provider, and the two the persistence module asks
-//!   (`agent-home`, `persist::event`).
+//!   from the provider, and `agent-home` from the persistence module.
 //!
 //! `init` decides cold from hot by the orchestrator's `connect_id`: a cold boot
 //! repairs the runs a dead process left busy, a hot swap leaves them to the
@@ -25,20 +24,15 @@ mod compact;
 mod config;
 mod doc;
 mod engine;
-mod inbox;
-mod instructions;
 mod lifecycle;
 mod media;
 mod network;
 mod onion;
-mod platform;
-mod rpc;
+mod persist;
 mod runner;
-mod state;
 mod store;
 mod turn;
 mod types_ext;
-mod wire;
 
 wit_bindgen::generate!({
     path: "wit",
@@ -69,13 +63,9 @@ impl exports::ride::kernel::ride_network_guest::Guest for AgentComponent {
                 ctx.set_value(RESPONSE, answer.as_slice());
                 Ok(())
             }
-            rpc::HOME_CHANNEL => {
+            persist::HOME_CHANNEL => {
                 let answer = onion::agent_home(request).await?;
                 ctx.set_value(RESPONSE, answer.as_slice());
-                Ok(())
-            }
-            rpc::EVENT_CHANNEL => {
-                onion::persist_event(request).await;
                 Ok(())
             }
             onion::TOOL_OUTPUT => {

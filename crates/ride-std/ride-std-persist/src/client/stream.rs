@@ -25,11 +25,10 @@ impl Pending {
     }
 }
 
-/// One conversation's stream as this client holds it: the channel a push goes
-/// out on, the version the daemon stands at, and the update being reassembled.
+/// One conversation's stream as this client holds it: the channel flow-control
+/// acks go out on.
 struct Link {
     agent_id: String,
-    server_vv: Arc<Mutex<Option<loro::VersionVector>>>,
     egress: UnboundedSender<String>,
 }
 
@@ -59,7 +58,6 @@ pub(crate) fn open(agent_id: &str, seed: Option<loro::VersionVector>) {
     let pending: Arc<Mutex<Option<Pending>>> = Arc::default();
     let held = Link {
         agent_id: agent_id.to_string(),
-        server_vv: Arc::clone(&server_vv),
         egress,
     };
     *LINK.lock().unwrap_or_else(|e| e.into_inner()) = Some(held);
@@ -74,31 +72,9 @@ pub(crate) fn close() {
     *LINK.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-/// The version the daemon stands at, as its `Ready` frame last named: what a
-/// push exports against.
-pub(crate) fn server_version(agent_id: &str) -> Option<loro::VersionVector> {
-    with_link(agent_id, |link| {
-        link.server_vv
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    })
-    .flatten()
-}
-
-/// Notes the version a push landed this copy at, so the reader's next export
-/// aims past it.
-pub(crate) fn note_pushed(agent_id: &str, landed: loro::VersionVector) {
-    with_link(agent_id, |link| {
-        let mut held = link.server_vv.lock().unwrap_or_else(|e| e.into_inner());
-        held.get_or_insert_with(loro::VersionVector::new)
-            .merge(&landed);
-    });
-}
-
 /// Writes a frame on this conversation's stream, answering whether the link
 /// took it.
-pub(crate) async fn write(agent_id: &str, text: String) -> bool {
+async fn write(agent_id: &str, text: String) -> bool {
     let egress = with_link(agent_id, |link| link.egress.clone());
     let Some(egress) = egress else {
         return false;
@@ -287,11 +263,7 @@ async fn step(
             if let Some(decoded) = decode_vv(&vv) {
                 *server_vv.lock().unwrap_or_else(|e| e.into_inner()) = Some(decoded);
             }
-            // The copy is at the daemon's version now, so what it holds that
-            // the daemon lacks — a message written while the link was away —
-            // is what a push sends.
             replica::note_ready(agent_id);
-            replica::push_pending(agent_id).await;
             StepAction::Continue
         }
         Ok(SyncFrame::Error { failure }) => {

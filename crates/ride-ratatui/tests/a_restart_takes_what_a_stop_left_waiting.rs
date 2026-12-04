@@ -242,20 +242,18 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
         .send_chat(&main_id, "first", &[])
         .await
         .expect("the message is appended");
-    // A message while the run is busy is taken in behind it: its entry is
-    // marked in the document, and the pass that takes it removes it once the
-    // run it waits behind settles. Either state says the consume reached it;
-    // the empty inbox is the settled one, and no window between the mark and
-    // the removal is promised to a reader that asks over its own request.
+    // A message while the run is busy waits in the document's inbox until the
+    // run ahead of it finishes. Stopping the daemon here leaves it queued on
+    // disk for the next boot to pick up.
     wait_for(
         || {
             let held = held(home.path(), &url, &main_id);
             async move {
                 let (inbox, _) = held.await;
-                inbox.is_empty() || inbox.iter().all(|(_, taken)| *taken)
+                !inbox.is_empty()
             }
         },
-        "the message was consumed and marked",
+        "the message reached the document's inbox",
         WAIT,
     )
     .await;

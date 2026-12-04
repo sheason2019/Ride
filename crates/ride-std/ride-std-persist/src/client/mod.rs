@@ -58,32 +58,6 @@ pub(crate) async fn handle(request: ClientRequest) -> Result<ClientReply, Failur
                 ..Default::default()
             })
         }
-        ClientRequest::AskWithTurn { agent_id, entry } => {
-            let id = replica::ask_with_turn(&agent_id, &entry).await?;
-            Ok(ClientReply {
-                id: Some(id),
-                ..Default::default()
-            })
-        }
-        ClientRequest::Withdraw { agent_id } => {
-            let taken = replica::withdraw(&agent_id).await?;
-            Ok(ClientReply {
-                inbox: taken.map(|entry| vec![entry]),
-                ..Default::default()
-            })
-        }
-        ClientRequest::SetState { agent_id, status } => {
-            replica::set_state(&agent_id, &status).await?;
-            Ok(ClientReply::default())
-        }
-        ClientRequest::SetConfig {
-            agent_id,
-            model,
-            effort,
-        } => {
-            replica::set_config(&agent_id, model.as_deref(), effort.as_deref()).await?;
-            Ok(ClientReply::default())
-        }
         ClientRequest::Inbox { agent_id } => {
             let replica = replica::of(&agent_id)?;
             Ok(ClientReply {

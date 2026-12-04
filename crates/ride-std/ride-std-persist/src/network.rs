@@ -48,14 +48,6 @@ pub(crate) async fn call(channel: &str, frame: &[u8]) -> Result<Option<Vec<u8>>,
     Ok(ctx.get_value("response"))
 }
 
-/// A callback on `channel`: nobody answers, so its failure is nobody's.
-pub(crate) async fn announce(channel: &str, frame: &[u8]) {
-    let ctx = Context::new();
-    ctx.set_value("request", frame);
-    ctx.set_value("callback", b"1".as_slice());
-    let _ = ride_network_host::emit(channel.to_string(), &ctx).await;
-}
-
 /// The frames a reader holds for a channel, oldest subscription first.
 pub(crate) fn read(channel: &str) -> UnboundedReceiver<String> {
     let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());

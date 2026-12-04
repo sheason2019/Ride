@@ -1,10 +1,9 @@
-//! The conversation's inbox: the turns waiting to be taken in, their marks,
-//! and the removal that carries a taken turn out of the document.
+//! The conversation's inbox: the queued turns waiting to run, and the removal
+//! that carries a taken turn out of the document.
 
 use super::*;
 use crate::ride::std_provider::types::Role;
 use crate::types::InboxEntry;
-use chrono::{DateTime, Utc};
 use loro::{Container, ExportMode, LoroDoc, LoroMap};
 
 impl Conversation {
@@ -31,67 +30,8 @@ impl Conversation {
             .map_err(|err| format!("inbox update: {err}"))
     }
 
-    pub fn inbox_mark_taken(&self, id: &str, at: DateTime<Utc>) -> Result<bool, String> {
-        let Some(position) = self.inbox_position(id) else {
-            return Ok(false);
-        };
-        let list = self.doc.get_list(INBOX);
-        let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = list.get(position)
-        else {
-            return Ok(false);
-        };
-        if inbox_at(&entry).is_none_or(|entry| entry.taken.is_some()) {
-            return Ok(false);
-        }
-        entry.insert("taken", at.to_rfc3339()).map_err(corrupt)?;
-        self.doc.commit();
-        Ok(true)
-    }
-
-    /// Clears every taken mark: what a boot does so a turn that was taken in
-    /// but never recorded waits again rather than vanishing with the mark.
-    pub fn inbox_release_taken(&self) -> Result<(), String> {
-        let list = self.doc.get_list(INBOX);
-        let mut released = false;
-        for at in 0..list.len() {
-            let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = list.get(at)
-            else {
-                continue;
-            };
-            if time_at(&entry, "taken").is_none() {
-                continue;
-            }
-            entry.delete("taken").map_err(corrupt)?;
-            released = true;
-        }
-        if !released {
-            return Ok(());
-        }
-        self.doc.commit();
-        Ok(())
-    }
-
     pub fn inbox_position(&self, id: &str) -> Option<usize> {
         inbox_position_of(&self.doc, id)
-    }
-
-    /// Takes the newest entry out of the inbox and answers it: what a client's
-    /// take-back does.
-    pub fn inbox_take(&self) -> Result<Option<InboxEntry>, String> {
-        let list = self.doc.get_list(INBOX);
-        let last = list.len().checked_sub(1);
-        let Some(last) = last else {
-            return Ok(None);
-        };
-        let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = list.get(last) else {
-            return Ok(None);
-        };
-        let Some(entry) = inbox_at(&entry) else {
-            return Ok(None);
-        };
-        list.delete(last, 1).map_err(corrupt)?;
-        self.doc.commit();
-        Ok(Some(entry))
     }
 
     pub fn inbox(&self) -> Vec<InboxEntry> {
@@ -100,21 +40,6 @@ impl Conversation {
 
     pub fn inbox_count(&self) -> usize {
         self.doc.get_list(INBOX).len()
-    }
-
-    /// Whether a turn waits to be taken in: the one thing a pass over
-    /// conversations wakes on.
-    pub fn inbox_has_waiting(&self) -> bool {
-        let list = self.doc.get_list(INBOX);
-        (0..list.len()).any(|at| {
-            let Some(loro::ValueOrContainer::Container(Container::Map(entry))) = list.get(at)
-            else {
-                return false;
-            };
-            uuid_at(&entry, "id").is_some()
-                && time_at(&entry, "sent_at").is_some()
-                && time_at(&entry, "taken").is_none()
-        })
     }
 }
 

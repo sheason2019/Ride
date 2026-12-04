@@ -1,16 +1,14 @@
-//! The onion this module sits in: the hooks it emits to optional bundles, the
-//! tool chain it walks for every call its loop makes, and the registries a run
-//! needs while it lives.
+//! The onion this module sits in: the hooks it emits to optional bundles, and
+//! the fold queue a dispatched call's streamed output joins.
 //!
-//! What the workspace used to do on the loop's behalf — resolving a tool
-//! result's images where the media is, folding a call's streamed output into
-//! the conversation, fanning a run's steps into a document — is here now,
-//! because the media, the streams and the documents are here.
+//! What the workspace used to do on the loop's behalf — folding a call's
+//! streamed output into the conversation, naming an agent's home — is here now,
+//! because the streams and the documents are here.
 
 use crate::ride::std_provider::types::ContentBlock;
 use crate::ride::std_workspace::ext::{
     CompactionFactsRequest, CompactionFactsResponse, PromptIngestRequest, PromptIngestResponse,
-    ToolCatalogRequest, ToolCatalogResponse, ToolExecuteResponse,
+    ToolCatalogRequest, ToolCatalogResponse,
 };
 use crate::turn::journal::FoldItem;
 use std::collections::HashMap;
@@ -89,8 +87,6 @@ pub(crate) async fn ingest_prompt(
     Ok(Some((content, extra)))
 }
 
-// ---- what a run needs while it lives ----
-
 /// The fold queues of the runs this instance is driving: a machine module's
 /// streamed output joins the run's own events, so it lands in the document in
 /// the order it was queued.
@@ -136,154 +132,25 @@ pub(crate) async fn tool_output(request: &[u8]) {
     }
 }
 
-/// What a conversation's runtime hands the fold: the host that keeps the store
-/// and fans the events out.
-#[derive(Clone)]
-pub(crate) struct AgentHost {
-    pub(crate) host: std::sync::Arc<crate::turn::RuntimeHost>,
-}
-
-static AGENT_HOSTS: LazyLock<Mutex<HashMap<String, AgentHost>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// Registers the host of a conversation whose turn loop is running here: the
-/// driver fetches it once when it starts a run.
-pub(crate) fn register_agent_host(agent_id: &str, host: AgentHost) {
-    AGENT_HOSTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(agent_id.to_string(), host);
-}
-
-pub(crate) fn drop_agent_host(agent_id: &str) {
-    AGENT_HOSTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(agent_id);
-}
-
-/// The host for a streamed event whose run belongs to this instance, if any.
-pub(crate) fn agent_host_for(agent_id: &str) -> Option<AgentHost> {
-    AGENT_HOSTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(agent_id)
-        .cloned()
-}
-
-/// The image work a request may need, done where the media is: the resolver and
-/// the placer a conversation's model was built with.
-#[derive(Clone)]
-pub(crate) struct AgentImages {
-    pub(crate) resolve: crate::engine::ResolveImage,
-    pub(crate) place: Option<crate::engine::PlaceImage>,
-}
-
-static AGENT_IMAGES: LazyLock<Mutex<HashMap<String, AgentImages>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-pub(crate) fn register_agent_images(agent_id: &str, images: AgentImages) {
-    AGENT_IMAGES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(agent_id.to_string(), images);
-}
-
-pub(crate) fn drop_agent_images(agent_id: &str) {
-    AGENT_IMAGES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(agent_id);
-}
-
-/// Resolve or replace the images a tool result carries, with the resolver and
-/// placer this conversation was built with, so a model that cannot see gets a
-/// note and a seeing model gets bytes. The chain's own listeners cannot do
-/// this: a bundle that owns a tool answers without calling `next`, so nobody
-/// downstream ever sees the result.
-pub(crate) async fn resolve_tool_images(agent_id: &str, response: &mut ToolExecuteResponse) {
-    let images = AGENT_IMAGES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(agent_id)
-        .cloned();
-    if let Some(images) = images {
-        let mut content: Vec<ContentBlock> =
-            serde_json::from_str(&response.content_json).unwrap_or_default();
-        crate::turn::media::normalize_content(
-            &mut content,
-            Some(&images.resolve),
-            images.place.as_ref(),
-        )
-        .await;
-        response.content_json = serde_json::to_string(&content).unwrap_or_else(|_| "[]".into());
-    }
-}
-
 // ---- what the persistence module says without being asked ----
 
 /// Where an agent's files live, asked by the persistence module for a
 /// conversation nobody has opened here yet. Only this module can answer: an
 /// agent's home is its own flat directory, and the row has to be there.
 pub(crate) async fn agent_home(request: Vec<u8>) -> Result<Vec<u8>, String> {
-    let Ok(asked) = serde_json::from_slice::<crate::rpc::HomeRequest>(&request) else {
+    let Ok(asked) = serde_json::from_slice::<crate::persist::HomeRequest>(&request) else {
         return Err("the agent-home request did not read".to_string());
     };
-    let Some(agents) = crate::state::agents() else {
+    let Some(agents) = crate::lifecycle::agents() else {
         return Err("the agent module is not ready".to_string());
     };
     match agents.store().agent_home(&asked.agent_id) {
-        Some(home) => Ok(crate::rpc::home_reply(&home)),
-        None => Ok(crate::rpc::home_refusal(&crate::rpc::Failure {
+        Some(home) => Ok(crate::persist::home_reply(&home)),
+        None => Ok(crate::persist::home_refusal(&crate::persist::Failure {
             code: "unknown_agent".into(),
             message: format!("agent `{}` is unknown", asked.agent_id),
             status: Some(404),
             detail: None,
         })),
-    }
-}
-
-/// One thing a conversation did without being asked. Whatever names an agent
-/// nobody has open is dropped: a closed conversation has no run to settle and
-/// no queue to hand a turn to, and opening one here would wake an agent that
-/// was deliberately let rest.
-pub(crate) async fn persist_event(request: Vec<u8>) {
-    let Ok(event) = serde_json::from_slice::<crate::rpc::PersistEvent>(&request) else {
-        return;
-    };
-    let agent_id = event.agent_id().to_string();
-    let Some(agents) = crate::state::agents() else {
-        return;
-    };
-    match event {
-        // The rows moved: a listing re-reads the agent's row, and its screens
-        // hear that something about it changed.
-        crate::rpc::PersistEvent::Moved { .. } => crate::api::announce(&agent_id).await,
-        crate::rpc::PersistEvent::StateImported { status, .. } => {
-            let Some(agent) = agents.opened_agent(&agent_id).await else {
-                return;
-            };
-            agent.state_imported(status).await;
-        }
-        crate::rpc::PersistEvent::ConfigImported { .. } => {
-            let Some(agent) = agents.opened_agent(&agent_id).await else {
-                return;
-            };
-            if let Err(err) = agent.settle_config().await {
-                eprintln!("warning: agent {agent_id} config did not settle: {err}");
-            }
-        }
-        crate::rpc::PersistEvent::InboxChanged { keep, .. } => {
-            let Some(agent) = agents.opened_agent(&agent_id).await else {
-                return;
-            };
-            agent.retain_inbox(keep.into_iter().collect());
-        }
-        crate::rpc::PersistEvent::InboxWaiting { .. } => {
-            crate::inbox::consume(&agents, &agent_id).await;
-        }
-        // A screen's own stream broke: what it shows on its error line, and
-        // nothing the daemon acts on.
-        crate::rpc::PersistEvent::SyncFailed { .. } => {}
     }
 }

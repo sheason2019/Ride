@@ -5,8 +5,9 @@
 //! agent: `config.json` (providers, models, extension namespaces), the tree of
 //! who delegated to whom (`relations.json`), and the HTTP/WebSocket/RPC
 //! gateway a shell talks to. What it does not keep is any agent's row, media or
-//! conversation — those are `ride-std-agent`'s, asked for over
-//! `ride-std::agent::api`.
+//! conversation — the rows and media are `ride-std-agent`'s, asked for over
+//! `ride-std::agent::api`, and a conversation is `ride-std-persist`'s, asked for
+//! over `ride-std::persist::server`.
 //!
 //! Channels, all declared in this bundle's `listens`:
 //!
@@ -32,6 +33,7 @@ pub mod ext_host;
 pub mod lifecycle;
 pub mod network;
 pub mod onion;
+mod persist_api;
 pub mod platform;
 pub mod relations;
 pub mod server;

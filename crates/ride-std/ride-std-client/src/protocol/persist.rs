@@ -130,23 +130,6 @@ pub(crate) enum ClientRequest {
     LiveStamp {
         agent_id: String,
     },
-    /// A write of this side's own: the state and the turn, in one write.
-    AskWithTurn {
-        agent_id: String,
-        entry: Box<InboxEntry>,
-    },
-    Withdraw {
-        agent_id: String,
-    },
-    SetState {
-        agent_id: String,
-        status: Status,
-    },
-    SetConfig {
-        agent_id: String,
-        model: Option<String>,
-        effort: Option<String>,
-    },
     /// Forget this agent's cached copy on disk.
     Forget {
         agent_id: String,
@@ -170,10 +153,6 @@ pub(crate) struct ClientReply {
     pub status: Option<Status>,
     #[serde(default)]
     pub stamp: Option<String>,
-    #[serde(default)]
-    pub id: Option<Uuid>,
-    #[serde(default)]
-    pub config: Option<(Option<String>, Option<String>)>,
 }
 
 /// What a client is told when a document moved.
@@ -190,10 +169,6 @@ pub(crate) enum PersistEvent {
     },
     /// A stream broke: what a screen shows on its error line.
     SyncFailed { agent_id: String, failure: Failure },
-    /// A notice the daemon's own side acts on — a write that arrived from the
-    /// far end of the bus — which a screen never reads.
-    #[serde(other)]
-    Unread,
 }
 
 // ---- the bus ----

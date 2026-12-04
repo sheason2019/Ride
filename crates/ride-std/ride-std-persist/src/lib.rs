@@ -78,6 +78,11 @@ async fn route(
             ctx.set_value("response", response(answer).as_slice());
             Ok(())
         }
+        channels::AGENT_EVENT_CHANNEL => {
+            let event: channels::AgentEvent =
+                serde_json::from_str(&frame).map_err(|err| err.to_string())?;
+            server::project::apply(event)
+        }
         channels::CLIENT_CHANNEL => {
             let request: channels::ClientRequest =
                 serde_json::from_str(&frame).map_err(|err| err.to_string())?;

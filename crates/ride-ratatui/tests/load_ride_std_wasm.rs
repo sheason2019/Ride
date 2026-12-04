@@ -447,7 +447,6 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         "ride-std::agent::api",
         "ride-std::agent::provider-delta",
         "ride-std::persist::agent-home",
-        "ride-std::persist::event",
         "ride-std::workspace::tool-output",
     ] {
         assert!(
@@ -456,6 +455,14 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
             agent_manifest.listens
         );
     }
+    assert!(
+        !agent_manifest
+            .listens
+            .iter()
+            .any(|route| route == "ride-std::persist::event"),
+        "the agent module no longer listens on ride-std::persist::event: {:?}",
+        agent_manifest.listens
+    );
     let instructions_module_manifest = bundle
         .modules
         .iter()
