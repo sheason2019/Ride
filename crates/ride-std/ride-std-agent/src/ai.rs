@@ -37,8 +37,8 @@ const CANCEL_CHANNEL: &str = "ride-std::provider::cancel";
 /// Where a stream's packets come back: this module's own listener.
 const DELTA_CHANNEL: &str = "ride-std::agent::provider-delta";
 
-/// The frame keys, the host's own, spelled once here.
-const FRAME: &str = "frame";
+/// The request key, the host's own, spelled once here.
+const REQUEST: &str = "request";
 
 /// One open stream: the sender the delta listener feeds, and whether the
 /// stream has said its goodbye (a done packet, or the failure that ended
@@ -63,7 +63,7 @@ pub struct AiProvider {
 /// the frame as they stand, so no round clones the conversation to ask for a
 /// stream.
 #[derive(serde::Serialize)]
-struct StreamFrame<'a> {
+struct StreamRequest<'a> {
     stream_id: &'a str,
     session_id: &'a str,
     provider: &'a ProviderConfig,
@@ -102,7 +102,7 @@ impl AiProvider {
                     done: done.clone(),
                 },
             );
-        let request = StreamFrame {
+        let request = StreamRequest {
             stream_id: &stream_id,
             session_id: session,
             provider: &self.endpoint,
@@ -140,7 +140,7 @@ impl AiProvider {
         let opened = stream_id.clone();
         drop(wit_bindgen::rt::async_support::spawn_local(async move {
             let ctx = Context::new();
-            ctx.set_value(FRAME, frame.as_slice());
+            ctx.set_value(REQUEST, frame.as_slice());
             // The emit returns when the provider's stream handler does —
             // the EOF of this stream, whatever became of it. A goodbye
             // already reached the reader (done or failure); without one the
@@ -215,7 +215,7 @@ impl Drop for CancelOnDrop {
         };
         drop(wit_bindgen::rt::async_support::spawn_local(async move {
             let ctx = Context::new();
-            ctx.set_value(FRAME, frame.as_slice());
+            ctx.set_value(REQUEST, frame.as_slice());
             let _ = ride_network_host::emit(CANCEL_CHANNEL.to_string(), &ctx).await;
         }));
     }
@@ -318,7 +318,7 @@ mod tests {
         };
         let prompts = vec![Prompt::new(Role::User, Vec::new())];
         let tools: Vec<ToolSpec> = Vec::new();
-        let frame = StreamFrame {
+        let frame = StreamRequest {
             stream_id: "stream",
             session_id: "agent",
             provider: &endpoint,

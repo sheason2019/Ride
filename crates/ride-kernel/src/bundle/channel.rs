@@ -3,7 +3,7 @@
 //! Both ends are ordinary [`BusModule`]s, so the door exists before any guest
 //! does: a daemon with zero installed bundles answers an install, and a daemon
 //! whose `ride-std` is mid-swap keeps answering too. The wire is the same
-//! `{channel, source, value}` envelope every other frame rides, which means a
+//! `{channel, source, value}` envelope every other request rides, which means a
 //! CLI, a TUI, and a GUI all knock on the one door over the one socket.
 //!
 //! The shape is request/reply: [`BundleRequest`] carries an `id` and one
@@ -25,11 +25,11 @@ use tokio::sync::{oneshot, watch};
 use crate::bundle::{BundleReport, BundleView, MAX_BUNDLE_ARTIFACT_BYTES, parse_permission};
 use crate::hub::ConnectionHub;
 use crate::wasm::{
-    Bus, BusModule, CHAIN_FRAME, CHAIN_PEER, DangerousPermission, KernelError, LINK_GONE_CHANNEL,
+    Bus, BusModule, CHAIN_PEER, CHAIN_REQUEST, DangerousPermission, KernelError, LINK_GONE_CHANNEL,
     LINK_UP_CHANNEL, ListenerInvocation, ModuleManifest, ModulePhase, ModuleTarget,
 };
 
-/// The channel both ends listen on. One name, one protocol: no HTTP frame
+/// The channel both ends listen on. One name, one protocol: no HTTP endpoint
 /// carries a bundle operation any more.
 pub const BUNDLES_CHANNEL: &str = "kernel::bundles";
 
@@ -122,11 +122,11 @@ impl BusModule for KernelBundleModule {
     ) -> BoxFuture<'_, Result<(), String>> {
         let bus = bus.clone();
         Box::pin(async move {
-            let Some(frame) = bus.chain_value(invocation.chain_id, CHAIN_FRAME) else {
-                return Err("a bundle chain carries no frame".into());
+            let Some(request) = bus.chain_value(invocation.chain_id, CHAIN_REQUEST) else {
+                return Err("a bundle chain carries no request".into());
             };
             let BundleRequest { id, op } =
-                serde_json::from_slice(&frame).map_err(|err| format!("bundle request: {err}"))?;
+                serde_json::from_slice(&request).map_err(|err| format!("bundle request: {err}"))?;
             let peer = bus
                 .chain_value(invocation.chain_id, CHAIN_PEER)
                 .and_then(|bytes| String::from_utf8(bytes).ok())
@@ -325,10 +325,10 @@ impl BusModule for ClientBundleModule {
                         .clear();
                 }
                 _ => {
-                    let Some(frame) = bus.chain_value(invocation.chain_id, CHAIN_FRAME) else {
+                    let Some(request) = bus.chain_value(invocation.chain_id, CHAIN_REQUEST) else {
                         return Ok(());
                     };
-                    let Ok(message) = serde_json::from_slice::<BundleMessage>(&frame) else {
+                    let Ok(message) = serde_json::from_slice::<BundleMessage>(&request) else {
                         return Ok(());
                     };
                     match message {
@@ -445,7 +445,7 @@ impl BundleChannel {
     async fn rpc(&self, op: BundleOp) -> Result<Value, KernelError> {
         let id = uuid::Uuid::new_v4().to_string();
         let request = BundleRequest { id: id.clone(), op };
-        let frame = serde_json::to_string(&request)
+        let request = serde_json::to_string(&request)
             .map_err(|err| KernelError::internal(err.to_string()))?;
         let (tx, rx) = oneshot::channel();
         self.state
@@ -453,7 +453,7 @@ impl BundleChannel {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(id.clone(), tx);
-        let outcome = self.exchange(&frame, rx).await;
+        let outcome = self.exchange(&request, rx).await;
         self.state
             .pending
             .lock()
@@ -464,7 +464,7 @@ impl BundleChannel {
 
     async fn exchange(
         &self,
-        frame: &str,
+        request: &str,
         rx: oneshot::Receiver<Result<Value, KernelError>>,
     ) -> Result<Value, KernelError> {
         self.wait_linked().await?;
@@ -472,7 +472,7 @@ impl BundleChannel {
             .bus
             .connections()
             .ok_or_else(|| KernelError::Unavailable("no socket hub on this client".to_string()))?;
-        hub.deliver(None, BUNDLES_CHANNEL, frame.to_string())?;
+        hub.deliver(None, BUNDLES_CHANNEL, request.to_string())?;
         match tokio::time::timeout(RPC_TIMEOUT, rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(KernelError::Unavailable(

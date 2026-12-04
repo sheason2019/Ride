@@ -5,7 +5,7 @@
 //! the response a screen already switches on — so nothing here flattens a
 //! failure into a string.
 
-use super::{Answer, ApiFailure, CHANGED, ChangedFrame, PROVIDERS, ProvidersFrame};
+use super::{AgentChangedEvent, Answer, ApiFailure, CHANGED, PROVIDERS, ProvidersResponse};
 use super::{Reply, Request};
 use crate::store::StoreError;
 use crate::turn::History;
@@ -13,10 +13,10 @@ use base64::Engine;
 use serde_json::Value;
 use uuid::Uuid;
 
-/// Answers one frame of `ride-std::agent::api`, as bytes to write under
+/// Answers one request of `ride-std::agent::api`, as bytes to write under
 /// `response`.
-pub(crate) async fn handle(frame: &[u8]) -> Vec<u8> {
-    let request = match serde_json::from_slice::<Request>(frame) {
+pub(crate) async fn handle(request: &[u8]) -> Vec<u8> {
+    let request = match serde_json::from_slice::<Request>(request) {
         Ok(request) => request,
         Err(err) => {
             return Answer::failed(ApiFailure::new(
@@ -587,25 +587,24 @@ fn split_avatar(url: &str) -> Result<(&str, Vec<u8>), ApiFailure> {
 /// Tells the workspace that one agent moved, on `ride-std::agent::changed`. A
 /// listing re-reads the row and pushes it to its screens.
 pub(crate) async fn announce(agent_id: &str) {
-    let frame = serde_json::to_vec(&ChangedFrame {
+    let event = serde_json::to_vec(&AgentChangedEvent {
         agent_id: agent_id.to_string(),
     })
     .unwrap_or_default();
-    crate::network::emit_optional(CHANGED, &frame).await;
+    crate::network::emit_optional(CHANGED, &event).await;
 }
 
 /// The providers the workspace holds, asked for when nothing has pushed them
 /// yet: what a cold boot or a freshly swapped instance needs before it can
 /// resolve a model.
 pub(crate) async fn fetch_providers() {
-    let frame = serde_json::to_vec(&ProvidersFrame::default()).unwrap_or_default();
-    let Ok(Some(reply)) = crate::network::call(PROVIDERS, &frame).await else {
+    let Ok(Some(reply)) = crate::network::call(PROVIDERS, b"{}").await else {
         return;
     };
-    let Ok(frame) = serde_json::from_slice::<ProvidersFrame>(&reply) else {
+    let Ok(response) = serde_json::from_slice::<ProvidersResponse>(&reply) else {
         return;
     };
-    if let Some(providers) = frame.providers
+    if let Some(providers) = response.providers
         && let Err(err) = crate::state::set_providers(providers)
     {
         eprintln!("warning: the providers were not read: {err}");

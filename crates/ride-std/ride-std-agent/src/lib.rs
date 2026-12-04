@@ -54,7 +54,7 @@ wit_bindgen::generate!({
 
 use crate::ride::kernel::ride_network_host::Context;
 
-const FRAME: &str = "frame";
+const REQUEST: &str = "request";
 const RESPONSE: &str = "response";
 const PROVIDER_DELTA: &str = "ride-std::agent::provider-delta";
 
@@ -62,28 +62,28 @@ pub struct AgentComponent;
 
 impl exports::ride::kernel::ride_network_guest::Guest for AgentComponent {
     async fn handle(channel: String, ctx: &Context) -> Result<(), String> {
-        let frame = ctx.get_value(FRAME).unwrap_or_default();
+        let request = ctx.get_value(REQUEST).unwrap_or_default();
         match channel.as_str() {
             api::API => {
-                let answer = api::handle(&frame).await;
+                let answer = api::handle(&request).await;
                 ctx.set_value(RESPONSE, answer.as_slice());
                 Ok(())
             }
             rpc::HOME_CHANNEL => {
-                let answer = onion::agent_home(frame).await?;
+                let answer = onion::agent_home(request).await?;
                 ctx.set_value(RESPONSE, answer.as_slice());
                 Ok(())
             }
             rpc::EVENT_CHANNEL => {
-                onion::persist_event(frame).await;
+                onion::persist_event(request).await;
                 Ok(())
             }
             onion::TOOL_OUTPUT => {
-                onion::tool_output(&frame).await;
+                onion::tool_output(&request).await;
                 Ok(())
             }
             PROVIDER_DELTA => {
-                ai::provider_delta(&frame).await;
+                ai::provider_delta(&request).await;
                 Ok(())
             }
             other => Err(format!("no agent channel `{other}`")),

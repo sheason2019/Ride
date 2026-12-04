@@ -48,10 +48,10 @@ pub(crate) fn workspace() -> Result<Arc<Ride>, Failure> {
 
 /// The provider table this instance owns, as the agent module asks for it on a
 /// cold boot: the `providers` object out of `config.json`.
-pub(crate) async fn answer_providers(_frame: Vec<u8>) -> Result<Vec<u8>, String> {
+pub(crate) async fn answer_providers() -> Result<Vec<u8>, String> {
     let config = crate::platform::config::load_config().await?;
     let providers = serde_json::to_value(&config.providers).map_err(|err| err.to_string())?;
-    serde_json::to_vec(&crate::agent_api::ProvidersFrame {
+    serde_json::to_vec(&crate::agent_api::ProvidersResponse {
         providers: Some(providers),
     })
     .map_err(|err| err.to_string())
@@ -60,7 +60,7 @@ pub(crate) async fn answer_providers(_frame: Vec<u8>) -> Result<Vec<u8>, String>
 /// One agent moved: the listing's screens re-read its row. What the news is to
 /// them is one id, never a row.
 pub(crate) async fn agent_changed(frame: &[u8]) {
-    let Ok(changed) = serde_json::from_slice::<crate::agent_api::ChangedFrame>(frame) else {
+    let Ok(changed) = serde_json::from_slice::<crate::agent_api::AgentChangedEvent>(frame) else {
         return;
     };
     if let Ok(workspace) = workspace() {

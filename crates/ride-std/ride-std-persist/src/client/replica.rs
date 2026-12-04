@@ -365,7 +365,7 @@ pub(crate) fn moved_whole(agent_id: &str) {
 pub(crate) fn announce(event: PersistEvent) {
     if let Ok(bytes) = serde_json::to_vec(&event) {
         let ctx = crate::ride::kernel::ride_network_host::Context::new();
-        ctx.set_value("frame", &bytes);
+        ctx.set_value("request", &bytes);
         ctx.set_value("callback", b"1".as_slice());
         drop(wit_bindgen::rt::async_support::spawn_local(async move {
             let _ = crate::ride::kernel::ride_network_host::emit(

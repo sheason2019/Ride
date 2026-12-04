@@ -71,13 +71,12 @@ pub(crate) async fn summary_with_facts(
     // Optional bundles that own tools contribute their own facts through the
     // extension hook; with none mounted, this is a no-op.
     let contributed =
-        crate::onion::compaction_facts(&crate::ride::std_workspace::ext::CompactionFactsFrame {
+        crate::onion::compaction_facts(&crate::ride::std_workspace::ext::CompactionFactsRequest {
             agent_id: agent_id.to_string(),
             entries: entries
                 .iter()
                 .filter_map(crate::doc::engine::render)
                 .collect(),
-            facts: Vec::new(),
         })
         .await;
     if !contributed.is_empty() {

@@ -3,7 +3,6 @@ package ride:std-client@0.1.0;
 /// The client module's own mount, and what a shell binds to drive it.
 world client-guest {
     import ride:std-provider/types@0.1.0;
-    import ride:std-agent/agent@0.1.0;
     import ride:std-workspace/ext@0.1.0;
     import ride:kernel/sys@0.1.0;
     import ride:kernel/ride-network-host@0.1.0;

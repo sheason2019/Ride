@@ -1,6 +1,6 @@
 //! The host's end of every socket, as a network listener.
 //!
-//! A guest emits a frame into `egress` and this module writes it to the peer
+//! A guest emits a request into `egress` and this module writes it to the peer
 //! its `to` names, so what used to be a `target` argument on `emit` is a chain
 //! value now and no guest touches a connection. Every `Orchestrator` mounts it,
 //! because the host owns the sockets in either subject; it writes through the
@@ -8,12 +8,12 @@
 //! on.
 
 use crate::wasm::{
-    Bus, BusModule, CHAIN_CHANNEL, CHAIN_FRAME, CHAIN_TO, EGRESS_CHANNEL, KernelError,
+    Bus, BusModule, CHAIN_CHANNEL, CHAIN_REQUEST, CHAIN_TO, EGRESS_CHANNEL, KernelError,
     LINK_ERROR_CHANNEL, ListenerInvocation, ModuleManifest, ModulePhase, ModuleTarget,
 };
 use futures::future::BoxFuture;
 
-/// The listener on `egress`: writes a guest's frames to the wire.
+/// The listener on `egress`: writes a guest's requests to the wire.
 pub struct SocketTransport {
     /// The subject this transport serves. An orchestrator only mounts modules
     /// of its own target, so the manifest has to say which one this is.
@@ -39,14 +39,14 @@ impl BusModule for SocketTransport {
         bus: &Bus,
         invocation: ListenerInvocation,
     ) -> BoxFuture<'_, Result<(), String>> {
-        let written = match egress_frame(bus, invocation.chain_id) {
-            Some((channel, to, frame)) => match bus.connections() {
-                Some(hub) => hub.deliver(to.as_deref(), &channel, frame),
+        let written = match egress_request(bus, invocation.chain_id) {
+            Some((channel, to, request)) => match bus.connections() {
+                Some(hub) => hub.deliver(to.as_deref(), &channel, request),
                 None => Err(KernelError::Unavailable(
                     "no socket hub on this host".to_string(),
                 )),
             },
-            None => Err(KernelError::internal("an egress chain carries no frame")),
+            None => Err(KernelError::internal("an egress chain carries no request")),
         };
         let refusal = match &written {
             Err(err) if err.status().is_some() => bus.connections().and_then(|hub| {
@@ -81,14 +81,14 @@ fn link_error_frame(err: &KernelError) -> String {
 }
 
 /// The channel, receiver, and text an egress chain carries, as text.
-fn egress_frame(bus: &Bus, chain: u64) -> Option<(String, Option<String>, String)> {
+fn egress_request(bus: &Bus, chain: u64) -> Option<(String, Option<String>, String)> {
     let text = |key: &str| {
         bus.chain_value(chain, key)
             .and_then(|value| String::from_utf8(value).ok())
     };
     let channel = text(CHAIN_CHANNEL)?;
-    let frame = text(CHAIN_FRAME)?;
-    Some((channel, text(CHAIN_TO), frame))
+    let request = text(CHAIN_REQUEST)?;
+    Some((channel, text(CHAIN_TO), request))
 }
 
 #[cfg(test)]

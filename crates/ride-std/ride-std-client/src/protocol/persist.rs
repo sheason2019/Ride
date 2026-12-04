@@ -237,12 +237,12 @@ async fn ready() -> Result<(), ApiError> {
     Ok(())
 }
 
-/// One frame on the client channel: its bytes under `frame`, its answer read
-/// back from `response`, and a refusal decoded into the failure it names.
+/// One request on the client channel: its bytes under `request`, its answer
+/// read back from `response`, and a refusal decoded into the failure it names.
 async fn ask(request: &ClientRequest) -> Result<ClientReply, ApiError> {
     let frame = serde_json::to_vec(request)?;
     let ctx = crate::ride::kernel::ride_network_host::Context::new();
-    ctx.set_value("frame", &frame);
+    ctx.set_value("request", &frame);
     crate::ride::kernel::ride_network_host::emit(CLIENT_CHANNEL.to_string(), &ctx)
         .await
         .map_err(ApiError::Other)?;

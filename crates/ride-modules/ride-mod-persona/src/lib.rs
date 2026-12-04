@@ -4,14 +4,14 @@
 //! opens a document or a file — `CORE_EXT_STATE` and `CORE_AGENT_OPS` are the
 //! only doors, which is why this bundle needs no dangerous permission.
 
-use crate::ride::std_agent::agent::{InstructionSection, ToolExecuteFrame};
 use crate::ride::std_provider::types::{
     ContentBlock, ImageSource, Prompt, Role, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
 };
 use crate::ride::std_workspace::ext::{
-    AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, AgentSelf, ExtHttpRequest,
-    ExtHttpResponse, ExtStateKey, ExtStateRequest, ExtStateResponse, ExtStateWrite,
-    InstructionFrame, PersonaState, ReadHistoryPageOp, ToolCatalogFrame,
+    AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, ExtHttpRequest, ExtHttpResponse,
+    ExtStateKey, ExtStateRequest, ExtStateResponse, ExtStateWrite, InstructionRequest,
+    InstructionResponse, InstructionSection, ReadHistoryPageOp, ToolCatalogRequest,
+    ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -26,6 +26,25 @@ wit_bindgen::generate!({
 });
 
 pub struct PersonaComponent;
+
+/// One agent's self-definition as this bundle keeps it in the conversation's
+/// `persona` namespace. The field names are the JSON the client reads.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PersonaState {
+    pub text: String,
+    pub updated_at: String,
+}
+
+/// The `GET /api/agents/<id>/self` answer: the public profile and the persona,
+/// in the exact snake_case shape the client's `agent-self` record parses.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AgentSelf {
+    pub agent_id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub avatar: Option<String>,
+    pub persona: Option<PersonaState>,
+}
 
 impl exports::ride::kernel::ride_network_guest::Guest for PersonaComponent {
     async fn handle(
@@ -91,7 +110,7 @@ async fn call(channel: &str, request: serde_json::Value) -> Result<serde_json::V
     use crate::ride::kernel::ride_network_host::{self, Context};
     let ctx = Context::new();
     let frame = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
-    ctx.set_value("frame", frame.as_slice());
+    ctx.set_value("request", frame.as_slice());
     ride_network_host::emit(channel.to_string(), &ctx).await?;
     match ctx.get_value("response") {
         Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string()),
@@ -319,59 +338,74 @@ fn persona_spec() -> ToolSpec {
 }
 
 async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    let incoming = ctx.get_value("frame").unwrap_or_default();
-    let frame: InstructionFrame =
-        serde_json::from_slice(&incoming).map_err(|err| err.to_string())?;
-    if frame.subagent {
+    let raw = ctx.get_value("request").unwrap_or_default();
+    let request: InstructionRequest =
+        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    if request.subagent {
         return ctx.next().await;
     }
-    let text = persona_of(&frame.agent_id).await.map(|state| state.text);
+    let text = persona_of(&request.agent_id).await.map(|state| state.text);
     ctx.next().await?;
-    let incoming = ctx
-        .get_value("response")
-        .or_else(|| ctx.get_value("frame"))
-        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
-    let mut frame: InstructionFrame =
-        serde_json::from_slice(&incoming).map_err(|err| err.to_string())?;
+    let mut response: InstructionResponse = match ctx.get_value("response") {
+        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
+        None => InstructionResponse {
+            sections: Vec::new(),
+        },
+    };
     if let Some(text) = text {
-        frame.sections.push(InstructionSection {
+        response.sections.push(InstructionSection {
             id: "persona".into(),
             priority: 10,
             content: format!("## 你的自我定义\n{text}"),
         });
     }
-    let wire_bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    let wire_bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
     ctx.set_value("response", wire_bytes.as_slice());
     Ok(())
 }
 
 async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    ctx.next().await?;
-    let incoming = ctx
-        .get_value("response")
-        .or_else(|| ctx.get_value("frame"))
-        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
-    let mut frame: ToolCatalogFrame =
-        serde_json::from_slice(&incoming).map_err(|err| err.to_string())?;
-    if !frame.subagent && !frame.specs.iter().any(|spec| spec.name == PERSONA_TOOL) {
-        frame.specs.push(persona_spec());
+    let raw = ctx.get_value("request").unwrap_or_default();
+    let request: ToolCatalogRequest =
+        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    if request.subagent {
+        // A subagent designs no self, so it gets no persona tool: the catalog
+        // passes through untouched.
+        return ctx.next().await;
     }
-    let wire_bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.next().await?;
+    contribute(ctx, persona_spec()).await
+}
+
+/// Add `spec` to the catalog the listeners after this one left, and write it
+/// back: a tool already in it is not added twice.
+async fn contribute(
+    ctx: &crate::ride::kernel::ride_network_host::Context,
+    spec: ToolSpec,
+) -> Result<(), String> {
+    let mut response: ToolCatalogResponse = match ctx.get_value("response") {
+        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
+        None => ToolCatalogResponse { specs: Vec::new() },
+    };
+    if !response.specs.iter().any(|held| held.name == spec.name) {
+        response.specs.push(spec);
+    }
+    let wire_bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
     ctx.set_value("response", wire_bytes.as_slice());
     Ok(())
 }
 
 async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    let raw = ctx.get_value("frame").unwrap_or_default();
-    let mut frame: ToolExecuteFrame =
+    let raw = ctx.get_value("request").unwrap_or_default();
+    let request: ToolExecuteRequest =
         serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
-    if frame.tool_name != PERSONA_TOOL {
+    if request.tool_name != PERSONA_TOOL {
         // Not ours: the next listener owns it.
         return ctx.next().await;
     }
-    let input: PersonaInput = serde_json::from_str(&frame.arguments_json)
+    let input: PersonaInput = serde_json::from_str(&request.arguments_json)
         .map_err(|err| format!("invalid persona arguments: {err}"))?;
-    let agent_id = frame.agent_id.clone();
+    let agent_id = request.agent_id.clone();
     let result = async {
         let avatar = set_avatar(&agent_id, &input).await?;
         let mut fields = serde_json::Map::new();
@@ -398,29 +432,27 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
         Ok(current)
     }
     .await;
-    match result {
+    let (text, is_error) = match result {
         Ok(current) => {
             // `content_json` is a Vec<ContentBlock> on the wire, never a bare
             // object: the workspace decodes it before folding it into history.
             let text = serde_json::to_string(&current).map_err(|e| e.to_string())?;
-            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text(text)])
-                .map_err(|e| e.to_string())?;
-            frame.handled = true;
+            (text, false)
         }
-        Err(err) => {
-            frame.is_error = true;
-            frame.content_json =
-                serde_json::to_string(&vec![ContentBlock::Text(err)]).map_err(|e| e.to_string())?;
-            frame.handled = true;
-        }
-    }
-    let bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+        Err(err) => (err, true),
+    };
+    let response = ToolExecuteResponse {
+        content_json: serde_json::to_string(&vec![ContentBlock::Text(text)])
+            .map_err(|e| e.to_string())?,
+        is_error,
+    };
+    let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
     ctx.set_value("response", bytes.as_slice());
     Ok(())
 }
 
 async fn http(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    let raw = ctx.get_value("frame").unwrap_or_default();
+    let raw = ctx.get_value("request").unwrap_or_default();
     let request: ExtHttpRequest = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     if request.module != "persona"
         || !request.method.eq_ignore_ascii_case("GET")
@@ -440,7 +472,6 @@ async fn http(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(
     };
     let response = ExtHttpResponse {
         status,
-        handled: true,
         content_type: "application/json".into(),
         body,
     };

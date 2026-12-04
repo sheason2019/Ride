@@ -5,20 +5,18 @@
 
 use crate::machines;
 use crate::ride::kernel::ride_network_host::Context;
-use crate::ride::std_workspace::ext::PromptExtraFrame;
+use crate::ride::std_workspace::ext::PromptExtraResponse;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// `ride-std::ext::prompt-extra`: where this machine is and what time it is.
 pub(crate) async fn prompt_extra(ctx: &Context) -> Result<(), String> {
     ctx.next().await?;
-    let carried = ctx
-        .get_value("response")
-        .or_else(|| ctx.get_value("frame"))
-        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
-    let mut frame: PromptExtraFrame =
-        serde_json::from_slice(&carried).map_err(|err| err.to_string())?;
-    let mut extra: BTreeMap<String, Value> = frame
+    let mut response: PromptExtraResponse = match ctx.get_value("response") {
+        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
+        None => PromptExtraResponse { extra_json: None },
+    };
+    let mut extra: BTreeMap<String, Value> = response
         .extra_json
         .as_deref()
         .and_then(|text| serde_json::from_str(text).ok())
@@ -35,8 +33,8 @@ pub(crate) async fn prompt_extra(ctx: &Context) -> Result<(), String> {
     extra.entry("time".into()).or_insert_with(|| {
         Value::String(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
     });
-    frame.extra_json = serde_json::to_string(&extra).ok();
-    let encoded = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    response.extra_json = serde_json::to_string(&extra).ok();
+    let encoded = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
     ctx.set_value("response", encoded.as_slice());
     Ok(())
 }

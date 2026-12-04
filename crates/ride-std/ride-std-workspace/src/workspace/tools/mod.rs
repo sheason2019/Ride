@@ -9,7 +9,7 @@ mod sub_agent;
 mod sub_agents;
 
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
-use crate::ride::std_workspace::ext::ToolExecuteFrame;
+use crate::ride::std_workspace::ext::{ToolExecuteRequest, ToolExecuteResponse};
 
 /// The callback a watched sub-agent's ending arrives on.
 pub(crate) use report::Finish;
@@ -45,34 +45,31 @@ pub(crate) fn display(verb: &str, style: ToolDisplayStyle) -> Option<ToolDisplay
     })
 }
 
-/// Run the named tool and fill the frame with what it answered. A refusal is a
-/// text answer marked as an error, exactly as the tool chain expects.
-pub(crate) async fn execute(frame: &mut ToolExecuteFrame) -> Result<(), String> {
-    let done = match frame.tool_name.as_str() {
-        sub_agent::NAME => sub_agent::run(&frame.agent_id, &frame.arguments_json).await,
-        sub_agents::NAME => sub_agents::run(&frame.agent_id).await,
-        audit::NAME => audit::run(&frame.agent_id, &frame.arguments_json).await,
+/// Run the named tool and answer with what it produced. A refusal is a text
+/// answer marked as an error, exactly as the tool chain expects.
+pub(crate) async fn execute(request: &ToolExecuteRequest) -> Result<ToolExecuteResponse, String> {
+    let done = match request.tool_name.as_str() {
+        sub_agent::NAME => sub_agent::run(&request.agent_id, &request.arguments_json).await,
+        sub_agents::NAME => sub_agents::run(&request.agent_id).await,
+        audit::NAME => audit::run(&request.agent_id, &request.arguments_json).await,
         report::NAME => {
-            if !frame.subagent {
+            if !request.subagent {
                 Err("only a sub-agent has a task to report".into())
             } else {
-                report::run(&frame.agent_id, &frame.arguments_json).await
+                report::run(&request.agent_id, &request.arguments_json).await
             }
         }
         other => return Err(format!("unknown workspace tool: {other}")),
     };
-    match done {
+    let (content, is_error) = match done {
         Ok(value) => {
             let text = serde_json::to_string(&value).map_err(|err| err.to_string())?;
-            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text(text)])
-                .map_err(|err| err.to_string())?;
+            (vec![ContentBlock::Text(text)], false)
         }
-        Err(err) => {
-            frame.is_error = true;
-            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text(err)])
-                .map_err(|err| err.to_string())?;
-        }
-    }
-    frame.handled = true;
-    Ok(())
+        Err(err) => (vec![ContentBlock::Text(err)], true),
+    };
+    Ok(ToolExecuteResponse {
+        content_json: serde_json::to_string(&content).map_err(|err| err.to_string())?,
+        is_error,
+    })
 }

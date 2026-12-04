@@ -1,12 +1,15 @@
 //! The kernel table's half of dispatch: the six tools as the catalog offers
 //! them, each call routed to the machine its `machine` URL names, and the
-//! calls out to a machine — by `call_id`, until their frames come back — which
-//! this machine's own end completes and serves.
+//! calls out to a machine — by `call_id`, until their responses come back —
+//! which this machine's own end completes and serves.
 
 use crate::ride::kernel::ride_network_host::Context;
-use crate::ride::std_agent::agent::ToolExecuteFrame;
 use crate::ride::std_provider::types::ContentBlock;
-use crate::ride::std_workspace::ext::{CompactionFactsFrame, ToolCatalogFrame};
+use crate::ride::std_workspace::ext::{
+    CompactionFactsRequest, CompactionFactsResponse, ToolCatalogRequest, ToolCatalogResponse,
+    ToolExecuteRequest, ToolExecuteResponse,
+};
+use crate::wire::DispatchMessage;
 use crate::{answered, wire};
 use futures::future::Either;
 use serde_json::Value;
@@ -18,24 +21,28 @@ use tokio::sync::oneshot::{self, Sender};
 /// How long a dispatched call may take before the caller stops waiting.
 const TIMEOUT: Duration = Duration::from_secs(300);
 
-type Answer = Result<ToolExecuteFrame, String>;
+type Answer = Result<ToolExecuteResponse, String>;
 
 struct Owed {
     peer: String,
     caller: Sender<Answer>,
 }
 
-/// Every call out to a machine, by `call_id`, until its frame comes back.
+/// Every call out to a machine, by `call_id`, until its response comes back.
 static OWED: LazyLock<Mutex<HashMap<String, Owed>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn lock() -> std::sync::MutexGuard<'static, HashMap<String, Owed>> {
     OWED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Offer `frame` to the machine its uid names and wait for the frame it ends
-/// as — the machine's answer, or the reason none came.
-pub(crate) async fn dispatch(peer: &str, frame: ToolExecuteFrame) -> ToolExecuteFrame {
-    let call_id = frame.call_id.clone();
+/// Offer `request` to the machine its uid names and wait for the response it
+/// ends as — the machine's answer, or the reason none came.
+pub(crate) async fn dispatch(
+    peer: &str,
+    request: ToolExecuteRequest,
+    cwd: Option<String>,
+) -> ToolExecuteResponse {
+    let call_id = request.call_id.clone();
     let (caller, answer) = oneshot::channel();
     lock().insert(
         call_id.clone(),
@@ -44,9 +51,9 @@ pub(crate) async fn dispatch(peer: &str, frame: ToolExecuteFrame) -> ToolExecute
             caller,
         },
     );
-    if !wire::send(peer, &frame).await {
+    if !wire::send(peer, &DispatchMessage::Request { request, cwd }).await {
         lock().remove(&call_id);
-        return answered(frame, Err(format!("machine `{peer}` is not online")));
+        return answered(Err(format!("machine `{peer}` is not online")));
     }
     let waited = {
         let answer = std::pin::pin!(answer);
@@ -57,32 +64,35 @@ pub(crate) async fn dispatch(peer: &str, frame: ToolExecuteFrame) -> ToolExecute
             Either::Left((answer, _)) => answer.ok(),
             Either::Right(_) => {
                 lock().remove(&call_id);
-                return answered(
-                    frame,
-                    Err(format!("dispatch timed out after {}s", TIMEOUT.as_secs())),
-                );
+                return answered(Err(format!(
+                    "dispatch timed out after {}s",
+                    TIMEOUT.as_secs()
+                )));
             }
         }
     };
     lock().remove(&call_id);
     match waited {
         Some(Ok(answer)) => answer,
-        Some(Err(reason)) => answered(frame, Err(reason)),
-        None => answered(frame, Err("the connection closed".to_string())),
+        Some(Err(reason)) => answered(Err(reason)),
+        None => answered(Err("the connection closed".to_string())),
     }
 }
 
-/// The `dispatch` channel, as this machine hears it: an answer to a call
-/// owed here completes it; anything else is a call for this machine's tools,
-/// run here and sent back to `peer`.
+/// The `dispatch` channel, as this machine hears it: a response to a call owed
+/// here completes it; a request is a call for this machine's tools, run here
+/// and sent back to `peer`.
 pub(crate) async fn serve(peer: &str, ctx: &Context) -> Result<(), String> {
-    let raw = ctx.get_value("frame").unwrap_or_default();
-    let frame: ToolExecuteFrame = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
-    if let Some(owed) = lock().remove(&frame.call_id) {
-        let _ = owed.caller.send(Ok(frame));
-        return Ok(());
+    let raw = ctx.get_value("request").unwrap_or_default();
+    let message: DispatchMessage = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    match message {
+        DispatchMessage::Response { call_id, response } => {
+            if let Some(owed) = lock().remove(&call_id) {
+                let _ = owed.caller.send(Ok(response));
+            }
+        }
+        DispatchMessage::Request { request, cwd } => wire::answer_call(peer, request, cwd).await,
     }
-    wire::answer_call(peer, frame).await;
     Ok(())
 }
 
@@ -109,15 +119,6 @@ pub(crate) fn retire_every_caller() {
     }
 }
 
-/// What the chain carries after `next`: the response a listener wrote, or
-/// the frame that came in.
-async fn carried(ctx: &Context) -> Result<Vec<u8>, String> {
-    ctx.next().await?;
-    ctx.get_value("response")
-        .or_else(|| ctx.get_value("frame"))
-        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())
-}
-
 fn write(ctx: &Context, value: impl serde::Serialize) -> Result<(), String> {
     let bytes = serde_json::to_vec(&value).map_err(|err| err.to_string())?;
     ctx.set_value("response", bytes.as_slice());
@@ -125,89 +126,88 @@ fn write(ctx: &Context, value: impl serde::Serialize) -> Result<(), String> {
 }
 
 pub(crate) async fn catalog(ctx: &Context) -> Result<(), String> {
-    let mut frame: ToolCatalogFrame =
-        serde_json::from_slice(&carried(ctx).await?).map_err(|err| err.to_string())?;
-    for mut spec in crate::specs(
-        frame.vision,
-        frame.cwd.clone().map(std::path::PathBuf::from),
-    ) {
+    let request: ToolCatalogRequest =
+        serde_json::from_slice(&ctx.get_value("request").unwrap_or_default())
+            .map_err(|err| err.to_string())?;
+    ctx.next().await?;
+    let mut response: ToolCatalogResponse = match ctx.get_value("response") {
+        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
+        None => ToolCatalogResponse { specs: Vec::new() },
+    };
+    for mut spec in crate::specs(request.vision, None) {
         // The tool table carries schemas only; presentation is owned here
         // so no shell has to guess a verb from a tool name.
         spec.display = Some(crate::display_for(&spec.name));
-        if !frame.specs.iter().any(|held| held.name == spec.name) {
-            frame.specs.push(spec);
+        if !response.specs.iter().any(|held| held.name == spec.name) {
+            response.specs.push(spec);
         }
     }
-    crate::machines::offered(&mut frame.specs);
-    if !frame.specs.iter().any(|spec| spec.name == "machines") {
-        frame.specs.push(crate::machines::machines_spec());
+    crate::machines::offered(&mut response.specs);
+    if !response.specs.iter().any(|spec| spec.name == "machines") {
+        response.specs.push(crate::machines::machines_spec());
     }
-    write(ctx, &frame)
+    write(ctx, &response)
 }
 
 pub(crate) async fn execute(ctx: &Context) -> Result<(), String> {
-    let raw = ctx.get_value("frame").unwrap_or_default();
-    let mut frame: ToolExecuteFrame =
-        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
-    if frame.tool_name == "machines" {
+    let mut request: ToolExecuteRequest =
+        serde_json::from_slice(&ctx.get_value("request").unwrap_or_default())
+            .map_err(|err| err.to_string())?;
+    if request.tool_name == "machines" {
         let listed =
             serde_json::to_vec_pretty(&serde_json::json!({ "machines": crate::machines::list() }))
                 .unwrap_or_default();
         return write(
             ctx,
-            crate::answered(
-                frame,
-                Ok(vec![ContentBlock::Text(
-                    String::from_utf8_lossy(&listed).into_owned(),
-                )]),
-            ),
+            answered(Ok(vec![ContentBlock::Text(
+                String::from_utf8_lossy(&listed).into_owned(),
+            )])),
         );
     }
     // Never claim a tool this module does not own: the rest of the onion has
     // persona, sub-agent and sources tools to run.
-    if !crate::CLAIMED.contains(&frame.tool_name.as_str()) {
+    if !crate::CLAIMED.contains(&request.tool_name.as_str()) {
         return ctx.next().await;
     }
     // The place a call runs is written in the call, as its one machine URL.
-    let mut input: Value = serde_json::from_str(&frame.arguments_json).unwrap_or(Value::Null);
+    let mut input: Value = serde_json::from_str(&request.arguments_json).unwrap_or(Value::Null);
     let target = input
         .as_object_mut()
         .and_then(|input| input.remove(crate::machines::TARGET_FIELD));
-    let answer = match target {
+    let response = match target {
         Some(Value::String(target)) => match crate::machines::parse_machine_url(&target) {
             Ok((peer, cwd)) => {
-                frame.arguments_json = input.to_string();
-                frame.cwd = Some(cwd);
+                request.arguments_json = input.to_string();
                 if peer == crate::machines::own().uid {
-                    crate::run_local(frame).await
+                    crate::run_local(request, Some(cwd)).await
                 } else {
-                    dispatch(&peer, frame).await
+                    dispatch(&peer, request, Some(cwd)).await
                 }
             }
-            Err(reason) => crate::answered(frame, Err(reason)),
+            Err(reason) => answered(Err(reason)),
         },
-        Some(_) => crate::answered(
-            frame,
-            Err(format!(
-                "`{}` 是一个机器 URL：`<machine-code>@<connect-id>:<directory>`",
-                crate::machines::TARGET_FIELD
-            )),
-        ),
-        None => crate::answered(
-            frame,
-            Err(format!(
-                "这个工具需要 `{}`：给出机器 URL，形如 `mq7f3a@a1b2:/a/dir`",
-                crate::machines::TARGET_FIELD
-            )),
-        ),
+        Some(_) => answered(Err(format!(
+            "`{}` 是一个机器 URL：`<machine-code>@<connect-id>:<directory>`",
+            crate::machines::TARGET_FIELD
+        ))),
+        None => answered(Err(format!(
+            "这个工具需要 `{}`：给出机器 URL，形如 `mq7f3a@a1b2:/a/dir`",
+            crate::machines::TARGET_FIELD
+        ))),
     };
-    write(ctx, answer)
+    write(ctx, response)
 }
 
 pub(crate) async fn facts(ctx: &Context) -> Result<(), String> {
-    let mut frame: CompactionFactsFrame =
-        serde_json::from_slice(&carried(ctx).await?).map_err(|err| err.to_string())?;
-    let writes = frame
+    let request: CompactionFactsRequest =
+        serde_json::from_slice(&ctx.get_value("request").unwrap_or_default())
+            .map_err(|err| err.to_string())?;
+    ctx.next().await?;
+    let mut response: CompactionFactsResponse = match ctx.get_value("response") {
+        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
+        None => CompactionFactsResponse { facts: Vec::new() },
+    };
+    let writes = request
         .entries
         .iter()
         .flat_map(|prompt| &prompt.content)
@@ -225,11 +225,11 @@ pub(crate) async fn facts(ctx: &Context) -> Result<(), String> {
         })
         .collect::<Vec<_>>();
     if !writes.is_empty() {
-        frame
+        response
             .facts
             .push(format!("本次对话修改过文件：{}", writes.join("、")));
     }
-    write(ctx, &frame)
+    write(ctx, &response)
 }
 
 #[cfg(test)]

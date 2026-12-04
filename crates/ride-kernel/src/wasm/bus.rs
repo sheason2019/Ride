@@ -463,8 +463,8 @@ pub(crate) fn phase_rank(phase: ModulePhase) -> u8 {
 }
 
 impl Bus {
-    /// Run the chain one inbound socket frame opens: every listener that
-    /// declared `channel` sees `peer` and the frame's text in its context.
+    /// Run the chain one inbound socket request opens: every listener that
+    /// declared `channel` sees `peer` and the request's text in its context.
     /// The chain's final bytes come back with the result — a host-side
     /// observer reads what the listeners wrote (a lifecycle hook's proof).
     pub async fn deliver(
@@ -476,7 +476,7 @@ impl Bus {
         self.deliver_with(channel, peer, value, None).await
     }
 
-    /// `deliver` with an optional raw byte value carried alongside the frame.
+    /// `deliver` with an optional raw byte value carried alongside the request.
     async fn deliver_with(
         &self,
         channel: &str,
@@ -488,7 +488,7 @@ impl Bus {
         self.network
             .set(chain, CHAIN_PEER.to_string(), peer.as_bytes().to_vec());
         self.network
-            .set(chain, CHAIN_FRAME.to_string(), value.into_bytes());
+            .set(chain, CHAIN_REQUEST.to_string(), value.into_bytes());
         if let Some(bytes) = bytes {
             self.network.set(chain, CHAIN_BYTES.to_string(), bytes);
         }
@@ -519,7 +519,7 @@ impl Bus {
         self.network
             .set(chain, CHAIN_PEER.to_string(), peer.as_bytes().to_vec());
         self.network
-            .set(chain, CHAIN_FRAME.to_string(), value.into_bytes());
+            .set(chain, CHAIN_REQUEST.to_string(), value.into_bytes());
         self.network
             .set(chain, CHAIN_CALLBACK.to_string(), b"1".to_vec());
         let steps = match self.network_steps(channel, true) {
@@ -545,8 +545,8 @@ impl Bus {
         self.network.close(chain);
     }
 
-    /// Call a guest slice by channel: serialize the request into the frame,
-    /// deliver it, and decode the listener's `response` write-back.
+    /// Call a guest slice by channel: serialize the request into the chain's
+    /// request value, deliver it, and decode the listener's `response` write-back.
     pub async fn slice_call<Req, Resp>(&self, channel: &str, req: &Req) -> Result<Resp, KernelError>
     where
         Req: serde::Serialize,
@@ -557,7 +557,7 @@ impl Bus {
             .map(|(response, _)| response)
     }
 
-    /// `slice_call` with a raw byte channel alongside the JSON frame. Used for
+    /// `slice_call` with a raw byte channel alongside the JSON request. Used for
     /// zip/blobs that must not be written through a temp file in the host's
     /// filesystem just to cross the guest boundary.
     pub async fn slice_call_with_bytes<Req, Resp>(
@@ -570,10 +570,11 @@ impl Bus {
         Req: serde::Serialize,
         Resp: serde::de::DeserializeOwned,
     {
-        let frame = serde_json::to_vec(req).map_err(|e| KernelError::internal(e.to_string()))?;
-        let frame = String::from_utf8(frame).map_err(|e| KernelError::internal(e.to_string()))?;
+        let request = serde_json::to_vec(req).map_err(|e| KernelError::internal(e.to_string()))?;
+        let request =
+            String::from_utf8(request).map_err(|e| KernelError::internal(e.to_string()))?;
         let mut kv = self
-            .deliver_with(channel, "peer", frame, bytes)
+            .deliver_with(channel, "peer", request, bytes)
             .await
             .map_err(KernelError::internal)?;
         let raw = kv.remove("response").ok_or_else(|| {

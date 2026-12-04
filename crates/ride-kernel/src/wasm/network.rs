@@ -1,5 +1,5 @@
 //! The network chain a guest's `emit` opens: the `context` handle's keyed
-//! bytes, the listeners a chain visits, and the context keys a frame travels
+//! bytes, the listeners a chain visits, and the context keys a request travels
 //! under — the one contract the WIT interfaces cannot spell out because they
 //! carry bytes, not shapes.
 //!
@@ -22,26 +22,26 @@ pub const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60
 /// `teardown` can wait for, so the hook carries the full allowance.
 pub const TEARDOWN_TIMEOUT: std::time::Duration = DRAIN_TIMEOUT;
 
-/// The context keys a socket frame travels under, the one contract the WIT
+/// The context keys a socket request travels under, the one contract the WIT
 /// interfaces cannot spell out because they carry bytes, not shapes:
 ///
-/// * inbound — the host reads a frame off a socket, opens the chain its
+/// * inbound — the host reads a request off a socket, opens the chain its
 ///   `channel` names and writes `peer` (the sender's `<machine>@<connect>`)
-///   and `frame` (the text) into that chain;
+///   and `request` (the text) into that chain;
 /// * outbound — the guest opens a chain on [`EGRESS_CHANNEL`] and writes
-///   `channel`, `frame`, and `to` (one receiver, absent for every live link).
+///   `channel`, `request`, and `to` (one receiver, absent for every live link).
 ///
 /// `ride-std`'s `network` module writes the same names from the guest side.
 pub const CHAIN_PEER: &str = "peer";
-pub const CHAIN_FRAME: &str = "frame";
+pub const CHAIN_REQUEST: &str = "request";
 pub const CHAIN_CHANNEL: &str = "channel";
 pub const CHAIN_TO: &str = "to";
-/// The mark an emitter writes when its frame is an event for a stream some
+/// The mark an emitter writes when its request is an event for a stream some
 /// instance owns, rather than a request seeking an answer. The one traffic a
 /// draining instance still takes, and the one `network_steps` asks for with
 /// `callback`.
 pub const CHAIN_CALLBACK: &str = "callback";
-/// The mark an emitter writes when its frame is a request that may still
+/// The mark an emitter writes when its request may still
 /// belong to a conversation an instance now draining opened.
 ///
 /// It is a third kind of traffic, and neither of the other two covers it: a
@@ -56,14 +56,14 @@ pub const CHAIN_CALLBACK: &str = "callback";
 ///
 /// Marking every request this way would undo the drain's isolation — a new
 /// business call would keep reviving a retired instance — which is why it is
-/// written only by the caller that knows its frame continues a conversation
+/// written only by the caller that knows its request continues a conversation
 /// rather than starting one.
 pub const CHAIN_CONTINUE: &str = "continue";
 
 /// The mark an emitter writes when its channel is an optional hook: with no
 /// listener the emit is a no-op rather than a "no listener" error.
 pub const CHAIN_OPTIONAL: &str = "optional";
-/// The chain value that carries raw bytes alongside a JSON slice frame — the
+/// The chain value that carries raw bytes alongside the JSON request — the
 /// in-memory replacement for a temp file on the host.
 pub const CHAIN_BYTES: &str = "bytes";
 
@@ -75,12 +75,12 @@ pub const EGRESS_CHANNEL: &str = "egress";
 pub const LINK_GONE_CHANNEL: &str = "link-gone";
 
 /// The channel the host's transport refuses a write on when the link dialer
-/// last heard a refusal: the frame is that refusal, as `sync-frame` JSON, so
+/// last heard a refusal: the request is that refusal, as `sync-frame` JSON, so
 /// the guest's session fails a request as the daemon answered it.
 pub const LINK_ERROR_CHANNEL: &str = "link-error";
 
 /// The channel the client's own dialer announces a fresh link on. Nothing
-/// rides the frame — the arrival itself is the news — and what waits on a
+/// rides the request — the arrival itself is the news — and what waits on a
 /// link re-subscribes the moment it lands, instead of at the end of a
 /// backoff.
 pub const LINK_UP_CHANNEL: &str = "link-up";
@@ -89,7 +89,7 @@ pub const LINK_UP_CHANNEL: &str = "link-up";
 /// built-in event is the kernel's own, named `ride-kernel::<area>::<verb>`
 /// the way ride-std names its slices, and a bundle hears one by declaring it
 /// in `listens` like any other channel. `machine::join` fires when a link
-/// that declared a machine is admitted, the machine's identity as the frame;
+/// that declared a machine is admitted, the machine's identity as the request;
 /// `machine::leave` when its last generation goes. `peer` names the machine
 /// in both, as the uid its link is registered under. A link that declared
 /// nothing — the CLI's one-shot bundle RPC — is a client, not a machine, and

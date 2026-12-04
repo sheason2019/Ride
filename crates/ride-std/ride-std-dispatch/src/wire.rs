@@ -1,24 +1,42 @@
-//! The dispatch wire, both ends of it: a call leaves as the `ToolExecuteFrame`
-//! itself, on the `dispatch` channel, addressed to the uid of the machine it
-//! names; that machine runs it with the tools a local call gets and answers
-//! with the frame as it ended. `call_id` is the task id. Who owes what — the
-//! server's table of calls out to a machine — is the server's; what travels
-//! is here.
+//! The dispatch wire, both ends of it: a call leaves as a `DispatchMessage` on
+//! the `dispatch` channel, addressed to the uid of the machine it names; that
+//! machine runs it with the tools a local call gets and answers with the
+//! response it ended as. `call_id` is the task id, and it names which call a
+//! response completes. Who owes what — the server's table of calls out to a
+//! machine — is the server's; what travels is here.
 
 use crate::ride::kernel::ride_network_host::{self, Context};
-use crate::ride::std_agent::agent::ToolExecuteFrame;
+use crate::ride::std_workspace::ext::{ToolExecuteRequest, ToolExecuteResponse};
 
 /// The channel a dispatch travels on, in both directions.
 pub const CHANNEL: &str = "dispatch";
 
-/// Send `frame` to `to` on the dispatch channel; whether a wire took it.
-pub async fn send(to: &str, frame: &ToolExecuteFrame) -> bool {
+/// What travels on `dispatch`, tagged by which end of a call it is: the
+/// request a caller sends — with the directory it runs in, which is this
+/// module's own business and not part of the tool contract — or the response
+/// the machine that ran it sends back.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DispatchMessage {
+    Request {
+        #[serde(flatten)]
+        request: ToolExecuteRequest,
+        cwd: Option<String>,
+    },
+    Response {
+        call_id: String,
+        response: ToolExecuteResponse,
+    },
+}
+
+/// Send `message` to `to` on the dispatch channel; whether a wire took it.
+pub async fn send(to: &str, message: &DispatchMessage) -> bool {
     let ctx = Context::new();
     ctx.set_value("channel", CHANNEL.as_bytes());
     ctx.set_value("to", to.as_bytes());
     ctx.set_value(
-        "frame",
-        serde_json::to_vec(frame).unwrap_or_default().as_slice(),
+        "request",
+        serde_json::to_vec(message).unwrap_or_default().as_slice(),
     );
     ride_network_host::emit("egress".to_string(), &ctx)
         .await
@@ -26,8 +44,80 @@ pub async fn send(to: &str, frame: &ToolExecuteFrame) -> bool {
 }
 
 /// A call that reached this machine: run it here, with the tools a local call
-/// gets, and send `peer` the frame it ended as.
-pub async fn answer_call(peer: &str, frame: ToolExecuteFrame) {
-    let answer = crate::run_local(frame).await;
-    send(peer, &answer).await;
+/// gets, and send `peer` the response it ended as.
+pub async fn answer_call(peer: &str, request: ToolExecuteRequest, cwd: Option<String>) {
+    let call_id = request.call_id.clone();
+    let response = crate::run_local(request, cwd).await;
+    send(peer, &DispatchMessage::Response { call_id, response }).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DispatchMessage;
+    use crate::ride::std_workspace::ext::{ToolExecuteRequest, ToolExecuteResponse};
+
+    fn request() -> ToolExecuteRequest {
+        ToolExecuteRequest {
+            agent_id: "agent".into(),
+            call_id: "call".into(),
+            tool_name: "bash".into(),
+            arguments_json: "{}".into(),
+            vision: false,
+            subagent: false,
+            output_sink: None,
+        }
+    }
+
+    /// The directory a call runs in is this module's own: it rides beside the
+    /// flattened request, and the request keeps the shape the other modules
+    /// speak.
+    #[test]
+    fn a_request_carries_its_cwd_beside_the_flattened_tool_request() {
+        let message = DispatchMessage::Request {
+            request: request(),
+            cwd: Some("/work".into()),
+        };
+        let encoded = serde_json::to_value(&message).expect("a message is serializable");
+        assert_eq!(
+            encoded,
+            serde_json::json!({
+                "kind": "request",
+                "agent_id": "agent",
+                "call_id": "call",
+                "tool_name": "bash",
+                "arguments_json": "{}",
+                "vision": false,
+                "subagent": false,
+                "output_sink": null,
+                "cwd": "/work",
+            })
+        );
+        let decoded: DispatchMessage =
+            serde_json::from_value(encoded).expect("what was written is read back");
+        let DispatchMessage::Request { request, cwd } = decoded else {
+            panic!("a request decodes as a request");
+        };
+        assert_eq!(request.agent_id, "agent");
+        assert_eq!(cwd.as_deref(), Some("/work"));
+    }
+
+    #[test]
+    fn a_response_carries_the_call_id_and_the_outcome() {
+        let message = DispatchMessage::Response {
+            call_id: "call".into(),
+            response: ToolExecuteResponse {
+                content_json: "[]".into(),
+                is_error: false,
+            },
+        };
+        let encoded = serde_json::to_value(&message).expect("a message is serializable");
+        assert_eq!(
+            encoded,
+            serde_json::json!({
+                "kind": "response",
+                "call_id": "call",
+                "response": { "content_json": "[]", "is_error": false },
+            })
+        );
+    }
 }

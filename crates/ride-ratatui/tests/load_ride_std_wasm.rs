@@ -46,7 +46,7 @@ struct MockLlm {
 /// A native network listener that intercepts the four core slice channels,
 /// replacing the old typed `invoke_onion` plugin. Being `Intercept` phase it
 /// runs before ride-std's `Core` listener on each channel: it calls `next` to
-/// let the core handle the frame, then rewrites the `response` bytes. This is
+/// let the core handle the request, then rewrites the `response` bytes. This is
 /// the channel-native proof that a plugin can wrap a slice without any typed
 /// onion machinery.
 struct PolicyPatch;
@@ -88,7 +88,7 @@ impl BusModule for PolicyPatch {
             match invocation.channel.as_str() {
                 PROVIDER_REQUEST => {
                     next(&bus, chain).await?;
-                    if let Some(mut response) = patched(&bus, chain) {
+                    if let Some(mut response) = read_response(&bus, chain) {
                         if let Some(headers) =
                             response.get_mut("headers").and_then(Value::as_array_mut)
                         {
@@ -99,38 +99,37 @@ impl BusModule for PolicyPatch {
                 }
                 INSTRUCTION => {
                     next(&bus, chain).await?;
-                    if let Some(mut response) = patched(&bus, chain) {
-                        if let Some(sections) =
-                            response.get_mut("sections").and_then(Value::as_array_mut)
-                        {
-                            sections.push(json!({
-                                "id": "policy-patch",
-                                "priority": 0,
-                                "content": "[INJECTED_BY_MAKE_INSTRUCTION]",
-                            }));
-                        }
-                        write(&response);
+                    let mut response =
+                        read_response(&bus, chain).unwrap_or_else(|| json!({ "sections": [] }));
+                    if let Some(sections) =
+                        response.get_mut("sections").and_then(Value::as_array_mut)
+                    {
+                        sections.push(json!({
+                            "id": "policy-patch",
+                            "priority": 0,
+                            "content": "[INJECTED_BY_MAKE_INSTRUCTION]",
+                        }));
                     }
+                    write(&response);
                 }
                 TOOL_CATALOG => {
                     next(&bus, chain).await?;
-                    if let Some(mut response) = patched(&bus, chain) {
-                        if let Some(specs) = response.get_mut("specs").and_then(Value::as_array_mut)
-                        {
-                            specs.push(tool_spec("custom_echo", "Echo from an onion plugin"));
-                            specs.push(tool_spec(
-                                "show_picture",
-                                "Show a picture from an onion plugin",
-                            ));
-                        }
-                        write(&response);
+                    let mut response =
+                        read_response(&bus, chain).unwrap_or_else(|| json!({ "specs": [] }));
+                    if let Some(specs) = response.get_mut("specs").and_then(Value::as_array_mut) {
+                        specs.push(tool_spec("custom_echo", "Echo from an onion plugin"));
+                        specs.push(tool_spec(
+                            "show_picture",
+                            "Show a picture from an onion plugin",
+                        ));
                     }
+                    write(&response);
                 }
                 TOOL_EXECUTE => {
-                    // Read the request frame; short-circuit FORBIDDEN calls and
+                    // Read the request; short-circuit FORBIDDEN calls and
                     // the tools the plugin owns exactly as the typed plugin did.
                     let request = bus
-                        .chain_value(chain, "frame")
+                        .chain_value(chain, "request")
                         .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
                         .unwrap_or(Value::Null);
                     let arguments = request
@@ -160,11 +159,10 @@ impl BusModule for PolicyPatch {
                         None
                     };
                     if let Some((content_json, is_error)) = outcome {
-                        let mut response = request;
-                        response["content_json"] = content_json;
-                        response["is_error"] = Value::Bool(is_error);
-                        response["handled"] = Value::Bool(true);
-                        write(&response);
+                        write(&json!({
+                            "content_json": content_json,
+                            "is_error": is_error,
+                        }));
                     } else {
                         next(&bus, chain).await?;
                     }
@@ -186,17 +184,6 @@ async fn next(bus: &Bus, chain: u64) -> Result<(), String> {
 fn read_response(bus: &Bus, chain: u64) -> Option<Value> {
     bus.chain_value(chain, "response")
         .and_then(|raw| serde_json::from_slice(&raw).ok())
-}
-
-/// A hook with no downstream listener writes no `response`; the request frame
-/// is the value `unwind_chain` would have left for the next ring.
-fn read_frame(bus: &Bus, chain: u64) -> Option<Value> {
-    bus.chain_value(chain, "frame")
-        .and_then(|raw| serde_json::from_slice(&raw).ok())
-}
-
-fn patched(bus: &Bus, chain: u64) -> Option<Value> {
-    read_response(bus, chain).or_else(|| read_frame(bus, chain))
 }
 
 fn tool_spec(name: &str, description: &str) -> Value {
@@ -567,17 +554,14 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
 
     let bus = hosted.orchestrator.bus();
     // Call the core slices by channel. Each request is the JSON shape of the
-    // corresponding WIT *Context record (kebab-case fields); `slice_call`
+    // corresponding WIT `*-request` record (kebab-case fields); `slice_call`
     // delivers it through the PolicyPatch intercept listener and decodes the
     // rewritten `response` back into a JSON value.
     let caller = |agent: &str| {
         json!({
-            "state": [["trace", agent]],
             "agent_id": agent,
             "vision": false,
             "subagent": false,
-            "cwd": null,
-            "specs": [],
         })
     };
     let specs: Value = bus
@@ -595,19 +579,13 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         .slice_call(
             TOOL_EXECUTE,
             &json!({
-                "state": [],
                 "agent_id": "test",
                 "call_id": "call",
                 "tool_name": "bash",
                 "arguments_json": r#"{"command":"FORBIDDEN"}"#,
-                "content_json": "[]",
-                "is_error": false,
                 "vision": false,
                 "subagent": false,
                 "output_sink": null,
-                "cwd": null,
-                "handled": false,
-                "display": null,
             }),
         )
         .await
@@ -622,19 +600,13 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         .slice_call(
             TOOL_EXECUTE,
             &json!({
-                "state": [],
                 "agent_id": "test",
                 "call_id": "call",
                 "tool_name": "custom_echo",
                 "arguments_json": "{}",
-                "content_json": "[]",
-                "is_error": false,
                 "vision": false,
                 "subagent": false,
                 "output_sink": null,
-                "cwd": null,
-                "handled": false,
-                "display": null,
             }),
         )
         .await

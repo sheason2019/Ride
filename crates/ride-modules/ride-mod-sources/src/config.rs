@@ -30,7 +30,7 @@ async fn call(request: ExtConfigRequest) -> Result<ExtConfigResponse, String> {
     let channel = "ride-std::core::ext-config";
     let wire = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
     let chain = crate::ride::kernel::ride_network_host::Context::new();
-    chain.set_value("frame", &wire);
+    chain.set_value("request", &wire);
     crate::ride::kernel::ride_network_host::emit(channel.to_string(), &chain).await?;
     let answer_bytes = chain
         .get_value("response")

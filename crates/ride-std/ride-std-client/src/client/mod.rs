@@ -406,21 +406,6 @@ fn draft_blocks(draft: &MessageDraft) -> Vec<ContentBlock> {
     blocks
 }
 
-fn agent_self(state: crate::ride::std_workspace::ext::AgentSelf) -> AgentSelf {
-    AgentSelf {
-        agent_id: state.agent_id,
-        name: state.name,
-        description: state.description,
-        avatar: state.avatar,
-        persona: state.persona.map(
-            |persona| crate::exports::ride::std_client::view::PersonaView {
-                text: persona.text,
-                updated_at: persona.updated_at,
-            },
-        ),
-    }
-}
-
 /// The command a submitted line names, its arguments and which side answers
 /// it. `None` when the line is not a command line.
 fn resolve_slash(line: &str, selected: u32) -> Option<SlashAnswer> {
@@ -555,18 +540,17 @@ async fn chat(
 
 /// The metadata an entry carries, as the bus fills it in: the machine module
 /// there names the source, this machine's URL and the time. Going out through
-/// the chain is what lets a listener see and patch the frame.
+/// the chain is what lets a listener see and patch the request.
 async fn enriched(agent_id: &str, entry_id: &str) -> Extra {
-    let frame = crate::ride::std_workspace::ext::PromptExtraFrame {
+    let request = crate::ride::std_workspace::ext::PromptExtraRequest {
         agent_id: agent_id.to_string(),
         entry_id: entry_id.to_string(),
-        extra_json: Some(serde_json::to_string(&Extra::new()).unwrap_or_default()),
     };
-    let Ok(frame_bytes) = serde_json::to_vec(&frame) else {
+    let Ok(request_bytes) = serde_json::to_vec(&request) else {
         return Extra::new();
     };
     let ctx = crate::ride::kernel::ride_network_host::Context::new();
-    ctx.set_value("frame", &frame_bytes);
+    ctx.set_value("request", &request_bytes);
     ctx.set_value("optional", b"1".as_slice());
     if crate::ride::kernel::ride_network_host::emit("ride-std::ext::prompt-extra".to_string(), &ctx)
         .await
@@ -576,7 +560,8 @@ async fn enriched(agent_id: &str, entry_id: &str) -> Extra {
     }
     ctx.get_value("response")
         .and_then(|raw| {
-            serde_json::from_slice::<crate::ride::std_workspace::ext::PromptExtraFrame>(&raw).ok()
+            serde_json::from_slice::<crate::ride::std_workspace::ext::PromptExtraResponse>(&raw)
+                .ok()
         })
         .and_then(|enriched| serde_json::from_str(&enriched.extra_json.unwrap_or_default()).ok())
         .unwrap_or_default()
@@ -723,12 +708,11 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
     }
 
     async fn self_state(id: String) -> Result<AgentSelf, ClientError> {
-        let state = current_client()?
+        current_client()?
             .agents
             .self_state(&id)
             .await
-            .map_err(from_api_err)?;
-        Ok(agent_self(state))
+            .map_err(from_api_err)
     }
 
     async fn set_model(assignment: ModelAssignment) -> Result<(), ClientError> {

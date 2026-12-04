@@ -3,9 +3,9 @@
 //! flag per stream, so a cancel or a teardown reaches the loop between
 //! frames.
 //!
-//! Wire shapes are spoken as bare JSON on the chain: requests under `frame`,
-//! packets on the sink as bare [`ProviderStreamEvent`] JSON marked
-//! `callback`. No envelope wraps them.
+//! Wire shapes are spoken as bare JSON on the chain: requests under `request`,
+//! answers under `response`, packets on the sink as bare
+//! [`ProviderStreamEvent`] JSON marked `callback`. No envelope wraps them.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,14 +32,14 @@ pub(crate) const CANCEL_CHANNEL: &str = "ride-std::provider::cancel";
 pub(crate) const ONION_CHANNEL: &str = "ride-std::ext::provider-request";
 
 /// The context keys, the host's own, spelled once here.
-const FRAME: &str = "frame";
+const REQUEST: &str = "request";
 const RESPONSE: &str = "response";
 
-/// A channel's frame decoded into its typed request: bare JSON, the same
+/// A channel's request decoded into its typed record: bare JSON, the same
 /// encoding the bus slice channels use.
-fn frame_request<T: DeserializeOwned>(ctx: &Context) -> Result<T, String> {
-    let frame = ctx.get_value(FRAME).unwrap_or_default();
-    serde_json::from_slice(&frame).map_err(|err| err.to_string())
+fn typed_request<T: DeserializeOwned>(ctx: &Context) -> Result<T, String> {
+    let request = ctx.get_value(REQUEST).unwrap_or_default();
+    serde_json::from_slice(&request).map_err(|err| err.to_string())
 }
 
 /// Whether a stream was told to stop, and where its loop is waiting to hear
@@ -85,15 +85,15 @@ pub(crate) async fn handle(channel: &str, ctx: &Context) -> Result<(), String> {
 /// interceptor that called `next` now has something to wrap; one that
 /// short-circuited never gets here.
 fn terminus(ctx: &Context) -> Result<(), String> {
-    let frame = ctx.get_value(FRAME).unwrap_or_default();
-    ctx.set_value(RESPONSE, frame.as_slice());
+    let request = ctx.get_value(REQUEST).unwrap_or_default();
+    ctx.set_value(RESPONSE, request.as_slice());
     Ok(())
 }
 
 /// Set one stream's cancel flag. An unknown stream id is not an error: the
 /// stream it named already ended, which is the state a cancel wants.
 fn cancel(ctx: &Context) -> Result<(), String> {
-    let request: ProviderCancelRequest = frame_request(ctx)?;
+    let request: ProviderCancelRequest = typed_request(ctx)?;
     if let Some(flag) = CANCELS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -121,7 +121,7 @@ pub(crate) fn cancel_all() {
 /// One provider turn, whole: the handler runs until the stream ends, which
 /// is what makes the emitter's `emit` the stream's EOF.
 async fn stream(ctx: &Context) -> Result<(), String> {
-    let request: ProviderStreamRequest = frame_request(ctx)?;
+    let request: ProviderStreamRequest = typed_request(ctx)?;
     if request.sink_channel.is_empty() {
         return Err("a provider stream must name its sink channel".to_string());
     }
@@ -263,15 +263,13 @@ async fn pump_frames(
     }
 }
 
-/// The `ride-std::ext::provider-request` frame: what an interceptor on the
+/// The `ride-std::ext::provider-request` record: what an interceptor on the
 /// onion reads and may rewrite, with the request body kept as JSON text. It
 /// is a typed record rather than a `serde_json::Value` so the body is built
 /// once, by the protocol, and handed to the transport as the bytes it already
 /// is — never parsed into a DOM here to be written back out again.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct ProviderRequestFrame {
-    #[serde(default)]
-    state: Vec<serde_json::Value>,
+struct ProviderHttpRequest {
     session_id: String,
     url: String,
     headers: Vec<(String, String)>,
@@ -287,8 +285,7 @@ async fn onion_pass(
     headers: Vec<(String, String)>,
     body_json: String,
 ) -> Option<(String, Vec<(String, String)>, Vec<u8>)> {
-    let frame = ProviderRequestFrame {
-        state: Vec::new(),
+    let http = ProviderHttpRequest {
         session_id: request.session_id.clone(),
         url,
         headers,
@@ -296,15 +293,15 @@ async fn onion_pass(
     };
     let ctx = Context::new();
     ctx.set_value(
-        FRAME,
-        serde_json::to_vec(&frame).unwrap_or_default().as_slice(),
+        REQUEST,
+        serde_json::to_vec(&http).unwrap_or_default().as_slice(),
     );
     if let Err(message) = ride_network_host::emit(ONION_CHANNEL.to_string(), &ctx).await {
         refused(request, ProviderError::Refused(message)).await;
         return None;
     }
     let patched = ctx.get_value(RESPONSE)?;
-    let patched: ProviderRequestFrame = serde_json::from_slice(&patched).ok()?;
+    let patched: ProviderHttpRequest = serde_json::from_slice(&patched).ok()?;
     Some((patched.url, patched.headers, patched.body_json.into_bytes()))
 }
 
@@ -349,14 +346,14 @@ async fn refused(request: &ProviderStreamRequest, error: ProviderError) {
 /// Push one stream event onto `sink` as bare JSON, marked `callback` so the
 /// host keeps routing it to the instance whose stream it belongs to — a
 /// draining instance across a swap, not the new one. The event gets its own
-/// context: the inbound chain's frame is not ours to overwrite.
+/// context: the inbound chain's request is not ours to overwrite.
 async fn emit_event(event: &ProviderStreamEvent, sink: &str) -> bool {
-    let frame = match serde_json::to_vec(event) {
-        Ok(frame) => frame,
+    let request = match serde_json::to_vec(event) {
+        Ok(request) => request,
         Err(_) => return false,
     };
     let ctx = Context::new();
-    ctx.set_value("frame", &frame);
+    ctx.set_value(REQUEST, &request);
     ctx.set_value("callback", b"1".as_slice());
     ride_network_host::emit(sink.to_string(), &ctx)
         .await

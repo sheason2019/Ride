@@ -715,14 +715,10 @@ impl Configure {
         // interceptor between them sees one catalog rather than two halves
         // passed out of band.
         let catalog =
-            crate::onion::extend_catalog(&crate::ride::std_workspace::ext::ToolCatalogFrame {
+            crate::onion::extend_catalog(&crate::ride::std_workspace::ext::ToolCatalogRequest {
                 agent_id: self.id.clone(),
                 vision: resolved.sees_images,
                 subagent,
-                cwd: None,
-                // The tools a bundle or the workspace owns join on the same chain:
-                // each listener appends what it answers for.
-                specs: Vec::new(),
             })
             .await;
         Ok(AgentConfigData {
@@ -732,7 +728,7 @@ impl Configure {
                 ..resolved.config()
             },
             session: self.id.clone(),
-            tool_specs: catalog.specs,
+            tool_specs: catalog,
             compaction: crate::engine::CompactionConfig {
                 instructions: prompts::COMPACTION.to_string(),
                 context_window: resolved.context_length,

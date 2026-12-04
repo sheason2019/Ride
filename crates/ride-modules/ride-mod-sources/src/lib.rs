@@ -6,10 +6,11 @@
 mod config;
 mod supervisor;
 
-use crate::ride::std_agent::agent::{InstructionSection, ToolExecuteFrame};
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use crate::ride::std_workspace::ext::{
-    AgentOpsRequest, AgentOpsResponse, ConfigValidateFrame, InstructionFrame, ToolCatalogFrame,
+    AgentOpsRequest, AgentOpsResponse, ConfigValidateRequest, ConfigValidateResponse,
+    InstructionResponse, InstructionSection, ToolCatalogRequest, ToolCatalogResponse,
+    ToolExecuteRequest, ToolExecuteResponse,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -40,7 +41,7 @@ impl exports::ride::kernel::ride_network_guest::Guest for SourcesComponent {
             "ride-std::ext::instruction" => instruction(ctx).await,
             supervisor::REPLY_CHANNEL => {
                 supervisor::on_reply(
-                    &serde_json::from_slice(&ctx.get_value("frame").unwrap_or_default())
+                    &serde_json::from_slice(&ctx.get_value("request").unwrap_or_default())
                         .map_err(|err| err.to_string())?,
                 )
                 .await
@@ -68,7 +69,7 @@ pub(crate) async fn ops(request: AgentOpsRequest) -> Result<Option<Value>, Strin
     let channel = "ride-std::core::agent-ops";
     let frame = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
     let ctx = crate::ride::kernel::ride_network_host::Context::new();
-    ctx.set_value("frame", &frame);
+    ctx.set_value("request", &frame);
     crate::ride::kernel::ride_network_host::emit(channel.to_string(), &ctx).await?;
     let raw_frame = ctx
         .get_value("response")
@@ -138,45 +139,45 @@ fn sources_spec() -> ToolSpec {
 }
 
 async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    ctx.next().await?;
-    let raw_frame = ctx
-        .get_value("response")
-        .or_else(|| ctx.get_value("frame"))
-        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
-    let mut frame: ToolCatalogFrame =
-        serde_json::from_slice(&raw_frame).map_err(|err| err.to_string())?;
-    if !frame.subagent && !frame.specs.iter().any(|spec| spec.name == SOURCES_TOOL) {
-        frame.specs.push(sources_spec());
+    let raw = ctx.get_value("request").unwrap_or_default();
+    let request: ToolCatalogRequest =
+        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    if request.subagent {
+        // No persona tool for a subagent: pass the catalog on untouched.
+        return ctx.next().await;
     }
-    let response_bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    ctx.next().await?;
+    let mut response: ToolCatalogResponse = match ctx.get_value("response") {
+        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
+        None => ToolCatalogResponse { specs: Vec::new() },
+    };
+    if !response.specs.iter().any(|spec| spec.name == SOURCES_TOOL) {
+        response.specs.push(sources_spec());
+    }
+    let response_bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
     ctx.set_value("response", response_bytes.as_slice());
     Ok(())
 }
 
 async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
-    let raw = ctx.get_value("frame").unwrap_or_default();
-    let mut frame: ToolExecuteFrame =
+    let raw = ctx.get_value("request").unwrap_or_default();
+    let request: ToolExecuteRequest =
         serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
-    if frame.tool_name != SOURCES_TOOL {
+    if request.tool_name != SOURCES_TOOL {
         return ctx.next().await;
     }
-    let input: SourcesInput = serde_json::from_str(&frame.arguments_json)
+    let input: SourcesInput = serde_json::from_str(&request.arguments_json)
         .map_err(|err| format!("invalid sources arguments: {err}"))?;
-    let result = apply(input).await;
-    match result {
-        Ok(text) => {
-            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text(text)])
-                .map_err(|err| err.to_string())?;
-            frame.handled = true;
-        }
-        Err(err) => {
-            frame.is_error = true;
-            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text(err)])
-                .map_err(|err| err.to_string())?;
-            frame.handled = true;
-        }
-    }
-    let bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    let (text, is_error) = match apply(input).await {
+        Ok(text) => (text, false),
+        Err(err) => (err, true),
+    };
+    let response = ToolExecuteResponse {
+        content_json: serde_json::to_string(&vec![ContentBlock::Text(text)])
+            .map_err(|err| err.to_string())?,
+        is_error,
+    };
+    let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
     ctx.set_value("response", bytes.as_slice());
     Ok(())
 }
@@ -251,15 +252,16 @@ async fn apply(input: SourcesInput) -> Result<String, String> {
 }
 
 async fn validate(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    let raw = ctx.get_value("request").unwrap_or_default();
+    let request: ConfigValidateRequest =
+        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     ctx.next().await?;
-    let raw_frame = ctx
-        .get_value("response")
-        .or_else(|| ctx.get_value("frame"))
-        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
-    let mut frame: ConfigValidateFrame =
-        serde_json::from_slice(&raw_frame).map_err(|err| err.to_string())?;
+    let mut response: ConfigValidateResponse = match ctx.get_value("response") {
+        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
+        None => ConfigValidateResponse { issues: Vec::new() },
+    };
     let extensions: BTreeMap<String, Value> =
-        serde_json::from_str(&frame.extensions_json).unwrap_or_default();
+        serde_json::from_str(&request.extensions_json).unwrap_or_default();
     if let Some(sources) = extensions.get("sources").and_then(|v| v.as_object()) {
         for (name, value) in sources {
             if value
@@ -269,7 +271,7 @@ async fn validate(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resu
                 .trim()
                 .is_empty()
             {
-                frame
+                response
                     .issues
                     .push(format!("source `{name}` needs a command"));
             }
@@ -278,31 +280,31 @@ async fn validate(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resu
                 .and_then(|v| v.as_array())
                 .is_some_and(|list| !list.is_empty())
             {
-                frame
+                response
                     .issues
                     .push(format!("source `{name}` needs at least one subscriber"));
             }
         }
     }
-    let response_bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    let response_bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
     ctx.set_value("response", response_bytes.as_slice());
     Ok(())
 }
 
 async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
     ctx.next().await?;
-    let raw_frame = ctx
-        .get_value("response")
-        .or_else(|| ctx.get_value("frame"))
-        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
-    let mut frame: InstructionFrame =
-        serde_json::from_slice(&raw_frame).map_err(|err| err.to_string())?;
-    frame.sections.push(InstructionSection {
+    let mut response: InstructionResponse = match ctx.get_value("response") {
+        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
+        None => InstructionResponse {
+            sections: Vec::new(),
+        },
+    };
+    response.sections.push(InstructionSection {
         id: "sources".into(),
         priority: 70,
         content: "外部消息来源由 `sources` 配置；来自来源的消息会带有 `source` 元数据。".into(),
     });
-    let response_bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    let response_bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
     ctx.set_value("response", response_bytes.as_slice());
     Ok(())
 }

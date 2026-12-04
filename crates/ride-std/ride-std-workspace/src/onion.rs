@@ -7,7 +7,9 @@
 //! the reply rides on its own channel and names the id it answers.
 
 use crate::ride::std_provider::types::ContentBlock;
-use crate::ride::std_workspace::ext::ToolExecuteFrame;
+use crate::ride::std_workspace::ext::{
+    ToolCatalogRequest, ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
+};
 
 /// Whether `name` is one of this module's tools: the last listener on the tool
 /// chain only steps in for a call nobody else answered.
@@ -22,49 +24,52 @@ pub(crate) fn owns(name: &str) -> bool {
 pub(crate) async fn tool_catalog(
     ctx: &crate::ride::kernel::ride_network_host::Context,
 ) -> Result<(), String> {
+    let request: ToolCatalogRequest =
+        serde_json::from_slice(&ctx.get_value("request").unwrap_or_default())
+            .map_err(|err| err.to_string())?;
     ctx.next().await?;
-    let carried = ctx
-        .get_value("response")
-        .or_else(|| ctx.get_value("frame"))
-        .unwrap_or_default();
-    let mut frame: crate::ride::std_workspace::ext::ToolCatalogFrame =
-        serde_json::from_slice(&carried).map_err(|err| err.to_string())?;
-    for spec in crate::workspace::tools::specs(frame.subagent) {
-        if !frame.specs.iter().any(|held| held.name == spec.name) {
-            frame.specs.push(spec);
+    let mut response: ToolCatalogResponse = match ctx.get_value("response") {
+        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
+        None => ToolCatalogResponse { specs: Vec::new() },
+    };
+    for spec in crate::workspace::tools::specs(request.subagent) {
+        if !response.specs.iter().any(|held| held.name == spec.name) {
+            response.specs.push(spec);
         }
     }
-    let bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
     ctx.set_value("response", bytes.as_slice());
     Ok(())
 }
 
 /// The last listener on `ride-std::ext::tool-execute`: every bundle has had its
 /// turn by the time this runs, so the chain holds either the answered result or
-/// the untouched request frame. A call nobody owned is either one of this
-/// module's own tools — `sub_agent`, `sub_agents`, `audit`, `report` — which run
-/// here, or an `unknown tool: <name>` error.
+/// the untouched request. A valid response already in the chain means a
+/// downstream listener handled the call. A call nobody owned is either one of
+/// this module's own tools — `sub_agent`, `sub_agents`, `audit`, `report` —
+/// which run here, or an `unknown tool: <name>` error.
 pub(crate) async fn tool_execute(
     ctx: &crate::ride::kernel::ride_network_host::Context,
 ) -> Result<(), String> {
     ctx.next().await?;
-    let carried = ctx
-        .get_value("response")
-        .or_else(|| ctx.get_value("frame"))
-        .unwrap_or_default();
-    let mut outcome: ToolExecuteFrame =
-        serde_json::from_slice(&carried).map_err(|err| err.to_string())?;
-    if !outcome.handled {
-        if owns(&outcome.tool_name) {
-            crate::workspace::tools::execute(&mut outcome).await?;
-        } else {
-            let (content_json, is_error) =
-                outcome_error(format!("unknown tool: {}", outcome.tool_name));
-            outcome.content_json = content_json;
-            outcome.is_error = is_error;
-        }
+    if let Some(raw) = ctx.get_value("response") {
+        serde_json::from_slice::<ToolExecuteResponse>(&raw).map_err(|err| err.to_string())?;
+        return Ok(());
     }
-    let bytes = serde_json::to_vec(&outcome).map_err(|err| err.to_string())?;
+    let request: ToolExecuteRequest =
+        serde_json::from_slice(&ctx.get_value("request").unwrap_or_default())
+            .map_err(|err| err.to_string())?;
+    let response = if owns(&request.tool_name) {
+        crate::workspace::tools::execute(&request).await?
+    } else {
+        let (content_json, is_error) =
+            outcome_error(format!("unknown tool: {}", request.tool_name));
+        ToolExecuteResponse {
+            content_json,
+            is_error,
+        }
+    };
+    let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
     ctx.set_value("response", bytes.as_slice());
     Ok(())
 }

@@ -1,5 +1,5 @@
 //! One network `handle(channel, ctx)` fans out to this module's slice channels.
-//! Each takes the bare JSON under `frame` and, if it answers, writes its reply
+//! Each takes the bare JSON under `request` and, if it answers, writes its reply
 //! under `response`.
 //!
 //! One path reaches `dispatch`: the `ride-network-guest::handle` export, which
@@ -8,16 +8,16 @@
 //! caller. There is no in-process shortcut: a call made without a chain would
 //! reach no middleware, so a plugin could not wrap a slice it could not see.
 //!
-//! The chain carries the same JSON either way: request bytes under `frame`,
+//! The chain carries the same JSON either way: request bytes under `request`,
 //! reply under `response`.
 
 use crate::ride::kernel::ride_network_host::Context;
 
-/// Read the `frame`, route to the matching handler, and write `response`.
+/// Read the `request`, route to the matching handler, and write `response`.
 /// Called from the single `ride-network-guest::handle` export. `handle` and
 /// every `core_*` are async, so we `await` directly — never `block_on`.
 pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
-    let request = ctx.get_value("frame").unwrap_or_default();
+    let request = ctx.get_value("request").unwrap_or_default();
     let outcome = match channel {
         // Controlled host APIs for optional bundles. The core stays the only
         // holder of the config file and the agent channel; a bundle asks, it
@@ -35,7 +35,7 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
         // The agent module asking for the provider table this instance owns,
         // before anything pushed one.
         "ride-std::workspace::providers" => {
-            let answer = crate::server::answer_providers(request).await?;
+            let answer = crate::server::answer_providers().await?;
             ctx.set_value("response", answer.as_slice());
             return Ok(());
         }

@@ -143,7 +143,7 @@ impl BusModule for TestListenerModule {
                 }
                 NetworkBehavior::ReverseFrame => {
                     let frame = bus
-                        .chain_value(chain, CHAIN_FRAME)
+                        .chain_value(chain, CHAIN_REQUEST)
                         .ok_or("slice_call delivered no frame")?;
                     let reversed: Vec<u8> = frame.into_iter().rev().collect();
                     bus.network.set(chain, "response".to_string(), reversed);

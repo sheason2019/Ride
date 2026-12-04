@@ -28,9 +28,8 @@ mod tools_contract;
 mod wire;
 
 use crate::ride::kernel::ride_network_host::Context;
-use crate::ride::std_agent::agent::ToolExecuteFrame;
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
-use crate::ride::std_workspace::ext::ToolOutputEvent;
+use crate::ride::std_workspace::ext::{ToolExecuteRequest, ToolExecuteResponse, ToolOutputEvent};
 use crate::tools_contract::ToolEvent;
 use futures::StreamExt;
 use serde_json::Value;
@@ -47,7 +46,7 @@ pub struct DispatchComponent;
 
 impl exports::ride::kernel::ride_network_guest::Guest for DispatchComponent {
     async fn handle(channel: String, ctx: &Context) -> Result<(), String> {
-        let frame = || ctx.get_value("frame").unwrap_or_default();
+        let request = || ctx.get_value("request").unwrap_or_default();
         let peer = || {
             ctx.get_value("peer")
                 .and_then(|value| String::from_utf8(value).ok())
@@ -60,7 +59,7 @@ impl exports::ride::kernel::ride_network_guest::Guest for DispatchComponent {
             "ride-std::ext::instruction" => listing::instruction(ctx).await,
             "ride-std::ext::http" => listing::http(ctx).await,
             machines::JOIN => {
-                machines::joined(&peer(), &frame());
+                machines::joined(&peer(), &request());
                 Ok(())
             }
             machines::LEAVE => {
@@ -128,37 +127,29 @@ pub fn display_for(name: &str) -> ToolDisplayMeta {
     }
 }
 
-/// A frame as its call ended: `answer` as the content, `handled` set.
-pub fn answered(
-    frame: ToolExecuteFrame,
-    answer: Result<Vec<ContentBlock>, String>,
-) -> ToolExecuteFrame {
+/// A call as it ended: `answer` as the content.
+pub fn answered(answer: Result<Vec<ContentBlock>, String>) -> ToolExecuteResponse {
     let (content, is_error) = match answer {
         Ok(blocks) => (blocks, false),
         Err(reason) => (vec![ContentBlock::Text(reason)], true),
     };
-    ToolExecuteFrame {
+    ToolExecuteResponse {
         content_json: serde_json::to_string(&content).unwrap_or_else(|_| "[]".into()),
         is_error,
-        handled: true,
-        ..frame
     }
 }
 
 /// Run one of the six tools here, streaming what it prints to the caller's
-/// sink when it named one; the frame comes back as it ended.
-pub async fn run_local(frame: ToolExecuteFrame) -> ToolExecuteFrame {
-    let tool = tools::tools(
-        frame.vision,
-        frame.cwd.clone().map(std::path::PathBuf::from),
-    )
-    .into_iter()
-    .find(|tool| tool.spec().name == frame.tool_name);
+/// sink when it named one; the response comes back as it ended.
+pub async fn run_local(request: ToolExecuteRequest, cwd: Option<String>) -> ToolExecuteResponse {
+    let tool = tools::tools(request.vision, cwd.map(std::path::PathBuf::from))
+        .into_iter()
+        .find(|tool| tool.spec().name == request.tool_name);
     let Some(tool) = tool else {
-        let reason = format!("this machine has no tool `{}`", frame.tool_name);
-        return answered(frame, Err(reason));
+        let reason = format!("this machine has no tool `{}`", request.tool_name);
+        return answered(Err(reason));
     };
-    let input: Value = serde_json::from_str(&frame.arguments_json).unwrap_or(Value::Null);
+    let input: Value = serde_json::from_str(&request.arguments_json).unwrap_or(Value::Null);
     let mut events = tool.call(input);
     let answer = loop {
         match events.next().await {
@@ -167,18 +158,18 @@ pub async fn run_local(frame: ToolExecuteFrame) -> ToolExecuteFrame {
             }
             Some(ToolEvent::OutputDelta(delta)) => {
                 // Streamed output goes to the caller-named sink when one was
-                // given; the terminal content is what the frame carries.
-                if let Some(sink) = &frame.output_sink
+                // given; the terminal content is what the response carries.
+                if let Some(sink) = &request.output_sink
                     && let Ok(bytes) = serde_json::to_vec(&ToolOutputEvent {
-                        agent_id: frame.agent_id.clone(),
-                        call_id: frame.call_id.clone(),
+                        agent_id: request.agent_id.clone(),
+                        call_id: request.call_id.clone(),
                         delta,
                     })
                 {
-                    // A delta belongs on the caller's stream, not on the frame
-                    // this listener is carrying through the onion.
+                    // A delta belongs on the caller's stream, not on the
+                    // request this listener is carrying through the onion.
                     let out = Context::new();
-                    out.set_value("frame", &bytes);
+                    out.set_value("request", &bytes);
                     out.set_value("callback", b"1".as_slice());
                     let _ =
                         crate::ride::kernel::ride_network_host::emit(sink.to_string(), &out).await;
@@ -187,40 +178,17 @@ pub async fn run_local(frame: ToolExecuteFrame) -> ToolExecuteFrame {
             None => break Err("the tool ended without an answer".to_string()),
         }
     };
-    answered(frame, answer)
+    answered(answer)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_agent::agent::ToolExecuteFrame;
-
-    /// A frame of a call to `tool`, as the agent would send one: nothing run,
-    /// nothing answered.
-    pub(crate) fn frame(tool: &str) -> ToolExecuteFrame {
-        ToolExecuteFrame {
-            state: Vec::new(),
-            agent_id: "agent".into(),
-            call_id: "call".into(),
-            tool_name: tool.into(),
-            arguments_json: "{}".into(),
-            content_json: String::new(),
-            is_error: false,
-            vision: false,
-            subagent: false,
-            output_sink: None,
-            cwd: None,
-            handled: false,
-            display: None,
-        }
-    }
 
     #[test]
-    fn a_frame_that_failed_before_a_tool_ran_is_an_error_answer() {
-        let failed = answered(frame("bash"), Err("no such machine".to_string()));
-        assert!(failed.handled);
+    fn a_response_that_failed_before_a_tool_ran_is_an_error_answer() {
+        let failed = answered(Err("no such machine".to_string()));
         assert!(failed.is_error);
-        assert_eq!(failed.tool_name, "bash");
         let content: Vec<ContentBlock> = serde_json::from_str(&failed.content_json).unwrap();
         assert_eq!(content, vec![ContentBlock::Text("no such machine".into())]);
     }

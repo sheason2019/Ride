@@ -1,58 +1,66 @@
 package ride:std-workspace@0.1.0;
 
-/// Frames between the workspace/client and the optional extension modules.
-/// This is the extension-point API: the workspace emits the hooks a bundle
-/// may answer (catalog, instruction, config, http, facts) and serves the
-/// requests a bundle makes (state, config, agent ops). The one frame the
-/// agent emits — `tool-execute` — lives with it in `ride:std-agent`.
+/// Request/response DTOs between the workspace/client and the optional
+/// extension modules. This is the extension-point API: the workspace asks the
+/// hooks a bundle may answer (catalog, instruction, config, http, facts) and
+/// serves the requests a bundle makes (state, config, agent ops).
+///
+/// Every hook is one `*-request` record the caller fills in and one
+/// `*-response` record the answer fills in, so no record has to spell out which
+/// of its fields belong to the question and which to the answer.
 interface ext {
-    use ride:std-provider/types@0.1.0.{content-block, prompt, tool-display-meta, tool-spec};
+    use ride:std-provider/types@0.1.0.{content-block, prompt, tool-spec};
 
     /// One paragraph of the system prompt. `priority` says where it stands
     /// among the others, ties going by `id`: 0-9 who the agent is, 10-19 who
     /// it says it is, 20-29 what the host tells it, 30-39 the skills it can
     /// reach, 40 and up what to know about a tool. The type lives here because
-    /// every bundle that contributes a paragraph reads it from this interface,
-    /// and the agent's own frames name it through a `use` of their own.
+    /// every bundle that contributes a paragraph reads it from this interface.
     record instruction-section {
         id: string,
         priority: s32,
         content: string,
     }
 
-    /// The hook a bundle adds its paragraphs to.
-    record instruction-frame {
+    /// The hook a bundle adds its paragraphs to: the request names the agent,
+    /// the response carries back every section contributed for it.
+    record instruction-request {
         agent-id: string,
         subagent: bool,
+    }
+
+    record instruction-response {
         sections: list<instruction-section>,
     }
 
-    record tool-catalog-frame {
+    /// The hook a bundle adds its tools to.
+    record tool-catalog-request {
         agent-id: string,
         vision: bool,
         subagent: bool,
-        cwd: option<string>,
+    }
+
+    record tool-catalog-response {
         specs: list<tool-spec>,
     }
 
-    /// One tool call on `ride-std::ext::tool-execute`, and what answers it.
-    /// The frame belongs to the chain it travels on: every bundle that owns a
-    /// tool reads it from here, the dispatch module runs the machine tools it
-    /// names, and the workspace's own listener answers the rest.
-    record tool-execute-frame {
-        state: list<tuple<string, string>>,
+    /// One tool call on `ride-std::ext::tool-execute`: the request names the
+    /// tool and its arguments, the response says what came back. Every bundle
+    /// that owns a tool answers here, the dispatch module answers the machine
+    /// tools it knows, and the workspace's own listener answers the rest.
+    record tool-execute-request {
         agent-id: string,
         call-id: string,
         tool-name: string,
         arguments-json: string,
-        content-json: string,
-        is-error: bool,
         vision: bool,
         subagent: bool,
         output-sink: option<string>,
-        cwd: option<string>,
-        handled: bool,
-        display: option<tool-display-meta>,
+    }
+
+    record tool-execute-response {
+        content-json: string,
+        is-error: bool,
     }
 
     record tool-output-event {
@@ -61,28 +69,46 @@ interface ext {
         delta: tool-output-delta,
     }
 
-    record compaction-facts-frame {
+    /// The hook that asks a bundle to distil a turn into facts worth keeping.
+    record compaction-facts-request {
         agent-id: string,
         entries: list<prompt>,
+    }
+
+    record compaction-facts-response {
         facts: list<string>,
     }
 
-    record prompt-ingest-frame {
+    /// The hook that lets a bundle rewrite a prompt before it is recorded.
+    record prompt-ingest-request {
         agent-id: string,
         entry-id: string,
+        content-json: string,
+        extra-json: string,
+    }
+
+    record prompt-ingest-response {
         content-json: string,
         extra-json: string,
         accepted: bool,
     }
 
-    record prompt-extra-frame {
+    /// The hook that lets a bundle supply what `prompt-ingest` left out.
+    record prompt-extra-request {
         agent-id: string,
         entry-id: string,
+    }
+
+    record prompt-extra-response {
         extra-json: option<string>,
     }
 
-    record config-validate-frame {
+    /// The hook that lets a bundle reject parts of a config before it lands.
+    record config-validate-request {
         extensions-json: string,
+    }
+
+    record config-validate-response {
         issues: list<string>,
     }
 
@@ -168,7 +194,6 @@ interface ext {
 
     record ext-http-response {
         status: u16,
-        handled: bool,
         content-type: string,
         body: list<u8>,
     }
@@ -176,18 +201,5 @@ interface ext {
     variant tool-output-delta {
         stdout(string),
         stderr(string),
-    }
-
-    record persona-state {
-        text: string,
-        updated-at: string,
-    }
-
-    record agent-self {
-        agent-id: string,
-        name: string,
-        description: option<string>,
-        avatar: option<string>,
-        persona: option<persona-state>,
     }
 }

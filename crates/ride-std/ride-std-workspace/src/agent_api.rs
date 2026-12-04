@@ -152,7 +152,7 @@ pub(crate) struct Failure {
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
-struct Frame {
+struct ApiEnvelope {
     #[serde(default)]
     response: Option<Value>,
     #[serde(default)]
@@ -167,15 +167,15 @@ pub(crate) async fn call(request: &Request) -> Result<Value, RideError> {
         .await
         .map_err(RideError::Bus)?
         .ok_or_else(|| RideError::Bus("nothing answered on the agent channel".to_string()))?;
-    let frame: Frame = serde_json::from_slice(&answer)?;
-    if let Some(failure) = frame.error {
+    let envelope: ApiEnvelope = serde_json::from_slice(&answer)?;
+    if let Some(failure) = envelope.error {
         return Err(RideError::agent(
             failure.code,
             failure.message,
             failure.status,
         ));
     }
-    frame.response.ok_or_else(|| {
+    envelope.response.ok_or_else(|| {
         RideError::Bus("the agent answered with neither a reply nor a refusal".into())
     })
 }
@@ -209,14 +209,14 @@ pub(crate) async fn set_providers(providers: Value) -> Result<(), RideError> {
 
 /// The provider table, as the agent module asks for it on a cold boot.
 #[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
-pub(crate) struct ProvidersFrame {
+pub(crate) struct ProvidersResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub providers: Option<Value>,
 }
 
-/// The frame the agent module emits on `ride-std::agent::changed`.
+/// The event the agent module emits on `ride-std::agent::changed`.
 #[derive(Debug, Clone, serde::Deserialize)]
-pub(crate) struct ChangedFrame {
+pub(crate) struct AgentChangedEvent {
     pub agent_id: String,
 }
 
@@ -475,7 +475,7 @@ mod tests {
     /// An agent's refusal keeps the code and status the gateway answers with.
     #[test]
     fn a_failure_keeps_its_code_and_status() {
-        let frame: Frame = serde_json::from_value(serde_json::json!({
+        let envelope: ApiEnvelope = serde_json::from_value(serde_json::json!({
             "error": {
                 "code": "unknown_agent",
                 "message": "agent `ghost` is unknown",
@@ -483,9 +483,9 @@ mod tests {
             }
         }))
         .expect("a refusal reads back");
-        let failure = frame.error.expect("a refusal");
+        let failure = envelope.error.expect("a refusal");
         assert_eq!(failure.code, "unknown_agent");
         assert_eq!(failure.status, 404);
-        assert!(frame.response.is_none());
+        assert!(envelope.response.is_none());
     }
 }

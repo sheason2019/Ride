@@ -97,32 +97,8 @@ impl Failure {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum SyncFrame {
-    Update {
-        update: String,
-    },
-    UpdateStart {
-        id: String,
-        total: usize,
-    },
-    UpdateChunk {
-        id: String,
-        offset: usize,
-        update: String,
-    },
-    UpdateEnd {
-        id: String,
-    },
-    UpdateAck {
-        id: String,
-        offset: usize,
-    },
-    Ready {
-        vv: String,
-    },
-    Error {
-        failure: Failure,
-    },
+pub enum StreamError {
+    Error { failure: Failure },
 }
 
 pub fn encode_bytes(bytes: &[u8]) -> String {

@@ -18,7 +18,7 @@ pub(crate) const LINK_ERROR: &str = "link-error";
 pub(crate) async fn emit(channel: &str, to: Option<&str>, frame: String) -> bool {
     let ctx = Context::new();
     ctx.set_value("channel", channel.as_bytes());
-    ctx.set_value("frame", frame.as_bytes());
+    ctx.set_value("request", frame.as_bytes());
     if let Some(to) = to {
         ctx.set_value("to", to.as_bytes());
     }
@@ -27,13 +27,13 @@ pub(crate) async fn emit(channel: &str, to: Option<&str>, frame: String) -> bool
         .is_ok()
 }
 
-/// A request on `channel`, answered by whatever listener owns it: the frame
-/// goes out under `frame` and the reply is read back from `response`. None
+/// A request on `channel`, answered by whatever listener owns it: the request
+/// goes out under `request` and the reply is read back from `response`. None
 /// means nobody answered, which is a listener that is not mounted rather than
 /// a refusal.
 pub(crate) async fn call(channel: &str, frame: &[u8]) -> Result<Option<Vec<u8>>, String> {
     let ctx = Context::new();
-    ctx.set_value("frame", frame);
+    ctx.set_value("request", frame);
     ride_network_host::emit(channel.to_string(), &ctx).await?;
     Ok(ctx.get_value("response"))
 }
@@ -49,7 +49,7 @@ fn text_of(ctx: &Context, key: &str) -> String {
 /// The `handle` every channel in `listens` arrives at: read the chain and
 /// route the frame.
 pub(crate) async fn handle(channel: &str, ctx: &Context) {
-    route(channel, &text_of(ctx, "peer"), text_of(ctx, "frame")).await;
+    route(channel, &text_of(ctx, "peer"), text_of(ctx, "request")).await;
 }
 
 /// Where a frame on `channel` goes: this instance is the daemon, and every

@@ -30,7 +30,7 @@ pub(crate) fn link_up() -> std::sync::Arc<Notify> {
 pub(crate) async fn emit(channel: &str, to: Option<&str>, frame: String) -> bool {
     let ctx = Context::new();
     ctx.set_value("channel", channel.as_bytes());
-    ctx.set_value("frame", frame.as_bytes());
+    ctx.set_value("request", frame.as_bytes());
     if let Some(to) = to {
         ctx.set_value("to", to.as_bytes());
     }
@@ -39,11 +39,11 @@ pub(crate) async fn emit(channel: &str, to: Option<&str>, frame: String) -> bool
         .is_ok()
 }
 
-/// A request on `channel`, answered by whatever listener owns it: the frame
-/// under `frame`, the reply read back from `response`.
+/// A request on `channel`, answered by whatever listener owns it: the bytes
+/// under `request`, the reply read back from `response`.
 pub(crate) async fn call(channel: &str, frame: &[u8]) -> Result<Option<Vec<u8>>, String> {
     let ctx = Context::new();
-    ctx.set_value("frame", frame);
+    ctx.set_value("request", frame);
     ride_network_host::emit(channel.to_string(), &ctx).await?;
     Ok(ctx.get_value("response"))
 }
@@ -51,7 +51,7 @@ pub(crate) async fn call(channel: &str, frame: &[u8]) -> Result<Option<Vec<u8>>,
 /// A callback on `channel`: nobody answers, so its failure is nobody's.
 pub(crate) async fn announce(channel: &str, frame: &[u8]) {
     let ctx = Context::new();
-    ctx.set_value("frame", frame);
+    ctx.set_value("request", frame);
     ctx.set_value("callback", b"1".as_slice());
     let _ = ride_network_host::emit(channel.to_string(), &ctx).await;
 }
@@ -69,9 +69,9 @@ pub(crate) fn read(channel: &str) -> UnboundedReceiver<String> {
 static HEARD: LazyLock<Mutex<Heard>> = LazyLock::new(|| Mutex::new(Heard::default()));
 type Heard = std::collections::HashMap<String, Vec<UnboundedSender<String>>>;
 
-/// The frame a chain carries, read off its context.
+/// The request a chain carries, read off its context.
 pub(crate) fn frame_of(ctx: &Context) -> String {
-    ctx.get_value("frame")
+    ctx.get_value("request")
         .and_then(|value| String::from_utf8(value).ok())
         .unwrap_or_default()
 }

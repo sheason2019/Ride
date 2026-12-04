@@ -173,9 +173,8 @@ pub(crate) async fn validate_config(
     // Extensions that own a namespace get the last word on its shape. With none
     // mounted the hook is a no-op and this check is the core's own.
     let from_extensions =
-        crate::ext_host::config_issues(&crate::ride::std_workspace::ext::ConfigValidateFrame {
+        crate::ext_host::config_issues(&crate::ride::std_workspace::ext::ConfigValidateRequest {
             extensions_json: serde_json::to_string(&config.extensions).unwrap_or_default(),
-            issues: Vec::new(),
         })
         .await;
     match from_extensions.first() {

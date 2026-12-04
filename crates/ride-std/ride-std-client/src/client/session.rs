@@ -88,8 +88,8 @@ impl Session {
                         continue;
                     }
                 };
-                if let Ok(crate::protocol::wire::SyncFrame::Error { failure }) =
-                    serde_json::from_str::<crate::protocol::wire::SyncFrame>(&text)
+                if let Ok(crate::protocol::wire::StreamError::Error { failure }) =
+                    serde_json::from_str::<crate::protocol::wire::StreamError>(&text)
                 {
                     // A goodbye is the transport's, not the daemon's: what was
                     // asked of that link fails, but the door is not shut — the

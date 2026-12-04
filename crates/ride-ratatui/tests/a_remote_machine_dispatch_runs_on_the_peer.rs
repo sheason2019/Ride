@@ -13,13 +13,13 @@
 //! `x-ride-machine`, its identity — with the daemon's own machine code, which
 //! is the collision this test exists for. What the test then requires:
 //!
-//! * the call arrives *on that socket*, as the `ToolExecuteFrame` itself with
-//!   the peer's directory as its `cwd` and the `machine` argument taken out —
+//! * the call arrives *on that socket*, as a dispatch `request` carrying the
+//!   peer's directory as its `cwd` and the `machine` argument taken out —
 //!   the daemon routed it out instead of running it;
 //! * nothing ran it here: the command's marker never appears in this process's
 //!   working directory while the peer holds the call unanswered;
-//! * the frame the peer sends back, answered, completes the call, so the
-//!   agent's run reports the peer's outcome.
+//! * the response the peer sends back, matched by `call_id`, completes the
+//!   call, so the agent's run reports the peer's outcome.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -373,17 +373,18 @@ async fn a_call_dispatched_to_a_peer_travels_to_it_and_its_answer_completes_the_
         .await
         .expect("the prompt is sent");
 
-    // The call leaves the daemon and arrives on the peer's socket — as the
-    // `ToolExecuteFrame` itself, working in the peer's directory with the
-    // `machine` argument taken out, which is the proof it was routed out
-    // rather than run here.
+    // The call leaves the daemon and arrives on the peer's socket — as a
+    // dispatch `request` naming the tool and its arguments, working in the
+    // peer's directory with the `machine` argument taken out, which is the
+    // proof it was routed out rather than run here.
     let task = next_on(&mut socket, "the dispatched call", |body| {
         let outer: Value = serde_json::from_str(body).ok()?;
         if outer["channel"] != json!("dispatch") {
             return None;
         }
         let frame: Value = serde_json::from_str(outer["value"].as_str()?).ok()?;
-        (frame["tool_name"] == json!("bash")).then(|| frame.to_string())
+        (frame["kind"] == json!("request") && frame["tool_name"] == json!("bash"))
+            .then(|| frame.to_string())
     })
     .await;
     let task: Value = serde_json::from_str(&task).expect("a dispatched call");
@@ -434,13 +435,17 @@ async fn a_call_dispatched_to_a_peer_travels_to_it_and_its_answer_completes_the_
         "the two links share a machine code, which is what used to misroute the work: {listed}"
     );
 
-    // The peer answers with the frame as the call ended, the way
+    // The peer answers with the response message the call ended as, the way
     // `ride-std-dispatch-client` does, and the call completes with it.
-    let mut answer = task.clone();
     let outcome = json!({ "exit_code": 0, "stdout": "on-the-peer\\n", "stderr": "", "cut": null });
-    answer["content_json"] = json!(json!([{ "Text": outcome.to_string() }]).to_string());
-    answer["is_error"] = json!(false);
-    answer["handled"] = json!(true);
+    let answer = json!({
+        "kind": "response",
+        "call_id": task["call_id"],
+        "response": {
+            "content_json": json!([{ "Text": outcome.to_string() }]).to_string(),
+            "is_error": false,
+        }
+    });
     socket
         .send(tokio_tungstenite::tungstenite::Message::Text(
             frame("dispatch", &peer_uid, &answer.to_string()).into(),

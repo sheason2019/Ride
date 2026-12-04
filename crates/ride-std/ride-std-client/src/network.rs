@@ -25,7 +25,7 @@ pub(crate) fn link_up() -> Arc<Notify> {
 pub(crate) async fn emit(channel: &str, to: Option<&str>, frame: String) -> bool {
     let ctx = Context::new();
     ctx.set_value("channel", channel.as_bytes());
-    ctx.set_value("frame", frame.as_bytes());
+    ctx.set_value("request", frame.as_bytes());
     if let Some(to) = to {
         ctx.set_value("to", to.as_bytes());
     }
@@ -51,7 +51,7 @@ type Heard = std::collections::HashMap<String, Vec<UnboundedSender<String>>>;
 /// route the frame.
 pub(crate) async fn handle(channel: &str, ctx: &Context) {
     let text = ctx
-        .get_value("frame")
+        .get_value("request")
         .and_then(|value| String::from_utf8(value).ok())
         .unwrap_or_default();
     let peer = ctx
@@ -91,7 +91,7 @@ pub(crate) async fn route(channel: &str, _peer: &str, text: String) {
             }
         }
         if let Some(readers) = heard.get_mut(crate::protocol::wire::RPC_CHANNEL)
-            && let Ok(text) = serde_json::to_string(&crate::view::SyncFrame::Error {
+            && let Ok(text) = serde_json::to_string(&crate::protocol::wire::StreamError::Error {
                 failure: crate::protocol::wire::Failure {
                     code: crate::protocol::wire::LINK_GONE_FAILURE.into(),
                     message: "the connection carrying this request dropped".into(),

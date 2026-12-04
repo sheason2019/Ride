@@ -8,7 +8,6 @@ package ride:std-dispatch@0.1.0;
 /// bundle's `listens` say which channels reach which table.
 world dispatch-guest {
     import ride:std-provider/types@0.1.0;
-    import ride:std-agent/agent@0.1.0;
     import ride:std-workspace/ext@0.1.0;
     import ride:kernel/sys@0.1.0;
     import ride:kernel/process@0.1.0;

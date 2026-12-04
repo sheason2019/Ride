@@ -6,7 +6,6 @@ package ride:mod-persona@0.1.0;
 /// controlled APIs. Zero dangerous permissions.
 world persona-guest {
     import ride:std-provider/types@0.1.0;
-    import ride:std-agent/agent@0.1.0;
     import ride:std-workspace/ext@0.1.0;
     import ride:kernel/sys@0.1.0;
     import ride:kernel/ride-network-host@0.1.0;

@@ -43,10 +43,7 @@ impl Agents {
             .await
     }
 
-    pub async fn self_state(
-        &self,
-        id: &str,
-    ) -> Result<crate::ride::std_workspace::ext::AgentSelf, ApiError> {
+    pub async fn self_state(&self, id: &str) -> Result<crate::AgentSelf, ApiError> {
         self.session
             .send("GET", &format!("/api/agents/{id}/self"), &())
             .await

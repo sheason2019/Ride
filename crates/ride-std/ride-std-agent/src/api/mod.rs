@@ -1,7 +1,7 @@
-//! The frames `ride-std::agent::api` carries, and the listener that answers
+//! The requests `ride-std::agent::api` carries, and the listener that answers
 //! them.
 //!
-//! The frames are bare JSON, not WIT. A listing's agent row has an exact JSON
+//! The requests are bare JSON, not WIT. A listing's agent row has an exact JSON
 //! shape the gateway serves untouched — a WIT record would rename every field
 //! on the way through, and the whole point of this channel is that the answer
 //! is already what a screen reads.
@@ -196,7 +196,7 @@ impl ApiFailure {
     }
 }
 
-/// The frame that answers a request: `response` on success, `error` on a
+/// What answers a request: `response` on success, `error` on a
 /// refusal. One of the two is always present, so a caller never reads silence
 /// as success.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -225,17 +225,18 @@ impl Answer {
     }
 }
 
-/// The frame this module emits on `ride-std::agent::changed`: which agent
+/// The event this module emits on `ride-std::agent::changed`: which agent
 /// moved, so the workspace re-reads its row and pushes it to its screens.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ChangedFrame {
+pub(crate) struct AgentChangedEvent {
     pub agent_id: String,
 }
 
-/// The frame this module asks for on `ride-std::workspace::providers`, and the
-/// answer: the `providers` table of the config the workspace owns.
+/// The answer this module reads on `ride-std::workspace::providers`: the
+/// `providers` table of the config the workspace owns. The request carries no
+/// fields, so it is an empty JSON object.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(crate) struct ProvidersFrame {
+pub(crate) struct ProvidersResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub providers: Option<serde_json::Value>,
 }

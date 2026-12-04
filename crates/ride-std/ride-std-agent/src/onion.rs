@@ -7,8 +7,11 @@
 //! the conversation, fanning a run's steps into a document — is here now,
 //! because the media, the streams and the documents are here.
 
-use crate::ride::std_agent::agent::ToolExecuteFrame;
 use crate::ride::std_provider::types::ContentBlock;
+use crate::ride::std_workspace::ext::{
+    CompactionFactsRequest, CompactionFactsResponse, PromptIngestRequest, PromptIngestResponse,
+    ToolCatalogRequest, ToolCatalogResponse, ToolExecuteResponse,
+};
 use crate::turn::journal::FoldItem;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -26,21 +29,32 @@ const COMPACTION_FACTS: &str = "ride-std::ext::compaction-facts";
 /// A dispatched call's streamed output, folded into the record it answers.
 pub(crate) const TOOL_OUTPUT: &str = "ride-std::workspace::tool-output";
 
-/// The catalog after every extension has added its tools. The turn's context
-/// travels with the specs so a bundle can decide which of its tools belong to a
-/// subagent, a seeing model, or a machine-bound turn.
+/// The catalog every extension has added its tools to. The turn's context
+/// travels with the request so a bundle can decide which of its tools belong to
+/// a subagent, a seeing model, or a machine-bound turn.
 pub(crate) async fn extend_catalog(
-    frame: &crate::ride::std_workspace::ext::ToolCatalogFrame,
-) -> crate::ride::std_workspace::ext::ToolCatalogFrame {
-    crate::network::extend(TOOL_CATALOG, frame).await
+    request: &ToolCatalogRequest,
+) -> Vec<crate::ride::std_provider::types::ToolSpec> {
+    match crate::network::optional::<ToolCatalogRequest, ToolCatalogResponse>(TOOL_CATALOG, request)
+        .await
+    {
+        Ok(Some(response)) => response.specs,
+        _ => Vec::new(),
+    }
 }
 
 /// Extra facts a compaction should carry forward, from every extension that
 /// keeps state outside the conversation's history.
-pub(crate) async fn compaction_facts(
-    frame: &crate::ride::std_workspace::ext::CompactionFactsFrame,
-) -> Vec<String> {
-    crate::network::extend(COMPACTION_FACTS, frame).await.facts
+pub(crate) async fn compaction_facts(request: &CompactionFactsRequest) -> Vec<String> {
+    match crate::network::optional::<CompactionFactsRequest, CompactionFactsResponse>(
+        COMPACTION_FACTS,
+        request,
+    )
+    .await
+    {
+        Ok(Some(response)) => response.facts,
+        _ => Vec::new(),
+    }
 }
 
 /// Walks the prompt-ingest chain once for a message: extensions that know
@@ -53,19 +67,25 @@ pub(crate) async fn ingest_prompt(
     content: Vec<ContentBlock>,
     extra: crate::doc::Extra,
 ) -> Result<Option<(Vec<ContentBlock>, crate::doc::Extra)>, String> {
-    let frame = crate::ride::std_workspace::ext::PromptIngestFrame {
+    let request = PromptIngestRequest {
         agent_id: agent_id.to_string(),
         entry_id,
         content_json: serde_json::to_string(&content).unwrap_or_else(|_| "[]".into()),
         extra_json: serde_json::to_string(&extra).unwrap_or_else(|_| "{}".into()),
-        accepted: true,
     };
-    let ingest = crate::network::extend(PROMPT_INGEST, &frame).await;
-    if !ingest.accepted {
+    let ingest = crate::network::optional::<PromptIngestRequest, PromptIngestResponse>(
+        PROMPT_INGEST,
+        &request,
+    )
+    .await;
+    let Ok(Some(response)) = ingest else {
+        return Ok(Some((content, extra)));
+    };
+    if !response.accepted {
         return Ok(None);
     }
-    let content = serde_json::from_str(&ingest.content_json).unwrap_or(content);
-    let extra = serde_json::from_str(&ingest.extra_json).unwrap_or(extra);
+    let content = serde_json::from_str(&response.content_json).unwrap_or(content);
+    let extra = serde_json::from_str(&response.extra_json).unwrap_or(extra);
     Ok(Some((content, extra)))
 }
 
@@ -95,9 +115,9 @@ pub(crate) fn drop_fold(agent_id: &str) {
 
 /// One streamed increment of a dispatched call, queued for the fold to write
 /// after the events the run queued before it. Nothing is written here.
-pub(crate) async fn tool_output(frame: &[u8]) {
+pub(crate) async fn tool_output(request: &[u8]) {
     use crate::ride::std_workspace::ext::{ToolOutputDelta, ToolOutputEvent};
-    let Ok(event) = serde_json::from_slice::<ToolOutputEvent>(frame) else {
+    let Ok(event) = serde_json::from_slice::<ToolOutputEvent>(request) else {
         return;
     };
     let fold = AGENT_FOLDS
@@ -181,22 +201,22 @@ pub(crate) fn drop_agent_images(agent_id: &str) {
 /// note and a seeing model gets bytes. The chain's own listeners cannot do
 /// this: a bundle that owns a tool answers without calling `next`, so nobody
 /// downstream ever sees the result.
-pub(crate) async fn resolve_tool_images(frame: &mut ToolExecuteFrame) {
+pub(crate) async fn resolve_tool_images(agent_id: &str, response: &mut ToolExecuteResponse) {
     let images = AGENT_IMAGES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(&frame.agent_id)
+        .get(agent_id)
         .cloned();
     if let Some(images) = images {
         let mut content: Vec<ContentBlock> =
-            serde_json::from_str(&frame.content_json).unwrap_or_default();
+            serde_json::from_str(&response.content_json).unwrap_or_default();
         crate::turn::media::normalize_content(
             &mut content,
             Some(&images.resolve),
             images.place.as_ref(),
         )
         .await;
-        frame.content_json = serde_json::to_string(&content).unwrap_or_else(|_| "[]".into());
+        response.content_json = serde_json::to_string(&content).unwrap_or_else(|_| "[]".into());
     }
 }
 
@@ -205,18 +225,18 @@ pub(crate) async fn resolve_tool_images(frame: &mut ToolExecuteFrame) {
 /// Where an agent's files live, asked by the persistence module for a
 /// conversation nobody has opened here yet. Only this module can answer: an
 /// agent's home is its own flat directory, and the row has to be there.
-pub(crate) async fn agent_home(frame: Vec<u8>) -> Result<Vec<u8>, String> {
-    let Ok(request) = serde_json::from_slice::<crate::rpc::HomeRequest>(&frame) else {
-        return Err("the agent-home frame did not read".to_string());
+pub(crate) async fn agent_home(request: Vec<u8>) -> Result<Vec<u8>, String> {
+    let Ok(asked) = serde_json::from_slice::<crate::rpc::HomeRequest>(&request) else {
+        return Err("the agent-home request did not read".to_string());
     };
     let Some(agents) = crate::state::agents() else {
         return Err("the agent module is not ready".to_string());
     };
-    match agents.store().agent_home(&request.agent_id) {
+    match agents.store().agent_home(&asked.agent_id) {
         Some(home) => Ok(crate::rpc::home_reply(&home)),
         None => Ok(crate::rpc::home_refusal(&crate::rpc::Failure {
             code: "unknown_agent".into(),
-            message: format!("agent `{}` is unknown", request.agent_id),
+            message: format!("agent `{}` is unknown", asked.agent_id),
             status: Some(404),
             detail: None,
         })),
@@ -227,8 +247,8 @@ pub(crate) async fn agent_home(frame: Vec<u8>) -> Result<Vec<u8>, String> {
 /// nobody has open is dropped: a closed conversation has no run to settle and
 /// no queue to hand a turn to, and opening one here would wake an agent that
 /// was deliberately let rest.
-pub(crate) async fn persist_event(frame: Vec<u8>) {
-    let Ok(event) = serde_json::from_slice::<crate::rpc::PersistEvent>(&frame) else {
+pub(crate) async fn persist_event(request: Vec<u8>) {
+    let Ok(event) = serde_json::from_slice::<crate::rpc::PersistEvent>(&request) else {
         return;
     };
     let agent_id = event.agent_id().to_string();

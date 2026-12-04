@@ -29,8 +29,10 @@ wit_bindgen::generate!({
 });
 
 use crate::ride::kernel::ride_network_host::{self, Context};
-use crate::ride::std_agent::agent::{InstructionSection, MakeInstructionFrame};
-use crate::ride::std_workspace::ext::InstructionFrame;
+use crate::ride::std_agent::agent::{MakeInstructionRequest, MakeInstructionResponse};
+use crate::ride::std_workspace::ext::{
+    InstructionRequest, InstructionResponse, InstructionSection,
+};
 
 const MAKE_INSTRUCTION: &str = "ride-std::agent::make-instruction";
 const TOOL_CATALOG: &str = "ride-std::ext::tool-catalog";
@@ -64,10 +66,10 @@ export!(InstructionsComponent);
 /// The one listener: gather what the bundles say, add the host's part,
 /// order, and answer. It does not call `next`: nothing is after it.
 async fn make_instruction(ctx: &Context) -> Result<(), String> {
-    let raw = ctx.get_value("frame").unwrap_or_default();
-    let mut frame: MakeInstructionFrame =
+    let raw = ctx.get_value("request").unwrap_or_default();
+    let request: MakeInstructionRequest =
         serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
-    let sections = contributed(&frame.agent_id, frame.subagent).await?;
+    let sections = contributed(&request.agent_id, request.subagent).await?;
     // A host that cannot be read does not fail a turn: the agent goes
     // without its rules, and the log says why.
     let host = match host(None) {
@@ -77,12 +79,10 @@ async fn make_instruction(ctx: &Context) -> Result<(), String> {
             None
         }
     };
-    let (sections, prompt) = assemble::finish(sections, host.as_ref(), frame.context_window);
-    frame.sections = sections;
-    frame.prompt = prompt;
+    let (_, prompt) = assemble::finish(sections, host.as_ref(), request.context_window);
     ctx.set_value(
         "response",
-        serde_json::to_vec(&frame)
+        serde_json::to_vec(&MakeInstructionResponse { prompt })
             .map_err(|err| err.to_string())?
             .as_slice(),
     );
@@ -93,15 +93,14 @@ async fn make_instruction(ctx: &Context) -> Result<(), String> {
 /// Nobody mounted is nobody's say: the host completes an optional emit
 /// without a response.
 async fn contributed(agent_id: &str, subagent: bool) -> Result<Vec<InstructionSection>, String> {
-    let frame = InstructionFrame {
+    let request = InstructionRequest {
         agent_id: agent_id.to_string(),
         subagent,
-        sections: Vec::new(),
     };
     let ctx = Context::new();
     ctx.set_value(
-        "frame",
-        serde_json::to_vec(&frame)
+        "request",
+        serde_json::to_vec(&request)
             .map_err(|err| err.to_string())?
             .as_slice(),
     );
@@ -110,7 +109,7 @@ async fn contributed(agent_id: &str, subagent: bool) -> Result<Vec<InstructionSe
     let Some(raw) = ctx.get_value("response") else {
         return Ok(Vec::new());
     };
-    Ok(serde_json::from_slice::<InstructionFrame>(&raw)
+    Ok(serde_json::from_slice::<InstructionResponse>(&raw)
         .map_err(|err| err.to_string())?
         .sections)
 }

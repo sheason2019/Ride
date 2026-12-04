@@ -2,9 +2,10 @@
 //! carries, read on demand for a directory the caller names.
 
 use crate::ride::kernel::ride_network_host::Context;
-use crate::ride::std_agent::agent::ToolExecuteFrame;
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
-use crate::ride::std_workspace::ext::ToolCatalogFrame;
+use crate::ride::std_workspace::ext::{
+    ToolCatalogRequest, ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -38,46 +39,48 @@ fn spec() -> ToolSpec {
 }
 
 pub(crate) async fn catalog(ctx: &Context) -> Result<(), String> {
+    let raw = ctx.get_value("request").unwrap_or_default();
+    let request: ToolCatalogRequest =
+        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     ctx.next().await?;
-    let frame_wire = ctx
-        .get_value("response")
-        .or_else(|| ctx.get_value("frame"))
-        .ok_or_else(|| "an onion frame carried neither response nor frame".to_string())?;
-    let mut frame: ToolCatalogFrame =
-        serde_json::from_slice(&frame_wire).map_err(|err| err.to_string())?;
-    if !frame.subagent && !frame.specs.iter().any(|spec| spec.name == NAME) {
-        frame.specs.push(spec());
+    let mut response = match ctx.get_value("response") {
+        Some(raw) => {
+            serde_json::from_slice::<ToolCatalogResponse>(&raw).map_err(|err| err.to_string())?
+        }
+        None => ToolCatalogResponse { specs: Vec::new() },
+    };
+    if !request.subagent && !response.specs.iter().any(|spec| spec.name == NAME) {
+        response.specs.push(spec());
     }
-    let encoded_frame = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
-    ctx.set_value("response", encoded_frame.as_slice());
+    let encoded = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
+    ctx.set_value("response", encoded.as_slice());
     Ok(())
 }
 
 pub(crate) async fn execute(ctx: &Context) -> Result<(), String> {
-    let raw = ctx.get_value("frame").unwrap_or_default();
-    let mut frame: ToolExecuteFrame =
+    let raw = ctx.get_value("request").unwrap_or_default();
+    let request: ToolExecuteRequest =
         serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
-    if frame.tool_name != NAME {
+    if request.tool_name != NAME {
         // Not ours: the next listener owns it. Never claim the whole chain.
         return ctx.next().await;
     }
-    let input: InstructionsInput = serde_json::from_str(&frame.arguments_json)
+    let input: InstructionsInput = serde_json::from_str(&request.arguments_json)
         .map_err(|err| format!("invalid instructions arguments: {err}"))?;
     let cwd = input.cwd.map(PathBuf::from);
-    match text(cwd) {
-        Ok(content) => {
-            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text(content)])
-                .map_err(|err| err.to_string())?;
-            frame.handled = true;
-        }
-        Err(err) => {
-            frame.is_error = true;
-            frame.content_json = serde_json::to_string(&vec![ContentBlock::Text(err)])
-                .map_err(|err| err.to_string())?;
-            frame.handled = true;
-        }
-    }
-    let bytes = serde_json::to_vec(&frame).map_err(|err| err.to_string())?;
+    let response = match text(cwd) {
+        Ok(content) => ToolExecuteResponse {
+            content_json: serde_json::to_string(&vec![ContentBlock::Text(content)])
+                .map_err(|err| err.to_string())?,
+            is_error: false,
+        },
+        Err(err) => ToolExecuteResponse {
+            content_json: serde_json::to_string(&vec![ContentBlock::Text(err)])
+                .map_err(|err| err.to_string())?,
+            is_error: true,
+        },
+    };
+    let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
     ctx.set_value("response", bytes.as_slice());
     Ok(())
 }
