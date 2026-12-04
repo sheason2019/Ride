@@ -26,19 +26,18 @@
 //! * the controlled host APIs (`ride-std::core::ext-state`, `ext-config`,
 //!   `agent-ops`) — what optional bundles ask the core over the bus.
 
-pub mod agent_api;
-pub mod channel_dispatch;
+mod agent_api;
+mod channel_dispatch;
+mod config_fs;
 mod doc;
-pub mod ext_host;
-pub mod lifecycle;
-pub mod network;
-pub mod onion;
+mod ext_host;
+mod lifecycle;
+mod network;
+mod onion;
 mod persist_api;
-pub mod platform;
-pub mod relations;
-pub mod server;
-pub mod settings;
-pub mod workspace;
+mod relations;
+mod server;
+mod workspace;
 
 wit_bindgen::generate!({
     path: "wit",

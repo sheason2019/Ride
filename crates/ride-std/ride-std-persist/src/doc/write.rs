@@ -56,7 +56,7 @@ impl Conversation {
             else {
                 continue;
             };
-            if !row_at(&entry) {
+            if !is_visible_row(&entry) {
                 continue;
             }
             if tool_calls_of(&entry)
@@ -93,13 +93,6 @@ impl Conversation {
         Ok(())
     }
 
-    pub(crate) fn put_root(&self, key: &str, value: &serde_json::Value) -> Result<(), String> {
-        match value {
-            serde_json::Value::Object(fields) => put_fields(&self.doc.get_map(key), fields),
-            _ => Ok(()),
-        }
-    }
-
     pub(crate) fn hold_open(&self, at: usize, entry: LoroMap) -> Result<(), String> {
         self.doc
             .get_map(WRITING)
@@ -132,7 +125,7 @@ impl Conversation {
     }
 
     pub(crate) fn write_record(&self, entry: &LoroMap, record: &Record) -> Result<(), String> {
-        put_fields(entry, &row_of(record)?)?;
+        put_fields_preserving(entry, &row_of(record)?, &[BLOCKS, CALL, RESULT])?;
         put_blocks(entry, record.content())
     }
 
@@ -175,11 +168,6 @@ impl Conversation {
         add(&map, "cache_read_tokens", usage.cache_read_tokens)?;
         add(&map, "cache_write_tokens", usage.cache_write_tokens)?;
         Ok(())
-    }
-
-    pub fn config(&self) -> (Option<String>, Option<String>) {
-        let held = self.doc.get_map(CONFIG);
-        (string_at(&held, "model"), string_at(&held, "effort"))
     }
 
     pub fn set_config(&self, model: Option<&str>, effort: Option<&str>) -> Result<(), String> {
@@ -280,13 +268,13 @@ fn resume_point(
 /// The call a record is the result of, when it is one a stream is writing:
 /// what tells two concurrent results apart.
 pub(crate) fn tool_use_id_of(entry: &LoroMap) -> Option<String> {
-    let Prompt::Provider(prompt) = prompt_of(entry)? else {
+    let blocks = list_at(entry, BLOCKS)?;
+    let loro::ValueOrContainer::Container(Container::Map(first)) = blocks.get(0)? else {
         return None;
     };
-    match prompt.content.first()? {
-        ContentBlock::ToolResult(result) => Some(result.tool_use_id.clone()),
-        _ => None,
-    }
+    (string_at(&first, "type").as_deref() == Some("tool_result"))
+        .then(|| string_at(&first, "tool_use_id"))
+        .flatten()
 }
 
 /// The output block a tool result streams into, made ready: the block its
@@ -505,7 +493,7 @@ pub(crate) fn result_blocks_to_content(blocks: &[ToolResultBlock]) -> Vec<Conten
 }
 
 pub(crate) fn put_blocks(map: &LoroMap, blocks: &[ContentBlock]) -> Result<(), String> {
-    let kept = crate::media::drop_inline_images(blocks);
+    let kept = drop_inline_images(blocks);
     let content = map.ensure_mergeable_list(BLOCKS).map_err(corrupt)?;
     for (at, block) in kept.iter().enumerate() {
         match content.get(at) {
@@ -573,13 +561,21 @@ pub(crate) fn put_fields(
     map: &LoroMap,
     fields: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), String> {
+    put_fields_preserving(map, fields, &[])
+}
+
+fn put_fields_preserving(
+    map: &LoroMap,
+    fields: &serde_json::Map<String, serde_json::Value>,
+    preserve: &[&str],
+) -> Result<(), String> {
     let mut held = Vec::new();
     map.for_each(|key, _| held.push(key.to_string()));
     for (key, value) in fields {
         put_data(map, key, value)?;
     }
     for key in held {
-        if !fields.contains_key(&key) {
+        if !fields.contains_key(&key) && !preserve.contains(&key.as_str()) {
             map.delete(&key).map_err(corrupt)?;
         }
     }
@@ -662,4 +658,23 @@ fn insert_data(list: &LoroList, at: usize, item: &serde_json::Value) -> Result<(
             .insert(at, loro::LoroValue::from(item.clone()))
             .map_err(corrupt),
     }
+}
+
+fn drop_inline_images(blocks: &[ContentBlock]) -> Vec<ContentBlock> {
+    fn drop_result(block: &ToolResultBlock) -> bool {
+        !matches!(block, ToolResultBlock::Image(ImageSource::Base64(_)))
+    }
+
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Image(ImageSource::Base64(_)) => None,
+            ContentBlock::ToolResult(result) => {
+                let mut kept = result.clone();
+                kept.content.retain(drop_result);
+                Some(ContentBlock::ToolResult(kept))
+            }
+            other => Some(other.clone()),
+        })
+        .collect()
 }

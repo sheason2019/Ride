@@ -1,22 +1,8 @@
 /// `<home>/config.json` as the guest sees it, under the `host_fs` mount.
-///
-/// An unparameterised `init()` learns its home from `RIDE_HOME`, which the
-/// kernel injects for a bundle granted `host_fs`. A client grants no such
-/// permission and never reads a config.
 static CONFIG_HOME: std::sync::RwLock<Option<std::path::PathBuf>> = std::sync::RwLock::new(None);
 
 pub(crate) fn set_config_home(home: std::path::PathBuf) {
     *CONFIG_HOME.write().unwrap_or_else(|e| e.into_inner()) = Some(home);
-}
-
-/// The home this instance serves, for a caller that has to look at a path
-/// beside `config.json` — an agent's snapshot. `None` before `init` and for a
-/// client, which serves no home at all.
-pub fn config_home() -> Option<std::path::PathBuf> {
-    CONFIG_HOME
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
 }
 
 /// `<home>/config.json` as the guest sees it, under the `host_fs` mount.
@@ -35,9 +21,9 @@ fn config_file() -> Result<std::path::PathBuf, String> {
 /// A missing file is the first boot: write an empty config and read it back.
 /// A present but broken file is an error — it is the swap's health probe, so
 /// an instance that cannot read the config must not mount.
-pub async fn load_config() -> Result<crate::workspace::RideConfig, String> {
+pub(crate) fn load_config() -> Result<crate::workspace::RideConfig, String> {
     let path = config_file()?;
-    if !std::path::Path::new(&path).exists() {
+    if !path.exists() {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
         }
@@ -54,7 +40,7 @@ pub async fn load_config() -> Result<crate::workspace::RideConfig, String> {
 }
 
 /// Writes `config` back to `config.json`, keeping the daemon's `remote_secret`.
-pub async fn save_config(config: &crate::workspace::RideConfig) -> Result<(), String> {
+pub(crate) fn save_config(config: &crate::workspace::RideConfig) -> Result<(), String> {
     let path = config_file()?;
     let remote_secret = std::fs::read_to_string(&path)
         .ok()

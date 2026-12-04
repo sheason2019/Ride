@@ -73,10 +73,14 @@ impl MediaCache {
     }
 
     /// What this client already knows about the media `paths` it keeps: read
-    /// from the files themselves, nothing asked of anyone. A path whose file
-    /// has not been kept yet is left out.
-    pub(crate) fn stats(&self, agent_id: &str, paths: &[String]) -> HashMap<String, MediaStat> {
+    /// from the files themselves in one pass.
+    pub(crate) fn lookup(
+        &self,
+        agent_id: &str,
+        paths: &[String],
+    ) -> (HashMap<String, MediaStat>, HashMap<String, &'static str>) {
         let mut stats = HashMap::new();
+        let mut kinds = HashMap::new();
         for path in paths {
             let relative = path.trim_start_matches('/');
             if let Some(kept) = self.kept(agent_id, relative) {
@@ -88,22 +92,12 @@ impl MediaCache {
                         bytes: Some(kept.bytes),
                     },
                 );
+                if let Some(kind) = kept.kind {
+                    kinds.insert(relative.to_string(), kind);
+                }
             }
         }
-        stats
-    }
-
-    /// The media types of the files `paths` name that this client keeps, read
-    /// from their first bytes: what a row draws is decided once.
-    pub(crate) fn kinds(&self, agent_id: &str, paths: &[String]) -> HashMap<String, &'static str> {
-        let mut kinds = HashMap::new();
-        for path in paths {
-            let relative = path.trim_start_matches('/');
-            if let Some(kind) = self.kept(agent_id, relative).and_then(|kept| kept.kind) {
-                kinds.insert(relative.to_string(), kind);
-            }
-        }
-        kinds
+        (stats, kinds)
     }
 
     /// The pixels of one media file this client keeps, when it is an image it

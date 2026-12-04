@@ -10,11 +10,6 @@ use tokio::sync::broadcast;
 pub const RPC_CHANNEL: &str = "rpc";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Kept {
-    pub path: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RpcRequest {
     pub id: String,
     pub method: String,
@@ -54,11 +49,6 @@ impl Failure {
 
     pub fn with_status(mut self, status: u16) -> Self {
         self.status = Some(status);
-        self
-    }
-
-    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
-        self.detail = Some(detail.into());
         self
     }
 }

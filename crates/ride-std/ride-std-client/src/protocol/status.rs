@@ -7,6 +7,7 @@ use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Status {
     Idle,
     Answering,
@@ -60,7 +61,6 @@ pub struct AgentRecord {
 pub struct AgentInfo {
     #[serde(flatten)]
     pub record: AgentRecord,
-    #[serde(with = "status_wire")]
     pub status: Status,
     pub seen_at: chrono::DateTime<chrono::Utc>,
     #[serde(default)]
@@ -69,41 +69,6 @@ pub struct AgentInfo {
     pub context: Option<Usage>,
     #[serde(default)]
     pub window: Option<u32>,
-}
-
-mod status_wire {
-    use super::Status;
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    pub fn serialize<S: Serializer>(status: &Status, s: S) -> Result<S::Ok, S::Error> {
-        match status {
-            Status::Idle => "idle".serialize(s),
-            Status::Answering => "answering".serialize(s),
-            Status::Compacting => "compacting".serialize(s),
-            Status::Interrupted => "interrupted".serialize(s),
-            Status::Failed(msg) => serde_json::json!({ "failed": msg }).serialize(s),
-        }
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Status, D::Error> {
-        let value = serde_json::Value::deserialize(d)?;
-        let unknown = || serde::de::Error::custom("unknown agent status");
-        match value {
-            serde_json::Value::String(name) => match name.as_str() {
-                "idle" => Ok(Status::Idle),
-                "answering" => Ok(Status::Answering),
-                "compacting" => Ok(Status::Compacting),
-                "interrupted" => Ok(Status::Interrupted),
-                _ => Err(unknown()),
-            },
-            serde_json::Value::Object(mut fields) => fields
-                .remove("failed")
-                .and_then(|v| v.as_str().map(str::to_string))
-                .map(Status::Failed)
-                .ok_or_else(unknown),
-            _ => Err(unknown()),
-        }
-    }
 }
 
 pub fn listing_order(

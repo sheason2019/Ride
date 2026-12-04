@@ -11,7 +11,8 @@ use crate::ride::std_provider::types::Usage;
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Status {
     Idle,
     Answering,
@@ -79,62 +80,6 @@ pub struct Live {
     pub context: Option<Usage>,
     #[serde(default)]
     pub window: Option<u32>,
-}
-
-pub fn status_value(status: &Status) -> serde_json::Value {
-    match status {
-        Status::Idle => "idle".into(),
-        Status::Answering => "answering".into(),
-        Status::Compacting => "compacting".into(),
-        Status::Interrupted => "interrupted".into(),
-        Status::Failed(message) => serde_json::json!({ "failed": message }),
-    }
-}
-
-/// The status word as the wire spells it: `"idle"`, or `{"failed": "..."}`. An
-/// unknown word is refused rather than read as rest — a status this side cannot
-/// name is a bug in the contract, and calling it `idle` would hide a running
-/// turn from every screen.
-impl<'de> Deserialize<'de> for Status {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let value = serde_json::Value::deserialize(d)?;
-        let wire: StatusWire = serde_json::from_value(value).map_err(|err| {
-            serde::de::Error::custom(format!("an agent status did not read: {err}"))
-        })?;
-        Status::try_from(wire).map_err(serde::de::Error::custom)
-    }
-}
-
-/// The wire's own spelling of a status: an untagged enum, so one decoder reads
-/// both the word and the object a failure is written as.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum StatusWire {
-    Word(String),
-    Failure { failed: String },
-}
-
-impl TryFrom<StatusWire> for Status {
-    type Error = String;
-
-    fn try_from(wire: StatusWire) -> Result<Self, Self::Error> {
-        match wire {
-            StatusWire::Word(word) => match word.as_str() {
-                "idle" => Ok(Status::Idle),
-                "answering" => Ok(Status::Answering),
-                "compacting" => Ok(Status::Compacting),
-                "interrupted" => Ok(Status::Interrupted),
-                other => Err(format!("unknown agent status `{other}`")),
-            },
-            StatusWire::Failure { failed } => Ok(Status::Failed(failed)),
-        }
-    }
-}
-
-impl Serialize for Status {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        status_value(self).serialize(s)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

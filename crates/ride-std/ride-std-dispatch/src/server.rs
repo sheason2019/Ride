@@ -11,12 +11,12 @@ use crate::ride::std_workspace::ext::{
 };
 use crate::wire::DispatchMessage;
 use crate::{answered, wire};
+use futures::channel::oneshot::{self, Sender};
 use futures::future::Either;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
-use tokio::sync::oneshot::{self, Sender};
 
 /// How long a dispatched call may take before the caller stops waiting.
 const TIMEOUT: Duration = Duration::from_secs(300);
@@ -126,7 +126,7 @@ fn write(ctx: &Context, value: impl serde::Serialize) -> Result<(), String> {
 }
 
 pub(crate) async fn catalog(ctx: &Context) -> Result<(), String> {
-    let request: ToolCatalogRequest =
+    let _: ToolCatalogRequest =
         serde_json::from_slice(&ctx.get_value("request").unwrap_or_default())
             .map_err(|err| err.to_string())?;
     ctx.next().await?;
@@ -134,7 +134,7 @@ pub(crate) async fn catalog(ctx: &Context) -> Result<(), String> {
         Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
         None => ToolCatalogResponse { specs: Vec::new() },
     };
-    for mut spec in crate::specs(request.vision, None) {
+    for mut spec in crate::specs() {
         // The tool table carries schemas only; presentation is owned here
         // so no shell has to guess a verb from a tool name.
         spec.display = Some(crate::display_for(&spec.name));
@@ -262,11 +262,11 @@ mod tests {
         fail_owed("test-goes@conn", "the machine left");
         assert_eq!(
             lost.try_recv(),
-            Ok(Err("the machine left".to_string())),
+            Ok(Some(Err("the machine left".to_string()))),
             "the caller waiting on the machine that left hears why"
         );
         assert!(
-            kept.try_recv().is_err(),
+            matches!(kept.try_recv(), Ok(None)),
             "a call to a machine still linked waits on"
         );
         assert!(lock().contains_key("test-kept"));
@@ -282,7 +282,7 @@ mod tests {
         let two = owe("test-teardown-2", "b@conn");
         retire_every_caller();
         for mut answer in [one, two] {
-            let reason = answer.try_recv().unwrap().unwrap_err();
+            let reason = answer.try_recv().unwrap().unwrap().unwrap_err();
             assert_eq!(reason, "the instance retired");
         }
         assert!(lock().is_empty());

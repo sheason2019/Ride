@@ -243,7 +243,7 @@ impl Agents {
                 runtime.stop(false).await;
                 runtime.history().close().await;
             }
-            None => crate::turn::close_cold_document(&home).await,
+            None => crate::persist::close_agent_home(&home).await,
         }
         self.store.remove_dir(&home).await?;
         let _ = self.changes.send(id.to_string());
@@ -275,42 +275,26 @@ impl Agents {
     /// The view of an agent nobody holds open: its row's own summary, and the
     /// status it is not running under.
     pub async fn cold_view(&self, id: &str) -> Result<AgentView, StoreError> {
-        let meta = self.record(id).await?;
-        let seen_at = meta
-            .last_active_at
-            .as_deref()
-            .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
-            .map(|at| at.with_timezone(&Utc))
-            .unwrap_or_else(|| meta.created_at.with_timezone(&Utc));
-        Ok(AgentView {
-            status: Status::Idle,
-            seen_at,
-            spent: meta.cached_spent,
-            context: None,
-            is_open: false,
-            meta,
-        })
+        Ok(cold_view_of(self.record(id).await?))
     }
 
     /// Every agent, cold or open, in creation order. A cold agent's snapshot is
-    /// never opened to answer this.
+    /// never opened to answer this, and each row is read once.
     pub async fn views(&self) -> Result<Vec<AgentView>, StoreError> {
-        let opened: std::collections::HashSet<String> = self
-            .opened()
+        let opened: std::collections::HashMap<String, Arc<AgentRuntime>> = self
+            .runtimes
+            .lock()
             .await
             .iter()
-            .map(|agent| agent.id().to_string())
+            .map(|(id, runtime)| (id.clone(), runtime.clone()))
             .collect();
-        let mut views = Vec::with_capacity(1);
-        for row in self.rows().await? {
-            let id = row.id.clone();
-            let view = if opened.contains(&id) {
-                match self.opened_agent(&id).await {
-                    Some(runtime) => runtime.view().await?,
-                    None => self.cold_view(&id).await?,
-                }
+        let rows = self.rows().await?;
+        let mut views = Vec::with_capacity(rows.len());
+        for row in rows {
+            let view = if let Some(runtime) = opened.get(&row.id) {
+                runtime.view().await?
             } else {
-                self.cold_view(&id).await?
+                cold_view_of(row)
             };
             views.push(view);
         }
@@ -360,26 +344,16 @@ impl Agents {
         &self,
         id: &str,
         content: Vec<ContentBlock>,
-        extra: crate::doc::Extra,
+        mut extra: crate::doc::Extra,
         notification: bool,
         watch_sink: Option<&str>,
     ) -> Result<uuid::Uuid, StoreError> {
-        check_images(&content).map_err(|usage| StoreError::Usage { usage })?;
+        let decoded = check_images(&content).map_err(|usage| StoreError::Usage { usage })?;
         let agent = self.agent(id).await?;
         // An image a caller pasted inline is written under the owner's media
         // first, so the document names bytes rather than carrying them: a
         // snapshot every client copies must not hold a screenshot.
-        let content = self.media.externalize(id, content).await;
-        let (content, mut extra) = if notification {
-            (content, extra)
-        } else {
-            // A non-notification is an untrusted turn from an external source:
-            // it must walk the same ingest chain as any other.
-            crate::onion::ingest_prompt(id, uuid::Uuid::new_v4().to_string(), content, extra)
-                .await
-                .map_err(StoreError::Bus)?
-                .ok_or_else(|| StoreError::Bus("turn refused by ingest policy".into()))?
-        };
+        let content = self.media.externalize_decoded(id, content, decoded).await;
         if !notification {
             crate::turn::media::normalize_ingest_extra(
                 &mut extra,
@@ -495,9 +469,28 @@ pub struct CreateAgent<'a> {
     pub subagent: bool,
 }
 
-/// An attached image must be base64 that decodes, under a MIME type.
-fn check_images(content: &[ContentBlock]) -> Result<(), String> {
+fn cold_view_of(meta: AgentRecord) -> AgentView {
+    let seen_at = meta
+        .last_active_at
+        .as_deref()
+        .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+        .map(|at| at.with_timezone(&Utc))
+        .unwrap_or_else(|| meta.created_at.with_timezone(&Utc));
+    AgentView {
+        status: Status::Idle,
+        seen_at,
+        spent: meta.cached_spent,
+        context: None,
+        is_open: false,
+        meta,
+    }
+}
+
+/// Validates every inline base64 image once and returns the decoded bytes in
+/// block order so `externalize_decoded` never decodes the payload twice.
+fn check_images(content: &[ContentBlock]) -> Result<std::collections::VecDeque<Vec<u8>>, String> {
     use base64::Engine;
+    let mut decoded = std::collections::VecDeque::new();
     for (i, block) in content.iter().enumerate() {
         let ContentBlock::Image(crate::ride::std_provider::types::ImageSource::Base64(image)) =
             block
@@ -513,9 +506,10 @@ fn check_images(content: &[ContentBlock]) -> Result<(), String> {
         if image.data.is_empty() {
             return Err(format!("block #{i}: empty base64 data"));
         }
-        base64::engine::general_purpose::STANDARD
+        let bytes = base64::engine::general_purpose::STANDARD
             .decode(image.data.as_bytes())
             .map_err(|e| format!("block #{i}: invalid base64 ({e})"))?;
+        decoded.push_back(bytes);
     }
-    Ok(())
+    Ok(decoded)
 }

@@ -9,6 +9,7 @@ use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Status {
     Idle,
     Answering,
@@ -80,18 +81,6 @@ impl AgentRecord {
     }
 }
 
-/// The lower-case word the wire speaks: `"idle"` or `{"failed": "..."}`. The
-/// gateway serves this shape untouched, so it is spelled once, here.
-pub fn status_value(status: &Status) -> serde_json::Value {
-    match status {
-        Status::Idle => serde_json::json!("idle"),
-        Status::Answering => serde_json::json!("answering"),
-        Status::Compacting => serde_json::json!("compacting"),
-        Status::Interrupted => serde_json::json!("interrupted"),
-        Status::Failed(message) => serde_json::json!({ "failed": message }),
-    }
-}
-
 /// One agent as the gateway lists it: the row, how its run stands this moment,
 /// what it last said its context was, and whether this instance holds it open.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -100,7 +89,6 @@ pub struct AgentView {
     /// `model` at the top level, which is exactly how `agent.json` files them.
     #[serde(flatten)]
     pub meta: AgentRecord,
-    #[serde(with = "status_wire")]
     pub status: Status,
     pub seen_at: chrono::DateTime<chrono::Utc>,
     #[serde(default)]
@@ -108,35 +96,6 @@ pub struct AgentView {
     #[serde(default)]
     pub context: Option<Usage>,
     pub is_open: bool,
-}
-
-mod status_wire {
-    use super::*;
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S: Serializer>(status: &Status, s: S) -> Result<S::Ok, S::Error> {
-        status_value(status).serialize(s)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Status, D::Error> {
-        let value = serde_json::Value::deserialize(d)?;
-        let unknown = || serde::de::Error::custom("unknown agent status");
-        match value {
-            serde_json::Value::String(name) => match name.as_str() {
-                "idle" => Ok(Status::Idle),
-                "answering" => Ok(Status::Answering),
-                "compacting" => Ok(Status::Compacting),
-                "interrupted" => Ok(Status::Interrupted),
-                _ => Err(unknown()),
-            },
-            serde_json::Value::Object(mut fields) => fields
-                .remove("failed")
-                .and_then(|value| value.as_str().map(str::to_string))
-                .map(Status::Failed)
-                .ok_or_else(unknown),
-            _ => Err(unknown()),
-        }
-    }
 }
 
 #[cfg(test)]

@@ -72,7 +72,7 @@
 
 ## 重复代码扫描覆盖哪些目录（第 3 道）
 
-`crates/ride-kernel/src`、八个 wasm crate 的 `src`，加上 `crates/ride-ratatui/src`、
+`crates/ride-kernel/src`、九个 wasm crate 的 `src`（含 `ride-std-dispatch`、`ride-mod-persona`、`ride-mod-sources`），加上 `crates/ride-ratatui/src`、
 `crates/ride-cli/src`、`crates/ride-flutter/{lib,rust/src}`。
 `ride-std-core` 与 `ride-std-conversation` 均已删除，不再扫描。
 
@@ -232,7 +232,7 @@ jscpd --min-tokens 100 --format rust,dart \
   --baseline .jscpd-baseline.json --update-baseline \
   crates/ride-kernel/src \
   crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
-  crates/ride-std/ride-std-instructions/src \
+  crates/ride-std/ride-std-instructions/src crates/ride-std/ride-std-dispatch/src \
   crates/ride-modules/*/src crates/ride-std/ride-std-workspace/src \
   crates/ride-std/ride-std-client/src crates/ride-std/ride-std-persist/src \
   crates/ride-ratatui/src crates/ride-cli/src crates/ride-flutter/lib \

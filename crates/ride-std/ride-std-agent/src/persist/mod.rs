@@ -26,6 +26,14 @@ use chrono::{DateTime, Utc};
 use std::path::Path;
 use uuid::Uuid;
 
+#[derive(serde::Deserialize)]
+struct ServerEnvelope {
+    #[serde(flatten)]
+    reply: ServerReply,
+    #[serde(default)]
+    error: Option<Failure>,
+}
+
 /// What this module asks the persistence module, and nothing else: the frame
 /// goes out on the server channel and the reply under `response` comes back.
 pub(crate) async fn call(request: &ServerRequest) -> Result<ServerReply, StoreError> {
@@ -36,12 +44,11 @@ pub(crate) async fn call(request: &ServerRequest) -> Result<ServerReply, StoreEr
     let raw = answer.ok_or_else(|| {
         StoreError::Bus("nothing answered on the persistence channel".to_string())
     })?;
-    let value: serde_json::Value = serde_json::from_slice(&raw)?;
-    if let Some(refusal) = value.get("error") {
-        let failure: Failure = serde_json::from_value(refusal.clone())?;
+    let envelope: ServerEnvelope = serde_json::from_slice(&raw)?;
+    if let Some(failure) = envelope.error {
         return Err(failure.into_store_error());
     }
-    Ok(serde_json::from_value(value)?)
+    Ok(envelope.reply)
 }
 
 /// Emits one domain event on `ride-std::agent::event` for listeners (including
@@ -346,14 +353,30 @@ impl History {
     }
 }
 
-/// Releases the document a cold agent keeps, without opening anything else about
-/// it: what a delete leaves when no runtime of the agent stands. A close on a
-/// conversation nobody opened is a no-op in the persistence module, so this
-/// costs one frame and no snapshot.
-pub(crate) async fn close_cold_document(home: &Path) {
+pub(crate) async fn close_agent_home(home: &Path) {
     let agent_id = home
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     History { agent_id }.close().await;
+}
+
+/// Where an agent's files live, asked by the persistence module for a
+/// conversation nobody has opened here yet.
+pub(crate) async fn agent_home(request: Vec<u8>) -> Result<Vec<u8>, String> {
+    let Ok(asked) = serde_json::from_slice::<HomeRequest>(&request) else {
+        return Err("the agent-home request did not read".to_string());
+    };
+    let Some(agents) = crate::lifecycle::agents() else {
+        return Err("the agent module is not ready".to_string());
+    };
+    match agents.store().agent_home(&asked.agent_id) {
+        Some(home) => Ok(home_reply(&home)),
+        None => Ok(home_refusal(&Failure {
+            code: "unknown_agent".into(),
+            message: format!("agent `{}` is unknown", asked.agent_id),
+            status: Some(404),
+            detail: None,
+        })),
+    }
 }

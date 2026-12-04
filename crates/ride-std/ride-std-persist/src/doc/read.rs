@@ -8,14 +8,10 @@ use crate::ride::std_provider::types::{
 };
 use crate::types::{Compaction, Notice, Prompt};
 use chrono::{DateTime, Utc};
-use loro::{Container, LoroDoc, LoroList, LoroMap};
+use loro::{Container, LoroList, LoroMap};
 use uuid::Uuid;
 
 impl Conversation {
-    pub fn entries(&self) -> Vec<Record> {
-        entries_of(&self.doc)
-    }
-
     pub fn record_at(&self, at: usize) -> Option<Record> {
         record_of(&self.record_map_at(at)?)
     }
@@ -49,12 +45,12 @@ impl Conversation {
 
     pub fn last_id(&self) -> Option<Uuid> {
         let at = self.row_count().checked_sub(1)?;
-        self.record_at(at).map(|record| record.id)
+        uuid_at(&self.record_map_at(at)?, ID)
     }
 
     pub fn last_created_at(&self) -> Option<DateTime<Utc>> {
         let at = self.row_count().checked_sub(1)?;
-        self.record_at(at).map(|record| record.created_at)
+        time_at(&self.record_map_at(at)?, "created_at")
     }
 
     /// The state a turn goes on from: its last summary, the tail that summary
@@ -98,16 +94,14 @@ impl Conversation {
     /// At most `limit` records before `before` (or the last ones without it),
     /// oldest first: one page of a history a reader scrolls back through.
     pub fn page(&self, before: Option<Uuid>, limit: u32) -> Result<Vec<Record>, String> {
-        let entries = self.entries();
         let end = match before {
-            Some(record) => entries
-                .iter()
-                .position(|entry| entry.id == record)
+            Some(record) => self
+                .place_of(record)
                 .ok_or_else(|| format!("record `{record}` is not in this history"))?,
-            None => entries.len(),
+            None => self.row_count(),
         };
         let start = end.saturating_sub(limit as usize);
-        Ok(entries[start..end].to_vec())
+        Ok((start..end).filter_map(|at| self.record_at(at)).collect())
     }
 
     /// The results the calls in row `at` were answered with: the records just
@@ -143,10 +137,10 @@ fn compacts_meta(entry: &LoroMap) -> bool {
 }
 
 pub(crate) fn is_visible_row(entry: &LoroMap) -> bool {
-    map_at(entry, "prompt")
-        .and_then(|prompt| string_at(&prompt, "role"))
-        .as_deref()
-        != Some("tool_result")
+    match map_at(entry, "prompt") {
+        Some(prompt) => string_at(&prompt, "role").as_deref() != Some("tool_result"),
+        None => true,
+    }
 }
 
 fn belongs_to_call(entry: &LoroMap, at: usize) -> bool {
@@ -155,13 +149,6 @@ fn belongs_to_call(entry: &LoroMap, at: usize) -> bool {
         Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(named)))
             if usize::try_from(named).ok() != Some(at)
     )
-}
-
-pub(crate) fn row_at(entry: &LoroMap) -> bool {
-    match map_at(entry, "prompt") {
-        Some(prompt) => string_at(&prompt, "role").as_deref() != Some("tool_result"),
-        None => true,
-    }
 }
 
 pub(crate) fn tool_calls_of(entry: &LoroMap) -> Option<Vec<String>> {
@@ -209,11 +196,6 @@ pub(crate) fn time_at(map: &LoroMap, key: &str) -> Option<DateTime<Utc>> {
             DateTime::parse_from_rfc3339(&text)
                 .ok()
                 .map(|at| at.with_timezone(&Utc))
-        }
-        loro::ValueOrContainer::Container(Container::Map(parts)) => {
-            let seconds = u32_at(&parts, "secs")? as i64;
-            let nanos = u32_at(&parts, "nanos").unwrap_or(0);
-            DateTime::<Utc>::from_timestamp(seconds, nanos)
         }
         _ => None,
     }
@@ -459,14 +441,4 @@ pub(crate) fn block_text(map: &LoroMap) -> String {
         Some(loro::ValueOrContainer::Value(loro::LoroValue::String(text))) => text.to_string(),
         _ => String::new(),
     }
-}
-
-pub(crate) fn entries_of(doc: &LoroDoc) -> Vec<Record> {
-    let prompts = doc.get_list(PROMPTS);
-    (0..prompts.len())
-        .filter_map(|at| match prompts.get(at)? {
-            loro::ValueOrContainer::Container(Container::Map(entry)) => record_of(&entry),
-            _ => None,
-        })
-        .collect()
 }

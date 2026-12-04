@@ -13,10 +13,8 @@ pub(crate) mod channels;
 pub(crate) mod client;
 pub(crate) mod doc;
 pub(crate) mod ext;
-pub(crate) mod media;
 pub(crate) mod network;
 pub(crate) mod persist;
-pub(crate) mod platform;
 pub(crate) mod server;
 pub(crate) mod types;
 pub(crate) mod wire;
@@ -81,13 +79,48 @@ async fn route(
         channels::AGENT_EVENT_CHANNEL => {
             let event: channels::AgentEvent =
                 serde_json::from_str(&frame).map_err(|err| err.to_string())?;
-            server::project::apply(event)
+            server::project(event)
         }
         channels::CLIENT_CHANNEL => {
             let request: channels::ClientRequest =
                 serde_json::from_str(&frame).map_err(|err| err.to_string())?;
             let answer = client::handle(request).await;
             ctx.set_value("response", response(answer).as_slice());
+            Ok(())
+        }
+        channels::CORE_EXT_STATE => {
+            let request: channels::ExtStateRequest =
+                serde_json::from_str(&frame).map_err(|err| err.to_string())?;
+            let value_json = server::ext_state(request)
+                .await
+                .map_err(|err| err.message)?;
+            let bytes = serde_json::to_vec(&channels::ValueJsonResponse { value_json })
+                .map_err(|err| err.to_string())?;
+            ctx.set_value("response", bytes.as_slice());
+            Ok(())
+        }
+        channels::CORE_AGENT_OPS => {
+            let envelope: channels::AgentOpsReadPageEnvelope =
+                serde_json::from_str(&frame).map_err(|err| err.to_string())?;
+            let Some(op) = envelope.read_history_page else {
+                ctx.next().await?;
+                return Ok(());
+            };
+            let before = op
+                .before
+                .map(|id| {
+                    id.parse::<uuid::Uuid>()
+                        .map_err(|_| "before must be a record id".to_string())
+                })
+                .transpose()?;
+            let records = server::read_history_page(&op.agent_id, before, op.limit)
+                .await
+                .map_err(|err| err.message)?;
+            let entries: Vec<_> = records.iter().map(server::audit_entry).collect();
+            let value_json = Some(serde_json::to_string(&entries).map_err(|err| err.to_string())?);
+            let bytes = serde_json::to_vec(&channels::ValueJsonResponse { value_json })
+                .map_err(|err| err.to_string())?;
+            ctx.set_value("response", bytes.as_slice());
             Ok(())
         }
         channels::AGENT_EVENTS => {
@@ -116,48 +149,49 @@ async fn route(
 
 /// The frame an answered request writes back: the reply, or the refusal.
 fn response<T: serde::Serialize>(answer: Result<T, wire::Failure>) -> Vec<u8> {
-    let value = match answer {
-        Ok(reply) => match serde_json::to_value(reply) {
-            Ok(value) => value,
-            Err(err) => refused(wire::Failure::new("internal", err.to_string())),
+    #[derive(serde::Serialize)]
+    struct ErrorEnvelope {
+        error: wire::Failure,
+    }
+    match answer {
+        Ok(reply) => match serde_json::to_vec(&reply) {
+            Ok(bytes) => bytes,
+            Err(err) => serde_json::to_vec(&ErrorEnvelope {
+                error: wire::Failure::new("internal", err.to_string()),
+            })
+            .unwrap_or_default(),
         },
-        Err(refusal) => refused(refusal),
-    };
-    serde_json::to_vec(&value).unwrap_or_default()
-}
-
-fn refused(failure: wire::Failure) -> serde_json::Value {
-    serde_json::json!({ "error": failure })
+        Err(error) => serde_json::to_vec(&ErrorEnvelope { error }).unwrap_or_default(),
+    }
 }
 
 /// A frame on `agent-events`: a subscribe opens a session, a typed frame is a
-/// write for the session already open.
-///
-/// The one channel both ends hear. On the daemon's side a typed frame is a
-/// write for the session its peer holds and a subscribe opens one; on a
-/// client's side nothing is servable, and what arrives is the conversation
-/// moving, which its reader takes. Each side's half is a no-op on the other,
-/// so both calls are made and neither needs to know which side it is.
+/// write for the session already open or a frame for this client's reader.
 async fn agent_events(peer: &str, frame: &str) {
-    let parsed: serde_json::Value = match serde_json::from_str(frame) {
-        Ok(value) => value,
-        Err(_) => return,
+    #[derive(serde::Deserialize)]
+    struct Peek<'a> {
+        #[serde(default, borrow)]
+        r#type: Option<&'a str>,
+        #[serde(default, borrow)]
+        id: Option<&'a str>,
+        #[serde(default, borrow)]
+        query: Option<&'a str>,
+    }
+    let Ok(parsed) = serde_json::from_str::<Peek<'_>>(frame) else {
+        return;
     };
-    if parsed.get("type").is_some() {
-        // A frame from the far end: a write for the daemon's session, and a
-        // conversation moving for a client's reader.
-        server::sessions::write(peer, frame.to_string());
-        network::deliver(channels::AGENT_EVENTS, frame.to_string());
+    if parsed.r#type.is_some() {
+        if client::has_selected() {
+            network::deliver(channels::AGENT_EVENTS, frame.to_string());
+        } else {
+            server::sessions::write(peer, frame.to_string());
+        }
         return;
     }
-    let Some(agent_id) = parsed.get("id").and_then(|id| id.as_str()) else {
+    let Some(agent_id) = parsed.id else {
         return;
     };
-    let query = parsed
-        .get("query")
-        .and_then(|query| query.as_str())
-        .unwrap_or_default()
-        .to_string();
+    let query = parsed.query.unwrap_or_default().to_string();
     let (inbound, incoming) = tokio::sync::mpsc::unbounded_channel();
     let agent_id = agent_id.to_string();
     let opened = server::agent_events(agent_id.clone(), query, incoming).await;

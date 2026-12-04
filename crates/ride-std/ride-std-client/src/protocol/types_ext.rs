@@ -1,9 +1,6 @@
 //! Client-side helpers on the generated `ride:std-provider/types` records.
 
-use crate::ride::std_provider::types::{
-    ApiType, AuthStyle, ContentBlock, Effort, Prompt, Role, ToolCall, ToolDisplayMeta,
-    ToolDisplayStyle, Usage,
-};
+use crate::ride::std_provider::types::{ApiType, Effort, Prompt, ToolCall, Usage};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -11,14 +8,6 @@ use std::collections::BTreeMap;
 pub type Extra = BTreeMap<String, Value>;
 
 impl Prompt {
-    pub fn with_extra(role: Role, content: Vec<ContentBlock>, extra: Extra) -> Self {
-        Self {
-            role,
-            content,
-            extra_json: (!extra.is_empty()).then(|| serde_json::to_string(&extra).unwrap()),
-        }
-    }
-
     pub fn extra(&self) -> Extra {
         self.extra_json
             .as_deref()
@@ -83,36 +72,19 @@ impl ToolCall {
     pub fn input(&self) -> Value {
         serde_json::from_str(&self.input_json).unwrap_or(Value::Null)
     }
+}
 
-    pub fn with_input(
-        id: String,
-        name: String,
-        input: &Value,
-        display: Option<ToolDisplayMeta>,
+#[cfg(test)]
+impl Prompt {
+    pub fn with_extra(
+        role: crate::ride::std_provider::types::Role,
+        content: Vec<crate::ride::std_provider::types::ContentBlock>,
+        extra: Extra,
     ) -> Self {
         Self {
-            id,
-            name,
-            input_json: serde_json::to_string(input).unwrap_or_else(|_| "null".into()),
-            display,
+            role,
+            content,
+            extra_json: (!extra.is_empty()).then(|| serde_json::to_string(&extra).unwrap()),
         }
-    }
-}
-
-impl Default for ToolDisplayStyle {
-    fn default() -> Self {
-        Self::Code
-    }
-}
-
-impl Default for AuthStyle {
-    fn default() -> Self {
-        Self::XApiKey
-    }
-}
-
-impl Default for ApiType {
-    fn default() -> Self {
-        Self::OpenaiChatComplete
     }
 }

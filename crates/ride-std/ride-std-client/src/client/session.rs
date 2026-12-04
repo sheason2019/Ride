@@ -1,8 +1,4 @@
-//! Pure WIT-backed HTTP and WebSocket client session (`Session`).
-//!
-//! Network requests use native `wasi:http@0.3.0`; frames travel as
-//! `ride-network` chains, and this session's `handle` is what a frame arriving
-//! on a channel it watches is handed to.
+//! Bus-backed RPC and stream client session (`Session`).
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -11,12 +7,9 @@ use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
 use uuid::Uuid;
 
 use super::{ApiError, Failure};
-
-pub use crate::protocol::wire::MAX_SOCKET_FRAME_BYTES;
 
 /// One stream of endpoint events, as every domain reads it.
 pub type SseStream<T> = BoxStream<'static, Result<T, ApiError>>;
@@ -186,7 +179,7 @@ impl Session {
                 .insert(request.id.clone(), tx);
             if crate::network::emit(RPC_CHANNEL, None, frame.clone()).await {
                 let rx = std::pin::pin!(rx);
-                let timer = std::pin::pin!(crate::platform::rt::sleep(RPC_TIMEOUT));
+                let timer = std::pin::pin!(crate::network::sleep(RPC_TIMEOUT));
                 break match futures::future::select(rx, timer).await {
                     futures::future::Either::Left((reply, _)) => Some(reply),
                     futures::future::Either::Right(_) => None,
@@ -215,7 +208,7 @@ impl Session {
             if attempt >= 100 {
                 return Err(ApiError::Other("no daemon took the request".into()));
             }
-            crate::platform::rt::sleep(Duration::from_millis(50)).await;
+            crate::network::sleep(Duration::from_millis(50)).await;
         };
         // The wait is over either way: a waiter left behind would answer a
         // response that comes after this caller gave up on it, and hold the
@@ -234,32 +227,6 @@ impl Session {
         Ok((resp.status, bytes))
     }
 
-    async fn send_authorized(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&Value>,
-    ) -> Result<(u16, Vec<u8>), ApiError> {
-        self.request_json(method, path, body).await
-    }
-
-    async fn request_json(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&Value>,
-    ) -> Result<(u16, Vec<u8>), ApiError> {
-        let mut headers = Self::request_headers();
-        let payload = match body {
-            Some(body) => {
-                headers.push(("content-type".into(), "application/json".into()));
-                Some(serde_json::to_vec(body)?)
-            }
-            None => None,
-        };
-        self.raw_request(method, path, &headers, payload).await
-    }
-
     pub(crate) async fn post_bytes<T: DeserializeOwned>(
         &self,
         path: &str,
@@ -268,11 +235,13 @@ impl Session {
         let mut headers = Self::request_headers();
         headers.push(("content-type".into(), ZIP.into()));
         let (status, bytes) = self.raw_request("POST", path, &headers, Some(body)).await?;
-        Ok(serde_json::from_value(Self::json_of(status, bytes)?)?)
+        let bytes = Self::success(status, bytes)?;
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     pub async fn bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
-        let (status, bytes) = self.send_authorized("GET", path, None).await?;
+        let headers = Self::request_headers();
+        let (status, bytes) = self.raw_request("GET", path, &headers, None).await?;
         Self::success(status, bytes)
     }
 
@@ -296,21 +265,17 @@ impl Session {
         path: &str,
         body: &impl serde::Serialize,
     ) -> Result<T, ApiError> {
-        let body = if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("DELETE") {
+        let mut headers = Self::request_headers();
+        let payload = if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("DELETE")
+        {
             None
         } else {
-            Some(serde_json::to_value(body)?)
+            headers.push(("content-type".into(), "application/json".into()));
+            Some(serde_json::to_vec(body)?)
         };
-        let (status, bytes) = self.send_authorized(method, path, body.as_ref()).await?;
-        Ok(serde_json::from_value(Self::json_of(status, bytes)?)?)
-    }
-
-    pub(crate) async fn sse<T: DeserializeOwned + Send + 'static>(
-        &self,
-        channel: &str,
-        subscribe: String,
-    ) -> Result<SseStream<T>, ApiError> {
-        self.socket::<T>(channel, subscribe).await
+        let (status, bytes) = self.raw_request(method, path, &headers, payload).await?;
+        let bytes = Self::success(status, bytes)?;
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     pub(crate) fn live<T: DeserializeOwned + Send + 'static>(
@@ -322,7 +287,7 @@ impl Session {
         self.retrying(move || {
             let opening = opening.clone();
             let subscribe = subscribe();
-            Box::pin(async move { opening.sse::<T>(channel, subscribe).await })
+            Box::pin(async move { opening.socket::<T>(channel, subscribe).await })
         })
     }
 
@@ -350,13 +315,11 @@ impl Session {
                         // refusal is the wire's. End so the retrying reopens
                         // on the successor; the aborted instance cannot end
                         // this reader itself.
-                        if serde_json::from_str::<serde_json::Value>(&text)
-                            .ok()
-                            .and_then(|frame| {
-                                frame.get("failure")?.get("code")?.as_str().map(str::to_string)
-                            })
-                            .is_some_and(|code| code == "stream_gone")
-                        {
+                        if matches!(
+                            serde_json::from_str::<crate::protocol::wire::StreamError>(&text),
+                            Ok(crate::protocol::wire::StreamError::Error { failure })
+                                if failure.code == "stream_gone"
+                        ) {
                             break;
                         }
                         eprintln!("warning: a socket frame did not read: {err}");
@@ -414,17 +377,12 @@ impl Session {
                 // what turned a one-second break into a long one.
                 let link = crate::network::link_up();
                 tokio::select! {
-                    _ = crate::platform::rt::sleep(backoff(attempt)) => {}
+                    _ = crate::network::sleep(backoff(attempt)) => {}
                     _ = link.notified() => attempt = 0,
                 }
             }
         }
         .boxed()
-    }
-
-    fn json_of(status: u16, bytes: Vec<u8>) -> Result<Value, ApiError> {
-        let bytes = Self::success(status, bytes)?;
-        Ok(serde_json::from_slice(&bytes)?)
     }
 
     fn success(status: u16, bytes: Vec<u8>) -> Result<Vec<u8>, ApiError> {
@@ -456,8 +414,8 @@ fn backoff(attempt: u32) -> Duration {
 
 fn retryable(err: &ApiError) -> bool {
     match err {
-        ApiError::Transport(_) | ApiError::Other(_) => true,
+        ApiError::Other(_) => true,
         ApiError::Api { status, .. } => matches!(status, 408 | 425 | 429 | 500..=599),
-        ApiError::Json(_) | ApiError::Io(_) => false,
+        ApiError::Json(_) => false,
     }
 }

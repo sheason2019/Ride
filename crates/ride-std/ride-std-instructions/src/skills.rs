@@ -20,18 +20,6 @@ pub(crate) struct Skill {
     pub(crate) path: PathBuf,
 }
 
-#[derive(Debug, thiserror::Error)]
-enum DocError {
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
-
-    #[error("the frontmatter is not closed")]
-    Unclosed,
-
-    #[error("invalid frontmatter: {0}")]
-    Yaml(#[from] serde_saphyr::Error),
-}
-
 #[derive(Default, Deserialize)]
 struct Frontmatter {
     #[serde(default)]
@@ -50,7 +38,7 @@ pub(crate) fn skills_at(root: &Path, home: Option<&Path>) -> Vec<Skill> {
 /// repository's root, then at `home` — each listed once, nearest first.
 fn skill_dirs(root: &Path, home: Option<&Path>) -> Vec<PathBuf> {
     let mut levels = vec![root];
-    if let Some(repo) = repo_root(root)
+    if let Some(repo) = crate::rules::repo_root(root)
         && repo != root
     {
         for dir in root.ancestors().skip(1) {
@@ -98,17 +86,15 @@ pub(crate) fn skills_catalog(skills: &[Skill]) -> String {
     text
 }
 
-fn repo_root(dir: &Path) -> Option<&Path> {
-    dir.ancestors().find(|dir| dir.join(".git").exists())
-}
-
 fn skills_under(dirs: &[PathBuf]) -> Vec<Skill> {
     let mut skills: Vec<Skill> = Vec::new();
     for dir in dirs {
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
-        for entry in entries.flatten() {
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
             let file = entry.path().join("SKILL.md");
             let name = entry.file_name().to_string_lossy().into_owned();
             if !file.is_file() {
@@ -149,8 +135,8 @@ fn skills_under(dirs: &[PathBuf]) -> Vec<Skill> {
     skills
 }
 
-fn frontmatter(path: &Path) -> Result<Frontmatter, DocError> {
-    let raw = std::fs::read_to_string(path)?;
+fn frontmatter(path: &Path) -> Result<Frontmatter, String> {
+    let raw = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
     let raw = raw.trim_start_matches('\u{feff}');
     let Some(rest) = raw
         .strip_prefix("---\n")
@@ -162,8 +148,8 @@ fn frontmatter(path: &Path) -> Result<Frontmatter, DocError> {
         .iter()
         .find_map(|close| rest.find(close).map(|at| &rest[..at]))
         .or_else(|| rest.strip_suffix("\n---"))
-        .ok_or(DocError::Unclosed)?;
-    Ok(serde_saphyr::from_str(yaml)?)
+        .ok_or_else(|| "the frontmatter is not closed".to_string())?;
+    serde_saphyr::from_str(yaml).map_err(|err| format!("invalid frontmatter: {err}"))
 }
 
 #[cfg(test)]
@@ -233,7 +219,7 @@ mod tests {
         skill(home.path(), "alpha", "far");
         let skills = skills_at(&below, Some(home.path()));
         let names: Vec<_> = skills.iter().map(|held| held.name.as_str()).collect();
-        assert_eq!(names, ["zeta", "shared", "alpha"], "nearest first");
+        assert_eq!(names, ["shared", "zeta", "alpha"], "nearest first");
         let shared = skills.iter().find(|held| held.name == "shared").unwrap();
         assert_eq!(shared.description, "from below");
     }

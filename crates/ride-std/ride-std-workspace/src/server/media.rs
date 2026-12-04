@@ -6,16 +6,16 @@
 //! a file across the bus.
 
 use crate::agent_api::{self, Request};
-use crate::platform::wire::header_value;
+use crate::doc::wire::header_value;
 use crate::server::response::{ServeError, ServerResponse};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path as FsPath;
 
 /// The largest image a message may carry.
-const MAX_MEDIA_BYTES: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_MEDIA_BYTES: u64 = 32 * 1024 * 1024;
 /// The largest video a range read may name: its file is never held whole.
-const MAX_VIDEO_BYTES: u64 = 512 * 1024 * 1024;
+pub(crate) const MAX_VIDEO_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Kept {
@@ -51,7 +51,7 @@ pub(crate) async fn handle_get_media(
     let path = path.trim_start_matches('/');
     // The path is joined onto a directory this process may read: `..` or an
     // absolute path would step out of it and serve any file the daemon can.
-    if let Some(reason) = unsafe_relative(path) {
+    if let Err(reason) = check_relative(path) {
         return ServerResponse::text(400, reason);
     }
     let dir = match media_dir(context).await {
@@ -116,22 +116,21 @@ pub(crate) async fn handle_get_media(
     resp
 }
 
-/// Why `path` may not be joined onto a media directory, or none when it may.
-/// A bundle import's own check has the same rules; a ranged read has to apply
-/// them too, because the URL is a caller's.
-pub(crate) fn unsafe_relative(path: &str) -> Option<&'static str> {
+/// Checks that `path` stays inside its owner's media directory: relative, no
+/// `..` climb, no drive/separator. Shared by ranged reads and bundle packing.
+pub(crate) fn check_relative(path: &str) -> Result<(), &'static str> {
     if path.is_empty() {
-        return Some("a media path must name a file");
+        return Err("a media path must name a file");
     }
     if path.starts_with('/') || path.contains('\\') || path.contains('\0') {
-        return Some("a media path must be relative");
+        return Err("a media path must be relative");
     }
     for part in path.split('/') {
         if part.is_empty() || part == "." || part == ".." || part.contains(':') {
-            return Some("a media path must stay inside its owner");
+            return Err("a media path must stay inside its owner");
         }
     }
-    None
+    Ok(())
 }
 
 /// The directory `owner` keeps its media in, asked of the agent module once.
@@ -191,7 +190,7 @@ fn walk(
             .map_err(|_| "a media path left its owner".to_string())?
             .to_string_lossy()
             .replace('\\', "/");
-        crate::workspace::ride::bundle::safe_relative(&relative)?;
+        check_relative(&relative)?;
         let bytes = std::fs::read(&path).map_err(|err| err.to_string())?;
         *total = total
             .checked_add(bytes.len())
@@ -308,14 +307,14 @@ mod tests {
             "C:/x",
             "media\\..\\x",
         ] {
-            assert!(unsafe_relative(bad).is_some(), "`{bad}` must be refused");
+            assert!(check_relative(bad).is_err(), "`{bad}` must be refused");
         }
     }
 
     #[test]
     fn a_plain_relative_media_path_is_allowed() {
         for good in ["images/abc.png", "avatars/x.webp", "a/b/c.jpg"] {
-            assert!(unsafe_relative(good).is_none(), "`{good}` must be served");
+            assert!(check_relative(good).is_ok(), "`{good}` must be served");
         }
     }
 }

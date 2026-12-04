@@ -77,11 +77,12 @@ pub(crate) fn frames(
             tokio::select! {
                 biased;
                 incoming = inbound.recv() => {
-                    let Some(text) = incoming else { break };
-                    handle_inbound(&text, None);
+                    if incoming.is_none() {
+                        break;
+                    }
                 }
                 Some(()) = writes.recv() => {
-                    crate::platform::sleep(sessions::PUSH_WINDOW).await;
+                    crate::network::sleep(sessions::PUSH_WINDOW).await;
                     if inbound.is_closed() {
                         break;
                     }
@@ -112,14 +113,6 @@ pub(crate) fn frames(
     }
 }
 
-fn handle_inbound(text: &str, window: Option<&mut AckWindow>) {
-    if let Ok(SyncFrame::UpdateAck { id, offset }) = serde_json::from_str::<SyncFrame>(text)
-        && let Some(window) = window
-    {
-        window.record_ack(&id, offset);
-    }
-}
-
 async fn wait_window(
     inbound: &mut UnboundedReceiver<String>,
     chunk_start: usize,
@@ -129,7 +122,11 @@ async fn wait_window(
         let Some(incoming) = inbound.recv().await else {
             return false;
         };
-        handle_inbound(&incoming, Some(window));
+        if let Ok(SyncFrame::UpdateAck { id, offset }) =
+            serde_json::from_str::<SyncFrame>(&incoming)
+        {
+            window.record_ack(&id, offset);
+        }
     }
     true
 }

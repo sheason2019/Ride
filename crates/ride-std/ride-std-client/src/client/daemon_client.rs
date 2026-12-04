@@ -15,12 +15,11 @@ use tokio::sync::{mpsc, watch};
 use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
 use crate::client::conversation::{self, Snapshot};
-use crate::client::domains::Agents;
-use crate::client::domains::{Bundles, Media};
+use crate::client::domains::{Agents, Media};
 use crate::client::media::MediaCache;
 use crate::client::session::Session;
 use crate::exports::ride::std_client::view::{ConversationMove, RowsMove};
-use crate::platform::rt::sleep;
+use crate::network::sleep;
 use crate::protocol::persist::{ClientRequest, PersistEvent};
 use crate::protocol::wire::Failure;
 use crate::view::{AgentChange, AgentInfo, ModelEntry};
@@ -37,7 +36,6 @@ type RowWrites = Arc<Mutex<HashMap<(String, String), Vec<u8>>>>;
 #[derive(Clone)]
 pub struct DaemonClient {
     pub agents: Agents,
-    pub bundles: Bundles,
     pub media: Media,
     /// What the pictures this client keeps came to, read once per file.
     pub(crate) media_cache: MediaCache,
@@ -65,9 +63,8 @@ impl DaemonClient {
         let url = session.base_url().to_string();
         let cache = Cache::of(&url);
         crate::protocol::persist::point_at(cache.root().display().to_string());
-        let (agents, bundles, media) = (
+        let (agents, media) = (
             Agents::new(session.clone()),
-            Bundles::new(session.clone()),
             Media::new(session.clone(), cache.clone()),
         );
         let state = State {
@@ -78,13 +75,7 @@ impl DaemonClient {
         let state = Arc::new(state);
         let (events, heard) = mpsc::unbounded_channel();
         *lock(&HEARD) = Some(events);
-        let follow = follow(
-            state.clone(),
-            Followed {
-                agents: agents.clone(),
-            },
-            heard,
-        );
+        let follow = follow(state.clone(), agents.clone(), heard);
         let running = Running {
             url,
             state,
@@ -92,7 +83,6 @@ impl DaemonClient {
         };
         Self {
             agents,
-            bundles,
             media,
             media_cache: MediaCache::new(cache),
             running: Arc::new(running),
@@ -101,6 +91,10 @@ impl DaemonClient {
 
     pub fn url(&self) -> &str {
         &self.running.url
+    }
+
+    pub fn selected(&self) -> Option<String> {
+        lock(&self.running.state.selected).clone()
     }
 
     pub fn agent_list(&self) -> watch::Receiver<Option<Vec<AgentInfo>>> {
@@ -124,7 +118,7 @@ impl DaemonClient {
     /// Reads the live state again and says so when it moved: a write of this
     /// side's own asks, since its own move is the screen's to see at once.
     pub async fn refresh_pending(&self, agent_id: &str) {
-        self.running.state.refresh(agent_id).await;
+        self.running.state.refresh(agent_id, None).await;
     }
 
     /// Selects `agent_id`: the module opens its copy, subscribes it, and this
@@ -256,41 +250,45 @@ impl State {
     /// The conversation as the module holds it now, said whole: a selection
     /// opened on it, or another document stands here.
     async fn land(&self, agent_id: &str) {
-        let Ok(snapshot) = conversation::snapshot(agent_id).await else {
+        let Ok((snapshot, stamp)) = conversation::snapshot(agent_id).await else {
             return;
         };
         if !self.listening(agent_id) {
             return;
         }
-        let stamp = conversation::live_stamp(agent_id).await.ok().flatten();
         *lock(&self.stamp) = stamp;
         self.conversation.send_replace(Some(snapshot));
         self.deliver(ConversationMove::Whole);
     }
 
     /// Reads the live state — the inbox, the length, the status — and says so
-    /// when it moved. The stamp is what makes the read cheap: a token that
-    /// streamed into a row moves none of it, so no snapshot is built.
-    async fn refresh(&self, agent_id: &str) {
+    /// when it moved. When `pre_stamp` is already carried by `PersistEvent::Moved`,
+    /// an unchanged stamp returns without any bus call.
+    async fn refresh(&self, agent_id: &str, pre_stamp: Option<&str>) {
         if !self.listening(agent_id) {
             return;
         }
-        let Ok(stamp) = conversation::live_stamp(agent_id).await else {
+        if let Some(stamp) = pre_stamp {
+            let mut sent = lock(&self.stamp);
+            if sent.as_deref() == Some(stamp) {
+                return;
+            }
+            *sent = Some(stamp.to_string());
+        }
+        let Ok((snapshot, stamp)) = conversation::snapshot(agent_id).await else {
             return;
         };
-        {
+        if !self.listening(agent_id) {
+            return;
+        }
+        if pre_stamp.is_none() {
             let mut sent = lock(&self.stamp);
             if sent.is_some() && *sent == stamp {
                 return;
             }
             *sent = stamp;
         }
-        if let Ok(snapshot) = conversation::snapshot(agent_id).await {
-            if !self.listening(agent_id) {
-                return;
-            }
-            self.conversation.send_replace(Some(snapshot));
-        }
+        self.conversation.send_replace(Some(snapshot));
         self.deliver(ConversationMove::Live);
     }
 
@@ -303,6 +301,7 @@ impl State {
                 whole,
                 listing,
                 changed,
+                live_stamp,
             } => {
                 if !self.listening(&agent_id) {
                     return;
@@ -312,13 +311,13 @@ impl State {
                     // names is the one a screen draws now, and one it already
                     // drew is not said again.
                     let before = self.conversation.borrow().clone();
-                    let Ok(snapshot) = conversation::snapshot(&agent_id).await else {
+                    let Ok((snapshot, stamp)) = conversation::snapshot(&agent_id).await else {
                         return;
                     };
                     if before.as_ref() == Some(&snapshot) {
                         return;
                     }
-                    *lock(&self.stamp) = conversation::live_stamp(&agent_id).await.ok().flatten();
+                    *lock(&self.stamp) = stamp;
                     self.conversation.send_replace(Some(snapshot));
                     self.deliver(ConversationMove::Whole);
                     return;
@@ -331,7 +330,7 @@ impl State {
                         changed: changed.into_iter().map(|at| at as u64).collect(),
                     }));
                 }
-                self.refresh(&agent_id).await;
+                self.refresh(&agent_id, Some(&live_stamp)).await;
             }
             PersistEvent::SyncFailed { agent_id, failure } => {
                 if self.listening(&agent_id) {
@@ -477,17 +476,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-struct Followed {
-    agents: Agents,
-}
-
 async fn follow(
     state: Arc<State>,
-    domains: Followed,
+    agents: Agents,
     mut events: mpsc::UnboundedReceiver<PersistEvent>,
 ) {
-    let mut changes = domains.agents.changes();
-    let mut model_lists = domains.agents.watch_models();
+    let mut changes = agents.changes();
+    let mut model_lists = agents.watch_models();
     loop {
         tokio::select! {
             Some(change) = changes.next() => match change {
@@ -538,8 +533,8 @@ mod tests {
     #[test]
     fn a_named_row_move_is_sent_as_the_move_it_is() {
         let state = State::default();
-        state.select(Some("an-agent"));
         let mut moves = state.moves.subscribe();
+        state.select(Some("an-agent"));
         assert_eq!(
             moves.try_recv(),
             Ok(ConversationMove::Whole),

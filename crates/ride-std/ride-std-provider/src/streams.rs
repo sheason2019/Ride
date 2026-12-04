@@ -16,8 +16,10 @@ use crate::ride::std_provider::provider::{
     ProviderStreamFailure, ProviderStreamRequest,
 };
 use crate::ride::std_provider::types::{FinishReason, PromptDelta};
+use futures::task::AtomicWaker;
 use futures::{FutureExt, StreamExt};
 use serde::de::DeserializeOwned;
+use std::task::Poll;
 
 use crate::http::HttpSseRequest;
 use crate::protocol::{Protocol, ToolCalls};
@@ -47,24 +49,38 @@ fn typed_request<T: DeserializeOwned>(ctx: &Context) -> Result<T, String> {
 /// notify that lands with no waiter registered is never lost.
 struct CancelFlag {
     cancelled: AtomicBool,
-    notify: tokio::sync::Notify,
+    waker: AtomicWaker,
 }
 
 impl CancelFlag {
     fn new() -> Self {
         Self {
             cancelled: AtomicBool::new(false),
-            notify: tokio::sync::Notify::new(),
+            waker: AtomicWaker::new(),
         }
     }
 
     fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
-        self.notify.notify_waiters();
+        self.waker.wake();
     }
 
     fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn cancelled(&self) -> impl std::future::Future<Output = ()> + '_ {
+        std::future::poll_fn(|cx| {
+            if self.is_cancelled() {
+                return Poll::Ready(());
+            }
+            self.waker.register(cx.waker());
+            if self.is_cancelled() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
     }
 }
 
@@ -206,7 +222,7 @@ async fn pump_frames(
         if flag.is_cancelled() {
             return Err(());
         }
-        let notified = flag.notify.notified().fuse();
+        let notified = flag.cancelled().fuse();
         futures::pin_mut!(notified);
         futures::select_biased! {
             frame = sse.next().fuse() => match frame {
@@ -300,8 +316,25 @@ async fn onion_pass(
         refused(request, ProviderError::Refused(message)).await;
         return None;
     }
-    let patched = ctx.get_value(RESPONSE)?;
-    let patched: ProviderHttpRequest = serde_json::from_slice(&patched).ok()?;
+    let Some(patched) = ctx.get_value(RESPONSE) else {
+        refused(
+            request,
+            ProviderError::Internal("provider-request interceptor produced no response".into()),
+        )
+        .await;
+        return None;
+    };
+    let patched: ProviderHttpRequest = match serde_json::from_slice(&patched) {
+        Ok(patched) => patched,
+        Err(err) => {
+            refused(
+                request,
+                ProviderError::Internal(format!("invalid provider-request response: {err}")),
+            )
+            .await;
+            return None;
+        }
+    };
     Some((patched.url, patched.headers, patched.body_json.into_bytes()))
 }
 

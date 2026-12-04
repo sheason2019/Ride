@@ -14,6 +14,10 @@ mod stream;
 use crate::channels::{ClientReply, ClientRequest};
 use crate::wire::Failure;
 
+pub(crate) fn has_selected() -> bool {
+    replica::selected().is_some()
+}
+
 /// What the client side answers one request with: the request's own reply, or
 /// the refusal that stopped it.
 pub(crate) async fn handle(request: ClientRequest) -> Result<ClientReply, Failure> {
@@ -47,21 +51,7 @@ pub(crate) async fn handle(request: ClientRequest) -> Result<ClientReply, Failur
                 row_count: Some(replica.row_len()),
                 inbox: Some(replica.inbox()),
                 status: replica.status(),
-                config: Some(replica.view().config()),
-                ..Default::default()
-            })
-        }
-        ClientRequest::LiveStamp { agent_id } => {
-            let replica = replica::of(&agent_id)?;
-            Ok(ClientReply {
                 stamp: Some(replica.live_stamp()),
-                ..Default::default()
-            })
-        }
-        ClientRequest::Inbox { agent_id } => {
-            let replica = replica::of(&agent_id)?;
-            Ok(ClientReply {
-                inbox: Some(replica.inbox()),
                 ..Default::default()
             })
         }

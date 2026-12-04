@@ -179,59 +179,6 @@ pub(crate) async fn search_history(
     Ok(entries_of(&reply))
 }
 
-/// One extension namespace's value, as JSON text.
-pub(crate) async fn ext_get(agent_id: &str, namespace: &str) -> Result<Option<String>, RideError> {
-    let reply = call(
-        SERVER,
-        &json!({
-            "op": "ext_state",
-            "ext": "get",
-            "agent_id": agent_id,
-            "namespace": namespace,
-        }),
-    )
-    .await?;
-    Ok(reply
-        .get("value_json")
-        .and_then(Value::as_str)
-        .map(str::to_string))
-}
-
-/// Writes one extension namespace's value, landed before this returns.
-pub(crate) async fn ext_set(
-    agent_id: &str,
-    namespace: &str,
-    value_json: &str,
-) -> Result<(), RideError> {
-    call(
-        SERVER,
-        &json!({
-            "op": "ext_state",
-            "ext": "set",
-            "agent_id": agent_id,
-            "namespace": namespace,
-            "value_json": value_json,
-        }),
-    )
-    .await
-    .map(|_| ())
-}
-
-/// Removes one extension namespace, landed before this returns.
-pub(crate) async fn ext_delete(agent_id: &str, namespace: &str) -> Result<(), RideError> {
-    call(
-        SERVER,
-        &json!({
-            "op": "ext_state",
-            "ext": "delete",
-            "agent_id": agent_id,
-            "namespace": namespace,
-        }),
-    )
-    .await
-    .map(|_| ())
-}
-
 /// Compacts and flushes `agent_id`'s snapshot, answering where the file is.
 pub(crate) async fn snapshot_file(agent_id: &str) -> Result<String, RideError> {
     let reply = call(

@@ -11,27 +11,21 @@ pub mod agents;
 pub mod media;
 pub mod response;
 
-use crate::platform::wire::Failure;
-
-pub use crate::doc::status::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
+use crate::doc::wire::Failure;
 
 use crate::server::response::{ServeError, ServerResponse};
-pub mod bundles;
 use crate::workspace::Ride;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, RwLock};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-struct HostedDaemonState {
-    workspace: Arc<Ride>,
-}
+static STATE: LazyLock<RwLock<Option<Arc<Ride>>>> = LazyLock::new(|| RwLock::new(None));
 
-static STATE: LazyLock<RwLock<Option<Arc<HostedDaemonState>>>> =
-    LazyLock::new(|| RwLock::new(None));
-
-fn daemon_state() -> Result<Arc<HostedDaemonState>, Failure> {
+/// The workspace the controlled extension APIs act on. Exposed to the host
+/// module so a zero-permission bundle can read config and agent state without
+/// ever opening a file or a document itself.
+pub(crate) fn workspace() -> Result<Arc<Ride>, Failure> {
     STATE
         .read()
         .unwrap_or_else(|e| e.into_inner())
@@ -39,17 +33,10 @@ fn daemon_state() -> Result<Arc<HostedDaemonState>, Failure> {
         .ok_or_else(|| Failure::new("unavailable", "workspace not opened").with_status(503))
 }
 
-/// The workspace the controlled extension APIs act on. Exposed to the host
-/// module so a zero-permission bundle can read config and agent state without
-/// ever opening a file or a document itself.
-pub(crate) fn workspace() -> Result<Arc<Ride>, Failure> {
-    Ok(Arc::clone(&daemon_state()?.workspace))
-}
-
 /// The provider table this instance owns, as the agent module asks for it on a
 /// cold boot: the `providers` object out of `config.json`.
 pub(crate) async fn answer_providers() -> Result<Vec<u8>, String> {
-    let config = crate::platform::config::load_config().await?;
+    let config = crate::config_fs::load_config()?;
     let providers = serde_json::to_value(&config.providers).map_err(|err| err.to_string())?;
     serde_json::to_vec(&crate::agent_api::ProvidersResponse {
         providers: Some(providers),
@@ -79,7 +66,15 @@ pub async fn open_workspace() -> Result<(), Failure> {
         std::env::var("RIDE_HOME")
             .map_err(|err| Failure::new("internal", format!("RIDE_HOME: {err}")))?,
     );
-    open_workspace_inner(home).await
+    crate::config_fs::set_config_home(home);
+    let config = crate::config_fs::load_config().map_err(|err| Failure::new("internal", err))?;
+    let root = std::path::PathBuf::from("/bundle");
+    std::fs::create_dir_all(&root).map_err(|e| Failure::new("internal", e.to_string()))?;
+
+    let workspace =
+        Ride::open(&root, config).map_err(|e| Failure::new("internal", e.to_string()))?;
+    *STATE.write().unwrap_or_else(|e| e.into_inner()) = Some(workspace);
+    Ok(())
 }
 
 struct HttpRequest {
@@ -89,22 +84,13 @@ struct HttpRequest {
     body: Vec<u8>,
 }
 
-pub async fn serve_ws(
-    channel: &str,
-    _source: &str,
-    _value: &str,
-    _in_rx: UnboundedReceiver<String>,
-) -> Result<BoxStream<'static, String>, Failure> {
-    let state = daemon_state()?;
-
-    let text_stream = match channel {
-        "models" => agents::ws_models(state.workspace.clone()),
-        "agents" => agents::ws_changes(state.workspace.clone())
-            .await
-            .map_err(|err| err.failure())?,
-        _ => return Err(Failure::new("not_found", "not found").with_status(404)),
-    };
-    Ok(text_stream)
+async fn serve_ws(channel: &str) -> Result<BoxStream<'static, String>, Failure> {
+    let ride = workspace()?;
+    match channel {
+        "models" => Ok(agents::ws_models(ride)),
+        "agents" => agents::ws_changes(ride).await.map_err(|err| err.failure()),
+        _ => Err(Failure::new("not_found", "not found").with_status(404)),
+    }
 }
 
 /// Let the served state go: say goodbye on each stream this daemon holds so its
@@ -137,31 +123,10 @@ pub(crate) async fn retire() {
     drop(state);
 }
 
-async fn open_workspace_inner(home: std::path::PathBuf) -> Result<(), Failure> {
-    // The documents' persistence lives in the workspace and reads this
-    // component's clock directly, so no sleeper hook needs setting here.
-    crate::platform::config::set_config_home(home.clone());
-    // Read the config the disk holds: a missing file is a first boot and is
-    // created with a default; a broken one refuses this instance's init.
-    let config = crate::platform::config::load_config()
-        .await
-        .map_err(|err| Failure::new("internal", err.to_string()))?;
-    let root = std::path::PathBuf::from("/bundle");
-    std::fs::create_dir_all(&root).map_err(|e| Failure::new("internal", e.to_string()))?;
-
-    let workspace = Ride::open(&root, config)
-        .await
-        .map_err(|e| Failure::new("internal", e.to_string()))?;
-
-    *STATE.write().unwrap_or_else(|e| e.into_inner()) =
-        Some(Arc::new(HostedDaemonState { workspace }));
-    Ok(())
-}
-
 async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
     let body = req.body.clone();
-    let state = match daemon_state() {
-        Ok(s) => s,
+    let ws = match workspace() {
+        Ok(ws) => ws,
         Err(msg) => return ServerResponse::text(503, msg.message),
     };
 
@@ -192,7 +157,7 @@ async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
         return response::ext_http(response);
     }
 
-    let ws = &state.workspace;
+    let ws = &ws;
 
     let result: Result<ServerResponse, ServeError> = match (method, path) {
         ("GET", "/api/config") => Ok(agents::handle_get_config(ws)),
@@ -200,7 +165,10 @@ async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
         ("PATCH", "/api/config") => agents::handle_patch_config(ws, &body).await,
         ("POST", "/api/config/reload") => agents::handle_reload(ws).await,
         ("POST", "/api/agents") => agents::handle_create(ws, &body).await,
-        ("POST", "/api/bundles/import") => bundles::handle_import_bundle(ws, body).await,
+        ("POST", "/api/bundles/import") => crate::workspace::ride::bundle::import_bundle(ws, body)
+            .await
+            .map(|summary| ServerResponse::json(200, &summary))
+            .map_err(Into::into),
         _ => {
             if let Some(rest) = path.strip_prefix("/api/agents/") {
                 if let Some(id) = rest.strip_suffix("/self")
@@ -210,7 +178,10 @@ async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
                 } else if let Some(id) = rest.strip_suffix("/export")
                     && method == "GET"
                 {
-                    bundles::handle_export_agent(ws, &percent_decode(id)).await
+                    crate::workspace::ride::bundle::export_agent(ws, &percent_decode(id))
+                        .await
+                        .map(|bytes| ServerResponse::bytes(200, "application/zip", bytes))
+                        .map_err(Into::into)
                 } else if let Some(id) = rest.strip_suffix("/messages")
                     && method == "POST"
                 {
@@ -331,29 +302,20 @@ pub(crate) async fn take_frame(channel: &str, peer: &str, text: String) {
         }
         return;
     }
-    if channel == crate::platform::wire::RPC_CHANNEL {
+    if channel == crate::doc::wire::RPC_CHANNEL {
         let peer = peer.to_string();
         drop(wit_bindgen::rt::async_support::spawn_local(async move {
             answer_rpc(peer, text).await
         }));
         return;
     }
-    // A frame carrying a `type` is a write for the stream already serving this
-    // peer on this channel; it never opens a stream of its own.
-    if serde_json::from_str::<serde_json::Value>(&text)
-        .ok()
-        .is_some_and(|frame| frame.get("type").is_some())
-    {
-        PeerStream::write(channel, peer, text);
-    } else {
-        PeerStream::open(channel, peer.to_string(), text);
-    }
+    PeerStream::open(channel, peer.to_string());
 }
 
 /// Request/response over the `rpc` channel: the frame goes through the same
 /// handlers the HTTP gateway uses, and the answer goes back to the caller.
 async fn answer_rpc(peer: String, text: String) {
-    use crate::platform::wire::{RpcRequest, RpcResponse, decode_bytes, encode_bytes};
+    use crate::doc::wire::{RpcRequest, RpcResponse, decode_bytes, encode_bytes};
     let Ok(request) = serde_json::from_str::<RpcRequest>(&text) else {
         return;
     };
@@ -371,7 +333,7 @@ async fn answer_rpc(peer: String, text: String) {
         body: encode_bytes(&resp.body),
     };
     if let Ok(text) = serde_json::to_string(&frame) {
-        crate::network::emit(crate::platform::wire::RPC_CHANNEL, Some(&peer), text).await;
+        crate::network::emit(crate::doc::wire::RPC_CHANNEL, Some(&peer), text).await;
     }
 }
 
@@ -383,21 +345,14 @@ type StreamKey = (String, String);
 static STREAMS: LazyLock<RwLock<HashMap<StreamKey, Arc<PeerStream>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
-/// The stream one peer holds on one channel, written to whenever the peer
-/// sends on that channel.
+/// One server-push stream held by a peer on a channel (`models` or `agents`).
 struct PeerStream {
     key: StreamKey,
-    inbox: UnboundedSender<String>,
-    /// The task serving this stream, by its cancel handle. Dropping the map
-    /// entry drops what the map holds, but the serving task holds the stream
-    /// itself — only the handle ends a stream whose entry is gone, and with
-    /// it everything the stream was keeping: an attachment, a machine's link,
-    /// the calls that hang on both.
     abort: futures::future::AbortHandle,
 }
 
 impl PeerStream {
-    /// The stream `peer` holds on `channel`, when it is still alive.
+    #[cfg(test)]
     fn held(channel: &str, peer: &str) -> Option<Arc<PeerStream>> {
         STREAMS
             .read()
@@ -406,75 +361,36 @@ impl PeerStream {
             .cloned()
     }
 
-    /// Hand a write to the stream this peer holds: the client's half of the
-    /// conversation, applied by the daemon's stream.
-    fn write(channel: &str, peer: &str, text: String) {
-        if let Some(held) = Self::held(channel, peer) {
-            let _ = held.inbox.send(text);
-        }
-    }
-
-    /// Serve a subscription as this peer's stream — always a fresh one.
-    ///
-    /// A stream kept here may be an orphan whose reader is gone: its reader is
-    /// the client's link, and a link that dropped is only found when a frame
-    /// it writes fails to arrive, which a quiet conversation — or a quiet
-    /// listing — never gives it. A client that redials names what it holds
-    /// from the connection id it always uses, and serving the orphan swallows
-    /// that subscribe: nothing is applied, nothing opens in place of the
-    /// stream that stopped, and the client sits on a break that ended long
-    /// ago.
-    ///
-    /// So every subscribe replaces what was held, whatever the channel. That
-    /// is also what re-serves a stream whose content is a whole: a listing's
-    /// new stream answers with the full list again, a conversation's names
-    /// the version it holds and gets what it missed — both on the link the
-    /// peer reads now, which is what a stream kept from an earlier link
-    /// cannot do.
-    ///
-    /// `dispatch` needed no convincing: the stream is the machine's socket —
-    /// its link registration and every call the machine owes live inside it —
-    /// so serving a stale one strands the machine that just redialed.
-    fn open(channel: &str, peer: String, subscribe: String) {
+    fn replace(
+        channel: &str,
+        peer: String,
+    ) -> (Arc<PeerStream>, futures::future::AbortRegistration) {
         let key = (channel.to_string(), peer);
         let mut streams = STREAMS.write().unwrap_or_else(|e| e.into_inner());
-        // The stream that stops serving ends with the entry: the task holding
-        // it must hear the replacement, or it keeps what it holds — a
-        // machine's link registration, its owed calls — long after anything
-        // reads them.
         if let Some(old) = streams.remove(&key) {
             old.abort.abort();
         }
-        let (inbox, incoming) = unbounded_channel();
         let (abort, registration) = futures::future::AbortHandle::new_pair();
         let held = Arc::new(PeerStream {
             key: key.clone(),
-            inbox,
             abort,
         });
         streams.insert(key, held.clone());
-        drop(streams);
-        // An aborted serve resolves as cancelled and drops: the stream it
-        // held — an attachment, the calls hanging on it — ends with it.
-        drop(wit_bindgen::rt::async_support::spawn_local({
-            let held = Arc::clone(&held);
-            async move {
-                let _ =
-                    futures::future::Abortable::new(held.serve(subscribe, incoming), registration)
-                        .await;
-            }
+        (held, registration)
+    }
+
+    /// Serve a subscription as this peer's stream — always a fresh one.
+    fn open(channel: &str, peer: String) {
+        let (held, registration) = Self::replace(channel, peer);
+        drop(wit_bindgen::rt::async_support::spawn_local(async move {
+            let _ = futures::future::Abortable::new(held.serve(), registration).await;
         }));
     }
 
-    /// Serve `subscribe` to its end, writing each frame to this peer. A frame
-    /// the wire refuses means the peer is gone: stop rather than write into
-    /// nothing for the rest of the conversation.
-    async fn serve(self: Arc<Self>, subscribe: String, incoming: UnboundedReceiver<String>) {
+    async fn serve(self: Arc<Self>) {
         let (channel, peer) = &self.key;
-        let mut frames = match serve_ws(channel, peer, &subscribe, incoming).await {
+        let mut frames = match serve_ws(channel).await {
             Ok(frames) => frames,
-            // Nothing to serve an agent that is not there yet; a reader that
-            // waited hears why rather than watching the stream go quiet.
             Err(err) => {
                 if err.code != "unavailable"
                     && let Ok(text) = error_frame(err)
@@ -505,13 +421,10 @@ impl PeerStream {
         }
     }
 
-    /// A stream for a test to hold in the map: its task handle is a live pair
-    /// nobody polls, and `is_aborted` still says what took the entry.
     #[cfg(test)]
-    fn held_at(key: StreamKey, inbox: UnboundedSender<String>) -> Self {
+    fn held_at(key: StreamKey) -> Self {
         Self {
             key,
-            inbox,
             abort: futures::future::AbortHandle::new_pair().0,
         }
     }
@@ -530,31 +443,18 @@ fn error_frame(failure: Failure) -> Result<String, serde_json::Error> {
 mod tests {
     use super::*;
 
-    /// The goodbye for a peer takes every stream the peer holds — the
-    /// machine's `dispatch`, and each channel a client keeps — and takes them
-    /// for good: the task serving each is aborted, so what the tasks held (an
-    /// attachment, the machine's link, the calls owed on both) drops with
-    /// them. A peer on another link keeps what it holds: the goodbye names
-    /// the peer that left, and only that one.
-    ///
-    /// Acting on the goodbye is safe now that the hub only says it when the
-    /// peer's newest generation left — the news cannot land after the peer's
-    /// next link has subscribed, so ending these streams cannot strand it.
     #[test]
     fn a_dropped_link_ends_all_streams_a_peer_holds() {
         let mut streams = STREAMS.write().unwrap_or_else(|e| e.into_inner());
         let mut held = Vec::new();
-        for channel in ["dispatch", "rpc", "agents"] {
+        for channel in ["models", "agents"] {
             let key = (channel.to_string(), "machine@goodbye".to_string());
-            let (inbox, _incoming) = unbounded_channel();
-            let stream = Arc::new(PeerStream::held_at(key.clone(), inbox));
+            let stream = Arc::new(PeerStream::held_at(key.clone()));
             streams.insert(key, Arc::clone(&stream));
             held.push(stream);
         }
-        // A peer that did not leave holds its stream still.
-        let (kept_inbox, mut kept_incoming) = unbounded_channel();
-        let kept_key = ("rpc".to_string(), "machine@stays".to_string());
-        let kept = Arc::new(PeerStream::held_at(kept_key.clone(), kept_inbox));
+        let kept_key = ("models".to_string(), "machine@stays".to_string());
+        let kept = Arc::new(PeerStream::held_at(kept_key.clone()));
         streams.insert(kept_key.clone(), Arc::clone(&kept));
         drop(streams);
 
@@ -564,7 +464,7 @@ mod tests {
             String::new(),
         ));
 
-        for channel in ["dispatch", "rpc", "agents"] {
+        for channel in ["models", "agents"] {
             assert!(
                 PeerStream::held(channel, "machine@goodbye").is_none(),
                 "the goodbye takes the {channel} stream the peer held"
@@ -577,14 +477,8 @@ mod tests {
             );
         }
         assert!(
-            PeerStream::held("rpc", "machine@stays").is_some() && !kept.abort.is_aborted(),
+            PeerStream::held("models", "machine@stays").is_some() && !kept.abort.is_aborted(),
             "a peer the goodbye does not name keeps its stream"
-        );
-        PeerStream::write("rpc", "machine@stays", "a write".to_string());
-        assert_eq!(
-            kept_incoming.try_recv().ok().as_deref(),
-            Some("a write"),
-            "and what it holds is still written to"
         );
         STREAMS
             .write()
@@ -592,24 +486,17 @@ mod tests {
             .remove(&kept_key);
     }
 
-    /// A listing re-subscribed by the same peer is served by a new stream:
-    /// the one it held may be an orphan of a link that dropped — a listing
-    /// is quiet, so nobody notices for a long time — and the subscribe is
-    /// the newest word. The replacement also re-serves the whole: its stream
-    /// answers with the full list again, on the link the peer holds now,
-    /// which is what clears the client's view of the break.
     #[test]
     fn a_resubscribed_listing_replaces_the_stream_it_has() {
         let peer = "machine@list".to_string();
         let key = ("agents".to_string(), peer.clone());
-        let (old, mut old_incoming) = unbounded_channel();
-        let held = Arc::new(PeerStream::held_at(key.clone(), old));
+        let held = Arc::new(PeerStream::held_at(key.clone()));
         STREAMS
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(key.clone(), held.clone());
 
-        PeerStream::open("agents", peer.clone(), String::new());
+        let (_replacement, _reg) = PeerStream::replace("agents", peer.clone());
 
         let replaced = PeerStream::held("agents", &peer).expect("a stream is still held");
         assert!(
@@ -620,91 +507,9 @@ mod tests {
             held.abort.is_aborted(),
             "the stream the peer had stops serving when it is replaced"
         );
-        assert!(
-            replaced.inbox.send("a change".to_string()).is_ok(),
-            "the replacement is the stream written to"
-        );
-        assert_eq!(
-            old_incoming.try_recv().ok(),
-            None,
-            "the stream it had is not written to any more"
-        );
         STREAMS
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&key);
-    }
-}
-
-#[cfg(test)]
-mod dispatch_tests {
-    use super::*;
-
-    /// A machine re-subscribing dispatch replaces the stream that was held:
-    /// the stale one holds the link registration and the calls of a socket
-    /// that stopped, and serving it would strand the machine that redialed.
-    #[test]
-    fn a_resubscribed_dispatch_replaces_the_stream_that_was_held() {
-        let peer = "machine@redispatch".to_string();
-        let key = ("dispatch".to_string(), peer.clone());
-        let (old, mut old_incoming) = unbounded_channel();
-        let held = Arc::new(PeerStream::held_at(key.clone(), old));
-        STREAMS
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key.clone(), held.clone());
-
-        PeerStream::open("dispatch", peer.clone(), String::new());
-
-        let replaced = PeerStream::held("dispatch", &peer).expect("a stream is still held");
-        assert!(
-            !Arc::ptr_eq(&held, &replaced),
-            "the subscribe opened a stream of its own instead of being swallowed"
-        );
-        assert!(
-            held.abort.is_aborted(),
-            "the stream that was held stops serving when it is replaced"
-        );
-        assert_eq!(
-            old_incoming.try_recv().ok(),
-            None,
-            "the stream that was held is not written to any more"
-        );
-        STREAMS
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&key);
-    }
-
-    /// The goodbye ends the stream for good: the task serving it is aborted,
-    /// so what the task held — an attachment, the machine's link, the calls
-    /// owed on both — drops with it instead of hanging on a socket nobody
-    /// reads. Dropping the map entry alone cannot do that: the task holds the
-    /// stream itself.
-    #[test]
-    fn a_goodbye_aborts_the_dispatch_task_it_takes() {
-        let (inbox, _incoming) = unbounded_channel();
-        let key = ("dispatch".to_string(), "machine@abort".to_string());
-        let held = Arc::new(PeerStream::held_at(key.clone(), inbox));
-        STREAMS
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key, held.clone());
-        assert!(!held.abort.is_aborted());
-
-        futures::executor::block_on(take_frame(
-            crate::network::LINK_GONE,
-            "machine@abort",
-            String::new(),
-        ));
-
-        assert!(
-            held.abort.is_aborted(),
-            "the serving task hears the goodbye and ends"
-        );
-        assert!(
-            PeerStream::held("dispatch", "machine@abort").is_none(),
-            "the entry went with the stream"
-        );
     }
 }

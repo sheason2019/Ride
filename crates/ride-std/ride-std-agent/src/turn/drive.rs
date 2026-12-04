@@ -133,9 +133,9 @@ async fn drive(
 
     let entries = history_of(&session).context().await.unwrap_or_default();
     let ids = rendered_ids(&entries);
-    let resolve = configure.image_resolver();
-    let place = configure.image_placer_if_blind(data.places_images);
-    let messages = media::prepare_prompts(&entries, Some(&resolve), place.as_ref()).await;
+    let media = configure.host().media.clone();
+    let messages =
+        media::prepare_prompts(&entries, &media, configure.id(), !data.places_images).await;
 
     let request = RunRequest {
         run_id: run_id.clone(),
@@ -146,10 +146,8 @@ async fn drive(
         tools: data.tool_specs.clone(),
         compaction: data.compaction.clone(),
         vision: !data.places_images,
-        resolve,
-        place,
+        media,
         subagent: data.subagent,
-        tool_output_sink: Some(crate::onion::TOOL_OUTPUT.to_string()),
     };
     // The agent can be stopped, deleted or torn down while this driver was
     // awaiting the config and the images above: `stop` closes the session the
@@ -165,7 +163,7 @@ async fn drive(
     drop(wit_bindgen::rt::async_support::spawn_local(
         super::journal::fold_events((*host).clone(), ids, fold_items),
     ));
-    crate::onion::register_fold(host.agent_id.as_str(), folds.clone());
+    super::journal::register_fold(host.agent_id.as_str(), folds.clone());
     let outcome = crate::runner::run(request, folds.clone()).await;
     // Everything the loop emitted is in the document before anything is
     // settled on it — including a streamed tool increment that arrived during
@@ -173,7 +171,7 @@ async fn drive(
     let (done, waited) = tokio::sync::oneshot::channel();
     let _ = folds.send(FoldItem::Barrier(done));
     let _ = waited.await;
-    crate::onion::drop_fold(host.agent_id.as_str());
+    super::journal::drop_fold(host.agent_id.as_str());
     drop(folds);
     settle_outcome(&session, &configure, &events, outcome).await;
 }
@@ -190,6 +188,35 @@ fn settle_status(
     host.notify_status(status);
 }
 
+async fn finish_cancelled(
+    session: &Arc<std::sync::Mutex<session::Session>>,
+    configure: &Configure,
+    events: &broadcast::Sender<AgentRuntimeEvent>,
+) {
+    let hist = {
+        let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
+        s.set_run(None);
+        s.history.clone()
+    };
+    settle_cancelled(&hist).await;
+    settle_status(events, configure.host(), Status::Interrupted);
+}
+
+async fn finish_idle(
+    session: &Arc<std::sync::Mutex<session::Session>>,
+    configure: &Configure,
+    events: &broadcast::Sender<AgentRuntimeEvent>,
+) {
+    let more = {
+        let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
+        s.set_run(None);
+        s.has_queued()
+    };
+    if more {
+        spawn_drive(session.clone(), configure.clone(), events.clone());
+    }
+}
+
 async fn settle_outcome(
     session: &Arc<std::sync::Mutex<session::Session>>,
     configure: &Configure,
@@ -197,39 +224,18 @@ async fn settle_outcome(
     outcome: RunOutcome,
 ) {
     match outcome {
-        RunOutcome::Cancelled => {
-            let hist = {
-                let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
-                s.set_run(None);
-                s.history.clone()
-            };
-            settle_cancelled(&hist).await;
-            settle_status(events, configure.host(), Status::Interrupted);
-        }
-        RunOutcome::Detached => {
-            settle_detached(session, configure).await;
-        }
+        RunOutcome::Cancelled => finish_cancelled(session, configure, events).await,
+        RunOutcome::Detached => settle_detached(session, configure).await,
         RunOutcome::Failed(error) => {
             settle_failed(session, configure, events, error).await;
         }
-        RunOutcome::Completed(_) => {
-            let hist = {
-                let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
-                s.set_run(None);
-                s.history.clone()
-            };
+        RunOutcome::Completed => {
+            let hist = history_of(session);
             let _ = hist.set_state(&Status::Idle).await;
             let _ = hist.reset_recovery_attempts().await;
             hist.persisted().await;
             settle_status(events, configure.host(), Status::Idle);
-            // Another turn may have queued behind this one while it ran.
-            let more = session
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .has_queued();
-            if more {
-                spawn_drive(session.clone(), configure.clone(), events.clone());
-            }
+            finish_idle(session, configure, events).await;
         }
     }
 }
@@ -312,7 +318,7 @@ async fn compact_history(
     hist.persisted().await;
     settle_status(events, configure.host(), Status::Compacting);
 
-    let (request, ids) = compact_request(configure, run_id, data, &entries, false).await;
+    let (request, ids) = compact_request(configure, run_id, data, &entries).await;
     match crate::compact::compact(request).await {
         Ok(Fold {
             summary,
@@ -337,14 +343,7 @@ async fn compact_history(
             .await;
         }
         Err(crate::compact::Stopped::Cancelled) => {
-            // A person stopped the compaction: settle the interruption.
-            let hist = {
-                let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
-                s.set_run(None);
-                s.history.clone()
-            };
-            settle_cancelled(&hist).await;
-            settle_status(events, configure.host(), Status::Interrupted);
+            finish_cancelled(session, configure, events).await;
         }
         Err(crate::compact::Stopped::Detached) => {
             settle_detached(session, configure).await;
@@ -369,14 +368,7 @@ async fn settle_nothing_to_compact(
     let _ = hist.set_state(&Status::Idle).await;
     hist.persisted().await;
     settle_status(events, configure.host(), Status::Idle);
-    let more = {
-        let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
-        s.set_run(None);
-        s.has_queued()
-    };
-    if more {
-        spawn_drive(session.clone(), configure.clone(), events.clone());
-    }
+    finish_idle(session, configure, events).await;
 }
 
 /// The id of every entry that rendered, in the order the run reads its
@@ -398,12 +390,15 @@ async fn compact_request(
     run_id: &str,
     data: &super::AgentConfigData,
     entries: &[Entry],
-    whole: bool,
 ) -> (CompactRequest, Vec<Uuid>) {
     let ids = rendered_ids(entries);
-    let resolve = configure.image_resolver();
-    let place = configure.image_placer_if_blind(data.places_images);
-    let prompts = media::prepare_prompts(entries, Some(&resolve), place.as_ref()).await;
+    let prompts = media::prepare_prompts(
+        entries,
+        &configure.host().media,
+        configure.id(),
+        !data.places_images,
+    )
+    .await;
     let mut model = data.model.clone();
     model.effort = data.compaction.effort;
     (
@@ -414,7 +409,7 @@ async fn compact_request(
             provider: data.provider.clone(),
             model,
             prompts,
-            whole,
+            whole: false,
             answer_due: false,
             tools: data.tool_specs.clone(),
             instructions: data.compaction.instructions.clone(),
@@ -465,14 +460,7 @@ async fn settle_compacted(
     configure.host().clear_context();
     settle_status(events, configure.host(), Status::Idle);
     // A turn that arrived while folding is already in the queue.
-    let more = {
-        let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
-        s.set_run(None);
-        s.has_queued()
-    };
-    if more {
-        spawn_drive(session.clone(), configure.clone(), events.clone());
-    }
+    finish_idle(session, configure, events).await;
 }
 
 async fn settle_failed(

@@ -4,15 +4,16 @@
 mod tools_bash;
 mod tools_files;
 
-use crate::ride::std_provider::types::{Base64Image, ContentBlock, ImageSource};
-use crate::tools_contract::{Answer, Tool, ToolEvent, TypedTool};
-use futures::stream::{self, BoxStream, StreamExt};
+use crate::ride::std_provider::types::{Base64Image, ContentBlock, ImageSource, ToolSpec};
+use crate::ride::std_workspace::ext::{ToolExecuteRequest, ToolExecuteResponse};
+use schemars::JsonSchema;
+use schemars::generate::SchemaSettings;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use tools_bash::BashInput;
 use tools_files::{
-    EditInput, FileError, GlobInput, GrepInput, ImagePayload, ReadInput, ReadOutcome, WriteInput,
+    EditInput, GlobInput, GrepInput, ImagePayload, ReadInput, ReadOutcome, WriteInput,
 };
 
 /// A host path as this guest names it, under `/host`.
@@ -26,10 +27,14 @@ fn host_fs_path(path: &Path) -> PathBuf {
 const TEXT_ONLY_IMAGE_NOTE: &str =
     "this model has no image input; inspect the file with shell tools (e.g. `file`, OCR) instead";
 
-/// A tool that answers once, with no output before.
-fn once<'a>(answer: impl Future<Output = Answer> + Send + 'a) -> BoxStream<'a, ToolEvent> {
-    stream::once(async move { ToolEvent::Done(answer.await) }).boxed()
-}
+const BASH_DESC: &str = "在 `machine` 指定的机器与目录下运行一条 shell 命令（Unix 上为 sh，Windows 上为 PowerShell）。`timeout_ms` 默认 10000，最大 300000。";
+const READ_DESC: &str = "读取文件。相对路径基于 `machine` 里的目录。文本文件返回带行号的文本行（`LINE|TEXT`），从 `offset` 指定的行开始（从 1 计数，默认 1），最多 `limit` 行（默认 500，最大 2000）；内容被截断时会带上 `[N lines before]` / `[N lines after]` 标记。图片（png/jpeg/gif/webp，最大 4MB）会作为可查看的图片返回。";
+const WRITE_DESC: &str =
+    "创建或覆盖一个文本文件（会自动创建父目录）。相对路径基于 `machine` 里的目录。";
+const EDIT_DESC: &str = "替换文件中的一段精确字符串。相对路径基于 `machine` 里的目录。`old_string` 必须唯一匹配，除非 `replace_all: true`。";
+const GREP_DESC: &str = "在 `path`（默认 `machine` 里的目录）下的文件中做正则搜索。`output_mode`：`content` | `files_with_matches` | `count`。";
+const GLOB_DESC: &str =
+    "在 `path`（默认 `machine` 里的目录）下查找匹配 glob 模式的文件（例如 `**/*.rs`）。";
 
 fn text(text: String) -> Vec<ContentBlock> {
     vec![ContentBlock::Text(text)]
@@ -46,29 +51,35 @@ fn whole(pending: &mut Vec<u8>) -> String {
     text
 }
 
-/// The outcome serialized as JSON.
-fn json_answer(outcome: impl Serialize) -> Answer {
-    Ok(text(serde_json::to_string(&outcome)?))
+fn json_answer(outcome: impl Serialize) -> Result<Vec<ContentBlock>, String> {
+    serde_json::to_string(&outcome)
+        .map(text)
+        .map_err(|err| err.to_string())
 }
 
-async fn blocking<T: Send + 'static>(
-    call: impl FnOnce() -> Result<T, FileError> + Send + 'static,
-) -> Result<T, Box<dyn std::error::Error + Send + Sync>> {
-    Ok(call()?)
+fn schema_spec<T: JsonSchema>(name: &str, description: &str) -> ToolSpec {
+    let root = SchemaSettings::draft07()
+        .with(|settings| settings.inline_subschemas = true)
+        .into_generator()
+        .into_root_schema_for::<T>();
+    ToolSpec {
+        name: name.into(),
+        description: description.into(),
+        input_schema_json: serde_json::to_string(&root).unwrap_or_else(|_| "{}".into()),
+        display: None,
+    }
 }
 
-/// The six tools, made for this call's model and directory.
-pub fn tools(vision: bool, cwd: Option<std::path::PathBuf>) -> Vec<Box<dyn Tool>> {
+/// The six tools' specs as the catalog offers them, before the machine URL is
+/// placed in each.
+pub fn specs() -> Vec<ToolSpec> {
     vec![
-        Box::new(Bash { cwd: cwd.clone() }),
-        Box::new(Read {
-            vision,
-            cwd: cwd.clone(),
-        }),
-        Box::new(Write { cwd: cwd.clone() }),
-        Box::new(Edit { cwd: cwd.clone() }),
-        Box::new(Grep { cwd: cwd.clone() }),
-        Box::new(Glob { cwd }),
+        schema_spec::<BashInput>("bash", BASH_DESC),
+        schema_spec::<ReadInput>("read", READ_DESC),
+        schema_spec::<WriteInput>("write", WRITE_DESC),
+        schema_spec::<EditInput>("edit", EDIT_DESC),
+        schema_spec::<GrepInput>("grep", GREP_DESC),
+        schema_spec::<GlobInput>("glob", GLOB_DESC),
     ]
 }
 
@@ -82,158 +93,93 @@ pub struct ImageOutcome {
     pub note: Option<String>,
 }
 
-struct Bash {
-    /// Where a server-side command starts; a client-dispatched one keeps its
-    /// own directory.
-    cwd: Option<std::path::PathBuf>,
+fn parse_input<T: DeserializeOwned>(name: &str, raw: &str) -> Result<T, String> {
+    let value: serde_json::Value = serde_json::from_str(raw).unwrap_or(serde_json::Value::Null);
+    serde_json::from_value(value)
+        .map_err(|err| format!("参数格式错误，工具 `{name}` 没有执行：{err}\n请修正后重新调用。"))
 }
 
-impl TypedTool for Bash {
-    const NAME: &'static str = "bash";
-    const DESCRIPTION: &'static str = "在 `machine` 指定的机器与目录下运行一条 shell 命令（Unix 上为 sh，Windows 上为 PowerShell）。`timeout_ms` 默认 10000，最大 300000。";
-    type Input = BashInput;
-
-    /// Streams the command's output, then answers with the whole outcome. A
-    /// command that failed answers with it as its failure.
-    fn execute(&self, input: BashInput) -> BoxStream<'_, ToolEvent> {
-        tools_bash::execute(self.cwd.clone(), input)
-    }
+fn resolve_host(cwd: Option<&Path>, raw: &str) -> Result<PathBuf, String> {
+    let fs_cwd = cwd.map(host_fs_path);
+    let mapped = host_fs_path(Path::new(raw));
+    tools_files::resolve(fs_cwd.as_deref(), &mapped.to_string_lossy())
+        .map_err(|err| err.to_string())
 }
 
-/// `read`: a page of a text file, cut by [`tools_files::read`] at whole lines, so it
-/// is not cut again here; or an image, answered with where it is and how
-/// big — never its pixels. The model's input stays text: a picture is for
-/// the answer to show, not for the model to hold.
-struct Read {
-    vision: bool,
-    cwd: Option<std::path::PathBuf>,
-}
-
-impl TypedTool for Read {
-    const NAME: &'static str = "read";
-    const DESCRIPTION: &'static str = "读取文件。相对路径基于 `machine` 里的目录。文本文件返回带行号的文本行（`LINE|TEXT`），从 `offset` 指定的行开始（从 1 计数，默认 1），最多 `limit` 行（默认 500，最大 2000）；内容被截断时会带上 `[N lines before]` / `[N lines after]` 标记。图片（png/jpeg/gif/webp，最大 4MB）会作为可查看的图片返回。";
-    type Input = ReadInput;
-
-    fn execute(&self, input: ReadInput) -> BoxStream<'_, ToolEvent> {
-        let cwd = self.cwd.as_deref().map(host_fs_path);
-        once(async move {
-            let mut input = input;
-            let resolved = tools_files::resolve(cwd.as_deref(), &input.path)?;
-            let path = tools_files::unmap_host_path(&resolved)
-                .display()
-                .to_string();
-            input.path = host_fs_path(&resolved).display().to_string();
-            let ImagePayload { media_type, data } =
-                match blocking(move || tools_files::read(&input)).await? {
-                    ReadOutcome::Text(page) => return Ok(text(page.to_string())),
-                    ReadOutcome::Image(image) => image,
-                };
-            let outcome = ImageOutcome {
-                path,
-                media_type: media_type.clone(),
-                bytes: data.len() * 3 / 4,
-                note: (!self.vision).then(|| TEXT_ONLY_IMAGE_NOTE.to_string()),
-            };
-            let mut answer = text(serde_json::to_string(&outcome)?);
-            if self.vision {
-                answer.push(ContentBlock::Image(ImageSource::Base64(Base64Image {
-                    media_type,
-                    data,
-                })));
+pub async fn execute(request: ToolExecuteRequest, cwd: Option<PathBuf>) -> ToolExecuteResponse {
+    let answer = match request.tool_name.as_str() {
+        "bash" => match parse_input::<BashInput>("bash", &request.arguments_json) {
+            Ok(input) => {
+                tools_bash::execute(
+                    cwd,
+                    input,
+                    &request.agent_id,
+                    &request.call_id,
+                    request.output_sink.as_deref(),
+                )
+                .await
             }
-            Ok(answer)
-        })
+            Err(err) => Err(err),
+        },
+        "read" => run_read(request.vision, cwd.as_deref(), &request.arguments_json),
+        "write" => parse_input::<WriteInput>("write", &request.arguments_json).and_then(|mut i| {
+            i.path = resolve_host(cwd.as_deref(), &i.path)?.display().to_string();
+            tools_files::write(&i)
+                .map_err(|e| e.to_string())
+                .and_then(json_answer)
+        }),
+        "edit" => parse_input::<EditInput>("edit", &request.arguments_json).and_then(|mut i| {
+            i.path = resolve_host(cwd.as_deref(), &i.path)?.display().to_string();
+            tools_files::edit(&i)
+                .map_err(|e| e.to_string())
+                .and_then(json_answer)
+        }),
+        "grep" => parse_input::<GrepInput>("grep", &request.arguments_json).and_then(|mut i| {
+            let root = i.path.as_deref().unwrap_or(".");
+            i.path = Some(resolve_host(cwd.as_deref(), root)?.display().to_string());
+            tools_files::grep(&i)
+                .map_err(|e| e.to_string())
+                .and_then(json_answer)
+        }),
+        "glob" => parse_input::<GlobInput>("glob", &request.arguments_json).and_then(|mut i| {
+            let root = i.path.as_deref().unwrap_or(".");
+            i.path = Some(resolve_host(cwd.as_deref(), root)?.display().to_string());
+            tools_files::glob(&i)
+                .map_err(|e| e.to_string())
+                .and_then(json_answer)
+        }),
+        other => Err(format!("this machine has no tool `{other}`")),
+    };
+    crate::answered(answer)
+}
+
+fn run_read(vision: bool, cwd: Option<&Path>, raw: &str) -> Result<Vec<ContentBlock>, String> {
+    let mut input: ReadInput = parse_input("read", raw)?;
+    let resolved = resolve_host(cwd, &input.path)?;
+    let path = tools_files::unmap_host_path(&resolved)
+        .display()
+        .to_string();
+    input.path = resolved.display().to_string();
+    let ImagePayload {
+        media_type,
+        data,
+        bytes,
+    } = match tools_files::read(&input).map_err(|e| e.to_string())? {
+        ReadOutcome::Text(page) => return Ok(text(page.to_string())),
+        ReadOutcome::Image(image) => image,
+    };
+    let outcome = ImageOutcome {
+        path,
+        media_type: media_type.clone(),
+        bytes,
+        note: (!vision).then(|| TEXT_ONLY_IMAGE_NOTE.to_string()),
+    };
+    let mut answer = json_answer(&outcome)?;
+    if vision {
+        answer.push(ContentBlock::Image(ImageSource::Base64(Base64Image {
+            media_type,
+            data,
+        })));
     }
-}
-
-struct Write {
-    cwd: Option<std::path::PathBuf>,
-}
-
-impl TypedTool for Write {
-    const NAME: &'static str = "write";
-    const DESCRIPTION: &'static str =
-        "创建或覆盖一个文本文件（会自动创建父目录）。相对路径基于 `machine` 里的目录。";
-    type Input = WriteInput;
-
-    fn execute(&self, input: WriteInput) -> BoxStream<'_, ToolEvent> {
-        let cwd = self.cwd.as_deref().map(host_fs_path);
-        once(async move {
-            let mut input = input;
-            input.path = host_fs_path(&tools_files::resolve(cwd.as_deref(), &input.path)?)
-                .display()
-                .to_string();
-            json_answer(blocking(move || tools_files::write(&input)).await?)
-        })
-    }
-}
-
-struct Edit {
-    cwd: Option<std::path::PathBuf>,
-}
-
-impl TypedTool for Edit {
-    const NAME: &'static str = "edit";
-    const DESCRIPTION: &'static str = "替换文件中的一段精确字符串。相对路径基于 `machine` 里的目录。`old_string` 必须唯一匹配，除非 `replace_all: true`。";
-    type Input = EditInput;
-
-    fn execute(&self, input: EditInput) -> BoxStream<'_, ToolEvent> {
-        let cwd = self.cwd.as_deref().map(host_fs_path);
-        once(async move {
-            let mut input = input;
-            input.path = host_fs_path(&tools_files::resolve(cwd.as_deref(), &input.path)?)
-                .display()
-                .to_string();
-            json_answer(blocking(move || tools_files::edit(&input)).await?)
-        })
-    }
-}
-
-struct Grep {
-    cwd: Option<std::path::PathBuf>,
-}
-
-impl TypedTool for Grep {
-    const NAME: &'static str = "grep";
-    const DESCRIPTION: &'static str = "在 `path`（默认 `machine` 里的目录）下的文件中做正则搜索。`output_mode`：`content` | `files_with_matches` | `count`。";
-    type Input = GrepInput;
-
-    fn execute(&self, input: GrepInput) -> BoxStream<'_, ToolEvent> {
-        let cwd = self.cwd.as_deref().map(host_fs_path);
-        once(async move {
-            let mut input = input;
-            let root = input.path.as_deref().unwrap_or(".");
-            input.path = Some(
-                host_fs_path(&tools_files::resolve(cwd.as_deref(), root)?)
-                    .display()
-                    .to_string(),
-            );
-            json_answer(blocking(move || tools_files::grep(&input)).await?)
-        })
-    }
-}
-
-struct Glob {
-    cwd: Option<std::path::PathBuf>,
-}
-
-impl TypedTool for Glob {
-    const NAME: &'static str = "glob";
-    const DESCRIPTION: &'static str =
-        "在 `path`（默认 `machine` 里的目录）下查找匹配 glob 模式的文件（例如 `**/*.rs`）。";
-    type Input = GlobInput;
-
-    fn execute(&self, input: GlobInput) -> BoxStream<'_, ToolEvent> {
-        let cwd = self.cwd.as_deref().map(host_fs_path);
-        once(async move {
-            let mut input = input;
-            let root = input.path.as_deref().unwrap_or(".");
-            input.path = Some(
-                host_fs_path(&tools_files::resolve(cwd.as_deref(), root)?)
-                    .display()
-                    .to_string(),
-            );
-            json_answer(blocking(move || tools_files::glob(&input)).await?)
-        })
-    }
+    Ok(answer)
 }

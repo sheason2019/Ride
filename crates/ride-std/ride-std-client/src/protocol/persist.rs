@@ -125,11 +125,6 @@ pub(crate) enum ClientRequest {
     Snapshot {
         agent_id: String,
     },
-    /// What the live state beside the rows comes to, stamped so a screen can
-    /// tell a token that moved nothing from a state that did.
-    LiveStamp {
-        agent_id: String,
-    },
     /// Forget this agent's cached copy on disk.
     Forget {
         agent_id: String,
@@ -166,6 +161,7 @@ pub(crate) enum PersistEvent {
         whole: bool,
         listing: Option<usize>,
         changed: Vec<usize>,
+        live_stamp: String,
     },
     /// A stream broke: what a screen shows on its error line.
     SyncFailed { agent_id: String, failure: Failure },
@@ -215,6 +211,13 @@ async fn ready() -> Result<(), ApiError> {
 /// One request on the client channel: its bytes under `request`, its answer
 /// read back from `response`, and a refusal decoded into the failure it names.
 async fn ask(request: &ClientRequest) -> Result<ClientReply, ApiError> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum ReplyOrError {
+        Error { error: Failure },
+        Reply(ClientReply),
+    }
+
     let frame = serde_json::to_vec(request)?;
     let ctx = crate::ride::kernel::ride_network_host::Context::new();
     ctx.set_value("request", &frame);
@@ -224,10 +227,8 @@ async fn ask(request: &ClientRequest) -> Result<ClientReply, ApiError> {
     let raw = ctx
         .get_value("response")
         .ok_or_else(|| ApiError::Other("nothing answered on the persistence channel".into()))?;
-    let value: serde_json::Value = serde_json::from_slice(&raw)?;
-    if let Some(refusal) = value.get("error") {
-        let failure: Failure = serde_json::from_value(refusal.clone())?;
-        return Err(ApiError::from(failure));
+    match serde_json::from_slice::<ReplyOrError>(&raw)? {
+        ReplyOrError::Error { error } => Err(ApiError::from(error)),
+        ReplyOrError::Reply(reply) => Ok(reply),
     }
-    Ok(serde_json::from_value(value)?)
 }

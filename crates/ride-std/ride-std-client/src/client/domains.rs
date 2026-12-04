@@ -8,7 +8,7 @@ use crate::client::session::SseStream;
 use crate::protocol::config::{RideConfig, RideConfigPatch, SettingsFile};
 use crate::protocol::persist::InboxEntry;
 use crate::protocol::types_ext::Extra;
-use crate::protocol::wire::{Kept, content_path, media_route};
+use crate::protocol::wire::{content_path, media_route};
 use crate::ride::std_provider::types::{ContentBlock, ImageSource};
 use crate::view::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
 use base64::Engine;
@@ -108,28 +108,28 @@ impl Agents {
         Ok(())
     }
 
-    pub async fn set_model(&self, agent_id: &str, model: &str) -> Result<AgentInfo, ApiError> {
-        self.session
+    pub async fn set_model(&self, agent_id: &str, model: &str) -> Result<(), ApiError> {
+        let _: serde::de::IgnoredAny = self
+            .session
             .send(
                 "PATCH",
                 &format!("/api/agents/{agent_id}"),
                 &serde_json::json!({ "model": model }),
             )
-            .await
+            .await?;
+        Ok(())
     }
 
-    pub async fn set_effort(
-        &self,
-        agent_id: &str,
-        effort: Option<&str>,
-    ) -> Result<AgentInfo, ApiError> {
-        self.session
+    pub async fn set_effort(&self, agent_id: &str, effort: Option<&str>) -> Result<(), ApiError> {
+        let _: serde::de::IgnoredAny = self
+            .session
             .send(
                 "PATCH",
                 &format!("/api/agents/{agent_id}"),
                 &serde_json::json!({ "effort": effort }),
             )
-            .await
+            .await?;
+        Ok(())
     }
 
     pub fn changes(&self) -> SseStream<AgentChange> {
@@ -165,19 +165,8 @@ impl Agents {
     pub async fn reload(&self) -> Result<Vec<ModelEntry>, ApiError> {
         self.session.send("POST", "/api/config/reload", &()).await
     }
-}
 
-#[derive(Debug, Clone)]
-pub struct Bundles {
-    session: Arc<Session>,
-}
-
-impl Bundles {
-    pub(crate) fn new(session: Arc<Session>) -> Self {
-        Self { session }
-    }
-
-    pub async fn import(&self, bytes: Vec<u8>) -> Result<ImportSummary, ApiError> {
+    pub async fn import_bundle(&self, bytes: Vec<u8>) -> Result<ImportSummary, ApiError> {
         self.session.post_bytes("/api/bundles/import", bytes).await
     }
 }
@@ -199,10 +188,7 @@ impl Media {
     pub async fn upload(&self, scope: &str, source: &std::path::Path) -> Result<String, ApiError> {
         let bytes = std::fs::read(source)
             .map_err(|err| ApiError::Other(format!("{}: {err}", source.display())))?;
-        let relative = content_path(&bytes);
-        let route = media_route(scope, &relative);
-        self.session.post_bytes::<Kept>(&route, bytes).await?;
-        Ok(format!("asset:{relative}"))
+        self.upload_bytes(scope, bytes).await
     }
 
     /// Stage bytes already in memory. A shell uses this instead of writing a
@@ -210,7 +196,7 @@ impl Media {
     pub async fn upload_bytes(&self, scope: &str, bytes: Vec<u8>) -> Result<String, ApiError> {
         let relative = content_path(&bytes);
         let route = media_route(scope, &relative);
-        self.session.post_bytes::<Kept>(&route, bytes).await?;
+        let _: serde::de::IgnoredAny = self.session.post_bytes(&route, bytes).await?;
         Ok(format!("asset:{relative}"))
     }
 
@@ -241,9 +227,7 @@ impl Media {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(image.data.as_bytes())
             .ok()?;
-        let relative = content_path(&bytes);
-        let route = media_route(scope, &relative);
-        self.session.post_bytes::<Kept>(&route, bytes).await.ok()?;
-        Some(ImageSource::Url(format!("asset:{relative}")))
+        let url = self.upload_bytes(scope, bytes).await.ok()?;
+        Some(ImageSource::Url(url))
     }
 }

@@ -50,9 +50,7 @@ async fn run_inner(
         tools,
         compaction,
         vision,
-        resolve,
-        place,
-        tool_output_sink,
+        media,
         subagent,
     } = request;
     // The fold runs on the other end of this channel: an event a reader has
@@ -62,12 +60,6 @@ async fn run_inner(
         let _ = events.send(FoldItem::Event(event));
     };
     let ai = super::ai::AiProvider::new(provider.clone());
-    let mut total_usage = Usage {
-        input_tokens: None,
-        output_tokens: None,
-        cache_read_tokens: None,
-        cache_write_tokens: None,
-    };
     // Folds of this run's own list: two at most, the second keeping no tail.
     let mut folds = 0;
 
@@ -92,12 +84,7 @@ async fn run_inner(
 
         let mut answer: Vec<ContentBlock> = Vec::new();
         let mut calls: Vec<ToolCall> = Vec::new();
-        let mut usage = Usage {
-            input_tokens: None,
-            output_tokens: None,
-            cache_read_tokens: None,
-            cache_write_tokens: None,
-        };
+        let mut usage = Usage::ZERO;
         let mut thinking_started = false;
         let mut thinking_ended = false;
         let mut started = false;
@@ -220,13 +207,12 @@ async fn run_inner(
                         | PromptDelta::ToolCallArgument(_)
                         | PromptDelta::Finish(_)
                 ) {
-                    emit(Event::Deltas(vec![delta.clone()]));
+                    emit(Event::Delta(delta.clone()));
                 }
                 delta.fold_into(&mut answer);
                 }
             }
         }
-        total_usage.merge(usage);
 
         if started {
             emit(Event::AssistantDone(Answer {
@@ -236,7 +222,7 @@ async fn run_inner(
         }
 
         if calls.is_empty() {
-            return RunOutcome::Completed(total_usage);
+            return RunOutcome::Completed;
         }
 
         // Persist every Writing record before any call starts. A `ToolDone`
@@ -253,21 +239,8 @@ async fn run_inner(
         }
         let calls = starts.into_iter().map(|call| {
             let session = agent_id.clone();
-            let output_sink = tool_output_sink.clone();
-            let resolve = resolve.clone();
-            let place = place.clone();
-            async move {
-                crate::network::call_tool(
-                    &resolve,
-                    place.as_ref(),
-                    call,
-                    vision,
-                    subagent,
-                    output_sink.as_deref(),
-                    &session,
-                )
-                .await
-            }
+            let media = media.clone();
+            async move { crate::network::call_tool(&media, call, vision, subagent, &session).await }
         });
         let mut running = Box::pin(futures::future::join_all(calls).fuse());
         let mut changed = Box::pin(cancel.changed().fuse());
@@ -413,12 +386,7 @@ mod tests {
     fn the_next_delta_of_another_kind_closes_the_thought() {
         let others = [
             PromptDelta::Text("answer".into()),
-            PromptDelta::Usage(Usage {
-                input_tokens: None,
-                output_tokens: None,
-                cache_read_tokens: None,
-                cache_write_tokens: None,
-            }),
+            PromptDelta::Usage(Usage::ZERO),
             PromptDelta::ToolCallStart(ToolCallStart {
                 id: "call".into(),
                 name: "bash".into(),
@@ -455,12 +423,7 @@ mod tests {
         let (mut started, mut ended) = (false, false);
         for delta in [
             PromptDelta::Text("answer".into()),
-            PromptDelta::Usage(Usage {
-                input_tokens: None,
-                output_tokens: None,
-                cache_read_tokens: None,
-                cache_write_tokens: None,
-            }),
+            PromptDelta::Usage(Usage::ZERO),
             PromptDelta::Finish(FinishReason::Stop),
         ] {
             assert_eq!(

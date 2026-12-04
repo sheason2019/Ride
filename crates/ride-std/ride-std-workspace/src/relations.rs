@@ -35,7 +35,7 @@ pub struct Relations {
 impl Relations {
     /// Loads the edges under `home`. A file that will not read is refused: a
     /// tree half understood would list a sub-agent as its own top-level agent.
-    pub async fn load(home: &Path) -> Result<Self, RideError> {
+    pub fn load(home: &Path) -> Result<Self, RideError> {
         let root = home.join("workspace");
         let path = root.join(RELATIONS);
         let held = match std::fs::read(&path) {
@@ -61,17 +61,6 @@ impl Relations {
         self.held.lock().await.get(child).cloned()
     }
 
-    /// The children of `parent`, in id order.
-    pub async fn children_of(&self, parent: &str) -> Vec<String> {
-        self.held
-            .lock()
-            .await
-            .iter()
-            .filter(|(_, held)| held.as_str() == parent)
-            .map(|(child, _)| child.clone())
-            .collect()
-    }
-
     /// Every edge, as a snapshot: what a listing reads once instead of once per
     /// agent.
     pub async fn edges(&self) -> BTreeMap<String, String> {
@@ -91,7 +80,7 @@ impl Relations {
                 held.remove(child);
             }
         }
-        write(&self.path, &held).await?;
+        write(&self.path, &held)?;
         *self.held.lock().await = held;
         Ok(())
     }
@@ -118,7 +107,7 @@ impl Relations {
         }
         let had_root = held.remove(root).is_some();
         if !taken.is_empty() || had_root {
-            write(&self.path, &held).await?;
+            write(&self.path, &held)?;
             *self.held.lock().await = held;
         }
         taken.reverse();
@@ -129,7 +118,7 @@ impl Relations {
 
 /// Replaces the file whole: a temporary name beside it, then a rename, so a
 /// crash leaves either the old tree or the new one.
-async fn write(path: &Path, parents: &BTreeMap<String, String>) -> Result<(), RideError> {
+fn write(path: &Path, parents: &BTreeMap<String, String>) -> Result<(), RideError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }

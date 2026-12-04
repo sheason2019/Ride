@@ -36,7 +36,6 @@
       "wasm": "ride_std_persist.wasm",
       "phase": "core",
       "emits": [
-        "ride:kernel/sys@0.1.0",
         "ride:kernel/ride-network-host@0.1.0"
       ],
       "accepts": [
@@ -46,6 +45,8 @@
       "listens": [
         "ride-std::persist::server",
         "ride-std::agent::event",
+        "ride-std::core::ext-state",
+        "ride-std::core::agent-ops",
         "agent-events",
         "link-gone"
       ]
@@ -72,9 +73,7 @@
         "ride-std::agent::changed",
         "ride-std::workspace::providers",
         "ride-std::workspace::sub-agent-finish",
-        "ride-std::core::ext-state",
         "ride-std::core::ext-config",
-        "ride-std::core::agent-ops",
         "ride-std::ext::tool-catalog",
         "ride-std::ext::tool-execute"
       ]
@@ -96,7 +95,8 @@
         "ride-std::agent::api",
         "ride-std::agent::provider-delta",
         "ride-std::persist::agent-home",
-        "ride-std::workspace::tool-output"
+        "ride-std::workspace::tool-output",
+        "ride-std::core::agent-ops"
       ]
     },
     {
@@ -105,7 +105,6 @@
       "wasm": "ride_std_persist.wasm",
       "phase": "core",
       "emits": [
-        "ride:kernel/sys@0.1.0",
         "ride:kernel/ride-network-host@0.1.0"
       ],
       "accepts": [
@@ -153,7 +152,10 @@
       "emits": [
         "ride:kernel/ride-network-host@0.1.0"
       ],
-      "accepts": [],
+      "accepts": [
+        "ride:kernel/ride-network-guest@0.1.0",
+        "ride:kernel/ride-module-guest@0.1.0"
+      ],
       "listens": [
         "ride-std::provider::stream",
         "ride-std::provider::cancel",

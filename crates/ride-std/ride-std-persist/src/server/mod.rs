@@ -8,16 +8,47 @@
 //! and an import is the one thing this side tells the workspace about without
 //! being asked — a stop or a compaction a screen decided.
 
-pub(crate) mod project;
 pub(crate) mod registry;
 pub(crate) mod sessions;
 mod stream;
 
-use crate::channels::{ExtStateRequest, ServerRead, ServerReply, ServerRequest};
+use crate::channels::{AgentEvent, ExtStateRequest, ServerRead, ServerReply, ServerRequest};
 use crate::wire::Failure;
 use std::path::PathBuf;
 
 pub(crate) use registry::{flush_all, open, opened, remove};
+
+/// Projects one domain event onto the daemon-side Loro document.
+pub(crate) fn project(event: AgentEvent) -> Result<(), String> {
+    let held = opened(event.agent_id()).map_err(|err| err.message)?;
+    let conversation = &held.conversation;
+    match event {
+        AgentEvent::EntryAppended { mut record, .. } => {
+            record.parent_id = conversation.last_id();
+            conversation.append(&record)
+        }
+        AgentEvent::EntryRewritten { record, .. } => conversation.rewrite(&record),
+        AgentEvent::DraftDelta { delta, .. } => conversation.draft_apply(&delta).map(|_| ()),
+        AgentEvent::ToolOutput { call_id, chunk, .. } => {
+            conversation.draft_output(&call_id, &chunk).map(|_| ())
+        }
+        AgentEvent::ThinkingMarked {
+            started_at,
+            ended_at,
+            ..
+        } => conversation
+            .draft_thinking(started_at, ended_at)
+            .map(|_| ()),
+        AgentEvent::DraftEnded { .. } => conversation.draft_end().map(|_| ()),
+        AgentEvent::StatusChanged { status, .. } => conversation.set_state(&status),
+        AgentEvent::ConfigChanged { model, effort, .. } => {
+            conversation.set_config(model.as_deref(), effort.as_deref())
+        }
+        AgentEvent::InboxQueued { entry, .. } => conversation.inbox_append(&entry),
+        AgentEvent::InboxRemoved { id, .. } => conversation.inbox_remove(&id).map(|_| ()),
+        AgentEvent::RecoveryReset { .. } => conversation.reset_recovery_attempts(),
+    }
+}
 
 /// The workspace's request, answered.
 pub(crate) async fn handle(request: ServerRequest) -> Result<ServerReply, Failure> {
@@ -54,7 +85,6 @@ pub(crate) async fn handle(request: ServerRequest) -> Result<ServerReply, Failur
             ..Default::default()
         }),
         ServerRequest::Read(read) => read_one(read).await,
-        ServerRequest::ExtState(ext) => ext_state(ext).await,
         ServerRequest::SnapshotFile { agent_id } => {
             let held = ensure_open(&agent_id).await?;
             // Nothing dirty means the debounced writer has nothing to do, and
@@ -163,7 +193,44 @@ async fn read_one(read: ServerRead) -> Result<ServerReply, Failure> {
     })
 }
 
-async fn ext_state(request: ExtStateRequest) -> Result<ServerReply, Failure> {
+pub(crate) async fn read_history_page(
+    agent_id: &str,
+    before: Option<uuid::Uuid>,
+    limit: u32,
+) -> Result<Vec<crate::types::Record>, Failure> {
+    ensure_open(agent_id)
+        .await?
+        .conversation
+        .page(before, limit)
+        .map_err(|err| Failure::new("unknown_record", err))
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct AuditEntry<'a> {
+    pub id: uuid::Uuid,
+    pub at: chrono::DateTime<chrono::Utc>,
+    pub body: &'a crate::types::Prompt,
+    pub usage: Option<crate::ride::std_provider::types::Usage>,
+    pub state: crate::types::State,
+    pub thinking_started_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub thinking_ended_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Converts a stored conversation record into the `Entry` wire shape expected by
+/// extensions calling `ReadHistoryPage` (`id`, `at`, `body`, grouped `usage`).
+pub(crate) fn audit_entry(record: &crate::types::Record) -> AuditEntry<'_> {
+    AuditEntry {
+        id: record.id,
+        at: record.created_at,
+        body: &record.prompt,
+        usage: record.usage(),
+        state: record.state,
+        thinking_started_at: record.thinking_started_at,
+        thinking_ended_at: record.thinking_ended_at,
+    }
+}
+
+pub(crate) async fn ext_state(request: ExtStateRequest) -> Result<Option<String>, Failure> {
     let corrupt = |err: String| Failure::new("corrupt", err);
     match request {
         ExtStateRequest::Get {
@@ -171,13 +238,10 @@ async fn ext_state(request: ExtStateRequest) -> Result<ServerReply, Failure> {
             namespace,
         } => {
             let held = ensure_open(&agent_id).await?;
-            Ok(ServerReply {
-                value_json: held
-                    .conversation
-                    .ext_get(&namespace)
-                    .map(|value| value.to_string()),
-                ..Default::default()
-            })
+            Ok(held
+                .conversation
+                .ext_get(&namespace)
+                .map(|value| value.to_string()))
         }
         ExtStateRequest::Set {
             agent_id,
@@ -195,7 +259,7 @@ async fn ext_state(request: ExtStateRequest) -> Result<ServerReply, Failure> {
                     .map_err(corrupt)?;
             }
             held.persister.persisted().await;
-            Ok(ServerReply::default())
+            Ok(None)
         }
         ExtStateRequest::Delete {
             agent_id,
@@ -204,7 +268,7 @@ async fn ext_state(request: ExtStateRequest) -> Result<ServerReply, Failure> {
             let held = ensure_open(&agent_id).await?;
             held.conversation.ext_delete(&namespace).map_err(corrupt)?;
             held.persister.persisted().await;
-            Ok(ServerReply::default())
+            Ok(None)
         }
     }
 }
@@ -259,4 +323,38 @@ pub(crate) async fn agent_events(
 /// reader reopens on the successor that serves the conversation.
 pub(crate) async fn goodbye_peer(peer: &str) {
     stream::goodbye(peer).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ride::std_provider::types::{ContentBlock, Prompt as CorePrompt, Role};
+    use crate::types::{Prompt, Record, State};
+
+    #[test]
+    fn audit_entry_matches_workspace_entry_wire_shape() {
+        let record = Record {
+            id: uuid::Uuid::from_u128(1),
+            parent_id: Some(uuid::Uuid::from_u128(0)),
+            created_at: chrono::Utc::now(),
+            prompt: Prompt::Provider(CorePrompt::new(
+                Role::User,
+                vec![ContentBlock::Text("hello".into())],
+            )),
+            input_tokens: Some(7),
+            output_tokens: Some(3),
+            cache_read_tokens: None,
+            cache_write_tokens: Some(1),
+            state: State::Done,
+            thinking_started_at: None,
+            thinking_ended_at: None,
+        };
+        let value = serde_json::to_value(audit_entry(&record)).expect("entry serializes");
+        assert_eq!(value["body"]["kind"], "provider");
+        assert_eq!(value["usage"]["input_tokens"], 7);
+        assert_eq!(value["usage"]["cache_write_tokens"], 1);
+        assert!(value.get("parent_id").is_none());
+        assert!(value.get("prompt").is_none());
+        assert!(value.get("created_at").is_none());
+    }
 }

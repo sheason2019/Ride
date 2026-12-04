@@ -3,7 +3,7 @@
 //! row stores, and the counters a stream merges.
 
 use crate::ride::std_provider::types::{
-    ContentBlock, Prompt, PromptDelta, Role, ToolCall, ToolDisplayStyle, ToolResult, Usage,
+    ContentBlock, Prompt, PromptDelta, Role, ToolCall, ToolResult, Usage,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -16,16 +16,17 @@ mod records {
     use super::*;
 
     impl Usage {
+        pub const ZERO: Self = Self {
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+        };
+
         /// Whether a stream reported nothing at all: what tells a round that never
         /// counted from one that counted zeroes.
         pub fn counted(&self) -> bool {
-            *self
-                != Usage {
-                    input_tokens: None,
-                    output_tokens: None,
-                    cache_read_tokens: None,
-                    cache_write_tokens: None,
-                }
+            *self != Self::ZERO
         }
 
         /// Folds one packet's count onto this round's, keeping the larger of the
@@ -103,12 +104,6 @@ mod records {
                 started_at: None,
                 ended_at: None,
             }
-        }
-    }
-
-    impl Default for ToolDisplayStyle {
-        fn default() -> Self {
-            Self::Code
         }
     }
 

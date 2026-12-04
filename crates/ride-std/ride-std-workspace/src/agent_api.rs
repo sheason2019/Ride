@@ -42,14 +42,18 @@ pub(crate) enum Request {
     List,
     Put {
         id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         model: Option<Option<String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         effort: Option<Option<String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         description: Option<Option<String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         avatar: Option<Option<String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         avatar_data_url: Option<String>,
-        media_owner: Option<Option<String>>,
-        subagent: Option<bool>,
     },
     Delete {
         id: String,
@@ -64,11 +68,6 @@ pub(crate) enum Request {
         notification: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         watch_sink: Option<String>,
-    },
-    WatchFinish {
-        id: String,
-        item_id: String,
-        sink_channel: String,
     },
     Interrupt {
         id: String,
@@ -98,7 +97,6 @@ pub(crate) enum Request {
 pub(crate) enum Reply {
     ItemId { item_id: uuid::Uuid },
     Path { path: String },
-    Done {},
 }
 
 /// One agent as `Get`, `List`, `Create` and `Put` answer it: the row's own
@@ -238,8 +236,6 @@ pub(crate) struct Put {
     pub(crate) description: Option<Option<String>>,
     pub(crate) avatar: Option<Option<String>>,
     pub(crate) avatar_data_url: Option<String>,
-    pub(crate) media_owner: Option<Option<String>>,
-    pub(crate) subagent: Option<bool>,
 }
 
 /// One atomic write of an agent's row, answered with the row as it now reads.
@@ -252,8 +248,6 @@ pub(crate) async fn put(id: &str, put: Put) -> Result<View, RideError> {
         description: put.description,
         avatar: put.avatar,
         avatar_data_url: put.avatar_data_url,
-        media_owner: put.media_owner,
-        subagent: put.subagent,
     })
     .await
 }
@@ -284,31 +278,15 @@ pub(crate) async fn post(
     }
 }
 
-/// Watches the item `item` of `id`, with its ending posted back on `sink`.
-pub(crate) async fn watch_finish(id: &str, item: &str, sink: &str) -> Result<(), RideError> {
-    call(&Request::WatchFinish {
-        id: id.to_string(),
-        item_id: item.to_string(),
-        sink_channel: sink.to_string(),
-    })
-    .await
-    .map(|_| ())
-}
-
 /// One agent as a listing's tree needs it: the id, the name, and how it stands.
 #[derive(Debug, Clone, serde::Serialize)]
 pub(crate) struct Descendant {
     pub(crate) agent_id: String,
     pub(crate) name: String,
-    #[serde(serialize_with = "status_json")]
     pub(crate) status: Status,
     pub(crate) seen_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) description: Option<String>,
-}
-
-fn status_json<S: serde::Serializer>(status: &Status, s: S) -> Result<S::Ok, S::Error> {
-    crate::doc::status::status_value(status).serialize(s)
 }
 
 /// Every agent below `agent_id`, all the way down, with its row and how it
@@ -317,35 +295,44 @@ pub(crate) async fn descendants(
     ride: &crate::workspace::Ride,
     agent_id: &str,
 ) -> Result<Vec<Descendant>, RideError> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+
     let edges = ride.relations.edges().await;
-    let mut ids = vec![agent_id.to_string()];
-    loop {
-        let before = ids.len();
-        for (child, parent) in &edges {
-            if ids.contains(parent) && !ids.contains(child) {
-                ids.push(child.clone());
+    let mut by_parent: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (child, parent) in &edges {
+        by_parent
+            .entry(parent.as_str())
+            .or_default()
+            .push(child.as_str());
+    }
+    let mut ids = Vec::new();
+    let mut seen = HashSet::from([agent_id]);
+    let mut queue = VecDeque::from([agent_id]);
+    while let Some(parent) = queue.pop_front() {
+        if let Some(children) = by_parent.get(parent) {
+            for &child in children {
+                if seen.insert(child) {
+                    ids.push(child.to_string());
+                    queue.push_back(child);
+                }
             }
         }
-        if ids.len() == before {
-            break;
-        }
     }
-    ids.retain(|id| id != agent_id);
     let views: Vec<View> = call_typed(&Request::List).await?;
-    let mut rows = Vec::new();
-    for id in ids {
-        let Some(view) = views.iter().find(|view| view.meta.id == id) else {
-            continue;
-        };
-        rows.push(Descendant {
-            agent_id: id,
-            name: view.meta.name.clone(),
-            description: view.meta.description.clone(),
-            status: view.status.clone(),
-            seen_at: Some(view.seen_at),
-        });
-    }
-    Ok(rows)
+    let by_id: HashMap<String, View> = views.into_iter().map(|v| (v.meta.id.clone(), v)).collect();
+    Ok(ids
+        .into_iter()
+        .filter_map(|id| {
+            let view = by_id.get(&id)?;
+            Some(Descendant {
+                agent_id: id,
+                name: view.meta.name.clone(),
+                description: view.meta.description.clone(),
+                status: view.status.clone(),
+                seen_at: Some(view.seen_at),
+            })
+        })
+        .collect())
 }
 
 /// The top-level agent `agent_id` belongs to: itself when it has no parent.

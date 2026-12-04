@@ -79,21 +79,7 @@ interface ext {
         facts: list<string>,
     }
 
-    /// The hook that lets a bundle rewrite a prompt before it is recorded.
-    record prompt-ingest-request {
-        agent-id: string,
-        entry-id: string,
-        content-json: string,
-        extra-json: string,
-    }
-
-    record prompt-ingest-response {
-        content-json: string,
-        extra-json: string,
-        accepted: bool,
-    }
-
-    /// The hook that lets a bundle supply what `prompt-ingest` left out.
+    /// The hook that lets a bundle supply extra prompt context.
     record prompt-extra-request {
         agent-id: string,
         entry-id: string,

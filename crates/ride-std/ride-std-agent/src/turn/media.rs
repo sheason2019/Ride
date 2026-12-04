@@ -7,7 +7,7 @@
 
 use crate::doc::Extra;
 use crate::doc::engine::{Entry, render};
-use crate::engine::{PlaceImage, ResolveImage};
+use crate::media::Media;
 use crate::ride::std_provider::types::{ContentBlock, ImageSource, Prompt, Role, ToolResultBlock};
 use serde_json::json;
 
@@ -55,8 +55,9 @@ fn render_info_lines(prompts: &mut [Prompt]) -> bool {
 /// instructions module for it and puts it first.
 pub(crate) async fn prepare_prompts(
     entries: &[Entry],
-    resolve: Option<&ResolveImage>,
-    place: Option<&PlaceImage>,
+    media: &Media,
+    agent_id: &str,
+    vision: bool,
 ) -> Vec<Prompt> {
     let mut out = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -69,7 +70,7 @@ pub(crate) async fn prepare_prompts(
     // listener render the same table twice; preparing the turn owns it now.
     render_info_lines(&mut out);
     for prompt in &mut out {
-        normalize_content(&mut prompt.content, resolve, place).await;
+        normalize_content(&mut prompt.content, media, agent_id, vision).await;
     }
     out
 }
@@ -79,29 +80,25 @@ pub(crate) async fn prepare_prompts(
 /// result's content before it is written into the history.
 pub(crate) async fn normalize_content(
     content: &mut [ContentBlock],
-    resolve: Option<&ResolveImage>,
-    place: Option<&PlaceImage>,
+    media: &Media,
+    agent_id: &str,
+    vision: bool,
 ) {
     for block in content.iter_mut() {
         match block {
             ContentBlock::Image(source) => {
-                *block = adapt_image(source.clone(), resolve, place).await;
+                *block = adapt_image(source.clone(), media, agent_id, vision).await;
             }
             ContentBlock::ToolResult(result) => {
                 for block in result.content.iter_mut() {
                     let ToolResultBlock::Image(source) = block else {
                         continue;
                     };
-                    let mut wrapper = ContentBlock::Image(source.clone());
-                    Box::pin(normalize_content(
-                        std::slice::from_mut(&mut wrapper),
-                        resolve,
-                        place,
-                    ))
-                    .await;
-                    if let ContentBlock::Image(replacement) = wrapper {
-                        *source = replacement;
-                    }
+                    *block = match adapt_image(source.clone(), media, agent_id, vision).await {
+                        ContentBlock::Image(replacement) => ToolResultBlock::Image(replacement),
+                        ContentBlock::Text(note) => ToolResultBlock::Text(note),
+                        _ => continue,
+                    };
                 }
             }
             _ => {}
@@ -113,34 +110,24 @@ pub(crate) async fn normalize_content(
 /// that cannot see — the note that names where the file is kept.
 async fn adapt_image(
     source: ImageSource,
-    resolve: Option<&ResolveImage>,
-    place: Option<&PlaceImage>,
+    media: &Media,
+    agent_id: &str,
+    vision: bool,
 ) -> ContentBlock {
-    if let Some(place) = place {
-        return note_of(place, source).await;
+    if !vision {
+        return note_of(media, agent_id, source).await;
     }
-    if let Some(resolve) = resolve
-        && let Some(source) = resolve(image_url(&source).to_string()).await
+    if let ImageSource::Url(url) = &source
+        && let Some(source) = media.resolve(agent_id, url).await
     {
         return ContentBlock::Image(source);
     }
-    // No resolver for this image: keep the reference so the model still sees
-    // that one was there.
     ContentBlock::Image(source)
 }
 
-fn image_url(source: &ImageSource) -> &str {
-    match source {
-        ImageSource::Url(url) => url,
-        ImageSource::Base64 { .. } => "",
-    }
-}
-
-/// The note an image becomes for a model that cannot see: where the file is
-/// kept, and how a tool that reads images can be pointed at it.
-async fn note_of(place: &PlaceImage, source: ImageSource) -> ContentBlock {
+async fn note_of(media: &Media, agent_id: &str, source: ImageSource) -> ContentBlock {
     let text = match &source {
-        ImageSource::Url(url) => match place(url.clone()).await {
+        ImageSource::Url(url) => match media.place(agent_id, url).await {
             Some(path) => format!(
                 "（一张图片，保存在服务器：{path}）\n\
                  此模型不接收图片输入。如需了解图片内容，请用图片分析工具 \

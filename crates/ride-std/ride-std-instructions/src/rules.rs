@@ -38,7 +38,7 @@ pub(crate) fn rule_files(cwd: &Path, home: Option<&Path>) -> Vec<Read> {
             push_unique(&mut files, home.join(name));
         }
     }
-    let root = project_root(cwd);
+    let root = repo_root(cwd).unwrap_or(cwd);
     let mut levels: Vec<&Path> = Vec::new();
     for dir in cwd.ancestors() {
         levels.push(dir);
@@ -54,11 +54,9 @@ pub(crate) fn rule_files(cwd: &Path, home: Option<&Path>) -> Vec<Read> {
     files
 }
 
-/// The nearest ancestor marked as a repository, or `cwd` when none is.
-fn project_root(cwd: &Path) -> &Path {
-    cwd.ancestors()
-        .find(|dir| dir.join(".git").exists())
-        .unwrap_or(cwd)
+/// The nearest ancestor marked as a repository, or `None` when none is.
+pub(crate) fn repo_root(cwd: &Path) -> Option<&Path> {
+    cwd.ancestors().find(|dir| dir.join(".git").exists())
 }
 
 /// Add `path` when it holds a body the caller has not read yet.

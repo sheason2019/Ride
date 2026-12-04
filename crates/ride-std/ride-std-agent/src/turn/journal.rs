@@ -13,9 +13,51 @@ use crate::ride::std_provider::types::{
     ContentBlock, Prompt, PromptDelta, Role, ToolResult, ToolResultBlock, Usage,
 };
 use crate::store::{AGENT, Store};
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
+
+/// A dispatched call's streamed output, folded into the record it answers.
+pub(crate) const TOOL_OUTPUT: &str = "ride-std::workspace::tool-output";
+
+static AGENT_FOLDS: LazyLock<Mutex<HashMap<String, mpsc::UnboundedSender<FoldItem>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) fn register_fold(agent_id: &str, sender: mpsc::UnboundedSender<FoldItem>) {
+    AGENT_FOLDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(agent_id.to_string(), sender);
+}
+
+pub(crate) fn drop_fold(agent_id: &str) {
+    AGENT_FOLDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(agent_id);
+}
+
+pub(crate) async fn tool_output(request: &[u8]) {
+    use crate::ride::std_workspace::ext::{ToolOutputDelta, ToolOutputEvent};
+    let Ok(event) = serde_json::from_slice::<ToolOutputEvent>(request) else {
+        return;
+    };
+    let fold = AGENT_FOLDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&event.agent_id)
+        .cloned();
+    if let Some(fold) = fold {
+        let chunk = match &event.delta {
+            ToolOutputDelta::Stdout(chunk) | ToolOutputDelta::Stderr(chunk) => chunk,
+        };
+        let _ = fold.send(FoldItem::ToolOutput {
+            call_id: event.call_id,
+            chunk: chunk.clone(),
+        });
+    }
+}
 
 /// What the driver's fold task consumes, in the order the run queued it.
 pub(crate) enum FoldItem {
@@ -96,33 +138,26 @@ impl RuntimeHost {
                     .send(AgentRuntimeEvent::Status(Status::Answering));
                 let _ = self.changes.send(self.agent_id.clone());
             }
-            Event::Deltas(deltas) => {
-                for delta in &deltas {
-                    if let PromptDelta::Usage(count) = delta {
-                        // Only this round's usage, reset at AssistantStart — never
-                        // merged onto the previous round's number.
-                        let usage = {
-                            let mut u = self
-                                .writing
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .take()
-                                .unwrap_or(Usage {
-                                    input_tokens: None,
-                                    output_tokens: None,
-                                    cache_read_tokens: None,
-                                    cache_write_tokens: None,
-                                });
-                            u.merge(*count);
-                            u
-                        };
-                        *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = Some(usage);
-                        *self.context.lock().unwrap_or_else(|e| e.into_inner()) = Some(usage);
-                    } else {
-                        let _ = self.history.draft_apply(delta).await;
-                    }
+            Event::Delta(delta) => {
+                if let PromptDelta::Usage(count) = delta {
+                    // Only this round's usage, reset at AssistantStart — never
+                    // merged onto the previous round's number.
+                    let usage = {
+                        let mut u = self
+                            .writing
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .take()
+                            .unwrap_or(Usage::ZERO);
+                        u.merge(count);
+                        u
+                    };
+                    *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = Some(usage);
+                    *self.context.lock().unwrap_or_else(|e| e.into_inner()) = Some(usage);
+                    let _ = self.changes.send(self.agent_id.clone());
+                } else {
+                    let _ = self.history.draft_apply(&delta).await;
                 }
-                let _ = self.changes.send(self.agent_id.clone());
             }
             Event::ThinkingStarted => {
                 let started = chrono::Utc::now();
@@ -184,8 +219,7 @@ impl RuntimeHost {
                 let _ = self.changes.send(self.agent_id.clone());
             }
             Event::ToolDone(result) => self.fold_tool_done(result).await,
-            // The fold state writes this one itself, before it gets here.
-            Event::Compacted(_) => {}
+            Event::Compacted(_) => unreachable!("FoldState::fold intercepts Event::Compacted"),
         }
     }
 

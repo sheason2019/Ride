@@ -1,15 +1,11 @@
 //! The `agent-events` stream a client opens for its selected conversation: the
-//! catch-up it asks from the version its copy stands at, the chunked updates it
-//! reassembles, and the pushes it writes back.
-//!
-//! The stream is this module's own, and so is everything it carries: a large
-//! snapshot crosses as bounded chunks here and never as one value through the
-//! bus.
+//! catch-up it asks from the version its copy stands at, and the chunked
+//! updates it reassembles.
 
 use super::replica;
-use crate::wire::{Failure, STREAM_GONE, SyncFrame, decode_bytes, decode_vv, encode_vv};
+use crate::wire::{Failure, STREAM_GONE, SyncFrame, decode_bytes, encode_vv};
 use std::sync::{Arc, LazyLock, Mutex};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::watch;
 
 /// A large update being assembled: which one, how big, and what has arrived.
 struct Pending {
@@ -25,14 +21,7 @@ impl Pending {
     }
 }
 
-/// One conversation's stream as this client holds it: the channel flow-control
-/// acks go out on.
-struct Link {
-    agent_id: String,
-    egress: UnboundedSender<String>,
-}
-
-static LINK: LazyLock<Mutex<Option<Link>>> = LazyLock::new(|| Mutex::new(None));
+static STOP: LazyLock<Mutex<Option<watch::Sender<()>>>> = LazyLock::new(|| Mutex::new(None));
 
 /// What one frame the daemon sent leaves the reader to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,46 +36,22 @@ enum StepAction {
     Stop,
 }
 
-/// Opens the stream for `agent_id`: subscribes on `agent-events`, asking from
-/// `seed` — the version the copy's cached base stands at — and spawns the
-/// reader that keeps it current. None asks for the conversation whole, which is
-/// what a copy with no base needs.
-pub(crate) fn open(agent_id: &str, seed: Option<loro::VersionVector>) {
+/// Opens the stream for `agent_id` and spawns the reader that keeps it
+/// current.
+pub(crate) fn open(agent_id: &str) {
     close();
-    let (egress, outbound) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let server_vv: Arc<Mutex<Option<loro::VersionVector>>> = Arc::new(Mutex::new(seed));
+    let (stop_tx, stop_rx) = watch::channel(());
+    *STOP.lock().unwrap_or_else(|e| e.into_inner()) = Some(stop_tx);
     let pending: Arc<Mutex<Option<Pending>>> = Arc::default();
-    let held = Link {
-        agent_id: agent_id.to_string(),
-        egress,
-    };
-    *LINK.lock().unwrap_or_else(|e| e.into_inner()) = Some(held);
     let agent_id = agent_id.to_string();
     drop(wit_bindgen::rt::async_support::spawn_local(async move {
-        read(agent_id, server_vv, pending, outbound).await;
+        read(agent_id, pending, stop_rx).await;
     }));
 }
 
-/// Closes the stream: the reader's outbound channel ending is what stops it.
+/// Closes the stream: dropping the sender wakes the reader to stop.
 pub(crate) fn close() {
-    *LINK.lock().unwrap_or_else(|e| e.into_inner()) = None;
-}
-
-/// Writes a frame on this conversation's stream, answering whether the link
-/// took it.
-async fn write(agent_id: &str, text: String) -> bool {
-    let egress = with_link(agent_id, |link| link.egress.clone());
-    let Some(egress) = egress else {
-        return false;
-    };
-    egress.send(text).is_ok()
-}
-
-fn with_link<T>(agent_id: &str, f: impl FnOnce(&Link) -> T) -> Option<T> {
-    let held = LINK.lock().unwrap_or_else(|e| e.into_inner());
-    held.as_ref()
-        .filter(|link| link.agent_id == agent_id)
-        .map(f)
+    *STOP.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// What one subscription asks the daemon for: catch-up chunks it must ack, from
@@ -112,19 +77,12 @@ pub(crate) fn query_of(
 /// reopens on a fresh link.
 async fn read(
     agent_id: String,
-    server_vv: Arc<Mutex<Option<loro::VersionVector>>>,
     pending: Arc<Mutex<Option<Pending>>>,
-    mut outbound: tokio::sync::mpsc::UnboundedReceiver<String>,
+    mut stop: watch::Receiver<()>,
 ) {
     let mut attempt = 0u32;
     loop {
-        let action = open_once(
-            &agent_id,
-            Arc::clone(&server_vv),
-            Arc::clone(&pending),
-            &mut outbound,
-        )
-        .await;
+        let action = open_once(&agent_id, &pending, &mut stop).await;
         if action == StepAction::Stop {
             return;
         }
@@ -132,19 +90,19 @@ async fn read(
         let wait = crate::wire::backoff(attempt);
         let link = crate::network::link_up();
         tokio::select! {
-            _ = crate::platform::sleep(wait) => {}
+            _ = crate::network::sleep(wait) => {}
             _ = link.notified() => attempt = 0,
+            _ = stop.changed() => return,
         }
     }
 }
 
-/// One opening of the stream: subscribe, catch up, then serve the frames both
-/// ways until the link ends or the daemon tells this reader to stop.
+/// One opening of the stream: subscribe, catch up, then read frames until the
+/// link ends or this reader is closed.
 async fn open_once(
     agent_id: &str,
-    server_vv: Arc<Mutex<Option<loro::VersionVector>>>,
-    pending: Arc<Mutex<Option<Pending>>>,
-    outbound: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    pending: &Arc<Mutex<Option<Pending>>>,
+    stop: &mut watch::Receiver<()>,
 ) -> StepAction {
     let mut inbound = crate::network::read(crate::channels::AGENT_EVENTS);
     let resume = pending
@@ -152,8 +110,8 @@ async fn open_once(
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .map(Pending::resume);
-    let held = server_vv.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let query = query_of(held.as_ref().filter(|vv| !vv.is_empty()), resume);
+    let held = replica::version_of(agent_id);
+    let query = query_of(held.as_ref(), resume);
     let subscribe = serde_json::json!({ "id": agent_id, "query": query }).to_string();
     if !crate::network::emit(crate::channels::AGENT_EVENTS, None, subscribe).await {
         return StepAction::Resync;
@@ -162,7 +120,7 @@ async fn open_once(
         tokio::select! {
             incoming = inbound.recv() => {
                 let Some(text) = incoming else { return StepAction::Resync };
-                match step(agent_id, &text, &server_vv, &pending).await {
+                match step(agent_id, &text, pending).await {
                     StepAction::Continue => {}
                     // A refusal ends this opening: the frames still queued are
                     // the old stream's last word, and reading them would answer
@@ -170,26 +128,16 @@ async fn open_once(
                     ended => return ended,
                 }
             }
-            pushed = outbound.recv() => {
-                let Some(text) = pushed else { return StepAction::Stop };
-                if !crate::network::emit(crate::channels::AGENT_EVENTS, None, text).await {
-                    return StepAction::Resync;
-                }
-            }
+            _ = stop.changed() => return StepAction::Stop,
         }
     }
 }
 
 /// Applies one frame the daemon sent, and says what the reader does next.
-async fn step(
-    agent_id: &str,
-    text: &str,
-    server_vv: &Arc<Mutex<Option<loro::VersionVector>>>,
-    pending: &Arc<Mutex<Option<Pending>>>,
-) -> StepAction {
+async fn step(agent_id: &str, text: &str, pending: &Arc<Mutex<Option<Pending>>>) -> StepAction {
     match serde_json::from_str::<SyncFrame>(text) {
         Ok(SyncFrame::Update { update }) => match decode_bytes(&update) {
-            Ok(bytes) => landed(agent_id, &bytes, pending, server_vv),
+            Ok(bytes) => landed(agent_id, &bytes, pending),
             Err(err) => {
                 replica::failed(agent_id, err);
                 StepAction::Continue
@@ -214,24 +162,17 @@ async fn step(
                 let mut held = pending.lock().unwrap_or_else(|e| e.into_inner());
                 let matched = held.as_ref().is_some_and(|held| held.id == id);
                 if !matched {
-                    // A slice of an update this reader is not in: it lost the
-                    // start, or the boundary fell between two reads. Asking
-                    // again is what resumes it where it actually got to — and a
-                    // slice of another update means the one held will never
-                    // complete, so it goes.
                     *held = None;
                     return StepAction::Resync;
                 }
                 let held = held.as_mut().expect("matched just above");
-                // A slice that does not begin where the held bytes end is a
-                // gap: what is held stays, and the resume asks from its end.
                 if held.bytes.len() != offset {
                     return StepAction::Resync;
                 }
                 held.bytes.extend_from_slice(&bytes);
                 held.bytes.len()
             };
-            acknowledge(agent_id, &id, acked).await;
+            acknowledge(&id, acked).await;
             StepAction::Continue
         }
         Ok(SyncFrame::UpdateEnd { id }) => {
@@ -241,37 +182,22 @@ async fn step(
                     Some(pending) if pending.total == pending.bytes.len() => {
                         held.take().map(|pending| pending.bytes)
                     }
-                    // The update ended early: what arrived stays, and the
-                    // resume asks for the rest from there.
                     _ => return StepAction::Resync,
                 }
             };
             match whole {
-                Some(bytes) => landed(agent_id, &bytes, pending, server_vv),
+                Some(bytes) => landed(agent_id, &bytes, pending),
                 None => StepAction::Resync,
             }
         }
-        // An ack for a push this side made, and a frame this build does not
-        // know: neither changes the copy.
         Ok(SyncFrame::UpdateAck { .. }) | Err(_) => StepAction::Continue,
-        Ok(SyncFrame::Ready { vv }) => {
+        Ok(SyncFrame::Ready { .. }) => {
             *pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            if let Err(err) = replica::attach_empty(agent_id) {
-                replica::failed(agent_id, err);
-                return StepAction::Resync;
-            }
-            if let Some(decoded) = decode_vv(&vv) {
-                *server_vv.lock().unwrap_or_else(|e| e.into_inner()) = Some(decoded);
-            }
             replica::note_ready(agent_id);
             StepAction::Continue
         }
         Ok(SyncFrame::Error { failure }) => {
             *pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            // A refusal the daemon cannot mend by being asked again — a token
-            // that is wrong, an agent that is gone — ends the retrying. A
-            // broken link, a timeout and a goodbye from a replaced module are
-            // all asks to subscribe again.
             let code = failure.code.clone();
             let mended_by_asking = failure.status.is_none_or(|status| {
                 !(400..500).contains(&status) || matches!(status, 408 | 425 | 429)
@@ -286,27 +212,19 @@ async fn step(
     }
 }
 
-async fn acknowledge(agent_id: &str, id: &str, offset: usize) {
+async fn acknowledge(id: &str, offset: usize) {
     if let Ok(text) = serde_json::to_string(&SyncFrame::UpdateAck {
         id: id.to_string(),
         offset,
     }) {
-        let _ = write(agent_id, text).await;
+        let _ = crate::network::emit(crate::channels::AGENT_EVENTS, None, text).await;
     }
 }
 
 /// The bytes an update carried landed in this client's copy. A copy that will
-/// not take them is one the daemon cannot aim from any more — a version this
-/// side wrote past, a history rewritten under it — so the copy is dropped
-/// whole: the next frame starts it again from the conversation, and a snapshot
-/// that arrives then lands on a copy that holds nothing rather than being
-/// applied to the broken one again.
-fn landed(
-    agent_id: &str,
-    bytes: &[u8],
-    pending: &Arc<Mutex<Option<Pending>>>,
-    server_vv: &Arc<Mutex<Option<loro::VersionVector>>>,
-) -> StepAction {
+/// not take them is dropped whole so the next frame starts again from the
+/// conversation.
+fn landed(agent_id: &str, bytes: &[u8], pending: &Arc<Mutex<Option<Pending>>>) -> StepAction {
     let applied = if replica::holds(agent_id) {
         replica::apply(agent_id, bytes.to_vec())
     } else {
@@ -314,20 +232,9 @@ fn landed(
     };
     if let Err(err) = applied {
         *pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *server_vv.lock().unwrap_or_else(|e| e.into_inner()) = None;
         replica::drop_copy(agent_id);
         replica::failed(agent_id, err);
         return StepAction::Resync;
-    }
-    // What landed is the daemon's own doing: a push must not hand it back the
-    // ops it just sent, so the version a push exports past moves up with the
-    // copy.
-    if let Ok(replica) = replica::of(agent_id) {
-        let now = replica.view().version_now();
-        let mut held = server_vv.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(vv) = held.as_mut() {
-            vv.merge(&now);
-        }
     }
     StepAction::Continue
 }

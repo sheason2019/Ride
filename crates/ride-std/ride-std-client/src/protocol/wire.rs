@@ -6,14 +6,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-pub const MAX_SOCKET_FRAME_BYTES: usize = 1024 * 1024 * 1024;
 pub const RPC_CHANNEL: &str = "rpc";
 pub const LINK_GONE_FAILURE: &str = "link_gone";
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Kept {
-    pub path: String,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RpcRequest {

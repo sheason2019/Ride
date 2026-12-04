@@ -6,7 +6,6 @@
 
 pub mod client;
 pub mod network;
-pub mod platform;
 mod protocol;
 pub mod view;
 
@@ -23,25 +22,12 @@ wit_bindgen::generate!({
 });
 
 pub use crate::exports::ride::std_client::view::{
-    ApiError as ClientApiError, ClientError, ExternalError,
+    AgentSelf, AgentState, AgentView, ApiError as ClientApiError, ChatPart, ClientError,
+    CommandAction, CommandScope, ContentPart, ExternalError, FilePart, ImageAttachment,
+    ImageDimension, ImportSummary, ImportedAgent, MessageDraft, ModelView, NoticePart, PersonaView,
+    PromptRole, PromptStatus, PromptView, SenderView, SlashCommand, ThinkingPart, TokenMeter,
+    ToolDisplayStyle, ToolPart, ToolStatus, VideoPart,
 };
-
-/// Re-export the view records this module's binding generated.
-macro_rules! export_view_types {
-    ($view:path) => {
-        pub use $view::{
-            AgentSelf, AgentState, AgentView, ChatPart, CommandAction, CommandScope, ContentPart,
-            FilePart, ImageAttachment, ImageDimension, ImportSummary, ImportedAgent, MessageDraft,
-            ModelView, NoticePart, PersonaView, PromptRole, PromptStatus, PromptView, SenderView,
-            SlashCommand, ThinkingPart, TokenMeter, ToolDisplayStyle, ToolPart, ToolStatus,
-            VideoPart,
-        };
-    };
-}
-
-// The view vocabulary is generated here, from the native client contract, and
-// re-exported at the crate root so the projection macro can place rows into it.
-export_view_types!(crate::exports::ride::std_client::view);
 
 pub struct ClientComponent;
 

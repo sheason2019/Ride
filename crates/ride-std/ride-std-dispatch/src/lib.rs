@@ -20,19 +20,14 @@
 mod client;
 mod listing;
 mod machines;
-mod rt;
 mod server;
 #[path = "tools_mod.rs"]
 mod tools;
-mod tools_contract;
 mod wire;
 
 use crate::ride::kernel::ride_network_host::Context;
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
-use crate::ride::std_workspace::ext::{ToolExecuteRequest, ToolExecuteResponse, ToolOutputEvent};
-use crate::tools_contract::ToolEvent;
-use futures::StreamExt;
-use serde_json::Value;
+use crate::ride::std_workspace::ext::{ToolExecuteRequest, ToolExecuteResponse};
 
 wit_bindgen::generate!({
     path: "wit",
@@ -90,13 +85,10 @@ export!(DispatchComponent);
 /// The tools that take a machine URL, by name.
 pub const CLAIMED: [&str; 6] = ["bash", "read", "write", "edit", "grep", "glob"];
 
-/// The six tools' specs for a call with this `vision` and `cwd`, as the
-/// catalog offers them — before the machine URL is placed in each.
-pub fn specs(vision: bool, cwd: Option<std::path::PathBuf>) -> Vec<ToolSpec> {
-    tools::tools(vision, cwd)
-        .into_iter()
-        .map(|tool| tool.spec())
-        .collect()
+/// The six tools' specs as the catalog offers them, before the machine URL is
+/// placed in each.
+pub fn specs() -> Vec<ToolSpec> {
+    tools::specs()
 }
 
 /// The six tools' presentation metadata, spelled once. `summary_key` names the
@@ -142,43 +134,7 @@ pub fn answered(answer: Result<Vec<ContentBlock>, String>) -> ToolExecuteRespons
 /// Run one of the six tools here, streaming what it prints to the caller's
 /// sink when it named one; the response comes back as it ended.
 pub async fn run_local(request: ToolExecuteRequest, cwd: Option<String>) -> ToolExecuteResponse {
-    let tool = tools::tools(request.vision, cwd.map(std::path::PathBuf::from))
-        .into_iter()
-        .find(|tool| tool.spec().name == request.tool_name);
-    let Some(tool) = tool else {
-        let reason = format!("this machine has no tool `{}`", request.tool_name);
-        return answered(Err(reason));
-    };
-    let input: Value = serde_json::from_str(&request.arguments_json).unwrap_or(Value::Null);
-    let mut events = tool.call(input);
-    let answer = loop {
-        match events.next().await {
-            Some(ToolEvent::Done(answer)) => {
-                break answer.map_err(|err| err.to_string());
-            }
-            Some(ToolEvent::OutputDelta(delta)) => {
-                // Streamed output goes to the caller-named sink when one was
-                // given; the terminal content is what the response carries.
-                if let Some(sink) = &request.output_sink
-                    && let Ok(bytes) = serde_json::to_vec(&ToolOutputEvent {
-                        agent_id: request.agent_id.clone(),
-                        call_id: request.call_id.clone(),
-                        delta,
-                    })
-                {
-                    // A delta belongs on the caller's stream, not on the
-                    // request this listener is carrying through the onion.
-                    let out = Context::new();
-                    out.set_value("request", &bytes);
-                    out.set_value("callback", b"1".as_slice());
-                    let _ =
-                        crate::ride::kernel::ride_network_host::emit(sink.to_string(), &out).await;
-                }
-            }
-            None => break Err("the tool ended without an answer".to_string()),
-        }
-    };
-    answered(answer)
+    tools::execute(request, cwd.map(std::path::PathBuf::from)).await
 }
 
 #[cfg(test)]

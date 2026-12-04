@@ -5,12 +5,10 @@
 //! Nothing here reaches the daemon's filesystem: a client has no `host_fs`, and
 //! a path that would climb out of the root is refused rather than resolved.
 
+use crate::persist::{SNAPSHOT, conversation_dir};
 use crate::wire::Failure;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, RwLock};
-
-/// The conversation, as a client keeps it: a single Loro snapshot file.
-const SNAPSHOT: &str = "snapshot.loro";
 
 static ROOT: LazyLock<RwLock<Option<PathBuf>>> = LazyLock::new(|| RwLock::new(None));
 
@@ -38,7 +36,7 @@ pub(crate) fn owner(owner: &str) -> Result<PathBuf, Failure> {
 
 /// The conversation directory of `owner`.
 pub(crate) fn conversation(owner_id: &str) -> Result<PathBuf, Failure> {
-    Ok(owner(owner_id)?.join("conversation"))
+    Ok(conversation_dir(&owner(owner_id)?))
 }
 
 /// The snapshot file of `owner`.
@@ -50,17 +48,8 @@ pub(crate) fn read(path: &Path) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
-pub(crate) fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let temp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
-    std::fs::write(&temp, bytes)?;
-    std::fs::rename(&temp, path)
-}
-
 pub(crate) fn remove(owner: &str) {
-    if let Ok(dir) = self::owner(owner) {
+    if let Ok(dir) = conversation(owner) {
         let _ = std::fs::remove_dir_all(dir);
     }
 }

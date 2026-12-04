@@ -51,47 +51,6 @@ impl Session {
         }
     }
 
-    /// Repairs a run a daemon left writing, as `mode` says. A reader repairs
-    /// nothing: the run belongs to another instance.
-    pub(crate) async fn recover_on_boot(
-        &mut self,
-        mode: BootMode,
-    ) -> Result<RecoveryAction, AgentError> {
-        let planned = repair(&self.entries().await, &mode);
-        if let Some(cut) = planned.settle {
-            self.settle(cut).await?;
-        }
-        for body in planned.append {
-            self.append(body).await?;
-        }
-        Ok(planned.action)
-    }
-
-    /// Read the history as engine entries; the Loro document is the source.
-    async fn entries(&self) -> Vec<Entry> {
-        self.history.context().await.unwrap_or_default()
-    }
-
-    /// Append a new record after the current head.
-    async fn append(&mut self, body: Body) -> Result<(), AgentError> {
-        self.history
-            .insert(Entry::new(body))
-            .await
-            .map_err(|err| AgentError::Unrecorded(err.to_string()))?;
-        self.history.persisted().await;
-        Ok(())
-    }
-
-    /// Rewrite an existing record (the one being written) as it ended.
-    async fn settle(&mut self, entry: Entry) -> Result<(), AgentError> {
-        self.history
-            .rewrite(&entry)
-            .await
-            .map_err(|err| AgentError::Unrecorded(err.to_string()))?;
-        self.history.persisted().await;
-        Ok(())
-    }
-
     /// Queue a turn. `as_id` names an inbox turn a take-back can reach.
     pub(crate) fn enqueue(
         &mut self,
@@ -102,7 +61,6 @@ impl Session {
         if self.closed {
             return Err(AgentError::Closed);
         }
-        let from_inbox = as_id.is_some() && matches!(ask, Ask::Prompt(..));
         let id = as_id.unwrap_or_else(Uuid::now_v7);
         if self.queue.iter().any(|queued| queued.id == id) {
             return Ok(id);
@@ -110,7 +68,6 @@ impl Session {
         self.queue.push_back(Queued {
             id,
             ask,
-            from_inbox,
             notification,
         });
         Ok(id)
@@ -122,7 +79,7 @@ impl Session {
         let pos = self
             .queue
             .iter()
-            .rposition(|q| q.from_inbox && !q.notification)?;
+            .rposition(|q| matches!(q.ask, Ask::Prompt(..)) && !q.notification)?;
         self.queue.remove(pos).map(|q| q.id)
     }
 
@@ -201,6 +158,31 @@ impl Session {
         *self.status.lock().unwrap_or_else(|e| e.into_inner()) = Status::Idle;
         *self.writing.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
+}
+
+/// Repairs a run a daemon left writing, as `mode` says. A reader repairs
+/// nothing: the run belongs to another instance.
+pub(crate) async fn recover_on_boot(
+    history: &History,
+    mode: BootMode,
+) -> Result<RecoveryAction, AgentError> {
+    let entries = history.context().await.unwrap_or_default();
+    let planned = repair(&entries, &mode);
+    if let Some(cut) = planned.settle {
+        history
+            .rewrite(&cut)
+            .await
+            .map_err(|err| AgentError::Unrecorded(err.to_string()))?;
+        history.persisted().await;
+    }
+    for body in planned.append {
+        history
+            .insert(Entry::new(body))
+            .await
+            .map_err(|err| AgentError::Unrecorded(err.to_string()))?;
+        history.persisted().await;
+    }
+    Ok(planned.action)
 }
 
 /// What a boot over a conversation that may have been cut off has to write: the

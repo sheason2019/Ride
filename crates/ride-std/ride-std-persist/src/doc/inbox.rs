@@ -4,7 +4,7 @@
 use super::*;
 use crate::ride::std_provider::types::Role;
 use crate::types::InboxEntry;
-use loro::{Container, ExportMode, LoroDoc, LoroMap};
+use loro::{Container, LoroDoc, LoroMap};
 
 impl Conversation {
     pub fn inbox_remove(&self, id: &str) -> Result<bool, String> {
@@ -16,8 +16,7 @@ impl Conversation {
         Ok(true)
     }
 
-    pub fn inbox_append(&self, entry: &InboxEntry) -> Result<Vec<u8>, String> {
-        let before = self.doc.state_vv();
+    pub fn inbox_append(&self, entry: &InboxEntry) -> Result<(), String> {
         let map = self
             .doc
             .get_list(INBOX)
@@ -25,9 +24,7 @@ impl Conversation {
             .map_err(corrupt)?;
         write_inbox(&map, entry)?;
         self.doc.commit();
-        self.doc
-            .export(ExportMode::updates(&before))
-            .map_err(|err| format!("inbox update: {err}"))
+        Ok(())
     }
 
     pub fn inbox_position(&self, id: &str) -> Option<usize> {
@@ -46,7 +43,7 @@ impl Conversation {
 fn inbox_at(map: &LoroMap) -> Option<InboxEntry> {
     Some(InboxEntry {
         id: uuid_at(map, "id")?,
-        role: role_of(map).unwrap_or(Role::User),
+        role: role_at(map).unwrap_or(Role::User),
         content: blocks_of(map),
         sent_at: time_at(map, "sent_at")?,
         taken: time_at(map, "taken"),
@@ -74,19 +71,9 @@ fn inbox_position_of(doc: &LoroDoc, id: &str) -> Option<usize> {
         matches!(
             list.get(at),
             Some(loro::ValueOrContainer::Container(Container::Map(map)))
-                if inbox_at(&map).is_some_and(|entry| entry.id.to_string() == id)
+                if string_at(&map, "id").as_deref() == Some(id)
         )
     })
-}
-
-fn role_of(map: &LoroMap) -> Option<Role> {
-    match string_at(map, "role")?.as_str() {
-        "user" => Some(Role::User),
-        "tool_result" => Some(Role::ToolResult),
-        "assistant" => Some(Role::Assistant),
-        "system" => Some(Role::System),
-        _ => None,
-    }
 }
 
 pub(crate) fn write_inbox(map: &LoroMap, entry: &InboxEntry) -> Result<(), String> {

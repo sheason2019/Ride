@@ -166,11 +166,12 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
     if request.tool_name != SOURCES_TOOL {
         return ctx.next().await;
     }
-    let input: SourcesInput = serde_json::from_str(&request.arguments_json)
-        .map_err(|err| format!("invalid sources arguments: {err}"))?;
-    let (text, is_error) = match apply(input).await {
-        Ok(text) => (text, false),
-        Err(err) => (err, true),
+    let (text, is_error) = match serde_json::from_str::<SourcesInput>(&request.arguments_json) {
+        Err(err) => (format!("invalid sources arguments: {err}"), true),
+        Ok(input) => match apply(input).await {
+            Ok(text) => (text, false),
+            Err(err) => (err, true),
+        },
     };
     let response = ToolExecuteResponse {
         content_json: serde_json::to_string(&vec![ContentBlock::Text(text)])

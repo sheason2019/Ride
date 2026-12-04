@@ -30,14 +30,12 @@ use crate::protocol::config::{RideConfig, RideConfigPatch};
 use crate::protocol::types_ext::Extra;
 use crate::protocol::wire::Failure;
 use crate::ride::std_provider::types::{ApiType, ContentBlock, Effort, ImageSource};
-use crate::view::slash::catalog;
-use crate::view::slash::parse as slash;
+use crate::view::slash::{self, catalog};
 use crate::view::{AgentInfo, ModelEntry};
 use crate::{ClientApiError, ClientError, ExternalError, wit_stream};
-use std::sync::{LazyLock, Mutex, RwLock};
+use std::sync::{LazyLock, RwLock};
 
 static CLIENT: LazyLock<RwLock<Option<DaemonClient>>> = LazyLock::new(|| RwLock::new(None));
-static SELECTED_AGENT: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
 
 fn current_client() -> Result<DaemonClient, ClientError> {
     CLIENT
@@ -111,12 +109,8 @@ fn invalid_err(msg: impl Into<String>) -> ClientError {
 /// record.
 async fn prompt_at(agent_id: String, index: u64) -> Result<Option<PromptView>, ClientError> {
     let client = current_client()?;
-    let selected = SELECTED_AGENT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
     let agent_id = if agent_id.is_empty() {
-        selected.unwrap_or_default()
+        client.selected().unwrap_or_default()
     } else {
         agent_id
     };
@@ -131,61 +125,11 @@ async fn prompt_at(agent_id: String, index: u64) -> Result<Option<PromptView>, C
     ))
 }
 
-pub fn config_issues(raw_config: String) -> Result<Vec<String>, ClientError> {
-    let config: RideConfig =
-        serde_json::from_str(&raw_config).map_err(|e| invalid_err(format!("config: {e}")))?;
-    Ok(config.issue_messages())
-}
-
-pub async fn init(url: String) -> Result<String, ClientError> {
+async fn init(url: String) -> Result<String, ClientError> {
     let client = DaemonClient::new(url);
     let url = client.url().to_string();
     *CLIENT.write().unwrap_or_else(|e| e.into_inner()) = Some(client);
     Ok(url)
-}
-
-pub async fn select(agent_id: String) -> Result<(), ClientError> {
-    *SELECTED_AGENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(agent_id.clone());
-    current_client()?
-        .select(&agent_id)
-        .await
-        .map_err(from_api_err)
-}
-
-pub async fn unselect() -> Result<(), ClientError> {
-    *SELECTED_AGENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    current_client()?.unselect().await.map_err(from_api_err)
-}
-
-pub fn media_size(context: String, path: String) -> Result<Option<(u32, u32)>, ClientError> {
-    Ok(current_client()?.media_cache.size(&context, &path))
-}
-
-pub async fn media_path(context: String, path: String) -> Result<String, ClientError> {
-    let kept = current_client()?
-        .media
-        .path(&context, &path)
-        .await
-        .map_err(from_api_err)?;
-    Ok(kept.to_string_lossy().into_owned())
-}
-
-/// The bundle bytes, handed to the chain instead of a host file path.
-pub async fn export_bundle_bytes(agent_id: &str) -> Result<Vec<u8>, ClientError> {
-    current_client()?
-        .agents
-        .export(agent_id)
-        .await
-        .map_err(from_api_err)
-}
-
-/// Import bytes handed over the chain and answer the typed summary.
-pub async fn import_bundle_bytes(bytes: Vec<u8>) -> Result<ImportSummary, ClientError> {
-    current_client()?
-        .bundles
-        .import(bytes)
-        .await
-        .map_err(from_api_err)
 }
 
 pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, ClientError>>, ClientError> {
@@ -358,10 +302,7 @@ pub fn watch_row(
 ) -> Result<wit_bindgen::StreamReader<bool>, ClientError> {
     let client = current_client()?;
     let mut moves = client.watch_moves();
-    let selected = SELECTED_AGENT
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .clone();
+    let selected = client.selected();
     // The moves published are the selected conversation's: a row of another
     // conversation is told nothing but that its stream is open.
     let ours = selected.is_some_and(|selected| selected == agent_id || agent_id.is_empty());
@@ -589,14 +530,6 @@ async fn staged(agent_id: &str, mut draft: MessageDraft) -> Result<MessageDraft,
 }
 
 /// Stage bytes that arrived with the call, not through a host temp file.
-pub async fn upload_media_bytes(scope: String, bytes: Vec<u8>) -> Result<String, ClientError> {
-    current_client()?
-        .media
-        .upload_bytes(&scope, bytes)
-        .await
-        .map_err(from_api_err)
-}
-
 async fn upload_media(scope: String, source_path: String) -> Result<String, ClientError> {
     let path = std::path::PathBuf::from(crate::ride::kernel::sys::host_fs_path(&source_path));
     current_client()?
@@ -612,11 +545,14 @@ impl crate::exports::ride::std_client::session::Guest for crate::ClientComponent
     }
 
     async fn select(agent_id: String) -> Result<(), ClientError> {
-        crate::client::select(agent_id).await
+        current_client()?
+            .select(&agent_id)
+            .await
+            .map_err(from_api_err)
     }
 
     async fn unselect() -> Result<(), ClientError> {
-        crate::client::unselect().await
+        current_client()?.unselect().await.map_err(from_api_err)
     }
 
     async fn watch()
@@ -745,23 +681,33 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
     }
 
     async fn export_bundle(agent_id: String) -> Result<Vec<u8>, ClientError> {
-        crate::client::export_bundle_bytes(&agent_id).await
+        current_client()?
+            .agents
+            .export(&agent_id)
+            .await
+            .map_err(from_api_err)
     }
 
     async fn import_bundle(bytes: Vec<u8>) -> Result<ImportSummary, ClientError> {
-        crate::client::import_bundle_bytes(bytes).await
+        current_client()?
+            .agents
+            .import_bundle(bytes)
+            .await
+            .map_err(from_api_err)
     }
 
     async fn meta() -> Result<ClientMeta, ClientError> {
         Ok(ClientMeta {
             efforts: Effort::ALL.iter().map(|e| e.name().to_string()).collect(),
             api_types: ApiType::ALL.iter().map(|a| a.name().to_string()).collect(),
-            default_api_type: ApiType::default().name().to_string(),
+            default_api_type: ApiType::OpenaiChatComplete.name().to_string(),
         })
     }
 
     async fn config_issues(raw_config: String) -> Result<Vec<String>, ClientError> {
-        crate::client::config_issues(raw_config)
+        let config: RideConfig =
+            serde_json::from_str(&raw_config).map_err(|e| invalid_err(format!("config: {e}")))?;
+        Ok(config.issue_messages())
     }
 
     async fn get_config() -> Result<String, ClientError> {
@@ -817,15 +763,24 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
         upload: MediaUploadBytes,
         bytes: Vec<u8>,
     ) -> Result<String, ClientError> {
-        crate::client::upload_media_bytes(upload.scope, bytes).await
+        current_client()?
+            .media
+            .upload_bytes(&upload.scope, bytes)
+            .await
+            .map_err(from_api_err)
     }
 
     async fn media_size(scope: String, path: String) -> Result<Option<(u32, u32)>, ClientError> {
-        crate::client::media_size(scope, path)
+        Ok(current_client()?.media_cache.size(&scope, &path))
     }
 
     async fn media_path(scope: String, path: String) -> Result<String, ClientError> {
-        crate::client::media_path(scope, path).await
+        let kept = current_client()?
+            .media
+            .path(&scope, &path)
+            .await
+            .map_err(from_api_err)?;
+        Ok(kept.to_string_lossy().into_owned())
     }
 
     async fn media_ok(path: String) -> Result<bool, ClientError> {

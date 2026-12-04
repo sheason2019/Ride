@@ -191,14 +191,20 @@ fn skills_text(host: &Host, room: usize, context_window: Option<u32>) -> Option<
     if fits(&list) {
         return Some(format!("{heading}{list}"));
     }
-    let mut kept = shortened.len();
-    loop {
-        let list = catalog(&shortened[..kept], shortened.len() - kept);
-        if fits(&list) || kept == 1 {
-            return Some(format!("{heading}{list}"));
+    let mut lo = 1usize;
+    let mut hi = shortened.len();
+    let mut best = None;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let candidate = catalog(&shortened[..mid], shortened.len() - mid);
+        if fits(&candidate) {
+            best = Some(format!("{heading}{candidate}"));
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
         }
-        kept -= 1;
     }
+    best
 }
 
 /// The catalog, with the closing line when skills were left out.

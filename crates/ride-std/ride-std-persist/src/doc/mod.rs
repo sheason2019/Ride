@@ -112,13 +112,9 @@ impl Conversation {
         self.doc.oplog_vv()
     }
 
-    pub fn apply(&self, update: &[u8]) -> Result<loro::VersionVector, String> {
-        let landed = self.doc.import(update).map_err(corrupt)?;
-        let mut vv = loro::VersionVector::new();
-        for (peer, (_start, end)) in landed.success.iter() {
-            vv.insert(*peer, *end);
-        }
-        Ok(vv)
+    pub fn apply(&self, update: &[u8]) -> Result<(), String> {
+        self.doc.import(update).map_err(corrupt)?;
+        Ok(())
     }
 
     /// The ops this document holds past `from`, split into pieces no larger
@@ -231,33 +227,20 @@ impl Conversation {
         }
     }
 
-    pub(crate) fn extensions(&self) -> serde_json::Map<String, serde_json::Value> {
-        let map = self.doc.get_map(EXTENSIONS);
-        if map.is_empty() {
-            return serde_json::Map::new();
-        }
-        match serde_json::Value::from(map.get_deep_value()) {
-            serde_json::Value::Object(fields) => fields,
-            _ => serde_json::Map::new(),
-        }
-    }
-
     pub fn ext_get(&self, ns: &str) -> Option<serde_json::Value> {
-        self.extensions().get(ns).cloned()
+        self.doc.get_map(EXTENSIONS).get(ns).map(read_data)
     }
 
     pub fn ext_set(&self, ns: &str, value: &serde_json::Value) -> Result<(), String> {
-        let mut all = self.extensions();
-        all.insert(ns.to_string(), value.clone());
-        self.put_root(EXTENSIONS, &serde_json::Value::Object(all))?;
+        let map = self.doc.get_map(EXTENSIONS);
+        put_data(&map, ns, value)?;
         self.doc.commit();
         Ok(())
     }
 
     pub fn ext_delete(&self, ns: &str) -> Result<(), String> {
-        let mut all = self.extensions();
-        all.remove(ns);
-        self.put_root(EXTENSIONS, &serde_json::Value::Object(all))?;
+        let map = self.doc.get_map(EXTENSIONS);
+        map.delete(ns).map_err(corrupt)?;
         self.doc.commit();
         Ok(())
     }

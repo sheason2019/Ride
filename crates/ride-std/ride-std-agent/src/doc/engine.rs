@@ -140,7 +140,7 @@ pub fn last_prompt(history: &[Entry]) -> Option<&Prompt> {
 
 pub const UNANSWERED: &str = "tool call did not return: the loop ended before it finished";
 
-pub fn interrupted(entry: &Entry) -> ToolResult {
+fn interrupted_result(entry: &Entry, preserve_output: bool, text: &str) -> ToolResult {
     let mut result = match &entry.body {
         Body::Provider(Prompt { content, .. }) => content.iter().find_map(|block| match block {
             ContentBlock::ToolResult(result) => Some(result.clone()),
@@ -149,10 +149,18 @@ pub fn interrupted(entry: &Entry) -> ToolResult {
         _ => None,
     }
     .unwrap_or_else(ToolResult::empty);
-    result.content = vec![ToolResultBlock::Text(UNANSWERED.into())];
+    if preserve_output {
+        result.content.push(ToolResultBlock::Text(text.into()));
+    } else {
+        result.content = vec![ToolResultBlock::Text(text.into())];
+    }
     result.is_error = true;
     result.ended_at = Some(Utc::now().to_rfc3339());
     result
+}
+
+pub fn interrupted(entry: &Entry) -> ToolResult {
+    interrupted_result(entry, false, UNANSWERED)
 }
 
 pub const RECOVERED_TOOL_NOTE: &str = "[daemon restarted while this tool was running; the tool was terminated mid-execution and its side effects may have partially or fully occurred — inspect current state before retrying]";
@@ -164,18 +172,7 @@ pub const RECOVERED_ANSWER_PROMPT: &str =
     "[daemon restarted while you were responding; please continue from where you left off]";
 
 pub fn interrupted_preserving_output(entry: &Entry, note: &str) -> ToolResult {
-    let mut result = match &entry.body {
-        Body::Provider(Prompt { content, .. }) => content.iter().find_map(|block| match block {
-            ContentBlock::ToolResult(result) => Some(result.clone()),
-            _ => None,
-        }),
-        _ => None,
-    }
-    .unwrap_or_else(ToolResult::empty);
-    result.content.push(ToolResultBlock::Text(note.into()));
-    result.is_error = true;
-    result.ended_at = Some(Utc::now().to_rfc3339());
-    result
+    interrupted_result(entry, true, note)
 }
 
 pub fn owed_after_tool_results(history: &[Entry], note: &str) -> Option<Prompt> {

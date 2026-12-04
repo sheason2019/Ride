@@ -124,6 +124,7 @@ impl std::fmt::Display for TextPage {
 pub struct ImagePayload {
     pub media_type: String,
     pub data: String,
+    pub bytes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -284,9 +285,11 @@ pub fn read(input: &ReadInput) -> Result<ReadOutcome, FileError> {
                 bytes: meta.len(),
             });
         }
+        let raw = std::fs::read(path)?;
         return Ok(ReadOutcome::Image(ImagePayload {
             media_type: media_type.into(),
-            data: base64::engine::general_purpose::STANDARD.encode(std::fs::read(path)?),
+            bytes: raw.len(),
+            data: base64::engine::general_purpose::STANDARD.encode(raw),
         }));
     }
     if is_binary(&head) {
@@ -325,7 +328,7 @@ pub fn read(input: &ReadInput) -> Result<ReadOutcome, FileError> {
             } else {
                 format!("{line_no:>6}|{line_buf}")
             };
-            *page_chars += line_buf.len();
+            *page_chars += (*line_chars).min(MAX_LINE_CHARS);
             selected.push(formatted);
         }
         line_buf.clear();
@@ -384,12 +387,16 @@ pub fn read(input: &ReadInput) -> Result<ReadOutcome, FileError> {
 
 /// The media type of an image the model can see, by its first bytes.
 fn image_type(head: &[u8]) -> Option<&'static str> {
-    match image::guess_format(head).ok()? {
-        image::ImageFormat::Png => Some("image/png"),
-        image::ImageFormat::Jpeg => Some("image/jpeg"),
-        image::ImageFormat::Gif => Some("image/gif"),
-        image::ImageFormat::WebP => Some("image/webp"),
-        _ => None,
+    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
     }
 }
 
@@ -416,14 +423,15 @@ pub fn edit(input: &EditInput) -> Result<EditOutcome, FileError> {
     if input.old_string.is_empty() {
         return Err(FileError::EmptyOldString);
     }
-    let raw = std::fs::read_to_string(path).map_err(|err| missing(path, err))?;
-    if raw.len() > MAX_EDIT_BYTES {
+    let meta = std::fs::metadata(path).map_err(|err| missing(path, err))?;
+    if meta.len() > MAX_EDIT_BYTES as u64 {
         return Err(FileError::EditTooLarge {
             path: unmap_host_path(path),
-            bytes: raw.len(),
+            bytes: meta.len() as usize,
             cap_mb: MAX_EDIT_BYTES / 1024 / 1024,
         });
     }
+    let raw = std::fs::read_to_string(path).map_err(|err| missing(path, err))?;
     let crlf = !raw.contains(&input.old_string) && raw.contains("\r\n");
     let lf = |s: &str| {
         if crlf {

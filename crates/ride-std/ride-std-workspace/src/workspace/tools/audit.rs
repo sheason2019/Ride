@@ -238,10 +238,14 @@ mod tests {
     /// One history row as the agent module answers it: the engine `Entry` with
     /// its internally tagged `body`.
     fn row(prompt: Prompt) -> Value {
+        let mut body = serde_json::to_value(prompt).expect("prompt serializes");
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("kind".into(), json!("provider"));
+        }
         json!({
             "id": "01900000-0000-7000-8000-000000000001",
             "at": "2026-01-01T00:00:00Z",
-            "body": { "kind": "provider", "data": prompt },
+            "body": body,
             "state": "done",
         })
     }

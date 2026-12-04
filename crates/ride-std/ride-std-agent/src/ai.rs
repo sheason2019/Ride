@@ -111,11 +111,33 @@ impl AiProvider {
             // here so the provider needs no opinion about who its consumer is.
             sink_channel: DELTA_CHANNEL,
         };
-        let frame = match serde_json::to_vec(&request) {
-            Ok(frame) => frame,
+        match serde_json::to_vec(&request) {
+            Ok(frame) => {
+                let opened = stream_id.clone();
+                drop(wit_bindgen::rt::async_support::spawn_local(async move {
+                    let ctx = Context::new();
+                    ctx.set_value(crate::network::REQUEST, frame.as_slice());
+                    // The emit returns when the provider's stream handler does —
+                    // the EOF of this stream, whatever became of it. A goodbye
+                    // already reached the reader (done or failure); without one the
+                    // stream was cut off — a cancel, a dying module — and the turn
+                    // must hear that as the failure it is, never as a completed
+                    // answer.
+                    let _ = ride_network_host::emit(STREAM_CHANNEL.to_string(), &ctx).await;
+                    let sink = STREAMS
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .remove(&opened);
+                    if let Some(sink) = sink
+                        && !sink.done.swap(true, Ordering::SeqCst)
+                    {
+                        let _ = sink.tx.send(Err(
+                            "the provider stream ended without its goodbye".to_string()
+                        ));
+                    }
+                }));
+            }
             Err(err) => {
-                // These DTOs cannot fail to serialize; if one ever does, the
-                // reader learns of it and the stream is over before it began.
                 if let Some(sink) = STREAMS
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -123,40 +145,8 @@ impl AiProvider {
                 {
                     let _ = sink.tx.send(Err(err.to_string()));
                 }
-                return Box::pin(async_stream::try_stream! {
-                    let _cancel = CancelOnDrop(stream_id, done);
-                    while let Some(item) = rx.recv().await {
-                        match item {
-                            Ok(delta) => yield delta,
-                            Err(err) => Err(Box::new(StreamFailure(err)) as Box<dyn Error + Send + Sync>)?,
-                        }
-                    }
-                });
             }
-        };
-        let opened = stream_id.clone();
-        drop(wit_bindgen::rt::async_support::spawn_local(async move {
-            let ctx = Context::new();
-            ctx.set_value(crate::network::REQUEST, frame.as_slice());
-            // The emit returns when the provider's stream handler does —
-            // the EOF of this stream, whatever became of it. A goodbye
-            // already reached the reader (done or failure); without one the
-            // stream was cut off — a cancel, a dying module — and the turn
-            // must hear that as the failure it is, never as a completed
-            // answer.
-            let _ = ride_network_host::emit(STREAM_CHANNEL.to_string(), &ctx).await;
-            let sink = STREAMS
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&opened);
-            if let Some(sink) = sink
-                && !sink.done.swap(true, Ordering::SeqCst)
-            {
-                let _ = sink.tx.send(Err(
-                    "the provider stream ended without its goodbye".to_string()
-                ));
-            }
-        }));
+        }
         Box::pin(async_stream::try_stream! {
             let _cancel = CancelOnDrop(stream_id, done);
             while let Some(item) = rx.recv().await {

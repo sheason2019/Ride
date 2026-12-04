@@ -6,7 +6,6 @@ use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDispla
 use crate::ride::std_workspace::ext::{
     ToolCatalogRequest, ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
 };
-use schemars::JsonSchema;
 use serde::Deserialize;
 use std::path::PathBuf;
 
@@ -14,7 +13,7 @@ pub(crate) const NAME: &str = "instructions";
 
 pub(crate) const DESCRIPTION: &str = "读取某个目录适用的规则文件和技能清单：该目录及其上级（到 git 根为止）的 `AGENTS.md`、`CLAUDE.md`、`GEMINI.md`，加上机器级的同类文件；技能沿目录向上收到仓库根，再加主目录。默认读当前目录；开始改子目录里的文件前，用它读那一层自己的规则。越近的文件越靠后、越说了算；同名技能最近的赢。技能正文用 `read` 打开返回的路径。";
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InstructionsInput {
     /// The directory whose rules are read; defaults to this machine's cwd.
@@ -22,12 +21,13 @@ pub(crate) struct InstructionsInput {
     pub(crate) cwd: Option<String>,
 }
 
+const INPUT_SCHEMA: &str = r#"{"$schema":"http://json-schema.org/draft-07/schema#","title":"InstructionsInput","type":"object","properties":{"cwd":{"description":"The directory whose rules are read; defaults to this machine's cwd.","type":["string","null"]}},"additionalProperties":false}"#;
+
 fn spec() -> ToolSpec {
-    let schema = schemars::schema_for!(InstructionsInput);
     ToolSpec {
         name: NAME.into(),
         description: DESCRIPTION.into(),
-        input_schema_json: serde_json::to_string(&schema).expect("a JSON schema is serializable"),
+        input_schema_json: INPUT_SCHEMA.into(),
         display: Some(ToolDisplayMeta {
             verb: Some("instructions".into()),
             style: ToolDisplayStyle::Prose,
@@ -65,18 +65,24 @@ pub(crate) async fn execute(ctx: &Context) -> Result<(), String> {
         // Not ours: the next listener owns it. Never claim the whole chain.
         return ctx.next().await;
     }
-    let input: InstructionsInput = serde_json::from_str(&request.arguments_json)
-        .map_err(|err| format!("invalid instructions arguments: {err}"))?;
-    let cwd = input.cwd.map(PathBuf::from);
-    let response = match text(cwd) {
-        Ok(content) => ToolExecuteResponse {
-            content_json: serde_json::to_string(&vec![ContentBlock::Text(content)])
-                .map_err(|err| err.to_string())?,
-            is_error: false,
+    let response = match serde_json::from_str::<InstructionsInput>(&request.arguments_json) {
+        Ok(input) => match text(input.cwd.map(PathBuf::from)) {
+            Ok(content) => ToolExecuteResponse {
+                content_json: serde_json::to_string(&vec![ContentBlock::Text(content)])
+                    .map_err(|err| err.to_string())?,
+                is_error: false,
+            },
+            Err(err) => ToolExecuteResponse {
+                content_json: serde_json::to_string(&vec![ContentBlock::Text(err)])
+                    .map_err(|err| err.to_string())?,
+                is_error: true,
+            },
         },
         Err(err) => ToolExecuteResponse {
-            content_json: serde_json::to_string(&vec![ContentBlock::Text(err)])
-                .map_err(|err| err.to_string())?,
+            content_json: serde_json::to_string(&vec![ContentBlock::Text(format!(
+                "invalid instructions arguments: {err}"
+            ))])
+            .map_err(|err| err.to_string())?,
             is_error: true,
         },
     };

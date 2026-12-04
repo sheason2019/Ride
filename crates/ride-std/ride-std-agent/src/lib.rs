@@ -63,13 +63,20 @@ impl exports::ride::kernel::ride_network_guest::Guest for AgentComponent {
                 ctx.set_value(RESPONSE, answer.as_slice());
                 Ok(())
             }
+            api::CORE_AGENT_OPS => {
+                match api::handle_agent_ops(&request).await? {
+                    Some(answer) => ctx.set_value(RESPONSE, answer.as_slice()),
+                    None => ctx.next().await?,
+                }
+                Ok(())
+            }
             persist::HOME_CHANNEL => {
-                let answer = onion::agent_home(request).await?;
+                let answer = persist::agent_home(request).await?;
                 ctx.set_value(RESPONSE, answer.as_slice());
                 Ok(())
             }
-            onion::TOOL_OUTPUT => {
-                onion::tool_output(&request).await;
+            turn::journal::TOOL_OUTPUT => {
+                turn::journal::tool_output(&request).await;
                 Ok(())
             }
             PROVIDER_DELTA => {

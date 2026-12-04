@@ -266,14 +266,18 @@ async fn fold(
     cancel: &mut watch::Receiver<CancelReason>,
 ) -> Result<Fold, Stopped> {
     // A compaction runs on the same instructions a turn does: asked for
-    // here, once, and put first.
-    let instructions =
-        crate::network::system_prompt(&request.agent_id, request.subagent, request.context_window)
-            .await
-            .map_err(|error| failed(&error))?;
-    let mut prompts = std::mem::take(&mut request.prompts);
-    prompts.insert(0, instructions);
-    let (system, mut history) = split_prompts(prompts);
+    // here, once, when the caller has not already supplied them.
+    let (mut system, mut history) = split_prompts(std::mem::take(&mut request.prompts));
+    if system.is_empty() {
+        let instructions = crate::network::system_prompt(
+            &request.agent_id,
+            request.subagent,
+            request.context_window,
+        )
+        .await
+        .map_err(|error| failed(&error))?;
+        system.push(instructions);
+    }
     if history.is_empty() {
         return Err(failed("there was no history to compact"));
     }

@@ -403,43 +403,46 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
         // Not ours: the next listener owns it.
         return ctx.next().await;
     }
-    let input: PersonaInput = serde_json::from_str(&request.arguments_json)
-        .map_err(|err| format!("invalid persona arguments: {err}"))?;
-    let agent_id = request.agent_id.clone();
-    let result = async {
-        let avatar = set_avatar(&agent_id, &input).await?;
-        let mut fields = serde_json::Map::new();
-        if let Some(name) = given(input.name) {
-            fields.insert("name".into(), serde_json::Value::String(name));
+    let (text, is_error) = match serde_json::from_str::<PersonaInput>(&request.arguments_json) {
+        Err(err) => (format!("invalid persona arguments: {err}"), true),
+        Ok(input) => {
+            let agent_id = request.agent_id.clone();
+            let result: Result<AgentSelf, String> = async {
+                let avatar = set_avatar(&agent_id, &input).await?;
+                let mut fields = serde_json::Map::new();
+                if let Some(name) = given(input.name) {
+                    fields.insert("name".into(), serde_json::Value::String(name));
+                }
+                if let Some(description) = given(input.description) {
+                    fields.insert("description".into(), serde_json::Value::String(description));
+                }
+                if !fields.is_empty() {
+                    set_profile(&agent_id, serde_json::Value::Object(fields), None).await?;
+                }
+                let persona = match given(input.text) {
+                    Some(text) => Some(set_persona(&agent_id, &text).await?),
+                    None => None,
+                };
+                let mut current = agent_self(&agent_id).await?;
+                if let Some(avatar) = avatar {
+                    current.avatar = Some(avatar);
+                }
+                if let Some(persona) = persona {
+                    current.persona = Some(persona);
+                }
+                Ok(current)
+            }
+            .await;
+            match result {
+                Ok(current) => {
+                    // `content_json` is a Vec<ContentBlock> on the wire, never a bare
+                    // object: the workspace decodes it before folding it into history.
+                    let text = serde_json::to_string(&current).map_err(|e| e.to_string())?;
+                    (text, false)
+                }
+                Err(err) => (err, true),
+            }
         }
-        if let Some(description) = given(input.description) {
-            fields.insert("description".into(), serde_json::Value::String(description));
-        }
-        if !fields.is_empty() {
-            set_profile(&agent_id, serde_json::Value::Object(fields), None).await?;
-        }
-        let persona = match given(input.text) {
-            Some(text) => Some(set_persona(&agent_id, &text).await?),
-            None => None,
-        };
-        let mut current = agent_self(&agent_id).await?;
-        if let Some(avatar) = avatar {
-            current.avatar = Some(avatar);
-        }
-        if let Some(persona) = persona {
-            current.persona = Some(persona);
-        }
-        Ok(current)
-    }
-    .await;
-    let (text, is_error) = match result {
-        Ok(current) => {
-            // `content_json` is a Vec<ContentBlock> on the wire, never a bare
-            // object: the workspace decodes it before folding it into history.
-            let text = serde_json::to_string(&current).map_err(|e| e.to_string())?;
-            (text, false)
-        }
-        Err(err) => (err, true),
     };
     let response = ToolExecuteResponse {
         content_json: serde_json::to_string(&vec![ContentBlock::Text(text)])

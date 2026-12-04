@@ -57,3 +57,12 @@ pub(crate) async fn handle(channel: &str, ctx: &Context) {
 pub(crate) async fn route(channel: &str, peer: &str, text: String) {
     crate::server::take_frame(channel, peer, text).await;
 }
+
+/// Wait on this component's monotonic clock, without yielding for a zero wait.
+pub(crate) async fn sleep(dur: std::time::Duration) {
+    let nanos = u64::try_from(dur.as_nanos()).unwrap_or(u64::MAX);
+    if nanos == 0 {
+        return;
+    }
+    crate::wasi::clocks::monotonic_clock::wait_for(nanos).await;
+}

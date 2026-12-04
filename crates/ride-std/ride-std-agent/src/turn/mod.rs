@@ -18,11 +18,10 @@ pub(crate) use journal::{LiveContext, LiveStatus, RuntimeHost};
 
 pub use crate::doc::status::{AgentView, Spent};
 pub use crate::persist::History;
-pub(crate) use crate::persist::close_cold_document;
 
 use crate::config::Settings;
 use crate::doc::status::{AgentRecord, Status};
-use crate::engine::{Ask, BootMode, PlaceImage, RecoveryAction, ResolveImage};
+use crate::engine::{Ask, BootMode, RecoveryAction};
 use crate::media::Media;
 use crate::ride::std_provider::types::{
     ContentBlock, Effort, ModelConfig, ProviderConfig, ToolSpec, Usage,
@@ -98,19 +97,11 @@ pub(crate) async fn wait_for_item(
 }
 
 pub struct AgentRuntime {
-    id: String,
-    store: Store,
-    home: std::path::PathBuf,
     history: History,
     configure: Configure,
-    changes: broadcast::Sender<String>,
     /// The local session: queue, recovery, and the history this runtime owns.
     session: Arc<std::sync::Mutex<session::Session>>,
     events: broadcast::Sender<AgentRuntimeEvent>,
-    /// What a run last said its status and its context were: what this
-    /// runtime reads while the document says nothing yet.
-    status: LiveStatus,
-    context: LiveContext,
     /// Set when the user stops the agent, speaks to it, or the document says
     /// interrupted. Stops the recovery a boot or a detach scheduled. Scheduling
     /// the resume of a detached turn clears it, because the words that set it
@@ -170,36 +161,35 @@ impl AgentRuntime {
         let context: LiveContext = Arc::new(Mutex::new(None));
         let writing: LiveContext = Arc::new(Mutex::new(None));
         let host = Arc::new(RuntimeHost {
-            agent_id: id.clone(),
+            agent_id: id,
             history: history.clone(),
             events: events.clone(),
-            changes: changes.clone(),
+            changes,
             status: status.clone(),
-            context: context.clone(),
+            context,
             writing: writing.clone(),
             writing_id: Arc::new(Mutex::new(None)),
             tool_entries: Arc::new(Mutex::new(std::collections::HashMap::new())),
             media,
-            store: store.clone(),
-            home: home.clone(),
+            store,
+            home,
         });
         let configure = Configure {
-            id: id.clone(),
-            store: store.clone(),
-            home: home.clone(),
             settings,
             agents,
-            host: host.clone(),
+            host,
         };
         // Recovery belongs to the one that owns the document. The runtime
         // repairs a run a dead daemon left writing through its local session;
         // the turn loop only serves the resulting turns.
-        let mut session_local = session::Session::new(history.clone(), status.clone(), writing);
-        let recovery = session_local
-            .recover_on_boot(decision.clone())
+        let recovery = session::recover_on_boot(&history, decision.clone())
             .await
             .map_err(|err| StoreError::Bus(format!("the history could not be repaired: {err}")))?;
-        let session = Arc::new(std::sync::Mutex::new(session_local));
+        let session = Arc::new(std::sync::Mutex::new(session::Session::new(
+            history.clone(),
+            status,
+            writing,
+        )));
         let cancel_recovery = Arc::new(std::sync::atomic::AtomicBool::new(false));
         finish_recovery(
             &session,
@@ -212,16 +202,10 @@ impl AgentRuntime {
         )
         .await;
         let runtime = Self {
-            id,
-            store,
-            home,
             history,
             configure,
-            changes,
             session,
             events,
-            status,
-            context,
             cancel_recovery,
         };
         if settle {
@@ -230,35 +214,44 @@ impl AgentRuntime {
         Ok(runtime)
     }
 
+    fn host(&self) -> &Arc<RuntimeHost> {
+        self.configure.host()
+    }
+
     pub fn history(&self) -> &History {
         &self.history
     }
 
     pub fn id(&self) -> &str {
-        &self.id
+        self.configure.id()
     }
 
     pub async fn record(&self) -> Result<AgentRecord, StoreError> {
-        crate::store::record_at(&self.store, &self.home).await
+        let host = self.host();
+        crate::store::record_at(&host.store, &host.home).await
     }
 
     /// Applies a change to the agent's row and keeps the document's config in
-    /// step with it.
+    /// step with it when `config_changed` is set.
     pub(crate) async fn update(
         &self,
+        config_changed: bool,
         change: impl FnOnce(&mut AgentRecord),
     ) -> Result<(), StoreError> {
-        self.store
-            .modify(&self.home.join(AGENT), |agent| {
+        let host = self.host();
+        host.store
+            .modify(&host.home.join(AGENT), |agent| {
                 change(agent);
                 Ok(())
             })
             .await?
             .ok_or_else(|| StoreError::UnknownAgent {
-                id: self.id.clone(),
+                id: host.agent_id.clone(),
             })?;
-        self.publish_config().await;
-        let _ = self.changes.send(self.id.clone());
+        if config_changed {
+            self.publish_config().await;
+        }
+        let _ = host.changes.send(host.agent_id.clone());
         Ok(())
     }
 
@@ -305,7 +298,7 @@ impl AgentRuntime {
                 // An agent without a model keeps the message in its inbox
                 // until a model is assigned or the user withdraws it.
                 self.history.persisted().await;
-                let _ = self.changes.send(self.id.clone());
+                let _ = self.host().changes.send(self.id().to_string());
                 return Ok(as_id.to_string());
             }
             Err(err) => {
@@ -313,7 +306,7 @@ impl AgentRuntime {
                 return Err(err);
             }
         }
-        if !notification {
+        let wake = if !notification {
             // Words addressed to the agent are a person taking the
             // conversation in hand: no repaired turn is resumed over them, and
             // whatever stretch of restarts came before this is over.
@@ -323,15 +316,17 @@ impl AgentRuntime {
             if !matches!(self.history.state().await, Some(Status::Answering)) {
                 let _ = self.history.set_state(&Status::Answering).await;
             }
-            *self.status.lock().unwrap_or_else(|e| e.into_inner()) = Status::Answering;
-        }
+            *self.host().status.lock().unwrap_or_else(|e| e.into_inner()) = Status::Answering;
+            true
+        } else {
+            !matches!(self.history.state().await, Some(Status::Interrupted))
+        };
         let id = {
             let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
             session.enqueue(Ask::Prompt(content, extra), Some(as_id), notification)?
         };
-        let stopped = matches!(self.history.state().await, Some(Status::Interrupted));
-        if !notification || !stopped {
-            let _ = self.changes.send(self.id.clone());
+        if wake {
+            let _ = self.host().changes.send(self.id().to_string());
             self.kick();
         }
         Ok(id.to_string())
@@ -367,7 +362,7 @@ impl AgentRuntime {
             }
         }
         if wake {
-            let _ = self.changes.send(self.id.clone());
+            let _ = self.host().changes.send(self.id().to_string());
             self.kick();
         }
     }
@@ -443,13 +438,14 @@ impl AgentRuntime {
         }?;
         let _ = self.history.inbox_remove(&entry.id.to_string()).await;
         self.history.persisted().await;
-        let _ = self.changes.send(self.id.clone());
+        let _ = self.host().changes.send(self.id().to_string());
         Some(entry)
     }
 
     pub async fn status(&self) -> Status {
         self.history.state().await.unwrap_or_else(|| {
-            self.status
+            self.host()
+                .status
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
@@ -462,14 +458,19 @@ impl AgentRuntime {
     /// makes a resume possible — so the answer is the live status the run's
     /// own frames keep current.
     pub(crate) fn is_running(&self) -> bool {
-        self.status
+        self.host()
+            .status
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_busy()
     }
 
     pub fn context(&self) -> Option<Usage> {
-        *self.context.lock().unwrap_or_else(|e| e.into_inner())
+        *self
+            .host()
+            .context
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     pub async fn spent(&self) -> Result<Spent, StoreError> {
@@ -513,7 +514,7 @@ impl AgentRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .close();
-        crate::onion::drop_fold(&self.id);
+        journal::drop_fold(self.id());
         self.history.persisted().await;
     }
 
@@ -525,28 +526,24 @@ impl AgentRuntime {
     /// inbox is not touched: its taken marks belong to turns this instance still
     /// has queued.
     pub(crate) async fn resume_detached(&self) {
-        let decision =
-            BootMode::over(&self.history, self.history.state().await.as_ref(), &self.id).await;
-        // The repair writes through the history alone. It runs on a session of
-        // its own, as a boot's does, so the live session's lock is never held
-        // across an await.
-        let mut repair = session::Session::new(
-            self.history.clone(),
-            self.status.clone(),
-            Arc::new(Mutex::new(None)),
-        );
+        let decision = BootMode::over(
+            &self.history,
+            self.history.state().await.as_ref(),
+            self.id(),
+        )
+        .await;
         // The words that started this turn set the boot-recovery cancel when
         // they were taken in. They are the turn being resumed, not a newer one
         // to resume over, so clear the stale mark; a person who speaks or stops
         // while the repaired turn waits sets it again.
         self.cancel_recovery
             .store(false, std::sync::atomic::Ordering::Release);
-        let recovery = match repair.recover_on_boot(decision.clone()).await {
+        let recovery = match session::recover_on_boot(&self.history, decision.clone()).await {
             Ok(recovery) => recovery,
             Err(err) => {
                 eprintln!(
                     "warning: agent {} detached turn was not repaired: {err}",
-                    self.id
+                    self.id()
                 );
                 return;
             }
@@ -590,7 +587,7 @@ impl AgentRuntime {
             .set_config(held.model.as_deref(), held.effort.as_deref())
             .await
         {
-            eprintln!("warning: agent {} config was not kept: {err}", self.id);
+            eprintln!("warning: agent {} config was not kept: {err}", self.id());
         }
     }
 }
@@ -651,9 +648,6 @@ async fn finish_recovery(
 
 #[derive(Clone)]
 pub(crate) struct Configure {
-    id: String,
-    store: Store,
-    home: std::path::PathBuf,
     settings: Arc<Settings>,
     agents: Weak<crate::agents::Agents>,
     /// The host this conversation's fold writes through: what the driver
@@ -667,7 +661,7 @@ impl Configure {
     }
 
     pub(crate) fn id(&self) -> &str {
-        &self.id
+        &self.host.agent_id
     }
 
     /// Whether the conversation can run a turn at all: the model it names
@@ -675,9 +669,9 @@ impl Configure {
     /// `config_data`'s answer, resolved when the loop asks.
     async fn config(&self) -> Result<(), StoreError> {
         crate::lifecycle::ensure_providers().await;
-        let row = crate::store::record_at(&self.store, &self.home).await?;
+        let row = crate::store::record_at(&self.host.store, &self.host.home).await?;
         let model_name = row.model.ok_or_else(|| StoreError::NoModel {
-            id: self.id.clone(),
+            id: self.host.agent_id.clone(),
         })?;
         self.settings
             .providers()
@@ -692,10 +686,10 @@ impl Configure {
     /// rings both seen); the images a request carries resolve here too.
     pub(crate) async fn config_data(&self) -> Result<AgentConfigData, StoreError> {
         crate::lifecycle::ensure_providers().await;
-        let row = crate::store::record_at(&self.store, &self.home).await?;
+        let row = crate::store::record_at(&self.host.store, &self.host.home).await?;
         let subagent = row.subagent;
         let model_name = row.model.clone().ok_or_else(|| StoreError::NoModel {
-            id: self.id.clone(),
+            id: self.host.agent_id.clone(),
         })?;
         let resolved = self
             .settings
@@ -710,7 +704,7 @@ impl Configure {
         // passed out of band.
         let catalog =
             crate::onion::extend_catalog(&crate::ride::std_workspace::ext::ToolCatalogRequest {
-                agent_id: self.id.clone(),
+                agent_id: self.host.agent_id.clone(),
                 vision: resolved.sees_images,
                 subagent,
             })
@@ -734,30 +728,6 @@ impl Configure {
             places_images: !resolved.sees_images,
             subagent,
         })
-    }
-
-    fn image_placer(&self) -> PlaceImage {
-        let media = self.host.media.clone();
-        let agent_id = self.id.clone();
-        Arc::new(move |url: String| {
-            let media = media.clone();
-            let agent_id = agent_id.clone();
-            Box::pin(async move { media.place(&agent_id, &url).await })
-        })
-    }
-
-    pub(crate) fn image_resolver(&self) -> ResolveImage {
-        let media = self.host.media.clone();
-        let agent_id = self.id.clone();
-        Arc::new(move |url: String| {
-            let media = media.clone();
-            let agent_id = agent_id.clone();
-            Box::pin(async move { media.resolve(&agent_id, &url).await })
-        })
-    }
-
-    pub(crate) fn image_placer_if_blind(&self, places_images: bool) -> Option<PlaceImage> {
-        places_images.then(|| self.image_placer())
     }
 }
 

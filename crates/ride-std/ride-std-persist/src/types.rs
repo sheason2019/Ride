@@ -105,6 +105,7 @@ pub struct InboxEntry {
 /// What an agent is doing. The document holds one word for it; the message a
 /// failure carries is kept beside it, so a screen can say why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Status {
     Idle,
     Answering,

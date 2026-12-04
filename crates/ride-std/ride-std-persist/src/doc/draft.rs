@@ -404,14 +404,17 @@ mod tests {
             ))
             .expect("append");
 
-        // A replacement instance: the block the stream was filling is found
-        // from the document, and the next token goes on in it.
+        // A fresh append opens a stream block after existing result text, and
+        // a replacement instance goes on writing into that opened block.
         let resumed = reopened(&conversation);
         assert!(resumed.draft_output("call-1", " output").expect("output"));
         assert_eq!(
             output_blocks(&resumed, 0),
-            vec![("text".to_string(), "partial output".to_string())],
-            "the last text block is the one a resumed stream goes on writing"
+            vec![
+                ("text".to_string(), "partial".to_string()),
+                ("text".to_string(), " output".to_string()),
+            ],
+            "resumed output appends into the opened stream block without mutating result text"
         );
     }
 

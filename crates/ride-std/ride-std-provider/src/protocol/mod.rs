@@ -26,6 +26,7 @@ pub enum ProviderError {
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 /// The wire format an endpoint speaks, bound to one [`ProviderConfig`].
@@ -55,7 +56,7 @@ impl Protocol {
         let endpoint = &self.endpoint;
         // Repair broken calls once, on the canonical prompts, before any
         // protocol renders them into its own wire shape.
-        let prompts = mend_prompts(prompts.to_vec());
+        let prompts = mend_prompts(prompts);
         match endpoint.api_type {
             ApiType::OpenaiChatComplete => (
                 format!("{}/chat/completions", endpoint.base_url),
@@ -129,43 +130,46 @@ pub(super) fn parse_frame<E: StreamEvent>(
 /// voice saying what was sent, that the tool never ran, and to call again —
 /// the model meets its own failure as words. Doing this on the canonical
 /// prompts keeps three protocols from carrying three copies of the repair.
-pub(super) fn mend_prompts(prompts: Vec<Prompt>) -> Vec<Prompt> {
-    let mut broken: HashSet<String> = HashSet::new();
-    for prompt in &prompts {
+pub(super) fn mend_prompts(prompts: &[Prompt]) -> Cow<'_, [Prompt]> {
+    let mut broken: HashSet<&str> = HashSet::new();
+    for prompt in prompts {
         for block in &prompt.content {
             if let ContentBlock::ToolCall(call) = block
                 && !call.input().is_object()
             {
-                broken.insert(call.id.clone());
+                broken.insert(call.id.as_str());
             }
         }
     }
     if broken.is_empty() {
-        return prompts;
+        return Cow::Borrowed(prompts);
     }
     let mut mended = Vec::with_capacity(prompts.len());
     for prompt in prompts {
-        let role = prompt.role;
-        let extra = prompt.extra();
         let mut content = Vec::with_capacity(prompt.content.len());
         let mut notes = Vec::new();
-        for block in prompt.content {
+        for block in &prompt.content {
             match block {
-                ContentBlock::ToolCall(call) if broken.contains(&call.id) => {
+                ContentBlock::ToolCall(call) if broken.contains(call.id.as_str()) => {
                     notes.push(mend_note(&call.name, &call.input()));
                 }
-                ContentBlock::ToolResult(result) if broken.contains(&result.tool_use_id) => {}
-                other => content.push(other),
+                ContentBlock::ToolResult(result)
+                    if broken.contains(result.tool_use_id.as_str()) => {}
+                other => content.push(other.clone()),
             }
         }
         if !content.is_empty() {
-            mended.push(Prompt::with_extra(role, content, extra));
+            mended.push(Prompt {
+                role: prompt.role,
+                content,
+                extra_json: prompt.extra_json.clone(),
+            });
         }
         for note in notes {
             mended.push(Prompt::new(Role::User, vec![ContentBlock::Text(note)]));
         }
     }
-    mended
+    Cow::Owned(mended)
 }
 
 /// The note a broken call becomes, in words the model can act on.
@@ -329,7 +333,7 @@ mod tests {
                     ContentBlock::ToolCall(ToolCall {
                         id: "as-string".into(),
                         name: "read".into(),
-                        input_json: "{\"path\":\"a\"}".into(),
+                        input_json: r#""{\"path\":\"a\"}""#.into(),
                         display: None,
                     }),
                     ContentBlock::ToolCall(ToolCall {
@@ -351,7 +355,7 @@ mod tests {
                 },
             ]),
         ];
-        let mended = mend_prompts(prompts);
+        let mended = mend_prompts(&prompts);
         let notes: Vec<&str> = mended
             .iter()
             .flat_map(|prompt| &prompt.content)
@@ -398,7 +402,7 @@ mod tests {
         assert!(stop.deltas.is_empty());
         let frames = [
             delta.to_string(),
-            r#"{\"type\":\"message_stop\"}"#.into(),
+            r#"{"type":"message_stop"}"#.into(),
             delta.to_string(),
         ];
         let mut stepped = ToolCalls::default();

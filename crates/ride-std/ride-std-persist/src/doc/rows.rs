@@ -18,7 +18,6 @@ use std::collections::BTreeMap;
 /// move, an unknown delta — so the whole conversation is what moved.
 #[derive(Debug, Default)]
 pub struct RowTouched {
-    pub(crate) records: std::collections::BTreeSet<usize>,
     pub(crate) structure_from: Option<usize>,
     pub(crate) unmappable: bool,
     /// The row each changed record belongs to, as the document stood when the
@@ -37,9 +36,7 @@ impl RowTouched {
                 self.unmappable = true;
             }
             match changed.path.get(1) {
-                Some((_, Index::Seq(at))) => {
-                    self.records.insert(*at);
-                }
+                Some((_, Index::Seq(_))) => {}
                 None => self.note_listing(&changed.diff),
                 Some(_) => self.unmappable = true,
             }
@@ -211,7 +208,6 @@ mod tests {
     #[test]
     fn a_move_that_names_too_many_rows_is_said_whole() {
         let too_many = RowTouched {
-            records: (0..=crate::types::MAX_NAMED_ROWS).collect(),
             owners: (0..=crate::types::MAX_NAMED_ROWS)
                 .map(|at| (at, at))
                 .collect(),

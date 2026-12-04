@@ -7,11 +7,10 @@
 //! config), because neither is the agent's to know.
 
 use crate::agent_api::{self, View};
-use crate::doc::status::{AgentChange, AgentInfo, AgentRecord};
-use crate::doc::wire::json_stream;
-use crate::platform::wire::heard;
+use crate::doc::config::RideConfig;
+use crate::doc::status::{AgentChange, AgentInfo, AgentRecord, ModelEntry};
+use crate::doc::wire::{heard, json_stream};
 use crate::server::response::{ServeError, ServerResponse};
-use crate::server::{CreateAgent, ModelEntry};
 use crate::workspace::Ride;
 use futures::StreamExt;
 use futures::stream::BoxStream;
@@ -20,13 +19,12 @@ use std::sync::Arc;
 /// Turns one agent's view into what the gateway serves: the parent from
 /// `relations.json`, the window from this config, and the row exactly as the
 /// agent module wrote it.
-async fn info_of(ride: &Ride, view: View) -> AgentInfo {
-    let parent_id = ride.relations.parent_of(&view.meta.id).await;
+fn build_info(view: View, parent_id: Option<String>, config: &RideConfig) -> AgentInfo {
     let window = view
         .meta
         .model
         .as_deref()
-        .and_then(|name| ride.settings.config().context_length(name));
+        .and_then(|name| config.context_length(name));
     AgentInfo {
         record: AgentRecord {
             parent_id,
@@ -42,6 +40,11 @@ async fn info_of(ride: &Ride, view: View) -> AgentInfo {
     }
 }
 
+async fn info_of(ride: &Ride, view: View) -> AgentInfo {
+    let parent_id = ride.relations.parent_of(&view.meta.id).await;
+    build_info(view, parent_id, &ride.config())
+}
+
 /// One agent, opened so its live state is real: what `/api/agents/{id}` answers.
 pub(crate) async fn handle_get_agent(ride: &Ride, id: &str) -> Result<ServerResponse, ServeError> {
     let view = agent_api::view(id, true).await?;
@@ -54,21 +57,21 @@ pub(crate) async fn handle_get_agent(ride: &Ride, id: &str) -> Result<ServerResp
 /// never opened to answer this.
 async fn every_agent(ride: &Ride) -> Result<Vec<AgentInfo>, crate::doc::error::RideError> {
     let views: Vec<View> = agent_api::call_typed(&agent_api::Request::List).await?;
+    let edges = ride.relations.edges().await;
+    let config = ride.config();
     let mut agents = Vec::with_capacity(views.len());
     for view in views {
-        // Whether this id is one the listing carries is a question about the
-        // tree, answered here where the tree is.
-        let parent = ride.relations.parent_of(&view.meta.id).await;
-        if parent.is_some() && !view.is_open {
+        let parent_id = edges.get(&view.meta.id).cloned();
+        if parent_id.is_some() && !view.is_open {
             continue;
         }
-        agents.push(info_of(ride, view).await);
+        agents.push(build_info(view, parent_id, &config));
     }
     Ok(agents)
 }
 
 pub(crate) async fn handle_create(ride: &Ride, body: &[u8]) -> Result<ServerResponse, ServeError> {
-    let body: CreateAgent = ServeError::parse_json(body)?;
+    let body: crate::doc::status::CreateAgent = ServeError::parse_json(body)?;
     let view = agent_api::create(
         &body.name,
         body.model.as_deref(),
@@ -137,12 +140,7 @@ pub(crate) async fn handle_patch_agent(
         .as_object()
         .ok_or_else(|| ServeError::InvalidRequest("expected a JSON object".into()))?;
     let model = obj.get("model").map(|v| v.as_str().map(str::to_string));
-    // An explicit `null` clears effort back to model default; empty string
-    // carries that clear across `PutPatch`'s serde representation.
-    let effort = obj.get("effort").map(|v| match v.as_str() {
-        Some(s) => Some(s.to_string()),
-        None => Some(String::new()),
-    });
+    let effort = obj.get("effort").map(|v| v.as_str().map(str::to_string));
     let view = agent_api::put(
         id,
         agent_api::Put {
@@ -183,51 +181,49 @@ pub(crate) fn ws_models(ride: Arc<Ride>) -> BoxStream<'static, String> {
     let reloads = heard(ride.reloads.subscribe());
     let lists = futures::stream::once(async {})
         .chain(reloads)
-        .map(move |()| ModelEntry::list(&ride.settings.config()));
+        .map(move |()| ModelEntry::list(&ride.config()));
     json_stream(lists)
 }
 
 pub(crate) fn handle_get_config(ride: &Ride) -> ServerResponse {
-    ServerResponse::json(200, &(*ride.settings.config()).clone())
+    ServerResponse::json(200, &(*ride.config()).clone())
+}
+
+pub(crate) async fn apply_config(
+    ride: &Ride,
+    config: RideConfig,
+) -> Result<Vec<ModelEntry>, ServeError> {
+    validate_config(&config).await?;
+    crate::config_fs::save_config(&config).map_err(ServeError::InvalidRequest)?;
+    ride.reload(config).await?;
+    Ok(ModelEntry::list(&ride.config()))
 }
 
 pub(crate) async fn handle_put_config(
-    ride: &Arc<Ride>,
+    ride: &Ride,
     body: &[u8],
 ) -> Result<ServerResponse, ServeError> {
-    let config: crate::workspace::RideConfig = ServeError::parse_json(body)?;
-    validate_config(&config).await?;
-    crate::platform::config::save_config(&config)
-        .await
-        .map_err(ServeError::InvalidRequest)?;
-    ride.reload(config).await?;
+    let config: RideConfig = ServeError::parse_json(body)?;
     Ok(ServerResponse::json(
         200,
-        &ModelEntry::list(&ride.settings.config()),
+        &apply_config(ride, config).await?,
     ))
 }
 
 pub(crate) async fn handle_patch_config(
-    ride: &Arc<Ride>,
+    ride: &Ride,
     body: &[u8],
 ) -> Result<ServerResponse, ServeError> {
     let patch: crate::doc::config::RideConfigPatch = ServeError::parse_json(body)?;
-    let mut config = (*ride.settings.config()).clone();
+    let mut config = (*ride.config()).clone();
     patch.apply(&mut config);
-    validate_config(&config).await?;
-    crate::platform::config::save_config(&config)
-        .await
-        .map_err(ServeError::InvalidRequest)?;
-    ride.reload(config).await?;
     Ok(ServerResponse::json(
         200,
-        &ModelEntry::list(&ride.settings.config()),
+        &apply_config(ride, config).await?,
     ))
 }
 
-pub(crate) async fn validate_config(
-    config: &crate::workspace::RideConfig,
-) -> Result<(), ServeError> {
+pub(crate) async fn validate_config(config: &RideConfig) -> Result<(), ServeError> {
     if let Some(issue) = config.issues().first() {
         return Err(ServeError::InvalidRequest(issue.message()));
     }
@@ -244,15 +240,10 @@ pub(crate) async fn validate_config(
     }
 }
 
-pub(crate) async fn handle_reload(ride: &Arc<Ride>) -> Result<ServerResponse, ServeError> {
-    let config = crate::platform::config::load_config()
-        .await
-        .map_err(ServeError::InvalidRequest)?;
+pub(crate) async fn handle_reload(ride: &Ride) -> Result<ServerResponse, ServeError> {
+    let config = crate::config_fs::load_config().map_err(ServeError::InvalidRequest)?;
     ride.reload(config).await?;
-    Ok(ServerResponse::json(
-        200,
-        &ModelEntry::list(&ride.settings.config()),
-    ))
+    Ok(ServerResponse::json(200, &ModelEntry::list(&ride.config())))
 }
 
 pub(crate) async fn ws_changes(ride: Arc<Ride>) -> Result<BoxStream<'static, String>, ServeError> {
@@ -315,7 +306,7 @@ fn throttled(
                         pending.insert(id);
                     }
                 }
-                _ = crate::platform::rt::sleep(
+                _ = crate::network::sleep(
                     due.unwrap_or_else(std::time::Instant::now)
                         .saturating_duration_since(std::time::Instant::now()),
                 ), if due.is_some() => {

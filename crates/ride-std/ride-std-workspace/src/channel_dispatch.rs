@@ -19,12 +19,8 @@ use crate::ride::kernel::ride_network_host::Context;
 pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
     let request = ctx.get_value("request").unwrap_or_default();
     let outcome = match channel {
-        // Controlled host APIs for optional bundles. The core stays the only
-        // holder of the config file and the agent channel; a bundle asks, it
-        // does not reach in.
-        "ride-std::core::ext-state" => crate::ext_host::ext_state(request).await.map(Some),
+        // Controlled config API for optional bundles: the core owns `config.json`.
         "ride-std::core::ext-config" => crate::ext_host::ext_config(request).await.map(Some),
-        "ride-std::core::agent-ops" => crate::ext_host::agent_ops(request).await.map(Some),
         // A watched sub-agent's task ending: the callback posts the notice back
         // to the parent that assigned it. A callback answers nobody, so it
         // writes no response.

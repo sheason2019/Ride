@@ -2,7 +2,10 @@
 //! and the events a reply streams back as. Each wire type sits with the
 //! conversion that makes or reads it.
 
+use super::parse_frame;
 use crate::protocol::ProviderError;
+use crate::ride::std_provider::types::{AuthStyle, ProviderConfig};
+
 use crate::protocol::{StreamEvent, ToolCalls};
 use crate::ride::std_provider::types::ModelConfig;
 use crate::ride::std_provider::types::{
@@ -430,4 +433,35 @@ impl From<WireUsage> for Usage {
             cache_write_tokens: usage.cache_creation_input_tokens,
         }
     }
+}
+
+// ----- protocol entrypoints -------------------------------------------------
+
+pub(super) fn headers(endpoint: &ProviderConfig, session: &str) -> Vec<(String, String)> {
+    let mut headers = vec![
+        ("anthropic-version".into(), "2023-06-01".into()),
+        ("x-session-id".into(), session.into()),
+    ];
+    match endpoint.auth_style {
+        AuthStyle::XApiKey => headers.push(("x-api-key".into(), endpoint.api_key.clone())),
+        AuthStyle::Bearer => headers.push((
+            "authorization".into(),
+            format!("Bearer {}", endpoint.api_key),
+        )),
+    }
+    headers
+}
+
+pub(super) fn body(
+    model: &ModelConfig,
+    prompts: &[Prompt],
+    tools: &[Tool],
+    disable_tools: bool,
+) -> String {
+    serde_json::to_string(&Request::new(model, prompts, tools, disable_tools))
+        .expect("request serializes")
+}
+
+pub(super) fn step(calls: &mut ToolCalls, data: &str) -> Result<super::Step, ProviderError> {
+    parse_frame::<Event>(calls, data)
 }

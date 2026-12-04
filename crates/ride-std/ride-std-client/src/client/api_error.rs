@@ -5,14 +5,10 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum ApiError {
-    #[error("http error: {0}")]
-    Transport(String),
     #[error("api error {status}: {failure}")]
     Api { status: u16, failure: Failure },
     #[error(transparent)]
     Json(#[from] serde_json::Error),
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
     #[error("{0}")]
     Other(String),
 }
@@ -27,37 +23,12 @@ impl From<Failure> for ApiError {
 }
 
 impl ApiError {
-    pub fn status(&self) -> Option<u16> {
-        match self {
-            ApiError::Api { status, .. } => Some(*status),
-            _ => None,
-        }
-    }
-
     pub fn failure(&self) -> Failure {
         match self {
             ApiError::Api { failure, .. } => failure.clone(),
-            ApiError::Transport(message) => Failure::new("transport", message.clone()),
             ApiError::Json(err) => Failure::new("json", chain(err)),
-            ApiError::Io(err) => Failure::new("io", chain(err)),
             ApiError::Other(message) => Failure::new("other", message.clone()),
         }
-    }
-
-    pub fn reason(&self) -> String {
-        self.failure().message
-    }
-}
-
-impl From<&ApiError> for Failure {
-    fn from(err: &ApiError) -> Self {
-        err.failure()
-    }
-}
-
-impl From<ApiError> for Failure {
-    fn from(err: ApiError) -> Self {
-        err.failure()
     }
 }
 

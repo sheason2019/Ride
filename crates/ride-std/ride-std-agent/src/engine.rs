@@ -7,13 +7,12 @@
 //! Rust records: a turn is a call, not a frame.
 
 use crate::doc::Extra;
+use crate::media::Media;
 use crate::ride::std_provider::types::{
     ContentBlock, ModelConfig, Prompt, PromptDelta, ProviderConfig, ToolCall, ToolResult, ToolSpec,
     Usage,
 };
-use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 use uuid::Uuid;
 
 /// A turn asked of an agent, as it queues.
@@ -32,7 +31,6 @@ pub enum Ask {
 pub struct Queued {
     pub id: Uuid,
     pub ask: Ask,
-    pub from_inbox: bool,
     /// A notice about work done elsewhere: it queues like any turn but never
     /// wakes an agent the user stopped.
     #[serde(default)]
@@ -104,13 +102,6 @@ pub enum RecoveryAction {
     ResumeCompacting,
 }
 
-pub type ResolveImage = Arc<
-    dyn Fn(String) -> BoxFuture<'static, Option<crate::ride::std_provider::types::ImageSource>>
-        + Send
-        + Sync,
->;
-pub type PlaceImage = Arc<dyn Fn(String) -> BoxFuture<'static, Option<String>> + Send + Sync>;
-
 /// How a summary is asked for when the run's window overflows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactionConfig {
@@ -133,18 +124,15 @@ pub struct RunRequest {
     /// Whether a tool result's images are resolved for the model or replaced
     /// by the note naming their file.
     pub vision: bool,
-    pub resolve: ResolveImage,
-    pub place: Option<PlaceImage>,
+    pub media: Media,
     pub subagent: bool,
-    /// Where a dispatched call's streamed output goes, when it wants one.
-    pub tool_output_sink: Option<String>,
 }
 
 /// How a run ended. `Detached` leaves the document saying it is still
 /// answering, so a restart resumes the run.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RunOutcome {
-    Completed(Usage),
+    Completed,
     Cancelled,
     Detached,
     Failed(String),
@@ -195,7 +183,7 @@ pub struct Answer {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     AssistantStart,
-    Deltas(Vec<PromptDelta>),
+    Delta(PromptDelta),
     ThinkingStarted,
     ThinkingEnded,
     AssistantDone(Answer),

@@ -33,24 +33,27 @@ pub(crate) fn row_view(
     reply: ClientReply,
 ) -> Option<PromptView> {
     let record = reply.record?;
-    let mut records = vec![record];
-    records.extend(reply.results.unwrap_or_default());
-    let (record, _) = records.split_first()?;
     // A standalone tool-result record is absorbed by the row above it: it has
     // no row of its own to draw.
     if matches!(&record.prompt, RecordPrompt::Provider(prompt) if prompt.role == Role::ToolResult) {
         return None;
     }
+    let mut records = vec![record];
+    records.extend(reply.results.unwrap_or_default());
     let answers = crate::view::row::answers(crate::view::row::record_results(&records));
     let paths = media_paths(&records);
-    let sizes = media.stats(agent_id, &paths);
-    let kinds = media.kinds(agent_id, &paths);
+    let (sizes, kinds) = media.lookup(agent_id, &paths);
     // The places a screen's copy holds: a row that grew above it is the only
     // thing that moves a place, and the listing the module answers with says
     // how long it is now.
     let len = reply.row_count.unwrap_or(index + 1);
     Some(crate::view::row::row(
-        record, &answers, index, len, &sizes, &kinds,
+        &records[0],
+        &answers,
+        index,
+        len,
+        &sizes,
+        &kinds,
     ))
 }
 
@@ -68,27 +71,20 @@ pub(crate) async fn rows(agent_id: &str, index: usize) -> Result<ClientReply, Ap
     .await
 }
 
-/// The conversation as it stands, as one ask.
-pub(crate) async fn snapshot(agent_id: &str) -> Result<Snapshot, ApiError> {
+/// The conversation as it stands and its live stamp, as one ask.
+pub(crate) async fn snapshot(agent_id: &str) -> Result<(Snapshot, Option<String>), ApiError> {
     let reply: ClientReply = crate::protocol::persist::call(&ClientRequest::Snapshot {
         agent_id: agent_id.to_string(),
     })
     .await?;
-    Ok(Snapshot {
-        agent_id: agent_id.to_string(),
-        doc_id: reply.doc_id.unwrap_or_default(),
-        row_count: reply.row_count.unwrap_or_default(),
-        inbox: reply.inbox.unwrap_or_default(),
-        status: reply.status,
-    })
-}
-
-/// What the live state beside the rows comes to, stamped small so a token that
-/// moved nothing is not said again.
-pub(crate) async fn live_stamp(agent_id: &str) -> Result<Option<String>, ApiError> {
-    let reply: ClientReply = crate::protocol::persist::call(&ClientRequest::LiveStamp {
-        agent_id: agent_id.to_string(),
-    })
-    .await?;
-    Ok(reply.stamp)
+    Ok((
+        Snapshot {
+            agent_id: agent_id.to_string(),
+            doc_id: reply.doc_id.unwrap_or_default(),
+            row_count: reply.row_count.unwrap_or_default(),
+            inbox: reply.inbox.unwrap_or_default(),
+            status: reply.status,
+        },
+        reply.stamp,
+    ))
 }

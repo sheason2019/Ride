@@ -14,10 +14,13 @@ use uuid::Uuid;
 
 mod server;
 
-pub(crate) use server::{announce, fetch_providers, handle};
+pub(crate) use server::{announce, fetch_providers, handle, handle_agent_ops};
 
 /// The channel the workspace asks this module on.
 pub(crate) const API: &str = "ride-std::agent::api";
+/// Controlled agent operations channel answered directly (profile/post/watch),
+/// forwarding `ReadHistoryPage` down to `ride-std-persist-server`.
+pub(crate) const CORE_AGENT_OPS: &str = "ride-std::core::agent-ops";
 /// The channel this module names when an agent it holds has moved.
 pub(crate) const CHANGED: &str = "ride-std::agent::changed";
 /// Where this module reads the providers the workspace owns before anything
@@ -74,11 +77,6 @@ pub(crate) enum Request {
         #[serde(default)]
         watch_sink: Option<String>,
     },
-    WatchFinish {
-        id: String,
-        item_id: String,
-        sink_channel: String,
-    },
     Interrupt {
         id: String,
     },
@@ -100,26 +98,56 @@ pub(crate) enum Request {
     },
 }
 
+/// Deserialize a JSON field where absent is `None`, explicit `null` is
+/// `Some(None)`, and a value is `Some(Some(v))`.
+fn double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 /// What a `Put` changes, flattened into the request beside its `id`. Every
-/// field says how far it reaches: a plain `None` leaves the field alone, a
-/// `Some(None)` clears it.
+/// field says how far it reaches: an absent field leaves the field alone, a
+/// `null` (`Some(None)`) clears it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PutPatch {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double_option"
+    )]
     pub model: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double_option"
+    )]
     pub effort: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double_option"
+    )]
     pub description: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double_option"
+    )]
     pub avatar: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_data_url: Option<String>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double_option"
+    )]
     pub media_owner: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent: Option<bool>,
 }
 
@@ -253,14 +281,13 @@ mod tests {
         assert_eq!(id, "agent-1");
         assert_eq!(patch.name.as_deref(), Some("Alice"));
         assert_eq!(patch.model, Some(Some("small".into())));
-        // A JSON `null` reads as "leave it alone" for these double options —
-        // the shape every gateway client already sends — and writes back as
-        // the same `null`, so a round trip does not shift a field's meaning.
-        assert_eq!(patch.effort, None);
-        assert_eq!(patch.description, None);
+        // An explicit JSON `null` deserializes as `Some(None)` (clear), while
+        // an absent field deserializes as `None` (leave alone).
+        assert_eq!(patch.effort, Some(None));
+        assert_eq!(patch.description, Some(None));
         assert_eq!(patch.avatar, Some(Some("asset:avatars/a.png".into())));
         assert_eq!(patch.avatar_data_url, None);
-        assert_eq!(patch.media_owner, None);
+        assert_eq!(patch.media_owner, Some(None));
         assert_eq!(patch.subagent, Some(true));
 
         let written = serde_json::to_value(&request).expect("a put writes");
@@ -272,12 +299,12 @@ mod tests {
             "effort",
             "description",
             "avatar",
-            "avatar_data_url",
             "media_owner",
             "subagent",
         ] {
             assert_eq!(written.get(key), frame.get(key), "`{key}` keeps its place");
         }
+        assert!(written.get("avatar_data_url").is_none());
         assert!(
             written.get("patch").is_none(),
             "the patch is flat, not nested: {written}"

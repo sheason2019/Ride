@@ -16,6 +16,10 @@ pub const SERVER_CHANNEL: &str = "ride-std::persist::server";
 pub const AGENT_EVENT_CHANNEL: &str = "ride-std::agent::event";
 /// Requests a client makes of its cached documents.
 pub const CLIENT_CHANNEL: &str = "ride-std::persist::client";
+/// Controlled extension state channel (owned by `ride-std-persist-server`).
+pub const CORE_EXT_STATE: &str = "ride-std::core::ext-state";
+/// Controlled agent-ops channel (read history pages handled here; profile/post/watch forwarded).
+pub const CORE_AGENT_OPS: &str = "ride-std::core::agent-ops";
 /// What a side is told when a document moved without it writing.
 pub const EVENT_CHANNEL: &str = "ride-std::persist::event";
 /// The reverse lookup the daemon side makes for an agent nobody opened yet:
@@ -77,7 +81,6 @@ pub enum ServerRequest {
         now_secs: i64,
     },
     Read(ServerRead),
-    ExtState(ExtStateRequest),
     /// Compact and flush `agent_id`'s snapshot, and answer where the file is:
     /// an export reads it there instead of carrying it across the bus.
     SnapshotFile {
@@ -205,12 +208,9 @@ impl AgentEvent {
     }
 }
 
-/// One extension namespace, read or written. Its own tag is `ext`, not `op`:
-/// the request travels inside `ServerRequest::ExtState`, whose `op` tag is
-/// already the outer variant's, and two `op` keys in one object read back as
-/// neither.
+/// One extension namespace, read or written directly on `ride-std::core::ext-state`
+/// matching the WIT `ride:std-workspace/ext#ext-state-request` JSON shape.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "ext", rename_all = "snake_case")]
 pub enum ExtStateRequest {
     Get {
         agent_id: String,
@@ -225,6 +225,25 @@ pub enum ExtStateRequest {
         agent_id: String,
         namespace: String,
     },
+}
+
+/// Request slice on `ride-std::core::agent-ops` for `ReadHistoryPage`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AgentOpsReadPageEnvelope {
+    #[serde(rename = "ReadHistoryPage", default)]
+    pub read_history_page: Option<ReadHistoryPageOp>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReadHistoryPageOp {
+    pub agent_id: String,
+    pub before: Option<String>,
+    pub limit: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ValueJsonResponse {
+    pub value_json: Option<String>,
 }
 
 /// What a daemon-side request answers with: one optional field per shape a
@@ -246,8 +265,6 @@ pub struct ServerReply {
     pub status: Option<Status>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox: Option<Vec<InboxEntry>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub value_json: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -281,14 +298,6 @@ pub enum ClientRequest {
     Snapshot {
         agent_id: String,
     },
-    /// What the live state beside the rows comes to, stamped so a screen can
-    /// tell a token that moved nothing from a state that did.
-    LiveStamp {
-        agent_id: String,
-    },
-    Inbox {
-        agent_id: String,
-    },
     /// Forget this agent's cached copy on disk.
     Forget {
         agent_id: String,
@@ -312,8 +321,6 @@ pub struct ClientReply {
     pub status: Option<Status>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamp: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub config: Option<(Option<String>, Option<String>)>,
 }
 
 // ---- what a client is told ----
@@ -329,6 +336,7 @@ pub enum PersistEvent {
         whole: bool,
         listing: Option<usize>,
         changed: Vec<usize>,
+        live_stamp: String,
     },
     /// A stream broke: what a screen shows on its error line.
     SyncFailed {
@@ -348,6 +356,8 @@ mod tests {
             status: Status::Interrupted,
         };
         let text = serde_json::to_string(&event).expect("an event serializes");
+        let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(frame["status"], serde_json::json!("interrupted"));
         let read: AgentEvent = serde_json::from_str(&text).expect("an event reads back");
         assert!(matches!(
             read,
@@ -390,6 +400,8 @@ mod tests {
             status: Status::Failed("no model".into()),
         };
         let text = serde_json::to_string(&event).expect("an event serializes");
+        let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(frame["status"], serde_json::json!({ "failed": "no model" }));
         let read: AgentEvent = serde_json::from_str(&text).expect("an event reads back");
         assert!(matches!(
             read,
@@ -398,69 +410,56 @@ mod tests {
         ));
     }
 
-    /// The extension request travels inside the server request, so the two
-    /// tags must differ: an `op` inside an `op` writes one repeated key, and
-    /// the frame that reads it back gets whichever the parser kept.
+    /// Direct `ride-std::core::ext-state` requests match the externally-tagged
+    /// `ride:std-workspace/ext#ext-state-request` JSON shape directly.
     #[test]
-    fn an_ext_state_request_keeps_its_own_tag_inside_the_server_one() {
-        let get = ServerRequest::ExtState(ExtStateRequest::Get {
-            agent_id: "alice".into(),
-            namespace: "persona".into(),
+    fn ext_state_request_matches_wit_wire_shape() {
+        let get_raw = serde_json::json!({
+            "Get": { "agent_id": "alice", "namespace": "persona" }
         });
-        let frame: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&get).expect("a request serializes"))
-                .expect("a frame");
-        assert_eq!(frame["op"], "ext_state");
-        assert_eq!(frame["ext"], "get");
-        assert_eq!(frame["agent_id"], "alice");
-        assert_eq!(frame["namespace"], "persona");
-        let read: ServerRequest = serde_json::from_value(frame).expect("a request reads back");
-        assert!(
-            matches!(
-                read,
-                ServerRequest::ExtState(ExtStateRequest::Get { agent_id, namespace })
-                    if agent_id == "alice" && namespace == "persona"
-            ),
-            "an ext get survives the wire"
-        );
+        let get: ExtStateRequest = serde_json::from_value(get_raw).expect("ext get reads");
+        assert!(matches!(
+            get,
+            ExtStateRequest::Get { agent_id, namespace }
+                if agent_id == "alice" && namespace == "persona"
+        ));
 
-        let set = ServerRequest::ExtState(ExtStateRequest::Set {
-            agent_id: "alice".into(),
-            namespace: "persona".into(),
-            value_json: "{\"text\":\"hi\"}".into(),
+        let set_raw = serde_json::json!({
+            "Set": {
+                "agent_id": "alice",
+                "namespace": "persona",
+                "value_json": "{\"text\":\"hi\"}"
+            }
         });
-        let frame: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&set).expect("a request serializes"))
-                .expect("a frame");
-        assert_eq!(frame["op"], "ext_state");
-        assert_eq!(frame["ext"], "set");
-        let read: ServerRequest = serde_json::from_value(frame).expect("a request reads back");
-        assert!(
-            matches!(
-                read,
-                ServerRequest::ExtState(ExtStateRequest::Set { value_json, .. })
-                    if value_json == "{\"text\":\"hi\"}"
-            ),
-            "an ext set survives the wire"
-        );
+        let set: ExtStateRequest = serde_json::from_value(set_raw).expect("ext set reads");
+        assert!(matches!(
+            set,
+            ExtStateRequest::Set { value_json, .. } if value_json == "{\"text\":\"hi\"}"
+        ));
 
-        let delete = ServerRequest::ExtState(ExtStateRequest::Delete {
-            agent_id: "alice".into(),
-            namespace: "persona".into(),
+        let del_raw = serde_json::json!({
+            "Delete": { "agent_id": "alice", "namespace": "persona" }
         });
-        let frame: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&delete).expect("a request serializes"))
-                .expect("a frame");
-        assert_eq!(frame["op"], "ext_state");
-        assert_eq!(frame["ext"], "delete");
-        let read: ServerRequest = serde_json::from_value(frame).expect("a request reads back");
-        assert!(
-            matches!(
-                read,
-                ServerRequest::ExtState(ExtStateRequest::Delete { namespace, .. })
-                    if namespace == "persona"
-            ),
-            "an ext delete survives the wire"
-        );
+        let del: ExtStateRequest = serde_json::from_value(del_raw).expect("ext delete reads");
+        assert!(matches!(
+            del,
+            ExtStateRequest::Delete { namespace, .. } if namespace == "persona"
+        ));
+    }
+
+    /// Non-history `agent-ops` requests parse cleanly with `read_history_page: None`
+    /// so `ride-std-persist` forwards them untouched via `ctx.next()`.
+    #[test]
+    fn agent_ops_envelope_distinguishes_history_page_from_profile_ops() {
+        let page: AgentOpsReadPageEnvelope = serde_json::from_value(serde_json::json!({
+            "ReadHistoryPage": { "agent_id": "alice", "before": null, "limit": 20 }
+        }))
+        .expect("page request");
+        assert!(page.read_history_page.is_some());
+
+        let profile: AgentOpsReadPageEnvelope =
+            serde_json::from_value(serde_json::json!({ "AgentProfileGet": "alice" }))
+                .expect("profile request");
+        assert!(profile.read_history_page.is_none());
     }
 }

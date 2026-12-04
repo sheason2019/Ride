@@ -9,15 +9,14 @@ pub mod bundle;
 
 use crate::doc::config::RideConfig;
 use crate::doc::error::RideError;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, RwLock};
 use tokio::sync::broadcast;
 
 const CHANGES: usize = 1024;
 
 pub struct Ride {
-    pub root: PathBuf,
-    pub settings: Arc<crate::settings::Settings>,
+    config: RwLock<Arc<RideConfig>>,
     /// The agent ids that moved, for the listing's screens. An id here is a
     /// question ("re-read this row"), never the row itself.
     pub changes: broadcast::Sender<String>,
@@ -28,19 +27,21 @@ pub struct Ride {
 impl Ride {
     /// Opens the control plane at `root`, with the config the disk holds and the
     /// tree beside it.
-    pub async fn open(root: impl AsRef<Path>, config: RideConfig) -> Result<Arc<Self>, RideError> {
-        let root = root.as_ref().to_path_buf();
+    pub fn open(root: impl AsRef<Path>, config: RideConfig) -> Result<Arc<Self>, RideError> {
         // `root` is the bundle sandbox (`/bundle` inside the guest): the tree of
         // who delegated to whom sits beside the agents' own directories, which
         // is where every integration test puts its fixtures too.
-        let relations = crate::relations::Relations::load(&root).await?;
+        let relations = crate::relations::Relations::load(root.as_ref())?;
         Ok(Arc::new(Self {
-            settings: Arc::new(crate::settings::Settings::load(config)),
+            config: RwLock::new(Arc::new(config)),
             changes: broadcast::channel(CHANGES).0,
             reloads: broadcast::channel(1).0,
             relations: Arc::new(relations),
-            root,
         }))
+    }
+
+    pub fn config(&self) -> Arc<RideConfig> {
+        self.config.read().expect("config lock poisoned").clone()
     }
 
     /// Replaces the config whole. The agent module is told the new provider
@@ -49,7 +50,7 @@ impl Ride {
     pub async fn reload(&self, config: RideConfig) -> Result<(), RideError> {
         let providers = serde_json::to_value(&config.providers)?;
         crate::agent_api::set_providers(providers).await?;
-        self.settings.reload(config);
+        *self.config.write().expect("config lock poisoned") = Arc::new(config);
         let _ = self.reloads.send(());
         Ok(())
     }

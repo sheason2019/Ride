@@ -396,7 +396,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         "rpc",
         "ride-std::agent::changed",
         "ride-std::workspace::providers",
-        "ride-std::core::agent-ops",
+        "ride-std::core::ext-config",
         "ride-std::ext::tool-execute",
     ] {
         assert!(
@@ -411,6 +411,8 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         "ride-std::workspace::tool-output",
         "ride-std::workspace::agent-event",
         "ride-std::core::tool-result",
+        "ride-std::core::ext-state",
+        "ride-std::core::agent-ops",
     ] {
         assert!(
             !manifest.listens.iter().any(|route| route == stale),
@@ -448,6 +450,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         "ride-std::agent::provider-delta",
         "ride-std::persist::agent-home",
         "ride-std::workspace::tool-output",
+        "ride-std::core::agent-ops",
     ] {
         assert!(
             agent_manifest.listens.iter().any(|route| route == channel),

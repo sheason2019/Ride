@@ -8,7 +8,7 @@
 //! is what a settle, a teardown and an export each take.
 
 use crate::doc::Conversation;
-use crate::platform::sleep;
+use crate::network::sleep;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -82,6 +82,16 @@ pub fn conversation_dir(home: &Path) -> PathBuf {
     home.join("conversation")
 }
 
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let staging = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
+    std::fs::write(&staging, bytes)?;
+    std::fs::rename(&staging, path)?;
+    Ok(())
+}
+
 /// Writes the document whole to `dir`'s snapshot: staged beside the file it
 /// replaces, and renamed over it once complete. `compact` folds the change
 /// store first — a long conversation's pile of small ops is what makes an
@@ -102,11 +112,7 @@ pub fn write_snapshot_sync(
             return Err(std::io::Error::other(format!("conversation export: {err}")));
         }
     };
-    std::fs::create_dir_all(dir)?;
-    let staging = dir.join(format!("{SNAPSHOT}.staging"));
-    std::fs::write(&staging, &bytes)?;
-    std::fs::rename(&staging, dir.join(SNAPSHOT))?;
-    Ok(())
+    write_atomic(&dir.join(SNAPSHOT), &bytes)
 }
 
 /// Reads the snapshot under `dir` as a document, or a fresh empty one when

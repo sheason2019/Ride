@@ -214,12 +214,7 @@ impl Record {
     /// The wire record one entry writes; the persistence projector fills
     /// `parent_id` from the document's current tail when appending.
     pub(crate) fn of(entry: &Entry) -> Self {
-        let usage = entry.usage.unwrap_or(Usage {
-            input_tokens: None,
-            output_tokens: None,
-            cache_read_tokens: None,
-            cache_write_tokens: None,
-        });
+        let usage = entry.usage.unwrap_or(Usage::ZERO);
         Self {
             id: entry.id,
             parent_id: None,

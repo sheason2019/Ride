@@ -199,6 +199,7 @@ fn answer_parts(
             }
             ContentBlock::ToolCall(call) => {
                 let result = answers.get(&call.id).copied();
+                let input = call.input();
                 let mut part = ToolPart {
                     call_id: call.id.clone(),
                     name: call.name.clone(),
@@ -207,9 +208,8 @@ fn answer_parts(
                     location: None,
                     display_style: ToolDisplayStyle::Code,
                     tail_preview: false,
-                    arguments: tool_arguments(&call.name, &call.input()),
-                    media: call
-                        .input()
+                    arguments: tool_arguments(&call.name, &input),
+                    media: input
                         .get("attachments")
                         .and_then(Value::as_array)
                         .into_iter()
@@ -244,21 +244,21 @@ fn answer_parts(
                         part.location = display
                             .location_key
                             .as_ref()
-                            .and_then(|key| field(&call.input(), key));
+                            .and_then(|key| field(&input, key));
                         part.summary = display
                             .summary_key
                             .as_ref()
-                            .and_then(|key| field(&call.input(), key));
+                            .and_then(|key| field(&input, key));
                     }
                     None => {
                         // Legacy records carry no display metadata. One table
                         // keeps their cards readable; new tools carry their own.
-                        let (verb, summary, style, tail) = legacy(&call.name, &call.input());
+                        let (verb, summary, style, tail) = legacy(&call.name, &input);
                         part.verb = verb.map(str::to_string);
                         part.summary = summary;
                         part.display_style = style;
                         part.tail_preview = tail;
-                        part.location = field(&call.input(), "path");
+                        part.location = field(&input, "path");
                     }
                 }
                 if let Some(result) = result {

@@ -28,15 +28,6 @@ pub enum RideError {
     #[error("corrupt store: {0}")]
     Corrupt(String),
 
-    #[error("agent `{id}` not found")]
-    UnknownAgent { id: String },
-
-    #[error("model `{model}` is not in the workspace's config.json")]
-    UnknownModel { model: String },
-
-    #[error("unknown command `/{name}`")]
-    UnknownCommand { name: String },
-
     #[error("usage: {usage}")]
     Usage { usage: String },
 
@@ -58,8 +49,7 @@ impl RideError {
     pub fn status(&self) -> u16 {
         match self {
             Self::Agent { status, .. } => *status,
-            Self::UnknownAgent { .. } => 404,
-            Self::UnknownModel { .. } | Self::UnknownCommand { .. } | Self::Usage { .. } => 400,
+            Self::Usage { .. } => 400,
             Self::Corrupt(_) | Self::Json(_) | Self::Io(_) | Self::Bus(_) => 500,
         }
     }
@@ -71,9 +61,6 @@ impl RideError {
             Self::Io(_) => "io",
             Self::Json(_) => "json",
             Self::Corrupt(_) => "corrupt",
-            Self::UnknownAgent { .. } => "unknown_agent",
-            Self::UnknownModel { .. } => "unknown_model",
-            Self::UnknownCommand { .. } => "unknown_command",
             Self::Usage { .. } => "usage",
             Self::Bus(_) => "bus",
         }

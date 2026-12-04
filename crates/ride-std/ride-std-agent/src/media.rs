@@ -18,21 +18,26 @@ use std::path::{Path, PathBuf};
 pub const MAX_MEDIA_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_VIDEO_BYTES: usize = 512 * 1024 * 1024;
 
+/// File extension for a sniffed image/video MIME type.
+pub(crate) fn media_extension(media_type: &str) -> Option<&'static str> {
+    match media_type {
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/webp" => Some("webp"),
+        "image/gif" => Some("gif"),
+        "video/mp4" => Some("mp4"),
+        "video/quicktime" => Some("mov"),
+        "video/webm" => Some("webm"),
+        "video/x-matroska" => Some("mkv"),
+        _ => None,
+    }
+}
+
 /// The file a content-addressed image is kept at, named by its own bytes.
 pub fn content_path(bytes: &[u8]) -> String {
     let hash = Sha256::digest(bytes);
     let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
-    let extension = media_type(bytes).map_or("bin", |media_type| match media_type {
-        "image/png" => "png",
-        "image/jpeg" => "jpg",
-        "image/webp" => "webp",
-        "image/gif" => "gif",
-        "video/mp4" => "mp4",
-        "video/quicktime" => "mov",
-        "video/webm" => "webm",
-        "video/x-matroska" => "mkv",
-        _ => "bin",
-    });
+    let extension = media_type(bytes).and_then(media_extension).unwrap_or("bin");
     format!("images/{hex}.{extension}")
 }
 
@@ -240,30 +245,34 @@ impl Media {
     /// An image whose bytes cannot be written is dropped: a picture that will
     /// not load is a picture that is missing, and the conversation around it
     /// still reads.
-    pub async fn externalize(
+    /// Externalizes inline base64 images, taking pre-decoded bytes in encounter
+    /// order so user prompts are decoded only once during validation.
+    pub async fn externalize_decoded(
         &self,
         agent_id: &str,
         content: Vec<ContentBlock>,
+        mut decoded: std::collections::VecDeque<Vec<u8>>,
     ) -> Vec<ContentBlock> {
         let Ok(owner) = self.owner_of(agent_id).await else {
             return drop_inline_images(&content);
         };
-        let mut content = content;
         let mut kept = Vec::with_capacity(content.len());
-        for block in std::mem::take(&mut content) {
+        for block in content {
             match block {
                 ContentBlock::Image(source) => {
-                    if let Some(reference) = self.externalize_one(&owner, source).await {
+                    if let Some(reference) =
+                        self.write_source(&owner, source, decoded.pop_front()).await
+                    {
                         kept.push(ContentBlock::Image(reference));
                     }
                 }
                 ContentBlock::ToolResult(mut result) => {
-                    // A result's own blocks are images and text: one level is
-                    // all the nesting there is, so it is walked here.
                     let mut inner = Vec::with_capacity(result.content.len());
                     for block in std::mem::take(&mut result.content) {
                         if let ToolResultBlock::Image(source) = block {
-                            if let Some(reference) = self.externalize_one(&owner, source).await {
+                            if let Some(reference) =
+                                self.write_source(&owner, source, decoded.pop_front()).await
+                            {
                                 inner.push(ToolResultBlock::Image(reference));
                             }
                             continue;
@@ -279,11 +288,29 @@ impl Media {
         kept
     }
 
-    async fn externalize_one(&self, owner: &str, source: ImageSource) -> Option<ImageSource> {
+    /// Writes `ToolResult` or general content blocks' inline base64 images to media files.
+    pub async fn externalize(
+        &self,
+        agent_id: &str,
+        content: Vec<ContentBlock>,
+    ) -> Vec<ContentBlock> {
+        self.externalize_decoded(agent_id, content, Default::default())
+            .await
+    }
+
+    async fn write_source(
+        &self,
+        owner: &str,
+        source: ImageSource,
+        predecoded: Option<Vec<u8>>,
+    ) -> Option<ImageSource> {
         let ImageSource::Base64(image) = source else {
             return Some(source);
         };
-        let bytes = STANDARD.decode(image.data.as_bytes()).ok()?;
+        let bytes = match predecoded {
+            Some(bytes) => bytes,
+            None => STANDARD.decode(image.data.as_bytes()).ok()?,
+        };
         let relative = content_path(&bytes);
         self.write(owner, &relative, &bytes).await.ok()?;
         Some(ImageSource::Url(format!("asset:{relative}")))

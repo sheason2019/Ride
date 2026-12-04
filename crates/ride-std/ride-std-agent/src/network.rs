@@ -129,42 +129,8 @@ pub(crate) async fn system_prompt(
     ))
 }
 
-/// Runs one tool call on `ride-std::ext::tool-execute`, and hands the answer to
-/// the image work when it holds one. The workspace's own listener on the tool
-/// channel is always present, so a call with no response is an error, not a
-/// missing fallback.
-async fn tool_execute(
-    request: &ToolExecuteRequest,
-    resolve: &crate::engine::ResolveImage,
-    place: Option<&crate::engine::PlaceImage>,
-) -> ToolExecuteResponse {
-    let Ok(bytes) = serde_json::to_vec(request) else {
-        return answered("the tool request did not encode");
-    };
-    let reply = match call_continue(crate::onion::TOOL_EXECUTE, &bytes).await {
-        Ok(reply) => reply,
-        Err(_) => return answered("the tool chain was not reached"),
-    };
-    let Some(reply) = reply else {
-        return answered("the tool chain wrote no response");
-    };
-    let mut outcome: ToolExecuteResponse = match serde_json::from_slice(&reply) {
-        Ok(outcome) => outcome,
-        Err(err) => return answered(format!("the tool's outcome did not parse: {err}")),
-    };
-    let mut content: Vec<ContentBlock> =
-        serde_json::from_str(&outcome.content_json).unwrap_or_default();
-    if content
-        .iter()
-        .any(|block| matches!(block, ContentBlock::Image(_)))
-    {
-        // The chain's last listener never sees a result a bundle answered, so
-        // the image work is the caller's.
-        crate::turn::media::normalize_content(&mut content, Some(resolve), place).await;
-        outcome.content_json = serde_json::to_string(&content).unwrap_or_else(|_| "[]".into());
-    }
-    outcome
-}
+/// The chain every tool call walks.
+const TOOL_EXECUTE: &str = "ride-std::ext::tool-execute";
 
 fn answered(message: impl std::fmt::Display) -> ToolExecuteResponse {
     let content = vec![ContentBlock::Text(message.to_string())];
@@ -174,14 +140,13 @@ fn answered(message: impl std::fmt::Display) -> ToolExecuteResponse {
     }
 }
 
-/// Run one tool call on `ride-std::ext::tool-execute` and read its result.
+/// Run one tool call on `ride-std::ext::tool-execute`, normalize any returned
+/// images, and return its result.
 pub(crate) async fn call_tool(
-    resolve: &crate::engine::ResolveImage,
-    place: Option<&crate::engine::PlaceImage>,
+    media: &crate::media::Media,
     call: ToolCall,
     vision: bool,
     subagent: bool,
-    output_sink: Option<&str>,
     agent_id: &str,
 ) -> ToolResult {
     let request = ToolExecuteRequest {
@@ -191,9 +156,37 @@ pub(crate) async fn call_tool(
         arguments_json: call.input_json.clone(),
         vision,
         subagent,
-        output_sink: output_sink.map(str::to_string),
+        output_sink: Some(crate::turn::journal::TOOL_OUTPUT.to_string()),
     };
-    let outcome = tool_execute(&request, resolve, place).await;
+    let outcome = match serde_json::to_vec(&request) {
+        Ok(bytes) => match call_continue(TOOL_EXECUTE, &bytes).await {
+            Ok(Some(reply)) => match serde_json::from_slice::<ToolExecuteResponse>(&reply) {
+                Ok(mut outcome) => {
+                    let mut content: Vec<ContentBlock> =
+                        serde_json::from_str(&outcome.content_json).unwrap_or_default();
+                    if content
+                        .iter()
+                        .any(|block| matches!(block, ContentBlock::Image(_)))
+                    {
+                        crate::turn::media::normalize_content(
+                            &mut content,
+                            media,
+                            agent_id,
+                            vision,
+                        )
+                        .await;
+                        outcome.content_json =
+                            serde_json::to_string(&content).unwrap_or_else(|_| "[]".into());
+                    }
+                    outcome
+                }
+                Err(err) => answered(format!("the tool's outcome did not parse: {err}")),
+            },
+            Ok(None) => answered("the tool chain wrote no response"),
+            Err(_) => answered("the tool chain was not reached"),
+        },
+        Err(_) => answered("the tool request did not encode"),
+    };
     let is_error = outcome.is_error;
     let content = serde_json::from_str::<Vec<ContentBlock>>(&outcome.content_json)
         .unwrap_or_else(|_| vec![ContentBlock::Text(outcome.content_json)]);

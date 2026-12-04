@@ -1,14 +1,12 @@
-//! The copies this client holds, one per agent it has read, and the writes a
-//! screen decides.
+//! The copies this client holds, one per agent it has read.
 //!
-//! A copy is the daemon's document: opened from the snapshot the cache kept,
-//! caught up by the stream, and read for the rows a screen draws. Writing to it
-//! is a local change the stream pushes; the daemon applies it the way it
-//! applies any import.
+//! A copy is a one-way replica of the daemon's document: opened from the
+//! snapshot the cache kept, caught up by the `agent-events` stream, and read
+//! for the rows a screen draws.
 //!
 //! The copy on disk is a cache, never the record: a change reaches it through
-//! the debounced writer the daemon uses, waiting on a client's own window, so a
-//! stream of tokens does not rewrite a snapshot a token at a time.
+//! the debounced writer, waiting on a client's own window, so a stream of
+//! tokens does not rewrite a snapshot a token at a time.
 
 use super::{cache, stream};
 use crate::channels::PersistEvent;
@@ -17,44 +15,30 @@ use crate::persist::{PersistPolicy, Persister, start_persisting_with};
 use crate::types::{InboxEntry, RowMove, Status};
 use crate::wire::Failure;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 /// One agent's conversation as this client holds it: the document, the writer
 /// that keeps its cached snapshot, and what it moved since the screen last read.
-///
-/// A clone is a handle on the same document and the same writer, so a caller
-/// reads the copy without taking it away from the screen that holds it.
 #[derive(Clone)]
 pub(crate) struct Replica {
     view: Conversation,
     touched: Arc<Mutex<RowTouched>>,
     listing: Arc<Mutex<usize>>,
     _watch: Arc<loro::Subscription>,
-    /// Whether this copy began as a conversation the daemon sent or the cache
-    /// kept, rather than an empty document this client made up to write into.
-    /// A copy with no base has nothing to name to the daemon, so its
-    /// subscription asks for the conversation whole; the flag is shared by
-    /// every handle on the copy, because the base is the copy's, not one
-    /// caller's.
-    has_remote_base: Arc<AtomicBool>,
     /// The debounced writer over the cached snapshot. It follows the document
     /// for as long as this copy is held, and ends with the last handle.
     _persister: Option<Arc<Persister>>,
 }
 
 impl Replica {
-    /// The copy `snapshot` holds, whole: a base the daemon sent or the cache
-    /// kept.
     fn open(agent_id: &str, snapshot: &[u8]) -> Result<Self, String> {
         Ok(Self::from_view(
             agent_id,
             Conversation::open_snapshot(snapshot)?,
-            true,
         ))
     }
 
-    fn from_view(agent_id: &str, view: Conversation, has_remote_base: bool) -> Self {
+    fn from_view(agent_id: &str, view: Conversation) -> Self {
         let persister = cache::conversation(agent_id).ok().map(|dir| {
             Arc::new(start_persisting_with(
                 view.document(),
@@ -64,13 +48,11 @@ impl Replica {
         });
         Self {
             _persister: persister,
-            ..Self::held(view, has_remote_base)
+            ..Self::held(view)
         }
     }
 
-    /// A copy with no cache behind it: the document and what it moved, with
-    /// nothing yet writing it out.
-    fn held(view: Conversation, has_remote_base: bool) -> Self {
+    fn held(view: Conversation) -> Self {
         let touched: Arc<Mutex<RowTouched>> = Arc::default();
         let watch = view.watch_rows(Arc::clone(&touched));
         let listing = view.row_count();
@@ -79,22 +61,8 @@ impl Replica {
             touched,
             listing: Arc::new(Mutex::new(listing)),
             _watch: Arc::new(watch),
-            has_remote_base: Arc::new(AtomicBool::new(has_remote_base)),
             _persister: None,
         }
-    }
-
-    /// Whether this copy began as a conversation rather than a document made
-    /// up to write into: what its subscription may name to the daemon.
-    pub(crate) fn has_base(&self) -> bool {
-        self.has_remote_base.load(Ordering::Relaxed)
-    }
-
-    /// Notes that the copy holds a conversation now — the cache had one, or a
-    /// frame landed — so the version it stands at is one the daemon can aim
-    /// from.
-    fn note_base(&self) {
-        self.has_remote_base.store(true, Ordering::Relaxed);
     }
 
     pub(crate) fn view(&self) -> &Conversation {
@@ -186,15 +154,10 @@ pub(crate) fn selected() -> Option<String> {
 pub(crate) async fn select(agent_id: &str) -> Result<(), Failure> {
     *SELECTED.write().unwrap_or_else(|e| e.into_inner()) = Some(agent_id.to_string());
     ensure(agent_id).await?;
-    // What the cache held is what a screen opens on, before the stream says
-    // anything: the rows are news even though nothing moved this instant.
-    if has_base(agent_id) {
+    if version_of(agent_id).is_some() {
         moved_whole(agent_id);
     }
-    // A copy with a base asks the daemon from the version it stands at; one
-    // with none asks for the conversation whole, since its empty version names
-    // nothing a daemon could aim from.
-    stream::open(agent_id, version_of(agent_id));
+    stream::open(agent_id);
     Ok(())
 }
 
@@ -204,40 +167,24 @@ pub(crate) fn unselect() {
 }
 
 pub(crate) async fn forget(agent_id: &str) {
-    lock_mut().remove(agent_id);
-    cache::remove(agent_id);
+    drop_copy(agent_id);
 }
 
 /// Forgets this client's copy of `agent_id`, and the cache behind it, without
-/// touching what is selected: a copy that would not take an update is one the
-/// daemon cannot aim from any more, and dropping it makes the next frame start
-/// the copy again from the conversation whole.
+/// touching what is selected.
 pub(crate) fn drop_copy(agent_id: &str) {
     lock_mut().remove(agent_id);
     cache::remove(agent_id);
 }
 
-/// Whether this copy began as a conversation the daemon sent or the cache
-/// kept.
-pub(crate) fn has_base(agent_id: &str) -> bool {
-    of(agent_id).is_ok_and(|replica| replica.has_base())
-}
-
-/// The version this copy stands at, when it began as a conversation: what its
-/// stream is asked from, so the daemon answers with the ops that moved instead
-/// of the conversation again. None for a copy with no base — a fresh document's
-/// empty version names nothing the daemon could aim from.
+/// The version this copy stands at, or `None` when the copy is empty.
 pub(crate) fn version_of(agent_id: &str) -> Option<loro::VersionVector> {
-    if !has_base(agent_id) {
-        return None;
-    }
     let version = of(agent_id).ok()?.view.version_now();
     (!version.is_empty()).then_some(version)
 }
 
 /// Opens the copy of `agent_id` this client keeps on disk, or a fresh empty
-/// document when it keeps none: a screen may write a message into a
-/// conversation it has never read, and the daemon takes it from there.
+/// document when it keeps none.
 pub(crate) async fn ensure(agent_id: &str) -> Result<(), Failure> {
     if holds(agent_id) {
         return Ok(());
@@ -249,13 +196,7 @@ pub(crate) async fn ensure(agent_id: &str) -> Result<(), Failure> {
         Some(bytes) => {
             Replica::open(agent_id, &bytes).map_err(|err| Failure::new("corrupt", err))?
         }
-        None => Replica::from_view(
-            agent_id,
-            Conversation::from_doc(loro::LoroDoc::new()),
-            // Nothing arrived yet: the daemon has named no version for this
-            // copy, so its subscription asks for the conversation whole.
-            false,
-        ),
+        None => Replica::from_view(agent_id, Conversation::from_doc(loro::LoroDoc::new())),
     };
     lock_mut().insert(agent_id.to_string(), replica);
     Ok(())
@@ -268,51 +209,27 @@ pub(crate) fn apply(agent_id: &str, bytes: Vec<u8>) -> Result<(), Failure> {
         .view
         .apply(&bytes)
         .map_err(|err| Failure::new("corrupt", err))?;
-    replica.note_base();
     moved(agent_id, &replica);
     Ok(())
 }
 
-/// Takes `bytes` as the whole of this client's copy: the first frame of a
-/// conversation, or the whole of one the daemon sent because this side held
-/// none. This is the one write of the cached snapshot made whole and at once —
-/// the base everything after it is debounced against.
+/// Takes `bytes` as the whole of this client's copy.
 pub(crate) fn attach(agent_id: &str, bytes: &[u8]) -> Result<(), Failure> {
     let replica = Replica::open(agent_id, bytes).map_err(|err| Failure::new("corrupt", err))?;
     lock_mut().insert(agent_id.to_string(), replica);
     if let Ok(path) = cache::snapshot(agent_id) {
-        cache::write(&path, bytes)
+        crate::persist::write_atomic(&path, bytes)
             .map_err(|err| Failure::new("io", format!("{}: {err}", path.display())))?;
     }
     moved_whole(agent_id);
     Ok(())
 }
 
-/// Notes what a daemon's `Ready` made of this copy: the daemon has named a
-/// version for it, so the next subscription may ask from where it stands, and
-/// the rows are news.
+/// Notes that a stream `Ready` landed for this copy.
 pub(crate) fn note_ready(agent_id: &str) {
     if let Ok(replica) = of(agent_id) {
-        replica.note_base();
         moved(agent_id, &replica);
     }
-}
-
-/// Starts this client's copy of `agent_id` as an empty document the daemon has
-/// not named a version for yet: what a screen writes into before any
-/// conversation arrived. A copy with no base is not one the daemon can aim
-/// from, so nothing here is written to the cache until a frame lands.
-pub(crate) fn attach_empty(agent_id: &str) -> Result<(), Failure> {
-    if holds(agent_id) {
-        return Ok(());
-    }
-    let replica = Replica::from_view(
-        agent_id,
-        Conversation::from_doc(loro::LoroDoc::new()),
-        false,
-    );
-    lock_mut().insert(agent_id.to_string(), replica);
-    Ok(())
 }
 
 /// The selected copy as it stands, told to the screen as the move it made.
@@ -323,40 +240,47 @@ fn moved(agent_id: &str, replica: &Replica) {
     let touched = std::mem::take(&mut *replica.touched.lock().unwrap_or_else(|e| e.into_inner()));
     let mut previous = replica.listing.lock().unwrap_or_else(|e| e.into_inner());
     let len = replica.row_len();
+    let live_stamp = replica.live_stamp();
     let event = match crate::doc::row_move(touched, *previous, len) {
         RowMove::Whole => PersistEvent::Moved {
             agent_id: agent_id.to_string(),
             whole: true,
             listing: Some(len),
             changed: Vec::new(),
+            live_stamp,
         },
         RowMove::Rows { listing, changed } => PersistEvent::Moved {
             agent_id: agent_id.to_string(),
             whole: false,
             listing,
             changed,
+            live_stamp,
         },
     };
     *previous = len;
     announce(event);
 }
 
-/// Tells the screen that every row of `agent_id` is news, without waiting for
-/// the copy to move: a first read of what the cache held, or a conversation
-/// that replaced the whole copy.
+/// Tells the screen that every row of `agent_id` is news.
 pub(crate) fn moved_whole(agent_id: &str) {
     if selected().as_deref() != Some(agent_id) {
         return;
     }
-    if let Ok(replica) = of(agent_id) {
-        let _ = std::mem::take(&mut *replica.touched.lock().unwrap_or_else(|e| e.into_inner()));
-        *replica.listing.lock().unwrap_or_else(|e| e.into_inner()) = replica.row_len();
-    }
+    let (listing, live_stamp) = match of(agent_id) {
+        Ok(replica) => {
+            let _ = std::mem::take(&mut *replica.touched.lock().unwrap_or_else(|e| e.into_inner()));
+            let len = replica.row_len();
+            *replica.listing.lock().unwrap_or_else(|e| e.into_inner()) = len;
+            (Some(len), replica.live_stamp())
+        }
+        Err(_) => (None, String::new()),
+    };
     announce(PersistEvent::Moved {
         agent_id: agent_id.to_string(),
         whole: true,
-        listing: of(agent_id).ok().map(|replica| replica.row_len()),
+        listing,
         changed: Vec::new(),
+        live_stamp,
     });
 }
 
@@ -400,13 +324,8 @@ mod tests {
         let agent_id = format!("empty-{}", Uuid::new_v4());
         hold(
             &agent_id,
-            Replica::from_view(
-                &agent_id,
-                Conversation::from_doc(loro::LoroDoc::new()),
-                false,
-            ),
+            Replica::from_view(&agent_id, Conversation::from_doc(loro::LoroDoc::new())),
         );
-        assert!(!has_base(&agent_id));
         assert_eq!(
             version_of(&agent_id),
             None,
@@ -419,8 +338,7 @@ mod tests {
         let agent_id = format!("based-{}", Uuid::new_v4());
         let view = Conversation::from_doc(loro::LoroDoc::new());
         view.set_state(&Status::Answering).expect("a state");
-        hold(&agent_id, Replica::from_view(&agent_id, view, true));
-        assert!(has_base(&agent_id));
+        hold(&agent_id, Replica::from_view(&agent_id, view));
         let version = version_of(&agent_id).expect("a copy with a base names one");
         assert!(!version.is_empty());
     }

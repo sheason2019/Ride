@@ -60,7 +60,8 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
         return Err("the sub-agent needs a task".into());
     }
     let ride = crate::server::workspace().map_err(|err| err.message)?;
-    let owner_name = agent_api::record(agent_id).await.map_err(fail)?.name;
+    let owner = agent_api::record(agent_id).await.map_err(fail)?;
+    let owner_name = owner.name;
 
     // Reuse a sub-agent of the same name when it is already ours; never take
     // over somebody else's agent. The tree is the workspace's, so the walk is
@@ -73,8 +74,7 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
     let child_id = match existing {
         Some(row) => row.agent_id,
         None => {
-            let parent_model = agent_api::record(agent_id).await.map_err(fail)?.model;
-            let model = input.model.or(parent_model);
+            let model = input.model.or(owner.model);
             // A sub-agent lives under `agents/<id>/` like any other, and its
             // media belongs to the agent at the top of the chain — so a family
             // of any depth shares one media directory.

@@ -7,9 +7,7 @@ package ride:mod-persona@0.1.0;
 world persona-guest {
     import ride:std-provider/types@0.1.0;
     import ride:std-workspace/ext@0.1.0;
-    import ride:kernel/sys@0.1.0;
     import ride:kernel/ride-network-host@0.1.0;
-    import wasi:clocks/monotonic-clock@0.3.0;
     export ride:kernel/ride-network-guest@0.1.0;
     export ride:kernel/ride-module-guest@0.1.0;
 }

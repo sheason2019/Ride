@@ -87,38 +87,20 @@ fn fields(headers: &[(String, String)]) -> Result<Fields, String> {
     Ok(fields)
 }
 
-fn set_content_length(headers: &mut Vec<(String, String)>, length: Option<usize>) {
+fn set_content_length(headers: &mut Vec<(String, String)>, length: usize) {
     headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-length"));
-    if let Some(length) = length {
-        headers.push(("content-length".into(), length.to_string()));
-    }
+    headers.push(("content-length".into(), length.to_string()));
 }
 
-fn method(name: &str) -> Method {
-    match name.to_ascii_lowercase().as_str() {
-        "get" => Method::Get,
-        "head" => Method::Head,
-        "post" => Method::Post,
-        "put" => Method::Put,
-        "delete" => Method::Delete,
-        "connect" => Method::Connect,
-        "options" => Method::Options,
-        "trace" => Method::Trace,
-        "patch" => Method::Patch,
-        other => Method::Other(other.to_string()),
-    }
-}
-
-fn configure(request: &mut Request, raw: &str, name: &str) -> Result<(), String> {
-    let url = parse_url(raw)?;
+fn configure(request: &mut Request, raw: &str, url: ParsedUrl) -> Result<(), String> {
     let scheme = match url.scheme.as_str() {
         "http" => Scheme::Http,
         "https" => Scheme::Https,
         other => Scheme::Other(other.to_string()),
     };
     request
-        .set_method(&method(name))
-        .map_err(|()| format!("invalid method `{name}`"))?;
+        .set_method(&Method::Post)
+        .map_err(|()| "invalid method `POST`".to_string())?;
     request
         .set_scheme(Some(&scheme))
         .map_err(|()| format!("invalid scheme for `{raw}`"))?;
@@ -150,20 +132,17 @@ fn error(code: ErrorCode) -> String {
 /// unset, the host's own defaults are ten minutes each — and its TLS
 /// handshake has no bound at all — so an endpoint that never answers would
 /// hold the store forever.
-fn request_options(
-    first_byte: Duration,
-    between_bytes: Duration,
-) -> Result<RequestOptions, String> {
+fn request_options() -> Result<RequestOptions, String> {
     let nanos = |timeout: Duration| u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX);
     let options = RequestOptions::new();
     options
         .set_connect_timeout(Some(nanos(CONNECT_TIMEOUT)))
         .map_err(|err| format!("request options: {err:?}"))?;
     options
-        .set_first_byte_timeout(Some(nanos(first_byte)))
+        .set_first_byte_timeout(Some(nanos(STREAM_TIMEOUT)))
         .map_err(|err| format!("request options: {err:?}"))?;
     options
-        .set_between_bytes_timeout(Some(nanos(between_bytes)))
+        .set_between_bytes_timeout(Some(nanos(STREAM_TIMEOUT)))
         .map_err(|err| format!("request options: {err:?}"))?;
     Ok(options)
 }
@@ -189,7 +168,7 @@ async fn finish_body(
 /// Streams SSE `data:` payloads from one provider request.
 pub fn sse_stream(req: HttpSseRequest) -> BoxStream<'static, Result<String, String>> {
     Box::pin(async_stream::try_stream! {
-        parse_url(&req.url)?;
+        let url = parse_url(&req.url)?;
         let mut headers = req.headers.clone();
         if !headers
             .iter()
@@ -198,14 +177,14 @@ pub fn sse_stream(req: HttpSseRequest) -> BoxStream<'static, Result<String, Stri
             headers.push(("content-type".into(), "application/json".into()));
         }
         let body = req.body;
-        set_content_length(&mut headers, Some(body.len()));
+        set_content_length(&mut headers, body.len());
         let fields = fields(&headers)?;
         let (mut body_tx, body_rx) = crate::wit_stream::new::<u8>();
         let (trailers_tx, trailers_rx) = trailers();
-        let options = request_options(STREAM_TIMEOUT, STREAM_TIMEOUT)?;
+        let options = request_options()?;
         let (mut request, transmitted) =
             Request::new(fields, Some(body_rx), trailers_rx, Some(options));
-        configure(&mut request, &req.url, "POST")?;
+        configure(&mut request, &req.url, url)?;
         drop(wit_bindgen::rt::async_support::spawn_local(async move {
             let _ = body_tx.write_all(body).await;
             drop(body_tx);
