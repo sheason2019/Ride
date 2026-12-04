@@ -5,6 +5,7 @@ package ride:std-agent@0.1.0;
 world agent-guest {
     import ride:std-provider/types@0.1.0;
     import ride:std-provider/provider@0.1.0;
+    import ride:std-persist/types@0.1.0;
     import agent;
     import ride:std-workspace/ext@0.1.0;
     import ride:kernel/sys@0.1.0;

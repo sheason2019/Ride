@@ -52,18 +52,15 @@ pub enum SyncFrame {
     },
 }
 
-/// A refusal, as the far end said it: a stable code a screen switches on, a
-/// message, and the HTTP status when one applies.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
-#[error("{message}")]
-pub struct Failure {
-    pub code: String,
-    pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
+pub use crate::ride::std_persist::types::Failure;
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
 }
+
+impl std::error::Error for Failure {}
 
 impl Failure {
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {

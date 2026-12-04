@@ -41,17 +41,20 @@ impl Conversation {
 }
 
 fn inbox_at(map: &LoroMap) -> Option<InboxEntry> {
+    let extra = extra_of(map);
     Some(InboxEntry {
-        id: uuid_at(map, "id")?,
+        id: string_at(map, "id")?,
         role: role_at(map).unwrap_or(Role::User),
         content: blocks_of(map),
-        sent_at: time_at(map, "sent_at")?,
-        taken: time_at(map, "taken"),
+        sent_at: string_at(map, "sent_at")?,
+        extra_json: (!extra.is_empty())
+            .then(|| serde_json::to_string(&extra).ok())
+            .flatten(),
+        taken: string_at(map, "taken"),
         notification: matches!(
             map.get("notification"),
             Some(loro::ValueOrContainer::Value(loro::LoroValue::Bool(true)))
         ),
-        extra: extra_of(map),
     })
 }
 
@@ -77,13 +80,12 @@ fn inbox_position_of(doc: &LoroDoc, id: &str) -> Option<usize> {
 }
 
 pub(crate) fn write_inbox(map: &LoroMap, entry: &InboxEntry) -> Result<(), String> {
-    map.insert("id", entry.id.to_string().as_str())
-        .map_err(corrupt)?;
+    map.insert("id", entry.id.as_str()).map_err(corrupt)?;
     map.insert("role", role_name(entry.role)).map_err(corrupt)?;
-    map.insert("sent_at", entry.sent_at.to_rfc3339())
+    map.insert("sent_at", entry.sent_at.as_str())
         .map_err(corrupt)?;
-    match entry.taken {
-        Some(at) => map.insert("taken", at.to_rfc3339()).map_err(corrupt)?,
+    match entry.taken.as_deref() {
+        Some(at) => map.insert("taken", at).map_err(corrupt)?,
         None => {
             map.delete("taken").map_err(corrupt)?;
         }
@@ -93,14 +95,16 @@ pub(crate) fn write_inbox(map: &LoroMap, entry: &InboxEntry) -> Result<(), Strin
     } else {
         map.delete("notification").map_err(corrupt)?;
     }
-    if entry.extra.is_empty() {
-        map.delete("extra").map_err(corrupt)?;
-    } else {
-        put_data(
-            map,
-            "extra",
-            &serde_json::to_value(&entry.extra).unwrap_or(serde_json::Value::Null),
-        )?;
+    let extra = entry
+        .extra_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .filter(|val| val.as_object().is_some_and(|obj| !obj.is_empty()));
+    match extra {
+        Some(value) => put_data(map, "extra", &value)?,
+        None => {
+            map.delete("extra").map_err(corrupt)?;
+        }
     }
     put_blocks(map, &entry.content)
 }

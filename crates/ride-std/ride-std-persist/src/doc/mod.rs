@@ -17,7 +17,6 @@ mod write;
 use crate::types::{Record, Spent, State, Status};
 use loro::{ContainerTrait, ExportMode, LoroDoc, LoroMap, LoroText, Subscription};
 use std::sync::{Arc, Mutex};
-use uuid::Uuid;
 
 pub(crate) use read::*;
 pub(crate) use rows::RowTouched;
@@ -176,7 +175,7 @@ impl Conversation {
         *self.open.lock().unwrap_or_else(|err| err.into_inner()) = open;
     }
 
-    pub fn writing(&self) -> Option<Uuid> {
+    pub fn writing(&self) -> Option<String> {
         let map = self.doc.get_map(WRITING);
         if !matches!(
             map.get("writing"),
@@ -190,7 +189,7 @@ impl Conversation {
             }
             _ => return None,
         };
-        uuid_at(&self.record_map_at(at)?, ID)
+        string_at(&self.record_map_at(at)?, ID)
     }
 
     /// Re-binds the stream handle from the record the document says is being
@@ -209,7 +208,7 @@ impl Conversation {
         let Some(wid) = self.writing() else {
             return Ok(());
         };
-        let Some(entry) = self.record_map_of(wid) else {
+        let Some(entry) = self.record_map_of(&wid) else {
             return Ok(());
         };
         self.bind_from(entry)

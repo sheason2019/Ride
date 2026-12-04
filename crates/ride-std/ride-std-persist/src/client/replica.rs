@@ -9,7 +9,7 @@
 //! tokens does not rewrite a snapshot a token at a time.
 
 use super::{cache, stream};
-use crate::channels::PersistEvent;
+use crate::channels::{MovedEvent, PersistEvent, SyncFailedEvent};
 use crate::doc::{Conversation, RowTouched};
 use crate::persist::{PersistPolicy, Persister, start_persisting_with};
 use crate::types::{InboxEntry, RowMove, Status};
@@ -242,20 +242,20 @@ fn moved(agent_id: &str, replica: &Replica) {
     let len = replica.row_len();
     let live_stamp = replica.live_stamp();
     let event = match crate::doc::row_move(touched, *previous, len) {
-        RowMove::Whole => PersistEvent::Moved {
+        RowMove::Whole => PersistEvent::Moved(MovedEvent {
             agent_id: agent_id.to_string(),
             whole: true,
-            listing: Some(len),
+            listing: Some(len as u64),
             changed: Vec::new(),
             live_stamp,
-        },
-        RowMove::Rows { listing, changed } => PersistEvent::Moved {
+        }),
+        RowMove::Rows { listing, changed } => PersistEvent::Moved(MovedEvent {
             agent_id: agent_id.to_string(),
             whole: false,
-            listing,
-            changed,
+            listing: listing.map(|n| n as u64),
+            changed: changed.into_iter().map(|n| n as u64).collect(),
             live_stamp,
-        },
+        }),
     };
     *previous = len;
     announce(event);
@@ -271,17 +271,17 @@ pub(crate) fn moved_whole(agent_id: &str) {
             let _ = std::mem::take(&mut *replica.touched.lock().unwrap_or_else(|e| e.into_inner()));
             let len = replica.row_len();
             *replica.listing.lock().unwrap_or_else(|e| e.into_inner()) = len;
-            (Some(len), replica.live_stamp())
+            (Some(len as u64), replica.live_stamp())
         }
         Err(_) => (None, String::new()),
     };
-    announce(PersistEvent::Moved {
+    announce(PersistEvent::Moved(MovedEvent {
         agent_id: agent_id.to_string(),
         whole: true,
         listing,
         changed: Vec::new(),
         live_stamp,
-    });
+    }));
 }
 
 /// A move, told to the client module as a callback: nobody answers it.
@@ -303,10 +303,10 @@ pub(crate) fn announce(event: PersistEvent) {
 /// Tells the screen that this copy's stream broke, with the refusal the daemon
 /// or the link gave.
 pub(crate) fn failed(agent_id: &str, failure: Failure) {
-    announce(PersistEvent::SyncFailed {
+    announce(PersistEvent::SyncFailed(SyncFailedEvent {
         agent_id: agent_id.to_string(),
         failure,
-    });
+    }));
 }
 
 #[cfg(test)]

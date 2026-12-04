@@ -161,7 +161,7 @@ pub(crate) enum Reply {
         item_id: Uuid,
     },
     Withdrawn {
-        entry: Option<crate::doc::InboxEntry>,
+        entry: Option<crate::persist::wire::WireInboxEntry>,
     },
     Path {
         path: String,

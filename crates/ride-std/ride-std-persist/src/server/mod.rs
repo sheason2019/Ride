@@ -12,7 +12,10 @@ pub(crate) mod registry;
 pub(crate) mod sessions;
 mod stream;
 
-use crate::channels::{AgentEvent, ExtStateRequest, ServerRead, ServerReply, ServerRequest};
+use crate::channels::{
+    AgentEvent, ExtStateRequest, HomeRequest, HomeResponse, ServerRead, ServerReply, ServerRequest,
+};
+use crate::ride::std_provider::types::{ContentBlock, Prompt as CorePrompt, Usage};
 use crate::wire::Failure;
 use std::path::PathBuf;
 
@@ -23,30 +26,26 @@ pub(crate) fn project(event: AgentEvent) -> Result<(), String> {
     let held = opened(event.agent_id()).map_err(|err| err.message)?;
     let conversation = &held.conversation;
     match event {
-        AgentEvent::EntryAppended { mut record, .. } => {
-            record.parent_id = conversation.last_id();
-            conversation.append(&record)
+        AgentEvent::EntryAppended(mut ev) => {
+            ev.entry.parent_id = conversation.last_id();
+            conversation.append(&ev.entry)
         }
-        AgentEvent::EntryRewritten { record, .. } => conversation.rewrite(&record),
-        AgentEvent::DraftDelta { delta, .. } => conversation.draft_apply(&delta).map(|_| ()),
-        AgentEvent::ToolOutput { call_id, chunk, .. } => {
-            conversation.draft_output(&call_id, &chunk).map(|_| ())
-        }
-        AgentEvent::ThinkingMarked {
-            started_at,
-            ended_at,
-            ..
-        } => conversation
-            .draft_thinking(started_at, ended_at)
+        AgentEvent::EntryRewritten(ev) => conversation.rewrite(&ev.entry),
+        AgentEvent::DraftDelta(ev) => conversation.draft_apply(&ev.delta).map(|_| ()),
+        AgentEvent::ToolOutput(ev) => conversation
+            .draft_output(&ev.call_id, &ev.chunk)
             .map(|_| ()),
-        AgentEvent::DraftEnded { .. } => conversation.draft_end().map(|_| ()),
-        AgentEvent::StatusChanged { status, .. } => conversation.set_state(&status),
-        AgentEvent::ConfigChanged { model, effort, .. } => {
-            conversation.set_config(model.as_deref(), effort.as_deref())
+        AgentEvent::ThinkingMarked(ev) => conversation
+            .draft_thinking(ev.started_at.as_deref(), ev.ended_at.as_deref())
+            .map(|_| ()),
+        AgentEvent::DraftEnded(_) => conversation.draft_end().map(|_| ()),
+        AgentEvent::StatusChanged(ev) => conversation.set_state(&ev.status),
+        AgentEvent::ConfigChanged(ev) => {
+            conversation.set_config(ev.model.as_deref(), ev.effort.as_deref())
         }
-        AgentEvent::InboxQueued { entry, .. } => conversation.inbox_append(&entry),
-        AgentEvent::InboxRemoved { id, .. } => conversation.inbox_remove(&id).map(|_| ()),
-        AgentEvent::RecoveryReset { .. } => conversation.reset_recovery_attempts(),
+        AgentEvent::InboxQueued(ev) => conversation.inbox_append(&ev.entry),
+        AgentEvent::InboxRemoved(ev) => conversation.inbox_remove(&ev.id).map(|_| ()),
+        AgentEvent::RecoveryReset(_) => conversation.reset_recovery_attempts(),
     }
 }
 
@@ -57,7 +56,7 @@ pub(crate) async fn handle(request: ServerRequest) -> Result<ServerReply, Failur
             open(&req.agent_id, &req.home, req.clear_writing).await?;
             Ok(ServerReply::default())
         }
-        ServerRequest::Close { agent_id } => {
+        ServerRequest::Close(agent_id) => {
             if let Some(held) = registry::get(&agent_id) {
                 held.persister.persisted().await;
             }
@@ -65,27 +64,27 @@ pub(crate) async fn handle(request: ServerRequest) -> Result<ServerReply, Failur
             sessions::drop_agent(&agent_id);
             Ok(ServerReply::default())
         }
-        ServerRequest::Flush { agent_id } => {
+        ServerRequest::Flush(agent_id) => {
             opened(&agent_id)?.persister.persisted().await;
             Ok(ServerReply::default())
         }
-        ServerRequest::NeedsRecovery { home } => Ok(ServerReply {
+        ServerRequest::NeedsRecovery(home) => Ok(ServerReply {
             accepted: Some(crate::persist::needs_recovery_on_disk(
                 std::path::Path::new(&home),
             )),
             ..Default::default()
         }),
-        ServerRequest::RecordRecovery { agent_id, now_secs } => Ok(ServerReply {
+        ServerRequest::RecordRecovery(req) => Ok(ServerReply {
             accepted: Some(
-                opened(&agent_id)?
+                opened(&req.agent_id)?
                     .conversation
-                    .record_recovery_attempt(now_secs)
+                    .record_recovery_attempt(req.now_secs)
                     .map_err(|err| Failure::new("corrupt", err))?,
             ),
             ..Default::default()
         }),
         ServerRequest::Read(read) => read_one(read).await,
-        ServerRequest::SnapshotFile { agent_id } => {
+        ServerRequest::SnapshotFile(agent_id) => {
             let held = ensure_open(&agent_id).await?;
             // Nothing dirty means the debounced writer has nothing to do, and
             // a conversation nobody wrote yet has no file at all: the export
@@ -100,13 +99,13 @@ pub(crate) async fn handle(request: ServerRequest) -> Result<ServerReply, Failur
                 ..Default::default()
             })
         }
-        ServerRequest::ImportSnapshot { home, path } => {
+        ServerRequest::ImportSnapshot(req) => {
             // Nothing has to be open: a bundle's conversation arrives before
             // any turn did, and a copy already open here is told to read it
             // again on its next ask.
             crate::persist::import_snapshot(
-                std::path::Path::new(&home),
-                std::path::Path::new(&path),
+                std::path::Path::new(&req.home),
+                std::path::Path::new(&req.path),
             )
             .map_err(|err| Failure::new("corrupt", err))?;
             Ok(ServerReply::default())
@@ -116,35 +115,30 @@ pub(crate) async fn handle(request: ServerRequest) -> Result<ServerReply, Failur
 
 async fn read_one(read: ServerRead) -> Result<ServerReply, Failure> {
     Ok(match read {
-        ServerRead::Context { agent_id } => ServerReply {
+        ServerRead::Context(agent_id) => ServerReply {
             records: Some(opened(&agent_id)?.conversation.context_entries()),
             ..Default::default()
         },
-        ServerRead::Page {
-            agent_id,
-            before,
-            limit,
-        } => ServerReply {
+        ServerRead::Page(req) => ServerReply {
             records: Some(
-                ensure_open(&agent_id)
+                ensure_open(&req.agent_id)
                     .await?
                     .conversation
-                    .page(before, limit)
+                    .page(req.before.as_deref(), req.limit)
                     .map_err(|err| Failure::new("unknown_record", err))?,
             ),
             ..Default::default()
         },
-        ServerRead::RecordById { agent_id, id } => ServerReply {
-            record: ensure_open(&agent_id).await?.conversation.record_by_id(id),
+        ServerRead::RecordById(req) => ServerReply {
+            entry: ensure_open(&req.agent_id)
+                .await?
+                .conversation
+                .record_by_id(&req.id),
             ..Default::default()
         },
-        ServerRead::Search {
-            agent_id,
-            query,
-            limit,
-        } => {
-            let held = ensure_open(&agent_id).await?;
-            let needle = query.to_lowercase();
+        ServerRead::Search(req) => {
+            let held = ensure_open(&req.agent_id).await?;
+            let needle = req.query.to_lowercase();
             let mut hits = Vec::new();
             for at in 0..held.conversation.row_count() {
                 let Some(record) = held.conversation.record_at(at) else {
@@ -156,7 +150,7 @@ async fn read_one(read: ServerRead) -> Result<ServerReply, Failure> {
                     .contains(&needle)
                 {
                     hits.push(record);
-                    if hits.len() >= limit as usize {
+                    if hits.len() >= req.limit as usize {
                         break;
                     }
                 }
@@ -166,27 +160,29 @@ async fn read_one(read: ServerRead) -> Result<ServerReply, Failure> {
                 ..Default::default()
             }
         }
-        ServerRead::RecordAt { agent_id, at } => ServerReply {
-            record: opened(&agent_id)?.conversation.record_at(at),
+        ServerRead::RecordAt(req) => ServerReply {
+            entry: opened(&req.agent_id)?
+                .conversation
+                .record_at(req.at as usize),
             ..Default::default()
         },
-        ServerRead::RowCount { agent_id } => ServerReply {
-            count: Some(opened(&agent_id)?.conversation.row_count()),
+        ServerRead::RowCount(agent_id) => ServerReply {
+            count: Some(opened(&agent_id)?.conversation.row_count() as u64),
             ..Default::default()
         },
-        ServerRead::LastCreatedAt { agent_id } => ServerReply {
+        ServerRead::LastCreatedAt(agent_id) => ServerReply {
             at: opened(&agent_id)?.conversation.last_created_at(),
             ..Default::default()
         },
-        ServerRead::Spent { agent_id } => ServerReply {
+        ServerRead::Spent(agent_id) => ServerReply {
             spent: Some(opened(&agent_id)?.conversation.spent()),
             ..Default::default()
         },
-        ServerRead::State { agent_id } => ServerReply {
+        ServerRead::State(agent_id) => ServerReply {
             status: opened(&agent_id)?.conversation.state(),
             ..Default::default()
         },
-        ServerRead::Inbox { agent_id } => ServerReply {
+        ServerRead::Inbox(agent_id) => ServerReply {
             inbox: Some(opened(&agent_id)?.conversation.inbox()),
             ..Default::default()
         },
@@ -195,7 +191,7 @@ async fn read_one(read: ServerRead) -> Result<ServerReply, Failure> {
 
 pub(crate) async fn read_history_page(
     agent_id: &str,
-    before: Option<uuid::Uuid>,
+    before: Option<&str>,
     limit: u32,
 ) -> Result<Vec<crate::types::Record>, Failure> {
     ensure_open(agent_id)
@@ -206,27 +202,59 @@ pub(crate) async fn read_history_page(
 }
 
 #[derive(serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum AuditBody<'a> {
+    Provider(&'a CorePrompt),
+    Compaction {
+        content: &'a [ContentBlock],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        kept_from: Option<&'a str>,
+    },
+    Notice(AuditNotice<'a>),
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "notice", rename_all = "snake_case")]
+pub(crate) enum AuditNotice<'a> {
+    Interrupted,
+    Failed { message: &'a str },
+}
+
+#[derive(serde::Serialize)]
 pub(crate) struct AuditEntry<'a> {
-    pub id: uuid::Uuid,
-    pub at: chrono::DateTime<chrono::Utc>,
-    pub body: &'a crate::types::Prompt,
-    pub usage: Option<crate::ride::std_provider::types::Usage>,
-    pub state: crate::types::State,
-    pub thinking_started_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub thinking_ended_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub id: &'a str,
+    pub at: &'a str,
+    pub body: AuditBody<'a>,
+    pub usage: Option<Usage>,
+    pub state: &'static str,
+    pub thinking_started_at: Option<&'a str>,
+    pub thinking_ended_at: Option<&'a str>,
 }
 
 /// Converts a stored conversation record into the `Entry` wire shape expected by
 /// extensions calling `ReadHistoryPage` (`id`, `at`, `body`, grouped `usage`).
 pub(crate) fn audit_entry(record: &crate::types::Record) -> AuditEntry<'_> {
+    let body = match &record.prompt {
+        crate::types::Prompt::Provider(p) => AuditBody::Provider(p),
+        crate::types::Prompt::Compaction(c) => AuditBody::Compaction {
+            content: &c.content,
+            kept_from: c.kept_from.as_deref(),
+        },
+        crate::types::Prompt::Notice(crate::types::Notice::Interrupted) => {
+            AuditBody::Notice(AuditNotice::Interrupted)
+        }
+        crate::types::Prompt::Notice(crate::types::Notice::Failed(message)) => {
+            AuditBody::Notice(AuditNotice::Failed { message })
+        }
+    };
     AuditEntry {
-        id: record.id,
-        at: record.created_at,
-        body: &record.prompt,
+        id: &record.id,
+        at: &record.created_at,
+        body,
         usage: record.usage(),
-        state: record.state,
-        thinking_started_at: record.thinking_started_at,
-        thinking_ended_at: record.thinking_ended_at,
+        state: crate::doc::state_name(record.state),
+        thinking_started_at: record.thinking_started_at.as_deref(),
+        thinking_ended_at: record.thinking_ended_at.as_deref(),
     }
 }
 
@@ -290,7 +318,7 @@ pub(crate) async fn home_of(agent_id: &str) -> Result<PathBuf, Failure> {
     if let Some(held) = registry::get(agent_id) {
         return Ok(held.home.clone());
     }
-    let ask = crate::channels::HomeRequest {
+    let ask = HomeRequest {
         agent_id: agent_id.to_string(),
     };
     let frame =
@@ -298,13 +326,16 @@ pub(crate) async fn home_of(agent_id: &str) -> Result<PathBuf, Failure> {
     let answer = crate::network::call(crate::channels::HOME_CHANNEL, &frame)
         .await
         .map_err(|err| Failure::new("internal", err))?;
-    let reply: crate::channels::HomeReply = answer
-        .and_then(|raw| serde_json::from_slice(&raw).ok())
-        .ok_or_else(|| Failure::new("unknown_agent", format!("agent `{agent_id}` is unknown")))?;
-    reply
-        .home
-        .map(PathBuf::from)
-        .ok_or_else(|| Failure::new("unknown_agent", format!("agent `{agent_id}` has no home")))
+    match answer.and_then(|raw| serde_json::from_slice::<HomeResponse>(&raw).ok()) {
+        Some(HomeResponse::Ok(reply)) => reply.home.map(PathBuf::from).ok_or_else(|| {
+            Failure::new("unknown_agent", format!("agent `{agent_id}` has no home"))
+        }),
+        Some(HomeResponse::Err(failure)) => Err(failure),
+        None => Err(Failure::new(
+            "unknown_agent",
+            format!("agent `{agent_id}` is unknown"),
+        )),
+    }
 }
 
 /// The `agent-events` stream a client holds: the conversation it names, caught
@@ -334,9 +365,9 @@ mod tests {
     #[test]
     fn audit_entry_matches_workspace_entry_wire_shape() {
         let record = Record {
-            id: uuid::Uuid::from_u128(1),
-            parent_id: Some(uuid::Uuid::from_u128(0)),
-            created_at: chrono::Utc::now(),
+            id: uuid::Uuid::from_u128(1).to_string(),
+            parent_id: Some(uuid::Uuid::from_u128(0).to_string()),
+            created_at: chrono::Utc::now().to_rfc3339(),
             prompt: Prompt::Provider(CorePrompt::new(
                 Role::User,
                 vec![ContentBlock::Text("hello".into())],
@@ -353,6 +384,7 @@ mod tests {
         assert_eq!(value["body"]["kind"], "provider");
         assert_eq!(value["usage"]["input_tokens"], 7);
         assert_eq!(value["usage"]["cache_write_tokens"], 1);
+        assert_eq!(value["state"], "done");
         assert!(value.get("parent_id").is_none());
         assert!(value.get("prompt").is_none());
         assert!(value.get("created_at").is_none());

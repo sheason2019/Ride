@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::ride::std_provider::types::{ContentBlock, PromptDelta};
-use chrono::{DateTime, Utc};
 
 impl Conversation {
     pub fn draft_output(&self, tool_use_id: &str, more: &str) -> Result<bool, String> {
@@ -129,8 +128,8 @@ impl Conversation {
 
     pub fn draft_thinking(
         &self,
-        started_at: Option<DateTime<Utc>>,
-        ended_at: Option<DateTime<Utc>>,
+        started_at: Option<&str>,
+        ended_at: Option<&str>,
     ) -> Result<bool, String> {
         let Some(map) = self.open_map().or_else(|| {
             self.rebind_open().ok()?;
@@ -143,15 +142,14 @@ impl Conversation {
             ("thinking_started_at", started_at),
             ("thinking_ended_at", ended_at),
         ] {
-            let Some(at) = at else {
+            let Some(now) = at else {
                 continue;
             };
             let held = string_at(&map, key);
-            let now = at.to_rfc3339();
-            if held.as_deref() == Some(now.as_str()) {
+            if held.as_deref() == Some(now) {
                 continue;
             }
-            map.insert(key, now.as_str()).map_err(corrupt)?;
+            map.insert(key, now).map_err(corrupt)?;
             written = true;
         }
         if !written {
@@ -223,9 +221,9 @@ mod tests {
 
     fn record(prompt: StoredPrompt, state: State) -> Record {
         Record {
-            id: uuid::Uuid::now_v7(),
+            id: uuid::Uuid::now_v7().to_string(),
             parent_id: None,
-            created_at: Utc::now(),
+            created_at: Utc::now().to_rfc3339(),
             prompt,
             input_tokens: None,
             output_tokens: None,

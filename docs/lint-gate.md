@@ -46,7 +46,7 @@
   `guest.wit`、以及 `deps/` 下**恰好是它需要的**那几份拷贝。
   `path: "wit"` 一个条目，依赖清单就是这个目录本身。
 - 契约的源在 owner 自己的 `wit/`：`kernel.wit` 在 `ride-kernel`，
-  `provider.wit` / `agent.wit` / `workspace.wit` / `client.wit` 各在
+  `provider.wit` / `agent.wit` / `persist.wit` / `workspace.wit` / `client.wit` 各在
   `ride-std-<name>`。WASI 0.3 六份的源在 `ride-std-provider/wit/deps/`——
   它是唯一 world 需要整个闭包（http 拖 cli / filesystem / random / sockets）
   的模块，其余七个只要 `clocks.wit`。

@@ -123,7 +123,9 @@ async fn answer(request: Request) -> Result<Reply, ApiFailure> {
             let entry = agents
                 .withdraw(&id)
                 .await
-                .map_err(|err| ApiFailure::from_store(&err))?;
+                .map_err(|err| ApiFailure::from_store(&err))?
+                .as_ref()
+                .map(crate::persist::inbox_entry_to_wire);
             Ok(Reply::Withdrawn { entry })
         }
         Request::MediaDir { owner } => {

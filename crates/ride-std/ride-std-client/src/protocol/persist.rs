@@ -1,80 +1,21 @@
-//! The persistence module's client-side contract, mirrored here because a wasm
-//! module cannot link another: `crates/ride-std/ride-std-persist/src/channels.rs`
-//! and `.../src/types.rs` are the source of truth, and every tag, variant name
-//! and field name below must match them exactly. A drifted copy compiles on both
-//! sides and fails only at runtime, which is why the mirror names the files it
-//! mirrors.
-//!
-//! Only the operations this crate asks for are spelled here. A variant nobody
-//! sends would be dead code, so the mirror grows with its callers.
+//! The persistence module's WIT-defined contract (`ride:std-persist/types`)
+//! and the client bus helper on `ride-std::persist::client`.
+
+pub(crate) use crate::ride::std_persist::types::{
+    ClientReply, ClientRequest, ClientResponse, Failure as PersistFailure, InboxEntry, MovedEvent,
+    Notice, PersistEvent, Prompt, RecordEntry as Record, RowsRequest, State,
+    Status as PersistStatus, SyncFailedEvent,
+};
 
 use crate::client::api_error::ApiError;
-use crate::protocol::status::Status;
 use crate::protocol::types_ext::Extra;
 use crate::protocol::wire::Failure;
-use crate::ride::std_provider::types::{ContentBlock, Prompt as CorePrompt, Role};
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
-use uuid::Uuid;
 
 /// The channel a client asks its cached documents on.
 pub(crate) const CLIENT_CHANNEL: &str = "ride-std::persist::client";
 /// What a client is told when a document moved without it writing.
 pub(crate) const EVENT_CHANNEL: &str = "ride-std::persist::event";
-
-// ---- the shapes a conversation is kept in ----
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum State {
-    #[default]
-    Done,
-    Writing,
-    Cut,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Compaction {
-    pub content: Vec<ContentBlock>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kept_from: Option<Uuid>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "notice", rename_all = "snake_case")]
-pub enum Notice {
-    Interrupted,
-    Failed { message: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Prompt {
-    Provider(CorePrompt),
-    Compaction(Compaction),
-    Notice(Notice),
-}
-
-/// One record of an agent's conversation, as the document keeps it and as both
-/// ends speak it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Record {
-    pub id: Uuid,
-    pub parent_id: Option<Uuid>,
-    pub created_at: DateTime<Utc>,
-    pub prompt: Prompt,
-    pub input_tokens: Option<u32>,
-    pub output_tokens: Option<u32>,
-    pub cache_read_tokens: Option<u32>,
-    pub cache_write_tokens: Option<u32>,
-    #[serde(default)]
-    pub state: State,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thinking_started_at: Option<DateTime<Utc>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thinking_ended_at: Option<DateTime<Utc>>,
-}
 
 impl Record {
     /// The channel-specific context the record's prompt carries, if any.
@@ -86,88 +27,30 @@ impl Record {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct InboxEntry {
-    pub id: Uuid,
-    pub role: Role,
-    pub content: Vec<ContentBlock>,
-    pub sent_at: DateTime<Utc>,
-    #[serde(default, skip_serializing_if = "Extra::is_empty")]
-    pub extra: Extra,
-    #[serde(default)]
-    pub taken: Option<DateTime<Utc>>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub notification: bool,
+impl PersistStatus {
+    pub(crate) fn is_busy(&self) -> bool {
+        matches!(self, Self::Answering | Self::Compacting)
+    }
+
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Answering => "answering",
+            Self::Compacting => "compacting",
+            Self::Interrupted => "interrupted",
+            Self::Failed(_) => "failed",
+        }
+    }
 }
 
-// ---- what a client asks, and what it is answered ----
-
-/// One request a client makes of its cached documents.
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub(crate) enum ClientRequest {
-    /// Point the module at one daemon's cache root. A new link is a new copy,
-    /// so whatever the previous daemon left selected is forgotten.
-    Init {
-        cache_root: String,
-    },
-    /// Select `agent_id` and start telling this side what moves.
-    Select {
-        agent_id: String,
-    },
-    Unselect,
-    /// The record at `index` and the results its calls answered, in one ask.
-    Rows {
-        agent_id: String,
-        index: usize,
-    },
-    /// The conversation as it stands: its identity, length, inbox and state.
-    Snapshot {
-        agent_id: String,
-    },
-    /// Forget this agent's cached copy on disk.
-    Forget {
-        agent_id: String,
-    },
+pub(crate) fn to_wire_failure(failure: PersistFailure) -> Failure {
+    Failure {
+        code: failure.code,
+        message: failure.message,
+        status: failure.status,
+        detail: failure.detail,
+    }
 }
-
-/// What a client request answers with.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub(crate) struct ClientReply {
-    #[serde(default)]
-    pub record: Option<Record>,
-    #[serde(default)]
-    pub results: Option<Vec<Record>>,
-    #[serde(default)]
-    pub row_count: Option<usize>,
-    #[serde(default)]
-    pub doc_id: Option<u64>,
-    #[serde(default)]
-    pub inbox: Option<Vec<InboxEntry>>,
-    #[serde(default)]
-    pub status: Option<Status>,
-    #[serde(default)]
-    pub stamp: Option<String>,
-}
-
-/// What a client is told when a document moved.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
-pub(crate) enum PersistEvent {
-    /// The document moved. `whole` says every row is news; otherwise the
-    /// `changed` rows and, when `listing` is set, the length that moved.
-    Moved {
-        agent_id: String,
-        whole: bool,
-        listing: Option<usize>,
-        changed: Vec<usize>,
-        live_stamp: String,
-    },
-    /// A stream broke: what a screen shows on its error line.
-    SyncFailed { agent_id: String, failure: Failure },
-}
-
-// ---- the bus ----
 
 /// The cache root the module was last pointed at, and the root it is ready for.
 static ROOT: LazyLock<std::sync::Mutex<Option<String>>> =
@@ -200,24 +83,14 @@ async fn ready() -> Result<(), ApiError> {
     if opened.as_deref() == Some(root.as_str()) {
         return Ok(());
     }
-    ask(&ClientRequest::Init {
-        cache_root: root.clone(),
-    })
-    .await?;
+    ask(&ClientRequest::Init(root.clone())).await?;
     *opened = Some(root);
     Ok(())
 }
 
-/// One request on the client channel: its bytes under `request`, its answer
-/// read back from `response`, and a refusal decoded into the failure it names.
+/// One request on the client channel: its bytes under `request`, its typed
+/// `ClientResponse` read back from `response`, and a refusal decoded into `ApiError`.
 async fn ask(request: &ClientRequest) -> Result<ClientReply, ApiError> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum ReplyOrError {
-        Error { error: Failure },
-        Reply(ClientReply),
-    }
-
     let frame = serde_json::to_vec(request)?;
     let ctx = crate::ride::kernel::ride_network_host::Context::new();
     ctx.set_value("request", &frame);
@@ -227,8 +100,8 @@ async fn ask(request: &ClientRequest) -> Result<ClientReply, ApiError> {
     let raw = ctx
         .get_value("response")
         .ok_or_else(|| ApiError::Other("nothing answered on the persistence channel".into()))?;
-    match serde_json::from_slice::<ReplyOrError>(&raw)? {
-        ReplyOrError::Error { error } => Err(ApiError::from(error)),
-        ReplyOrError::Reply(reply) => Ok(reply),
+    match serde_json::from_slice::<ClientResponse>(&raw)? {
+        ClientResponse::Ok(reply) => Ok(reply),
+        ClientResponse::Err(failure) => Err(ApiError::from(to_wire_failure(failure))),
     }
 }

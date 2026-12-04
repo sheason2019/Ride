@@ -79,8 +79,8 @@ pub fn row(
         sender(record).map_or((None, false), |(card, report)| (Some(card), report));
     // A thought's moments are the record's, beside the prompt rather than in
     // it: a screen formats them, so they leave as the moments they name.
-    let thinking_started = record.thinking_started_at.map(|at| at.to_rfc3339());
-    let thinking_ended = record.thinking_ended_at.map(|at| at.to_rfc3339());
+    let thinking_started = record.thinking_started_at.clone();
+    let thinking_ended = record.thinking_ended_at.clone();
 
     let (role, content, notice): (PromptRole, &[ContentBlock], Option<NoticePart>) =
         match &record.prompt {
@@ -101,7 +101,7 @@ pub fn row(
             WorkspacePrompt::Notice(found) => {
                 let part = match found {
                     Notice::Interrupted => NoticePart::Interrupted,
-                    Notice::Failed { message } => NoticePart::Failed(message.clone()),
+                    Notice::Failed(message) => NoticePart::Failed(message.clone()),
                 };
                 (PromptRole::Notice, &[], Some(part))
             }
@@ -151,12 +151,12 @@ pub fn row(
         Vec::new()
     };
     PromptView {
-        id: record.id.to_string(),
+        id: record.id.clone(),
         role,
         status: match record.state {
             State::Writing => PromptStatus::Streaming,
             State::Cut => PromptStatus::Interrupted,
-            _ => PromptStatus::Complete,
+            State::Done => PromptStatus::Complete,
         },
         sender,
         images,
@@ -579,9 +579,9 @@ mod tests {
 
     fn record_with(extra: Extra) -> Record {
         Record {
-            id: uuid::Uuid::now_v7(),
+            id: uuid::Uuid::now_v7().to_string(),
             parent_id: None,
-            created_at: Utc::now(),
+            created_at: Utc::now().to_rfc3339(),
             prompt: WorkspacePrompt::Provider(CorePrompt::with_extra(
                 CoreRole::User,
                 vec![],
@@ -591,7 +591,7 @@ mod tests {
             output_tokens: None,
             cache_read_tokens: None,
             cache_write_tokens: None,
-            state: Default::default(),
+            state: State::Done,
             thinking_started_at: None,
             thinking_ended_at: None,
         }

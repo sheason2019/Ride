@@ -72,8 +72,11 @@ async fn route(
         channels::SERVER_CHANNEL => {
             let request: channels::ServerRequest =
                 serde_json::from_str(&frame).map_err(|err| err.to_string())?;
-            let answer = server::handle(request).await;
-            ctx.set_value("response", response(answer).as_slice());
+            let answer = match server::handle(request).await {
+                Ok(reply) => channels::ServerResponse::Ok(reply),
+                Err(failure) => channels::ServerResponse::Err(failure),
+            };
+            ctx.set_value("response", response(&answer).as_slice());
             Ok(())
         }
         channels::AGENT_EVENT_CHANNEL => {
@@ -84,8 +87,11 @@ async fn route(
         channels::CLIENT_CHANNEL => {
             let request: channels::ClientRequest =
                 serde_json::from_str(&frame).map_err(|err| err.to_string())?;
-            let answer = client::handle(request).await;
-            ctx.set_value("response", response(answer).as_slice());
+            let answer = match client::handle(request).await {
+                Ok(reply) => channels::ClientResponse::Ok(reply),
+                Err(failure) => channels::ClientResponse::Err(failure),
+            };
+            ctx.set_value("response", response(&answer).as_slice());
             Ok(())
         }
         channels::CORE_EXT_STATE => {
@@ -106,13 +112,12 @@ async fn route(
                 ctx.next().await?;
                 return Ok(());
             };
-            let before = op
-                .before
-                .map(|id| {
-                    id.parse::<uuid::Uuid>()
-                        .map_err(|_| "before must be a record id".to_string())
-                })
-                .transpose()?;
+            let before = op.before.as_deref();
+            if let Some(id) = before
+                && id.parse::<uuid::Uuid>().is_err()
+            {
+                return Err("before must be a record id".to_string());
+            }
             let records = server::read_history_page(&op.agent_id, before, op.limit)
                 .await
                 .map_err(|err| err.message)?;
@@ -147,22 +152,9 @@ async fn route(
     }
 }
 
-/// The frame an answered request writes back: the reply, or the refusal.
-fn response<T: serde::Serialize>(answer: Result<T, wire::Failure>) -> Vec<u8> {
-    #[derive(serde::Serialize)]
-    struct ErrorEnvelope {
-        error: wire::Failure,
-    }
-    match answer {
-        Ok(reply) => match serde_json::to_vec(&reply) {
-            Ok(bytes) => bytes,
-            Err(err) => serde_json::to_vec(&ErrorEnvelope {
-                error: wire::Failure::new("internal", err.to_string()),
-            })
-            .unwrap_or_default(),
-        },
-        Err(error) => serde_json::to_vec(&ErrorEnvelope { error }).unwrap_or_default(),
-    }
+/// Serializes one WIT response variant onto the bus.
+fn response<T: serde::Serialize>(answer: &T) -> Vec<u8> {
+    serde_json::to_vec(answer).unwrap_or_default()
 }
 
 /// A frame on `agent-events`: a subscribe opens a session, a typed frame is a

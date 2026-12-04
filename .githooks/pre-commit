@@ -193,6 +193,7 @@ wit_source() {
         kernel.wit)    echo crates/ride-kernel/wit/kernel.wit ;;
         provider.wit)  echo crates/ride-std/ride-std-provider/wit/provider.wit ;;
         agent.wit)     echo crates/ride-std/ride-std-agent/wit/agent.wit ;;
+        persist.wit)   echo crates/ride-std/ride-std-persist/wit/persist.wit ;;
         workspace.wit) echo crates/ride-std/ride-std-workspace/wit/workspace.wit ;;
         client.wit)    echo crates/ride-std/ride-std-client/wit/client.wit ;;
         clocks.wit|http.wit|cli.wit|filesystem.wit|random.wit|sockets.wit)

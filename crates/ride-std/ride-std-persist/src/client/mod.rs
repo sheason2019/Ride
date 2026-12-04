@@ -22,12 +22,12 @@ pub(crate) fn has_selected() -> bool {
 /// the refusal that stopped it.
 pub(crate) async fn handle(request: ClientRequest) -> Result<ClientReply, Failure> {
     match request {
-        ClientRequest::Init { cache_root } => {
+        ClientRequest::Init(cache_root) => {
             cache::init(&cache_root)?;
             replica::reset();
             Ok(ClientReply::default())
         }
-        ClientRequest::Select { agent_id } => {
+        ClientRequest::Select(agent_id) => {
             replica::select(&agent_id).await?;
             Ok(ClientReply::default())
         }
@@ -35,27 +35,28 @@ pub(crate) async fn handle(request: ClientRequest) -> Result<ClientReply, Failur
             replica::unselect();
             Ok(ClientReply::default())
         }
-        ClientRequest::Rows { agent_id, index } => {
-            let replica = replica::of(&agent_id)?;
+        ClientRequest::Rows(req) => {
+            let replica = replica::of(&req.agent_id)?;
+            let index = req.index as usize;
             Ok(ClientReply {
-                record: replica.record_at(index),
+                entry: replica.record_at(index),
                 results: Some(replica.view().results_of(index)),
-                row_count: Some(replica.row_len()),
+                row_count: Some(replica.row_len() as u64),
                 ..Default::default()
             })
         }
-        ClientRequest::Snapshot { agent_id } => {
+        ClientRequest::Snapshot(agent_id) => {
             let replica = replica::of(&agent_id)?;
             Ok(ClientReply {
                 doc_id: Some(replica.view().doc_id()),
-                row_count: Some(replica.row_len()),
+                row_count: Some(replica.row_len() as u64),
                 inbox: Some(replica.inbox()),
                 status: replica.status(),
                 stamp: Some(replica.live_stamp()),
                 ..Default::default()
             })
         }
-        ClientRequest::Forget { agent_id } => {
+        ClientRequest::Forget(agent_id) => {
             replica::forget(&agent_id).await;
             Ok(ClientReply::default())
         }

@@ -5,7 +5,7 @@ use super::*;
 use crate::ride::std_provider::types::{
     ContentBlock, ImageSource, Thinking, ToolCall, ToolDisplayMeta, ToolResultBlock, Usage,
 };
-use crate::types::Prompt;
+use crate::types::{Notice, Prompt};
 use loro::{Container, LoroList, LoroMap};
 
 impl Conversation {
@@ -81,11 +81,11 @@ impl Conversation {
     }
 
     fn settle(&self, record: &Record) -> Result<(), String> {
-        let Some(map) = self.open_map().or_else(|| self.record_map_of(record.id)) else {
+        let Some(map) = self.open_map().or_else(|| self.record_map_of(&record.id)) else {
             return Ok(());
         };
         let mut record = record.clone();
-        record.parent_id = uuid_at(&map, "parent_id").or(record.parent_id);
+        record.parent_id = string_at(&map, "parent_id").or(record.parent_id);
         self.write_record(&map, &record)?;
         self.draft_end()?;
         self.count_spent(&record)?;
@@ -515,46 +515,85 @@ pub(crate) fn put_blocks(map: &LoroMap, blocks: &[ContentBlock]) -> Result<(), S
     Ok(())
 }
 
+pub(crate) fn state_name(state: State) -> &'static str {
+    match state {
+        State::Done => "done",
+        State::Writing => "writing",
+        State::Cut => "cut",
+    }
+}
+
+fn prompt_map(prompt: &Prompt) -> serde_json::Value {
+    match prompt {
+        Prompt::Provider(p) => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("kind".into(), serde_json::json!("provider"));
+            obj.insert("role".into(), serde_json::json!(role_name(p.role)));
+            obj.insert("content".into(), serde_json::json!([]));
+            let extra = p.extra();
+            if !extra.is_empty() {
+                obj.insert(
+                    "extra".into(),
+                    serde_json::to_value(extra).unwrap_or(serde_json::Value::Null),
+                );
+            }
+            serde_json::Value::Object(obj)
+        }
+        Prompt::Compaction(c) => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("kind".into(), serde_json::json!("compaction"));
+            obj.insert("content".into(), serde_json::json!([]));
+            if let Some(kept_from) = &c.kept_from {
+                obj.insert("kept_from".into(), serde_json::json!(kept_from));
+            }
+            serde_json::Value::Object(obj)
+        }
+        Prompt::Notice(Notice::Interrupted) => serde_json::json!({
+            "kind": "notice",
+            "notice": "interrupted",
+        }),
+        Prompt::Notice(Notice::Failed(message)) => serde_json::json!({
+            "kind": "notice",
+            "notice": "failed",
+            "message": message,
+        }),
+    }
+}
+
 /// A record as the field map a document row holds: its prompt's content is
 /// written separately (as blocks), so the field map names only the metadata.
 pub(crate) fn row_of(
     record: &Record,
 ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
-    let mut meta = record.clone();
-    if let Some(content) = content_mut(&mut meta.prompt) {
-        content.clear();
+    let mut fields = serde_json::Map::new();
+    fields.insert("id".into(), serde_json::json!(record.id));
+    fields.insert("parent_id".into(), serde_json::json!(record.parent_id));
+    fields.insert("created_at".into(), serde_json::json!(record.created_at));
+    fields.insert("prompt".into(), prompt_map(&record.prompt));
+    fields.insert(
+        "input_tokens".into(),
+        serde_json::json!(record.input_tokens),
+    );
+    fields.insert(
+        "output_tokens".into(),
+        serde_json::json!(record.output_tokens),
+    );
+    fields.insert(
+        "cache_read_tokens".into(),
+        serde_json::json!(record.cache_read_tokens),
+    );
+    fields.insert(
+        "cache_write_tokens".into(),
+        serde_json::json!(record.cache_write_tokens),
+    );
+    fields.insert("state".into(), serde_json::json!(state_name(record.state)));
+    if let Some(at) = &record.thinking_started_at {
+        fields.insert("thinking_started_at".into(), serde_json::json!(at));
     }
-    let mut fields = match serde_json::to_value(meta)
-        .map_err(|err| format!("a record does not serialize: {err}"))?
-    {
-        serde_json::Value::Object(fields) => fields,
-        _ => return Ok(serde_json::Map::new()),
-    };
-    if let (Some(prompt), Prompt::Provider(provider)) = (
-        fields
-            .get_mut("prompt")
-            .and_then(serde_json::Value::as_object_mut),
-        &record.prompt,
-    ) {
-        prompt.insert("role".into(), serde_json::json!(role_name(provider.role)));
-        prompt.remove("extra_json");
-        let extra = provider.extra();
-        if !extra.is_empty() {
-            prompt.insert(
-                "extra".into(),
-                serde_json::to_value(extra).unwrap_or(serde_json::Value::Null),
-            );
-        }
+    if let Some(at) = &record.thinking_ended_at {
+        fields.insert("thinking_ended_at".into(), serde_json::json!(at));
     }
     Ok(fields)
-}
-
-fn content_mut(prompt: &mut Prompt) -> Option<&mut Vec<ContentBlock>> {
-    match prompt {
-        Prompt::Provider(prompt) => Some(&mut prompt.content),
-        Prompt::Compaction(compaction) => Some(&mut compaction.content),
-        Prompt::Notice(_) => None,
-    }
 }
 
 pub(crate) fn put_fields(

@@ -20,7 +20,9 @@ use crate::client::media::MediaCache;
 use crate::client::session::Session;
 use crate::exports::ride::std_client::view::{ConversationMove, RowsMove};
 use crate::network::sleep;
-use crate::protocol::persist::{ClientRequest, PersistEvent};
+use crate::protocol::persist::{
+    ClientRequest, MovedEvent, PersistEvent, SyncFailedEvent, to_wire_failure,
+};
 use crate::protocol::wire::Failure;
 use crate::view::{AgentChange, AgentInfo, ModelEntry};
 use wit_bindgen::rt::async_support::{JoinHandle, spawn_local};
@@ -128,10 +130,8 @@ impl DaemonClient {
             return Ok(());
         }
         self.running.state.select(Some(agent_id));
-        let opened = crate::protocol::persist::call(&ClientRequest::Select {
-            agent_id: agent_id.to_string(),
-        })
-        .await;
+        let opened =
+            crate::protocol::persist::call(&ClientRequest::Select(agent_id.to_string())).await;
         if let Err(err) = opened {
             // No conversation stands here: the selection goes with the copy
             // that would not open, or a screen would draw rows of an agent
@@ -154,10 +154,7 @@ impl DaemonClient {
         if lock(&self.running.state.selected).as_deref() == Some(agent_id) {
             self.running.state.select(None);
         }
-        let _ = crate::protocol::persist::call(&ClientRequest::Forget {
-            agent_id: agent_id.to_string(),
-        })
-        .await;
+        let _ = crate::protocol::persist::call(&ClientRequest::Forget(agent_id.to_string())).await;
         self.running.state.forget_row(agent_id);
     }
 
@@ -296,13 +293,13 @@ impl State {
     /// stream broke.
     async fn heard_event(&self, event: PersistEvent) {
         match event {
-            PersistEvent::Moved {
+            PersistEvent::Moved(MovedEvent {
                 agent_id,
                 whole,
                 listing,
                 changed,
                 live_stamp,
-            } => {
+            }) => {
                 if !self.listening(&agent_id) {
                     return;
                 }
@@ -325,16 +322,13 @@ impl State {
                 // A move with nothing to say is not sent: a write to the
                 // state or the inbox moves no row and no listing.
                 if listing.is_some() || !changed.is_empty() {
-                    self.deliver(ConversationMove::Rows(RowsMove {
-                        listing: listing.map(|at| at as u64),
-                        changed: changed.into_iter().map(|at| at as u64).collect(),
-                    }));
+                    self.deliver(ConversationMove::Rows(RowsMove { listing, changed }));
                 }
                 self.refresh(&agent_id, Some(&live_stamp)).await;
             }
-            PersistEvent::SyncFailed { agent_id, failure } => {
+            PersistEvent::SyncFailed(SyncFailedEvent { agent_id, failure }) => {
                 if self.listening(&agent_id) {
-                    self.set_error(|e| &mut e.agent, Some(failure));
+                    self.set_error(|e| &mut e.agent, Some(to_wire_failure(failure)));
                 }
             }
         }
@@ -506,8 +500,7 @@ fn read_row<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::persist::InboxEntry;
-    use crate::protocol::status::Status;
+    use crate::protocol::persist::{InboxEntry, PersistStatus};
     use crate::ride::std_provider::types::{ContentBlock, Role};
 
     fn snapshot_of(agent_id: &str, rows: usize) -> Snapshot {
@@ -516,15 +509,15 @@ mod tests {
             doc_id: 7,
             row_count: rows,
             inbox: vec![InboxEntry {
-                id: uuid::Uuid::now_v7(),
+                id: uuid::Uuid::now_v7().to_string(),
                 role: Role::User,
                 content: vec![ContentBlock::Text("hello".into())],
-                sent_at: chrono::Utc::now(),
-                extra: Default::default(),
+                sent_at: chrono::Utc::now().to_rfc3339(),
+                extra_json: None,
                 taken: None,
                 notification: false,
             }],
-            status: Some(Status::Answering),
+            status: Some(PersistStatus::Answering),
         }
     }
 

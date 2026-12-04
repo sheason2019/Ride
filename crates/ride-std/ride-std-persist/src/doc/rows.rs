@@ -118,9 +118,9 @@ mod tests {
 
     fn said(role: Role, text: &str) -> Record {
         Record {
-            id: uuid::Uuid::now_v7(),
+            id: uuid::Uuid::now_v7().to_string(),
             parent_id: None,
-            created_at: Utc::now(),
+            created_at: Utc::now().to_rfc3339(),
             prompt: Prompt::Provider(crate::ride::std_provider::types::Prompt::new(
                 role,
                 vec![ContentBlock::Text(text.into())],

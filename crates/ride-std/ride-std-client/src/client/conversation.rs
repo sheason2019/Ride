@@ -8,8 +8,9 @@
 use crate::MessageDraft;
 use crate::client::api_error::ApiError;
 use crate::client::media::MediaCache;
-use crate::protocol::persist::{ClientReply, ClientRequest, InboxEntry, Prompt as RecordPrompt};
-use crate::protocol::status::Status;
+use crate::protocol::persist::{
+    ClientReply, ClientRequest, InboxEntry, PersistStatus, Prompt as RecordPrompt, RowsRequest,
+};
 use crate::ride::std_provider::types::Role;
 use crate::view::row::{PromptView, media_paths};
 
@@ -21,7 +22,7 @@ pub(crate) struct Snapshot {
     pub doc_id: u64,
     pub row_count: usize,
     pub inbox: Vec<InboxEntry>,
-    pub status: Option<Status>,
+    pub status: Option<PersistStatus>,
 }
 
 /// One row as a screen draws it: the record at a place and the results its
@@ -32,7 +33,7 @@ pub(crate) fn row_view(
     index: usize,
     reply: ClientReply,
 ) -> Option<PromptView> {
-    let record = reply.record?;
+    let record = reply.entry?;
     // A standalone tool-result record is absorbed by the row above it: it has
     // no row of its own to draw.
     if matches!(&record.prompt, RecordPrompt::Provider(prompt) if prompt.role == Role::ToolResult) {
@@ -46,7 +47,7 @@ pub(crate) fn row_view(
     // The places a screen's copy holds: a row that grew above it is the only
     // thing that moves a place, and the listing the module answers with says
     // how long it is now.
-    let len = reply.row_count.unwrap_or(index + 1);
+    let len = reply.row_count.map_or(index + 1, |n| n as usize);
     Some(crate::view::row::row(
         &records[0],
         &answers,
@@ -64,24 +65,22 @@ pub(crate) fn take_back(entry: &InboxEntry) -> MessageDraft {
 
 /// The rows of the conversation at `index`, as one ask.
 pub(crate) async fn rows(agent_id: &str, index: usize) -> Result<ClientReply, ApiError> {
-    crate::protocol::persist::call(&ClientRequest::Rows {
+    crate::protocol::persist::call(&ClientRequest::Rows(RowsRequest {
         agent_id: agent_id.to_string(),
-        index,
-    })
+        index: index as u64,
+    }))
     .await
 }
 
 /// The conversation as it stands and its live stamp, as one ask.
 pub(crate) async fn snapshot(agent_id: &str) -> Result<(Snapshot, Option<String>), ApiError> {
-    let reply: ClientReply = crate::protocol::persist::call(&ClientRequest::Snapshot {
-        agent_id: agent_id.to_string(),
-    })
-    .await?;
+    let reply: ClientReply =
+        crate::protocol::persist::call(&ClientRequest::Snapshot(agent_id.to_string())).await?;
     Ok((
         Snapshot {
             agent_id: agent_id.to_string(),
             doc_id: reply.doc_id.unwrap_or_default(),
-            row_count: reply.row_count.unwrap_or_default(),
+            row_count: reply.row_count.unwrap_or_default() as usize,
             inbox: reply.inbox.unwrap_or_default(),
             status: reply.status,
         },

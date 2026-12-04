@@ -7,9 +7,7 @@ use crate::ride::std_provider::types::{
     ToolDisplayMeta, ToolDisplayStyle, ToolResult, ToolResultBlock,
 };
 use crate::types::{Compaction, Notice, Prompt};
-use chrono::{DateTime, Utc};
 use loro::{Container, LoroList, LoroMap};
-use uuid::Uuid;
 
 impl Conversation {
     pub fn record_at(&self, at: usize) -> Option<Record> {
@@ -27,30 +25,30 @@ impl Conversation {
         }
     }
 
-    pub fn place_of(&self, id: Uuid) -> Option<usize> {
+    pub fn place_of(&self, id: &str) -> Option<usize> {
         let prompts = self.doc.get_list(PROMPTS);
         (0..prompts.len()).rev().find(|at| {
             self.record_map_at(*at)
-                .is_some_and(|map| uuid_at(&map, ID) == Some(id))
+                .is_some_and(|map| string_at(&map, ID).as_deref() == Some(id))
         })
     }
 
-    pub fn record_map_of(&self, id: Uuid) -> Option<LoroMap> {
+    pub fn record_map_of(&self, id: &str) -> Option<LoroMap> {
         self.record_map_at(self.place_of(id)?)
     }
 
-    pub fn record_by_id(&self, id: Uuid) -> Option<Record> {
+    pub fn record_by_id(&self, id: &str) -> Option<Record> {
         record_of(&self.record_map_of(id)?)
     }
 
-    pub fn last_id(&self) -> Option<Uuid> {
+    pub fn last_id(&self) -> Option<String> {
         let at = self.row_count().checked_sub(1)?;
-        uuid_at(&self.record_map_at(at)?, ID)
+        string_at(&self.record_map_at(at)?, ID)
     }
 
-    pub fn last_created_at(&self) -> Option<DateTime<Utc>> {
+    pub fn last_created_at(&self) -> Option<String> {
         let at = self.row_count().checked_sub(1)?;
-        time_at(&self.record_map_at(at)?, "created_at")
+        string_at(&self.record_map_at(at)?, "created_at")
     }
 
     /// The state a turn goes on from: its last summary, the tail that summary
@@ -72,8 +70,8 @@ impl Conversation {
             return Vec::new();
         };
         let kept_from = map_at(&summary, "prompt")
-            .and_then(|prompt| uuid_at(&prompt, "kept_from"))
-            .and_then(|id| self.place_of(id))
+            .and_then(|prompt| string_at(&prompt, "kept_from"))
+            .and_then(|id| self.place_of(&id))
             .filter(|kept| *kept < summary_at)
             .unwrap_or(summary_at);
         let mut context = Vec::new();
@@ -93,7 +91,7 @@ impl Conversation {
 
     /// At most `limit` records before `before` (or the last ones without it),
     /// oldest first: one page of a history a reader scrolls back through.
-    pub fn page(&self, before: Option<Uuid>, limit: u32) -> Result<Vec<Record>, String> {
+    pub fn page(&self, before: Option<&str>, limit: u32) -> Result<Vec<Record>, String> {
         let end = match before {
             Some(record) => self
                 .place_of(record)
@@ -186,21 +184,6 @@ pub(crate) fn u32_at(map: &LoroMap, key: &str) -> Option<u32> {
     }
 }
 
-pub(crate) fn uuid_at(map: &LoroMap, key: &str) -> Option<Uuid> {
-    Uuid::parse_str(&string_at(map, key)?).ok()
-}
-
-pub(crate) fn time_at(map: &LoroMap, key: &str) -> Option<DateTime<Utc>> {
-    match map.get(key)? {
-        loro::ValueOrContainer::Value(loro::LoroValue::String(text)) => {
-            DateTime::parse_from_rfc3339(&text)
-                .ok()
-                .map(|at| at.with_timezone(&Utc))
-        }
-        _ => None,
-    }
-}
-
 pub(crate) fn map_at(map: &LoroMap, key: &str) -> Option<LoroMap> {
     match map.get(key)? {
         loro::ValueOrContainer::Container(Container::Map(inner)) => Some(inner),
@@ -236,17 +219,17 @@ pub(crate) fn state_at(meta: &LoroMap) -> State {
 
 pub(crate) fn record_of(map: &LoroMap) -> Option<Record> {
     Some(Record {
-        id: uuid_at(map, "id")?,
-        parent_id: uuid_at(map, "parent_id"),
-        created_at: time_at(map, "created_at")?,
+        id: string_at(map, "id")?,
+        parent_id: string_at(map, "parent_id"),
+        created_at: string_at(map, "created_at")?,
         prompt: prompt_of(map)?,
         input_tokens: u32_at(map, "input_tokens"),
         output_tokens: u32_at(map, "output_tokens"),
         cache_read_tokens: u32_at(map, "cache_read_tokens"),
         cache_write_tokens: u32_at(map, "cache_write_tokens"),
         state: state_at(map),
-        thinking_started_at: time_at(map, "thinking_started_at"),
-        thinking_ended_at: time_at(map, "thinking_ended_at"),
+        thinking_started_at: string_at(map, "thinking_started_at"),
+        thinking_ended_at: string_at(map, "thinking_ended_at"),
     })
 }
 
@@ -261,7 +244,7 @@ pub(crate) fn prompt_of(map: &LoroMap) -> Option<Prompt> {
         )),
         "compaction" => Prompt::Compaction(Compaction {
             content: blocks_of(map),
-            kept_from: uuid_at(&prompt, "kept_from"),
+            kept_from: string_at(&prompt, "kept_from"),
         }),
         "notice" => Prompt::Notice(notice_of(&prompt)?),
         _ => return None,
@@ -271,9 +254,7 @@ pub(crate) fn prompt_of(map: &LoroMap) -> Option<Prompt> {
 fn notice_of(prompt: &LoroMap) -> Option<Notice> {
     Some(match string_at(prompt, "notice")?.as_str() {
         "interrupted" => Notice::Interrupted,
-        "failed" => Notice::Failed {
-            message: string_at(prompt, "message").unwrap_or_default(),
-        },
+        "failed" => Notice::Failed(string_at(prompt, "message").unwrap_or_default()),
         _ => return None,
     })
 }
@@ -391,10 +372,6 @@ fn display_of(map: &LoroMap) -> Option<ToolDisplayMeta> {
     })
 }
 
-fn time_string_at(map: &LoroMap, key: &str) -> Option<String> {
-    time_at(map, key).map(|at| at.to_rfc3339())
-}
-
 fn tool_result_blocks(map: &LoroMap) -> Vec<ToolResultBlock> {
     blocks_of(map)
         .into_iter()
@@ -415,8 +392,8 @@ fn tool_result_of(block: &LoroMap) -> Option<ToolResult> {
             block.get("is_error"),
             Some(loro::ValueOrContainer::Value(loro::LoroValue::Bool(true)))
         ),
-        started_at: time_string_at(block, "started_at"),
-        ended_at: time_string_at(block, "ended_at"),
+        started_at: string_at(block, "started_at"),
+        ended_at: string_at(block, "ended_at"),
     })
 }
 
