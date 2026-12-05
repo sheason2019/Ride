@@ -453,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn reload_rpc_wire_shape_matches_kernel_http_client() {
+    fn reload_rpc_wire_shape_matches_cli_client() {
         let raw = r#"{"id":"req-1","op":"ReloadConfig"}"#;
         let req: RpcRequest = serde_json::from_str(raw).expect("reload op parses");
         assert!(matches!(req.op, RpcOp::ReloadConfig));

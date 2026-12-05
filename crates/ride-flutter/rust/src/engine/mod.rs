@@ -353,10 +353,31 @@ impl Client {
     }
 
     pub async fn agent_self(&self, id: &str) -> Result<String, ClientError> {
-        Ok(
-            serde_json::to_string(&bindings::self_state(self.bus(), id.to_string()).await?)
-                .unwrap_or_default(),
+        let reply = bindings::ext_http(
+            self.bus(),
+            view::ExtHttpCall {
+                module: "persona".into(),
+                method: "GET".into(),
+                path: format!("/agents/{id}/self"),
+                query: Vec::new(),
+                body: Vec::new(),
+            },
         )
+        .await?;
+        if !(200..300).contains(&reply.status) {
+            return Err(ClientError::Api(view::ApiError {
+                status: reply.status,
+                message: String::from_utf8_lossy(&reply.body).into_owned(),
+            }));
+        }
+        String::from_utf8(reply.body).map_err(|err| {
+            ClientError::Other(view::ExternalError {
+                code: "internal".into(),
+                message: err.to_string(),
+                status: None,
+                detail: None,
+            })
+        })
     }
 
     pub async fn send_chat(

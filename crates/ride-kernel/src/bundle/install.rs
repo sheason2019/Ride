@@ -118,11 +118,6 @@ impl ModuleLoader {
             .map_err(|err| format!("{}: {err}", dir.join(archive::MANIFEST).display()))?;
         let manifest = BundleManifest::parse(&raw)?;
         let approved: Vec<DangerousPermission> = manifest.permissions.dangerous.to_vec();
-        let context = self.context.bundle_context(
-            &manifest.name,
-            self.context.paths.bundle_sandbox(&manifest.name),
-            &approved,
-        );
         let mut ordered = Vec::new();
         for module in manifest
             .modules
@@ -132,11 +127,17 @@ impl ModuleLoader {
             let Some(wasm) = module.wasm.as_deref() else {
                 continue;
             };
+            let perms = manifest.module_permissions(module, &approved);
+            let context = self.context.bundle_context(
+                &manifest.name,
+                self.context.paths.bundle_sandbox(&manifest.name),
+                &perms.dangerous,
+            );
             let bytes = std::fs::read(dir.join(wasm))
                 .map_err(|err| format!("{}: {err}", dir.join(wasm).display()))?;
             ordered.push(Arc::new(self.context.runtime.prepare_module(
                 module.clone(),
-                context.clone(),
+                context,
                 &bytes,
             )?) as Arc<dyn crate::wasm::BusModule>);
         }
@@ -471,9 +472,6 @@ impl ModuleLoader {
         manifest: &BundleManifest,
         approved: &[DangerousPermission],
     ) -> Result<Vec<Arc<dyn crate::wasm::BusModule>>, String> {
-        let context = self
-            .context
-            .bundle_context(&manifest.name, dirs.data(), approved);
         let mut prepared = Vec::new();
         for module in manifest
             .modules
@@ -483,11 +481,15 @@ impl ModuleLoader {
             let Some(wasm) = module.wasm.as_deref() else {
                 continue;
             };
+            let perms = manifest.module_permissions(module, approved);
+            let context =
+                self.context
+                    .bundle_context(&manifest.name, dirs.data(), &perms.dangerous);
             let path = code.join(wasm);
             let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
             prepared.push(Arc::new(self.context.runtime.prepare_module(
                 module.clone(),
-                context.clone(),
+                context,
                 &bytes,
             )?) as Arc<dyn crate::wasm::BusModule>);
         }

@@ -105,7 +105,45 @@ impl Cli {
     async fn reload() -> Result<(), Box<dyn std::error::Error>> {
         let paths = ride_kernel::host::RidePaths::default();
         let client = ride_kernel::http_client::for_home(None, &paths)?;
-        let outcome = client.reload_config().await?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let id = format!("cli-{}-{stamp}", std::process::id());
+        let text = serde_json::json!({ "id": id, "op": "ReloadConfig" }).to_string();
+        let outcome = client
+            .ws_call("rpc", &text, |frame| {
+                let resp = serde_json::from_str::<serde_json::Value>(frame).ok()?;
+                if resp.get("id").and_then(serde_json::Value::as_str) != Some(id.as_str()) {
+                    return None;
+                }
+                if let Some(json_str) = resp
+                    .get("outcome")
+                    .and_then(|o| o.get("Ok"))
+                    .and_then(|ok| ok.get("Json"))
+                    .and_then(serde_json::Value::as_str)
+                {
+                    return Some(
+                        serde_json::from_str(json_str)
+                            .map_err(|err| ride_kernel::KernelError::internal(err.to_string())),
+                    );
+                }
+                if let Some(err) = resp.get("outcome").and_then(|o| o.get("Err")) {
+                    let status = err
+                        .get("status")
+                        .and_then(serde_json::Value::as_u64)
+                        .and_then(|s| u16::try_from(s).ok())
+                        .unwrap_or(500);
+                    let message = err
+                        .get("message")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("config reload failed")
+                        .to_string();
+                    return Some(Err(ride_kernel::KernelError::Http { status, message }));
+                }
+                None
+            })
+            .await?;
         println!("reloaded config.json: {outcome}");
         Ok(())
     }

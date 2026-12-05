@@ -379,7 +379,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     let context = ride_kernel::BundleContext::new(
         bundle.name.clone(),
         ride_kernel::RidePaths::new(home.path()).bundle_sandbox(&bundle.name),
-        bundle.permissions.clone(),
+        bundle.module_permissions(&module_manifest, &bundle.permissions.dangerous),
     );
     let runtime = WasmRuntime::new().expect("wasmtime 50 runtime initializes");
     let module = runtime
@@ -443,10 +443,17 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         })
         .expect("the kernel ride-std-agent module")
         .clone();
+    let agent_perms =
+        bundle.module_permissions(&agent_module_manifest, &bundle.permissions.dangerous);
+    assert!(
+        agent_perms.dangerous.is_empty(),
+        "ride-std-agent requires zero dangerous permissions: {:?}",
+        agent_perms.dangerous
+    );
     let agent_context = ride_kernel::BundleContext::new(
         bundle.name.clone(),
         ride_kernel::RidePaths::new(home.path()).bundle_sandbox(&bundle.name),
-        bundle.permissions.clone(),
+        agent_perms,
     );
     let agent_module = runtime
         .prepare_module(agent_module_manifest, agent_context, &agent_wasm_bytes)
@@ -489,6 +496,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     for channel in [
         "ride-std::ext::tool-output",
         "ride-std::agent::resolve-context",
+        "ride-std::core::history",
     ] {
         assert!(
             persist_server_manifest
@@ -499,6 +507,14 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
             persist_server_manifest.listens
         );
     }
+    assert!(
+        !persist_server_manifest
+            .listens
+            .iter()
+            .any(|route| route == "ride-std::core::agent-ops"),
+        "ride-std-persist-server no longer intercepts ride-std::core::agent-ops: {:?}",
+        persist_server_manifest.listens
+    );
     let subagents_wasm_path = wasm_engine::engine_dir().join("ride_std_subagents.wasm");
     let subagents_wasm_bytes = std::fs::read(&subagents_wasm_path)
         .expect("ride_std_subagents.wasm beside the bundle.json RIDE_BUNDLE_DIR names");
@@ -511,10 +527,17 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         })
         .expect("the kernel ride-std-subagents module")
         .clone();
+    let subagents_perms =
+        bundle.module_permissions(&subagents_module_manifest, &bundle.permissions.dangerous);
+    assert!(
+        subagents_perms.dangerous.is_empty(),
+        "ride-std-subagents requires zero dangerous permissions: {:?}",
+        subagents_perms.dangerous
+    );
     let subagents_context = ride_kernel::BundleContext::new(
         bundle.name.clone(),
         ride_kernel::RidePaths::new(home.path()).bundle_sandbox(&bundle.name),
-        bundle.permissions.clone(),
+        subagents_perms,
     );
     let subagents_module = runtime
         .prepare_module(
@@ -555,7 +578,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     let instructions_context = ride_kernel::BundleContext::new(
         bundle.name.clone(),
         ride_kernel::RidePaths::new(home.path()).bundle_sandbox(&bundle.name),
-        bundle.permissions.clone(),
+        bundle.module_permissions(&instructions_module_manifest, &bundle.permissions.dangerous),
     );
     let instructions_module = runtime
         .prepare_module(

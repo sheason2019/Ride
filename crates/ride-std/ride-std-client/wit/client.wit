@@ -193,16 +193,17 @@ interface view {
         context-label: option<string>,
         status-label: string,
     }
-    record persona-view {
-        text: string,
-        updated-at: string,
+    record ext-http-call {
+        module: string,
+        method: string,
+        path: string,
+        query: list<tuple<string, string>>,
+        body: list<u8>,
     }
-    record agent-self {
-        agent-id: string,
-        name: string,
-        description: option<string>,
-        avatar: option<string>,
-        persona: option<persona-view>,
+    record ext-http-reply {
+        status: u16,
+        content-type: string,
+        body: list<u8>,
     }
     record imported-agent {
         id: string,
@@ -316,9 +317,10 @@ interface session {
 interface api {
     use view.{
         client-error,
-        agent-self, agent-view, client-meta, conversation-snapshot, create-agent-request,
-        effort-assignment, import-summary, media-upload-bytes, message-draft, model-assignment,
-        model-view, prompt-view, reload-outcome, slash-answer, start-agent-request,
+        agent-view, client-meta, conversation-snapshot, create-agent-request, effort-assignment,
+        ext-http-call, ext-http-reply, import-summary, media-upload-bytes, message-draft,
+        model-assignment, model-view, prompt-view, reload-outcome, slash-answer,
+        start-agent-request,
     };
     /// Sends the draft, staging any local file it names. The snapshot is
     /// the selected conversation as it stands once the message is in this
@@ -336,7 +338,7 @@ interface api {
     create-agent: async func(req: create-agent-request) -> result<agent-view, client-error>;
     get-agent: async func(id: string) -> result<agent-view, client-error>;
     delete-agent: async func(id: string) -> result<list<string>, client-error>;
-    self-state: async func(id: string) -> result<agent-self, client-error>;
+    ext-http: async func(req: ext-http-call) -> result<ext-http-reply, client-error>;
     set-model: async func(assignment: model-assignment) -> result<_, client-error>;
     set-effort: async func(assignment: effort-assignment) -> result<_, client-error>;
     export-bundle: async func(agent-id: string) -> result<list<u8>, client-error>;

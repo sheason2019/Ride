@@ -208,7 +208,7 @@ fn answer_parts(
                     location: None,
                     display_style: ToolDisplayStyle::Code,
                     tail_preview: false,
-                    arguments: tool_arguments(&call.name, &input),
+                    arguments: tool_arguments(call.display.as_ref(), &input),
                     media: input
                         .get("attachments")
                         .and_then(Value::as_array)
@@ -251,29 +251,18 @@ fn answer_parts(
                             .and_then(|key| field(&input, key));
                     }
                     None => {
-                        // Legacy records carry no display metadata. One table
-                        // keeps their cards readable; new tools carry their own.
-                        let (verb, summary, style, tail) = legacy(&call.name, &input);
-                        part.verb = verb.map(str::to_string);
-                        part.summary = summary;
-                        part.display_style = style;
-                        part.tail_preview = tail;
                         part.location = field(&input, "path");
                     }
                 }
                 if let Some(result) = result {
                     let answer = result_text_of(&result.content);
-                    if call.name == "bash" {
-                        bash_answer(&answer, &mut part);
-                    } else if !answer.is_empty() {
+                    if !structured_process_answer(&answer, &mut part) && !answer.is_empty() {
                         part.output = Some(answer);
                     }
                 }
                 timed(&mut part, result);
                 parts.push(ChatPart::Tool(part));
-                if call.name != "sub_agent" {
-                    parts.extend(result_media(result, sizes, kinds));
-                }
+                parts.extend(result_media(result, sizes, kinds));
             }
             ContentBlock::ToolResult(_) | ContentBlock::Image(_) => {}
         }
@@ -360,50 +349,18 @@ fn field(input: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The card a legacy record reads as: its verb, its one line, its presentation
-/// style and whether it previews a tail. Everything newer brings its own
-/// `ToolDisplayMeta`, so this table can stay this small.
-fn legacy(
-    name: &str,
+/// Formats tool arguments using display metadata when a compact single-field
+/// tail preview is requested; otherwise pretty-prints non-empty JSON input.
+fn tool_arguments(
+    display: Option<&crate::ride::std_provider::types::ToolDisplayMeta>,
     input: &Value,
-) -> (Option<&'static str>, Option<String>, ToolDisplayStyle, bool) {
-    let verb: &'static str = match name {
-        "bash" => "run",
-        "read" => "read",
-        "write" => "write",
-        "edit" => "edit",
-        "grep" | "glob" => "search",
-        "web_search" => "web-search",
-        "web_fetch" | "fetch" => "fetch",
-        "sub_agent" | "agent" => "delegate",
-        "sub_agents" | "agents" => "list-agents",
-        _ => "",
-    };
-    let key = match name {
-        "bash" => "command",
-        "grep" | "glob" => "pattern",
-        "sub_agent" | "agent" | "sources" => "name",
-        "audit" => "record",
-        _ => "path",
-    };
-    let style = match name {
-        "read" | "write" | "edit" => ToolDisplayStyle::Path,
-        "persona" | "audit" | "instructions" | "report" => ToolDisplayStyle::Prose,
-        _ => ToolDisplayStyle::Code,
-    };
-    (
-        (!verb.is_empty()).then_some(verb),
-        field(input, key),
-        style,
-        name == "bash",
-    )
-}
-
-/// How a call was made: a shell's command as written, any other call's
-/// arguments as the JSON they are.
-fn tool_arguments(name: &str, input: &Value) -> Option<String> {
-    if name == "bash" {
-        return input["command"].as_str().map(str::to_string);
+) -> Option<String> {
+    if let Some(meta) = display
+        && meta.tail_preview
+        && let Some(key) = meta.summary_key.as_deref()
+        && let Some(raw) = input[key].as_str()
+    {
+        return Some(raw.to_string());
     }
     if input.is_null() || input.as_object().is_some_and(|fields| fields.is_empty()) {
         return None;
@@ -411,36 +368,34 @@ fn tool_arguments(name: &str, input: &Value) -> Option<String> {
     serde_json::to_string_pretty(input).ok()
 }
 
-/// What the `bash` tool answers with: the JSON the coding bundle writes
-/// into a call's content, read here for the card's streams and exit code.
+/// Parses a structured process outcome JSON payload (`exit_code`/`stdout`/`stderr`)
+/// into tool card fields; returns `false` when the answer is plain text or another schema.
 #[derive(serde::Deserialize)]
-struct BashOutcome {
+struct ProcessOutcome {
     exit_code: i32,
     stdout: String,
     stderr: String,
     cut: Option<bool>,
 }
 
-fn bash_answer(answer: &str, part: &mut ToolPart) {
+fn structured_process_answer(answer: &str, part: &mut ToolPart) -> bool {
     let text = answer.trim_end();
-    if let Ok(outcome) = serde_json::from_str::<BashOutcome>(text) {
-        let stdout = outcome.stdout.trim_end();
-        if !stdout.is_empty() {
-            part.output = Some(stdout.to_string());
-        }
-        let stderr = outcome.stderr.trim_end();
-        if !stderr.is_empty() {
-            part.stderr = Some(stderr.to_string());
-        }
-        part.exit_code = Some(outcome.exit_code);
-        if outcome.cut.unwrap_or(false) {
-            part.status = ToolStatus::TimedOut;
-        }
-        return;
+    let Ok(outcome) = serde_json::from_str::<ProcessOutcome>(text) else {
+        return false;
+    };
+    let stdout = outcome.stdout.trim_end();
+    if !stdout.is_empty() {
+        part.output = Some(stdout.to_string());
     }
-    if !text.is_empty() {
-        part.output = Some(text.to_string());
+    let stderr = outcome.stderr.trim_end();
+    if !stderr.is_empty() {
+        part.stderr = Some(stderr.to_string());
     }
+    part.exit_code = Some(outcome.exit_code);
+    if outcome.cut.unwrap_or(false) {
+        part.status = ToolStatus::TimedOut;
+    }
+    true
 }
 
 fn text_of(content: &[ContentBlock]) -> String {
@@ -626,5 +581,55 @@ mod tests {
         assert_eq!(card.label, "lark:Alice");
         assert_eq!(card.sent_at.as_deref(), Some("2026-01-01T00:00:00Z"));
         assert!(!reported);
+    }
+
+    #[test]
+    fn structured_process_answer_extracts_streams_and_timeout() {
+        let mut part = ToolPart {
+            call_id: "1".into(),
+            name: "any_runner".into(),
+            verb: None,
+            summary: None,
+            location: None,
+            display_style: ToolDisplayStyle::Code,
+            tail_preview: false,
+            arguments: None,
+            media: Vec::new(),
+            output: None,
+            stderr: None,
+            exit_code: None,
+            status: ToolStatus::Succeeded,
+            started_at: None,
+            elapsed_ms: None,
+        };
+        let payload = r#"{"exit_code":1,"stdout":"out\n","stderr":"err\n","cut":true}"#;
+        assert!(structured_process_answer(payload, &mut part));
+        assert_eq!(part.output.as_deref(), Some("out"));
+        assert_eq!(part.stderr.as_deref(), Some("err"));
+        assert_eq!(part.exit_code, Some(1));
+        assert!(matches!(part.status, ToolStatus::TimedOut));
+        assert!(!structured_process_answer("plain text", &mut part));
+    }
+
+    #[test]
+    fn tool_arguments_uses_display_summary_key_when_tail_preview() {
+        use crate::ride::std_provider::types::{ToolDisplayMeta, ToolDisplayStyle as CoreStyle};
+        let meta = ToolDisplayMeta {
+            verb: Some("run".into()),
+            style: CoreStyle::Code,
+            tail_preview: true,
+            summary_key: Some("command".into()),
+            location_key: None,
+        };
+        let input = serde_json::json!({ "command": "echo hi" });
+        assert_eq!(
+            tool_arguments(Some(&meta), &input).as_deref(),
+            Some("echo hi")
+        );
+        assert!(
+            tool_arguments(None, &input)
+                .as_deref()
+                .is_some_and(|s| s.contains("\"command\""))
+        );
     }
 }

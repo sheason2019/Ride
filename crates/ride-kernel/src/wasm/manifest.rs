@@ -79,6 +79,10 @@ pub struct ModuleManifest {
     /// Connection channels this module may `listen` on.
     #[serde(default)]
     pub listens: Vec<String>,
+    /// Optional least-privilege subset of the bundle's dangerous permissions.
+    /// Omitting it inherits the bundle's approved permissions.
+    #[serde(default)]
+    pub permissions: Option<BundlePermissions>,
 }
 
 impl ModuleManifest {
@@ -92,6 +96,7 @@ impl ModuleManifest {
             emits: Vec::new(),
             accepts: Vec::new(),
             listens: Vec::new(),
+            permissions: None,
         }
     }
 
@@ -157,9 +162,51 @@ impl BundleManifest {
         }
         for module in &manifest.modules {
             validate_module_patterns(module)?;
+            validate_module_permissions(&manifest.permissions, module)?;
         }
         Ok(manifest)
     }
+
+    /// Computes the effective dangerous permissions for `module` given the
+    /// bundle-wide approved list: an explicit `module.permissions` narrows to
+    /// the intersection with `approved`; omitting it inherits `approved`.
+    pub fn module_permissions(
+        &self,
+        module: &ModuleManifest,
+        approved: &[DangerousPermission],
+    ) -> BundlePermissions {
+        match &module.permissions {
+            Some(declared) => BundlePermissions {
+                dangerous: declared
+                    .dangerous
+                    .iter()
+                    .copied()
+                    .filter(|perm| approved.contains(perm))
+                    .collect(),
+            },
+            None => BundlePermissions {
+                dangerous: approved.to_vec(),
+            },
+        }
+    }
+}
+
+fn validate_module_permissions(
+    bundle: &BundlePermissions,
+    module: &ModuleManifest,
+) -> Result<(), String> {
+    let Some(declared) = &module.permissions else {
+        return Ok(());
+    };
+    for perm in &declared.dangerous {
+        if !bundle.allows(*perm) {
+            return Err(format!(
+                "module `{}` requests `{perm:?}` which is not declared by its bundle",
+                module.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_module_patterns(module: &ModuleManifest) -> Result<(), String> {
@@ -286,5 +333,63 @@ impl BundleContext {
 
     pub fn allows(&self, permission: DangerousPermission) -> bool {
         self.permissions.allows(permission)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_permissions_enforce_bundle_ceiling_and_least_privilege() {
+        let raw = r#"{
+            "name": "demo",
+            "version": "0.1.0",
+            "permissions": { "dangerous": ["host_fs", "host_net"] },
+            "modules": [
+                { "name": "zero", "permissions": { "dangerous": [] } },
+                { "name": "net-only", "permissions": { "dangerous": ["host_net"] } },
+                { "name": "inherited" }
+            ]
+        }"#;
+        let bundle = BundleManifest::parse(raw).expect("valid bundle");
+        let approved = &[DangerousPermission::HostFs, DangerousPermission::HostNet];
+        assert!(
+            bundle
+                .module_permissions(&bundle.modules[0], approved)
+                .dangerous
+                .is_empty()
+        );
+        assert_eq!(
+            bundle
+                .module_permissions(&bundle.modules[1], approved)
+                .dangerous,
+            vec![DangerousPermission::HostNet]
+        );
+        assert_eq!(
+            bundle
+                .module_permissions(&bundle.modules[2], approved)
+                .dangerous,
+            approved.to_vec()
+        );
+        assert!(
+            bundle
+                .module_permissions(&bundle.modules[1], &[DangerousPermission::HostFs])
+                .dangerous
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn module_requesting_undeclared_bundle_permission_is_refused() {
+        let raw = r#"{
+            "name": "demo",
+            "version": "0.1.0",
+            "permissions": { "dangerous": ["host_fs"] },
+            "modules": [
+                { "name": "greedy", "permissions": { "dangerous": ["host_net"] } }
+            ]
+        }"#;
+        assert!(BundleManifest::parse(raw).is_err());
     }
 }

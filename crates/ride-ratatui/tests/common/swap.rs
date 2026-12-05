@@ -22,10 +22,12 @@ fn manifest_of(name: &str) -> (ModuleManifest, BundlePermissions) {
     let bundle: BundleManifest = BundleManifest::parse(&raw).expect("the bundle manifest parses");
     let manifest = bundle
         .modules
-        .into_iter()
+        .iter()
         .find(|module| module.target == ModuleTarget::Kernel && module.name == name)
-        .unwrap_or_else(|| panic!("the kernel module {name}"));
-    (manifest, bundle.permissions)
+        .unwrap_or_else(|| panic!("the kernel module {name}"))
+        .clone();
+    let permissions = bundle.module_permissions(&manifest, &bundle.permissions.dangerous);
+    (manifest, permissions)
 }
 
 /// A prepared replacement of the engine module `name`, in the same sandbox:

@@ -193,8 +193,8 @@ pub fn get_agent(bus: &Bus, id: String) -> Fut<AgentView> {
 pub fn delete_agent(bus: &Bus, id: String) -> Fut<Vec<String>> {
     typed_call!(bus, API, api_guest, Vec<String>, call_delete_agent(id))
 }
-pub fn self_state(bus: &Bus, id: String) -> Fut<AgentSelf> {
-    typed_call!(bus, API, api_guest, AgentSelf, call_self_state(id))
+pub fn ext_http(bus: &Bus, req: ExtHttpCall) -> Fut<ExtHttpReply> {
+    typed_call!(bus, API, api_guest, ExtHttpReply, call_ext_http(req))
 }
 pub fn set_model(bus: &Bus, assignment: ModelAssignment) -> BoxFuture<'_, Result<(), ClientError>> {
     typed_call!(bus, API, api_guest, (), call_set_model(assignment))

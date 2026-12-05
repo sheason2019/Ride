@@ -21,10 +21,10 @@ use crate::client::api_error::ApiError;
 use crate::client::conversation::Snapshot;
 use crate::client::daemon_client::DaemonClient;
 use crate::exports::ride::std_client::view::{
-    AgentSelf, ClientMeta, CommandAction, ConversationMove, ConversationSnapshot, ConversationStep,
-    CreateAgentRequest, EffortAssignment, ImportSummary, MediaUploadBytes, MessageDraft,
-    ModelAssignment, ModelView, PromptView, ReloadOutcome, SlashAnswer, StartAgentRequest,
-    WatchEvent,
+    ClientMeta, CommandAction, ConversationMove, ConversationSnapshot, ConversationStep,
+    CreateAgentRequest, EffortAssignment, ExtHttpCall, ExtHttpReply, ImportSummary,
+    MediaUploadBytes, MessageDraft, ModelAssignment, ModelView, PromptView, ReloadOutcome,
+    SlashAnswer, StartAgentRequest, WatchEvent,
 };
 use crate::protocol::config::{RideConfig, RideConfigPatch};
 use crate::protocol::types_ext::Extra;
@@ -654,10 +654,10 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
         Ok(removed)
     }
 
-    async fn self_state(id: String) -> Result<AgentSelf, ClientError> {
+    async fn ext_http(req: ExtHttpCall) -> Result<ExtHttpReply, ClientError> {
         current_client()?
             .agents
-            .self_state(&id)
+            .ext_http(req)
             .await
             .map_err(from_api_err)
     }

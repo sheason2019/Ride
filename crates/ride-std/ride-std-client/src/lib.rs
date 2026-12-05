@@ -22,11 +22,11 @@ wit_bindgen::generate!({
 });
 
 pub use crate::exports::ride::std_client::view::{
-    AgentSelf, AgentState, AgentView, ApiError as ClientApiError, ChatPart, ClientError,
-    CommandAction, CommandScope, ContentPart, ExternalError, FilePart, ImageAttachment,
-    ImageDimension, ImportSummary, ImportedAgent, MessageDraft, ModelView, NoticePart, PersonaView,
-    PromptRole, PromptStatus, PromptView, SenderView, SlashCommand, ThinkingPart, TokenMeter,
-    ToolDisplayStyle, ToolPart, ToolStatus, VideoPart,
+    AgentState, AgentView, ApiError as ClientApiError, ChatPart, ClientError, CommandAction,
+    CommandScope, ContentPart, ExtHttpCall, ExtHttpReply, ExternalError, FilePart, ImageAttachment,
+    ImageDimension, ImportSummary, ImportedAgent, MessageDraft, ModelView, NoticePart, PromptRole,
+    PromptStatus, PromptView, SenderView, SlashCommand, ThinkingPart, TokenMeter, ToolDisplayStyle,
+    ToolPart, ToolStatus, VideoPart,
 };
 
 pub struct ClientComponent;

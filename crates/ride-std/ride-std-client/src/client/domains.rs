@@ -7,7 +7,7 @@ use crate::client::session::{LiveStream, Session};
 use crate::protocol::config::{RideConfig, RideConfigPatch, SettingsFile};
 use crate::protocol::persist::InboxEntry;
 use crate::protocol::types_ext::Extra;
-use crate::protocol::wire::{Failure, content_path, decode_bytes, encode_bytes};
+use crate::protocol::wire::{content_path, decode_bytes, encode_bytes};
 use crate::ride::std_agent::api::{
     AgentChange as WireAgentChange, ApiReply, ApiRequest, CreateRequest, FieldPatch, GetRequest,
     MediaReadRequest, MediaWriteRequest, PostRequest, PutRequest,
@@ -68,28 +68,25 @@ impl Agents {
         }
     }
 
-    pub async fn self_state(&self, id: &str) -> Result<crate::AgentSelf, ApiError> {
+    pub async fn ext_http(&self, req: crate::ExtHttpCall) -> Result<crate::ExtHttpReply, ApiError> {
         let RpcReply::ExtHttp(resp) = self
             .session
             .workspace_call(RpcOp::ExtHttp(ExtHttpRequest {
-                module: "persona".into(),
-                method: "GET".into(),
-                path: format!("/agents/{id}/self"),
-                query: Vec::new(),
-                body: Vec::new(),
+                module: req.module,
+                method: req.method,
+                path: req.path,
+                query: req.query,
+                body: req.body,
             }))
             .await?
         else {
-            return Err(ApiError::Other("unexpected reply to self_state".into()));
+            return Err(ApiError::Other("unexpected reply to ext_http".into()));
         };
-        if !(200..300).contains(&resp.status) {
-            let body = String::from_utf8_lossy(&resp.body);
-            return Err(ApiError::Api {
-                status: resp.status,
-                failure: Failure::from_http(resp.status, &body),
-            });
-        }
-        Ok(serde_json::from_slice(&resp.body)?)
+        Ok(crate::ExtHttpReply {
+            status: resp.status,
+            content_type: resp.content_type,
+            body: resp.body,
+        })
     }
 
     pub async fn delete(&self, agent_id: &str) -> Result<Vec<String>, ApiError> {

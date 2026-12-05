@@ -59,7 +59,7 @@ impl KernelHttpClient {
 
     /// One request over a short-lived authenticated WebSocket, matching replies
     /// against `target_channel` via `extract`.
-    async fn ws_call<F>(
+    pub async fn ws_call<F>(
         &self,
         target_channel: &str,
         value: &str,
@@ -333,49 +333,6 @@ pub fn for_home(
     let credential =
         ClientCredential::key(paths).map_err(|err| KernelError::Unauthorized(err.to_string()))?;
     Ok(KernelHttpClient::new(url, credential))
-}
-
-impl KernelHttpClient {
-    /// Ask the workspace module to re-read `config.json` over the authenticated
-    /// WebSocket `rpc` channel.
-    pub async fn reload_config(&self) -> Result<Value, KernelError> {
-        let id = uuid::Uuid::new_v4().to_string();
-        let text = json!({ "id": id, "op": "ReloadConfig" }).to_string();
-        self.ws_call("rpc", &text, |frame| {
-            let Ok(resp) = serde_json::from_str::<Value>(frame) else {
-                return None;
-            };
-            if resp.get("id").and_then(Value::as_str) != Some(id.as_str()) {
-                return None;
-            }
-            if let Some(json_str) = resp
-                .get("outcome")
-                .and_then(|o| o.get("Ok"))
-                .and_then(|ok| ok.get("Json"))
-                .and_then(Value::as_str)
-            {
-                return Some(
-                    serde_json::from_str(json_str)
-                        .map_err(|err| KernelError::internal(err.to_string())),
-                );
-            }
-            if let Some(err) = resp.get("outcome").and_then(|o| o.get("Err")) {
-                let status = err
-                    .get("status")
-                    .and_then(Value::as_u64)
-                    .and_then(|s| u16::try_from(s).ok())
-                    .unwrap_or(500);
-                let message = err
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("config reload failed")
-                    .to_string();
-                return Some(Err(KernelError::Http { status, message }));
-            }
-            None
-        })
-        .await
-    }
 }
 
 #[cfg(test)]

@@ -16,6 +16,12 @@
       "target": "kernel",
       "wasm": "ride_std_instructions.wasm",
       "phase": "core",
+      "permissions": {
+        "dangerous": [
+          "host_fs",
+          "host_env"
+        ]
+      },
       "emits": [
         "ride:kernel/sys@0.1.0",
         "ride:kernel/ride-network-host@0.1.0"
@@ -35,6 +41,9 @@
       "target": "kernel",
       "wasm": "ride_std_persist.wasm",
       "phase": "core",
+      "permissions": {
+        "dangerous": []
+      },
       "emits": [
         "ride:kernel/ride-network-host@0.1.0"
       ],
@@ -58,6 +67,12 @@
       "target": "kernel",
       "wasm": "ride_std_workspace.wasm",
       "phase": "core",
+      "permissions": {
+        "dangerous": [
+          "host_fs",
+          "host_env"
+        ]
+      },
       "emits": [
         "ride:kernel/sys@0.1.0",
         "ride:kernel/ride-network-host@0.1.0"
@@ -86,6 +101,9 @@
       "target": "kernel",
       "wasm": "ride_std_agent.wasm",
       "phase": "core",
+      "permissions": {
+        "dangerous": []
+      },
       "emits": [
         "ride:kernel/ride-network-host@0.1.0"
       ],
@@ -103,6 +121,9 @@
       "target": "client",
       "wasm": "ride_std_persist.wasm",
       "phase": "core",
+      "permissions": {
+        "dangerous": []
+      },
       "emits": [
         "ride:kernel/ride-network-host@0.1.0"
       ],
@@ -123,6 +144,11 @@
       "target": "client",
       "wasm": "ride_std_client.wasm",
       "phase": "core",
+      "permissions": {
+        "dangerous": [
+          "host_fs"
+        ]
+      },
       "emits": [
         "ride:kernel/sys@0.1.0",
         "ride:kernel/ride-network-host@0.1.0"
@@ -149,6 +175,11 @@
       "target": "kernel",
       "wasm": "ride_std_provider.wasm",
       "phase": "core",
+      "permissions": {
+        "dangerous": [
+          "host_net"
+        ]
+      },
       "emits": [
         "ride:kernel/ride-network-host@0.1.0"
       ],
@@ -167,6 +198,13 @@
       "target": "kernel",
       "wasm": "ride_std_dispatch.wasm",
       "phase": "extension",
+      "permissions": {
+        "dangerous": [
+          "host_fs",
+          "host_exec",
+          "host_env"
+        ]
+      },
       "emits": [
         "ride:kernel/sys@0.1.0",
         "ride:kernel/process@0.1.0",
@@ -192,6 +230,13 @@
       "target": "client",
       "wasm": "ride_std_dispatch.wasm",
       "phase": "extension",
+      "permissions": {
+        "dangerous": [
+          "host_fs",
+          "host_exec",
+          "host_env"
+        ]
+      },
       "emits": [
         "ride:kernel/sys@0.1.0",
         "ride:kernel/process@0.1.0",
@@ -211,6 +256,9 @@
       "target": "kernel",
       "wasm": "ride_std_subagents.wasm",
       "phase": "extension",
+      "permissions": {
+        "dangerous": []
+      },
       "emits": [
         "ride:kernel/ride-network-host@0.1.0"
       ],
