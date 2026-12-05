@@ -5,7 +5,9 @@ pub use crate::ride::std_persist::types::{
     AgentEvent, ClientReply, ClientRequest, ClientResponse, HomeRequest, HomeResponse, MovedEvent,
     PersistEvent, ServerRead, ServerReply, ServerRequest, ServerResponse, SyncFailedEvent,
 };
-use serde::{Deserialize, Serialize};
+pub use crate::ride::std_workspace::ext::{
+    AgentOpsRequest, AgentOpsResponse, ExtStateRequest, ExtStateResponse,
+};
 
 /// Requests the workspace and agent make of the daemon-side documents.
 pub const SERVER_CHANNEL: &str = "ride-std::persist::server";
@@ -81,48 +83,11 @@ impl Default for ClientReply {
     }
 }
 
-/// One extension namespace, read or written directly on `ride-std::core::ext-state`
-/// matching the WIT `ride:std-workspace/ext#ext-state-request` JSON shape.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum ExtStateRequest {
-    Get {
-        agent_id: String,
-        namespace: String,
-    },
-    Set {
-        agent_id: String,
-        namespace: String,
-        value_json: String,
-    },
-    Delete {
-        agent_id: String,
-        namespace: String,
-    },
-}
-
-/// Request slice on `ride-std::core::agent-ops` for `ReadHistoryPage`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct AgentOpsReadPageEnvelope {
-    #[serde(rename = "ReadHistoryPage", default)]
-    pub read_history_page: Option<ReadHistoryPageOp>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ReadHistoryPageOp {
-    pub agent_id: String,
-    pub before: Option<String>,
-    pub limit: u32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ValueJsonResponse {
-    pub value_json: Option<String>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ride::std_persist::types::{SearchRead, StatusChangedEvent};
+    use crate::ride::std_workspace::ext::{ExtStateKey, ExtStateWrite};
     use crate::types::Status;
 
     #[test]
@@ -200,7 +165,7 @@ mod tests {
         let get: ExtStateRequest = serde_json::from_value(get_raw).expect("ext get reads");
         assert!(matches!(
             get,
-            ExtStateRequest::Get { agent_id, namespace }
+            ExtStateRequest::Get(ExtStateKey { agent_id, namespace })
                 if agent_id == "alice" && namespace == "persona"
         ));
 
@@ -214,7 +179,7 @@ mod tests {
         let set: ExtStateRequest = serde_json::from_value(set_raw).expect("ext set reads");
         assert!(matches!(
             set,
-            ExtStateRequest::Set { value_json, .. } if value_json == "{\"text\":\"hi\"}"
+            ExtStateRequest::Set(ExtStateWrite { value_json, .. }) if value_json == "{\"text\":\"hi\"}"
         ));
 
         let del_raw = serde_json::json!({
@@ -223,21 +188,21 @@ mod tests {
         let del: ExtStateRequest = serde_json::from_value(del_raw).expect("ext delete reads");
         assert!(matches!(
             del,
-            ExtStateRequest::Delete { namespace, .. } if namespace == "persona"
+            ExtStateRequest::Delete(ExtStateKey { namespace, .. }) if namespace == "persona"
         ));
     }
 
     #[test]
     fn agent_ops_envelope_distinguishes_history_page_from_profile_ops() {
-        let page: AgentOpsReadPageEnvelope = serde_json::from_value(serde_json::json!({
+        let page: AgentOpsRequest = serde_json::from_value(serde_json::json!({
             "ReadHistoryPage": { "agent_id": "alice", "before": null, "limit": 20 }
         }))
         .expect("page request");
-        assert!(page.read_history_page.is_some());
+        assert!(matches!(page, AgentOpsRequest::ReadHistoryPage(_)));
 
-        let profile: AgentOpsReadPageEnvelope =
+        let profile: AgentOpsRequest =
             serde_json::from_value(serde_json::json!({ "AgentProfileGet": "alice" }))
                 .expect("profile request");
-        assert!(profile.read_history_page.is_none());
+        assert!(!matches!(profile, AgentOpsRequest::ReadHistoryPage(_)));
     }
 }

@@ -2,14 +2,12 @@
 //! and the client bus helper on `ride-std::persist::client`.
 
 pub(crate) use crate::ride::std_persist::types::{
-    ClientReply, ClientRequest, ClientResponse, Failure as PersistFailure, InboxEntry, MovedEvent,
-    Notice, PersistEvent, Prompt, RecordEntry as Record, RowsRequest, State,
-    Status as PersistStatus, SyncFailedEvent,
+    ClientReply, ClientRequest, ClientResponse, InboxEntry, MovedEvent, Notice, PersistEvent,
+    Prompt, RecordEntry as Record, RowsRequest, State, Status as PersistStatus, SyncFailedEvent,
 };
 
 use crate::client::api_error::ApiError;
 use crate::protocol::types_ext::Extra;
-use crate::protocol::wire::Failure;
 use std::sync::LazyLock;
 
 /// The channel a client asks its cached documents on.
@@ -40,15 +38,6 @@ impl PersistStatus {
             Self::Interrupted => "interrupted",
             Self::Failed(_) => "failed",
         }
-    }
-}
-
-pub(crate) fn to_wire_failure(failure: PersistFailure) -> Failure {
-    Failure {
-        code: failure.code,
-        message: failure.message,
-        status: failure.status,
-        detail: failure.detail,
     }
 }
 
@@ -102,6 +91,6 @@ async fn ask(request: &ClientRequest) -> Result<ClientReply, ApiError> {
         .ok_or_else(|| ApiError::Other("nothing answered on the persistence channel".into()))?;
     match serde_json::from_slice::<ClientResponse>(&raw)? {
         ClientResponse::Ok(reply) => Ok(reply),
-        ClientResponse::Err(failure) => Err(ApiError::from(to_wire_failure(failure))),
+        ClientResponse::Err(failure) => Err(ApiError::from(failure)),
     }
 }

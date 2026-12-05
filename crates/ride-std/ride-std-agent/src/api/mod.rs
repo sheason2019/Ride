@@ -161,7 +161,7 @@ pub(crate) enum Reply {
         item_id: Uuid,
     },
     Withdrawn {
-        entry: Option<crate::persist::wire::WireInboxEntry>,
+        entry: Option<crate::doc::InboxEntry>,
     },
     Path {
         path: String,
@@ -170,20 +170,16 @@ pub(crate) enum Reply {
 }
 
 /// What a request is refused with: the code a caller switches on and the HTTP
-/// status it becomes. A bare message would lose both.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ApiFailure {
-    pub code: String,
-    pub message: String,
-    pub status: u16,
-}
+/// status it becomes. Uses the shared WIT `Failure` record.
+pub(crate) type ApiFailure = crate::ride::std_persist::types::Failure;
 
 impl ApiFailure {
     pub(crate) fn new(code: impl Into<String>, message: impl Into<String>, status: u16) -> Self {
         Self {
             code: code.into(),
             message: message.into(),
-            status,
+            status: Some(status),
+            detail: None,
         }
     }
 

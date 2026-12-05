@@ -3,15 +3,14 @@
 
 pub(crate) use crate::ride::std_persist::types::{
     AgentEvent, Compaction as WireCompaction, ConfigChangedEvent, DraftDeltaEvent, Failure,
-    HomeReply, HomeRequest, HomeResponse, InboxEntry as WireInboxEntry, InboxQueuedEvent,
-    InboxRemovedEvent, Notice as WireNotice, OpenRequest, Prompt as WirePrompt, RecordAtRead,
-    RecordByIdRead, RecordEntry, RecordEvent, RecordRecoveryRequest, ServerRead, ServerReply,
-    ServerRequest, ServerResponse, Spent as WireSpent, State as WireState, Status as WireStatus,
-    StatusChangedEvent, ThinkingMarkedEvent, ToolOutputEvent,
+    HomeReply, HomeRequest, HomeResponse, InboxQueuedEvent, InboxRemovedEvent,
+    Notice as WireNotice, OpenRequest, Prompt as WirePrompt, RecordAtRead, RecordByIdRead,
+    RecordEntry, RecordEvent, RecordRecoveryRequest, ServerRead, ServerReply, ServerRequest,
+    ServerResponse, Status as WireStatus, StatusChangedEvent, ThinkingMarkedEvent, ToolOutputEvent,
 };
 
-use crate::doc::status::{Spent, Status};
-use crate::doc::{Body, InboxEntry, State};
+use crate::doc::Body;
+use crate::doc::status::Status;
 use crate::engine::Entry;
 use crate::ride::std_provider::types::Usage;
 use crate::store::StoreError;
@@ -42,22 +41,6 @@ impl Failure {
     }
 }
 
-fn state_to_wire(state: State) -> WireState {
-    match state {
-        State::Done => WireState::Done,
-        State::Writing => WireState::Writing,
-        State::Cut => WireState::Cut,
-    }
-}
-
-fn state_from_wire(state: WireState) -> State {
-    match state {
-        WireState::Done => State::Done,
-        WireState::Writing => State::Writing,
-        WireState::Cut => State::Cut,
-    }
-}
-
 pub(crate) fn status_to_wire(status: &Status) -> WireStatus {
     match status {
         Status::Idle => WireStatus::Idle,
@@ -75,15 +58,6 @@ pub(crate) fn status_from_wire(status: WireStatus) -> Status {
         WireStatus::Compacting => Status::Compacting,
         WireStatus::Interrupted => Status::Interrupted,
         WireStatus::Failed(msg) => Status::Failed(msg),
-    }
-}
-
-pub(crate) fn spent_from_wire(spent: WireSpent) -> Spent {
-    Spent {
-        input_tokens: spent.input_tokens,
-        output_tokens: spent.output_tokens,
-        cache_read_tokens: spent.cache_read_tokens,
-        cache_write_tokens: spent.cache_write_tokens,
     }
 }
 
@@ -111,7 +85,7 @@ pub(crate) fn record_of(entry: &Entry) -> RecordEntry {
         output_tokens: usage.output_tokens,
         cache_read_tokens: usage.cache_read_tokens,
         cache_write_tokens: usage.cache_write_tokens,
-        state: state_to_wire(entry.state),
+        state: entry.state,
         thinking_started_at: entry.thinking_started_at.map(|at| at.to_rfc3339()),
         thinking_ended_at: entry.thinking_ended_at.map(|at| at.to_rfc3339()),
     }
@@ -153,43 +127,13 @@ pub(crate) fn entry_from_record(record: RecordEntry) -> Result<Entry, StoreError
         at: parse_time(&record.created_at, "created_at")?,
         body,
         usage: usage.counted().then_some(usage),
-        state: state_from_wire(record.state),
+        state: record.state,
         thinking_started_at: record
             .thinking_started_at
             .and_then(|s| parse_time(&s, "thinking_started_at").ok()),
         thinking_ended_at: record
             .thinking_ended_at
             .and_then(|s| parse_time(&s, "thinking_ended_at").ok()),
-    })
-}
-
-pub(crate) fn inbox_entry_to_wire(entry: &InboxEntry) -> WireInboxEntry {
-    WireInboxEntry {
-        id: entry.id.to_string(),
-        role: entry.role,
-        content: entry.content.clone(),
-        sent_at: entry.sent_at.to_rfc3339(),
-        extra_json: (!entry.extra.is_empty())
-            .then(|| serde_json::to_string(&entry.extra).unwrap_or_default()),
-        taken: entry.taken.map(|at| at.to_rfc3339()),
-        notification: entry.notification,
-    }
-}
-
-pub(crate) fn inbox_entry_from_wire(entry: WireInboxEntry) -> Result<InboxEntry, StoreError> {
-    let extra = entry
-        .extra_json
-        .as_deref()
-        .and_then(|raw| serde_json::from_str(raw).ok())
-        .unwrap_or_default();
-    Ok(InboxEntry {
-        id: parse_uuid(&entry.id, "inbox.id")?,
-        role: entry.role,
-        content: entry.content,
-        sent_at: parse_time(&entry.sent_at, "inbox.sent_at")?,
-        extra,
-        taken: entry.taken.and_then(|s| parse_time(&s, "inbox.taken").ok()),
-        notification: entry.notification,
     })
 }
 
@@ -208,6 +152,7 @@ pub(crate) fn home_refusal(failure: Failure) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doc::State;
     use crate::ride::std_provider::types::{ContentBlock, Prompt, Role};
 
     fn sample_entry() -> Entry {

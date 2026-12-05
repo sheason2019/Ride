@@ -244,39 +244,29 @@ pub(crate) fn audit_entry(record: &crate::types::Record) -> AuditEntry<'_> {
 
 pub(crate) async fn ext_state(request: ExtStateRequest) -> Result<Option<String>, Failure> {
     match request {
-        ExtStateRequest::Get {
-            agent_id,
-            namespace,
-        } => {
-            let held = ensure_open(&agent_id).await?;
+        ExtStateRequest::Get(key) => {
+            let held = ensure_open(&key.agent_id).await?;
             Ok(held
                 .conversation
-                .read(|d| d.extensions.get(&namespace).map(|v| v.to_string())))
+                .read(|d| d.extensions.get(&key.namespace).map(|v| v.to_string())))
         }
-        ExtStateRequest::Set {
-            agent_id,
-            namespace,
-            value_json,
-        } => {
-            let value: serde_json::Value = serde_json::from_str(&value_json)
+        ExtStateRequest::Set(write) => {
+            let value: serde_json::Value = serde_json::from_str(&write.value_json)
                 .map_err(|err| Failure::new("invalid_request", err.to_string()))?;
-            let held = ensure_open(&agent_id).await?;
+            let held = ensure_open(&write.agent_id).await?;
             held.mutate_dirty(|data| {
                 if value.is_null() {
-                    data.extensions.remove(&namespace);
+                    data.extensions.remove(&write.namespace);
                 } else {
-                    data.extensions.insert(namespace, value);
+                    data.extensions.insert(write.namespace, value);
                 }
             });
             held.flush().await;
             Ok(None)
         }
-        ExtStateRequest::Delete {
-            agent_id,
-            namespace,
-        } => {
-            let held = ensure_open(&agent_id).await?;
-            held.mutate_dirty(|data| data.extensions.remove(&namespace));
+        ExtStateRequest::Delete(key) => {
+            let held = ensure_open(&key.agent_id).await?;
+            held.mutate_dirty(|data| data.extensions.remove(&key.namespace));
             held.flush().await;
             Ok(None)
         }

@@ -1,41 +1,22 @@
 //! Workspace wire helpers: RPC frames, failures, base64 encoding and JSON
 //! streams over `ride-network`.
 
+pub use crate::ride::std_persist::types::Failure;
+pub use crate::ride::std_workspace::rpc::{RpcRequest, RpcResponse};
 use base64::Engine;
 use futures::stream::{BoxStream, Stream, StreamExt};
-use serde::{Deserialize, Serialize};
-use thiserror::Error;
+use serde::Serialize;
 use tokio::sync::broadcast;
 
 pub const RPC_CHANNEL: &str = "rpc";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RpcRequest {
-    pub id: String,
-    pub method: String,
-    pub path: String,
-    pub headers: Vec<(String, String)>,
-    pub body: String,
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RpcResponse {
-    pub id: String,
-    pub status: u16,
-    pub headers: Vec<(String, String)>,
-    pub body: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Error)]
-#[error("{message}")]
-pub struct Failure {
-    pub code: String,
-    pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-}
+impl std::error::Error for Failure {}
 
 impl Failure {
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {

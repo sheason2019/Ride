@@ -15,8 +15,7 @@ pub(crate) use wire::{
     HomeRequest, InboxQueuedEvent, InboxRemovedEvent, OpenRequest, RecordAtRead, RecordByIdRead,
     RecordEntry, RecordEvent, RecordRecoveryRequest, SERVER_CHANNEL, ServerRead, ServerReply,
     ServerRequest, ServerResponse, StatusChangedEvent, ThinkingMarkedEvent, ToolOutputEvent,
-    entry_from_record, home_refusal, home_reply, inbox_entry_from_wire, inbox_entry_to_wire,
-    record_of, spent_from_wire, status_from_wire, status_to_wire,
+    entry_from_record, home_refusal, home_reply, record_of, status_from_wire, status_to_wire,
 };
 
 use crate::doc::InboxEntry;
@@ -180,7 +179,6 @@ impl History {
             .await
             .ok()
             .and_then(|reply| reply.spent)
-            .map(spent_from_wire)
             .unwrap_or_default()
     }
 
@@ -189,12 +187,6 @@ impl History {
             .await
             .ok()
             .and_then(|reply| reply.inbox)
-            .map(|items| {
-                items
-                    .into_iter()
-                    .filter_map(|item| inbox_entry_from_wire(item).ok())
-                    .collect()
-            })
             .unwrap_or_default()
     }
 
@@ -257,7 +249,7 @@ impl History {
     pub async fn inbox_append(&self, entry: &InboxEntry) -> Result<(), StoreError> {
         emit_event(&AgentEvent::InboxQueued(InboxQueuedEvent {
             agent_id: self.agent_id.clone(),
-            entry: inbox_entry_to_wire(entry),
+            entry: entry.clone(),
         }))
         .await
     }

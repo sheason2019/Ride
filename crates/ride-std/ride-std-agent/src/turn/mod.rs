@@ -283,11 +283,13 @@ impl AgentRuntime {
         notification: bool,
     ) -> Result<String, StoreError> {
         let entry = crate::doc::InboxEntry {
-            id: as_id,
+            id: as_id.to_string(),
             role: crate::ride::std_provider::types::Role::User,
             content: content.clone(),
-            sent_at: Utc::now(),
-            extra: extra.clone(),
+            sent_at: Utc::now().to_rfc3339(),
+            extra_json: (!extra.is_empty())
+                .then(|| serde_json::to_string(&extra).ok())
+                .flatten(),
             taken: None,
             notification,
         };
@@ -348,15 +350,23 @@ impl AgentRuntime {
             let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
             let active = session.active_item();
             for entry in entries {
-                if Some(entry.id) == active {
+                let Ok(entry_id) = entry.id.parse::<Uuid>() else {
+                    continue;
+                };
+                if Some(entry_id) == active {
                     continue;
                 }
                 if !entry.notification || !stopped {
                     wake = true;
                 }
+                let extra = entry
+                    .extra_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str(raw).ok())
+                    .unwrap_or_default();
                 let _ = session.enqueue(
-                    Ask::Prompt(entry.content, entry.extra),
-                    Some(entry.id),
+                    Ask::Prompt(entry.content, extra),
+                    Some(entry_id),
                     entry.notification,
                 );
             }
@@ -430,13 +440,16 @@ impl AgentRuntime {
         };
         let inbox = self.history.inbox().await;
         let entry = match popped {
-            Some(id) => inbox.into_iter().find(|entry| entry.id == id),
+            Some(id) => {
+                let target = id.to_string();
+                inbox.into_iter().find(|entry| entry.id == target)
+            }
             None => inbox
                 .into_iter()
                 .rev()
-                .find(|entry| !entry.notification && Some(entry.id) != active),
+                .find(|entry| !entry.notification && entry.id.parse::<Uuid>().ok() != active),
         }?;
-        let _ = self.history.inbox_remove(&entry.id.to_string()).await;
+        let _ = self.history.inbox_remove(&entry.id).await;
         self.history.persisted().await;
         let _ = self.host().changes.send(self.id().to_string());
         Some(entry)

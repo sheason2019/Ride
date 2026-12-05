@@ -6,6 +6,7 @@ world workspace-guest {
     import ride:std-provider/types@0.1.0;
     import ride:std-persist/types@0.1.0;
     import ext;
+    import rpc;
     import ride:kernel/sys@0.1.0;
     import ride:kernel/ride-network-host@0.1.0;
     import wasi:clocks/monotonic-clock@0.3.0;

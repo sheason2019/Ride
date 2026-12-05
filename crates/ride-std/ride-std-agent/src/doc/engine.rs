@@ -10,14 +10,7 @@ use std::collections::HashSet;
 use std::fmt;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum State {
-    #[default]
-    Done,
-    Writing,
-    Cut,
-}
+pub use crate::ride::std_persist::types::State;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {

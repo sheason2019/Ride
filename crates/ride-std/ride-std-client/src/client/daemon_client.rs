@@ -20,9 +20,7 @@ use crate::client::media::MediaCache;
 use crate::client::session::Session;
 use crate::exports::ride::std_client::view::{ConversationMove, RowsMove};
 use crate::network::sleep;
-use crate::protocol::persist::{
-    ClientRequest, MovedEvent, PersistEvent, SyncFailedEvent, to_wire_failure,
-};
+use crate::protocol::persist::{ClientRequest, MovedEvent, PersistEvent, SyncFailedEvent};
 use crate::protocol::wire::Failure;
 use crate::view::{AgentChange, AgentInfo, ModelEntry};
 use wit_bindgen::rt::async_support::{JoinHandle, spawn_local};
@@ -328,7 +326,7 @@ impl State {
             }
             PersistEvent::SyncFailed(SyncFailedEvent { agent_id, failure }) => {
                 if self.listening(&agent_id) {
-                    self.set_error(|e| &mut e.agent, Some(to_wire_failure(failure)));
+                    self.set_error(|e| &mut e.agent, Some(failure));
                 }
             }
         }

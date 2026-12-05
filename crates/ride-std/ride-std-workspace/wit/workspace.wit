@@ -189,3 +189,22 @@ interface ext {
         stderr(string),
     }
 }
+
+/// Shared HTTP-like RPC envelope exchanged on the `rpc` channel between
+/// `ride-std-workspace` and `ride-std-client`.
+interface rpc {
+    record rpc-request {
+        id: string,
+        method: string,
+        path: string,
+        headers: list<tuple<string, string>>,
+        body: string,
+    }
+
+    record rpc-response {
+        id: string,
+        status: u16,
+        headers: list<tuple<string, string>>,
+        body: string,
+    }
+}

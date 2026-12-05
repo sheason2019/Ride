@@ -116,21 +116,12 @@ pub(crate) struct View {
     pub(crate) is_open: bool,
 }
 
-/// A refusal from the agent module: the code a caller switches on, and the HTTP
-/// status it answers with.
-#[derive(Debug, Clone, serde::Deserialize)]
-pub(crate) struct Failure {
-    pub code: String,
-    pub message: String,
-    pub status: u16,
-}
-
 #[derive(Debug, Clone, serde::Deserialize)]
 struct ApiEnvelope {
     #[serde(default)]
     response: Option<Value>,
     #[serde(default)]
-    error: Option<Failure>,
+    error: Option<crate::doc::wire::Failure>,
 }
 
 /// One request, answered with the `response` value as it stands. A refusal
@@ -146,7 +137,7 @@ pub(crate) async fn call(request: &Request) -> Result<Value, RideError> {
         return Err(RideError::agent(
             failure.code,
             failure.message,
-            failure.status,
+            failure.status.unwrap_or(500),
         ));
     }
     envelope.response.ok_or_else(|| {
@@ -412,7 +403,7 @@ mod tests {
         .expect("a refusal reads back");
         let failure = envelope.error.expect("a refusal");
         assert_eq!(failure.code, "unknown_agent");
-        assert_eq!(failure.status, 404);
+        assert_eq!(failure.status, Some(404));
         assert!(envelope.response.is_none());
     }
 }

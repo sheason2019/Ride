@@ -7,6 +7,7 @@
 use super::display;
 use crate::doc::error::RideError;
 use crate::persist_api;
+use crate::ride::std_persist::types::{Prompt, RecordEntry, State};
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayStyle, ToolResultBlock, ToolSpec};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -152,70 +153,66 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
     }
 }
 
-/// The whole row as the JSON text `read` and a non-provider preview print.
-/// Going through `Value` keeps the sorted keys the audit answers have always
-/// had.
-fn kept(entry: &Value) -> String {
-    serde_json::to_string(entry).unwrap_or_default()
+/// The whole row as JSON text (`read` and fallback preview).
+fn kept(record: &RecordEntry) -> String {
+    serde_json::to_string(record).unwrap_or_default()
 }
 
-/// The prompt of a provider row, when the row holds one.
-fn prompt_of(entry: &Value) -> Option<&Value> {
-    let body = entry.get("body")?;
-    (body.get("kind").and_then(Value::as_str) == Some("provider")).then_some(body)
+fn state_str(state: State) -> &'static str {
+    match state {
+        State::Done => "done",
+        State::Writing => "writing",
+        State::Cut => "cut",
+    }
 }
 
-fn listed(entry: &Value) -> Value {
-    let text = said(entry);
-    // `extra_json` is stored on the row as text; that is data read from the
-    // document, not JSON this tool just wrote and parsed back.
-    let extra = prompt_of(entry)
-        .and_then(|prompt| prompt.get("extra_json"))
-        .and_then(Value::as_str)
-        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+fn listed(record: &RecordEntry) -> Value {
+    let text = said(record);
+    let extra = match &record.prompt {
+        Prompt::Provider(p) => p
+            .extra_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok()),
+        _ => None,
+    };
     json!({
-        "record": entry.get("id"),
-        "at": entry.get("at"),
+        "record": record.id,
+        "at": record.created_at,
         "extra": extra,
-        "state": entry.get("state"),
-        "total_chars": kept(entry).chars().count(),
+        "state": state_str(record.state),
+        "total_chars": kept(record).chars().count(),
         "preview": clip(&text, PREVIEW_CHARS),
     })
 }
 
-/// What a row says, in its own words: the text blocks of the prompt it holds,
-/// decoded through the generated `ContentBlock` the wire actually carries. A row
-/// with no text (a bare tool call, a summary, a notice) prints as its whole JSON,
-/// which is what `audit` promises for anything that is not prose.
-fn said(entry: &Value) -> String {
-    let text = prompt_of(entry)
-        .and_then(|prompt| prompt.get("content"))
-        .and_then(Value::as_array)
-        .map(|blocks| {
-            blocks
-                .iter()
-                .filter_map(|block| serde_json::from_value::<ContentBlock>(block.clone()).ok())
-                .filter_map(|block| match block {
-                    ContentBlock::Text(text) => Some(text),
-                    ContentBlock::ToolResult(result) => Some(
-                        result
-                            .content
-                            .into_iter()
-                            .filter_map(|item| match item {
-                                ToolResultBlock::Text(text) => Some(text),
-                                ToolResultBlock::Image(_) => None,
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n"),
-                    ),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default();
+/// Prose extracted directly from a typed `RecordEntry`, falling back to its
+/// full JSON when no prose blocks are present.
+fn said(record: &RecordEntry) -> String {
+    let text = match &record.prompt {
+        Prompt::Provider(p) => p
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text(text) => Some(text.clone()),
+                ContentBlock::ToolResult(result) => Some(
+                    result
+                        .content
+                        .iter()
+                        .filter_map(|item| match item {
+                            ToolResultBlock::Text(text) => Some(text.as_str()),
+                            ToolResultBlock::Image(_) => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    };
     if text.trim().is_empty() {
-        kept(entry)
+        kept(record)
     } else {
         text
     }
@@ -232,26 +229,27 @@ fn clip(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_provider::types::{Prompt, Role};
+    use crate::ride::std_provider::types::{Prompt as CorePrompt, Role};
     use serde_json::json;
 
-    /// One history row as the agent module answers it: the engine `Entry` with
-    /// its internally tagged `body`.
-    fn row(prompt: Prompt) -> Value {
-        let mut body = serde_json::to_value(prompt).expect("prompt serializes");
-        if let Some(obj) = body.as_object_mut() {
-            obj.insert("kind".into(), json!("provider"));
+    fn row(prompt: CorePrompt) -> RecordEntry {
+        RecordEntry {
+            id: "01900000-0000-7000-8000-000000000001".into(),
+            parent_id: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            prompt: Prompt::Provider(prompt),
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            state: State::Done,
+            thinking_started_at: None,
+            thinking_ended_at: None,
         }
-        json!({
-            "id": "01900000-0000-7000-8000-000000000001",
-            "at": "2026-01-01T00:00:00Z",
-            "body": body,
-            "state": "done",
-        })
     }
 
-    fn prompt(role: Role, content: Vec<ContentBlock>) -> Prompt {
-        Prompt {
+    fn prompt(role: Role, content: Vec<ContentBlock>) -> CorePrompt {
+        CorePrompt {
             role,
             content,
             extra_json: None,
