@@ -24,8 +24,8 @@
 
 第 2 道覆盖的是**十个** wasm crate，不是一个：`ride-std-agent`、
 `ride-std-instructions`、`ride-std-provider`、`ride-std-workspace`、`ride-std-client`、
-`ride-std-dispatch`、`ride-std-persist`、`ride-std-subagents`、`ride-std-persona`、`ride-mod-sources`。
-前九个 crate 由 `crates/ride-std/bundle.json` 声明为十一个模块（派发与持久化的 server 与 client 各自是两个独立模块，共用一个 wasm）；`ride-mod-*` 是可选 bundle。
+`ride-std-dispatch`、`ride-std-persist`、`ride-std-subagents`、`ride-std-persona`、`ride-std-sources`。
+全部十个 crate 均由 `crates/ride-std/bundle.json` 声明为十二个模块（派发与持久化的 server 与 client 各自是两个独立模块，共用一个 wasm）。
 它们都被 `default-members` 排除（只对 wasm32-wasip2 编译），所以 workspace 级的
 `cargo clippy` 看不到它们。
 
@@ -51,7 +51,7 @@
   它是唯一 world 需要整个闭包（http 拖 cli / filesystem / random / sockets）
   的模块，其余七个只要 `clocks.wit`。
 - 契约与 world 分文件，是为了消费方 vendor 契约时不被 owner 的 world 拖进
-  自己不用的 wasi：instructions 和 ride-mod-* 需要 `workspace.wit` 的 `ext`
+  自己不用的 wasi：instructions 与扩展模块需要 `workspace.wit` 的 `ext`
   接口，不需要 workspace 自己 world 里的 `wasi:clocks`。
 - host shell（ratatui / flutter）不是 bundle，不拷贝：`path` 指向 client 自己
   的 `wit/` 目录，加载的是 client 声明的依赖，一个不多一个不少。
@@ -72,7 +72,7 @@
 
 ## 重复代码扫描覆盖哪些目录（第 3 道）
 
-`crates/ride-kernel/src`、十个 wasm crate 的 `src`（含 `ride-std-dispatch`、`ride-std-subagents`、`ride-std-persona`、`ride-mod-sources`），加上 `crates/ride-ratatui/src`、
+`crates/ride-kernel/src`、十个 wasm crate 的 `src`（含 `ride-std-dispatch`、`ride-std-subagents`、`ride-std-persona`、`ride-std-sources`），加上 `crates/ride-ratatui/src`、
 `crates/ride-cli/src`、`crates/ride-flutter/{lib,rust/src}`。
 `ride-std-core` 与 `ride-std-conversation` 均已删除，不再扫描。
 
@@ -233,8 +233,10 @@ jscpd --min-tokens 100 --format rust,dart \
   crates/ride-kernel/src \
   crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
   crates/ride-std/ride-std-instructions/src crates/ride-std/ride-std-dispatch/src \
-  crates/ride-modules/*/src crates/ride-std/ride-std-workspace/src \
+  crates/ride-std/ride-std-workspace/src \
   crates/ride-std/ride-std-client/src crates/ride-std/ride-std-persist/src \
+  crates/ride-std/ride-std-subagents/src crates/ride-std/ride-std-persona/src \
+  crates/ride-std/ride-std-sources/src \
   crates/ride-ratatui/src crates/ride-cli/src crates/ride-flutter/lib \
   crates/ride-flutter/rust/src
 ```
@@ -446,7 +448,7 @@ sh .githooks/pre-commit
 cargo clippy --tests -- -D warnings
 for c in ride-std-agent ride-std-instructions ride-std-provider ride-std-workspace \
          ride-std-dispatch ride-std-client ride-std-persist ride-std-subagents \
-         ride-std-persona ride-mod-sources; do
+         ride-std-persona ride-std-sources; do
   cargo clippy -p "$c" --target wasm32-wasip2 --tests -- -D warnings
 done
 jscpd --min-tokens 100 --format rust,dart --baseline .jscpd-baseline.json \
@@ -463,12 +465,12 @@ cargo fmt
 
 `ride-kernel` 没有 `build.rs`（仓库里哪个 crate 都没有），运行时零内嵌 wasm：它从 `<home>/bundles/<name>/code/`
 扫描并挂载已启用的 bundle，所以 `cargo check -p ride-kernel --tests` 不依赖任何 wasm
-产物。构建 9 个 `ride-std` wasm 供集成测试或磁盘安装：
+产物。构建 10 个 `ride-std` wasm 供集成测试或磁盘安装：
 
 ```sh
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    -p ride-std-subagents -p ride-std-persona --target wasm32-wasip2
+    -p ride-std-subagents -p ride-std-persona -p ride-std-sources --target wasm32-wasip2
 cp crates/ride-std/bundle.json target/wasm32-wasip2/release/
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 ```

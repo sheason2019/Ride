@@ -45,7 +45,7 @@ pub fn engine_wasm_modules() -> HashMap<String, Vec<u8>> {
                 "{}: {err}; build every declared component into this directory first \
                  (cargo build --release -p ride-std-agent -p ride-std-instructions \
                  -p ride-std-provider -p ride-std-workspace -p ride-std-dispatch \
-                 -p ride-std-client -p ride-std-persist -p ride-std-subagents -p ride-std-persona --target wasm32-wasip2), \
+                 -p ride-std-client -p ride-std-persist -p ride-std-subagents -p ride-std-persona -p ride-std-sources --target wasm32-wasip2), \
                  as BUILD.md section 1 says",
                 path.display()
             )

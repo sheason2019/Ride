@@ -1,10 +1,10 @@
 [package]
-name = "ride-mod-sources"
+name = "ride-std-sources"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Official optional bundle: external stdio JSON-RPC sources."
+description = "Standard ride-std extension module: external stdio JSON-RPC sources."
 
 [lib]
 crate-type = ["cdylib"]

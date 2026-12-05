@@ -343,6 +343,45 @@ fn finish_delta(reason: &str) -> String {
     .to_string()
 }
 
+fn check_kernel_module(
+    runtime: &WasmRuntime,
+    bundle: &ride_kernel::BundleManifest,
+    home: &std::path::Path,
+    name: &str,
+    phase: ride_kernel::ModulePhase,
+    listens: &[&str],
+) -> ride_kernel::ModuleManifest {
+    let wasm = format!("{}.wasm", name.replace('-', "_"));
+    let bytes = std::fs::read(wasm_engine::engine_dir().join(&wasm))
+        .unwrap_or_else(|e| panic!("{wasm} beside bundle.json RIDE_BUNDLE_DIR names: {e}"));
+    let manifest = bundle
+        .modules
+        .iter()
+        .find(|m| m.target == ride_kernel::ModuleTarget::Kernel && m.name == name)
+        .unwrap_or_else(|| panic!("the kernel {name} module"))
+        .clone();
+    let perms = bundle.module_permissions(&manifest, &bundle.permissions.dangerous);
+    let context = ride_kernel::BundleContext::new(
+        bundle.name.clone(),
+        ride_kernel::RidePaths::new(home).bundle_sandbox(&bundle.name),
+        perms,
+    );
+    let prepared = runtime
+        .prepare_module(manifest, context, &bytes)
+        .unwrap_or_else(|e| panic!("ride-kernel lifts and compiles {wasm}: {e}"));
+    let loaded = ride_kernel::BusModule::manifest(&prepared);
+    assert_eq!(loaded.name, name);
+    assert_eq!(loaded.phase, phase);
+    for channel in listens {
+        assert!(
+            loaded.listens.iter().any(|route| route == channel),
+            "{name} listens on {channel}: {:?}",
+            loaded.listens
+        );
+    }
+    loaded
+}
+
 #[tokio::test]
 #[allow(
     clippy::too_many_lines,
@@ -355,9 +394,6 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     let agent_wasm_path = wasm_engine::engine_dir().join("ride_std_agent.wasm");
     let agent_wasm_bytes = std::fs::read(&agent_wasm_path)
         .expect("ride_std_agent.wasm beside the bundle.json RIDE_BUNDLE_DIR names");
-    let instructions_wasm_path = wasm_engine::engine_dir().join("ride_std_instructions.wasm");
-    let instructions_wasm_bytes = std::fs::read(&instructions_wasm_path)
-        .expect("ride_std_instructions.wasm beside the bundle.json RIDE_BUNDLE_DIR names");
 
     // 1. Verify ride-kernel loads the external `bundle.json`, prepares the
     //    module without instantiating it, and exposes its manifest.
@@ -398,7 +434,6 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         "link-gone",
         "link-error",
         "ride-std::core::ext-config",
-        "ride-std::core::agent-ops",
         "ride-std::agent::api",
         "ride-std::agent::resolve-media",
         "ride-std::agent::externalize-media",
@@ -419,6 +454,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         "ride-std::workspace::agent-event",
         "ride-std::core::tool-result",
         "ride-std::core::ext-state",
+        "ride-std::core::agent-ops",
         "ride-std::workspace::sub-agent-finish",
         "ride-std::ext::tool-catalog",
         "ride-std::ext::tool-execute",
@@ -515,143 +551,77 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         "ride-std-persist-server no longer intercepts ride-std::core::agent-ops: {:?}",
         persist_server_manifest.listens
     );
-    let subagents_wasm_path = wasm_engine::engine_dir().join("ride_std_subagents.wasm");
-    let subagents_wasm_bytes = std::fs::read(&subagents_wasm_path)
-        .expect("ride_std_subagents.wasm beside the bundle.json RIDE_BUNDLE_DIR names");
-    let subagents_module_manifest = bundle
-        .modules
-        .iter()
-        .find(|module| {
-            module.target == ride_kernel::ModuleTarget::Kernel
-                && module.name == "ride-std-subagents"
-        })
-        .expect("the kernel ride-std-subagents module")
-        .clone();
-    let subagents_perms =
-        bundle.module_permissions(&subagents_module_manifest, &bundle.permissions.dangerous);
+    let subagents_manifest = check_kernel_module(
+        &runtime,
+        &bundle,
+        home.path(),
+        "ride-std-subagents",
+        ride_kernel::ModulePhase::Extension,
+        &[
+            "ride-std::ext::tool-catalog",
+            "ride-std::ext::tool-execute",
+            "ride-std::agent::event",
+        ],
+    );
     assert!(
-        subagents_perms.dangerous.is_empty(),
-        "ride-std-subagents requires zero dangerous permissions: {:?}",
-        subagents_perms.dangerous
+        bundle
+            .module_permissions(&subagents_manifest, &bundle.permissions.dangerous)
+            .dangerous
+            .is_empty(),
+        "ride-std-subagents requires zero dangerous permissions"
     );
-    let subagents_context = ride_kernel::BundleContext::new(
-        bundle.name.clone(),
-        ride_kernel::RidePaths::new(home.path()).bundle_sandbox(&bundle.name),
-        subagents_perms,
+    let persona_manifest = check_kernel_module(
+        &runtime,
+        &bundle,
+        home.path(),
+        "ride-std-persona",
+        ride_kernel::ModulePhase::Extension,
+        &[
+            "ride-std::ext::instruction",
+            "ride-std::ext::tool-catalog",
+            "ride-std::ext::tool-execute",
+            "ride-std::ext::http",
+        ],
     );
-    let subagents_module = runtime
-        .prepare_module(
-            subagents_module_manifest,
-            subagents_context,
-            &subagents_wasm_bytes,
-        )
-        .expect("ride-kernel lifts and compiles ride_std_subagents.wasm");
-    let subagents_manifest = ride_kernel::BusModule::manifest(&subagents_module);
-    assert_eq!(subagents_manifest.name, "ride-std-subagents");
+    assert!(
+        bundle
+            .module_permissions(&persona_manifest, &bundle.permissions.dangerous)
+            .dangerous
+            .is_empty(),
+        "ride-std-persona requires zero dangerous permissions"
+    );
+    let sources_manifest = check_kernel_module(
+        &runtime,
+        &bundle,
+        home.path(),
+        "ride-std-sources",
+        ride_kernel::ModulePhase::Extension,
+        &[
+            "ride-std::ext::tool-catalog",
+            "ride-std::ext::tool-execute",
+            "ride-std::ext::config-validate",
+            "ride-std::ext::instruction",
+            "ride-std::agent::event",
+        ],
+    );
     assert_eq!(
-        subagents_manifest.phase,
-        ride_kernel::ModulePhase::Extension
+        bundle
+            .module_permissions(&sources_manifest, &bundle.permissions.dangerous)
+            .dangerous,
+        [ride_kernel::DangerousPermission::HostExec]
     );
-    for channel in [
-        "ride-std::ext::tool-catalog",
-        "ride-std::ext::tool-execute",
-        "ride-std::agent::event",
-    ] {
-        assert!(
-            subagents_manifest
-                .listens
-                .iter()
-                .any(|route| route == channel),
-            "the subagents module listens on {channel}: {:?}",
-            subagents_manifest.listens
-        );
-    }
-    let persona_wasm_path = wasm_engine::engine_dir().join("ride_std_persona.wasm");
-    let persona_wasm_bytes = std::fs::read(&persona_wasm_path)
-        .expect("ride_std_persona.wasm beside the bundle.json RIDE_BUNDLE_DIR names");
-    let persona_module_manifest = bundle
-        .modules
-        .iter()
-        .find(|module| {
-            module.target == ride_kernel::ModuleTarget::Kernel && module.name == "ride-std-persona"
-        })
-        .expect("the kernel ride-std-persona module")
-        .clone();
-    let persona_perms =
-        bundle.module_permissions(&persona_module_manifest, &bundle.permissions.dangerous);
-    assert!(
-        persona_perms.dangerous.is_empty(),
-        "ride-std-persona requires zero dangerous permissions: {:?}",
-        persona_perms.dangerous
+    check_kernel_module(
+        &runtime,
+        &bundle,
+        home.path(),
+        "ride-std-instructions",
+        ride_kernel::ModulePhase::Core,
+        &[
+            "ride-std::agent::make-instruction",
+            "ride-std::ext::tool-catalog",
+            "ride-std::ext::tool-execute",
+        ],
     );
-    let persona_context = ride_kernel::BundleContext::new(
-        bundle.name.clone(),
-        ride_kernel::RidePaths::new(home.path()).bundle_sandbox(&bundle.name),
-        persona_perms,
-    );
-    let persona_module = runtime
-        .prepare_module(
-            persona_module_manifest,
-            persona_context,
-            &persona_wasm_bytes,
-        )
-        .expect("ride-kernel lifts and compiles ride_std_persona.wasm");
-    let persona_manifest = ride_kernel::BusModule::manifest(&persona_module);
-    assert_eq!(persona_manifest.name, "ride-std-persona");
-    assert_eq!(persona_manifest.phase, ride_kernel::ModulePhase::Extension);
-    for channel in [
-        "ride-std::ext::instruction",
-        "ride-std::ext::tool-catalog",
-        "ride-std::ext::tool-execute",
-        "ride-std::ext::http",
-    ] {
-        assert!(
-            persona_manifest
-                .listens
-                .iter()
-                .any(|route| route == channel),
-            "the persona module listens on {channel}: {:?}",
-            persona_manifest.listens
-        );
-    }
-    let instructions_module_manifest = bundle
-        .modules
-        .iter()
-        .find(|module| {
-            module.target == ride_kernel::ModuleTarget::Kernel
-                && module.name == "ride-std-instructions"
-        })
-        .expect("the kernel ride-std-instructions module")
-        .clone();
-    let instructions_context = ride_kernel::BundleContext::new(
-        bundle.name.clone(),
-        ride_kernel::RidePaths::new(home.path()).bundle_sandbox(&bundle.name),
-        bundle.module_permissions(&instructions_module_manifest, &bundle.permissions.dangerous),
-    );
-    let instructions_module = runtime
-        .prepare_module(
-            instructions_module_manifest,
-            instructions_context,
-            &instructions_wasm_bytes,
-        )
-        .expect("ride-kernel lifts and compiles ride_std_instructions.wasm");
-    let instructions_manifest = ride_kernel::BusModule::manifest(&instructions_module);
-    assert_eq!(instructions_manifest.name, "ride-std-instructions");
-    assert_eq!(instructions_manifest.phase, ride_kernel::ModulePhase::Core);
-    for channel in [
-        "ride-std::agent::make-instruction",
-        "ride-std::ext::tool-catalog",
-        "ride-std::ext::tool-execute",
-    ] {
-        assert!(
-            instructions_manifest
-                .listens
-                .iter()
-                .any(|route| route == channel),
-            "the instructions module listens on {channel}: {:?}",
-            instructions_manifest.listens
-        );
-    }
 
     // 2. Spin up a local mock OpenAI SSE server. `PWD` is the workspace the
     //    tools run in: without the host fix, wasi-libc aliases the preopen

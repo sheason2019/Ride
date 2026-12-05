@@ -89,7 +89,6 @@
         "link-gone",
         "link-error",
         "ride-std::core::ext-config",
-        "ride-std::core::agent-ops",
         "ride-std::agent::api",
         "ride-std::agent::resolve-media",
         "ride-std::agent::externalize-media",
@@ -293,6 +292,32 @@
         "ride-std::ext::tool-catalog",
         "ride-std::ext::tool-execute",
         "ride-std::ext::http"
+      ]
+    },
+    {
+      "name": "ride-std-sources",
+      "target": "kernel",
+      "wasm": "ride_std_sources.wasm",
+      "phase": "extension",
+      "permissions": {
+        "dangerous": [
+          "host_exec"
+        ]
+      },
+      "emits": [
+        "ride:kernel/process@0.1.0",
+        "ride:kernel/ride-network-host@0.1.0"
+      ],
+      "accepts": [
+        "ride:kernel/ride-network-guest@0.1.0",
+        "ride:kernel/ride-module-guest@0.1.0"
+      ],
+      "listens": [
+        "ride-std::ext::tool-catalog",
+        "ride-std::ext::tool-execute",
+        "ride-std::ext::config-validate",
+        "ride-std::ext::instruction",
+        "ride-std::agent::event"
       ]
     }
   ],

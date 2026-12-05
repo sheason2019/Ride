@@ -1,16 +1,17 @@
 //! The external-sources extension: real stdio JSON-RPC supervision, moved from
 //! `workspace/sources/*` and `workspace/tools/sources.rs`. Its settings live in
-//! `config.extensions.sources`; its inbound messages reach agents only through
-//! the core's controlled agent-ops API.
+//! `config.extensions.sources`; its inbound messages reach agents directly over
+//! `ride-std::agent::api`.
 
 mod config;
 mod supervisor;
 
+use crate::ride::std_agent::api::{ApiReply, ApiRequest, ApiResponse, PostRequest};
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use crate::ride::std_workspace::ext::{
-    AgentOpsRequest, AgentOpsResponse, ConfigValidateRequest, ConfigValidateResponse,
-    HistoryOpsRequest, HistoryOpsResponse, InstructionResponse, InstructionSection,
-    ToolCatalogRequest, ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
+    ConfigValidateRequest, ConfigValidateResponse, HistoryOpsRequest, HistoryOpsResponse,
+    InstructionResponse, InstructionSection, ToolCatalogRequest, ToolCatalogResponse,
+    ToolExecuteRequest, ToolExecuteResponse,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -19,7 +20,7 @@ use std::collections::BTreeMap;
 
 wit_bindgen::generate!({
     path: "wit",
-    world: "ride:mod-sources/sources-guest@0.1.0",
+    world: "ride:std-sources/sources-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
@@ -42,14 +43,17 @@ impl exports::ride::kernel::ride_network_guest::Guest for SourcesComponent {
             "ride-std::agent::event" => {
                 supervisor::on_agent_event(&ctx.get_value("request").unwrap_or_default()).await
             }
-            other => Err(format!("ride-mod-sources does not listen on `{other}`")),
+            other => Err(format!("ride-std-sources does not listen on `{other}`")),
         }
     }
 }
 
 impl exports::ride::kernel::ride_module_guest::Guest for SourcesComponent {
     async fn init() -> Result<(), String> {
-        supervisor::reconcile(config::load().await?);
+        match config::try_load().await? {
+            Some(sources) => supervisor::reconcile(sources),
+            None => supervisor::defer_reconcile(),
+        }
         Ok(())
     }
     async fn teardown() -> Result<(), String> {
@@ -60,23 +64,20 @@ impl exports::ride::kernel::ride_module_guest::Guest for SourcesComponent {
 
 export!(SourcesComponent);
 
-/// One controlled request/response over `CORE_AGENT_OPS`.
-pub(crate) async fn ops(request: AgentOpsRequest) -> Result<Option<Value>, String> {
-    let channel = "ride-std::core::agent-ops";
-    let frame = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
+/// Post one inbound source message to an agent over `ride-std::agent::api`.
+pub(crate) async fn post_to_agent(request: PostRequest) -> Result<String, String> {
+    let channel = "ride-std::agent::api";
+    let frame = serde_json::to_vec(&ApiRequest::Post(request)).map_err(|err| err.to_string())?;
     let ctx = crate::ride::kernel::ride_network_host::Context::new();
     ctx.set_value("request", &frame);
     crate::ride::kernel::ride_network_host::emit(channel.to_string(), &ctx).await?;
     let raw_frame = ctx
         .get_value("response")
         .ok_or_else(|| format!("channel `{channel}` wrote no response"))?;
-    let answer: AgentOpsResponse =
-        serde_json::from_slice(&raw_frame).map_err(|err| err.to_string())?;
-    match answer.value_json {
-        Some(text) => Ok(Some(
-            serde_json::from_str(&text).map_err(|err| err.to_string())?,
-        )),
-        None => Ok(None),
+    match serde_json::from_slice::<ApiResponse>(&raw_frame).map_err(|err| err.to_string())? {
+        ApiResponse::Ok(ApiReply::ItemId(id)) => Ok(id),
+        ApiResponse::Ok(_) => Err(format!("unexpected reply from `{channel}`")),
+        ApiResponse::Err(failure) => Err(failure.message),
     }
 }
 
@@ -152,7 +153,7 @@ async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
     let request: ToolCatalogRequest =
         serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     if request.subagent {
-        // No persona tool for a subagent: pass the catalog on untouched.
+        // No sources tool for a subagent: pass the catalog on untouched.
         return ctx.next().await;
     }
     ctx.next().await?;
@@ -242,8 +243,10 @@ async fn apply(input: SourcesInput) -> Result<String, String> {
             sources.insert(name, source);
         }
     }
-    config::save(&sources).await?;
-    supervisor::reconcile(sources.clone());
+    if !matches!(input.action, SourcesAction::List) {
+        config::save(&sources).await?;
+        supervisor::reconcile(sources.clone());
+    }
     let entries: Vec<Value> = sources
         .iter()
         .map(|(name, source)| {

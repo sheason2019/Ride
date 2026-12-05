@@ -5,8 +5,7 @@
 //! `models` live stream, typed control-plane `rpc` (config CRUD/reload, agent
 //! bundle export/import, extension HTTP forwarding), the agent entity registry
 //! (`agent.json`, `media/`, `agent-rpc`, `agents` stream, recovery
-//! orchestration, `ride-std::agent::api`), and controlled config/agent-ops
-//! channels for optional extensions.
+//! orchestration, `ride-std::agent::api`), and controlled `ext-config`.
 
 mod agent_cmd;
 mod agent_live;

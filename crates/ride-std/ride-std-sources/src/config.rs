@@ -26,20 +26,45 @@ fn yes() -> bool {
     true
 }
 
-async fn call(request: ExtConfigRequest) -> Result<ExtConfigResponse, String> {
+async fn call(
+    request: ExtConfigRequest,
+    optional: bool,
+) -> Result<Option<ExtConfigResponse>, String> {
     let channel = "ride-std::core::ext-config";
     let wire = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
     let chain = crate::ride::kernel::ride_network_host::Context::new();
     chain.set_value("request", &wire);
+    if optional {
+        chain.set_value("optional", b"1".as_slice());
+    }
     crate::ride::kernel::ride_network_host::emit(channel.to_string(), &chain).await?;
-    let answer_bytes = chain
-        .get_value("response")
-        .ok_or_else(|| format!("channel `{channel}` wrote no response"))?;
-    serde_json::from_slice(&answer_bytes).map_err(|err| err.to_string())
+    let Some(answer_bytes) = chain.get_value("response") else {
+        if optional {
+            return Ok(None);
+        }
+        return Err(format!("channel `{channel}` wrote no response"));
+    };
+    serde_json::from_slice(&answer_bytes)
+        .map(Some)
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) async fn try_load() -> Result<Option<BTreeMap<String, SourceConfig>>, String> {
+    let Some(answer) = call(ExtConfigRequest::Get(NAMESPACE.into()), true).await? else {
+        return Ok(None);
+    };
+    match answer.value_json {
+        Some(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|err| err.to_string()),
+        None => Ok(Some(BTreeMap::new())),
+    }
 }
 
 pub(crate) async fn load() -> Result<BTreeMap<String, SourceConfig>, String> {
-    let answer = call(ExtConfigRequest::Get(NAMESPACE.into())).await?;
+    let answer = call(ExtConfigRequest::Get(NAMESPACE.into()), false)
+        .await?
+        .expect("non-optional call returns response or error");
     match answer.value_json {
         Some(text) => serde_json::from_str(&text).map_err(|err| err.to_string()),
         None => Ok(BTreeMap::new()),
@@ -47,10 +72,13 @@ pub(crate) async fn load() -> Result<BTreeMap<String, SourceConfig>, String> {
 }
 
 pub(crate) async fn save(sources: &BTreeMap<String, SourceConfig>) -> Result<(), String> {
-    call(ExtConfigRequest::Patch(ExtConfigPatch {
-        namespace: NAMESPACE.into(),
-        value_json: serde_json::to_string(sources).map_err(|err| err.to_string())?,
-    }))
+    call(
+        ExtConfigRequest::Patch(ExtConfigPatch {
+            namespace: NAMESPACE.into(),
+            value_json: serde_json::to_string(sources).map_err(|err| err.to_string())?,
+        }),
+        false,
+    )
     .await?;
     Ok(())
 }

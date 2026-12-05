@@ -1,8 +1,9 @@
-package ride:mod-sources@0.1.0;
+package ride:std-sources@0.1.0;
 
-/// External stdio JSON-RPC sources. The only optional bundle with host_exec.
+/// External stdio JSON-RPC sources. Requires host_exec.
 world sources-guest {
     import ride:std-provider/types@0.1.0;
+    import ride:std-agent/api@0.1.0;
     import ride:std-agent/events@0.1.0;
     import ride:std-workspace/ext@0.1.0;
     import ride:kernel/process@0.1.0;

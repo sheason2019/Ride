@@ -1,5 +1,5 @@
-//! Serving `ride-std::agent::api`, `agent-rpc`, `agents` live stream,
-//! `ride-std::core::agent-ops`, and media resolution/externalization hooks.
+//! Serving `ride-std::agent::api`, `agent-rpc`, `agents` live stream, and
+//! media resolution/externalization hooks.
 
 use crate::agents::{self, Agents, CreateAgent};
 use crate::config::RideConfig;
@@ -582,29 +582,4 @@ pub(crate) async fn handle_externalize_media(request: &[u8]) -> Result<Vec<u8>, 
         .externalize_decoded(&req.agent_id, req.blocks, Default::default())
         .await;
     serde_json::to_vec(&MediaExternalizeResponse { blocks }).map_err(|e| e.to_string())
-}
-
-pub(crate) async fn handle_agent_ops(request: &[u8]) -> Result<Vec<u8>, String> {
-    use crate::ride::std_workspace::ext::{AgentOpsRequest, AgentOpsResponse, PostToAgentOp};
-    let request: AgentOpsRequest =
-        serde_json::from_slice(request).map_err(|err| err.to_string())?;
-    let reg = agents::get().map_err(|e| e.to_string())?;
-    let AgentOpsRequest::PostToAgent(PostToAgentOp {
-        agent_id,
-        content,
-        extra_json,
-        notification,
-    }) = request;
-    let extra: Map<String, Value> =
-        serde_json::from_str(&extra_json.unwrap_or_else(|| "{}".into()))
-            .map_err(|e| e.to_string())?;
-    let id = reg
-        .post(&agent_id, content, extra, notification)
-        .await
-        .map_err(|e| e.to_string())?;
-    let value = Some(serde_json::json!({ "item_id": id }));
-    let response = AgentOpsResponse {
-        value_json: value.map(|v| serde_json::to_string(&v).unwrap_or_default()),
-    };
-    serde_json::to_vec(&response).map_err(|err| err.to_string())
 }

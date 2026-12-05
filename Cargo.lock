@@ -3232,19 +3232,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ride-mod-sources"
-version = "0.1.0"
-dependencies = [
- "async-stream",
- "futures",
- "schemars",
- "serde",
- "serde_json",
- "tokio",
- "wit-bindgen 0.64.0",
-]
-
-[[package]]
 name = "ride-ratatui"
 version = "0.1.0"
 dependencies = [
@@ -3367,6 +3354,19 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.18",
+ "wit-bindgen 0.64.0",
+]
+
+[[package]]
+name = "ride-std-sources"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "futures",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
  "wit-bindgen 0.64.0",
 ]
 

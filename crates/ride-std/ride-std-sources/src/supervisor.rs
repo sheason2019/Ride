@@ -1,14 +1,14 @@
 //! The stdio supervisor, moved whole from `workspace/sources/{mod,stdio}.rs`.
 //! It runs each configured source as a host process, handshakes JSON-RPC on
-//! its stdin, delivers `inbox/submit` into subscribed agents through the
-//! core's controlled agent-ops API, and writes their settled answers back.
+//! its stdin, delivers `inbox/submit` into subscribed agents over
+//! `ride-std::agent::api`, and writes their settled answers back.
 //! Timers come from this component's WASI clock and tasks from its own task set.
 
 use crate::config::SourceConfig;
 use crate::ride::kernel::process::{self, ProcessEvent, SpawnRequest};
+use crate::ride::std_agent::api::PostRequest;
 use crate::ride::std_agent::events::{AgentEvent, Status};
 use crate::ride::std_provider::types::ContentBlock;
-use crate::ride::std_workspace::ext::{AgentOpsRequest, PostToAgentOp};
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::BoxStream};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -75,6 +75,7 @@ static ACTIVE_ITEMS: LazyLock<Mutex<HashMap<String, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static FINISHED: LazyLock<Mutex<VecDeque<(String, Status)>>> =
     LazyLock::new(|| Mutex::new(VecDeque::new()));
+static BOOT: LazyLock<Mutex<Option<JoinHandle<()>>>> = LazyLock::new(|| Mutex::new(None));
 
 const PENDING_MAX: usize = 8192;
 const FINISHED_CAP: usize = 128;
@@ -125,7 +126,36 @@ pub(crate) fn reconcile(sources: BTreeMap<String, SourceConfig>) {
     }
 }
 
+pub(crate) fn defer_reconcile() {
+    let handle = spawn_local(async move {
+        for _ in 0..20 {
+            sleep(Duration::from_millis(50)).await;
+            match crate::config::try_load().await {
+                Ok(Some(sources)) => {
+                    reconcile(sources);
+                    break;
+                }
+                Ok(None) => continue,
+                Err(err) => {
+                    eprintln!("sources: deferred config load failed: {err}");
+                    break;
+                }
+            }
+        }
+    });
+    if let Some(mut previous) = BOOT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(handle)
+    {
+        previous.cancel();
+    }
+}
+
 pub(crate) fn stop_all() {
+    if let Some(mut handle) = BOOT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        handle.cancel();
+    }
     for (_, (_, mut guard)) in RUNNING.lock().unwrap_or_else(|e| e.into_inner()).drain() {
         guard.cancel();
     }
@@ -310,22 +340,18 @@ async fn deliver(
         }
     }
     for subscriber in subscribers {
-        let posted = crate::ops(AgentOpsRequest::PostToAgent(PostToAgentOp {
-            agent_id: subscriber.clone(),
+        let Some(item) = crate::post_to_agent(PostRequest {
+            id: subscriber.clone(),
             content: content.clone(),
             extra_json: (!extra.is_empty())
                 .then(|| serde_json::to_string(&extra).unwrap_or_default()),
             notification: false,
-        }))
+        })
         .await
-        .ok()
-        .flatten();
-        let Some(posted) = posted else {
+        .ok() else {
             continue;
         };
-        let Some(item) = posted.get("item_id").and_then(Value::as_str) else {
-            continue;
-        };
+        let item = item.as_str();
         let already_finished = {
             FINISHED
                 .lock()

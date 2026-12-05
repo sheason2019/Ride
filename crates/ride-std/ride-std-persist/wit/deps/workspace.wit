@@ -139,21 +139,6 @@ interface ext {
         limit: u32,
     }
 
-    record post-to-agent-op {
-        agent-id: string,
-        content: list<content-block>,
-        extra-json: option<string>,
-        notification: bool,
-    }
-
-    variant agent-ops-request {
-        post-to-agent(post-to-agent-op),
-    }
-
-    record agent-ops-response {
-        value-json: option<string>,
-    }
-
     variant history-ops-request {
         read-page(read-history-page-op),
         last-answer(string),

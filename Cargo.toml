@@ -1,7 +1,6 @@
 [workspace]
 members = [
     "crates/ride-kernel",
-    "crates/ride-modules/ride-mod-sources",
     "crates/ride-std/ride-std-agent",
     "crates/ride-std/ride-std-instructions",
     "crates/ride-std/ride-std-provider",
@@ -11,14 +10,14 @@ members = [
     "crates/ride-std/ride-std-persist",
     "crates/ride-std/ride-std-subagents",
     "crates/ride-std/ride-std-persona",
+    "crates/ride-std/ride-std-sources",
     "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-flutter/rust",
 ]
 resolver = "2"
-# The ride-std modules and the crates/ride-modules/* bundles are wasm-only
-# components built for wasm32-wasip2 and exercised through
-# ride-kernel integration tests.
+# The ride-std modules are wasm-only components built for wasm32-wasip2 and
+# exercised through ride-kernel integration tests.
 default-members = [
     "crates/ride-kernel",
     "crates/ride-ratatui",

@@ -17,11 +17,6 @@ pub(crate) async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String>
             ctx.set_value("response", answer.as_slice());
             Ok(())
         }
-        "ride-std::core::agent-ops" => {
-            let answer = crate::agent_rpc::handle_agent_ops(&request).await?;
-            ctx.set_value("response", answer.as_slice());
-            Ok(())
-        }
         "ride-std::agent::api" => {
             let answer = crate::agent_rpc::handle_api(&request).await;
             ctx.set_value("response", answer.as_slice());

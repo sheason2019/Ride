@@ -58,7 +58,7 @@ fi
 for wasm_crate in \
     ride-std-agent ride-std-instructions ride-std-provider ride-std-workspace \
     ride-std-client ride-std-dispatch ride-std-persist ride-std-subagents \
-    ride-std-persona ride-mod-sources; do
+    ride-std-persona ride-std-sources; do
     if ! out=$(cargo clippy -p "$wasm_crate" --target wasm32-wasip2 --tests \
             --message-format short -- -D warnings 2>&1); then
         printf '%s\n' "$out" | grep -E ': (error|warning)' | head -25 >&2
@@ -99,9 +99,10 @@ if command -v jscpd >/dev/null 2>&1; then
             crates/ride-kernel/src \
             crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
             crates/ride-std/ride-std-instructions/src crates/ride-std/ride-std-dispatch/src \
-            crates/ride-modules/*/src crates/ride-std/ride-std-workspace/src \
+            crates/ride-std/ride-std-workspace/src \
             crates/ride-std/ride-std-client/src crates/ride-std/ride-std-persist/src \
             crates/ride-std/ride-std-subagents/src crates/ride-std/ride-std-persona/src \
+            crates/ride-std/ride-std-sources/src \
             crates/ride-ratatui/src crates/ride-cli/src crates/ride-flutter/lib \
             crates/ride-flutter/rust/src 2>&1); then
         # The new ones first: a reader wants the block this commit added, not
@@ -117,7 +118,7 @@ if command -v jscpd >/dev/null 2>&1; then
         echo "commit that adds it, and say so in the message:" >&2
         echo "  jscpd --min-tokens 100 --format rust,dart \\" >&2
         echo "    --ignore '**/frb_generated.rs,**/l10n/generated/**,**/lib/src/rust/**' \\" >&2
-        echo "    --baseline .jscpd-baseline.json --update-baseline crates/ride-kernel/src crates/ride-std/ride-std-*/src crates/ride-modules/*/src crates/ride-ratatui/src crates/ride-cli/src crates/ride-flutter/lib crates/ride-flutter/rust/src" >&2
+        echo "    --baseline .jscpd-baseline.json --update-baseline crates/ride-kernel/src crates/ride-std/ride-std-*/src crates/ride-ratatui/src crates/ride-cli/src crates/ride-flutter/lib crates/ride-flutter/rust/src" >&2
         exit 1
     fi
 elif [ -n "$(git diff --cached --name-only -- '*.rs' '*.dart')" ]; then
