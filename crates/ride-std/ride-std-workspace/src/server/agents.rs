@@ -1,38 +1,37 @@
 //! Serving-side agent HTTP and WebSocket handlers.
 //!
-//! Every one of these is a gateway: the row, its state and its conversation are
-//! `ride-std-agent`'s, so what happens here is one ask on
-//! `ride-std::agent::api` and one answer shaped for the wire. The two facts this
-//! instance adds are `parent_id` (from `relations.json`) and `window` (from this
-//! config), because neither is the agent's to know.
+//! Every one of these is a gateway: the row, its parent link, its state and
+//! its conversation are `ride-std-agent`'s, so what happens here is one ask on
+//! `ride-std::agent::api` plus the model context `window` from this instance's
+//! config.
 
-use crate::agent_api::{self, View};
+use crate::agent_api::{self, AgentView, PutRequest};
 use crate::doc::config::RideConfig;
-use crate::doc::status::{AgentChange, AgentInfo, AgentRecord, ModelEntry};
+use crate::doc::status::{AgentChange, AgentInfo, ModelEntry};
 use crate::doc::wire::{heard, json_stream};
 use crate::server::response::{ServeError, ServerResponse};
 use crate::workspace::Ride;
+use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use std::sync::Arc;
 
-/// Turns one agent's view into what the gateway serves: the parent from
-/// `relations.json`, the window from this config, and the row exactly as the
-/// agent module wrote it.
-fn build_info(view: View, parent_id: Option<String>, config: &RideConfig) -> AgentInfo {
-    let window = view
-        .meta
+/// Turns one agent's WIT view into what the gateway serves: flat HTTP record
+/// (`parent_id` included) plus `window` from this config.
+fn build_info(view: AgentView, config: &RideConfig) -> AgentInfo {
+    let record = agent_api::agent_record(view.meta);
+    let window = record
         .model
         .as_deref()
         .and_then(|name| config.context_length(name));
+    let seen_at = DateTime::parse_from_rfc3339(&view.seen_at)
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|_| Utc::now());
     AgentInfo {
-        record: AgentRecord {
-            parent_id,
-            ..view.meta
-        },
+        record,
         live: crate::doc::status::Live {
-            status: view.status,
-            seen_at: view.seen_at,
+            status: agent_api::status_from_wire(view.status),
+            seen_at,
             spent: view.spent,
             context: view.context,
             window,
@@ -40,15 +39,10 @@ fn build_info(view: View, parent_id: Option<String>, config: &RideConfig) -> Age
     }
 }
 
-async fn info_of(ride: &Ride, view: View) -> AgentInfo {
-    let parent_id = ride.relations.parent_of(&view.meta.id).await;
-    build_info(view, parent_id, &ride.config())
-}
-
 /// One agent, opened so its live state is real: what `/api/agents/{id}` answers.
 pub(crate) async fn handle_get_agent(ride: &Ride, id: &str) -> Result<ServerResponse, ServeError> {
     let view = agent_api::view(id, true).await?;
-    Ok(ServerResponse::json(200, &info_of(ride, view).await))
+    Ok(ServerResponse::json(200, &build_info(view, &ride.config())))
 }
 
 /// Every agent a listing carries: the top-level ones whole, and the sub-agents
@@ -56,16 +50,14 @@ pub(crate) async fn handle_get_agent(ride: &Ride, id: &str) -> Result<ServerResp
 /// A sub-agent at rest is not woken to be listed. A cold agent's snapshot is
 /// never opened to answer this.
 async fn every_agent(ride: &Ride) -> Result<Vec<AgentInfo>, crate::doc::error::RideError> {
-    let views: Vec<View> = agent_api::call_typed(&agent_api::Request::List).await?;
-    let edges = ride.relations.edges().await;
+    let views = agent_api::list().await?;
     let config = ride.config();
     let mut agents = Vec::with_capacity(views.len());
     for view in views {
-        let parent_id = edges.get(&view.meta.id).cloned();
-        if parent_id.is_some() && !view.is_open {
+        if view.meta.parent_id.is_some() && !view.is_open {
             continue;
         }
-        agents.push(build_info(view, parent_id, &config));
+        agents.push(build_info(view, &config));
     }
     Ok(agents)
 }
@@ -77,10 +69,11 @@ pub(crate) async fn handle_create(ride: &Ride, body: &[u8]) -> Result<ServerResp
         body.model.as_deref(),
         body.effort.as_deref(),
         None,
+        None,
         false,
     )
     .await?;
-    Ok(ServerResponse::json(200, &info_of(ride, view).await))
+    Ok(ServerResponse::json(200, &build_info(view, &ride.config())))
 }
 
 pub(crate) async fn handle_self_state(id: &str) -> Result<ServerResponse, ServeError> {
@@ -116,17 +109,20 @@ pub(crate) async fn handle_post_message(
 }
 
 pub(crate) async fn handle_withdraw(id: &str) -> Result<ServerResponse, ServeError> {
-    let reply = agent_api::call(&agent_api::Request::Withdraw { id: id.to_string() }).await?;
-    Ok(ServerResponse::json(200, &reply))
+    let entry = agent_api::withdraw(id).await?;
+    Ok(ServerResponse::json(
+        200,
+        &serde_json::json!({ "entry": entry }),
+    ))
 }
 
 pub(crate) async fn handle_interrupt(id: &str) -> Result<ServerResponse, ServeError> {
-    agent_api::call(&agent_api::Request::Interrupt { id: id.to_string() }).await?;
+    agent_api::interrupt(id).await?;
     Ok(ServerResponse::json(200, &serde_json::json!({})))
 }
 
 pub(crate) async fn handle_compact(id: &str) -> Result<ServerResponse, ServeError> {
-    agent_api::call(&agent_api::Request::Compact { id: id.to_string() }).await?;
+    agent_api::compact(id).await?;
     Ok(ServerResponse::json(200, &serde_json::json!({})))
 }
 
@@ -141,39 +137,23 @@ pub(crate) async fn handle_patch_agent(
         .ok_or_else(|| ServeError::InvalidRequest("expected a JSON object".into()))?;
     let model = obj.get("model").map(|v| v.as_str().map(str::to_string));
     let effort = obj.get("effort").map(|v| v.as_str().map(str::to_string));
-    let view = agent_api::put(
-        id,
-        agent_api::Put {
-            model,
-            effort,
-            ..Default::default()
-        },
-    )
+    let view = agent_api::put(PutRequest {
+        id: id.to_string(),
+        name: None,
+        model: agent_api::parse_field_patch(model),
+        effort: agent_api::parse_field_patch(effort),
+        description: None,
+        avatar: None,
+        avatar_data_url: None,
+        media_owner: None,
+        subagent: None,
+    })
     .await?;
-    Ok(ServerResponse::json(200, &info_of(ride, view).await))
+    Ok(ServerResponse::json(200, &build_info(view, &ride.config())))
 }
 
-pub(crate) async fn handle_delete_agent(
-    ride: &Ride,
-    id: &str,
-) -> Result<ServerResponse, ServeError> {
-    // The tree first: the workspace is the only side that knows which agents a
-    // delete takes with it. Each is deleted by the module that owns it.
-    let family = ride.relations.take_subtree(id).await?;
-    for member in &family {
-        let ask = agent_api::call(&agent_api::Request::Delete { id: member.clone() }).await;
-        match ask {
-            // A child the tree named but whose row is already gone is nothing
-            // to refuse: the delete it asked for is what the caller wanted.
-            Err(crate::doc::error::RideError::Agent { ref code, .. })
-                if code == "unknown_agent" =>
-            {
-                continue;
-            }
-            Err(err) => return Err(err.into()),
-            Ok(_) => {}
-        }
-    }
+pub(crate) async fn handle_delete_agent(id: &str) -> Result<ServerResponse, ServeError> {
+    let family = agent_api::delete(id).await?;
     Ok(ServerResponse::json(200, &family))
 }
 
@@ -330,13 +310,13 @@ async fn change(ride: &Ride, id: String) -> Option<AgentChange> {
     let read = agent_api::view(&id, false).await;
     match read {
         Ok(view) => {
-            // Whether this id is one the listing carries is a question about
-            // the tree, and the tree is here.
-            let parent = ride.relations.parent_of(&view.meta.id).await;
-            if parent.is_some() && !view.is_open {
+            if view.meta.parent_id.is_some() && !view.is_open {
                 return None;
             }
-            Some(AgentChange::Changed(Box::new(info_of(ride, view).await)))
+            Some(AgentChange::Changed(Box::new(build_info(
+                view,
+                &ride.config(),
+            ))))
         }
         Err(crate::doc::error::RideError::Agent { ref code, .. }) if code == "unknown_agent" => {
             Some(AgentChange::Removed(id))

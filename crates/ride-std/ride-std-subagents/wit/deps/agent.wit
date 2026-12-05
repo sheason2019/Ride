@@ -1,0 +1,150 @@
+package ride:std-agent@0.1.0;
+
+/// The request/response DTOs this module exchanges with other wasm modules.
+///
+/// The agent owns the turn loop, the conversation documents and the agent rows,
+/// so the DTOs it once exchanged with the workspace *about a run* — its
+/// request, its steps, its outcome, its cancel — are in-process calls now.
+///
+/// The workspace reaches this module over `ride-std::agent::api` via the
+/// typed `api` interface below.
+interface agent {
+    /// The instructions a turn runs on, asked for on
+    /// `ride-std::agent::make-instruction`. Whoever needs them asks with what
+    /// it knows and reads the response back. Today only the loop asks, and only
+    /// the instructions module listens: it gathers what the bundles contribute
+    /// on `ride-std::ext::instruction`, adds what the host says, orders and
+    /// bounds the whole, and leaves the result in `prompt`.
+    record make-instruction-request {
+        agent-id: string,
+        subagent: bool,
+        context-window: option<u32>,
+    }
+
+    record make-instruction-response {
+        prompt: string,
+    }
+}
+
+/// Request/response DTOs exchanged on `ride-std::agent::api`,
+/// `ride-std::agent::changed`, `ride-std::workspace::providers`, and task
+/// finish callbacks.
+interface api {
+    use ride:std-provider/types@0.1.0.{content-block, usage};
+    use ride:std-persist/types@0.1.0.{failure, inbox-entry, spent, status};
+
+    variant field-patch {
+        clear,
+        set(string),
+    }
+
+    record create-request {
+        name: string,
+        model: option<string>,
+        effort: option<string>,
+        parent-id: option<string>,
+        media-owner: option<string>,
+        subagent: bool,
+    }
+
+    record get-request {
+        id: string,
+        open: bool,
+    }
+
+    record put-request {
+        id: string,
+        name: option<string>,
+        model: option<field-patch>,
+        effort: option<field-patch>,
+        description: option<field-patch>,
+        avatar: option<field-patch>,
+        avatar-data-url: option<string>,
+        media-owner: option<field-patch>,
+        subagent: option<bool>,
+    }
+
+    record post-request {
+        id: string,
+        content: list<content-block>,
+        extra-json: option<string>,
+        notification: bool,
+        watch-sink: option<string>,
+    }
+
+    record media-write-request {
+        owner: string,
+        relative: string,
+        bytes-base64: string,
+    }
+
+    variant api-request {
+        set-providers(string),
+        create(create-request),
+        get(get-request),
+        list-agents,
+        put(put-request),
+        delete(string),
+        post(post-request),
+        interrupt(string),
+        compact(string),
+        withdraw(string),
+        media-dir(string),
+        media-write(media-write-request),
+    }
+
+    record agent-meta {
+        id: string,
+        name: string,
+        model: option<string>,
+        effort: option<string>,
+        created-at: string,
+        parent-id: option<string>,
+        description: option<string>,
+        avatar: option<string>,
+        media-owner: option<string>,
+        subagent: bool,
+        cached-spent: spent,
+        last-active-at: option<string>,
+    }
+
+    record agent-view {
+        meta: agent-meta,
+        status: status,
+        seen-at: string,
+        spent: spent,
+        context: option<usage>,
+        is-open: bool,
+    }
+
+    variant api-reply {
+        views(list<agent-view>),
+        view(agent-view),
+        item-id(string),
+        withdrawn(option<inbox-entry>),
+        deleted(list<string>),
+        path(string),
+        done,
+    }
+
+    variant api-response {
+        ok(api-reply),
+        err(failure),
+    }
+
+    record agent-changed-event {
+        agent-id: string,
+    }
+
+    record providers-response {
+        providers-json: option<string>,
+    }
+
+    record task-finish-event {
+        agent-id: string,
+        item-id: string,
+        status: string,
+        answer: option<string>,
+        error: option<string>,
+    }
+}

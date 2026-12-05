@@ -4,8 +4,9 @@
 //! opens a document or a file — `CORE_EXT_STATE` and `CORE_AGENT_OPS` are the
 //! only doors, which is why this bundle needs no dangerous permission.
 
+use crate::ride::std_persist::types::{Prompt as RecordPrompt, RecordEntry};
 use crate::ride::std_provider::types::{
-    ContentBlock, ImageSource, Prompt, Role, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
+    ContentBlock, ImageSource, Role, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
 };
 use crate::ride::std_workspace::ext::{
     AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, ExtHttpRequest, ExtHttpResponse,
@@ -15,7 +16,6 @@ use crate::ride::std_workspace::ext::{
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::Value;
 
 wit_bindgen::generate!({
     path: "wit",
@@ -190,7 +190,7 @@ async fn latest_images(agent_id: &str) -> Result<Vec<String>, String> {
     )
     .await?;
     let answer: AgentOpsResponse = serde_json::from_value(raw).map_err(|err| err.to_string())?;
-    let rows: Vec<serde_json::Value> = answer
+    let rows: Vec<RecordEntry> = answer
         .value_json
         .map(|text| serde_json::from_str(&text).map_err(|err| err.to_string()))
         .transpose()?
@@ -200,19 +200,9 @@ async fn latest_images(agent_id: &str) -> Result<Vec<String>, String> {
 
 /// The pure part of the picker, kept separate so the wire shape can be
 /// exercised without a host bus.
-fn images_from_rows(rows: Vec<Value>) -> Vec<String> {
+fn images_from_rows(rows: Vec<RecordEntry>) -> Vec<String> {
     for entry in rows.into_iter().rev() {
-        // `ReadHistoryPage` returns engine entries: `body` is an internally
-        // tagged `Body`, so the provider prompt is the body itself with
-        // `"kind": "provider"`, not a nested `"Provider"` key. Read it with
-        // the generated `Prompt` rather than a hand-written mirror struct.
-        let Some(body) = entry.get("body") else {
-            continue;
-        };
-        if body.get("kind").and_then(Value::as_str) != Some("provider") {
-            continue;
-        }
-        let Ok(prompt) = serde_json::from_value::<Prompt>(body.clone()) else {
+        let RecordPrompt::Provider(prompt) = entry.prompt else {
             continue;
         };
         if prompt.role != Role::User {
@@ -486,23 +476,31 @@ async fn http(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ride::std_persist::types::State;
+    use crate::ride::std_provider::types::Prompt;
 
     #[test]
-    fn images_are_read_from_an_internally_tagged_history_entry() {
-        let rows = vec![serde_json::json!({
-            "id": "01900000-0000-7000-8000-000000000001",
-            "at": "2026-01-01T00:00:00Z",
-            "body": {
-                "kind": "provider",
-                "role": "User",
-                "content": [
-                    { "Text": "look at this" },
-                    { "Image": { "Url": "asset:images/a.png" } }
+    fn images_are_read_from_a_typed_history_entry() {
+        let rows = vec![RecordEntry {
+            id: "01900000-0000-7000-8000-000000000001".into(),
+            parent_id: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            prompt: RecordPrompt::Provider(Prompt {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::Text("look at this".into()),
+                    ContentBlock::Image(ImageSource::Url("asset:images/a.png".into())),
                 ],
-                "extra_json": "{\"source\":\"web\"}"
-            },
-            "state": "done"
-        })];
+                extra_json: Some("{\"source\":\"web\"}".into()),
+            }),
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            state: State::Done,
+            thinking_started_at: None,
+            thinking_ended_at: None,
+        }];
         assert_eq!(images_from_rows(rows), vec!["asset:images/a.png"]);
     }
 }

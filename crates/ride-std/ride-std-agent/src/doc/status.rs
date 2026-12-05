@@ -1,8 +1,7 @@
 //! The agent row on disk, what its run is doing, and what it has spent.
 //!
-//! These shapes are the wire as much as the store: the gateway merges
-//! `relations.json`'s `parent_id` into the row it serves, so a field that moves
-//! here moves in the JSON a screen reads.
+//! These shapes are the store and are mapped onto `ride:std-agent/api` for the
+//! gateway and extension modules.
 
 use crate::ride::std_provider::types::Usage;
 use chrono::{DateTime, FixedOffset};
@@ -57,10 +56,7 @@ impl Spent {
     }
 }
 
-/// `$RIDE_HOME/agents/<id>/agent.json`, exactly as it is written. There is no
-/// `parent_id` here: who a sub-agent belongs to is the workspace's
-/// `relations.json`, because that is the file the workspace walks when it
-/// lists a tree, and an agent row is only ever about one agent.
+/// `$RIDE_HOME/agents/<id>/agent.json`, as it is stored on disk.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentRecord {
     pub id: String,
@@ -69,6 +65,8 @@ pub struct AgentRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     pub created_at: DateTime<FixedOffset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
     pub description: Option<String>,
     pub avatar: Option<String>,
     /// The agent whose `media/` directory this agent's files live in: a
@@ -119,6 +117,7 @@ mod tests {
             model: Some("small".into()),
             effort: None,
             created_at: chrono::Utc::now().fixed_offset(),
+            parent_id: None,
             description: None,
             avatar: None,
             media_owner: None,

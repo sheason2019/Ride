@@ -21,13 +21,6 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
     let outcome = match channel {
         // Controlled config API for optional bundles: the core owns `config.json`.
         "ride-std::core::ext-config" => crate::ext_host::ext_config(request).await.map(Some),
-        // A watched sub-agent's task ending: the callback posts the notice back
-        // to the parent that assigned it. A callback answers nobody, so it
-        // writes no response.
-        "ride-std::workspace::sub-agent-finish" => {
-            crate::onion::watch_finish(request.as_slice()).await;
-            return Ok(());
-        }
         // The agent module asking for the provider table this instance owns,
         // before anything pushed one.
         "ride-std::workspace::providers" => {
@@ -38,19 +31,6 @@ pub async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
         // One agent moved: re-read its row into the listing's stream.
         "ride-std::agent::changed" => {
             crate::server::agent_changed(request.as_slice()).await;
-            return Ok(());
-        }
-        // The catalog the agent's loop asks for before a run: the bundles' own
-        // tools, the machine tools, then this module's four.
-        "ride-std::ext::tool-catalog" => {
-            crate::onion::tool_catalog(ctx).await?;
-            return Ok(());
-        }
-        // The turn loop's tool call. The workspace is the last listener on this
-        // channel, so it walks the chain itself and writes its own response; it
-        // is not a frame-in/response-out slice like the rest.
-        "ride-std::ext::tool-execute" => {
-            crate::onion::tool_execute(ctx).await?;
             return Ok(());
         }
         other => return Err(format!("no slice channel `{other}`")),
@@ -75,5 +55,4 @@ pub fn is_slice(name: &str) -> bool {
     name.starts_with("ride-std::core::")
         || name.starts_with("ride-std::workspace::")
         || name.starts_with("ride-std::agent::")
-        || name.starts_with("ride-std::ext::")
 }

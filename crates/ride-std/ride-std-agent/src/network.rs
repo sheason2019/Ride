@@ -182,7 +182,7 @@ pub(crate) async fn call_tool(
                 }
                 Err(err) => answered(format!("the tool's outcome did not parse: {err}")),
             },
-            Ok(None) => answered("the tool chain wrote no response"),
+            Ok(None) => answered(format!("unknown tool: {}", call.name)),
             Err(_) => answered("the tool chain was not reached"),
         },
         Err(_) => answered("the tool request did not encode"),

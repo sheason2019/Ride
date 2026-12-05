@@ -5,9 +5,7 @@ pub use crate::ride::std_persist::types::{
     AgentEvent, ClientReply, ClientRequest, ClientResponse, HomeRequest, HomeResponse, MovedEvent,
     PersistEvent, ServerRead, ServerReply, ServerRequest, ServerResponse, SyncFailedEvent,
 };
-pub use crate::ride::std_workspace::ext::{
-    AgentOpsRequest, AgentOpsResponse, ExtStateRequest, ExtStateResponse,
-};
+pub use crate::ride::std_workspace::ext::{ExtStateRequest, ExtStateResponse};
 
 /// Requests the workspace and agent make of the daemon-side documents.
 pub const SERVER_CHANNEL: &str = "ride-std::persist::server";
@@ -17,8 +15,6 @@ pub const AGENT_EVENT_CHANNEL: &str = "ride-std::agent::event";
 pub const CLIENT_CHANNEL: &str = "ride-std::persist::client";
 /// Controlled extension state channel (owned by `ride-std-persist-server`).
 pub const CORE_EXT_STATE: &str = "ride-std::core::ext-state";
-/// Controlled agent-ops channel (read history pages handled here; profile/post/watch forwarded).
-pub const CORE_AGENT_OPS: &str = "ride-std::core::agent-ops";
 /// What a side is told when a document moved without it writing.
 pub const EVENT_CHANNEL: &str = "ride-std::persist::event";
 /// The reverse lookup the daemon side makes for an agent nobody opened yet:
@@ -190,19 +186,5 @@ mod tests {
             del,
             ExtStateRequest::Delete(ExtStateKey { namespace, .. }) if namespace == "persona"
         ));
-    }
-
-    #[test]
-    fn agent_ops_envelope_distinguishes_history_page_from_profile_ops() {
-        let page: AgentOpsRequest = serde_json::from_value(serde_json::json!({
-            "ReadHistoryPage": { "agent_id": "alice", "before": null, "limit": 20 }
-        }))
-        .expect("page request");
-        assert!(matches!(page, AgentOpsRequest::ReadHistoryPage(_)));
-
-        let profile: AgentOpsRequest =
-            serde_json::from_value(serde_json::json!({ "AgentProfileGet": "alice" }))
-                .expect("profile request");
-        assert!(!matches!(profile, AgentOpsRequest::ReadHistoryPage(_)));
     }
 }

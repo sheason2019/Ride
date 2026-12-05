@@ -1,16 +1,15 @@
 //! Portable Agent bundles: the zip a ride exports and imports whole.
 //!
 //! A bundle is one `manifest.json` plus the owner's `media/` files. What it
-//! carries beyond that is one `AgentRecord` per agent, the parent each one
-//! hangs off (the tree is this instance's `relations.json`, so the bundle
-//! flattens it into the manifest), and each conversation's snapshot bytes.
+//! carries beyond that is one `AgentRecord` per agent, its `parent_id`, and
+//! each conversation's snapshot bytes.
 //!
 //! The snapshots are `ride-std-persist`'s to hand over and to land, and the
 //! media `ride-std-agent`'s: this side reads a snapshot file straight off the
 //! disk and asks each module where its own part belongs, so a conversation of
 //! tens of megabytes is never carried across the bus.
 
-use crate::agent_api::{self, Request};
+use crate::agent_api;
 use crate::doc::error::RideError;
 use crate::doc::status::AgentRecord;
 use crate::server::media::{MAX_MEDIA_BYTES, MAX_VIDEO_BYTES, MediaFile, check_relative};
@@ -80,19 +79,30 @@ pub struct ImportedAgent {
 }
 /// A full Agent bundle: one top-level Agent, every descendant, the conversation
 /// each keeps, and the owner's media.
-pub async fn export_agent(ride: &Ride, agent_id: &str) -> Result<Vec<u8>, RideError> {
+pub async fn export_agent(_ride: &Ride, agent_id: &str) -> Result<Vec<u8>, RideError> {
     let root: AgentRecord = agent_api::record(agent_id).await?;
-    if ride.relations.parent_of(agent_id).await.is_some() {
+    if root.parent_id.is_some() {
         return Err(RideError::Usage {
             usage: "export a top-level Agent".into(),
         });
     }
-    let edges = ride.relations.edges().await;
+    let views = agent_api::list().await?;
+    let mut by_parent: HashMap<String, Vec<AgentRecord>> = HashMap::new();
+    for view in views {
+        let rec = agent_api::agent_record(view.meta);
+        if let Some(parent) = rec.parent_id.clone() {
+            by_parent.entry(parent).or_default().push(rec);
+        }
+    }
     let mut queue = VecDeque::from([root]);
     let mut tree = Vec::new();
     while let Some(record) = queue.pop_front() {
         let view = agent_api::view(&record.id, true).await?;
-        if view.status.is_busy() {
+        if matches!(
+            view.status,
+            crate::ride::std_persist::types::Status::Answering
+                | crate::ride::std_persist::types::Status::Compacting
+        ) {
             return Err(RideError::Usage {
                 usage: "cannot export an Agent while it or a sub-agent is running".into(),
             });
@@ -104,12 +114,10 @@ pub async fn export_agent(ride: &Ride, agent_id: &str) -> Result<Vec<u8>, RideEr
         let bytes = std::fs::read(&path).map_err(|err| {
             RideError::Io(std::io::Error::new(err.kind(), format!("{path}: {err}")))
         })?;
-        let parent_id = edges.get(&record.id).cloned();
-        for (child, parent) in &edges {
-            if parent == &record.id
-                && let Ok(child_row) = agent_api::record(child).await
-            {
-                queue.push_back(child_row);
+        let parent_id = record.parent_id.clone();
+        if let Some(children) = by_parent.remove(&record.id) {
+            for child in children {
+                queue.push_back(child);
             }
         }
         tree.push(BundledAgent {
@@ -225,6 +233,7 @@ async fn import_agent(
         by_id[&old_root].agent.model.as_deref(),
         by_id[&old_root].agent.effort.as_deref(),
         None,
+        None,
         false,
     )
     .await?
@@ -250,6 +259,7 @@ async fn import_agent(
             &record.agent.name,
             record.agent.model.as_deref(),
             record.agent.effort.as_deref(),
+            new_parent.as_deref(),
             Some(&new_root_id),
             true,
         )
@@ -257,13 +267,10 @@ async fn import_agent(
         let child = match created_child {
             Ok(child) => child.meta,
             Err(err) => {
-                cleanup(ride, &created).await;
+                cleanup(&created).await;
                 return Err(err);
             }
         };
-        if let Some(parent) = new_parent.as_deref() {
-            ride.relations.set_parent(&child.id, Some(parent)).await?;
-        }
         remap.insert(old_id.clone(), child.id.clone());
         created.push(child.id.clone());
     }
@@ -276,7 +283,7 @@ async fn import_agent(
         };
         let record = &by_id[old_id];
         if let Err(err) = land_snapshot(new_id, &record.conversation).await {
-            cleanup(ride, &created).await;
+            cleanup(&created).await;
             return Err(err);
         }
     }
@@ -305,12 +312,10 @@ fn bundle_root_name(by_id: &HashMap<String, BundledAgent>, root: &str) -> String
     }
 }
 
-/// Undoes a half-landed import: every agent it created goes, and the edges it
-/// wrote with them.
-async fn cleanup(ride: &Ride, created: &[String]) {
+/// Undoes a half-landed import: every agent it created goes.
+async fn cleanup(created: &[String]) {
     for id in created.iter().rev() {
-        let _ = ride.relations.set_parent(id, None).await;
-        let _ = agent_api::call(&Request::Delete { id: id.clone() }).await;
+        let _ = agent_api::delete(id).await;
     }
 }
 
@@ -341,10 +346,7 @@ async fn land_snapshot(id: &str, conversation: &ConversationBundle) -> Result<()
 /// Every media file `owner` holds, each named in the bundle under `agent/` so
 /// two owners cannot claim one name.
 async fn collect_media(owner: &str) -> Result<Vec<MediaFile>, RideError> {
-    let dir = agent_api::path(&Request::MediaDir {
-        owner: owner.to_string(),
-    })
-    .await?;
+    let dir = agent_api::media_dir(owner).await?;
     let files = crate::server::media::collect_dir(std::path::Path::new(&dir))
         .map_err(|usage| RideError::Usage { usage })?;
     Ok(files
@@ -370,13 +372,7 @@ async fn write_agent_media(
         };
         let relative = path.to_string();
         let bytes_base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-        match agent_api::call(&Request::MediaWrite {
-            owner: owner.to_string(),
-            relative,
-            bytes_base64,
-        })
-        .await
-        {
+        match agent_api::media_write(owner, &relative, bytes_base64).await {
             Ok(_) => copied += 1,
             Err(err) => warnings.push(format!("media `{key}`: {err}")),
         }

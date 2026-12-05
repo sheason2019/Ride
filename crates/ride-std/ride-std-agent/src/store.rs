@@ -94,8 +94,7 @@ impl Store {
     }
 
     /// Where agent `id` keeps its files: one flat directory per agent, however
-    /// deep the family it belongs to runs. Who a sub-agent's parent is lives in
-    /// the workspace's `relations.json`, not in the layout.
+    /// deep the family it belongs to runs.
     pub fn agent(&self, id: &str) -> PathBuf {
         self.agents().join(id)
     }
@@ -224,6 +223,7 @@ pub(crate) fn new_record(
     name: &str,
     model: Option<String>,
     effort: Option<String>,
+    parent_id: Option<String>,
     media_owner: Option<String>,
     subagent: bool,
 ) -> Model {
@@ -233,6 +233,7 @@ pub(crate) fn new_record(
         model,
         effort,
         created_at: Utc::now().fixed_offset(),
+        parent_id,
         description: None,
         avatar: None,
         media_owner,

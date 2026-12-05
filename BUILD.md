@@ -6,7 +6,7 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 
 标「**实测**」的在构建机上真跑过并附耗时/字节数；标「**未实测**」的只经代码审查。
 
-**引擎现在是 9 个模块、7 个 wasm，不是一个。** `crates/ride-std/bundle.json` 声明哪些模块（含派发的
+**引擎现在是 10 个模块、8 个 wasm，不是一个。** `crates/ride-std/bundle.json` 声明哪些模块（含派发的
 server 与 client 两个独立模块，共用一个 wasm）、各自哪个文件；下面所有命令都按那个声明来。
 
 ---
@@ -16,10 +16,10 @@ server 与 client 两个独立模块，共用一个 wasm）、各自哪个文件
 ```
 ① cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
        -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-       --target wasm32-wasip2
-        →  target/wasm32-wasip2/release/ride_std_{agent,instructions,provider,workspace,client,persist}.wasm
+       -p ride-std-subagents --target wasm32-wasip2
+        →  target/wasm32-wasip2/release/ride_std_{agent,instructions,provider,workspace,client,dispatch,persist,subagents}.wasm
            开发/测试不安装：把 bundle.json 拷进同一个目录，RIDE_BUNDLE_DIR 指向它（§3）
-        ↓   把 bundle.json + 7 个 wasm 安装到目标 home 的 bundles/ride-std/
+        ↓   把 bundle.json + 8 个 wasm 安装到目标 home 的 bundles/ride-std/
 ② cargo build -p ride-cli          →  target/<profile>/ride      TUI
    flutter build apk               →  app-*-<profile>.apk         手机端
 ```
@@ -54,7 +54,7 @@ shell 首次启动时也会把打包好的 bundle 预置进去。
 ```sh
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    --target wasm32-wasip2
+    -p ride-std-subagents --target wasm32-wasip2
 cp crates/ride-std/bundle.json target/wasm32-wasip2/release/
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 #   增量 11.57s（原先五个 crate 都已编过一遍后）→ 七个文件，字节数见 §7
@@ -85,7 +85,7 @@ export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 # ① 九个模块、七个 wasm（一条命令，七个 -p；顺序无关，cargo 自己排）
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    --target wasm32-wasip2
+    -p ride-std-subagents --target wasm32-wasip2
 #   冷 ~40s / 增量 11.57s（原先五个）→ target/wasm32-wasip2/release/ 下七个 .wasm（§7 有字节数）
 cp crates/ride-std/bundle.json target/wasm32-wasip2/release/
 
@@ -111,7 +111,7 @@ flutter build apk --release --target-platform android-arm64,android-arm --split-
 ```bash
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    --target wasm32-wasip2
+    -p ride-std-subagents --target wasm32-wasip2
 cp crates/ride-std/bundle.json target/wasm32-wasip2/release/
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 cargo build --release -p ride-cli
@@ -138,7 +138,7 @@ macOS 特有陷阱（**均实测**）：
 # ① 九个模块、七个 wasm
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider `
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist `
-    --target wasm32-wasip2
+    -p ride-std-subagents --target wasm32-wasip2
 Copy-Item crates\ride-std\bundle.json target\wasm32-wasip2\release\
 
 # ② TUI（产物名是 ride.exe）

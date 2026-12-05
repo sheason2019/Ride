@@ -397,7 +397,6 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         "ride-std::agent::changed",
         "ride-std::workspace::providers",
         "ride-std::core::ext-config",
-        "ride-std::ext::tool-execute",
     ] {
         assert!(
             manifest.listens.iter().any(|route| route == channel),
@@ -413,6 +412,9 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         "ride-std::core::tool-result",
         "ride-std::core::ext-state",
         "ride-std::core::agent-ops",
+        "ride-std::workspace::sub-agent-finish",
+        "ride-std::ext::tool-catalog",
+        "ride-std::ext::tool-execute",
     ] {
         assert!(
             !manifest.listens.iter().any(|route| route == stale),
@@ -466,6 +468,50 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         "the agent module no longer listens on ride-std::persist::event: {:?}",
         agent_manifest.listens
     );
+    let subagents_wasm_path = wasm_engine::engine_dir().join("ride_std_subagents.wasm");
+    let subagents_wasm_bytes = std::fs::read(&subagents_wasm_path)
+        .expect("ride_std_subagents.wasm beside the bundle.json RIDE_BUNDLE_DIR names");
+    let subagents_module_manifest = bundle
+        .modules
+        .iter()
+        .find(|module| {
+            module.target == ride_kernel::ModuleTarget::Kernel
+                && module.name == "ride-std-subagents"
+        })
+        .expect("the kernel ride-std-subagents module")
+        .clone();
+    let subagents_context = ride_kernel::BundleContext::new(
+        bundle.name.clone(),
+        ride_kernel::RidePaths::new(home.path()).bundle_sandbox(&bundle.name),
+        bundle.permissions.clone(),
+    );
+    let subagents_module = runtime
+        .prepare_module(
+            subagents_module_manifest,
+            subagents_context,
+            &subagents_wasm_bytes,
+        )
+        .expect("ride-kernel lifts and compiles ride_std_subagents.wasm");
+    let subagents_manifest = ride_kernel::BusModule::manifest(&subagents_module);
+    assert_eq!(subagents_manifest.name, "ride-std-subagents");
+    assert_eq!(
+        subagents_manifest.phase,
+        ride_kernel::ModulePhase::Extension
+    );
+    for channel in [
+        "ride-std::ext::tool-catalog",
+        "ride-std::ext::tool-execute",
+        "ride-std::subagents::finish",
+    ] {
+        assert!(
+            subagents_manifest
+                .listens
+                .iter()
+                .any(|route| route == channel),
+            "the subagents module listens on {channel}: {:?}",
+            subagents_manifest.listens
+        );
+    }
     let instructions_module_manifest = bundle
         .modules
         .iter()

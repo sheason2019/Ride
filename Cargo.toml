@@ -10,6 +10,7 @@ members = [
     "crates/ride-std/ride-std-client",
     "crates/ride-std/ride-std-dispatch",
     "crates/ride-std/ride-std-persist",
+    "crates/ride-std/ride-std-subagents",
     "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-flutter/rust",

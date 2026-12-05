@@ -8,9 +8,7 @@ use crate::channels::{
     AgentEvent, ExtStateRequest, HomeRequest, HomeResponse, ServerRead, ServerReply, ServerRequest,
 };
 use crate::persist::PersistPolicy;
-use crate::ride::std_provider::types::{ContentBlock, Prompt as CorePrompt, Usage};
 use crate::store::{DocTable, HeldDoc};
-use crate::types::state_name;
 use crate::wire::Failure;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
@@ -173,75 +171,6 @@ async fn read_one(read: ServerRead) -> Result<ServerReply, Failure> {
     })
 }
 
-pub(crate) async fn read_history_page(
-    agent_id: &str,
-    before: Option<&str>,
-    limit: u32,
-) -> Result<Vec<crate::types::Record>, Failure> {
-    ensure_open(agent_id)
-        .await?
-        .conversation
-        .read(|d| d.page(before, limit))
-        .map_err(|err| Failure::new("unknown_record", err))
-}
-
-#[derive(serde::Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum AuditBody<'a> {
-    Provider(&'a CorePrompt),
-    Compaction {
-        content: &'a [ContentBlock],
-        #[serde(skip_serializing_if = "Option::is_none")]
-        kept_from: Option<&'a str>,
-    },
-    Notice(AuditNotice<'a>),
-}
-
-#[derive(serde::Serialize)]
-#[serde(tag = "notice", rename_all = "snake_case")]
-pub(crate) enum AuditNotice<'a> {
-    Interrupted,
-    Failed { message: &'a str },
-}
-
-#[derive(serde::Serialize)]
-pub(crate) struct AuditEntry<'a> {
-    pub id: &'a str,
-    pub at: &'a str,
-    pub body: AuditBody<'a>,
-    pub usage: Option<Usage>,
-    pub state: &'static str,
-    pub thinking_started_at: Option<&'a str>,
-    pub thinking_ended_at: Option<&'a str>,
-}
-
-/// Converts a stored conversation record into the `Entry` wire shape expected by
-/// extensions calling `ReadHistoryPage`.
-pub(crate) fn audit_entry(record: &crate::types::Record) -> AuditEntry<'_> {
-    let body = match &record.prompt {
-        crate::types::Prompt::Provider(p) => AuditBody::Provider(p),
-        crate::types::Prompt::Compaction(c) => AuditBody::Compaction {
-            content: &c.content,
-            kept_from: c.kept_from.as_deref(),
-        },
-        crate::types::Prompt::Notice(crate::types::Notice::Interrupted) => {
-            AuditBody::Notice(AuditNotice::Interrupted)
-        }
-        crate::types::Prompt::Notice(crate::types::Notice::Failed(message)) => {
-            AuditBody::Notice(AuditNotice::Failed { message })
-        }
-    };
-    AuditEntry {
-        id: &record.id,
-        at: &record.created_at,
-        body,
-        usage: record.usage(),
-        state: state_name(record.state),
-        thinking_started_at: record.thinking_started_at.as_deref(),
-        thinking_ended_at: record.thinking_ended_at.as_deref(),
-    }
-}
-
 pub(crate) async fn ext_state(request: ExtStateRequest) -> Result<Option<String>, Failure> {
     match request {
         ExtStateRequest::Get(key) => {
@@ -310,40 +239,4 @@ pub(crate) async fn open_agent_events(agent_id: &str, peer: &str, query: String)
 
 pub(crate) async fn goodbye_peer(peer: &str) {
     stream::goodbye(peer).await;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ride::std_provider::types::{ContentBlock, Prompt as CorePrompt, Role};
-    use crate::types::{Prompt, Record, State};
-
-    #[test]
-    fn audit_entry_matches_workspace_entry_wire_shape() {
-        let record = Record {
-            id: uuid::Uuid::from_u128(1).to_string(),
-            parent_id: Some(uuid::Uuid::from_u128(0).to_string()),
-            created_at: chrono::Utc::now().to_rfc3339(),
-            prompt: Prompt::Provider(CorePrompt {
-                role: Role::User,
-                content: vec![ContentBlock::Text("hello".into())],
-                extra_json: None,
-            }),
-            input_tokens: Some(7),
-            output_tokens: Some(3),
-            cache_read_tokens: None,
-            cache_write_tokens: Some(1),
-            state: State::Done,
-            thinking_started_at: None,
-            thinking_ended_at: None,
-        };
-        let value = serde_json::to_value(audit_entry(&record)).expect("entry serializes");
-        assert_eq!(value["body"]["kind"], "provider");
-        assert_eq!(value["usage"]["input_tokens"], 7);
-        assert_eq!(value["usage"]["cache_write_tokens"], 1);
-        assert_eq!(value["state"], "done");
-        assert!(value.get("parent_id").is_none());
-        assert!(value.get("prompt").is_none());
-        assert!(value.get("created_at").is_none());
-    }
 }

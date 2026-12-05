@@ -1,0 +1,273 @@
+package ride:std-persist@0.1.0;
+
+/// Wire and stored shapes shared between `ride-std-persist` and the core
+/// modules that speak to it over the bus (`ride-std-agent`,
+/// `ride-std-client`, `ride-std-workspace`). Type-only — no functions, no
+/// resources — so importing it generates Rust structs with no component import.
+interface types {
+    use ride:std-provider/types@0.1.0.{content-block, prompt as core-prompt, prompt-delta, role};
+
+    enum state {
+        done,
+        writing,
+        cut,
+    }
+
+    record compaction {
+        content: list<content-block>,
+        kept-from: option<string>,
+    }
+
+    variant notice {
+        interrupted,
+        failed(string),
+    }
+
+    variant prompt {
+        provider(core-prompt),
+        compaction(compaction),
+        notice(notice),
+    }
+
+    record record-entry {
+        id: string,
+        parent-id: option<string>,
+        created-at: string,
+        prompt: prompt,
+        input-tokens: option<u32>,
+        output-tokens: option<u32>,
+        cache-read-tokens: option<u32>,
+        cache-write-tokens: option<u32>,
+        state: state,
+        thinking-started-at: option<string>,
+        thinking-ended-at: option<string>,
+    }
+
+    record inbox-entry {
+        id: string,
+        role: role,
+        content: list<content-block>,
+        sent-at: string,
+        extra-json: option<string>,
+        taken: option<string>,
+        notification: bool,
+    }
+
+    variant status {
+        idle,
+        answering,
+        compacting,
+        interrupted,
+        failed(string),
+    }
+
+    record spent {
+        input-tokens: option<u64>,
+        output-tokens: option<u64>,
+        cache-read-tokens: option<u64>,
+        cache-write-tokens: option<u64>,
+    }
+
+    record failure {
+        code: string,
+        message: string,
+        status: option<u16>,
+        detail: option<string>,
+    }
+
+    record home-request {
+        agent-id: string,
+    }
+
+    record home-reply {
+        home: option<string>,
+    }
+
+    record open-request {
+        agent-id: string,
+        home: string,
+        clear-writing: bool,
+    }
+
+    record record-recovery-request {
+        agent-id: string,
+        now-secs: s64,
+    }
+
+    record import-snapshot-request {
+        home: string,
+        path: string,
+    }
+
+    record page-read {
+        agent-id: string,
+        before: option<string>,
+        limit: u32,
+    }
+
+    record record-by-id-read {
+        agent-id: string,
+        id: string,
+    }
+
+    record search-read {
+        agent-id: string,
+        query: string,
+        limit: u32,
+    }
+
+    record record-at-read {
+        agent-id: string,
+        at: u64,
+    }
+
+    variant server-read {
+        context(string),
+        page(page-read),
+        record-by-id(record-by-id-read),
+        search(search-read),
+        record-at(record-at-read),
+        row-count(string),
+        last-created-at(string),
+        spent(string),
+        state(string),
+        inbox(string),
+    }
+
+    variant server-request {
+        open(open-request),
+        close(string),
+        flush(string),
+        needs-recovery(string),
+        record-recovery(record-recovery-request),
+        read(server-read),
+        snapshot-file(string),
+        import-snapshot(import-snapshot-request),
+    }
+
+    record server-reply {
+        records: option<list<record-entry>>,
+        entry: option<record-entry>,
+        count: option<u64>,
+        at: option<string>,
+        spent: option<spent>,
+        status: option<status>,
+        inbox: option<list<inbox-entry>>,
+        path: option<string>,
+        accepted: option<bool>,
+    }
+
+    record record-event {
+        agent-id: string,
+        entry: record-entry,
+    }
+
+    record draft-delta-event {
+        agent-id: string,
+        delta: prompt-delta,
+    }
+
+    record tool-output-event {
+        agent-id: string,
+        call-id: string,
+        chunk: string,
+    }
+
+    record thinking-marked-event {
+        agent-id: string,
+        started-at: option<string>,
+        ended-at: option<string>,
+    }
+
+    record status-changed-event {
+        agent-id: string,
+        status: status,
+    }
+
+    record config-changed-event {
+        agent-id: string,
+        model: option<string>,
+        effort: option<string>,
+    }
+
+    record inbox-queued-event {
+        agent-id: string,
+        entry: inbox-entry,
+    }
+
+    record inbox-removed-event {
+        agent-id: string,
+        id: string,
+    }
+
+    variant agent-event {
+        entry-appended(record-event),
+        entry-rewritten(record-event),
+        draft-delta(draft-delta-event),
+        tool-output(tool-output-event),
+        thinking-marked(thinking-marked-event),
+        draft-ended(string),
+        status-changed(status-changed-event),
+        config-changed(config-changed-event),
+        inbox-queued(inbox-queued-event),
+        inbox-removed(inbox-removed-event),
+        recovery-reset(string),
+    }
+
+    record rows-request {
+        agent-id: string,
+        index: u64,
+    }
+
+    variant client-request {
+        init(string),
+        select(string),
+        unselect,
+        rows(rows-request),
+        snapshot(string),
+        forget(string),
+    }
+
+    record client-reply {
+        entry: option<record-entry>,
+        results: option<list<record-entry>>,
+        row-count: option<u64>,
+        doc-id: option<u64>,
+        inbox: option<list<inbox-entry>>,
+        status: option<status>,
+        stamp: option<string>,
+    }
+
+    record moved-event {
+        agent-id: string,
+        whole: bool,
+        listing: option<u64>,
+        changed: list<u64>,
+        live-stamp: string,
+    }
+
+    record sync-failed-event {
+        agent-id: string,
+        failure: failure,
+    }
+
+    variant persist-event {
+        moved(moved-event),
+        sync-failed(sync-failed-event),
+    }
+
+    variant server-response {
+        ok(server-reply),
+        err(failure),
+    }
+
+    variant client-response {
+        ok(client-reply),
+        err(failure),
+    }
+
+    variant home-response {
+        ok(home-reply),
+        err(failure),
+    }
+}

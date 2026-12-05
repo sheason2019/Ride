@@ -10,7 +10,7 @@ pub mod error;
 pub mod status;
 pub mod wire;
 
-pub use crate::doc::status::{Spent, Status};
+pub use crate::doc::status::Status;
 
 /// The extra metadata a record carries: one extension namespace's value, or a
 /// sender's line.

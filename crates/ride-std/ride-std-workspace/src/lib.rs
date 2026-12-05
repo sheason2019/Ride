@@ -2,12 +2,12 @@
 //! agents.
 //!
 //! What it keeps is the part that is about the *ride* rather than about one
-//! agent: `config.json` (providers, models, extension namespaces), the tree of
-//! who delegated to whom (`relations.json`), and the HTTP/WebSocket/RPC
-//! gateway a shell talks to. What it does not keep is any agent's row, media or
-//! conversation — the rows and media are `ride-std-agent`'s, asked for over
-//! `ride-std::agent::api`, and a conversation is `ride-std-persist`'s, asked for
-//! over `ride-std::persist::server`.
+//! agent: `config.json` (providers, models, extension namespaces) and the
+//! HTTP/WebSocket/RPC gateway a shell talks to. What it does not keep is any
+//! agent's row, parent link, media or conversation — the rows, family links,
+//! and media are `ride-std-agent`'s, asked for over `ride-std::agent::api`, and
+//! a conversation is `ride-std-persist`'s, asked for over
+//! `ride-std::persist::server`.
 //!
 //! Channels, all declared in this bundle's `listens`:
 //!
@@ -18,13 +18,7 @@
 //!   pushed to the listing's screens;
 //! * `ride-std::workspace::providers` — the agent module asking for the provider
 //!   table this instance owns;
-//! * `ride-std::workspace::sub-agent-finish` — a watched sub-agent's task
-//!   ending, posted back to the parent that assigned it;
-//! * `ride-std::ext::tool-execute` — the last listener of the tool chain, which
-//!   runs the workspace's own tools (`sub_agent`, `sub_agents`, `audit`,
-//!   `report`) and answers anything else with the unknown-tool fallback;
-//! * the controlled host APIs (`ride-std::core::ext-state`, `ext-config`,
-//!   `agent-ops`) — what optional bundles ask the core over the bus.
+//! * `ride-std::core::ext-config` — controlled config API for optional bundles.
 
 mod agent_api;
 mod channel_dispatch;
@@ -33,9 +27,7 @@ mod doc;
 mod ext_host;
 mod lifecycle;
 mod network;
-mod onion;
 mod persist_api;
-mod relations;
 mod server;
 mod workspace;
 

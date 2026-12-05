@@ -1,12 +1,7 @@
 //! `audit`: read an agent's raw conversation — its records, not a summary.
-//!
-//! The records are the persistence module's; this tool asks the documents
-//! themselves for a page, a record or a search, so an agent nobody has running
-//! is just as auditable as one mid-turn.
 
 use super::display;
-use crate::doc::error::RideError;
-use crate::persist_api;
+use crate::api;
 use crate::ride::std_persist::types::{Prompt, RecordEntry, State};
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayStyle, ToolResultBlock, ToolSpec};
 use schemars::JsonSchema;
@@ -80,7 +75,6 @@ pub(super) fn spec() -> ToolSpec {
 pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, String> {
     let input: AuditInput = serde_json::from_str(arguments_json)
         .map_err(|err| format!("invalid audit arguments: {err}"))?;
-    let ride = crate::server::workspace().map_err(|err| err.message)?;
     let target = match input
         .agent
         .as_deref()
@@ -88,9 +82,8 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
         .filter(|s| !s.is_empty())
     {
         None => agent_id.to_string(),
-        Some(name) => crate::agent_api::descendants(&ride, agent_id)
-            .await
-            .map_err(|err| err.to_string())?
+        Some(name) => api::descendants(agent_id)
+            .await?
             .into_iter()
             .find(|row| row.name == name)
             .map(|row| row.agent_id)
@@ -106,9 +99,7 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
                         .map_err(|_| "before must be a record id".to_string())
                 })
                 .transpose()?;
-            let rows = persist_api::history_page(&target, before, limit)
-                .await
-                .map_err(|err| err.to_string())?;
+            let rows = api::history_page(&target, before, limit).await?;
             let more = rows.len() == limit as usize;
             let entries: Vec<Value> = rows.iter().rev().map(listed).collect();
             Ok(json!({ "records": entries, "more": more }))
@@ -116,13 +107,7 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
         AuditAction::Read => {
             let record = input.record.as_deref().ok_or("read needs a record UUID")?;
             let id = record.parse().map_err(|_| "bad id".to_string())?;
-            let entry =
-                persist_api::history_record(&target, id)
-                    .await
-                    .map_err(|err| match err {
-                        RideError::Agent { .. } => "record not found".to_string(),
-                        other => other.to_string(),
-                    })?;
+            let entry = api::history_record(&target, id).await?;
             let text = kept(&entry);
             let offset = input.offset.unwrap_or(0);
             let max = input.max_chars.unwrap_or(4000).min(8000);
@@ -144,16 +129,13 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
                 .filter(|q| !q.is_empty())
                 .ok_or("search needs a query")?;
             let limit = input.limit.unwrap_or(SEARCH_HITS).clamp(1, 100);
-            let entries = persist_api::search_history(&target, query, limit)
-                .await
-                .map_err(|err| err.to_string())?;
+            let entries = api::search_history(&target, query, limit).await?;
             let total = entries.len();
             Ok(json!({ "query": query, "total": total, "hits": entries }))
         }
     }
 }
 
-/// The whole row as JSON text (`read` and fallback preview).
 fn kept(record: &RecordEntry) -> String {
     serde_json::to_string(record).unwrap_or_default()
 }
@@ -185,8 +167,6 @@ fn listed(record: &RecordEntry) -> Value {
     })
 }
 
-/// Prose extracted directly from a typed `RecordEntry`, falling back to its
-/// full JSON when no prose blocks are present.
 fn said(record: &RecordEntry) -> String {
     let text = match &record.prompt {
         Prompt::Provider(p) => p
@@ -256,9 +236,6 @@ mod tests {
         }
     }
 
-    /// The preview is the row's prose, decoded through the `ContentBlock` the
-    /// wire actually carries. A hand-written field guess would silently print
-    /// the whole JSON instead.
     #[test]
     fn a_listed_row_previews_its_text() {
         let entry = row(prompt(Role::User, vec![ContentBlock::Text("hello".into())]));
@@ -267,8 +244,6 @@ mod tests {
         assert_eq!(listed["state"], json!("done"));
     }
 
-    /// A tool result's own text blocks read as prose too: that is what an
-    /// `audit` of a running turn is looking for.
     #[test]
     fn a_tool_result_previews_the_output_it_kept() {
         let entry = row(prompt(
@@ -288,7 +263,6 @@ mod tests {
         assert_eq!(listed["preview"], json!("half the output"));
     }
 
-    /// A row with no prose prints as its whole JSON rather than as nothing.
     #[test]
     fn a_row_without_text_previews_its_json() {
         let entry = row(prompt(Role::Assistant, Vec::new()));

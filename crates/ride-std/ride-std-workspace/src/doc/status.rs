@@ -1,10 +1,9 @@
 //! Agent status, token spend, the listing records served by the gateway, and
 //! the model entries its config resolves to.
 //!
-//! The row itself is `ride-std-agent`'s; what is here is the shape the HTTP
-//! contract speaks. `parent_id` is filled from `relations.json` and `window`
-//! from this instance's config, because those two are the workspace's facts —
-//! an agent knows neither.
+//! The row itself is `ride-std-agent`'s (`ride:std-agent/api`); what is here is
+//! the HTTP/bundle wire shape (`snake_case` status, flat record + `window` from
+//! this instance's config).
 
 use crate::doc::config::RideConfig;
 use crate::ride::std_provider::types::Usage;
@@ -19,12 +18,6 @@ pub enum Status {
     Compacting,
     Interrupted,
     Failed(String),
-}
-
-impl Status {
-    pub fn is_busy(&self) -> bool {
-        matches!(self, Status::Answering | Status::Compacting)
-    }
 }
 
 pub use crate::ride::std_persist::types::Spent;
@@ -46,8 +39,7 @@ impl Default for Spent {
     }
 }
 
-/// One agent's row, exactly as `/api/agents` serves it. Every field the agent
-/// module writes is here verbatim; `parent_id` is the one this instance adds.
+/// One agent's row, as `/api/agents` and portable bundles serve it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentRecord {
     pub id: String,
@@ -66,11 +58,8 @@ pub struct AgentRecord {
     pub last_active_at: Option<String>,
 }
 
-/// One agent as the listing serves it: the row the agent module wrote, the two
-/// facts this instance adds (`parent_id`, `window`), and how the run stands.
-///
-/// It is built by flattening what `ride-std::agent::api` answered, so there is
-/// no second struct to keep in step with the row.
+/// One agent as the listing serves it: the row (`parent_id` included) plus
+/// `window` from this config and how the run stands.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename = "AgentInfo")]
 pub struct AgentInfo {

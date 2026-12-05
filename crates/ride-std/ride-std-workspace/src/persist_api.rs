@@ -1,16 +1,14 @@
-//! The channels this module asks `ride-std-persist` on directly: one agent's
-//! conversation and the snapshot file a bundle packs and lands, spoken over
-//! the WIT-defined `ride:std-persist/types` contract.
+//! The channels this module asks `ride-std-persist` on directly: the snapshot
+//! file a portable bundle packs and lands, spoken over `ride:std-persist/types`.
 
 use crate::doc::error::RideError;
 use crate::network;
 use crate::ride::std_persist::types::{
-    Failure, HomeRequest, HomeResponse, ImportSnapshotRequest, PageRead, RecordByIdRead,
-    RecordEntry, SearchRead, ServerRead, ServerReply, ServerRequest, ServerResponse,
+    Failure, HomeRequest, HomeResponse, ImportSnapshotRequest, ServerReply, ServerRequest,
+    ServerResponse,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use uuid::Uuid;
 
 const SERVER: &str = "ride-std::persist::server";
 const AGENT_HOME: &str = "ride-std::persist::agent-home";
@@ -41,54 +39,6 @@ fn refused(failure: Failure) -> RideError {
         _ => 500,
     });
     RideError::agent(failure.code, failure.message, status)
-}
-
-pub(crate) async fn history_page(
-    agent_id: &str,
-    before: Option<Uuid>,
-    limit: u32,
-) -> Result<Vec<RecordEntry>, RideError> {
-    let reply = call_server(&ServerRequest::Read(ServerRead::Page(PageRead {
-        agent_id: agent_id.to_string(),
-        before: before.map(|id| id.to_string()),
-        limit,
-    })))
-    .await?;
-    Ok(reply.records.unwrap_or_default())
-}
-
-pub(crate) async fn history_record(
-    agent_id: &str,
-    record_id: Uuid,
-) -> Result<RecordEntry, RideError> {
-    let reply = call_server(&ServerRequest::Read(ServerRead::RecordById(
-        RecordByIdRead {
-            agent_id: agent_id.to_string(),
-            id: record_id.to_string(),
-        },
-    )))
-    .await?;
-    reply.entry.ok_or_else(|| {
-        RideError::agent(
-            "unknown_record",
-            format!("record `{record_id}` was not found"),
-            404,
-        )
-    })
-}
-
-pub(crate) async fn search_history(
-    agent_id: &str,
-    query: &str,
-    limit: u32,
-) -> Result<Vec<RecordEntry>, RideError> {
-    let reply = call_server(&ServerRequest::Read(ServerRead::Search(SearchRead {
-        agent_id: agent_id.to_string(),
-        query: query.to_string(),
-        limit,
-    })))
-    .await?;
-    Ok(reply.records.unwrap_or_default())
 }
 
 pub(crate) async fn snapshot_file(agent_id: &str) -> Result<String, RideError> {

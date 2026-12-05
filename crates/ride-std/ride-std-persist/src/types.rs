@@ -2,7 +2,7 @@
 //! from `ride:std-persist/types` plus row move descriptors.
 
 pub use crate::ride::std_persist::types::{
-    InboxEntry, Notice, Prompt, RecordEntry as Record, Spent, State, Status,
+    InboxEntry, Prompt, RecordEntry as Record, Spent, State, Status,
 };
 use crate::ride::std_provider::types::{ContentBlock, Usage};
 
@@ -41,14 +41,6 @@ pub fn status_name(status: &Status) -> &'static str {
         Status::Answering => "answering",
         Status::Compacting => "compacting",
         Status::Interrupted | Status::Failed(_) => "interrupted",
-    }
-}
-
-pub fn state_name(state: State) -> &'static str {
-    match state {
-        State::Done => "done",
-        State::Writing => "writing",
-        State::Cut => "cut",
     }
 }
 

@@ -64,10 +64,8 @@ impl exports::ride::kernel::ride_network_guest::Guest for AgentComponent {
                 Ok(())
             }
             api::CORE_AGENT_OPS => {
-                match api::handle_agent_ops(&request).await? {
-                    Some(answer) => ctx.set_value(RESPONSE, answer.as_slice()),
-                    None => ctx.next().await?,
-                }
+                let answer = api::handle_agent_ops(&request).await?;
+                ctx.set_value(RESPONSE, answer.as_slice());
                 Ok(())
             }
             persist::HOME_CHANNEL => {

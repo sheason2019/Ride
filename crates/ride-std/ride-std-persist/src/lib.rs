@@ -109,29 +109,6 @@ async fn route(
             ctx.set_value("response", bytes.as_slice());
             Ok(())
         }
-        channels::CORE_AGENT_OPS => {
-            let request: channels::AgentOpsRequest =
-                serde_json::from_str(&frame).map_err(|err| err.to_string())?;
-            let channels::AgentOpsRequest::ReadHistoryPage(op) = request else {
-                ctx.next().await?;
-                return Ok(());
-            };
-            let before = op.before.as_deref();
-            if let Some(id) = before
-                && id.parse::<uuid::Uuid>().is_err()
-            {
-                return Err("before must be a record id".to_string());
-            }
-            let records = server::read_history_page(&op.agent_id, before, op.limit)
-                .await
-                .map_err(|err| err.message)?;
-            let entries: Vec<_> = records.iter().map(server::audit_entry).collect();
-            let value_json = Some(serde_json::to_string(&entries).map_err(|err| err.to_string())?);
-            let bytes = serde_json::to_vec(&channels::AgentOpsResponse { value_json })
-                .map_err(|err| err.to_string())?;
-            ctx.set_value("response", bytes.as_slice());
-            Ok(())
-        }
         channels::AGENT_EVENTS => {
             agent_events(&peer, &frame).await;
             Ok(())

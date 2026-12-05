@@ -1,11 +1,6 @@
 //! The agents one ride holds: one flat `agents/<id>/` directory each, its row
 //! in `agent.json`, its conversation beside it, and each one's
 //! [`AgentRuntime`].
-//!
-//! Who a sub-agent's parent is is not here: `relations.json` is the
-//! workspace's, because that file is the tree the workspace walks when it
-//! answers a listing. This module knows every agent by id, runs them, and never
-//! asks which one belongs to which.
 
 use crate::config::Settings;
 use crate::doc::AgentRecord;
@@ -210,6 +205,7 @@ impl Agents {
             name,
             model.map(str::to_string),
             effort.map(|effort| crate::config::effort_name(effort).to_string()),
+            ask.parent_id.map(str::to_string),
             ask.media_owner.map(str::to_string),
             ask.subagent,
         );
@@ -252,6 +248,42 @@ impl Agents {
             openings.remove(id);
         }
         Ok(())
+    }
+
+    /// Deletes `id` and every descendant hanging off it (leaves first, `id`
+    /// last), returning all deleted ids.
+    pub async fn delete_subtree(&self, id: &str) -> Result<Vec<String>, StoreError> {
+        let rows = self.rows().await?;
+        let mut by_parent: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for row in rows {
+            if let Some(parent) = row.parent_id {
+                by_parent.entry(parent).or_default().push(row.id);
+            }
+        }
+        let mut taken = Vec::new();
+        let mut seen = std::collections::HashSet::from([id.to_string()]);
+        let mut frontier = vec![id.to_string()];
+        while let Some(parent) = frontier.pop() {
+            if let Some(children) = by_parent.get(&parent) {
+                for child in children {
+                    if seen.insert(child.clone()) {
+                        taken.push(child.clone());
+                        frontier.push(child.clone());
+                    }
+                }
+            }
+        }
+        taken.reverse();
+        taken.push(id.to_string());
+        for member in &taken {
+            match self.delete(member).await {
+                Err(StoreError::UnknownAgent { .. }) => continue,
+                Err(err) => return Err(err),
+                Ok(()) => {}
+            }
+        }
+        Ok(taken)
     }
 
     /// What one agent looks like to a listing: its live runtime's answer when
@@ -448,13 +480,13 @@ async fn report_finish(
         Ok(Ending::Interrupted) => "interrupted",
         Ok(Ending::Failed(_)) | Err(_) => "failed",
     };
-    let frame = serde_json::json!({
-        "agent_id": agent_id,
-        "item_id": item_id,
-        "status": status,
-        "answer": answer,
-        "error": error,
-    });
+    let frame = crate::ride::std_agent::api::TaskFinishEvent {
+        agent_id: agent_id.to_string(),
+        item_id: item_id.to_string(),
+        status: status.to_string(),
+        answer,
+        error,
+    };
     if let Ok(frame) = serde_json::to_vec(&frame) {
         crate::network::callback(sink, &frame).await;
     }
@@ -465,6 +497,7 @@ pub struct CreateAgent<'a> {
     pub name: &'a str,
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
+    pub parent_id: Option<&'a str>,
     pub media_owner: Option<&'a str>,
     pub subagent: bool,
 }

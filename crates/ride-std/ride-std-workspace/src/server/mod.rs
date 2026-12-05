@@ -37,9 +37,9 @@ pub(crate) fn workspace() -> Result<Arc<Ride>, Failure> {
 /// cold boot: the `providers` object out of `config.json`.
 pub(crate) async fn answer_providers() -> Result<Vec<u8>, String> {
     let config = crate::config_fs::load_config()?;
-    let providers = serde_json::to_value(&config.providers).map_err(|err| err.to_string())?;
+    let providers_json = serde_json::to_string(&config.providers).map_err(|err| err.to_string())?;
     serde_json::to_vec(&crate::agent_api::ProvidersResponse {
-        providers: Some(providers),
+        providers_json: Some(providers_json),
     })
     .map_err(|err| err.to_string())
 }
@@ -68,11 +68,7 @@ pub async fn open_workspace() -> Result<(), Failure> {
     );
     crate::config_fs::set_config_home(home);
     let config = crate::config_fs::load_config().map_err(|err| Failure::new("internal", err))?;
-    let root = std::path::PathBuf::from("/bundle");
-    std::fs::create_dir_all(&root).map_err(|e| Failure::new("internal", e.to_string()))?;
-
-    let workspace =
-        Ride::open(&root, config).map_err(|e| Failure::new("internal", e.to_string()))?;
+    let workspace = Ride::open(config);
     *STATE.write().unwrap_or_else(|e| e.into_inner()) = Some(workspace);
     Ok(())
 }
@@ -203,7 +199,7 @@ async fn dispatch_http(req: &HttpRequest) -> ServerResponse {
                     match method {
                         "GET" => agents::handle_get_agent(ws, &id).await,
                         "PATCH" => agents::handle_patch_agent(ws, &id, &body).await,
-                        "DELETE" => agents::handle_delete_agent(ws, &id).await,
+                        "DELETE" => agents::handle_delete_agent(&id).await,
                         _ => return ServerResponse::text(405, "method not allowed"),
                     }
                 } else {

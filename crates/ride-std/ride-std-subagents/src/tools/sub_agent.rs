@@ -1,12 +1,7 @@
-//! `sub_agent`: work handed to a sub-agent of the caller's own. The call
-//! returns at once with the task id; the task's ending is watched through the
-//! agent module and posted back to the parent that assigned it.
-//!
-//! Who the children are is the workspace's `relations.json`; who the agents are
-//! and what they run is `ride-std-agent`'s. This tool asks both.
+//! `sub_agent`: work handed to a sub-agent of the caller's own.
 
 use super::display;
-use crate::agent_api;
+use crate::api;
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayStyle, ToolSpec};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -44,10 +39,6 @@ pub(super) fn spec() -> ToolSpec {
     }
 }
 
-fn fail(err: impl std::fmt::Display) -> String {
-    err.to_string()
-}
-
 pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, String> {
     let input: SubAgentInput = serde_json::from_str(arguments_json)
         .map_err(|err| format!("invalid sub_agent arguments: {err}"))?;
@@ -59,60 +50,39 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
     if prompt.is_empty() {
         return Err("the sub-agent needs a task".into());
     }
-    let ride = crate::server::workspace().map_err(|err| err.message)?;
-    let owner = agent_api::record(agent_id).await.map_err(fail)?;
-    let owner_name = owner.name;
+    let owner = api::view(agent_id).await?.meta;
 
-    // Reuse a sub-agent of the same name when it is already ours; never take
-    // over somebody else's agent. The tree is the workspace's, so the walk is
-    // here.
-    let existing = agent_api::descendants(&ride, agent_id)
-        .await
-        .map_err(fail)?
+    let existing = api::descendants(agent_id)
+        .await?
         .into_iter()
         .find(|row| row.name == requested);
     let child_id = match existing {
         Some(row) => row.agent_id,
         None => {
             let model = input.model.or(owner.model);
-            // A sub-agent lives under `agents/<id>/` like any other, and its
-            // media belongs to the agent at the top of the chain — so a family
-            // of any depth shares one media directory.
-            let top = agent_api::top_agent_id(&ride, agent_id)
-                .await
-                .map_err(fail)?;
-            let child = agent_api::create(&requested, model.as_deref(), None, Some(&top), true)
-                .await
-                .map_err(fail)?;
-            ride.relations
-                .set_parent(&child.meta.id, Some(agent_id))
-                .await
-                .map_err(fail)?;
+            let top = api::top_agent_id(agent_id).await?;
+            let child = api::create(&requested, model.as_deref(), agent_id, &top).await?;
             child.meta.id
         }
     };
 
-    let mut extra = crate::doc::Extra::new();
+    let mut extra = serde_json::Map::new();
     extra.insert(
         "source".into(),
-        Value::String(format!("agent:{owner_name}")),
+        Value::String(format!("agent:{}", owner.name)),
     );
     extra.insert("kind".into(), Value::String("task".into()));
-    // The delivery and its watcher are one request: the agent subscribes to the
-    // run before it queues the turn, so a task that ends at once cannot finish
-    // before its ending has somewhere to go.
-    let item = agent_api::post(
+    let item = api::post(
         &child_id,
         vec![ContentBlock::Text(prompt)],
         extra,
         false,
-        Some(agent_api::SUB_AGENT_FINISH),
+        Some(api::SUB_AGENT_FINISH),
     )
-    .await
-    .map_err(fail)?;
+    .await?;
 
     Ok(json!({
-        "task_id": super::report::task_id(),
+        "task_id": uuid::Uuid::new_v4().to_string(),
         "sub_agent": requested,
         "item_id": item,
         "status": "started"

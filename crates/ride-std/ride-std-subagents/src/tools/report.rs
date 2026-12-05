@@ -1,9 +1,11 @@
 //! `report`: a sub-agent tells the agent that owns it what its task came to.
 
 use super::display;
+use crate::api;
+use crate::ride::std_agent::api::TaskFinishEvent;
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayStyle, ToolSpec};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub(super) const NAME: &str = "report";
@@ -16,6 +18,8 @@ pub(super) const DESCRIPTION: &str = "向分配任务的顶级 agent 汇报进�
 pub(super) struct ReportInput {
     pub(super) text: String,
 }
+
+use serde::Serialize;
 
 pub(super) fn spec() -> ToolSpec {
     let schema = schemars::schema_for!(ReportInput);
@@ -34,32 +38,25 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
     if text.is_empty() {
         return Err("a report needs some text".into());
     }
-    let ride = crate::server::workspace().map_err(|err| err.message)?;
-    let top = crate::agent_api::top_agent_id(&ride, agent_id)
-        .await
-        .map_err(|err| err.to_string())?;
-    let name = crate::agent_api::record(agent_id)
-        .await
-        .map_err(|err| err.to_string())?
-        .name;
-    let mut extra = crate::doc::Extra::new();
+    let top = api::top_agent_id(agent_id).await?;
+    let name = api::view(agent_id).await?.meta.name;
+    let mut extra = serde_json::Map::new();
     extra.insert("source".into(), Value::String(format!("agent:{name}")));
     extra.insert("kind".into(), Value::String("report".into()));
-    crate::agent_api::post(
+    api::post(
         &top,
         vec![ContentBlock::Text(text.to_string())],
         extra,
         true,
         None,
     )
-    .await
-    .map_err(|err| err.to_string())?;
+    .await?;
     Ok(json!({ "text": "已汇报。" }))
 }
 
 /// The ending line posted to the parent that assigned the task when a watched
 /// task finishes — not to the top-level agent unless that parent is top-level.
-pub(crate) fn ended_line(finish: &Finish, name: &str) -> String {
+pub(crate) fn ended_line(finish: &TaskFinishEvent, name: &str) -> String {
     let ending = match finish.status.as_str() {
         "idle" => "finished".to_string(),
         "interrupted" => "was interrupted".to_string(),
@@ -79,21 +76,4 @@ pub(crate) fn ended_line(finish: &Finish, name: &str) -> String {
         line.push_str(&format!("\nIts last answer: {answer}"));
     }
     line
-}
-
-/// A watched task's ending, as the agent module posts it back.
-#[derive(Debug, Clone, serde::Deserialize)]
-pub(crate) struct Finish {
-    pub(crate) agent_id: String,
-    pub(crate) status: String,
-    #[serde(default)]
-    pub(crate) answer: Option<String>,
-    #[serde(default)]
-    pub(crate) error: Option<String>,
-}
-
-/// The `task_id` a `sub_agent` call answers with: unique per call, so a parent
-/// can tell two delegations apart.
-pub(super) fn task_id() -> String {
-    uuid::Uuid::new_v4().to_string()
 }

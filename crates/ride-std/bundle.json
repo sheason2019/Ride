@@ -46,7 +46,6 @@
         "ride-std::persist::server",
         "ride-std::agent::event",
         "ride-std::core::ext-state",
-        "ride-std::core::agent-ops",
         "agent-events",
         "link-gone"
       ]
@@ -72,10 +71,7 @@
         "link-error",
         "ride-std::agent::changed",
         "ride-std::workspace::providers",
-        "ride-std::workspace::sub-agent-finish",
-        "ride-std::core::ext-config",
-        "ride-std::ext::tool-catalog",
-        "ride-std::ext::tool-execute"
+        "ride-std::core::ext-config"
       ]
     },
     {
@@ -204,6 +200,24 @@
       "listens": [
         "ride-std::ext::prompt-extra",
         "dispatch"
+      ]
+    },
+    {
+      "name": "ride-std-subagents",
+      "target": "kernel",
+      "wasm": "ride_std_subagents.wasm",
+      "phase": "extension",
+      "emits": [
+        "ride:kernel/ride-network-host@0.1.0"
+      ],
+      "accepts": [
+        "ride:kernel/ride-network-guest@0.1.0",
+        "ride:kernel/ride-module-guest@0.1.0"
+      ],
+      "listens": [
+        "ride-std::ext::tool-catalog",
+        "ride-std::ext::tool-execute",
+        "ride-std::subagents::finish"
       ]
     }
   ],

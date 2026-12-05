@@ -199,7 +199,9 @@ pub(crate) async fn teardown() -> Result<(), String> {
     };
     clear();
     for id in detached {
-        if let Ok(req) = serde_json::to_vec(&crate::api::Request::Get { id, open: true }) {
+        let req =
+            crate::api::ApiRequest::Get(crate::ride::std_agent::api::GetRequest { id, open: true });
+        if let Ok(req) = serde_json::to_vec(&req) {
             let _ = crate::network::call(crate::api::API, &req).await;
         }
     }

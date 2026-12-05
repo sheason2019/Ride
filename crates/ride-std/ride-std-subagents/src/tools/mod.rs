@@ -1,7 +1,4 @@
-//! The workspace's own tools. They reach an agent, its history and its parent
-//! through `ride-std::agent::api` — the module that owns all three — and are
-//! the last listener on the tool chain, so a call nobody else answered is
-//! either one of these or an `unknown tool` error.
+//! Multi-agent orchestration tools: `sub_agent`, `sub_agents`, `audit`, `report`.
 
 mod audit;
 mod report;
@@ -11,11 +8,8 @@ mod sub_agents;
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use crate::ride::std_workspace::ext::{ToolExecuteRequest, ToolExecuteResponse};
 
-/// The callback a watched sub-agent's ending arrives on.
-pub(crate) use report::Finish;
 pub(crate) use report::ended_line;
 
-/// Whether `name` is one of this module's tools.
 pub(crate) fn owns(name: &str) -> bool {
     matches!(
         name,
@@ -23,8 +17,6 @@ pub(crate) fn owns(name: &str) -> bool {
     )
 }
 
-/// The specs this module offers to one turn: `report` only to a sub-agent,
-/// which has a task to make about its parent.
 pub(crate) fn specs(subagent: bool) -> Vec<ToolSpec> {
     let mut all = vec![sub_agent::spec(), sub_agents::spec(), audit::spec()];
     if subagent {
@@ -33,8 +25,6 @@ pub(crate) fn specs(subagent: bool) -> Vec<ToolSpec> {
     all
 }
 
-/// The shared display fields, filled once for every tool the workspace owns.
-/// The generated record carries no `Default`, so build it here.
 pub(crate) fn display(verb: &str, style: ToolDisplayStyle) -> Option<ToolDisplayMeta> {
     Some(ToolDisplayMeta {
         verb: Some(verb.into()),
@@ -45,8 +35,6 @@ pub(crate) fn display(verb: &str, style: ToolDisplayStyle) -> Option<ToolDisplay
     })
 }
 
-/// Run the named tool and answer with what it produced. A refusal is a text
-/// answer marked as an error, exactly as the tool chain expects.
 pub(crate) async fn execute(request: &ToolExecuteRequest) -> Result<ToolExecuteResponse, String> {
     let done = match request.tool_name.as_str() {
         sub_agent::NAME => sub_agent::run(&request.agent_id, &request.arguments_json).await,
@@ -59,7 +47,7 @@ pub(crate) async fn execute(request: &ToolExecuteRequest) -> Result<ToolExecuteR
                 report::run(&request.agent_id, &request.arguments_json).await
             }
         }
-        other => return Err(format!("unknown workspace tool: {other}")),
+        other => return Err(format!("unknown subagents tool: {other}")),
     };
     let (content, is_error) = match done {
         Ok(value) => {

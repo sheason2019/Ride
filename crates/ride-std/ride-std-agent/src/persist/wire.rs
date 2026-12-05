@@ -4,9 +4,10 @@
 pub(crate) use crate::ride::std_persist::types::{
     AgentEvent, Compaction as WireCompaction, ConfigChangedEvent, DraftDeltaEvent, Failure,
     HomeReply, HomeRequest, HomeResponse, InboxQueuedEvent, InboxRemovedEvent,
-    Notice as WireNotice, OpenRequest, Prompt as WirePrompt, RecordAtRead, RecordByIdRead,
-    RecordEntry, RecordEvent, RecordRecoveryRequest, ServerRead, ServerReply, ServerRequest,
-    ServerResponse, Status as WireStatus, StatusChangedEvent, ThinkingMarkedEvent, ToolOutputEvent,
+    Notice as WireNotice, OpenRequest, PageRead, Prompt as WirePrompt, RecordAtRead,
+    RecordByIdRead, RecordEntry, RecordEvent, RecordRecoveryRequest, ServerRead, ServerReply,
+    ServerRequest, ServerResponse, Status as WireStatus, StatusChangedEvent, ThinkingMarkedEvent,
+    ToolOutputEvent,
 };
 
 use crate::doc::Body;

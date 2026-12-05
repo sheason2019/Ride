@@ -1,6 +1,7 @@
 //! `sub_agents`: the sub-agents below the caller and how each stands.
 
 use super::display;
+use crate::api;
 use crate::ride::std_provider::types::{ToolDisplayStyle, ToolSpec};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -28,9 +29,6 @@ pub(super) fn spec() -> ToolSpec {
 }
 
 pub(super) async fn run(agent_id: &str) -> Result<Value, String> {
-    let ride = crate::server::workspace().map_err(|err| err.message)?;
-    let rows = crate::agent_api::descendants(&ride, agent_id)
-        .await
-        .map_err(|err| err.to_string())?;
+    let rows = api::descendants(agent_id).await?;
     Ok(json!({ "sub_agents": rows }))
 }

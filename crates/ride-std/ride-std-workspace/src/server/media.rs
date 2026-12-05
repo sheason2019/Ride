@@ -5,7 +5,7 @@
 //! the disk — a video streams a range at a time, and no range read should carry
 //! a file across the bus.
 
-use crate::agent_api::{self, Request};
+use crate::agent_api;
 use crate::doc::wire::header_value;
 use crate::server::response::{ServeError, ServerResponse};
 use serde::{Deserialize, Serialize};
@@ -34,12 +34,7 @@ pub(crate) async fn handle_post_media(
     }
     let relative = path.trim_start_matches('/').to_string();
     let bytes_base64 = crate::doc::wire::encode_bytes(body);
-    agent_api::call(&Request::MediaWrite {
-        owner: context.to_string(),
-        relative: relative.clone(),
-        bytes_base64,
-    })
-    .await?;
+    agent_api::media_write(context, &relative, bytes_base64).await?;
     Ok(ServerResponse::json(200, &Kept { path: relative }))
 }
 
@@ -135,10 +130,7 @@ pub(crate) fn check_relative(path: &str) -> Result<(), &'static str> {
 
 /// The directory `owner` keeps its media in, asked of the agent module once.
 pub(crate) async fn media_dir(owner: &str) -> Result<std::path::PathBuf, ServeError> {
-    let path = agent_api::path(&Request::MediaDir {
-        owner: owner.to_string(),
-    })
-    .await?;
+    let path = agent_api::media_dir(owner).await?;
     Ok(std::path::PathBuf::from(path))
 }
 

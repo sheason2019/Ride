@@ -5,8 +5,11 @@
 //! the response a screen already switches on — so nothing here flattens a
 //! failure into a string.
 
-use super::{AgentChangedEvent, Answer, ApiFailure, CHANGED, PROVIDERS, ProvidersResponse};
-use super::{Reply, Request};
+use super::{
+    AgentChangedEvent, ApiFailure, ApiReply, ApiRequest, CHANGED, FieldPatch, PROVIDERS,
+    ProvidersResponse, PutRequest, err_response, ok_response, wire_view,
+};
+use crate::ride::std_agent::api::{CreateRequest, GetRequest, MediaWriteRequest, PostRequest};
 use crate::store::StoreError;
 use base64::Engine;
 use serde_json::Value;
@@ -15,10 +18,10 @@ use uuid::Uuid;
 /// Answers one request of `ride-std::agent::api`, as bytes to write under
 /// `response`.
 pub(crate) async fn handle(request: &[u8]) -> Vec<u8> {
-    let request = match serde_json::from_slice::<Request>(request) {
+    let request = match serde_json::from_slice::<ApiRequest>(request) {
         Ok(request) => request,
         Err(err) => {
-            return Answer::failed(ApiFailure::new(
+            return err_response(ApiFailure::new(
                 "usage",
                 format!("the request did not read: {err}"),
                 400,
@@ -26,31 +29,36 @@ pub(crate) async fn handle(request: &[u8]) -> Vec<u8> {
         }
     };
     match answer(request).await {
-        Ok(reply) => Answer::ok(reply),
-        Err(failure) => Answer::failed(failure),
+        Ok(reply) => ok_response(reply),
+        Err(failure) => err_response(failure),
     }
 }
 
-async fn answer(request: Request) -> Result<Reply, ApiFailure> {
+async fn answer(request: ApiRequest) -> Result<ApiReply, ApiFailure> {
     let agents = crate::lifecycle::agents().ok_or_else(not_ready)?;
     match request {
-        Request::SetProviders { providers } => {
+        ApiRequest::SetProviders(providers_json) => {
+            let providers: Value = serde_json::from_str(&providers_json).map_err(|err| {
+                ApiFailure::new("usage", format!("invalid providers json: {err}"), 400)
+            })?;
             crate::lifecycle::set_providers(providers)
                 .map_err(|message| ApiFailure::new("usage", message, 400))?;
-            Ok(Reply::Done {})
+            Ok(ApiReply::Done)
         }
-        Request::Create {
+        ApiRequest::Create(CreateRequest {
             name,
             model,
             effort,
+            parent_id,
             media_owner,
             subagent,
-        } => {
+        }) => {
             let record = agents
                 .create(crate::agents::CreateAgent {
                     name: &name,
                     model: model.as_deref(),
                     effort: effort.as_deref(),
+                    parent_id: parent_id.as_deref(),
                     media_owner: media_owner.as_deref(),
                     subagent,
                 })
@@ -60,73 +68,73 @@ async fn answer(request: Request) -> Result<Reply, ApiFailure> {
                 .cold_view(&record.id)
                 .await
                 .map_err(|err| ApiFailure::from_store(&err))?;
-            Ok(Reply::View(Box::new(view)))
+            Ok(ApiReply::View(wire_view(view)))
         }
-        Request::Get { id, open } => {
+        ApiRequest::Get(GetRequest { id, open }) => {
             let view = agents
                 .view(&id, open)
                 .await
                 .map_err(|err| ApiFailure::from_store(&err))?;
-            Ok(Reply::View(Box::new(view)))
+            Ok(ApiReply::View(wire_view(view)))
         }
-        Request::List => {
+        ApiRequest::ListAgents => {
             let views = agents
                 .views()
                 .await
                 .map_err(|err| ApiFailure::from_store(&err))?;
-            Ok(Reply::Views(views))
+            Ok(ApiReply::Views(views.into_iter().map(wire_view).collect()))
         }
-        Request::Put { id, patch } => {
-            let runtime = put(&agents, &id, patch).await?;
+        ApiRequest::Put(req) => {
+            let runtime = put(&agents, req).await?;
             let view = runtime
                 .view()
                 .await
                 .map_err(|err| ApiFailure::from_store(&err))?;
-            Ok(Reply::View(Box::new(view)))
+            Ok(ApiReply::View(wire_view(view)))
         }
-        Request::Delete { id } => {
-            agents
-                .delete(&id)
+        ApiRequest::Delete(id) => {
+            let family = agents
+                .delete_subtree(&id)
                 .await
                 .map_err(|err| ApiFailure::from_store(&err))?;
-            Ok(Reply::Done {})
+            Ok(ApiReply::Deleted(family))
         }
-        Request::Post {
+        ApiRequest::Post(PostRequest {
             id,
             content,
-            extra,
+            extra_json,
             notification,
             watch_sink,
-        } => {
-            let extra = parse_extra(&extra)?;
+        }) => {
+            let extra = parse_extra(extra_json.as_deref())?;
             let item_id = agents
                 .post(&id, content, extra, notification, watch_sink.as_deref())
                 .await
                 .map_err(|err| ApiFailure::from_store(&err))?;
-            Ok(Reply::ItemId { item_id })
+            Ok(ApiReply::ItemId(item_id.to_string()))
         }
-        Request::Interrupt { id } => {
+        ApiRequest::Interrupt(id) => {
             agents
                 .interrupt(&id)
                 .await
                 .map_err(|err| ApiFailure::from_store(&err))?;
-            Ok(Reply::Done {})
+            Ok(ApiReply::Done)
         }
-        Request::Compact { id } => {
+        ApiRequest::Compact(id) => {
             agents
                 .compact(&id)
                 .await
                 .map_err(|err| ApiFailure::from_store(&err))?;
-            Ok(Reply::Done {})
+            Ok(ApiReply::Done)
         }
-        Request::Withdraw { id } => {
+        ApiRequest::Withdraw(id) => {
             let entry = agents
                 .withdraw(&id)
                 .await
                 .map_err(|err| ApiFailure::from_store(&err))?;
-            Ok(Reply::Withdrawn { entry })
+            Ok(ApiReply::Withdrawn(entry))
         }
-        Request::MediaDir { owner } => {
+        ApiRequest::MediaDir(owner) => {
             let owner = agents
                 .media()
                 .owner_of(&owner)
@@ -137,15 +145,13 @@ async fn answer(request: Request) -> Result<Reply, ApiFailure> {
                 .dir(&owner)
                 .await
                 .map_err(|err| ApiFailure::from_store(&err))?;
-            Ok(Reply::Path {
-                path: dir.display().to_string(),
-            })
+            Ok(ApiReply::Path(dir.display().to_string()))
         }
-        Request::MediaWrite {
+        ApiRequest::MediaWrite(MediaWriteRequest {
             owner,
             relative,
             bytes_base64,
-        } => {
+        }) => {
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(bytes_base64.as_bytes())
                 .map_err(|err| {
@@ -161,7 +167,7 @@ async fn answer(request: Request) -> Result<Reply, ApiFailure> {
                 .write(&owner, &relative, &bytes)
                 .await
                 .map_err(|err| ApiFailure::from_store(&err))?;
-            Ok(Reply::Done {})
+            Ok(ApiReply::Done)
         }
     }
 }
@@ -170,32 +176,51 @@ fn not_ready() -> ApiFailure {
     ApiFailure::new("unavailable", "the agent module is not open", 503)
 }
 
-fn parse_extra(extra: &Value) -> Result<crate::doc::Extra, ApiFailure> {
-    if extra.is_null() {
+fn parse_extra(extra_json: Option<&str>) -> Result<crate::doc::Extra, ApiFailure> {
+    let Some(raw) = extra_json.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(crate::doc::Extra::new());
-    }
-    serde_json::from_value(extra.clone())
+    };
+    serde_json::from_str(raw)
         .map_err(|err| ApiFailure::new("usage", format!("the extra did not read: {err}"), 400))
+}
+
+fn field_patch(patch: Option<FieldPatch>) -> Option<Option<String>> {
+    patch.map(|p| match p {
+        FieldPatch::Clear => None,
+        FieldPatch::Set(v) => Some(v),
+    })
+}
+
+fn option_to_patch(opt: Option<Option<String>>) -> Option<FieldPatch> {
+    opt.map(|inner| match inner {
+        Some(v) => FieldPatch::Set(v),
+        None => FieldPatch::Clear,
+    })
 }
 
 async fn put(
     agents: &std::sync::Arc<crate::agents::Agents>,
-    id: &str,
-    put: super::PutPatch,
+    req: PutRequest,
 ) -> Result<std::sync::Arc<crate::turn::AgentRuntime>, ApiFailure> {
+    let id = req.id;
     let runtime = agents
-        .agent_open(id, false)
+        .agent_open(&id, false)
         .await
         .map_err(|err| ApiFailure::from_store(&err))?;
+    let model_patch = field_patch(req.model);
+    let effort_patch = field_patch(req.effort);
+    let description_patch = field_patch(req.description);
+    let avatar_patch = field_patch(req.avatar);
+    let media_owner_patch = field_patch(req.media_owner);
     // The avatar first: a data URL is written to the owner's media before the
     // row names it, and a handle already externalised is read back to prove it
     // names a file this owner holds — so a row never points at bytes that are
     // not there.
-    let avatar = match put.avatar_data_url {
-        Some(data_url) => Some(Some(store_avatar(agents, id, &data_url).await?)),
-        None => match put.avatar {
+    let avatar = match req.avatar_data_url {
+        Some(data_url) => Some(Some(store_avatar(agents, &id, &data_url).await?)),
+        None => match avatar_patch {
             Some(Some(handle)) if handle.starts_with("asset:") => {
-                check_asset(agents, id, &handle).await?;
+                check_asset(agents, &id, &handle).await?;
                 Some(Some(handle))
             }
             other => other,
@@ -203,12 +228,12 @@ async fn put(
     };
     // A rename is a naming decision: the look for a free name and the write are
     // one, so two renames cannot both take the same word.
-    let _naming = if put.name.is_some() {
+    let _naming = if req.name.is_some() {
         Some(agents.store().naming().await)
     } else {
         None
     };
-    let next_name = match put.name.as_deref() {
+    let next_name = match req.name.as_deref() {
         Some(name) => {
             let name = name.trim();
             if name.is_empty() {
@@ -228,15 +253,15 @@ async fn put(
         }
         None => None,
     };
-    let settled = config_change(&runtime, agents, put.model, put.effort).await?;
+    let settled = config_change(&runtime, agents, model_patch, effort_patch).await?;
     let resume_inbox = settled.as_ref().is_some_and(|(m, _, _)| m.is_some());
     let config_changed = settled.as_ref().is_some_and(|(_, _, changed)| *changed);
     let touches_row = next_name.is_some()
         || settled.is_some()
-        || put.description.is_some()
+        || description_patch.is_some()
         || avatar.is_some()
-        || put.media_owner.is_some()
-        || put.subagent.is_some();
+        || media_owner_patch.is_some()
+        || req.subagent.is_some();
     if touches_row {
         runtime
             .update(config_changed, |row| {
@@ -247,16 +272,16 @@ async fn put(
                     row.model = next_model;
                     row.effort = next_effort;
                 }
-                if let Some(description) = &put.description {
+                if let Some(description) = &description_patch {
                     row.description = description.clone();
                 }
                 if let Some(avatar) = &avatar {
                     row.avatar = avatar.clone();
                 }
-                if let Some(media_owner) = &put.media_owner {
+                if let Some(media_owner) = &media_owner_patch {
                     row.media_owner = media_owner.clone();
                 }
-                if let Some(subagent) = put.subagent {
+                if let Some(subagent) = req.subagent {
                     row.subagent = subagent;
                 }
             })
@@ -419,7 +444,8 @@ pub(crate) async fn fetch_providers() {
     let Ok(response) = serde_json::from_slice::<ProvidersResponse>(&reply) else {
         return;
     };
-    if let Some(providers) = response.providers
+    if let Some(providers_json) = response.providers_json
+        && let Ok(providers) = serde_json::from_str(&providers_json)
         && let Err(err) = crate::lifecycle::set_providers(providers)
     {
         eprintln!("warning: the providers were not read: {err}");
@@ -427,17 +453,30 @@ pub(crate) async fn fetch_providers() {
 }
 
 /// Handles `ride-std::core::agent-ops` directly in `ride-std-agent`.
-/// Returns `Ok(None)` for `ReadHistoryPage` so `ride-std-persist-server` answers
-/// it via `ctx.next()`.
-pub(crate) async fn handle_agent_ops(request: &[u8]) -> Result<Option<Vec<u8>>, String> {
+pub(crate) async fn handle_agent_ops(request: &[u8]) -> Result<Vec<u8>, String> {
     use crate::ride::std_workspace::ext::{
-        AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, PostToAgentOp, WatchSubAgentOp,
+        AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, PostToAgentOp, ReadHistoryPageOp,
+        WatchSubAgentOp,
     };
     let request: AgentOpsRequest =
         serde_json::from_slice(request).map_err(|err| err.to_string())?;
     let agents = crate::lifecycle::agents().ok_or_else(|| "agent module not ready".to_string())?;
     let value = match request {
-        AgentOpsRequest::ReadHistoryPage(_) => return Ok(None),
+        AgentOpsRequest::ReadHistoryPage(ReadHistoryPageOp {
+            agent_id,
+            before,
+            limit,
+        }) => {
+            if let Some(id) = before.as_deref()
+                && id.parse::<Uuid>().is_err()
+            {
+                return Err("before must be a record id".to_string());
+            }
+            let records = crate::persist::history_page(&agent_id, before.as_deref(), limit)
+                .await
+                .map_err(|e| e.to_string())?;
+            Some(serde_json::to_value(&records).map_err(|e| e.to_string())?)
+        }
         AgentOpsRequest::AgentProfileGet(agent_id) => {
             let record = agents.record(&agent_id).await.map_err(|e| e.to_string())?;
             Some(serde_json::json!({
@@ -474,13 +513,16 @@ pub(crate) async fn handle_agent_ops(request: &[u8]) -> Result<Option<Vec<u8>>, 
                 .map(|value| value.as_str().map(str::to_string));
             put(
                 &agents,
-                &agent_id,
-                super::PutPatch {
+                PutRequest {
+                    id: agent_id,
                     name,
-                    description,
-                    avatar,
+                    model: None,
+                    effort: None,
+                    description: option_to_patch(description),
+                    avatar: option_to_patch(avatar),
                     avatar_data_url,
-                    ..Default::default()
+                    media_owner: None,
+                    subagent: None,
                 },
             )
             .await
@@ -517,9 +559,7 @@ pub(crate) async fn handle_agent_ops(request: &[u8]) -> Result<Option<Vec<u8>>, 
     let response = AgentOpsResponse {
         value_json: value.map(|v| serde_json::to_string(&v).unwrap_or_default()),
     };
-    serde_json::to_vec(&response)
-        .map(Some)
-        .map_err(|err| err.to_string())
+    serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
 #[derive(Debug, PartialEq, Eq)]

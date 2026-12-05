@@ -106,19 +106,22 @@ fn sub_agent_call() -> String {
 /// its row names it and the id is all this is for: what the test asserts about
 /// the sub-agent it then asks the daemon itself.
 fn sub_agent_id(home: &Path, parent: &str, name: &str) -> Option<String> {
-    let sandbox = RidePaths::new(home).bundle_sandbox("ride-std");
-    let raw = std::fs::read_to_string(sandbox.join("workspace/relations.json")).ok()?;
-    let parents = serde_json::from_str::<Value>(&raw).ok()?["parents"]
-        .as_object()?
-        .clone();
-    parents
-        .into_iter()
-        .filter(|(_, p)| p.as_str() == Some(parent))
-        .find_map(|(child, _)| {
-            let path = sandbox.join("agents").join(&child).join("agent.json");
-            let row: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
-            (row["name"] == json!(name)).then_some(child)
-        })
+    let agents = RidePaths::new(home)
+        .bundle_sandbox("ride-std")
+        .join("agents");
+    let entries = std::fs::read_dir(&agents).ok()?;
+    for entry in entries.flatten() {
+        let Ok(raw) = std::fs::read_to_string(entry.path().join("agent.json")) else {
+            continue;
+        };
+        let Ok(row) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        if row["parent_id"].as_str() == Some(parent) && row["name"] == json!(name) {
+            return row["id"].as_str().map(str::to_string);
+        }
+    }
+    None
 }
 
 /// The daemon's view of agent `id`, as a client asking about it reads it.

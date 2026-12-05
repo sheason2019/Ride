@@ -12,10 +12,11 @@ pub(crate) mod wire;
 
 pub(crate) use wire::{
     AGENT_EVENT_CHANNEL, AgentEvent, ConfigChangedEvent, DraftDeltaEvent, Failure, HOME_CHANNEL,
-    HomeRequest, InboxQueuedEvent, InboxRemovedEvent, OpenRequest, RecordAtRead, RecordByIdRead,
-    RecordEntry, RecordEvent, RecordRecoveryRequest, SERVER_CHANNEL, ServerRead, ServerReply,
-    ServerRequest, ServerResponse, StatusChangedEvent, ThinkingMarkedEvent, ToolOutputEvent,
-    entry_from_record, home_refusal, home_reply, record_of, status_from_wire, status_to_wire,
+    HomeRequest, InboxQueuedEvent, InboxRemovedEvent, OpenRequest, PageRead, RecordAtRead,
+    RecordByIdRead, RecordEntry, RecordEvent, RecordRecoveryRequest, SERVER_CHANNEL, ServerRead,
+    ServerReply, ServerRequest, ServerResponse, StatusChangedEvent, ThinkingMarkedEvent,
+    ToolOutputEvent, entry_from_record, home_refusal, home_reply, record_of, status_from_wire,
+    status_to_wire,
 };
 
 use crate::doc::InboxEntry;
@@ -318,6 +319,20 @@ impl History {
             agent_id: agent_id.to_string(),
         }
     }
+}
+
+pub(crate) async fn history_page(
+    agent_id: &str,
+    before: Option<&str>,
+    limit: u32,
+) -> Result<Vec<RecordEntry>, StoreError> {
+    let reply = call(&ServerRequest::Read(ServerRead::Page(PageRead {
+        agent_id: agent_id.to_string(),
+        before: before.map(str::to_string),
+        limit,
+    })))
+    .await?;
+    Ok(reply.records.unwrap_or_default())
 }
 
 pub(crate) async fn close_agent_home(home: &Path) {

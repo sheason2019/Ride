@@ -7,6 +7,7 @@ world agent-guest {
     import ride:std-provider/provider@0.1.0;
     import ride:std-persist/types@0.1.0;
     import agent;
+    import api;
     import ride:std-workspace/ext@0.1.0;
     import ride:kernel/sys@0.1.0;
     import ride:kernel/ride-network-host@0.1.0;

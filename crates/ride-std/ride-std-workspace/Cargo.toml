@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "The ride workspace wasm module: the control plane a ride runs on top of its agents — the config file, the delegation tree, and the HTTP/WebSocket/RPC gateway."
+description = "The ride workspace wasm module: the control plane a ride runs on top of its agents — the config file, portable bundles, and the HTTP/WebSocket/RPC gateway."
 
 [lib]
 crate-type = ["cdylib"]
@@ -17,7 +17,6 @@ futures = "0.3"
 tokio = { version = "1", default-features = false, features = ["sync", "macros"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-schemars = "1"
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 base64 = "0.23"
