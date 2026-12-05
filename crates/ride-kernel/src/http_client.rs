@@ -57,10 +57,17 @@ impl KernelHttpClient {
         &self.url
     }
 
-    /// One request over a short-lived authenticated WebSocket, answered by the
-    /// frame whose `id` matches. A `Changed` that arrives first is skipped:
-    /// only the reply belongs to this caller.
-    async fn rpc(&self, op: BundleOp) -> Result<Value, KernelError> {
+    /// One request over a short-lived authenticated WebSocket, matching replies
+    /// against `target_channel` via `extract`.
+    async fn ws_call<F>(
+        &self,
+        target_channel: &str,
+        value: &str,
+        mut extract: F,
+    ) -> Result<Value, KernelError>
+    where
+        F: FnMut(&str) -> Option<Result<Value, KernelError>>,
+    {
         let token = self
             .credential
             .token()
@@ -87,16 +94,12 @@ impl KernelHttpClient {
                 None => KernelError::Transport(format!(
                         "{message}; no daemon answered on {} — start one with `ride daemon`, or pass the right --url",
                         self.url
-                    ).to_string()),
+                    )),
             })?;
-        let id = uuid::Uuid::new_v4().to_string();
-        let request = BundleRequest { id: id.clone(), op };
-        let text = serde_json::to_string(&request)
-            .map_err(|err| KernelError::internal(err.to_string()))?;
         let envelope = serde_json::to_string(&Frame {
-            channel: BUNDLES_CHANNEL,
+            channel: target_channel,
             source: &uid,
-            value: &text,
+            value,
         })
         .map_err(|err| KernelError::internal(err.to_string()))?;
         egress.send(envelope).await.map_err(|_| {
@@ -107,23 +110,37 @@ impl KernelHttpClient {
             let frame = tokio::time::timeout_at(deadline, inbound.next())
                 .await
                 .map_err(|_| {
-                    KernelError::Timeout(
-                        format!("the daemon did not answer in {}s", RPC_TIMEOUT.as_secs())
-                            .to_string(),
-                    )
+                    KernelError::Timeout(format!(
+                        "the daemon did not answer in {}s",
+                        RPC_TIMEOUT.as_secs()
+                    ))
                 })?
                 .ok_or_else(|| {
                     KernelError::Transport("the daemon link closed before it answered".to_string())
                 })?
                 .map_err(|err| KernelError::Transport(err.to_string()))?;
-            let Some((channel, _, value)) = ConnectionHub::parse_frame(&frame) else {
+            let Some((channel, _, text)) = ConnectionHub::parse_frame(&frame) else {
                 continue;
             };
-            if channel != BUNDLES_CHANNEL {
+            if channel != target_channel {
                 continue;
             }
-            let Ok(message) = serde_json::from_str::<BundleMessage>(&value) else {
-                continue;
+            if let Some(outcome) = extract(&text) {
+                return outcome;
+            }
+        }
+    }
+
+    /// One bundle request over a short-lived authenticated WebSocket, answered
+    /// by the frame whose `id` matches. A `Changed` that arrives first is
+    /// skipped: only the reply belongs to this caller.
+    async fn rpc(&self, op: BundleOp) -> Result<Value, KernelError> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let text = serde_json::to_string(&BundleRequest { id: id.clone(), op })
+            .map_err(|err| KernelError::internal(err.to_string()))?;
+        self.ws_call(BUNDLES_CHANNEL, &text, |frame| {
+            let Ok(message) = serde_json::from_str::<BundleMessage>(frame) else {
+                return None;
             };
             match message {
                 BundleMessage::Reply {
@@ -131,22 +148,19 @@ impl KernelHttpClient {
                     ok,
                     data,
                     error,
-                } if reply == id => {
-                    return if ok {
-                        Ok(data.unwrap_or(Value::Null))
-                    } else {
-                        Err(KernelError::Refused(
-                            error
-                                .unwrap_or_else(|| "the daemon refused the request".into())
-                                .to_string(),
-                        ))
-                    };
-                }
-                // A `Changed` that arrived first, or another caller's reply,
-                // belongs to nobody here.
-                _ => continue,
+                } if reply == id => Some(if ok {
+                    Ok(data.unwrap_or(Value::Null))
+                } else {
+                    Err(KernelError::Refused(
+                        error
+                            .unwrap_or_else(|| "the daemon refused the request".into())
+                            .to_string(),
+                    ))
+                }),
+                _ => None,
             }
-        }
+        })
+        .await
     }
 
     pub async fn version(&self) -> Result<Value, KernelError> {
@@ -322,31 +336,45 @@ pub fn for_home(
 }
 
 impl KernelHttpClient {
-    /// Ask the daemon to re-read `config.json`. The shell needs no Wasm engine
-    /// for this one call, so it goes straight over the authenticated REST API.
+    /// Ask the workspace module to re-read `config.json` over the authenticated
+    /// WebSocket `rpc` channel.
     pub async fn reload_config(&self) -> Result<Value, KernelError> {
-        let token = self
-            .credential
-            .token()
-            .map_err(|err| KernelError::Unauthorized(err.to_string()))?;
-        let response = Self::http()
-            .post(format!("{}/api/config/reload", self.url))
-            .header("cookie", format!("{SESSION_COOKIE}={token}"))
-            .send()
-            .await
-            .map_err(|err| KernelError::internal(err.to_string()))?;
-        let status = response.status();
-        let body = response
-            .text()
-            .await
-            .map_err(|err| KernelError::internal(err.to_string()))?;
-        if !status.is_success() {
-            return Err(KernelError::Http {
-                status: status.as_u16(),
-                message: body.to_string(),
-            });
-        }
-        serde_json::from_str(&body).map_err(|err| KernelError::internal(err.to_string()))
+        let id = uuid::Uuid::new_v4().to_string();
+        let text = json!({ "id": id, "op": "ReloadConfig" }).to_string();
+        self.ws_call("rpc", &text, |frame| {
+            let Ok(resp) = serde_json::from_str::<Value>(frame) else {
+                return None;
+            };
+            if resp.get("id").and_then(Value::as_str) != Some(id.as_str()) {
+                return None;
+            }
+            if let Some(json_str) = resp
+                .get("outcome")
+                .and_then(|o| o.get("Ok"))
+                .and_then(|ok| ok.get("Json"))
+                .and_then(Value::as_str)
+            {
+                return Some(
+                    serde_json::from_str(json_str)
+                        .map_err(|err| KernelError::internal(err.to_string())),
+                );
+            }
+            if let Some(err) = resp.get("outcome").and_then(|o| o.get("Err")) {
+                let status = err
+                    .get("status")
+                    .and_then(Value::as_u64)
+                    .and_then(|s| u16::try_from(s).ok())
+                    .unwrap_or(500);
+                let message = err
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("config reload failed")
+                    .to_string();
+                return Some(Err(KernelError::Http { status, message }));
+            }
+            None
+        })
+        .await
     }
 }
 

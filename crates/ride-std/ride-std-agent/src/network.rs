@@ -11,7 +11,10 @@ use crate::ride::kernel::ride_network_host::{self, Context};
 use crate::ride::std_agent::agent::{MakeInstructionRequest, MakeInstructionResponse};
 use crate::ride::std_provider::types::ToolResultBlock;
 use crate::ride::std_provider::types::{ContentBlock, Prompt, Role, ToolCall, ToolResult};
-use crate::ride::std_workspace::ext::{ToolExecuteRequest, ToolExecuteResponse};
+use crate::ride::std_workspace::ext::{
+    CompactionFactsRequest, CompactionFactsResponse, ToolCatalogRequest, ToolCatalogResponse,
+    ToolExecuteRequest, ToolExecuteResponse,
+};
 
 /// Where the host reads what a call carries, and writes what answers it. A
 /// stream's own frame spells the same key, so it is this one.
@@ -27,6 +30,28 @@ const OPTIONAL: &str = "optional";
 const CALLBACK: &str = "callback";
 
 const MAKE_INSTRUCTION: &str = "ride-std::agent::make-instruction";
+const TOOL_CATALOG: &str = "ride-std::ext::tool-catalog";
+const COMPACTION_FACTS: &str = "ride-std::ext::compaction-facts";
+
+/// Collect extra tool specs from every mounted extension bundle.
+pub(crate) async fn extend_catalog(
+    request: &ToolCatalogRequest,
+) -> Vec<crate::ride::std_provider::types::ToolSpec> {
+    match optional::<ToolCatalogRequest, ToolCatalogResponse>(TOOL_CATALOG, request).await {
+        Ok(Some(response)) => response.specs,
+        _ => Vec::new(),
+    }
+}
+
+/// Collect extra facts to preserve across compaction from mounted extension bundles.
+pub(crate) async fn compaction_facts(request: &CompactionFactsRequest) -> Vec<String> {
+    match optional::<CompactionFactsRequest, CompactionFactsResponse>(COMPACTION_FACTS, request)
+        .await
+    {
+        Ok(Some(response)) => response.facts,
+        _ => Vec::new(),
+    }
+}
 
 /// A request on `channel`, answered by whatever listener owns it: the request
 /// goes out under `request` and the reply is read back from `response`. None
@@ -49,22 +74,26 @@ async fn call_continue(channel: &str, request: &[u8]) -> Result<Option<Vec<u8>>,
     Ok(ctx.get_value(RESPONSE))
 }
 
+/// Sends `frame` on `channel` over the kernel `egress` bus, addressed to `to`
+/// when it names a peer.
+pub(crate) async fn egress(channel: &str, to: Option<&str>, frame: String) -> bool {
+    let ctx = Context::new();
+    ctx.set_value("channel", channel.as_bytes());
+    ctx.set_value(REQUEST, frame.as_bytes());
+    if let Some(to) = to {
+        ctx.set_value("to", to.as_bytes());
+    }
+    ride_network_host::emit("egress".to_string(), &ctx)
+        .await
+        .is_ok()
+}
+
 /// A callback request: written on its own context, marked so the bus routes it
 /// to whoever opened the stream that is waiting for it.
 pub(crate) async fn callback(channel: &str, request: &[u8]) {
     let ctx = Context::new();
     ctx.set_value(REQUEST, request);
     ctx.set_value(CALLBACK, b"1".as_slice());
-    let _ = ride_network_host::emit(channel.to_string(), &ctx).await;
-}
-
-/// A one-way request with the `optional` mark: a listener nobody mounted is not
-/// an error, and the host completes the emit without a response. What a notice
-/// uses — nobody has to be listening for a screen to be told nothing.
-pub(crate) async fn emit_optional(channel: &str, request: &[u8]) {
-    let ctx = Context::new();
-    ctx.set_value(REQUEST, request);
-    ctx.set_value(OPTIONAL, b"1".as_slice());
     let _ = ride_network_host::emit(channel.to_string(), &ctx).await;
 }
 

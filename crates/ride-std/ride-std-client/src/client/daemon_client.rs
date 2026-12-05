@@ -483,6 +483,17 @@ async fn follow(
             },
             Some(models) = model_lists.next() => {
                 state.heard(|e| &mut e.models, models, |models| {
+                    state.agent_list.send_modify(|list| {
+                        if let Some(list) = list.as_mut() {
+                            for info in list.iter_mut() {
+                                if let Some(model) = info.record.model.as_deref()
+                                    && let Some(entry) = models.iter().find(|m| m.name == model)
+                                {
+                                    info.window = entry.model.context_length;
+                                }
+                            }
+                        }
+                    });
                     state.models.send_replace(Some(models));
                 });
             }

@@ -26,9 +26,8 @@ interface agent {
     }
 }
 
-/// Request/response DTOs exchanged on `ride-std::agent::api`,
-/// `ride-std::agent::changed`, `ride-std::workspace::providers`, and task
-/// finish callbacks.
+/// Request/response DTOs exchanged on `ride-std::agent::api`, `agent-rpc`,
+/// `agents`, `ride-std::workspace::providers`, and task finish callbacks.
 interface api {
     use ride:std-provider/types@0.1.0.{content-block, usage};
     use ride:std-persist/types@0.1.0.{failure, inbox-entry, spent, status};
@@ -78,6 +77,11 @@ interface api {
         bytes-base64: string,
     }
 
+    record media-read-request {
+        owner: string,
+        relative: string,
+    }
+
     variant api-request {
         set-providers(string),
         create(create-request),
@@ -91,6 +95,7 @@ interface api {
         withdraw(string),
         media-dir(string),
         media-write(media-write-request),
+        media-read(media-read-request),
     }
 
     record agent-meta {
@@ -114,6 +119,7 @@ interface api {
         seen-at: string,
         spent: spent,
         context: option<usage>,
+        window: option<u32>,
         is-open: bool,
     }
 
@@ -124,6 +130,7 @@ interface api {
         withdrawn(option<inbox-entry>),
         deleted(list<string>),
         path(string),
+        bytes(string),
         done,
     }
 
@@ -132,8 +139,20 @@ interface api {
         err(failure),
     }
 
-    record agent-changed-event {
-        agent-id: string,
+    record agent-rpc-request {
+        id: string,
+        request: api-request,
+    }
+
+    record agent-rpc-response {
+        id: string,
+        response: api-response,
+    }
+
+    variant agent-change {
+        snapshot(list<agent-view>),
+        changed(agent-view),
+        removed(string),
     }
 
     record providers-response {

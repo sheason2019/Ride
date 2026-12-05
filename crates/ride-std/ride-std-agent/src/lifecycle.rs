@@ -128,31 +128,10 @@ pub(crate) async fn init() -> Result<(), String> {
     // would make every open from here on a reader's, and no turn would ever be
     // recovered again.
     REOPENING.store(false, Ordering::Release);
-    // What the workspace is told when an agent moves, on the channel it
-    // listens to. Every status and config change lands in `agents.changes`, and
-    // this is the one place that turns one into a listing update.
-    announce_changes(agents.clone());
     if std::env::var_os("RIDE_LIFE_LOG").is_some() {
         eprintln!("life: init done {MODULE_NAME} cold={cold}");
     }
     Ok(())
-}
-
-/// Turns every id `agents.changes` names into a `ride-std::agent::changed`
-/// frame: a run that starts answering, settles to idle or fails has to reach
-/// the listing's screens, and a status nobody announced is a row a screen draws
-/// with yesterday's word.
-fn announce_changes(agents: Arc<Agents>) {
-    let mut changes = agents.changes().subscribe();
-    drop(wit_bindgen::rt::async_support::spawn_local(async move {
-        loop {
-            match changes.recv().await {
-                Ok(agent_id) => crate::api::announce(&agent_id).await,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                Err(_) => return,
-            }
-        }
-    }));
 }
 
 /// Reopens every agent whose conversation on disk holds a run a dead process
@@ -197,6 +176,7 @@ pub(crate) async fn teardown() -> Result<(), String> {
         crate::cancel::detach_all();
         Vec::new()
     };
+    crate::api::retire_streams().await;
     clear();
     for id in detached {
         let req =

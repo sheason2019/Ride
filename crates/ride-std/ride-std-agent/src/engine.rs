@@ -6,12 +6,12 @@
 //! bus as a frame. It runs in this module now, which is why they are plain
 //! Rust records: a turn is a call, not a frame.
 
-use crate::doc::Extra;
 use crate::media::Media;
 use crate::ride::std_provider::types::{
     ContentBlock, ModelConfig, Prompt, PromptDelta, ProviderConfig, ToolCall, ToolResult, ToolSpec,
     Usage,
 };
+use crate::types_ext::Extra;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -87,8 +87,8 @@ impl BootMode {
     fn breaker_reason() -> Option<String> {
         Some(format!(
             "auto-recovery paused after {} restarts within {} minutes",
-            crate::doc::RECOVERY_MAX_ATTEMPTS,
-            crate::doc::RECOVERY_WINDOW_SECS / 60
+            crate::history::RECOVERY_MAX_ATTEMPTS,
+            crate::history::RECOVERY_WINDOW_SECS / 60
         ))
     }
 }
@@ -192,5 +192,5 @@ pub enum Event {
     Compacted(Fold),
 }
 
-pub use crate::doc::engine::{AgentError, Body, Compaction, Entry, Notice};
-pub use crate::doc::status::Status;
+pub use crate::history::{AgentError, Body, Compaction, Entry, Notice};
+pub use crate::record::Status;

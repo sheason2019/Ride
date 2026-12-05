@@ -1,35 +1,15 @@
-//! The typed `ride-std::agent::api` client over `ride:std-agent/api`.
+//! The typed `ride-std::agent::api` client over `ride:std-agent/api` (used by
+//! portable bundle export/import and provider pushes).
 
-use crate::doc::Status;
-use crate::doc::error::RideError;
-use crate::doc::status::AgentRecord;
+use crate::bundle::AgentRecord;
+use crate::error::RideError;
 pub(crate) use crate::ride::std_agent::api::{
-    AgentChangedEvent, AgentMeta, AgentView, ApiReply, ApiRequest, ApiResponse, CreateRequest,
-    FieldPatch, GetRequest, MediaWriteRequest, PostRequest, ProvidersResponse, PutRequest,
+    AgentMeta, AgentView, ApiReply, ApiRequest, ApiResponse, CreateRequest, GetRequest,
+    MediaWriteRequest, ProvidersResponse,
 };
-use crate::ride::std_persist::types::{InboxEntry, Status as WireStatus};
-use crate::ride::std_provider::types::ContentBlock;
 use chrono::{DateTime, Utc};
 
-/// The channel this module asks the agent module on.
 pub(crate) const AGENT_API: &str = "ride-std::agent::api";
-
-pub(crate) fn status_from_wire(status: WireStatus) -> Status {
-    match status {
-        WireStatus::Idle => Status::Idle,
-        WireStatus::Answering => Status::Answering,
-        WireStatus::Compacting => Status::Compacting,
-        WireStatus::Interrupted => Status::Interrupted,
-        WireStatus::Failed(msg) => Status::Failed(msg),
-    }
-}
-
-pub(crate) fn parse_field_patch(opt: Option<Option<String>>) -> Option<FieldPatch> {
-    opt.map(|inner| match inner {
-        Some(v) => FieldPatch::Set(v),
-        None => FieldPatch::Clear,
-    })
-}
 
 pub(crate) fn agent_record(meta: AgentMeta) -> AgentRecord {
     let created_at = DateTime::parse_from_rfc3339(&meta.created_at)
@@ -122,15 +102,6 @@ pub(crate) async fn create(
     }
 }
 
-pub(crate) async fn put(req: PutRequest) -> Result<AgentView, RideError> {
-    match call(&ApiRequest::Put(req)).await? {
-        ApiReply::View(view) => Ok(view),
-        _ => Err(RideError::Bus(
-            "the agent answered put with something else".into(),
-        )),
-    }
-}
-
 pub(crate) async fn delete(id: &str) -> Result<Vec<String>, RideError> {
     match call(&ApiRequest::Delete(id.to_string())).await? {
         ApiReply::Deleted(family) => Ok(family),
@@ -138,25 +109,6 @@ pub(crate) async fn delete(id: &str) -> Result<Vec<String>, RideError> {
             "the agent answered delete with something else".into(),
         )),
     }
-}
-
-pub(crate) async fn withdraw(id: &str) -> Result<Option<InboxEntry>, RideError> {
-    match call(&ApiRequest::Withdraw(id.to_string())).await? {
-        ApiReply::Withdrawn(entry) => Ok(entry),
-        _ => Err(RideError::Bus(
-            "the agent answered withdraw with something else".into(),
-        )),
-    }
-}
-
-pub(crate) async fn interrupt(id: &str) -> Result<(), RideError> {
-    call(&ApiRequest::Interrupt(id.to_string()))
-        .await
-        .map(|_| ())
-}
-
-pub(crate) async fn compact(id: &str) -> Result<(), RideError> {
-    call(&ApiRequest::Compact(id.to_string())).await.map(|_| ())
 }
 
 pub(crate) async fn media_dir(owner: &str) -> Result<String, RideError> {
@@ -180,36 +132,6 @@ pub(crate) async fn media_write(
     }))
     .await
     .map(|_| ())
-}
-
-pub(crate) async fn post(
-    id: &str,
-    content: Vec<ContentBlock>,
-    extra: crate::doc::Extra,
-    notification: bool,
-    watch_sink: Option<&str>,
-) -> Result<uuid::Uuid, RideError> {
-    let extra_json = if extra.is_empty() {
-        None
-    } else {
-        Some(serde_json::to_string(&extra)?)
-    };
-    match call(&ApiRequest::Post(PostRequest {
-        id: id.to_string(),
-        content,
-        extra_json,
-        notification,
-        watch_sink: watch_sink.map(str::to_string),
-    }))
-    .await?
-    {
-        ApiReply::ItemId(id) => id
-            .parse()
-            .map_err(|err| RideError::Bus(format!("invalid item_id `{id}`: {err}"))),
-        _ => Err(RideError::Bus(
-            "the agent answered post with something else".into(),
-        )),
-    }
 }
 
 #[cfg(test)]

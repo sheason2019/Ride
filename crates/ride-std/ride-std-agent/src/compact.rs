@@ -9,8 +9,8 @@
 //! compacts its own list in place.
 
 use super::cancel::CancelReason;
-use crate::doc::engine::{COMPACTION_WRAP_HEAD, wrap_summary};
 use crate::engine::{CompactRequest, Fold};
+use crate::history::{COMPACTION_WRAP_HEAD, wrap_summary};
 use crate::ride::std_provider::types::{
     ContentBlock, FinishReason, Prompt, PromptDelta, Role, ToolResultBlock, ToolSpec, Usage,
 };

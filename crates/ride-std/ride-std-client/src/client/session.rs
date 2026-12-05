@@ -11,10 +11,8 @@ use uuid::Uuid;
 
 use super::{ApiError, Failure};
 
-/// One stream of endpoint events, as every domain reads it.
-pub type SseStream<T> = BoxStream<'static, Result<T, ApiError>>;
-const CONNECT_ID_HEADER: &str = "x-ride-connect-id";
-const ZIP: &str = "application/zip";
+/// One live stream of daemon updates, as every domain reads it.
+pub type LiveStream<T> = BoxStream<'static, Result<T, ApiError>>;
 const STEADY: Duration = Duration::from_secs(10);
 /// How long one daemon call may take to come back. An ask that outruns it has
 /// lost its answer — a response after this is someone else's — and the caller
@@ -26,14 +24,15 @@ pub struct Session {
     rpc: Arc<RpcPending>,
 }
 
+enum RpcAnswer {
+    Workspace(Box<crate::ride::std_workspace::rpc::RpcOutcome>),
+    Agent(Box<crate::ride::std_agent::api::ApiResponse>),
+    Transport(Failure),
+}
+
 #[derive(Default)]
 struct RpcPending {
-    waiters: Mutex<
-        std::collections::HashMap<
-            String,
-            tokio::sync::oneshot::Sender<crate::protocol::wire::RpcResponse>,
-        >,
-    >,
+    waiters: Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<RpcAnswer>>>,
     /// The refusal the host's transport last gave a write — a daemon's 401
     /// for a token it did not sign. Kept so every request fails with it while
     /// it stands; a response that arrives clears it.
@@ -53,18 +52,29 @@ impl Session {
         let rpc = Arc::new(RpcPending::default());
         let pending = rpc.clone();
         drop(wit_bindgen::rt::async_support::spawn_local(async move {
-            use crate::protocol::wire::{RPC_CHANNEL, RpcResponse};
-            let mut answers = crate::network::read(RPC_CHANNEL);
+            use crate::protocol::wire::{AGENT_RPC_CHANNEL, RPC_CHANNEL};
+            use crate::ride::std_agent::api::AgentRpcResponse;
+            use crate::ride::std_workspace::rpc::RpcResponse;
+            let mut answers_ws = crate::network::read(RPC_CHANNEL);
+            let mut answers_agent = crate::network::read(AGENT_RPC_CHANNEL);
             // The link coming back is what un-refuses this session: a refusal
             // that a working link mends — anything but the gate's own
             // 401/403 — retires the moment the dialer says one opened, and
             // the asks this session had given up on go out on the new link.
             let mut relinks = crate::network::read(crate::network::LINK_UP_CH);
             loop {
-                let text = tokio::select! {
-                    text = answers.recv() => {
+                enum Inbound {
+                    Ws(String),
+                    Agent(String),
+                }
+                let inbound = tokio::select! {
+                    text = answers_ws.recv() => {
                         let Some(text) = text else { break };
-                        text
+                        Inbound::Ws(text)
+                    }
+                    text = answers_agent.recv() => {
+                        let Some(text) = text else { break };
+                        Inbound::Agent(text)
                     }
                     frame = relinks.recv() => {
                         let Some(_) = frame else { break };
@@ -81,41 +91,51 @@ impl Session {
                         continue;
                     }
                 };
-                if let Ok(crate::protocol::wire::StreamError::Error { failure }) =
-                    serde_json::from_str::<crate::protocol::wire::StreamError>(&text)
-                {
-                    // A goodbye is the transport's, not the daemon's: what was
-                    // asked of that link fails, but the door is not shut — the
-                    // next ask goes out on the next link as if nothing had
-                    // been refused.
-                    let dropped = failure.code == crate::protocol::wire::LINK_GONE_FAILURE;
-                    if !dropped {
-                        *pending.refused.lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some(failure.clone());
+                match inbound {
+                    Inbound::Ws(text) => {
+                        if let Ok(crate::protocol::wire::StreamError::Error { failure }) =
+                            serde_json::from_str::<crate::protocol::wire::StreamError>(&text)
+                        {
+                            // A goodbye is the transport's, not the daemon's: what was
+                            // asked of that link fails, but the door is not shut — the
+                            // next ask goes out on the next link as if nothing had
+                            // been refused.
+                            let dropped = failure.code == crate::protocol::wire::LINK_GONE_FAILURE;
+                            if !dropped {
+                                *pending.refused.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some(failure.clone());
+                            }
+                            let mut waiters =
+                                pending.waiters.lock().unwrap_or_else(|e| e.into_inner());
+                            for (_, tx) in waiters.drain() {
+                                let _ = tx.send(RpcAnswer::Transport(failure.clone()));
+                            }
+                            continue;
+                        }
+                        if let Ok(resp) = serde_json::from_str::<RpcResponse>(&text) {
+                            *pending.refused.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                            if let Some(tx) = pending
+                                .waiters
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&resp.id)
+                            {
+                                let _ = tx.send(RpcAnswer::Workspace(Box::new(resp.outcome)));
+                            }
+                        }
                     }
-                    let mut waiters = pending.waiters.lock().unwrap_or_else(|e| e.into_inner());
-                    for (_, tx) in waiters.drain() {
-                        let body = serde_json::json!({ "error": failure })
-                            .to_string()
-                            .into_bytes();
-                        let _ = tx.send(crate::protocol::wire::RpcResponse {
-                            id: String::new(),
-                            status: failure.status.unwrap_or(503),
-                            headers: Vec::new(),
-                            body: crate::protocol::wire::encode_bytes(&body),
-                        });
-                    }
-                    continue;
-                }
-                if let Ok(resp) = serde_json::from_str::<RpcResponse>(&text) {
-                    *pending.refused.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                    if let Some(tx) = pending
-                        .waiters
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&resp.id)
-                    {
-                        let _ = tx.send(resp);
+                    Inbound::Agent(text) => {
+                        if let Ok(resp) = serde_json::from_str::<AgentRpcResponse>(&text) {
+                            *pending.refused.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                            if let Some(tx) = pending
+                                .waiters
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&resp.id)
+                            {
+                                let _ = tx.send(RpcAnswer::Agent(Box::new(resp.response)));
+                            }
+                        }
                     }
                 }
             }
@@ -130,30 +150,7 @@ impl Session {
         &self.base_url
     }
 
-    fn request_headers() -> Vec<(String, String)> {
-        vec![(
-            CONNECT_ID_HEADER.into(),
-            crate::ride::kernel::sys::env().connect_id,
-        )]
-    }
-
-    async fn raw_request(
-        &self,
-        method: &str,
-        path: &str,
-        headers: &[(String, String)],
-        body: Option<Vec<u8>>,
-    ) -> Result<(u16, Vec<u8>), ApiError> {
-        use crate::protocol::wire::{RPC_CHANNEL, RpcRequest, decode_bytes, encode_bytes};
-        let id = Uuid::new_v4().to_string();
-        let request = RpcRequest {
-            id,
-            method: method.to_string(),
-            path: path.to_string(),
-            headers: headers.to_vec(),
-            body: body.map(|bytes| encode_bytes(&bytes)).unwrap_or_default(),
-        };
-        let frame = serde_json::to_string(&request)?;
+    async fn ask(&self, channel: &str, id: String, frame: String) -> Result<RpcAnswer, ApiError> {
         // A refusal the transport already heard answers at once: the door is
         // shut, and asking again would only hear it shut again.
         if let Some(failure) = self
@@ -176,8 +173,8 @@ impl Session {
                 .waiters
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(request.id.clone(), tx);
-            if crate::network::emit(RPC_CHANNEL, None, frame.clone()).await {
+                .insert(id.clone(), tx);
+            if crate::network::emit(channel, None, frame.clone()).await {
                 let rx = std::pin::pin!(rx);
                 let timer = std::pin::pin!(crate::network::sleep(RPC_TIMEOUT));
                 break match futures::future::select(rx, timer).await {
@@ -192,7 +189,7 @@ impl Session {
                 .waiters
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .remove(&request.id);
+                .remove(&id);
             // The transport carries a dialer's refusal to this session as an
             // error frame: once it lands, stop asking — the door is shut.
             if let Some(failure) = self
@@ -217,72 +214,76 @@ impl Session {
             .waiters
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&request.id);
-        let resp = match answered {
-            Some(Ok(resp)) => resp,
-            Some(Err(_)) => return Err(ApiError::Other("rpc response cancelled".into())),
-            None => return Err(ApiError::Other("rpc timed out".into())),
-        };
-        let bytes = decode_bytes(&resp.body).map_err(|err| ApiError::Other(err.to_string()))?;
-        Ok((resp.status, bytes))
+            .remove(&id);
+        match answered {
+            Some(Ok(answer)) => Ok(answer),
+            Some(Err(_)) => Err(ApiError::Other("rpc response cancelled".into())),
+            None => Err(ApiError::Other("rpc timed out".into())),
+        }
     }
 
-    pub(crate) async fn post_bytes<T: DeserializeOwned>(
+    pub(crate) async fn agent_call(
         &self,
-        path: &str,
-        body: Vec<u8>,
-    ) -> Result<T, ApiError> {
-        let mut headers = Self::request_headers();
-        headers.push(("content-type".into(), ZIP.into()));
-        let (status, bytes) = self.raw_request("POST", path, &headers, Some(body)).await?;
-        let bytes = Self::success(status, bytes)?;
-        Ok(serde_json::from_slice(&bytes)?)
+        request: crate::ride::std_agent::api::ApiRequest,
+    ) -> Result<crate::ride::std_agent::api::ApiReply, ApiError> {
+        use crate::protocol::wire::AGENT_RPC_CHANNEL;
+        use crate::ride::std_agent::api::{AgentRpcRequest, ApiResponse};
+        let id = Uuid::new_v4().to_string();
+        let frame = serde_json::to_string(&AgentRpcRequest {
+            id: id.clone(),
+            request,
+        })?;
+        match self.ask(AGENT_RPC_CHANNEL, id, frame).await? {
+            RpcAnswer::Agent(resp) => match *resp {
+                ApiResponse::Ok(reply) => Ok(reply),
+                ApiResponse::Err(failure) => Err(ApiError::from(failure)),
+            },
+            RpcAnswer::Transport(failure) => Err(ApiError::from(failure)),
+            RpcAnswer::Workspace(_) => Err(ApiError::Other(
+                "unexpected workspace response on agent rpc".into(),
+            )),
+        }
     }
 
-    pub async fn bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
-        let headers = Self::request_headers();
-        let (status, bytes) = self.raw_request("GET", path, &headers, None).await?;
-        Self::success(status, bytes)
-    }
-
-    pub(crate) async fn download(
+    pub(crate) async fn workspace_call(
         &self,
-        path: &str,
-        dest: &std::path::Path,
-    ) -> Result<(), ApiError> {
-        let bytes = self.bytes(path).await?;
+        op: crate::ride::std_workspace::rpc::RpcOp,
+    ) -> Result<crate::ride::std_workspace::rpc::RpcReply, ApiError> {
+        use crate::protocol::wire::RPC_CHANNEL;
+        use crate::ride::std_workspace::rpc::{RpcOutcome, RpcRequest};
+        let id = Uuid::new_v4().to_string();
+        let frame = serde_json::to_string(&RpcRequest { id: id.clone(), op })?;
+        match self.ask(RPC_CHANNEL, id, frame).await? {
+            RpcAnswer::Workspace(outcome) => match *outcome {
+                RpcOutcome::Ok(reply) => Ok(reply),
+                RpcOutcome::Err(err) => Err(ApiError::from(Failure {
+                    code: err.code,
+                    message: err.message,
+                    status: err.status,
+                    detail: err.detail,
+                })),
+            },
+            RpcAnswer::Transport(failure) => Err(ApiError::from(failure)),
+            RpcAnswer::Agent(_) => Err(ApiError::Other(
+                "unexpected agent response on workspace rpc".into(),
+            )),
+        }
+    }
+
+    pub(crate) fn write_file(dest: &std::path::Path, bytes: &[u8]) -> Result<(), ApiError> {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|err| io_error(parent, err))?;
         }
         let temp = dest.with_extension(format!("tmp-{}", Uuid::new_v4()));
-        std::fs::write(&temp, &bytes).map_err(|err| io_error(&temp, err))?;
+        std::fs::write(&temp, bytes).map_err(|err| io_error(&temp, err))?;
         std::fs::rename(&temp, dest).map_err(|err| io_error(dest, err))
-    }
-
-    pub(crate) async fn send<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        path: &str,
-        body: &impl serde::Serialize,
-    ) -> Result<T, ApiError> {
-        let mut headers = Self::request_headers();
-        let payload = if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("DELETE")
-        {
-            None
-        } else {
-            headers.push(("content-type".into(), "application/json".into()));
-            Some(serde_json::to_vec(body)?)
-        };
-        let (status, bytes) = self.raw_request(method, path, &headers, payload).await?;
-        let bytes = Self::success(status, bytes)?;
-        Ok(serde_json::from_slice(&bytes)?)
     }
 
     pub(crate) fn live<T: DeserializeOwned + Send + 'static>(
         self: &Arc<Self>,
         channel: &'static str,
         subscribe: impl Fn() -> String + Send + Sync + 'static,
-    ) -> SseStream<T> {
+    ) -> LiveStream<T> {
         let opening = self.clone();
         self.retrying(move || {
             let opening = opening.clone();
@@ -295,7 +296,7 @@ impl Session {
         &self,
         channel: &str,
         subscribe: String,
-    ) -> Result<SseStream<T>, ApiError> {
+    ) -> Result<LiveStream<T>, ApiError> {
         // Open the reader before asking, so a frame the daemon answers at once
         // still finds it; a reader nothing was sent to is dropped with the
         // stream it belongs to.
@@ -333,8 +334,8 @@ impl Session {
 
     fn retrying<T: DeserializeOwned + Send + 'static>(
         self: &Arc<Self>,
-        open: impl Fn() -> BoxFuture<'static, Result<SseStream<T>, ApiError>> + Send + Sync + 'static,
-    ) -> SseStream<T> {
+        open: impl Fn() -> BoxFuture<'static, Result<LiveStream<T>, ApiError>> + Send + Sync + 'static,
+    ) -> LiveStream<T> {
         async_stream::stream! {
             let mut attempt = 0u32;
             loop {
@@ -383,18 +384,6 @@ impl Session {
             }
         }
         .boxed()
-    }
-
-    fn success(status: u16, bytes: Vec<u8>) -> Result<Vec<u8>, ApiError> {
-        if (200..300).contains(&status) {
-            Ok(bytes)
-        } else {
-            let body = String::from_utf8_lossy(&bytes);
-            Err(ApiError::Api {
-                status,
-                failure: Failure::from_http(status, &body),
-            })
-        }
     }
 }
 

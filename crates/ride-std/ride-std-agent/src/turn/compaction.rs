@@ -106,15 +106,13 @@ pub(crate) async fn summary_with_facts(
     }
     // Optional bundles that own tools contribute their own facts through the
     // extension hook; with none mounted, this is a no-op.
-    let contributed =
-        crate::onion::compaction_facts(&crate::ride::std_workspace::ext::CompactionFactsRequest {
+    let contributed = crate::network::compaction_facts(
+        &crate::ride::std_workspace::ext::CompactionFactsRequest {
             agent_id: agent_id.to_string(),
-            entries: entries
-                .iter()
-                .filter_map(crate::doc::engine::render)
-                .collect(),
-        })
-        .await;
+            entries: entries.iter().filter_map(crate::history::render).collect(),
+        },
+    )
+    .await;
     if !contributed.is_empty() {
         append_text(&mut summary, &contributed.join("\n"));
     }
@@ -176,8 +174,8 @@ fn quoted(values: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doc::Extra;
     use crate::ride::std_provider::types::{Prompt, Role, ToolCall};
+    use crate::types_ext::Extra;
     use serde_json::json;
 
     fn message(role: Role, text: &str) -> Entry {

@@ -190,21 +190,46 @@ interface ext {
     }
 }
 
-/// Shared HTTP-like RPC envelope exchanged on the `rpc` channel between
+/// Strongly-typed RPC envelope exchanged on the `rpc` channel between
 /// `ride-std-workspace` and `ride-std-client`.
 interface rpc {
+    use ext.{ext-http-request, ext-http-response};
+
+    record rpc-error {
+        code: string,
+        message: string,
+        status: option<u16>,
+        detail: option<string>,
+    }
+
+    variant rpc-op {
+        get-config,
+        put-config(string),
+        patch-config(string),
+        reload-config,
+        export-agent(string),
+        import-bundle(string),
+        ext-http(ext-http-request),
+    }
+
     record rpc-request {
         id: string,
-        method: string,
-        path: string,
-        headers: list<tuple<string, string>>,
-        body: string,
+        op: rpc-op,
+    }
+
+    variant rpc-reply {
+        json(string),
+        bytes(string),
+        ext-http(ext-http-response),
+    }
+
+    variant rpc-outcome {
+        ok(rpc-reply),
+        err(rpc-error),
     }
 
     record rpc-response {
         id: string,
-        status: u16,
-        headers: list<tuple<string, string>>,
-        body: string,
+        outcome: rpc-outcome,
     }
 }

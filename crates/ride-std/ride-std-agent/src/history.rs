@@ -1,5 +1,5 @@
-//! Conversation history entries and crash-recovery helpers owned by the
-//! workspace runtime.
+//! Conversation history entries and crash-recovery helpers owned by
+//! `ride-std-agent`.
 
 use crate::ride::std_provider::types::{
     ContentBlock, Prompt, Role, ToolResult, ToolResultBlock, Usage,
@@ -11,6 +11,11 @@ use std::fmt;
 use uuid::Uuid;
 
 pub use crate::ride::std_persist::types::State;
+
+/// How long a recovery window lasts, and how many restarts within it are tried
+/// before the breaker stops resuming a turn that keeps dying.
+pub const RECOVERY_WINDOW_SECS: i64 = 300;
+pub const RECOVERY_MAX_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {

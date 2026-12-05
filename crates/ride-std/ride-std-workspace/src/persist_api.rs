@@ -1,7 +1,7 @@
 //! The channels this module asks `ride-std-persist` on directly: the snapshot
 //! file a portable bundle packs and lands, spoken over `ride:std-persist/types`.
 
-use crate::doc::error::RideError;
+use crate::error::RideError;
 use crate::network;
 use crate::ride::std_persist::types::{
     Failure, HomeRequest, HomeResponse, ImportSnapshotRequest, ServerReply, ServerRequest,

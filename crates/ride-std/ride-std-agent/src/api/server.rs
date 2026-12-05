@@ -6,8 +6,8 @@
 //! failure into a string.
 
 use super::{
-    AgentChangedEvent, ApiFailure, ApiReply, ApiRequest, CHANGED, FieldPatch, PROVIDERS,
-    ProvidersResponse, PutRequest, err_response, ok_response, wire_view,
+    ApiFailure, ApiReply, ApiRequest, FieldPatch, MediaReadRequest, PROVIDERS, ProvidersResponse,
+    PutRequest, err_response, ok_response, wire_view,
 };
 use crate::ride::std_agent::api::{CreateRequest, GetRequest, MediaWriteRequest, PostRequest};
 use crate::store::StoreError;
@@ -34,8 +34,12 @@ pub(crate) async fn handle(request: &[u8]) -> Vec<u8> {
     }
 }
 
-async fn answer(request: ApiRequest) -> Result<ApiReply, ApiFailure> {
+pub(crate) async fn answer(request: ApiRequest) -> Result<ApiReply, ApiFailure> {
     let agents = crate::lifecycle::agents().ok_or_else(not_ready)?;
+    if !matches!(request, ApiRequest::SetProviders(_)) {
+        crate::lifecycle::ensure_providers().await;
+    }
+    let providers = agents.settings().providers();
     match request {
         ApiRequest::SetProviders(providers_json) => {
             let providers: Value = serde_json::from_str(&providers_json).map_err(|err| {
@@ -68,21 +72,26 @@ async fn answer(request: ApiRequest) -> Result<ApiReply, ApiFailure> {
                 .cold_view(&record.id)
                 .await
                 .map_err(|err| ApiFailure::from_store(&err))?;
-            Ok(ApiReply::View(wire_view(view)))
+            Ok(ApiReply::View(wire_view(view, &providers)))
         }
         ApiRequest::Get(GetRequest { id, open }) => {
             let view = agents
                 .view(&id, open)
                 .await
                 .map_err(|err| ApiFailure::from_store(&err))?;
-            Ok(ApiReply::View(wire_view(view)))
+            Ok(ApiReply::View(wire_view(view, &providers)))
         }
         ApiRequest::ListAgents => {
             let views = agents
                 .views()
                 .await
                 .map_err(|err| ApiFailure::from_store(&err))?;
-            Ok(ApiReply::Views(views.into_iter().map(wire_view).collect()))
+            Ok(ApiReply::Views(
+                views
+                    .into_iter()
+                    .map(|view| wire_view(view, &providers))
+                    .collect(),
+            ))
         }
         ApiRequest::Put(req) => {
             let runtime = put(&agents, req).await?;
@@ -90,7 +99,7 @@ async fn answer(request: ApiRequest) -> Result<ApiReply, ApiFailure> {
                 .view()
                 .await
                 .map_err(|err| ApiFailure::from_store(&err))?;
-            Ok(ApiReply::View(wire_view(view)))
+            Ok(ApiReply::View(wire_view(view, &providers)))
         }
         ApiRequest::Delete(id) => {
             let family = agents
@@ -169,6 +178,56 @@ async fn answer(request: ApiRequest) -> Result<ApiReply, ApiFailure> {
                 .map_err(|err| ApiFailure::from_store(&err))?;
             Ok(ApiReply::Done)
         }
+        ApiRequest::MediaRead(req) => media_read(&agents, req).await,
+    }
+}
+
+async fn media_read(
+    agents: &crate::agents::Agents,
+    MediaReadRequest { owner, relative }: MediaReadRequest,
+) -> Result<ApiReply, ApiFailure> {
+    let relative = relative.trim_start_matches('/');
+    check_relative(relative).map_err(|reason| ApiFailure::new("usage", reason, 400))?;
+    let owner = agents
+        .media()
+        .owner_of(&owner)
+        .await
+        .map_err(|err| ApiFailure::from_store(&err))?;
+    let path = agents
+        .media()
+        .path(&owner, relative)
+        .await
+        .map_err(|err| ApiFailure::from_store(&err))?;
+    let meta = std::fs::metadata(&path).map_err(|err| media_io_failure(&err))?;
+    if meta.len() > crate::media::MAX_VIDEO_BYTES as u64 {
+        return Err(ApiFailure::new("too_large", "media file is too large", 413));
+    }
+    let bytes = std::fs::read(&path).map_err(|err| media_io_failure(&err))?;
+    Ok(ApiReply::Bytes(
+        base64::engine::general_purpose::STANDARD.encode(&bytes),
+    ))
+}
+
+fn check_relative(path: &str) -> Result<(), &'static str> {
+    if path.is_empty() {
+        return Err("a media path must name a file");
+    }
+    if path.starts_with('/') || path.contains('\\') || path.contains('\0') {
+        return Err("a media path must be relative");
+    }
+    for part in path.split('/') {
+        if part.is_empty() || part == "." || part == ".." || part.contains(':') {
+            return Err("a media path must stay inside its owner");
+        }
+    }
+    Ok(())
+}
+
+fn media_io_failure(err: &std::io::Error) -> ApiFailure {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        ApiFailure::new("not_found", "media file not found", 404)
+    } else {
+        ApiFailure::new("io", err.to_string(), 500)
     }
 }
 
@@ -176,9 +235,9 @@ fn not_ready() -> ApiFailure {
     ApiFailure::new("unavailable", "the agent module is not open", 503)
 }
 
-fn parse_extra(extra_json: Option<&str>) -> Result<crate::doc::Extra, ApiFailure> {
+fn parse_extra(extra_json: Option<&str>) -> Result<crate::types_ext::Extra, ApiFailure> {
     let Some(raw) = extra_json.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(crate::doc::Extra::new());
+        return Ok(crate::types_ext::Extra::new());
     };
     serde_json::from_str(raw)
         .map_err(|err| ApiFailure::new("usage", format!("the extra did not read: {err}"), 400))
@@ -424,16 +483,6 @@ fn split_avatar(url: &str) -> Result<(&str, Vec<u8>), ApiFailure> {
     Ok((media_type, bytes))
 }
 
-/// Tells the workspace that one agent moved, on `ride-std::agent::changed`. A
-/// listing re-reads the row and pushes it to its screens.
-pub(crate) async fn announce(agent_id: &str) {
-    let event = serde_json::to_vec(&AgentChangedEvent {
-        agent_id: agent_id.to_string(),
-    })
-    .unwrap_or_default();
-    crate::network::emit_optional(CHANGED, &event).await;
-}
-
 /// The providers the workspace holds, asked for when nothing has pushed them
 /// yet: what a cold boot or a freshly swapped instance needs before it can
 /// resolve a model.
@@ -535,7 +584,7 @@ pub(crate) async fn handle_agent_ops(request: &[u8]) -> Result<Vec<u8>, String> 
             extra_json,
             notification,
         }) => {
-            let extra: crate::doc::Extra =
+            let extra: crate::types_ext::Extra =
                 serde_json::from_str(&extra_json.unwrap_or_else(|| "{}".into()))
                     .map_err(|e| e.to_string())?;
             let id = agents

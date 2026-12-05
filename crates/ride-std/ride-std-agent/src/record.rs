@@ -1,7 +1,7 @@
 //! The agent row on disk, what its run is doing, and what it has spent.
 //!
-//! These shapes are the store and are mapped onto `ride:std-agent/api` for the
-//! gateway and extension modules.
+//! These shapes are stored by `ride-std-agent` and mapped onto
+//! `ride:std-agent/api`.
 
 use crate::ride::std_provider::types::Usage;
 use chrono::{DateTime, FixedOffset};
@@ -89,8 +89,8 @@ impl AgentRecord {
     }
 }
 
-/// One agent as the gateway lists it: the row, how its run stands this moment,
-/// what it last said its context was, and whether this instance holds it open.
+/// One agent as listed: the row, how its run stands this moment, what it last
+/// said its context was, and whether this instance holds it open.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentView {
     /// The row, flattened into the same object: a screen reads `id`, `name` and

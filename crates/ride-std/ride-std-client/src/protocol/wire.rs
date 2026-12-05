@@ -2,12 +2,12 @@
 //! spoken between this client module and the daemon.
 
 pub use crate::ride::std_persist::types::Failure;
-pub use crate::ride::std_workspace::rpc::{RpcRequest, RpcResponse};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const RPC_CHANNEL: &str = "rpc";
+pub const AGENT_RPC_CHANNEL: &str = "agent-rpc";
 pub const LINK_GONE_FAILURE: &str = "link_gone";
 
 impl Eq for Failure {}
@@ -86,27 +86,6 @@ pub fn decode_bytes(text: &str) -> Result<Vec<u8>, Failure> {
     base64::engine::general_purpose::STANDARD
         .decode(text)
         .map_err(|err| Failure::new("conversation", format!("conversation: {err}")))
-}
-
-pub fn media_route(context: &str, path: &str) -> String {
-    let encoded_path = path
-        .split('/')
-        .map(encode_segment)
-        .collect::<Vec<_>>()
-        .join("/");
-    format!("/api/media/{}/{encoded_path}", encode_segment(context))
-}
-
-fn encode_segment(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for byte in segment.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(char::from(byte));
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 pub fn content_path(bytes: &[u8]) -> String {

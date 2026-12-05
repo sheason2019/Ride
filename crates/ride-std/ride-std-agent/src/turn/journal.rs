@@ -4,11 +4,11 @@
 //! increment lands after the events the run queued before it.
 
 use super::AgentRuntimeEvent;
-use crate::doc::engine::{Body, Compaction, Entry, State};
-use crate::doc::status::Status;
 use crate::engine::Event;
+use crate::history::{Body, Compaction, Entry, State};
 use crate::media::Media;
 use crate::persist::History;
+use crate::record::{AgentRecord, Status};
 use crate::ride::std_provider::types::{
     ContentBlock, Prompt, PromptDelta, Role, ToolResult, ToolResultBlock, Usage,
 };
@@ -297,14 +297,11 @@ impl RuntimeHost {
             .map(|at| at.to_rfc3339());
         let _ = self
             .store
-            .modify(
-                &self.home.join(AGENT),
-                |record: &mut crate::doc::AgentRecord| {
-                    record.cached_spent = spent;
-                    record.last_active_at = last_active_at.clone();
-                    Ok(())
-                },
-            )
+            .modify(&self.home.join(AGENT), |record: &mut AgentRecord| {
+                record.cached_spent = spent;
+                record.last_active_at = last_active_at.clone();
+                Ok(())
+            })
             .await;
     }
 

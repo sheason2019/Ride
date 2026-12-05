@@ -16,17 +16,19 @@ pub(crate) mod session;
 pub(crate) use drive::last_answer;
 pub(crate) use journal::{LiveContext, LiveStatus, RuntimeHost};
 
-pub use crate::doc::status::{AgentView, Spent};
 pub use crate::persist::History;
+pub use crate::record::{AgentView, Spent};
 
 use crate::config::Settings;
-use crate::doc::status::{AgentRecord, Status};
 use crate::engine::{Ask, BootMode, RecoveryAction};
 use crate::media::Media;
+use crate::record::{AgentRecord, Status};
+use crate::ride::std_persist::types::InboxEntry;
 use crate::ride::std_provider::types::{
     ContentBlock, Effort, ModelConfig, ProviderConfig, ToolSpec, Usage,
 };
 use crate::store::{AGENT, Store, StoreError};
+use crate::types_ext::Extra;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, Weak};
@@ -258,7 +260,7 @@ impl AgentRuntime {
     pub async fn send(
         &self,
         content: Vec<ContentBlock>,
-        extra: crate::doc::Extra,
+        extra: Extra,
     ) -> Result<String, StoreError> {
         self.deliver(content, extra, Uuid::now_v7(), false).await
     }
@@ -270,7 +272,7 @@ impl AgentRuntime {
     pub async fn notify(
         &self,
         content: Vec<ContentBlock>,
-        extra: crate::doc::Extra,
+        extra: Extra,
     ) -> Result<String, StoreError> {
         self.deliver(content, extra, Uuid::now_v7(), true).await
     }
@@ -278,11 +280,11 @@ impl AgentRuntime {
     async fn deliver(
         &self,
         content: Vec<ContentBlock>,
-        extra: crate::doc::Extra,
+        extra: Extra,
         as_id: Uuid,
         notification: bool,
     ) -> Result<String, StoreError> {
-        let entry = crate::doc::InboxEntry {
+        let entry = InboxEntry {
             id: as_id.to_string(),
             role: crate::ride::std_provider::types::Role::User,
             content: content.clone(),
@@ -433,7 +435,7 @@ impl AgentRuntime {
     }
 
     /// Withdraws the newest queued user prompt that has not started running yet.
-    pub(crate) async fn withdraw(&self) -> Option<crate::doc::InboxEntry> {
+    pub(crate) async fn withdraw(&self) -> Option<InboxEntry> {
         let (popped, active) = {
             let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
             (s.withdraw_last_inbox(), s.active_item())
@@ -716,7 +718,7 @@ impl Configure {
         // interceptor between them sees one catalog rather than two halves
         // passed out of band.
         let catalog =
-            crate::onion::extend_catalog(&crate::ride::std_workspace::ext::ToolCatalogRequest {
+            crate::network::extend_catalog(&crate::ride::std_workspace::ext::ToolCatalogRequest {
                 agent_id: self.host.agent_id.clone(),
                 vision: resolved.sees_images,
                 subagent,

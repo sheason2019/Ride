@@ -1,16 +1,14 @@
 //! The agent module: the turn loop, the conversation documents, the agent rows
 //! and their media — everything one ride keeps per agent, on the daemon's side.
 //!
-//! A wasm module cannot link another, so what used to be a conversation crate
-//! and a workspace's agent half are one module now:
-//!
-//! * the **agent entity** — `agents/<id>/agent.json`, its media, its live
-//!   state — answered to the workspace over `ride-std::agent::api`;
-//! * the **turn** — the queue, the loop, the fold, the recovery breaker, over
-//!   one Loro document per agent that `ride-std-persist` keeps;
-//! * the **channels** other modules still speak: `make-instruction` to the
-//!   instructions module, `tool-execute` to every tool owner, `provider-delta`
-//!   from the provider, and `agent-home` from the persistence module.
+//! * the **agent entity** — `agents/<id>/agent.json`, its media, and its live
+//!   state — served directly to clients over `agent-rpc` / `agents`, and to
+//!   internal modules over `ride-std::agent::api` and `ride-std::core::agent-ops`;
+//! * the **turn** — the queue, the loop, the fold, and the recovery breaker
+//!   over one Loro document per agent stored by `ride-std-persist`;
+//! * the **channels** other modules speak: `make-instruction` to instructions,
+//!   `tool-execute` / `tool-catalog` / `compaction-facts` to extensions,
+//!   `provider-delta` from provider, and `agent-home` from persist.
 //!
 //! `init` decides cold from hot by the orchestrator's `connect_id`: a cold boot
 //! repairs the runs a dead process left busy, a hot swap leaves them to the
@@ -22,13 +20,13 @@ mod api;
 mod cancel;
 mod compact;
 mod config;
-mod doc;
 mod engine;
+mod history;
 mod lifecycle;
 mod media;
 mod network;
-mod onion;
 mod persist;
+mod record;
 mod runner;
 mod store;
 mod turn;
@@ -57,10 +55,36 @@ pub struct AgentComponent;
 impl exports::ride::kernel::ride_network_guest::Guest for AgentComponent {
     async fn handle(channel: String, ctx: &Context) -> Result<(), String> {
         let request = ctx.get_value(REQUEST).unwrap_or_default();
+        let peer = || {
+            ctx.get_value("peer")
+                .and_then(|value| String::from_utf8(value).ok())
+                .unwrap_or_default()
+        };
+        let text = || String::from_utf8(request.clone()).unwrap_or_default();
         match channel.as_str() {
             api::API => {
                 let answer = api::handle(&request).await;
                 ctx.set_value(RESPONSE, answer.as_slice());
+                Ok(())
+            }
+            api::AGENT_RPC => {
+                let peer = peer();
+                let body = text();
+                drop(wit_bindgen::rt::async_support::spawn_local(async move {
+                    api::handle_rpc(peer, body).await;
+                }));
+                Ok(())
+            }
+            api::AGENTS_STREAM => {
+                api::subscribe_agents(peer()).await;
+                Ok(())
+            }
+            api::LINK_GONE => {
+                api::handle_link_gone(&peer());
+                Ok(())
+            }
+            api::LINK_ERROR => {
+                eprintln!("warning: link {} refused a write: {}", peer(), text());
                 Ok(())
             }
             api::CORE_AGENT_OPS => {

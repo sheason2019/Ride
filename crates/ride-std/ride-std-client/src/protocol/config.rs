@@ -1,5 +1,5 @@
-//! Client-side config shapes: validation for settings forms, settings export
-//! envelopes, and JSON transport to `/api/config`.
+//! Client-side config shapes: validation for settings forms and settings
+//! export/import envelopes exchanged over `ride:std-workspace/rpc`.
 
 use crate::ride::std_provider::types::{ApiType, AuthStyle, Effort, ProviderConfig};
 use serde::{Deserialize, Serialize};

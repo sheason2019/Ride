@@ -3,15 +3,21 @@
 use crate::ImportSummary;
 use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
-use crate::client::session::Session;
-use crate::client::session::SseStream;
+use crate::client::session::{LiveStream, Session};
 use crate::protocol::config::{RideConfig, RideConfigPatch, SettingsFile};
 use crate::protocol::persist::InboxEntry;
 use crate::protocol::types_ext::Extra;
-use crate::protocol::wire::{content_path, media_route};
+use crate::protocol::wire::{Failure, content_path, decode_bytes, encode_bytes};
+use crate::ride::std_agent::api::{
+    AgentChange as WireAgentChange, ApiReply, ApiRequest, CreateRequest, FieldPatch, GetRequest,
+    MediaReadRequest, MediaWriteRequest, PostRequest, PutRequest,
+};
 use crate::ride::std_provider::types::{ContentBlock, ImageSource};
-use crate::view::{AgentChange, AgentInfo, CreateAgent, ModelEntry};
+use crate::ride::std_workspace::ext::ExtHttpRequest;
+use crate::ride::std_workspace::rpc::{RpcOp, RpcReply};
+use crate::view::{AgentChange, AgentInfo, ModelEntry};
 use base64::Engine;
+use futures::StreamExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -31,36 +37,81 @@ impl Agents {
         model: Option<&str>,
         effort: Option<&str>,
     ) -> Result<AgentInfo, ApiError> {
-        let body = CreateAgent {
-            name: name.to_string(),
-            model: model.map(str::to_string),
-            effort: effort.map(str::to_string),
-        };
-        self.session.send("POST", "/api/agents", &body).await
+        match self
+            .session
+            .agent_call(ApiRequest::Create(CreateRequest {
+                name: name.to_string(),
+                model: model.map(str::to_string),
+                effort: effort.map(str::to_string),
+                parent_id: None,
+                media_owner: None,
+                subagent: false,
+            }))
+            .await?
+        {
+            ApiReply::View(view) => Ok(AgentInfo::from_wire(view)),
+            _ => Err(ApiError::Other("unexpected reply to agent create".into())),
+        }
     }
 
     pub async fn get(&self, agent_id: &str) -> Result<AgentInfo, ApiError> {
-        self.session
-            .send("GET", &format!("/api/agents/{agent_id}"), &())
-            .await
+        match self
+            .session
+            .agent_call(ApiRequest::Get(GetRequest {
+                id: agent_id.to_string(),
+                open: true,
+            }))
+            .await?
+        {
+            ApiReply::View(view) => Ok(AgentInfo::from_wire(view)),
+            _ => Err(ApiError::Other("unexpected reply to agent get".into())),
+        }
     }
 
     pub async fn self_state(&self, id: &str) -> Result<crate::AgentSelf, ApiError> {
-        self.session
-            .send("GET", &format!("/api/agents/{id}/self"), &())
-            .await
+        let RpcReply::ExtHttp(resp) = self
+            .session
+            .workspace_call(RpcOp::ExtHttp(ExtHttpRequest {
+                module: "persona".into(),
+                method: "GET".into(),
+                path: format!("/agents/{id}/self"),
+                query: Vec::new(),
+                body: Vec::new(),
+            }))
+            .await?
+        else {
+            return Err(ApiError::Other("unexpected reply to self_state".into()));
+        };
+        if !(200..300).contains(&resp.status) {
+            let body = String::from_utf8_lossy(&resp.body);
+            return Err(ApiError::Api {
+                status: resp.status,
+                failure: Failure::from_http(resp.status, &body),
+            });
+        }
+        Ok(serde_json::from_slice(&resp.body)?)
     }
 
     pub async fn delete(&self, agent_id: &str) -> Result<Vec<String>, ApiError> {
-        self.session
-            .send("DELETE", &format!("/api/agents/{agent_id}"), &())
-            .await
+        match self
+            .session
+            .agent_call(ApiRequest::Delete(agent_id.to_string()))
+            .await?
+        {
+            ApiReply::Deleted(family) => Ok(family),
+            _ => Err(ApiError::Other("unexpected reply to agent delete".into())),
+        }
     }
 
     pub async fn export(&self, agent_id: &str) -> Result<Vec<u8>, ApiError> {
-        self.session
-            .bytes(&format!("/api/agents/{agent_id}/export"))
-            .await
+        let RpcReply::Bytes(encoded) = self
+            .session
+            .workspace_call(RpcOp::ExportAgent(agent_id.to_string()))
+            .await?
+        else {
+            return Err(ApiError::Other("unexpected reply to agent export".into()));
+        };
+        decode_bytes(&encoded).map_err(ApiError::from)
     }
 
     pub async fn send_message(
@@ -69,79 +120,102 @@ impl Agents {
         content: &[ContentBlock],
         extra: &Extra,
     ) -> Result<(), ApiError> {
-        let _: serde_json::Value = self
-            .session
-            .send(
-                "POST",
-                &format!("/api/agents/{agent_id}/messages"),
-                &serde_json::json!({ "content": content, "extra": extra }),
-            )
+        let extra_json = if extra.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(extra)?)
+        };
+        self.session
+            .agent_call(ApiRequest::Post(PostRequest {
+                id: agent_id.to_string(),
+                content: content.to_vec(),
+                extra_json,
+                notification: false,
+                watch_sink: None,
+            }))
             .await?;
         Ok(())
     }
 
     pub async fn withdraw(&self, agent_id: &str) -> Result<Option<InboxEntry>, ApiError> {
-        #[derive(serde::Deserialize)]
-        struct Withdrawn {
-            entry: Option<InboxEntry>,
-        }
-        let reply: Withdrawn = self
+        match self
             .session
-            .send("POST", &format!("/api/agents/{agent_id}/withdraw"), &())
-            .await?;
-        Ok(reply.entry)
+            .agent_call(ApiRequest::Withdraw(agent_id.to_string()))
+            .await?
+        {
+            ApiReply::Withdrawn(entry) => Ok(entry),
+            _ => Err(ApiError::Other("unexpected reply to agent withdraw".into())),
+        }
     }
 
     pub async fn interrupt(&self, agent_id: &str) -> Result<(), ApiError> {
-        let _: serde_json::Value = self
-            .session
-            .send("POST", &format!("/api/agents/{agent_id}/interrupt"), &())
+        self.session
+            .agent_call(ApiRequest::Interrupt(agent_id.to_string()))
             .await?;
         Ok(())
     }
 
     pub async fn compact(&self, agent_id: &str) -> Result<(), ApiError> {
-        let _: serde_json::Value = self
-            .session
-            .send("POST", &format!("/api/agents/{agent_id}/compact"), &())
+        self.session
+            .agent_call(ApiRequest::Compact(agent_id.to_string()))
             .await?;
         Ok(())
     }
 
     pub async fn set_model(&self, agent_id: &str, model: &str) -> Result<(), ApiError> {
-        let _: serde::de::IgnoredAny = self
-            .session
-            .send(
-                "PATCH",
-                &format!("/api/agents/{agent_id}"),
-                &serde_json::json!({ "model": model }),
-            )
+        self.session
+            .agent_call(ApiRequest::Put(PutRequest {
+                id: agent_id.to_string(),
+                name: None,
+                model: Some(FieldPatch::Set(model.to_string())),
+                effort: None,
+                description: None,
+                avatar: None,
+                avatar_data_url: None,
+                media_owner: None,
+                subagent: None,
+            }))
             .await?;
         Ok(())
     }
 
     pub async fn set_effort(&self, agent_id: &str, effort: Option<&str>) -> Result<(), ApiError> {
-        let _: serde::de::IgnoredAny = self
-            .session
-            .send(
-                "PATCH",
-                &format!("/api/agents/{agent_id}"),
-                &serde_json::json!({ "effort": effort }),
-            )
+        let patch = match effort {
+            Some(value) => FieldPatch::Set(value.to_string()),
+            None => FieldPatch::Clear,
+        };
+        self.session
+            .agent_call(ApiRequest::Put(PutRequest {
+                id: agent_id.to_string(),
+                name: None,
+                model: None,
+                effort: Some(patch),
+                description: None,
+                avatar: None,
+                avatar_data_url: None,
+                media_owner: None,
+                subagent: None,
+            }))
             .await?;
         Ok(())
     }
 
-    pub fn changes(&self) -> SseStream<AgentChange> {
-        self.session.live("agents", String::new)
+    pub fn changes(&self) -> LiveStream<AgentChange> {
+        self.session
+            .live::<WireAgentChange>("agents", String::new)
+            .map(|item| item.map(AgentChange::from_wire))
+            .boxed()
     }
 
-    pub fn watch_models(&self) -> SseStream<Vec<ModelEntry>> {
+    pub fn watch_models(&self) -> LiveStream<Vec<ModelEntry>> {
         self.session.live("models", String::new)
     }
 
     pub async fn config(&self) -> Result<RideConfig, ApiError> {
-        self.session.send("GET", "/api/config", &()).await
+        let RpcReply::Json(json) = self.session.workspace_call(RpcOp::GetConfig).await? else {
+            return Err(ApiError::Other("unexpected reply to get_config".into()));
+        };
+        Ok(serde_json::from_str(&json)?)
     }
 
     pub async fn export_settings(&self) -> Result<String, ApiError> {
@@ -155,19 +229,42 @@ impl Agents {
     }
 
     pub async fn replace_config(&self, config: &RideConfig) -> Result<Vec<ModelEntry>, ApiError> {
-        self.session.send("PUT", "/api/config", config).await
+        let json = serde_json::to_string(config)?;
+        let RpcReply::Json(reply) = self.session.workspace_call(RpcOp::PutConfig(json)).await?
+        else {
+            return Err(ApiError::Other("unexpected reply to replace_config".into()));
+        };
+        Ok(serde_json::from_str(&reply)?)
     }
 
     pub async fn save_config(&self, patch: &RideConfigPatch) -> Result<Vec<ModelEntry>, ApiError> {
-        self.session.send("PATCH", "/api/config", patch).await
+        let json = serde_json::to_string(patch)?;
+        let RpcReply::Json(reply) = self
+            .session
+            .workspace_call(RpcOp::PatchConfig(json))
+            .await?
+        else {
+            return Err(ApiError::Other("unexpected reply to save_config".into()));
+        };
+        Ok(serde_json::from_str(&reply)?)
     }
 
     pub async fn reload(&self) -> Result<Vec<ModelEntry>, ApiError> {
-        self.session.send("POST", "/api/config/reload", &()).await
+        let RpcReply::Json(reply) = self.session.workspace_call(RpcOp::ReloadConfig).await? else {
+            return Err(ApiError::Other("unexpected reply to reload".into()));
+        };
+        Ok(serde_json::from_str(&reply)?)
     }
 
     pub async fn import_bundle(&self, bytes: Vec<u8>) -> Result<ImportSummary, ApiError> {
-        self.session.post_bytes("/api/bundles/import", bytes).await
+        let RpcReply::Json(reply) = self
+            .session
+            .workspace_call(RpcOp::ImportBundle(encode_bytes(&bytes)))
+            .await?
+        else {
+            return Err(ApiError::Other("unexpected reply to import_bundle".into()));
+        };
+        Ok(serde_json::from_str(&reply)?)
     }
 }
 
@@ -195,8 +292,13 @@ impl Media {
     /// decoded attachment to a host temp file just to upload it.
     pub async fn upload_bytes(&self, scope: &str, bytes: Vec<u8>) -> Result<String, ApiError> {
         let relative = content_path(&bytes);
-        let route = media_route(scope, &relative);
-        let _: serde::de::IgnoredAny = self.session.post_bytes(&route, bytes).await?;
+        self.session
+            .agent_call(ApiRequest::MediaWrite(MediaWriteRequest {
+                owner: scope.to_string(),
+                relative: relative.clone(),
+                bytes_base64: encode_bytes(&bytes),
+            }))
+            .await?;
         Ok(format!("asset:{relative}"))
     }
 
@@ -209,8 +311,18 @@ impl Media {
         if std::fs::metadata(&kept).is_ok() {
             return Ok(kept);
         }
-        let remote = media_route(context, relative);
-        self.session.download(&remote, &kept).await?;
+        let ApiReply::Bytes(encoded) = self
+            .session
+            .agent_call(ApiRequest::MediaRead(MediaReadRequest {
+                owner: context.to_string(),
+                relative: relative.to_string(),
+            }))
+            .await?
+        else {
+            return Err(ApiError::Other("unexpected reply to media read".into()));
+        };
+        let bytes = decode_bytes(&encoded).map_err(ApiError::from)?;
+        Session::write_file(&kept, &bytes)?;
         Ok(kept)
     }
 

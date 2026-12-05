@@ -3,13 +3,14 @@
 //! [`AgentRuntime`].
 
 use crate::config::Settings;
-use crate::doc::AgentRecord;
-use crate::doc::status::{AgentView, Status};
 use crate::media::Media;
+use crate::record::{AgentRecord, AgentView, Status};
+use crate::ride::std_persist::types::InboxEntry;
 use crate::ride::std_provider::types::ContentBlock;
 use crate::store::{AGENT, Store, StoreError};
 use crate::turn::{AgentRuntime, Ending};
 use crate::turn::{last_answer, wait_for_item};
+use crate::types_ext::Extra;
 use chrono::{DateTime, Utc};
 use std::sync::{Arc, Weak};
 use tokio::sync::{Mutex, broadcast};
@@ -376,7 +377,7 @@ impl Agents {
         &self,
         id: &str,
         content: Vec<ContentBlock>,
-        mut extra: crate::doc::Extra,
+        mut extra: Extra,
         notification: bool,
         watch_sink: Option<&str>,
     ) -> Result<uuid::Uuid, StoreError> {
@@ -427,10 +428,7 @@ impl Agents {
         Ok(())
     }
 
-    pub(crate) async fn withdraw(
-        &self,
-        id: &str,
-    ) -> Result<Option<crate::doc::InboxEntry>, StoreError> {
+    pub(crate) async fn withdraw(&self, id: &str) -> Result<Option<InboxEntry>, StoreError> {
         let agent = self.agent(id).await?;
         Ok(agent.withdraw().await)
     }

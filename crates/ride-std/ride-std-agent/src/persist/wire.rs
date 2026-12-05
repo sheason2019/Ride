@@ -10,9 +10,9 @@ pub(crate) use crate::ride::std_persist::types::{
     ToolOutputEvent,
 };
 
-use crate::doc::Body;
-use crate::doc::status::Status;
 use crate::engine::Entry;
+use crate::history::{Body, Compaction, Notice};
+use crate::record::Status;
 use crate::ride::std_provider::types::Usage;
 use crate::store::StoreError;
 use chrono::{DateTime, Utc};
@@ -70,10 +70,8 @@ pub(crate) fn record_of(entry: &Entry) -> RecordEntry {
             content: c.content.clone(),
             kept_from: c.kept_from.map(|id| id.to_string()),
         }),
-        Body::Notice(crate::doc::engine::Notice::Interrupted) => {
-            WirePrompt::Notice(WireNotice::Interrupted)
-        }
-        Body::Notice(crate::doc::engine::Notice::Failed { message }) => {
+        Body::Notice(Notice::Interrupted) => WirePrompt::Notice(WireNotice::Interrupted),
+        Body::Notice(Notice::Failed { message }) => {
             WirePrompt::Notice(WireNotice::Failed(message.clone()))
         }
     };
@@ -112,16 +110,12 @@ pub(crate) fn entry_from_record(record: RecordEntry) -> Result<Entry, StoreError
     };
     let body = match record.prompt {
         WirePrompt::Provider(p) => Body::Provider(p),
-        WirePrompt::Compaction(c) => Body::Compaction(crate::doc::engine::Compaction {
+        WirePrompt::Compaction(c) => Body::Compaction(Compaction {
             content: c.content,
             kept_from: c.kept_from.and_then(|s| Uuid::parse_str(&s).ok()),
         }),
-        WirePrompt::Notice(WireNotice::Interrupted) => {
-            Body::Notice(crate::doc::engine::Notice::Interrupted)
-        }
-        WirePrompt::Notice(WireNotice::Failed(message)) => {
-            Body::Notice(crate::doc::engine::Notice::Failed { message })
-        }
+        WirePrompt::Notice(WireNotice::Interrupted) => Body::Notice(Notice::Interrupted),
+        WirePrompt::Notice(WireNotice::Failed(message)) => Body::Notice(Notice::Failed { message }),
     };
     Ok(Entry {
         id: parse_uuid(&record.id, "id")?,
@@ -153,7 +147,7 @@ pub(crate) fn home_refusal(failure: Failure) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doc::State;
+    use crate::history::State;
     use crate::ride::std_provider::types::{ContentBlock, Prompt, Role};
 
     fn sample_entry() -> Entry {

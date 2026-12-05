@@ -1,22 +1,25 @@
 //! The WIT-defined `ride:std-agent/api` contract carried on `ride-std::agent::api`,
-//! `ride-std::agent::changed`, and `ride-std::workspace::providers`.
+//! `agent-rpc`, `agents`, and `ride-std::workspace::providers`.
 
 pub(crate) use crate::ride::std_agent::api::{
-    AgentChangedEvent, AgentMeta, AgentView as WireAgentView, ApiReply, ApiRequest, ApiResponse,
-    FieldPatch, ProvidersResponse, PutRequest,
+    AgentChange, AgentMeta, AgentRpcRequest, AgentRpcResponse, AgentView as WireAgentView,
+    ApiReply, ApiRequest, ApiResponse, FieldPatch, MediaReadRequest, ProvidersResponse, PutRequest,
 };
 use crate::store::StoreError;
 
 mod server;
+mod stream;
 
-pub(crate) use server::{announce, fetch_providers, handle, handle_agent_ops};
+pub(crate) use server::{fetch_providers, handle, handle_agent_ops};
+pub(crate) use stream::{
+    AGENT_RPC, AGENTS_STREAM, LINK_ERROR, LINK_GONE, handle_link_gone, handle_rpc, retire_streams,
+    subscribe_agents,
+};
 
-/// The channel the workspace asks this module on.
+/// The channel internal modules ask this module on.
 pub(crate) const API: &str = "ride-std::agent::api";
 /// Controlled agent operations channel answered directly by `ride-std-agent`.
 pub(crate) const CORE_AGENT_OPS: &str = "ride-std::core::agent-ops";
-/// The channel this module names when an agent it holds has moved.
-pub(crate) const CHANGED: &str = "ride-std::agent::changed";
 /// Where this module reads the providers the workspace owns before anything
 /// pushed them.
 pub(crate) const PROVIDERS: &str = "ride-std::workspace::providers";
@@ -64,8 +67,16 @@ pub(crate) fn err_response(failure: ApiFailure) -> Vec<u8> {
     serde_json::to_vec(&ApiResponse::Err(failure)).unwrap_or_default()
 }
 
-pub(crate) fn wire_view(view: crate::doc::status::AgentView) -> WireAgentView {
+pub(crate) fn wire_view(
+    view: crate::record::AgentView,
+    providers: &crate::config::Providers,
+) -> WireAgentView {
     let meta = view.meta;
+    let window = meta
+        .model
+        .as_deref()
+        .and_then(|name| providers.resolve(name))
+        .and_then(|resolved| resolved.context_length);
     WireAgentView {
         meta: AgentMeta {
             id: meta.id,
@@ -85,6 +96,7 @@ pub(crate) fn wire_view(view: crate::doc::status::AgentView) -> WireAgentView {
         seen_at: view.seen_at.to_rfc3339(),
         spent: view.spent,
         context: view.context,
+        window,
         is_open: view.is_open,
     }
 }

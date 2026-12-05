@@ -5,6 +5,5 @@ pub mod row;
 pub mod slash;
 
 pub use crate::protocol::status::{
-    AgentChange, AgentInfo, CreateAgent, ModelEntry, agent_state, agent_view, listing_order,
-    model_view,
+    AgentChange, AgentInfo, ModelEntry, agent_state, agent_view, listing_order, model_view,
 };

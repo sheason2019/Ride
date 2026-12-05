@@ -17,6 +17,17 @@ pub enum Status {
 }
 
 impl Status {
+    pub(crate) fn from_wire(status: crate::ride::std_persist::types::Status) -> Self {
+        use crate::ride::std_persist::types::Status as Wire;
+        match status {
+            Wire::Idle => Self::Idle,
+            Wire::Answering => Self::Answering,
+            Wire::Compacting => Self::Compacting,
+            Wire::Interrupted => Self::Interrupted,
+            Wire::Failed(msg) => Self::Failed(msg),
+        }
+    }
+
     pub fn is_busy(&self) -> bool {
         matches!(self, Self::Answering | Self::Compacting)
     }
@@ -93,6 +104,34 @@ pub fn listing_order(
 }
 
 impl AgentInfo {
+    pub(crate) fn from_wire(view: crate::ride::std_agent::api::AgentView) -> Self {
+        let meta = view.meta;
+        let created_at = DateTime::parse_from_rfc3339(&meta.created_at)
+            .unwrap_or_else(|_| chrono::Utc::now().fixed_offset());
+        let seen_at = DateTime::parse_from_rfc3339(&view.seen_at)
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .unwrap_or_else(|_| chrono::Utc::now());
+        Self {
+            record: AgentRecord {
+                id: meta.id,
+                name: meta.name,
+                model: meta.model,
+                effort: meta.effort,
+                created_at,
+                parent_id: meta.parent_id,
+                description: meta.description,
+                avatar: meta.avatar,
+                cached_spent: meta.cached_spent,
+                last_active_at: meta.last_active_at,
+            },
+            status: Status::from_wire(view.status),
+            seen_at,
+            spent: view.spent,
+            context: view.context,
+            window: view.window,
+        }
+    }
+
     pub fn listing_order(&self, other: &Self) -> std::cmp::Ordering {
         listing_order(
             (self.seen_at, &self.record.name, &self.record.id),
@@ -114,6 +153,17 @@ pub enum AgentChange {
 }
 
 impl AgentChange {
+    pub(crate) fn from_wire(change: crate::ride::std_agent::api::AgentChange) -> Self {
+        use crate::ride::std_agent::api::AgentChange as Wire;
+        match change {
+            Wire::Snapshot(views) => {
+                Self::Snapshot(views.into_iter().map(AgentInfo::from_wire).collect())
+            }
+            Wire::Changed(view) => Self::Changed(Box::new(AgentInfo::from_wire(view))),
+            Wire::Removed(id) => Self::Removed(id),
+        }
+    }
+
     pub fn apply(&self, agents: &mut Vec<AgentInfo>) {
         match self {
             Self::Snapshot(all) => {
@@ -155,15 +205,6 @@ impl ModelEntry {
             n => format!("{n} models: {}", names.join(", ")),
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CreateAgent {
-    pub name: String,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub effort: Option<String>,
 }
 
 pub fn agent_state(status: &Status) -> crate::AgentState {

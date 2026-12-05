@@ -86,7 +86,10 @@ pub(crate) async fn route(channel: &str, _peer: &str, text: String) {
     }
     if channel == LINK_GONE {
         for (name, readers) in heard.iter_mut() {
-            if name != crate::protocol::wire::RPC_CHANNEL && name != LINK_UP_CH {
+            if name != crate::protocol::wire::RPC_CHANNEL
+                && name != crate::protocol::wire::AGENT_RPC_CHANNEL
+                && name != LINK_UP_CH
+            {
                 readers.clear();
             }
         }

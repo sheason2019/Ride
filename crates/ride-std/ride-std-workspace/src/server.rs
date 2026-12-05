@@ -1,0 +1,441 @@
+//! Serving gateway for `ride-std-workspace`: control-plane `Ride` state,
+//! strongly-typed `rpc` ops, `models` live stream, and provider table handoff.
+
+use crate::config::{ModelEntry, RideConfig, deserialize_config, deserialize_patch};
+use crate::error::{failure, failure_with_status};
+use crate::ride::std_persist::types::Failure;
+use crate::ride::std_workspace::rpc::{
+    RpcError, RpcOp, RpcOutcome, RpcReply, RpcRequest, RpcResponse,
+};
+use base64::Engine;
+use futures::stream::BoxStream;
+use futures::{Stream, StreamExt};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, RwLock};
+use tokio::sync::broadcast;
+
+const RPC_CHANNEL: &str = "rpc";
+
+/// The control plane `ride-std-workspace` holds: active config plus `reloads`
+/// broadcast for the `models` live stream.
+pub struct Ride {
+    config: RwLock<Arc<RideConfig>>,
+    pub reloads: broadcast::Sender<()>,
+}
+
+impl Ride {
+    pub fn open(config: RideConfig) -> Arc<Self> {
+        Arc::new(Self {
+            config: RwLock::new(Arc::new(config)),
+            reloads: broadcast::channel(1).0,
+        })
+    }
+
+    pub fn config(&self) -> Arc<RideConfig> {
+        self.config.read().expect("config lock poisoned").clone()
+    }
+
+    pub async fn reload(&self, config: RideConfig) -> Result<(), crate::error::RideError> {
+        let providers = serde_json::to_string(&config.providers)?;
+        crate::agent_api::set_providers(providers).await?;
+        *self.config.write().expect("config lock poisoned") = Arc::new(config);
+        let _ = self.reloads.send(());
+        Ok(())
+    }
+}
+
+static STATE: LazyLock<RwLock<Option<Arc<Ride>>>> = LazyLock::new(|| RwLock::new(None));
+
+pub(crate) fn workspace() -> Result<Arc<Ride>, Failure> {
+    STATE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .ok_or_else(|| failure_with_status("unavailable", "workspace not opened", 503))
+}
+
+/// Returns `providers` out of `config.json` when `ride-std-agent` asks on cold boot.
+pub(crate) async fn answer_providers() -> Result<Vec<u8>, String> {
+    let config = crate::config::load_config()?;
+    let providers_json = serde_json::to_string(&config.providers).map_err(|err| err.to_string())?;
+    serde_json::to_vec(&crate::agent_api::ProvidersResponse {
+        providers_json: Some(providers_json),
+    })
+    .map_err(|err| err.to_string())
+}
+
+pub async fn open_workspace() -> Result<(), Failure> {
+    let home = std::path::PathBuf::from(
+        std::env::var("RIDE_HOME")
+            .map_err(|err| failure("internal", format!("RIDE_HOME: {err}")))?,
+    );
+    crate::config::set_config_home(home);
+    let config = crate::config::load_config().map_err(|err| failure("internal", err))?;
+    let ride = Ride::open(config);
+    *STATE.write().unwrap_or_else(|e| e.into_inner()) = Some(ride);
+    Ok(())
+}
+
+/// Retires held streams with a `stream_gone` frame before dropping state.
+pub(crate) async fn retire() {
+    let state = STATE.write().unwrap_or_else(|e| e.into_inner()).take();
+    let held: Vec<Arc<PeerStream>> = STREAMS
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain()
+        .map(|(_, stream)| stream)
+        .collect();
+    for stream in held {
+        let (channel, peer) = &stream.key;
+        if let Ok(text) = error_frame(failure_with_status(
+            "stream_gone",
+            "the daemon module was replaced; subscribe again",
+            503,
+        )) {
+            crate::network::emit(channel, Some(peer), text).await;
+        }
+    }
+    drop(state);
+}
+
+pub(crate) async fn apply_config(
+    ride: &Ride,
+    config: RideConfig,
+) -> Result<Vec<ModelEntry>, RpcError> {
+    validate_config(&config).await?;
+    crate::config::save_config(&config).map_err(invalid_request)?;
+    ride.reload(config).await.map_err(|err| err.rpc_error())?;
+    Ok(ModelEntry::list(&ride.config()))
+}
+
+async fn validate_config(config: &RideConfig) -> Result<(), RpcError> {
+    if let Some(issue) = config.issues().first() {
+        return Err(invalid_request(issue.message()));
+    }
+    let from_extensions =
+        crate::ext_host::config_issues(&crate::ride::std_workspace::ext::ConfigValidateRequest {
+            extensions_json: serde_json::to_string(&config.extensions).unwrap_or_default(),
+        })
+        .await;
+    match from_extensions.first() {
+        Some(issue) => Err(invalid_request(issue.clone())),
+        None => Ok(()),
+    }
+}
+
+pub(crate) async fn take_frame(channel: &str, peer: &str, text: String) {
+    if channel == crate::network::LINK_ERROR {
+        eprintln!("warning: link {peer} refused a write: {text}");
+        return;
+    }
+    if channel == crate::network::LINK_GONE {
+        let mut streams = STREAMS.write().unwrap_or_else(|e| e.into_inner());
+        let taken: Vec<Arc<PeerStream>> = streams
+            .keys()
+            .filter(|key| key.1 == peer)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|key| streams.remove(&key))
+            .collect();
+        drop(streams);
+        for old in taken {
+            old.abort.abort();
+        }
+        return;
+    }
+    if channel == RPC_CHANNEL {
+        let peer = peer.to_string();
+        drop(wit_bindgen::rt::async_support::spawn_local(async move {
+            answer_rpc(peer, text).await
+        }));
+        return;
+    }
+    PeerStream::open(channel, peer.to_string());
+}
+
+async fn answer_rpc(peer: String, text: String) {
+    let Ok(request) = serde_json::from_str::<RpcRequest>(&text) else {
+        return;
+    };
+    let outcome = match dispatch_op(request.op).await {
+        Ok(reply) => RpcOutcome::Ok(reply),
+        Err(err) => RpcOutcome::Err(err),
+    };
+    let frame = RpcResponse {
+        id: request.id,
+        outcome,
+    };
+    if let Ok(text) = serde_json::to_string(&frame) {
+        crate::network::emit(RPC_CHANNEL, Some(&peer), text).await;
+    }
+}
+
+async fn dispatch_op(op: RpcOp) -> Result<RpcReply, RpcError> {
+    let ws = workspace().map_err(|err| RpcError {
+        code: err.code,
+        message: err.message,
+        status: err.status,
+        detail: err.detail,
+    })?;
+    match op {
+        RpcOp::GetConfig => Ok(RpcReply::Json(to_json(&(*ws.config()))?)),
+        RpcOp::PutConfig(json) => {
+            let config = deserialize_config(&json).map_err(bad_body)?;
+            let models = apply_config(&ws, config).await?;
+            Ok(RpcReply::Json(to_json(&models)?))
+        }
+        RpcOp::PatchConfig(json) => {
+            let patch = deserialize_patch(&json).map_err(bad_body)?;
+            let mut config = (*ws.config()).clone();
+            patch.apply(&mut config);
+            let models = apply_config(&ws, config).await?;
+            Ok(RpcReply::Json(to_json(&models)?))
+        }
+        RpcOp::ReloadConfig => {
+            let config = crate::config::load_config().map_err(invalid_request)?;
+            ws.reload(config).await.map_err(|err| err.rpc_error())?;
+            Ok(RpcReply::Json(to_json(&ModelEntry::list(&ws.config()))?))
+        }
+        RpcOp::ExportAgent(id) => {
+            let bytes = crate::bundle::export_agent(&ws, &id)
+                .await
+                .map_err(|err| err.rpc_error())?;
+            Ok(RpcReply::Bytes(
+                base64::engine::general_purpose::STANDARD.encode(&bytes),
+            ))
+        }
+        RpcOp::ImportBundle(bytes_b64) => {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(&bytes_b64)
+                .map_err(|err| RpcError {
+                    code: "conversation".to_string(),
+                    message: format!("conversation: {err}"),
+                    status: Some(400),
+                    detail: None,
+                })?;
+            let summary = crate::bundle::import_bundle(&ws, bytes)
+                .await
+                .map_err(|err| err.rpc_error())?;
+            Ok(RpcReply::Json(to_json(&summary)?))
+        }
+        RpcOp::ExtHttp(ext_req) => Ok(RpcReply::ExtHttp(crate::ext_host::ext_http(&ext_req).await)),
+    }
+}
+
+fn ws_models(ride: Arc<Ride>) -> BoxStream<'static, String> {
+    let reloads = heard(ride.reloads.subscribe());
+    let lists = futures::stream::once(async {})
+        .chain(reloads)
+        .map(move |()| ModelEntry::list(&ride.config()));
+    json_stream(lists)
+}
+
+fn json_stream<T: Serialize + Send + 'static>(
+    items: impl Stream<Item = T> + Send + 'static,
+) -> BoxStream<'static, String> {
+    items
+        .filter_map(|item| async move { serde_json::to_string(&item).ok() })
+        .boxed()
+}
+
+fn heard<T: Clone + Send + 'static>(
+    mut receiver: broadcast::Receiver<T>,
+) -> impl Stream<Item = T> + Send + 'static {
+    async_stream::stream! {
+        while let Ok(item) = receiver.recv().await {
+            yield item;
+        }
+    }
+}
+
+fn to_json<T: Serialize>(value: &T) -> Result<String, RpcError> {
+    serde_json::to_string(value).map_err(|err| RpcError {
+        code: "internal".to_string(),
+        message: err.to_string(),
+        status: Some(500),
+        detail: None,
+    })
+}
+
+fn invalid_request(message: impl Into<String>) -> RpcError {
+    RpcError {
+        code: "invalid_request".to_string(),
+        message: message.into(),
+        status: Some(400),
+        detail: None,
+    }
+}
+
+fn bad_body(err: impl std::fmt::Display) -> RpcError {
+    RpcError {
+        code: "bad_body".to_string(),
+        message: format!("bad body: {err}"),
+        status: Some(400),
+        detail: None,
+    }
+}
+
+type StreamKey = (String, String);
+
+static STREAMS: LazyLock<RwLock<HashMap<StreamKey, Arc<PeerStream>>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+struct PeerStream {
+    key: StreamKey,
+    abort: futures::future::AbortHandle,
+}
+
+impl PeerStream {
+    #[cfg(test)]
+    fn held(channel: &str, peer: &str) -> Option<Arc<PeerStream>> {
+        STREAMS
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(channel.to_string(), peer.to_string()))
+            .cloned()
+    }
+
+    fn replace(
+        channel: &str,
+        peer: String,
+    ) -> (Arc<PeerStream>, futures::future::AbortRegistration) {
+        let key = (channel.to_string(), peer);
+        let mut streams = STREAMS.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(old) = streams.remove(&key) {
+            old.abort.abort();
+        }
+        let (abort, registration) = futures::future::AbortHandle::new_pair();
+        let held = Arc::new(PeerStream {
+            key: key.clone(),
+            abort,
+        });
+        streams.insert(key, held.clone());
+        (held, registration)
+    }
+
+    fn open(channel: &str, peer: String) {
+        let (held, registration) = Self::replace(channel, peer);
+        drop(wit_bindgen::rt::async_support::spawn_local(async move {
+            let _ = futures::future::Abortable::new(held.serve(), registration).await;
+        }));
+    }
+
+    async fn serve(self: Arc<Self>) {
+        let (channel, peer) = &self.key;
+        let ride = match workspace() {
+            Ok(ride) => ride,
+            Err(_) => {
+                Self::retire(&self);
+                return;
+            }
+        };
+        let mut frames = if channel == "models" {
+            ws_models(ride)
+        } else {
+            if let Ok(text) = error_frame(failure_with_status("not_found", "not found", 404)) {
+                crate::network::emit(channel, Some(peer), text).await;
+            }
+            Self::retire(&self);
+            return;
+        };
+        while let Some(text) = frames.next().await {
+            if !crate::network::emit(channel, Some(peer), text).await {
+                break;
+            }
+        }
+        Self::retire(&self);
+    }
+
+    fn retire(&self) {
+        let mut streams = STREAMS.write().unwrap_or_else(|e| e.into_inner());
+        if streams
+            .get(&self.key)
+            .is_some_and(|held| std::ptr::eq(Arc::as_ptr(held), self))
+        {
+            streams.remove(&self.key);
+        }
+    }
+
+    #[cfg(test)]
+    fn held_at(key: StreamKey) -> Self {
+        Self {
+            key,
+            abort: futures::future::AbortHandle::new_pair().0,
+        }
+    }
+}
+
+fn error_frame(failure: Failure) -> Result<String, serde_json::Error> {
+    serde_json::to_string(&serde_json::json!({
+        "type": "error",
+        "failure": failure,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dropped_link_ends_all_streams_a_peer_holds() {
+        let mut streams = STREAMS.write().unwrap_or_else(|e| e.into_inner());
+        let key = ("models".to_string(), "machine@goodbye".to_string());
+        let stream = Arc::new(PeerStream::held_at(key.clone()));
+        streams.insert(key, Arc::clone(&stream));
+        let kept_key = ("models".to_string(), "machine@stays".to_string());
+        let kept = Arc::new(PeerStream::held_at(kept_key.clone()));
+        streams.insert(kept_key.clone(), Arc::clone(&kept));
+        drop(streams);
+
+        futures::executor::block_on(take_frame(
+            crate::network::LINK_GONE,
+            "machine@goodbye",
+            String::new(),
+        ));
+
+        assert!(PeerStream::held("models", "machine@goodbye").is_none());
+        assert!(stream.abort.is_aborted());
+        assert!(PeerStream::held("models", "machine@stays").is_some() && !kept.abort.is_aborted());
+        STREAMS
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&kept_key);
+    }
+
+    #[test]
+    fn a_resubscribed_listing_replaces_the_stream_it_has() {
+        let peer = "machine@list".to_string();
+        let key = ("models".to_string(), peer.clone());
+        let held = Arc::new(PeerStream::held_at(key.clone()));
+        STREAMS
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone(), held.clone());
+
+        let (_replacement, _reg) = PeerStream::replace("models", peer.clone());
+
+        let replaced = PeerStream::held("models", &peer).expect("a stream is still held");
+        assert!(!Arc::ptr_eq(&held, &replaced));
+        assert!(held.abort.is_aborted());
+        STREAMS
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+    }
+
+    #[test]
+    fn reload_rpc_wire_shape_matches_kernel_http_client() {
+        let raw = r#"{"id":"req-1","op":"ReloadConfig"}"#;
+        let req: RpcRequest = serde_json::from_str(raw).expect("reload op parses");
+        assert!(matches!(req.op, RpcOp::ReloadConfig));
+        let resp = RpcResponse {
+            id: req.id,
+            outcome: RpcOutcome::Ok(RpcReply::Json("[]".into())),
+        };
+        let encoded = serde_json::to_value(&resp).expect("response encodes");
+        assert_eq!(encoded["id"], "req-1");
+        assert_eq!(encoded["outcome"]["Ok"]["Json"], "[]");
+    }
+}

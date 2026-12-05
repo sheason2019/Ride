@@ -19,9 +19,9 @@ pub(crate) use wire::{
     status_to_wire,
 };
 
-use crate::doc::InboxEntry;
-use crate::doc::status::{Spent, Status};
 use crate::engine::Entry;
+use crate::record::{Spent, Status};
+use crate::ride::std_persist::types::InboxEntry;
 use crate::ride::std_provider::types::PromptDelta;
 use crate::store::StoreError;
 use chrono::{DateTime, Utc};

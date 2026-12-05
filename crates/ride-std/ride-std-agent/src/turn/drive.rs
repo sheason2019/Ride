@@ -6,9 +6,9 @@
 use super::session::cut_writing;
 use super::{AgentRuntimeEvent, Configure, Status};
 use super::{media, session};
-use crate::doc::engine::UNANSWERED;
 use crate::engine::CompactRequest;
 use crate::engine::{Ask, Body, Compaction, Entry, Fold, Notice, RunOutcome, RunRequest};
+use crate::history::UNANSWERED;
 use crate::persist::History;
 use crate::ride::std_provider::types::{ContentBlock, Prompt as CorePrompt, Role, Usage};
 use crate::turn::journal::FoldItem;
@@ -276,7 +276,7 @@ async fn settle_cancelled(history: &History) {
         let _ = history.rewrite(&cut).await;
     }
     entries = history.context().await.unwrap_or_default();
-    if let Some(owed) = crate::doc::engine::owed_after_tool_results(&entries, UNANSWERED) {
+    if let Some(owed) = crate::history::owed_after_tool_results(&entries, UNANSWERED) {
         let _ = history.insert(Entry::new(Body::Provider(owed))).await;
     }
     let notice = Entry::new(Body::Notice(Notice::Interrupted));
@@ -304,7 +304,7 @@ async fn compact_history(
     // Nothing new to fold (a summary already ended the conversation): skip the
     // request instead of paying for a summary of a summary. Say nothing about
     // compacting — a state write here would only re-ask for a fold.
-    if !crate::doc::engine::any_read(&entries) {
+    if !crate::history::any_read(&entries) {
         settle_nothing_to_compact(session, configure, events).await;
         return;
     }
@@ -376,7 +376,7 @@ async fn settle_nothing_to_compact(
 fn rendered_ids(entries: &[Entry]) -> Vec<Uuid> {
     entries
         .iter()
-        .filter(|entry| crate::doc::engine::render(entry).is_some())
+        .filter(|entry| crate::history::render(entry).is_some())
         .map(|entry| entry.id)
         .collect()
 }
@@ -493,7 +493,7 @@ pub(crate) async fn last_answer(history: &History) -> Option<String> {
         let entry = history.entry_at(at).await?;
         match &entry.body {
             Body::Provider(prompt) if prompt.role == Role::Assistant => {
-                if entry.state != crate::doc::State::Done {
+                if entry.state != crate::history::State::Done {
                     return None;
                 }
                 let text = prompt

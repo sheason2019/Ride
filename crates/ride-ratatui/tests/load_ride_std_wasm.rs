@@ -392,9 +392,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     // and the gateway, and it reaches an agent only over the agent channel.
     for channel in [
         "models",
-        "agents",
         "rpc",
-        "ride-std::agent::changed",
         "ride-std::workspace::providers",
         "ride-std::core::ext-config",
     ] {
@@ -405,6 +403,8 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         );
     }
     for stale in [
+        "agents",
+        "ride-std::agent::changed",
         "ride-std::persist::agent-home",
         "ride-std::persist::event",
         "ride-std::workspace::tool-output",
@@ -448,6 +448,10 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     assert_eq!(agent_manifest.name, "ride-std-agent");
     assert_eq!(agent_manifest.phase, ride_kernel::ModulePhase::Core);
     for channel in [
+        "agent-rpc",
+        "agents",
+        "link-gone",
+        "link-error",
         "ride-std::agent::api",
         "ride-std::agent::provider-delta",
         "ride-std::persist::agent-home",

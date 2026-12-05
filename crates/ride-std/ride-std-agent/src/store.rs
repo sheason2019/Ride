@@ -6,7 +6,7 @@
 //! document and two writers never lose each other's work. Reads are whole-file
 //! reads: the files are small, and the filesystem is the only truth.
 
-use crate::doc::status::AgentRecord as Model;
+use crate::record::AgentRecord as Model;
 use chrono::Utc;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -25,7 +25,7 @@ pub const MEDIA: &str = "media";
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error(transparent)]
-    Agent(#[from] crate::doc::engine::AgentError),
+    Agent(#[from] crate::history::AgentError),
 
     #[error(transparent)]
     Io(#[from] std::io::Error),

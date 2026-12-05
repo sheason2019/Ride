@@ -8,10 +8,10 @@
 //! without a document.
 
 use super::{LiveContext, LiveStatus};
-use crate::doc::engine;
 use crate::engine::{
     AgentError, Ask, Body, BootMode, Entry, Notice, Queued, RecoveryAction, Status,
 };
+use crate::history;
 use crate::persist::History;
 use crate::ride::std_provider::types::{ContentBlock, Prompt, Role};
 use std::collections::VecDeque;
@@ -224,11 +224,11 @@ pub(crate) fn repair(entries: &[Entry], mode: &BootMode) -> Repair {
 /// Ends the run the document left writing without resuming it.
 fn settle(entries: &[Entry], reason: Option<&str>) -> Repair {
     let mut planned = Repair::nothing();
-    let had_writing = cut_writing(entries, Some(engine::RECOVERED_TOOL_NOTE)).is_some_and(|cut| {
+    let had_writing = cut_writing(entries, Some(history::RECOVERED_TOOL_NOTE)).is_some_and(|cut| {
         planned.settle = Some(cut);
         true
     });
-    if let Some(owed) = engine::owed_after_tool_results(entries, engine::UNANSWERED) {
+    if let Some(owed) = history::owed_after_tool_results(entries, history::UNANSWERED) {
         planned.append.push(Body::Provider(owed));
     }
     match reason {
@@ -251,9 +251,9 @@ fn recover(entries: &[Entry], was_compacting: bool) -> Repair {
                 ..Repair::nothing()
             };
         }
-        if engine::owed_after_tool_results(entries, engine::RECOVERED_UNRUN_TOOL_NOTE).is_some() {
+        if history::owed_after_tool_results(entries, history::RECOVERED_UNRUN_TOOL_NOTE).is_some() {
             return Repair {
-                append: owed(entries, engine::RECOVERED_UNRUN_TOOL_NOTE),
+                append: owed(entries, history::RECOVERED_UNRUN_TOOL_NOTE),
                 action: RecoveryAction::ResumeAnswering,
                 ..Repair::nothing()
             };
@@ -267,15 +267,15 @@ fn recover(entries: &[Entry], was_compacting: bool) -> Repair {
     let mut planned = Repair::nothing();
     let resume = match role {
         Some(Role::ToolResult) => {
-            end_the_call(&mut cut, Some(engine::RECOVERED_TOOL_NOTE));
-            cut.state = engine::State::Cut;
-            planned.append = owed(entries, engine::RECOVERED_UNRUN_TOOL_NOTE);
+            end_the_call(&mut cut, Some(history::RECOVERED_TOOL_NOTE));
+            cut.state = history::State::Cut;
+            planned.append = owed(entries, history::RECOVERED_UNRUN_TOOL_NOTE);
             RecoveryAction::ResumeAnswering
         }
         Some(Role::Assistant) => {
             close_thinking(&mut cut);
-            cut.state = engine::State::Cut;
-            planned.append = owed(entries, engine::RECOVERED_UNRUN_TOOL_NOTE);
+            cut.state = history::State::Cut;
+            planned.append = owed(entries, history::RECOVERED_UNRUN_TOOL_NOTE);
             if planned.append.is_empty() {
                 planned.append = ask_to_continue(entries);
             }
@@ -283,7 +283,7 @@ fn recover(entries: &[Entry], was_compacting: bool) -> Repair {
         }
         _ => {
             close_thinking(&mut cut);
-            cut.state = engine::State::Cut;
+            cut.state = history::State::Cut;
             RecoveryAction::ResumeCompacting
         }
     };
@@ -295,7 +295,7 @@ fn recover(entries: &[Entry], was_compacting: bool) -> Repair {
 /// The turn to resume when nothing was being written: the last thing said
 /// decides whether the conversation owes an answer.
 fn resume_over_last(entries: &[Entry]) -> Repair {
-    let action = match engine::last_prompt(entries).map(|prompt| prompt.role) {
+    let action = match history::last_prompt(entries).map(|prompt| prompt.role) {
         Some(Role::User | Role::ToolResult | Role::Assistant) => RecoveryAction::ResumeAnswering,
         _ => RecoveryAction::None,
     };
@@ -312,18 +312,18 @@ fn resume_over_last(entries: &[Entry]) -> Repair {
 
 /// The answer a conversation owes after an assistant turn ended without one.
 fn ask_to_continue(entries: &[Entry]) -> Vec<Body> {
-    if !engine::last_prompt(entries).is_some_and(|prompt| prompt.role == Role::Assistant) {
+    if !history::last_prompt(entries).is_some_and(|prompt| prompt.role == Role::Assistant) {
         return Vec::new();
     }
     vec![Body::Provider(Prompt::new(
         Role::User,
-        vec![ContentBlock::Text(engine::RECOVERED_ANSWER_PROMPT.into())],
+        vec![ContentBlock::Text(history::RECOVERED_ANSWER_PROMPT.into())],
     ))]
 }
 
 /// The tool answers a cut-off run never wrote.
 fn owed(entries: &[Entry], note: &str) -> Vec<Body> {
-    engine::owed_after_tool_results(entries, note)
+    history::owed_after_tool_results(entries, note)
         .map(|owed| vec![Body::Provider(owed)])
         .unwrap_or_default()
 }
@@ -333,7 +333,7 @@ fn take_writing(entries: &[Entry]) -> Option<Entry> {
     entries
         .iter()
         .rev()
-        .find(|entry| entry.state == engine::State::Writing)
+        .find(|entry| entry.state == history::State::Writing)
         .cloned()
 }
 
@@ -342,13 +342,13 @@ fn take_writing(entries: &[Entry]) -> Option<Entry> {
 ///
 /// `tool_note` is the one thing a stop chooses. `Some(note)` keeps what the
 /// tool already printed and appends the note — a crash or the breaker cut a
-/// tool that really ran. `None` replaces the output with [`engine::UNANSWERED`]
+/// tool that really ran. `None` replaces the output with [`history::UNANSWERED`]
 /// — a person stopped it, and what it half-printed is not an answer.
 pub(crate) fn cut_writing(entries: &[Entry], tool_note: Option<&str>) -> Option<Entry> {
     let mut cut = take_writing(entries)?;
     close_thinking(&mut cut);
     end_the_call(&mut cut, tool_note);
-    cut.state = engine::State::Cut;
+    cut.state = history::State::Cut;
     Some(cut)
 }
 
@@ -357,8 +357,8 @@ fn end_the_call(entry: &mut Entry, tool_note: Option<&str>) {
         return;
     }
     let result = match tool_note {
-        Some(note) => engine::interrupted_preserving_output(entry, note),
-        None => engine::interrupted(entry),
+        Some(note) => history::interrupted_preserving_output(entry, note),
+        None => history::interrupted(entry),
     };
     entry.body = Body::Provider(Prompt::tool_results(vec![result]));
 }
@@ -374,7 +374,7 @@ mod tests {
     use super::*;
     use crate::ride::std_provider::types::ToolResult;
 
-    fn entry(body: Body, state: engine::State) -> Entry {
+    fn entry(body: Body, state: history::State) -> Entry {
         let mut entry = Entry::new(body);
         entry.state = state;
         entry
@@ -386,11 +386,11 @@ mod tests {
                 Role::User,
                 vec![ContentBlock::Text(text.into())],
             )),
-            engine::State::Done,
+            history::State::Done,
         )
     }
 
-    fn answer(text: &str, state: engine::State) -> Entry {
+    fn answer(text: &str, state: history::State) -> Entry {
         entry(
             Body::Provider(Prompt::new(
                 Role::Assistant,
@@ -400,7 +400,7 @@ mod tests {
         )
     }
 
-    fn tool_result(call: &str, text: &str, state: engine::State) -> Entry {
+    fn tool_result(call: &str, text: &str, state: history::State) -> Entry {
         entry(
             Body::Provider(Prompt::tool_results(vec![ToolResult {
                 tool_use_id: call.into(),
@@ -416,7 +416,7 @@ mod tests {
         )
     }
 
-    fn answer_with_calls(calls: &[&str], state: engine::State) -> Entry {
+    fn answer_with_calls(calls: &[&str], state: history::State) -> Entry {
         let mut content = vec![ContentBlock::Text("running".into())];
         content.extend(calls.iter().map(|id| {
             ContentBlock::ToolCall(crate::ride::std_provider::types::ToolCall {
@@ -458,17 +458,17 @@ mod tests {
 
     #[test]
     fn a_reader_repairs_nothing() {
-        let entries = vec![user("work"), answer("half", engine::State::Writing)];
+        let entries = vec![user("work"), answer("half", history::State::Writing)];
         assert_eq!(repair(&entries, &BootMode::ReadOnly), Repair::nothing());
     }
 
     #[test]
     fn a_settle_ends_the_writing_record_as_cut() {
-        let entries = vec![user("work"), answer("half", engine::State::Writing)];
+        let entries = vec![user("work"), answer("half", history::State::Writing)];
         let planned = repair(&entries, &BootMode::Settle { reason: None });
         assert_eq!(planned.action, RecoveryAction::None);
         let cut = planned.settle.expect("the writing answer is settled");
-        assert_eq!(cut.state, engine::State::Cut);
+        assert_eq!(cut.state, history::State::Cut);
         assert!(
             matches!(
                 planned.append.as_slice(),
@@ -481,7 +481,7 @@ mod tests {
 
     #[test]
     fn a_breaker_settle_notes_why_it_stopped() {
-        let entries = vec![user("work"), answer("half", engine::State::Writing)];
+        let entries = vec![user("work"), answer("half", history::State::Writing)];
         let planned = repair(
             &entries,
             &BootMode::Settle {
@@ -513,7 +513,7 @@ mod tests {
 
     #[test]
     fn a_writing_answer_is_cut_and_resumed() {
-        let entries = vec![user("work"), answer("half", engine::State::Writing)];
+        let entries = vec![user("work"), answer("half", history::State::Writing)];
         let planned = repair(
             &entries,
             &BootMode::Recover {
@@ -523,7 +523,7 @@ mod tests {
         assert_eq!(planned.action, RecoveryAction::ResumeAnswering);
         assert_eq!(
             planned.settle.expect("the answer is settled").state,
-            engine::State::Cut
+            history::State::Cut
         );
         assert_eq!(
             planned.append.len(),
@@ -537,8 +537,8 @@ mod tests {
     fn a_breaker_cutting_a_tool_keeps_what_it_printed() {
         let entries = vec![
             user("work"),
-            answer_with_calls(&["a"], engine::State::Done),
-            tool_result("a", "half the output", engine::State::Writing),
+            answer_with_calls(&["a"], history::State::Done),
+            tool_result("a", "half the output", history::State::Writing),
         ];
         let reason = "auto-recovery paused after 3 restarts within 5 minutes";
         let planned = repair(
@@ -548,7 +548,7 @@ mod tests {
             },
         );
         let cut = planned.settle.expect("the running call is cut");
-        assert_eq!(cut.state, engine::State::Cut, "the running call is cut");
+        assert_eq!(cut.state, history::State::Cut, "the running call is cut");
         assert!(
             said(&cut.body).contains("half the output"),
             "its output stands"
@@ -571,7 +571,7 @@ mod tests {
 
     #[test]
     fn a_breaker_closes_a_half_open_thought() {
-        let mut thinking = answer("mid-thought", engine::State::Writing);
+        let mut thinking = answer("mid-thought", history::State::Writing);
         thinking.thinking_started_at = Some(chrono::Utc::now());
         let entries = vec![user("work"), thinking];
         let planned = repair(
@@ -581,7 +581,7 @@ mod tests {
             },
         );
         let cut = planned.settle.expect("the thought is settled");
-        assert_eq!(cut.state, engine::State::Cut);
+        assert_eq!(cut.state, history::State::Cut);
         assert!(cut.thinking_started_at.is_some(), "it was thinking");
         assert!(cut.thinking_ended_at.is_some(), "the clock is closed");
     }
@@ -623,8 +623,8 @@ mod tests {
     fn a_tool_the_daemon_died_under_answers_the_calls_it_never_reached() {
         let entries = vec![
             user("work"),
-            answer_with_calls(&["a", "b"], engine::State::Done),
-            tool_result("a", "half", engine::State::Writing),
+            answer_with_calls(&["a", "b"], history::State::Done),
+            tool_result("a", "half", history::State::Writing),
         ];
         let planned = repair(
             &entries,
@@ -635,7 +635,7 @@ mod tests {
         assert_eq!(planned.action, RecoveryAction::ResumeAnswering);
         assert_eq!(
             planned.settle.expect("the cut call is settled").state,
-            engine::State::Cut
+            history::State::Cut
         );
         let owed = planned.append.first().expect("the owed answer is appended");
         assert!(
@@ -648,11 +648,11 @@ mod tests {
     #[test]
     fn a_compaction_left_writing_resumes_a_compaction() {
         let summary = entry(
-            Body::Compaction(crate::doc::engine::Compaction {
+            Body::Compaction(history::Compaction {
                 content: vec![ContentBlock::Text("half".into())],
                 kept_from: None,
             }),
-            engine::State::Writing,
+            history::State::Writing,
         );
         let planned = repair(
             &[user("work"), summary],

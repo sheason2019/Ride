@@ -5,10 +5,10 @@
 //! The agent runner consumes the resulting pure `Vec<Prompt>` and never
 //! reaches back into a document or a filesystem.
 
-use crate::doc::Extra;
-use crate::doc::engine::{Entry, render};
+use crate::history::{Entry, render};
 use crate::media::Media;
 use crate::ride::std_provider::types::{ContentBlock, ImageSource, Prompt, Role, ToolResultBlock};
+use crate::types_ext::Extra;
 use serde_json::json;
 
 /// The time a prompt crossed the wire, in the one format every side reads.
@@ -43,7 +43,7 @@ fn render_info_lines(prompts: &mut [Prompt]) -> bool {
         prompt
             .content
             .insert(0, ContentBlock::Text(format!("#[info({json_text})]")));
-        prompt.set_extra(&crate::doc::Extra::new());
+        prompt.set_extra(&Extra::new());
         rendered = true;
     }
     rendered

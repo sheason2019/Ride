@@ -165,7 +165,7 @@ impl Media {
             })?;
         let row = self
             .store
-            .read::<crate::doc::AgentRecord>(&home.join(AGENT))
+            .read::<crate::record::AgentRecord>(&home.join(AGENT))
             .await?
             .ok_or_else(|| StoreError::UnknownAgent {
                 id: agent_id.to_string(),
