@@ -48,7 +48,7 @@
         "ride-std::agent::event",
         "ride-std::ext::tool-output",
         "ride-std::core::ext-state",
-        "ride-std::core::agent-ops",
+        "ride-std::core::history",
         "agent-events",
         "link-gone"
       ]
@@ -87,7 +87,6 @@
       "wasm": "ride_std_agent.wasm",
       "phase": "core",
       "emits": [
-        "ride:kernel/sys@0.1.0",
         "ride:kernel/ride-network-host@0.1.0"
       ],
       "accepts": [

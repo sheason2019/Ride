@@ -146,12 +146,6 @@ interface ext {
         notification: bool,
     }
 
-    record watch-sub-agent-op {
-        agent-id: string,
-        item-id: string,
-        sink-channel: string,
-    }
-
     record agent-profile-set-op {
         agent-id: string,
         profile-json: string,
@@ -159,14 +153,21 @@ interface ext {
     }
 
     variant agent-ops-request {
-        read-history-page(read-history-page-op),
         post-to-agent(post-to-agent-op),
-        watch-sub-agent-finish(watch-sub-agent-op),
         agent-profile-get(string),
         agent-profile-set(agent-profile-set-op),
     }
 
     record agent-ops-response {
+        value-json: option<string>,
+    }
+
+    variant history-ops-request {
+        read-page(read-history-page-op),
+        last-answer(string),
+    }
+
+    record history-ops-response {
         value-json: option<string>,
     }
 

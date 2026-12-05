@@ -593,15 +593,12 @@ pub(crate) async fn handle_externalize_media(request: &[u8]) -> Result<Vec<u8>, 
 
 pub(crate) async fn handle_agent_ops(request: &[u8]) -> Result<Vec<u8>, String> {
     use crate::ride::std_workspace::ext::{
-        AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, PostToAgentOp, WatchSubAgentOp,
+        AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, PostToAgentOp,
     };
     let request: AgentOpsRequest =
         serde_json::from_slice(request).map_err(|err| err.to_string())?;
     let reg = agents::get().map_err(|e| e.to_string())?;
     let value = match request {
-        AgentOpsRequest::ReadHistoryPage(_) => {
-            return Err("read_history_page must be handled by ride-std-persist".to_string());
-        }
         AgentOpsRequest::AgentProfileGet(agent_id) => {
             let record = reg.record(&agent_id).await.map_err(|e| e.to_string())?;
             Some(serde_json::json!({
@@ -668,16 +665,6 @@ pub(crate) async fn handle_agent_ops(request: &[u8]) -> Result<Vec<u8>, String> 
                 .await
                 .map_err(|e| e.to_string())?;
             Some(serde_json::json!({ "item_id": id }))
-        }
-        AgentOpsRequest::WatchSubAgentFinish(WatchSubAgentOp {
-            agent_id,
-            item_id,
-            sink_channel,
-        }) => {
-            reg.watch_finish(&agent_id, &item_id, &sink_channel)
-                .await
-                .map_err(|e| e.to_string())?;
-            None
         }
     };
     let response = AgentOpsResponse {

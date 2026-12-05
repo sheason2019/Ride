@@ -2,7 +2,7 @@
 //! and live status tracking over `ride-std::agent::event`.
 
 use crate::agent_cmd;
-use crate::agent_live::{FinishWatch, LiveAgent, add_usage};
+use crate::agent_live::{LiveAgent, add_usage};
 use crate::config::{ResolvedModel, RideConfig};
 use crate::error::RideError;
 use crate::media::{self, Media};
@@ -18,7 +18,7 @@ use crate::store::{
 };
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use tokio::sync::{Mutex, broadcast};
@@ -43,8 +43,6 @@ pub(crate) struct Agents {
     pub(super) changes: broadcast::Sender<String>,
     pub(super) live: StdMutex<HashMap<String, LiveAgent>>,
     openings: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    pub(super) watchers: StdMutex<Vec<FinishWatch>>,
-    pub(super) finished: StdMutex<VecDeque<(String, Status)>>,
 }
 
 static REGISTRY: LazyLock<std::sync::RwLock<Option<Arc<Agents>>>> =
@@ -77,8 +75,6 @@ impl Agents {
             changes: broadcast::channel(CHANGES).0,
             live: StdMutex::new(HashMap::new()),
             openings: Mutex::new(HashMap::new()),
-            watchers: StdMutex::new(Vec::new()),
-            finished: StdMutex::new(VecDeque::new()),
         })
     }
 
@@ -206,10 +202,6 @@ impl Agents {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(id);
-        self.watchers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|w| w.agent_id != id);
         let _ = self.changes.send(id.to_string());
         drop(_held);
         if let Ok(mut openings) = self.openings.try_lock() {
@@ -755,49 +747,6 @@ impl Agents {
             let _ = self.changes.send(id.to_string());
         }
         Ok(entry)
-    }
-
-    pub(crate) async fn watch_finish(
-        self: &Arc<Self>,
-        agent_id: &str,
-        item_id: &str,
-        sink: &str,
-    ) -> Result<(), RideError> {
-        self.open_agent(agent_id, false).await?;
-        let finished_status = {
-            self.finished
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .rev()
-                .find(|(id, _)| id == item_id)
-                .map(|(_, status)| status.clone())
-        };
-        if let Some(status) = finished_status {
-            let answer = if matches!(status, Status::Idle) {
-                persist_api::last_answer(agent_id).await
-            } else {
-                None
-            };
-            agent_cmd::notify_task_finish(sink, agent_id, item_id, &status, answer).await;
-            return Ok(());
-        }
-        let taken = self
-            .live
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(agent_id)
-            .is_some_and(|l| l.active_item.as_deref() == Some(item_id));
-        self.watchers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(FinishWatch {
-                agent_id: agent_id.to_string(),
-                item_id: item_id.to_string(),
-                sink: sink.to_string(),
-                taken,
-            });
-        Ok(())
     }
 }
 

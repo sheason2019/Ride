@@ -96,14 +96,6 @@ pub(crate) async fn summary(agent_id: &str) -> Option<AgentSummary> {
         .and_then(|r| r.summary)
 }
 
-pub(crate) async fn last_answer(agent_id: &str) -> Option<String> {
-    optional_server(&ServerRequest::LastAnswer(agent_id.to_string()))
-        .await
-        .ok()
-        .flatten()
-        .and_then(|r| r.text)
-}
-
 pub(crate) async fn snapshot_file(agent_id: &str) -> Result<String, RideError> {
     let reply = call_server(&ServerRequest::SnapshotFile(agent_id.to_string())).await?;
     reply

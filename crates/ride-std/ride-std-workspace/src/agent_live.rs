@@ -1,14 +1,11 @@
 //! Live in-memory agent tracking and `ride-std::agent::event` projection in workspace.
 
-use crate::agent_cmd;
 use crate::agents::Agents;
 use crate::persist_api;
 use crate::ride::std_agent::events::{AgentEvent, InboxEntry, Spent, Status};
 use crate::ride::std_provider::types::{PromptDelta, Usage};
 use crate::store::{AGENT, AgentRecord, status_is_busy};
 use std::sync::Arc;
-
-const FINISHED_CAP: usize = 64;
 
 #[derive(Default)]
 pub(super) struct LiveAgent {
@@ -33,13 +30,6 @@ impl LiveAgent {
     }
 }
 
-pub(super) struct FinishWatch {
-    pub agent_id: String,
-    pub item_id: String,
-    pub sink: String,
-    pub taken: bool,
-}
-
 impl Agents {
     pub(super) fn live_status(&self, id: &str) -> Option<Status> {
         self.live
@@ -57,22 +47,18 @@ impl Agents {
             }));
             return;
         }
-        let (remember, finished_agent) = self.project_event(&event);
+        let remember = self.project_event(&event);
         let change_id = event_agent_id(&event).map(str::to_string);
         if let Some(agent_id) = remember {
             self.remember_summary(&agent_id).await;
-        }
-        if let Some((agent_id, status)) = finished_agent {
-            self.notify_ready_watchers(&agent_id, &status).await;
         }
         if let Some(id) = change_id {
             let _ = self.changes.send(id);
         }
     }
 
-    fn project_event(&self, event: &AgentEvent) -> (Option<String>, Option<(String, Status)>) {
+    fn project_event(&self, event: &AgentEvent) -> Option<String> {
         let mut remember: Option<String> = None;
-        let mut finished_agent: Option<(String, Status)> = None;
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         match event {
             AgentEvent::UserPrompt(ev) => {
@@ -84,12 +70,6 @@ impl Agents {
                 e.active_item = ev.inbox_id.clone();
                 if let Some(inbox_id) = &ev.inbox_id {
                     e.pending_inbox.retain(|item| item.id != *inbox_id);
-                    let mut w = self.watchers.lock().unwrap_or_else(|e| e.into_inner());
-                    for watch in w.iter_mut() {
-                        if watch.agent_id == ev.agent_id && watch.item_id == *inbox_id {
-                            watch.taken = true;
-                        }
-                    }
                 }
             }
             AgentEvent::AssistantStarted(ev) => {
@@ -146,14 +126,7 @@ impl Agents {
                 e.is_open = true;
                 e.status = Some(ev.status.clone());
                 if !status_is_busy(&ev.status) {
-                    if let Some(item) = e.active_item.take() {
-                        let mut fin = self.finished.lock().unwrap_or_else(|e| e.into_inner());
-                        if fin.len() >= FINISHED_CAP {
-                            fin.pop_front();
-                        }
-                        fin.push_back((item, ev.status.clone()));
-                    }
-                    finished_agent = Some((ev.agent_id.clone(), ev.status.clone()));
+                    e.active_item = None;
                 }
             }
             AgentEvent::InboxQueued(ev) => {
@@ -169,46 +142,7 @@ impl Agents {
             }
             _ => {}
         }
-        (remember, finished_agent)
-    }
-
-    async fn notify_ready_watchers(&self, agent_id: &str, status: &Status) {
-        let ready: Vec<FinishWatch> = {
-            let mut watchers = self.watchers.lock().unwrap_or_else(|e| e.into_inner());
-            let mut due = Vec::new();
-            watchers.retain(|w| {
-                if w.agent_id == agent_id && w.taken {
-                    due.push(FinishWatch {
-                        agent_id: w.agent_id.clone(),
-                        item_id: w.item_id.clone(),
-                        sink: w.sink.clone(),
-                        taken: true,
-                    });
-                    false
-                } else {
-                    true
-                }
-            });
-            due
-        };
-        if ready.is_empty() {
-            return;
-        }
-        let answer = if matches!(status, Status::Idle) {
-            persist_api::last_answer(agent_id).await
-        } else {
-            None
-        };
-        for watch in ready {
-            agent_cmd::notify_task_finish(
-                &watch.sink,
-                &watch.agent_id,
-                &watch.item_id,
-                status,
-                answer.clone(),
-            )
-            .await;
-        }
+        remember
     }
 
     async fn remember_summary(&self, agent_id: &str) {

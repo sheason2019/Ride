@@ -19,7 +19,7 @@
         "ride-std::ext::tool-execute",
         "ride-std::ext::config-validate",
         "ride-std::ext::instruction",
-        "ride-mod-sources::reply-ready"
+        "ride-std::agent::event"
       ]
     }
   ]

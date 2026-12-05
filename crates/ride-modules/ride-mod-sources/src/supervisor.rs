@@ -6,8 +6,9 @@
 
 use crate::config::SourceConfig;
 use crate::ride::kernel::process::{self, ProcessEvent, SpawnRequest};
+use crate::ride::std_agent::events::{AgentEvent, Status};
 use crate::ride::std_provider::types::ContentBlock;
-use crate::ride::std_workspace::ext::{AgentOpsRequest, PostToAgentOp, WatchSubAgentOp};
+use crate::ride::std_workspace::ext::{AgentOpsRequest, PostToAgentOp};
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::BoxStream};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -16,8 +17,6 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use wit_bindgen::rt::async_support::{JoinHandle, spawn_local};
-
-pub(crate) const REPLY_CHANNEL: &str = "ride-mod-sources::reply-ready";
 
 type Extra = BTreeMap<String, Value>;
 
@@ -63,15 +62,22 @@ static RUNNING: LazyLock<Mutex<HashMap<String, Supervised>>> =
 /// item id -> exactly which source and sender this reply belongs to. Without
 /// it, two sources subscribing the same agent would cross their replies.
 struct PendingReply {
+    agent_id: String,
     source: String,
     conversation: String,
     from: String,
+    taken: bool,
 }
 
 static PENDING: LazyLock<Mutex<HashMap<String, PendingReply>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+static ACTIVE_ITEMS: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static FINISHED: LazyLock<Mutex<VecDeque<(String, Status)>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
 
 const PENDING_MAX: usize = 8192;
+const FINISHED_CAP: usize = 128;
 
 pub(crate) fn reconcile(sources: BTreeMap<String, SourceConfig>) {
     let desired: HashMap<String, String> = sources
@@ -320,6 +326,24 @@ async fn deliver(
         let Some(item) = posted.get("item_id").and_then(Value::as_str) else {
             continue;
         };
+        let already_finished = {
+            FINISHED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .rev()
+                .find(|(id, _)| id == item)
+                .map(|(_, status)| status.clone())
+        };
+        if let Some(status) = already_finished {
+            let _ = send_reply(subscriber, item, &status, name, &conversation, from).await;
+            continue;
+        }
+        let taken = ACTIVE_ITEMS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(subscriber.as_str())
+            .is_some_and(|active| active == item);
         {
             let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
             if pending.len() >= PENDING_MAX {
@@ -331,54 +355,120 @@ async fn deliver(
             pending.insert(
                 item.to_string(),
                 PendingReply {
+                    agent_id: subscriber.clone(),
                     source: name.to_string(),
                     conversation: conversation.clone(),
                     from: from.to_string(),
+                    taken,
                 },
             );
         }
-        let _ = crate::ops(AgentOpsRequest::WatchSubAgentFinish(WatchSubAgentOp {
-            agent_id: subscriber.clone(),
-            item_id: item.to_string(),
-            sink_channel: REPLY_CHANNEL.to_string(),
-        }))
-        .await;
     }
 }
 
-/// Called when a `WatchSubAgentFinish` event lands: look up the exact source,
-/// conversation and sender this item came from and write the complete
-/// `inbox/reply` back into that source's stdin.
-pub(crate) async fn on_reply(event: &Value) -> Result<(), String> {
-    let item_id = event
-        .get("item_id")
-        .and_then(Value::as_str)
-        .ok_or("a finish event without an item id")?;
-    let Some(pending) = PENDING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(item_id)
-    else {
+/// Reacts to `ride-std::agent::event`: marks dispatched items taken on
+/// `UserPrompt` and sends `inbox/reply` back to the owning source on idle.
+pub(crate) async fn on_agent_event(frame: &[u8]) -> Result<(), String> {
+    let Ok(event) = serde_json::from_slice::<AgentEvent>(frame) else {
         return Ok(());
     };
-    if event.get("status").and_then(Value::as_str) != Some("idle") {
+    match event {
+        AgentEvent::UserPrompt(ev) => {
+            if let Some(inbox_id) = ev.inbox_id {
+                ACTIVE_ITEMS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(ev.agent_id, inbox_id.clone());
+                if let Some(pending) = PENDING
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_mut(&inbox_id)
+                {
+                    pending.taken = true;
+                }
+            }
+        }
+        AgentEvent::StatusChanged(ev) => {
+            if matches!(ev.status, Status::Answering | Status::Compacting) {
+                return Ok(());
+            }
+            if let Some(item) = ACTIVE_ITEMS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&ev.agent_id)
+            {
+                let mut fin = FINISHED.lock().unwrap_or_else(|e| e.into_inner());
+                if fin.len() >= FINISHED_CAP {
+                    fin.pop_front();
+                }
+                fin.push_back((item, ev.status.clone()));
+            }
+            let due: Vec<(String, PendingReply)> = {
+                let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+                let keys: Vec<String> = pending
+                    .iter()
+                    .filter(|(_, p)| p.agent_id == ev.agent_id && p.taken)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                keys.into_iter()
+                    .filter_map(|k| pending.remove(&k).map(|p| (k, p)))
+                    .collect()
+            };
+            for (item_id, pending) in due {
+                let _ = send_reply(
+                    &ev.agent_id,
+                    &item_id,
+                    &ev.status,
+                    &pending.source,
+                    &pending.conversation,
+                    &pending.from,
+                )
+                .await;
+            }
+        }
+        AgentEvent::AgentDeleted(id) => {
+            ACTIVE_ITEMS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            PENDING
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|_, p| p.agent_id != id);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+async fn send_reply(
+    agent_id: &str,
+    item_id: &str,
+    status: &Status,
+    source: &str,
+    conversation: &str,
+    from: &str,
+) -> Result<(), String> {
+    if !matches!(status, Status::Idle) {
         return Ok(());
     }
-    let answer = event.get("answer").and_then(Value::as_str).unwrap_or("");
+    let answer = crate::history_last_answer(agent_id)
+        .await
+        .unwrap_or_default();
     let reply = json!({
         "jsonrpc": "2.0",
         "method": "inbox/reply",
         "params": {
             "item": item_id,
-            "conversation": pending.conversation,
-            "from": pending.from,
+            "conversation": conversation,
+            "from": from,
             "content": [{ "type": "text", "text": answer }],
         }
     });
     let sender = REPLIES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(&pending.source)
+        .get(source)
         .cloned()
         .ok_or("the source is no longer running")?;
     sender

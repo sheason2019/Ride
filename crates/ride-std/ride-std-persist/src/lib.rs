@@ -142,37 +142,43 @@ async fn route(
             ctx.set_value("response", bytes.as_slice());
             Ok(())
         }
-        channels::CORE_AGENT_OPS => {
+        channels::CORE_HISTORY => {
             use crate::ride::std_workspace::ext::{
-                AgentOpsRequest, AgentOpsResponse, ReadHistoryPageOp,
+                HistoryOpsRequest, HistoryOpsResponse, ReadHistoryPageOp,
             };
-            let request: AgentOpsRequest =
+            let request: HistoryOpsRequest =
                 serde_json::from_str(&frame).map_err(|err| err.to_string())?;
-            let AgentOpsRequest::ReadHistoryPage(ReadHistoryPageOp {
-                agent_id,
-                before,
-                limit,
-            }) = request
-            else {
-                return ctx.next().await;
-            };
-            if let Some(id) = before.as_deref()
-                && id.parse::<uuid::Uuid>().is_err()
-            {
-                return Err("before must be a record id".to_string());
-            }
-            let reply = server::handle(channels::ServerRequest::Page(
-                crate::ride::std_persist::types::PageRead {
+            let value_json = match request {
+                HistoryOpsRequest::ReadPage(ReadHistoryPageOp {
                     agent_id,
                     before,
                     limit,
-                },
-            ))
-            .await
-            .map_err(|err| err.message)?;
-            let records = reply.records.unwrap_or_default();
-            let value_json = Some(serde_json::to_string(&records).map_err(|err| err.to_string())?);
-            let bytes = serde_json::to_vec(&AgentOpsResponse { value_json })
+                }) => {
+                    if let Some(id) = before.as_deref()
+                        && id.parse::<uuid::Uuid>().is_err()
+                    {
+                        return Err("before must be a record id".to_string());
+                    }
+                    let reply = server::handle(channels::ServerRequest::Page(
+                        crate::ride::std_persist::types::PageRead {
+                            agent_id,
+                            before,
+                            limit,
+                        },
+                    ))
+                    .await
+                    .map_err(|err| err.message)?;
+                    let records = reply.records.unwrap_or_default();
+                    Some(serde_json::to_string(&records).map_err(|err| err.to_string())?)
+                }
+                HistoryOpsRequest::LastAnswer(agent_id) => {
+                    server::handle(channels::ServerRequest::LastAnswer(agent_id))
+                        .await
+                        .map_err(|err| err.message)?
+                        .text
+                }
+            };
+            let bytes = serde_json::to_vec(&HistoryOpsResponse { value_json })
                 .map_err(|err| err.to_string())?;
             ctx.set_value("response", bytes.as_slice());
             Ok(())

@@ -10,9 +10,10 @@ use crate::ride::std_provider::types::{
 };
 use crate::ride::std_workspace::ext::{
     AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, ExtHttpRequest, ExtHttpResponse,
-    ExtStateKey, ExtStateRequest, ExtStateResponse, ExtStateWrite, InstructionRequest,
-    InstructionResponse, InstructionSection, ReadHistoryPageOp, ToolCatalogRequest,
-    ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
+    ExtStateKey, ExtStateRequest, ExtStateResponse, ExtStateWrite, HistoryOpsRequest,
+    HistoryOpsResponse, InstructionRequest, InstructionResponse, InstructionSection,
+    ReadHistoryPageOp, ToolCatalogRequest, ToolCatalogResponse, ToolExecuteRequest,
+    ToolExecuteResponse,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -101,9 +102,10 @@ const DESCRIPTION: &str = "获取或更新你对自己的定义。`name`/`descri
     `avatar_asset` 用最近用户图片的索引或 `asset:<路径>` 设置展示头像（1:1 脸部特写）。传入\
     字段会更新，未传保持不变；返回当前资料、人设与头像。名字、简介和头像全局；人设随分支。";
 
-/// The two controlled core channels this bundle calls more than once.
+/// Controlled core channels this bundle calls.
 const CORE_AGENT_OPS: &str = "ride-std::core::agent-ops";
 const CORE_EXT_STATE: &str = "ride-std::core::ext-state";
+const CORE_HISTORY: &str = "ride-std::core::history";
 
 /// One controlled request/response over a core channel.
 async fn call(channel: &str, request: serde_json::Value) -> Result<serde_json::Value, String> {
@@ -180,8 +182,8 @@ async fn agent_self(agent_id: &str) -> Result<AgentSelf, String> {
 /// original tool read them — newest page first.
 async fn latest_images(agent_id: &str) -> Result<Vec<String>, String> {
     let raw = call(
-        CORE_AGENT_OPS,
-        serde_json::to_value(AgentOpsRequest::ReadHistoryPage(ReadHistoryPageOp {
+        CORE_HISTORY,
+        serde_json::to_value(HistoryOpsRequest::ReadPage(ReadHistoryPageOp {
             agent_id: agent_id.to_string(),
             before: None,
             limit: LATEST_IMAGES_PAGE,
@@ -189,7 +191,7 @@ async fn latest_images(agent_id: &str) -> Result<Vec<String>, String> {
         .map_err(|err| err.to_string())?,
     )
     .await?;
-    let answer: AgentOpsResponse = serde_json::from_value(raw).map_err(|err| err.to_string())?;
+    let answer: HistoryOpsResponse = serde_json::from_value(raw).map_err(|err| err.to_string())?;
     let rows: Vec<RecordEntry> = answer
         .value_json
         .map(|text| serde_json::from_str(&text).map_err(|err| err.to_string()))

@@ -11,7 +11,6 @@ use crate::ride::std_agent::events::{
     AgentEvent, ConfigChangedEvent, InboxQueuedEvent, InboxRemovedEvent, Status, StatusChangedEvent,
 };
 use crate::store::AgentRecord;
-use serde_json::json;
 
 pub(crate) const AGENT_CMD: &str = "ride-std::agent::cmd";
 pub(crate) const AGENT_EVENT: &str = "ride-std::agent::event";
@@ -106,29 +105,4 @@ pub(crate) async fn withdraw(agent_id: &str) -> Option<String> {
         .ok()
         .flatten()
         .and_then(|reply| reply.withdrawn_id)
-}
-
-pub(crate) async fn notify_task_finish(
-    sink: &str,
-    agent_id: &str,
-    item_id: &str,
-    status: &Status,
-    answer: Option<String>,
-) {
-    let (status_str, error) = match status {
-        Status::Idle => ("idle", None),
-        Status::Interrupted => ("interrupted", None),
-        Status::Failed(msg) => ("failed", Some(msg.clone())),
-        Status::Answering | Status::Compacting => return,
-    };
-    let frame = json!({
-        "agent_id": agent_id,
-        "item_id": item_id,
-        "status": status_str,
-        "answer": answer,
-        "error": error,
-    });
-    if let Ok(bytes) = serde_json::to_vec(&frame) {
-        let _ = network::callback(sink, &bytes).await;
-    }
 }

@@ -9,8 +9,8 @@ mod supervisor;
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use crate::ride::std_workspace::ext::{
     AgentOpsRequest, AgentOpsResponse, ConfigValidateRequest, ConfigValidateResponse,
-    InstructionResponse, InstructionSection, ToolCatalogRequest, ToolCatalogResponse,
-    ToolExecuteRequest, ToolExecuteResponse,
+    HistoryOpsRequest, HistoryOpsResponse, InstructionResponse, InstructionSection,
+    ToolCatalogRequest, ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -39,12 +39,8 @@ impl exports::ride::kernel::ride_network_guest::Guest for SourcesComponent {
             "ride-std::ext::tool-execute" => execute(ctx).await,
             "ride-std::ext::config-validate" => validate(ctx).await,
             "ride-std::ext::instruction" => instruction(ctx).await,
-            supervisor::REPLY_CHANNEL => {
-                supervisor::on_reply(
-                    &serde_json::from_slice(&ctx.get_value("request").unwrap_or_default())
-                        .map_err(|err| err.to_string())?,
-                )
-                .await
+            "ride-std::agent::event" => {
+                supervisor::on_agent_event(&ctx.get_value("request").unwrap_or_default()).await
             }
             other => Err(format!("ride-mod-sources does not listen on `{other}`")),
         }
@@ -82,6 +78,19 @@ pub(crate) async fn ops(request: AgentOpsRequest) -> Result<Option<Value>, Strin
         )),
         None => Ok(None),
     }
+}
+
+pub(crate) async fn history_last_answer(agent_id: &str) -> Option<String> {
+    let channel = "ride-std::core::history";
+    let frame = serde_json::to_vec(&HistoryOpsRequest::LastAnswer(agent_id.to_string())).ok()?;
+    let ctx = crate::ride::kernel::ride_network_host::Context::new();
+    ctx.set_value("request", &frame);
+    crate::ride::kernel::ride_network_host::emit(channel.to_string(), &ctx)
+        .await
+        .ok()?;
+    let raw_frame = ctx.get_value("response")?;
+    let answer: HistoryOpsResponse = serde_json::from_slice(&raw_frame).ok()?;
+    answer.value_json
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

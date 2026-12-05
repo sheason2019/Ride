@@ -24,8 +24,8 @@ pub const TOOL_OUTPUT_CHANNEL: &str = "ride-std::ext::tool-output";
 pub const CLIENT_CHANNEL: &str = "ride-std::persist::client";
 /// Controlled extension state channel (owned by `ride-std-persist-server`).
 pub const CORE_EXT_STATE: &str = "ride-std::core::ext-state";
-/// Controlled agent operations channel (intercepts `ReadHistoryPage` here).
-pub const CORE_AGENT_OPS: &str = "ride-std::core::agent-ops";
+/// Controlled history operations channel (owned exclusively by `ride-std-persist-server`).
+pub const CORE_HISTORY: &str = "ride-std::core::history";
 /// What a side is told when a document moved without it writing.
 pub const EVENT_CHANNEL: &str = "ride-std::persist::event";
 /// The conversation stream itself: what a client subscribes to and writes on.
