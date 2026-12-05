@@ -1,22 +1,24 @@
-//! The persona extension. Both original self-state files were moved here:
-//! validation, the full `PersonaInput` schema, image picking from the latest
-//! user message, and the complete `AgentSelf` HTTP answer. The guest never
-//! opens a document or a file — `CORE_EXT_STATE` and `CORE_AGENT_OPS` are the
-//! only doors, which is why this bundle needs no dangerous permission.
+//! The persona extension: validation, `PersonaInput` schema, image picking
+//! from the latest user message, and the `AgentSelf` HTTP answer. State lives
+//! in `ride-std-workspace` (`ride-std::agent::api`) and `ride-std-persist`
+//! (`CORE_EXT_STATE` / `CORE_HISTORY`), keeping this module zero-permission.
 
+use crate::ride::kernel::ride_network_host::{self, Context};
+use crate::ride::std_agent::api::{
+    AgentView, ApiReply, ApiRequest, ApiResponse, FieldPatch, GetRequest, PutRequest,
+};
 use crate::ride::std_persist::types::RecordEntry;
 use crate::ride::std_provider::types::{
     ContentBlock, ImageSource, Role, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
 };
 use crate::ride::std_workspace::ext::{
-    AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, ExtHttpRequest, ExtHttpResponse,
-    ExtStateKey, ExtStateRequest, ExtStateResponse, ExtStateWrite, HistoryOpsRequest,
-    HistoryOpsResponse, InstructionRequest, InstructionResponse, InstructionSection,
-    ReadHistoryPageOp, ToolCatalogRequest, ToolCatalogResponse, ToolExecuteRequest,
-    ToolExecuteResponse,
+    ExtHttpRequest, ExtHttpResponse, ExtStateKey, ExtStateRequest, ExtStateResponse, ExtStateWrite,
+    HistoryOpsRequest, HistoryOpsResponse, InstructionRequest, InstructionResponse,
+    InstructionSection, ReadHistoryPageOp, ToolCatalogRequest, ToolCatalogResponse,
+    ToolExecuteRequest, ToolExecuteResponse,
 };
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 
 wit_bindgen::generate!({
     path: "wit",
@@ -103,20 +105,30 @@ const DESCRIPTION: &str = "获取或更新你对自己的定义。`name`/`descri
     字段会更新，未传保持不变；返回当前资料、人设与头像。名字、简介和头像全局；人设随分支。";
 
 /// Controlled core channels this bundle calls.
-const CORE_AGENT_OPS: &str = "ride-std::core::agent-ops";
+const AGENT_API: &str = "ride-std::agent::api";
 const CORE_EXT_STATE: &str = "ride-std::core::ext-state";
 const CORE_HISTORY: &str = "ride-std::core::history";
 
-/// One controlled request/response over a core channel.
-async fn call(channel: &str, request: serde_json::Value) -> Result<serde_json::Value, String> {
-    use crate::ride::kernel::ride_network_host::{self, Context};
+/// One typed request/response round-trip over a core bus channel.
+async fn call_raw<Req: serde::Serialize, Resp: DeserializeOwned>(
+    channel: &str,
+    request: &Req,
+) -> Result<Resp, String> {
     let ctx = Context::new();
-    let frame = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
+    let frame = serde_json::to_vec(request).map_err(|err| err.to_string())?;
     ctx.set_value("request", frame.as_slice());
     ride_network_host::emit(channel.to_string(), &ctx).await?;
-    match ctx.get_value("response") {
-        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string()),
-        None => Ok(serde_json::Value::Null),
+    let answer = ctx
+        .get_value("response")
+        .ok_or_else(|| format!("nothing answered on `{channel}`"))?;
+    serde_json::from_slice(&answer).map_err(|err| err.to_string())
+}
+
+async fn call_agent(request: &ApiRequest) -> Result<AgentView, String> {
+    match call_raw::<_, ApiResponse>(AGENT_API, request).await? {
+        ApiResponse::Ok(ApiReply::View(view)) => Ok(view),
+        ApiResponse::Ok(_) => Err("unexpected reply from ride-std::agent::api".into()),
+        ApiResponse::Err(failure) => Err(failure.message),
     }
 }
 
@@ -127,71 +139,51 @@ fn given(field: Option<String>) -> Option<String> {
 }
 
 async fn persona_of(agent_id: &str) -> Option<PersonaState> {
-    let raw = call(
+    let answer: ExtStateResponse = call_raw(
         CORE_EXT_STATE,
-        serde_json::to_value(ExtStateRequest::Get(ExtStateKey {
+        &ExtStateRequest::Get(ExtStateKey {
             agent_id: agent_id.to_string(),
             namespace: "persona".into(),
-        }))
-        .ok()?,
+        }),
     )
     .await
     .ok()?;
-    let answer: ExtStateResponse = serde_json::from_value(raw).ok()?;
     answer
         .value_json
         .and_then(|text| serde_json::from_str(&text).ok())
 }
 
-async fn profile(agent_id: &str) -> Result<serde_json::Value, String> {
-    let raw = call(
-        CORE_AGENT_OPS,
-        serde_json::to_value(AgentOpsRequest::AgentProfileGet(agent_id.to_string()))
-            .map_err(|err| err.to_string())?,
-    )
-    .await?;
-    let answer: AgentOpsResponse = serde_json::from_value(raw).map_err(|err| err.to_string())?;
-    match answer.value_json {
-        Some(text) => serde_json::from_str(&text).map_err(|err| err.to_string()),
-        None => Ok(serde_json::Value::Null),
+fn agent_self_from(view: AgentView, persona: Option<PersonaState>) -> AgentSelf {
+    AgentSelf {
+        agent_id: view.meta.id,
+        name: view.meta.name,
+        description: view.meta.description,
+        avatar: view.meta.avatar,
+        persona,
     }
 }
 
 async fn agent_self(agent_id: &str) -> Result<AgentSelf, String> {
-    let profile = profile(agent_id).await?;
-    Ok(AgentSelf {
-        agent_id: agent_id.to_string(),
-        name: profile
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-        description: profile
-            .get("description")
-            .and_then(|v| v.as_str())
-            .map(str::to_string),
-        avatar: profile
-            .get("avatar")
-            .and_then(|v| v.as_str())
-            .map(str::to_string),
-        persona: persona_of(agent_id).await,
-    })
+    let view = call_agent(&ApiRequest::Get(GetRequest {
+        id: agent_id.to_string(),
+        open: false,
+    }))
+    .await?;
+    Ok(agent_self_from(view, persona_of(agent_id).await))
 }
 
 /// The image URLs of the most recent user message that carried any, as the
 /// original tool read them — newest page first.
 async fn latest_images(agent_id: &str) -> Result<Vec<String>, String> {
-    let raw = call(
+    let answer: HistoryOpsResponse = call_raw(
         CORE_HISTORY,
-        serde_json::to_value(HistoryOpsRequest::ReadPage(ReadHistoryPageOp {
+        &HistoryOpsRequest::ReadPage(ReadHistoryPageOp {
             agent_id: agent_id.to_string(),
             before: None,
             limit: LATEST_IMAGES_PAGE,
-        }))
-        .map_err(|err| err.to_string())?,
+        }),
     )
     .await?;
-    let answer: HistoryOpsResponse = serde_json::from_value(raw).map_err(|err| err.to_string())?;
     let rows: Vec<RecordEntry> = answer
         .value_json
         .map(|text| serde_json::from_str(&text).map_err(|err| err.to_string()))
@@ -239,17 +231,29 @@ fn image_url(block: &ContentBlock) -> Option<String> {
     }
 }
 
-async fn set_avatar(agent_id: &str, input: &PersonaInput) -> Result<Option<String>, String> {
+fn classify_avatar_url(url: String) -> Result<(Option<FieldPatch>, Option<String>), String> {
+    if url.starts_with("data:") {
+        return Ok((None, Some(url)));
+    }
+    if url.starts_with("asset:") {
+        return Ok((Some(FieldPatch::Set(url)), None));
+    }
+    Err("avatar must be a data URL or an `asset:<path>` handle".into())
+}
+
+async fn resolve_avatar(
+    agent_id: &str,
+    input: &PersonaInput,
+) -> Result<(Option<FieldPatch>, Option<String>), String> {
     match (given(input.avatar_asset.clone()), input.avatar) {
-        (None, None) => Ok(None),
+        (None, None) => Ok((None, None)),
         (Some(_), Some(_)) => Err("persona takes one of avatar or avatar_asset".into()),
         (Some(asset), None) => {
             let relative = asset.strip_prefix("asset:").unwrap_or("").trim();
             if relative.is_empty() {
                 return Err("an avatar must be an `asset:<path>` handle".into());
             }
-            set_profile(agent_id, serde_json::json!({ "avatar": asset }), None).await?;
-            Ok(Some(asset))
+            Ok((Some(FieldPatch::Set(asset)), None))
         }
         (None, Some(index)) => {
             let images = latest_images(agent_id).await?;
@@ -262,33 +266,9 @@ async fn set_avatar(agent_id: &str, input: &PersonaInput) -> Result<Option<Strin
                     images.len()
                 )
             })?;
-            set_profile(agent_id, serde_json::json!({}), Some(url)).await?;
-            // The core writes the bytes and fills in the returned handle.
-            let current = profile(agent_id).await?;
-            Ok(current
-                .get("avatar")
-                .and_then(|v| v.as_str())
-                .map(str::to_string))
+            classify_avatar_url(url)
         }
     }
-}
-
-async fn set_profile(
-    agent_id: &str,
-    fields: serde_json::Value,
-    avatar_image: Option<String>,
-) -> Result<(), String> {
-    let request = AgentOpsRequest::AgentProfileSet(AgentProfileSetOp {
-        agent_id: agent_id.to_string(),
-        profile_json: serde_json::to_string(&fields).map_err(|err| err.to_string())?,
-        avatar_image,
-    });
-    call(
-        CORE_AGENT_OPS,
-        serde_json::to_value(request).map_err(|e| e.to_string())?,
-    )
-    .await?;
-    Ok(())
 }
 
 async fn set_persona(agent_id: &str, text: &str) -> Result<PersonaState, String> {
@@ -303,14 +283,13 @@ async fn set_persona(agent_id: &str, text: &str) -> Result<PersonaState, String>
         updated_at: chrono::Utc::now().to_rfc3339(),
     };
     let value_json = serde_json::to_string(&state).map_err(|err| err.to_string())?;
-    call(
+    let _: ExtStateResponse = call_raw(
         CORE_EXT_STATE,
-        serde_json::to_value(ExtStateRequest::Set(ExtStateWrite {
+        &ExtStateRequest::Set(ExtStateWrite {
             agent_id: agent_id.to_string(),
             namespace: "persona".into(),
             value_json,
-        }))
-        .map_err(|err| err.to_string())?,
+        }),
     )
     .await?;
     Ok(state)
@@ -403,29 +382,38 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
         Ok(input) => {
             let agent_id = request.agent_id.clone();
             let result: Result<AgentSelf, String> = async {
-                let avatar = set_avatar(&agent_id, &input).await?;
-                let mut fields = serde_json::Map::new();
-                if let Some(name) = given(input.name) {
-                    fields.insert("name".into(), serde_json::Value::String(name));
-                }
-                if let Some(description) = given(input.description) {
-                    fields.insert("description".into(), serde_json::Value::String(description));
-                }
-                if !fields.is_empty() {
-                    set_profile(&agent_id, serde_json::Value::Object(fields), None).await?;
-                }
+                let (avatar, avatar_data_url) = resolve_avatar(&agent_id, &input).await?;
+                let name = given(input.name);
+                let description = given(input.description).map(FieldPatch::Set);
+                let has_profile_change = name.is_some()
+                    || description.is_some()
+                    || avatar.is_some()
+                    || avatar_data_url.is_some();
+                let view = if has_profile_change {
+                    call_agent(&ApiRequest::Put(PutRequest {
+                        id: agent_id.clone(),
+                        name,
+                        model: None,
+                        effort: None,
+                        description,
+                        avatar,
+                        avatar_data_url,
+                        media_owner: None,
+                        subagent: None,
+                    }))
+                    .await?
+                } else {
+                    call_agent(&ApiRequest::Get(GetRequest {
+                        id: agent_id.clone(),
+                        open: false,
+                    }))
+                    .await?
+                };
                 let persona = match given(input.text) {
                     Some(text) => Some(set_persona(&agent_id, &text).await?),
-                    None => None,
+                    None => persona_of(&agent_id).await,
                 };
-                let mut current = agent_self(&agent_id).await?;
-                if let Some(avatar) = avatar {
-                    current.avatar = Some(avatar);
-                }
-                if let Some(persona) = persona {
-                    current.persona = Some(persona);
-                }
-                Ok(current)
+                Ok(agent_self_from(view, persona))
             }
             .await;
             match result {
@@ -507,5 +495,20 @@ mod tests {
             thinking_ended_at: None,
         }];
         assert_eq!(images_from_rows(rows), vec!["asset:images/a.png"]);
+    }
+
+    #[test]
+    fn avatar_url_classification_accepts_data_and_asset_handles() {
+        let (patch, data_url) =
+            classify_avatar_url("data:image/png;base64,AAAA".into()).expect("data url");
+        assert_eq!(patch, None);
+        assert_eq!(data_url.as_deref(), Some("data:image/png;base64,AAAA"));
+        let (patch, data_url) =
+            classify_avatar_url("asset:avatars/x.png".into()).expect("asset handle");
+        assert_eq!(patch, Some(FieldPatch::Set("asset:avatars/x.png".into())));
+        assert_eq!(data_url, None);
+        for bad in ["http://example.com/a.png", "avatars/x.png", "", "file:/a"] {
+            assert!(classify_avatar_url(bad.into()).is_err());
+        }
     }
 }

@@ -146,16 +146,8 @@ interface ext {
         notification: bool,
     }
 
-    record agent-profile-set-op {
-        agent-id: string,
-        profile-json: string,
-        avatar-image: option<string>,
-    }
-
     variant agent-ops-request {
         post-to-agent(post-to-agent-op),
-        agent-profile-get(string),
-        agent-profile-set(agent-profile-set-op),
     }
 
     record agent-ops-response {

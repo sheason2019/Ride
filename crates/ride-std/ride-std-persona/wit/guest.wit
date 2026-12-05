@@ -5,6 +5,7 @@ package ride:std-persona@0.1.0;
 /// namespace and the profile in `agent.json`, both reached through the core's
 /// controlled APIs. Zero dangerous permissions.
 world persona-guest {
+    import ride:std-agent/api@0.1.0;
     import ride:std-provider/types@0.1.0;
     import ride:std-persist/types@0.1.0;
     import ride:std-workspace/ext@0.1.0;

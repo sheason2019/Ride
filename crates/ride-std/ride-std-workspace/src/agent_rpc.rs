@@ -388,13 +388,6 @@ fn field_patch(patch: Option<FieldPatch>) -> Option<Option<String>> {
     })
 }
 
-fn option_to_patch(opt: Option<Option<String>>) -> Option<FieldPatch> {
-    opt.map(|inner| match inner {
-        Some(v) => FieldPatch::Set(v),
-        None => FieldPatch::Clear,
-    })
-}
-
 async fn put(reg: &Arc<Agents>, req: PutRequest) -> Result<(), Failure> {
     let id = req.id;
     let model_patch = field_patch(req.model);
@@ -592,125 +585,26 @@ pub(crate) async fn handle_externalize_media(request: &[u8]) -> Result<Vec<u8>, 
 }
 
 pub(crate) async fn handle_agent_ops(request: &[u8]) -> Result<Vec<u8>, String> {
-    use crate::ride::std_workspace::ext::{
-        AgentOpsRequest, AgentOpsResponse, AgentProfileSetOp, PostToAgentOp,
-    };
+    use crate::ride::std_workspace::ext::{AgentOpsRequest, AgentOpsResponse, PostToAgentOp};
     let request: AgentOpsRequest =
         serde_json::from_slice(request).map_err(|err| err.to_string())?;
     let reg = agents::get().map_err(|e| e.to_string())?;
-    let value = match request {
-        AgentOpsRequest::AgentProfileGet(agent_id) => {
-            let record = reg.record(&agent_id).await.map_err(|e| e.to_string())?;
-            Some(serde_json::json!({
-                "agent_id": record.id,
-                "name": record.name,
-                "description": record.description,
-                "avatar": record.avatar,
-            }))
-        }
-        AgentOpsRequest::AgentProfileSet(AgentProfileSetOp {
-            agent_id,
-            profile_json,
-            avatar_image,
-        }) => {
-            let profile: Value = serde_json::from_str(&profile_json).map_err(|e| e.to_string())?;
-            let (avatar_data_url, avatar) = match avatar_image.as_deref() {
-                Some(handle) => {
-                    let picked = AvatarHandle::classify(handle)?;
-                    (picked.data_url, picked.avatar)
-                }
-                None => (
-                    None,
-                    profile
-                        .get("avatar")
-                        .map(|value| value.as_str().map(str::to_string)),
-                ),
-            };
-            let name = profile
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            let description = profile
-                .get("description")
-                .map(|value| value.as_str().map(str::to_string));
-            put(
-                &reg,
-                PutRequest {
-                    id: agent_id,
-                    name,
-                    model: None,
-                    effort: None,
-                    description: option_to_patch(description),
-                    avatar: option_to_patch(avatar),
-                    avatar_data_url,
-                    media_owner: None,
-                    subagent: None,
-                },
-            )
-            .await
-            .map_err(|err| err.message)?;
-            None
-        }
-        AgentOpsRequest::PostToAgent(PostToAgentOp {
-            agent_id,
-            content,
-            extra_json,
-            notification,
-        }) => {
-            let extra: Map<String, Value> =
-                serde_json::from_str(&extra_json.unwrap_or_else(|| "{}".into()))
-                    .map_err(|e| e.to_string())?;
-            let id = reg
-                .post(&agent_id, content, extra, notification)
-                .await
-                .map_err(|e| e.to_string())?;
-            Some(serde_json::json!({ "item_id": id }))
-        }
-    };
+    let AgentOpsRequest::PostToAgent(PostToAgentOp {
+        agent_id,
+        content,
+        extra_json,
+        notification,
+    }) = request;
+    let extra: Map<String, Value> =
+        serde_json::from_str(&extra_json.unwrap_or_else(|| "{}".into()))
+            .map_err(|e| e.to_string())?;
+    let id = reg
+        .post(&agent_id, content, extra, notification)
+        .await
+        .map_err(|e| e.to_string())?;
+    let value = Some(serde_json::json!({ "item_id": id }));
     let response = AgentOpsResponse {
         value_json: value.map(|v| serde_json::to_string(&v).unwrap_or_default()),
     };
     serde_json::to_vec(&response).map_err(|err| err.to_string())
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct AvatarHandle {
-    data_url: Option<String>,
-    avatar: Option<Option<String>>,
-}
-
-impl AvatarHandle {
-    fn classify(handle: &str) -> Result<Self, String> {
-        if handle.starts_with("data:") {
-            return Ok(Self {
-                data_url: Some(handle.to_string()),
-                avatar: None,
-            });
-        }
-        if handle.starts_with("asset:") {
-            return Ok(Self {
-                data_url: None,
-                avatar: Some(Some(handle.to_string())),
-            });
-        }
-        Err("avatar must be a data URL or an `asset:<path>` handle".to_string())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn avatar_handle_classification_works() {
-        let data = AvatarHandle::classify("data:image/png;base64,AAAA").expect("data url");
-        assert_eq!(data.data_url.as_deref(), Some("data:image/png;base64,AAAA"));
-        assert_eq!(data.avatar, None);
-        let asset = AvatarHandle::classify("asset:avatars/x.png").expect("asset");
-        assert_eq!(asset.data_url, None);
-        assert_eq!(asset.avatar, Some(Some("asset:avatars/x.png".to_string())));
-        for bad in ["http://example.com/a.png", "avatars/x.png", "", "file:/a"] {
-            assert!(AvatarHandle::classify(bad).is_err());
-        }
-    }
 }
