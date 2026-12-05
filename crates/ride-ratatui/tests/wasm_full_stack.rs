@@ -239,12 +239,12 @@ async fn ride_std_wasm_runs_full_workspace_ai_agent_and_tools_on_ride_kernel() {
         .join("agents")
         .join(&agent_id)
         .join("conversation")
-        .join("snapshot.loro");
+        .join("snapshot.json");
     let deadline = Instant::now() + Duration::from_secs(5);
     while !snapshot_file.is_file() {
         assert!(
             Instant::now() < deadline,
-            "Loro conversation snapshot persisted by ride_std.wasm"
+            "conversation snapshot persisted by ride_std.wasm"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

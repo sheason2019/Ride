@@ -23,9 +23,9 @@
 ### Step 2：动手前做“全链路追踪”（Trace End-to-End Before Editing）
 **严禁看到第一个搜索结果就直接加 `if` 或加标志位打补丁！** 动笔前必须用 `Grep` 查清完整闭环：
 1. **追源头（Who writes?）**：这个状态/事件是谁写入的？是在什么条件下触发的？
-2. **追通道（How does it travel?）**：它走的是 Loro 文档、WebSocket 还是内存 Channel？
+2. **追通道（How does it travel?）**：它走的是 `Conversation` 文档、`agent-events` WebSocket 还是内存 Channel？
 3. **追消费（Who reads/subscribes?）**：谁订阅了这个变化？
-   - **警惕订阅自激死循环**：例如 `history.subscribe(...)` 底层是 `doc.subscribe_root`，**文档里任何字段变化（包括流式写入一个 token）都会触发它**！如果你在订阅回调里根据某个状态（如 `Status::Compacting`）触发动作，必须在触发瞬间消费/改写该状态，并确保下游具备幂等去重，否则每次文档写入都会无限重入。
+   - **警惕自激/重放风暴**：不要把状态回写动作再触发成新的 `AgentEvent` 广播，否则订阅端会无限循环。
 4. **追上下游展示（How is it viewed?）**：`crates/ride-std/ride-std-client/src/view/row.rs` 的 `row` 是如何把记录转换成 `PromptView` / `ChatPart` 的？TUI（`ride-ratatui`）和 GUI（`ride-flutter`）是否都只经各自的引擎客户端（`engine::view`）读这些类型？
 
 ### Step 3：减法优先编码（Subtraction Over Addition）
@@ -102,8 +102,8 @@
 - 在服务器上运行桥接生成器需确保 `flutter` 在 `PATH` 中：`PATH=/home/dev/flutter/bin:$PATH`。
 
 ### 3. 单一事实源与单一通信通道 (One truth, one channel)
-- **会话的所有状态都保存在唯一的一个 Loro 文档（`Conversation`）中，持久化为唯一的 `snapshot.loro` 文件，通过唯一的一条双工 WebSocket（`/api/agents/{id}/events`）在客户端与服务端之间同步**：
-  - 聊天记录与流式增量（`prompts`）、工具结果绑定（`call` / `result`）、待处理收件箱（`inbox`）、运行状态（`state.run`）、等待用户回答的问题 ID（`state.waiting`）、模型与推理强度（`config`）、Token 消耗累计（`spent`）、Agent 人设与记忆树（`persona` / `memory`）、Story 角色卡与日志（`cast` / `logs`）**全部在这个 Loro 文档里**。
+- **会话的所有状态都保存在唯一的一个 `Conversation` 文档中，持久化为唯一的 `snapshot.json` 文件，由服务端单写者通过 `AgentEvent` 投影维护，并通过唯一的一条双工 WebSocket（`/api/agents/{id}/events`）以 `Snapshot` / `Patch` / `Event` 增量同步给客户端副本**：
+  - 聊天记录与流式增量（`records`）、待处理收件箱（`inbox`）、运行状态（`state`）、模型与推理强度（`config`）、Token 消耗累计（`spent`）、扩展命名空间（`extensions`：如人设与记忆树 `persona` / `memory`、Story 角色卡与日志 `cast` / `logs` 等）**全部在这个 `Conversation` 文档里**。
   - **严禁**新建旁路日志文件（如 `updates.log`）、**严禁**引入 `EphemeralStore` / `LiveState` 旁路状态、**严禁**增加额外的 HTTP 文档同步接口。
 - **所有事件流统一走 WebSocket（`http::sse::ws` 与 `Session::live` / `live_duplex`）**：
   - WebSocket 底层已内置 10 秒心跳（`PING_EVERY`）与 30 秒超时断连（`QUIET_AFTER`）以及自动重连退避。
@@ -122,9 +122,9 @@
 | **外层包装结构体**（如 `History` 包 `Conversation`） | 手写 20 个一模一样的转发函数：`pub fn foo(&self) { self.inner.foo() }` | 实现 `Deref<Target = Inner>` 或直接暴露内部类型，只保留真正有附加逻辑的方法 |
 | **修改函数签名或废弃参数** | 留下不再使用的参数写成 `_source: LogSource`，或永远传空切片 `answers(recorded, &[])` | 从函数签名中彻底删掉该参数，并更新所有调用点 |
 | **编译器报 unused 警告** | 加 `#[allow(dead_code)]` 或给字段加 `_` 前缀掩盖警告 | 顺着调用链把未使用的函数、结构体字段、枚举变体彻底删除 |
-| **事件广播 (`broadcast::channel`)** | 把每个流式 token（`PromptDelta`）或无人监听的内部事件 clone 到 broadcast 通道里 | 通道只发真正有订阅者消费的事件；流式增量直接写入 `History`（Loro 文档） |
-| **测试代码与生产代码** | 在业务代码里写 `#[cfg(test)]` / `#[cfg(not(test))]` 分支，或者在测试里手写一套 `put_a_record` 拼装 Loro 数据 | 生产与测试走完全相同的代码路径；停机或测试断言前统一调 `persisted().await`；测试夹具统一用 `Conversation::from_records` / `prompts::history_of` |
-| **长会话列表渲染与读取** | 每帧或每个流式 token 遍历 `0..row_len()` 全量解码 Loro 记录、全量跑 `serde_json::to_value`、全量克隆 `Vec<Line>` | **按视口 `index` 按需加载（Lazy Viewport Indexing）**：只解码和渲染当前屏幕可见的 `index` 范围及末尾活跃行；没被引擎点名的行有状态保存在槽位中直接复用 |
+| **事件广播 (`broadcast::channel`)** | 把每个流式 token（`PromptDelta`）或无人监听的内部事件无节制克隆给所有无关模块 | 通道只发给需要消费的活跃订阅者；`server::stream` 按 `PUSH_WINDOW` 合并高频流式事件后下发给客户端 `Conversation` |
+| **测试代码与生产代码** | 在业务代码里写 `#[cfg(test)]` / `#[cfg(not(test))]` 分支，或者在测试里手写一套旁路数据结构拼装持久化文件 | 生产与测试走完全相同的代码路径；停机或测试断言前统一调 `persisted().await`；测试夹具统一用 `Conversation::new` / `AgentEvent` 投影 |
+| **长会话列表渲染与读取** | 每帧或每个流式 token 遍历 `0..row_len()` 全量读取、全量跑 `serde_json::to_value`、全量克隆 `Vec<Line>` | **按视口 `index` 按需加载（Lazy Viewport Indexing）**：只解码和渲染当前屏幕可见的 `index` 范围及末尾活跃行；没被引擎点名的行有状态保存在槽位中直接复用 |
 | **判断 UI 行是否需要重绘** | 发明 `answer_version` / `clock_bucket` 每帧对所有块算 Hash 去比对缓存 | 按需重建：没变的行直接保存在 `PlaceSlot` 中；哪行变了由引擎在 move 里点名（`rows-move.changed`，或 `whole`），只重读被点名的行和最后一行；窗口缩放或点击折叠时显式将对应槽位的 `rendered = None` |
 | **旧版本数据格式变更** | 保留几百行 `migrate_sequence`、`old_shape`、`backup_before_xxx` 或多字段回退读取 | 除非用户明确要求兼容迁移，否则直接删除旧 Schema 迁移代码与废弃常量 |
 
@@ -136,7 +136,7 @@
 
 1. **[Worktree 与禁合 `main` 检查]**：我当前的工作目录是在 `.worktrees/<task>` 下吗？我是否确保只 commit 到 `<task>` 分支，而**不触碰 `main` 分支**（等待用户 Review）？
 2. **[零死代码检查]**：我的改动是否让原有的某些函数、参数、枚举变体或字段变成了无用代码？我是否已经把它们彻底删掉了（且没有使用 `#[allow(dead_code)]`）？
-3. **[单一机制检查]**：我是否复用了现有的 Loro 文档和 WebSocket 通道，而没有发明新的旁路状态、新的 Channel 或重复的包装函数？
+3. **[单一机制检查]**：我是否复用了现有的 `Conversation`（`snapshot.json`）和 `agent-events` WebSocket 通道，而没有发明新的旁路状态、新的 Channel 或重复的包装函数？
 4. **[复杂度检查]**：我改动的代码如果运行在每帧绘制或每个流式 token 到达的路径上，它的复杂度是否为 $O(1)$ 或 $O(\text{viewport})$（绝无 `0..total` 全量遍历或全量深拷贝）？
 5. **[编译与 lint 门禁检查]**：我是否在 worktree 中运行了 `cargo fmt && cargo check --tests && cargo clippy --tests`，且输出为 **0 errors, 0 warnings**？`.githooks/pre-commit` 会替我再确认一遍（含 ride-std 的 wasm 目标、重复代码、文件行数、Dart），过不了就说明有东西该修。
 

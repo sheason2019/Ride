@@ -1,11 +1,5 @@
-//! A screen's side: the cached documents, the stream that keeps them current,
-//! and what a screen asks of them.
-//!
-//! A client holds one conversation selected at a time. Its copy is the document
-//! the daemon holds, caught up from the version the cache already stands at and
-//! kept current by the `agent-events` stream the client opens itself. What a
-//! screen decides — a message, a wish, a model — is written here and pushed the
-//! same way the daemon's own writes arrive: as ops on the same document.
+//! A screen's side: the cached conversations, the stream that keeps them
+//! current, and what a screen asks of them.
 
 mod cache;
 mod replica;
@@ -14,12 +8,12 @@ mod stream;
 use crate::channels::{ClientReply, ClientRequest};
 use crate::wire::Failure;
 
-pub(crate) fn has_selected() -> bool {
-    replica::selected().is_some()
+/// Ends active streams and flushes cached snapshots before module shutdown.
+pub(crate) async fn teardown() {
+    replica::unselect();
+    replica::flush_all().await;
 }
 
-/// What the client side answers one request with: the request's own reply, or
-/// the refusal that stopped it.
 pub(crate) async fn handle(request: ClientRequest) -> Result<ClientReply, Failure> {
     match request {
         ClientRequest::Init(cache_root) => {
@@ -28,7 +22,7 @@ pub(crate) async fn handle(request: ClientRequest) -> Result<ClientReply, Failur
             Ok(ClientReply::default())
         }
         ClientRequest::Select(agent_id) => {
-            replica::select(&agent_id).await?;
+            replica::select(&agent_id)?;
             Ok(ClientReply::default())
         }
         ClientRequest::Unselect => {
@@ -36,28 +30,44 @@ pub(crate) async fn handle(request: ClientRequest) -> Result<ClientReply, Failur
             Ok(ClientReply::default())
         }
         ClientRequest::Rows(req) => {
-            let replica = replica::of(&req.agent_id)?;
+            let held = replica::of(&req.agent_id)?;
             let index = req.index as usize;
+            let (entry, results, row_count) = held.conversation.read(|d| {
+                (
+                    d.record_at(index),
+                    d.results_of(index),
+                    d.row_count() as u64,
+                )
+            });
             Ok(ClientReply {
-                entry: replica.record_at(index),
-                results: Some(replica.view().results_of(index)),
-                row_count: Some(replica.row_len() as u64),
+                entry,
+                results: Some(results),
+                row_count: Some(row_count),
                 ..Default::default()
             })
         }
         ClientRequest::Snapshot(agent_id) => {
-            let replica = replica::of(&agent_id)?;
+            let held = replica::of(&agent_id)?;
+            let doc_id = held.conversation.doc_id();
+            let (row_count, inbox, status, stamp) = held.conversation.read(|d| {
+                (
+                    d.row_count() as u64,
+                    d.inbox.clone(),
+                    d.state.clone(),
+                    d.live_stamp(),
+                )
+            });
             Ok(ClientReply {
-                doc_id: Some(replica.view().doc_id()),
-                row_count: Some(replica.row_len() as u64),
-                inbox: Some(replica.inbox()),
-                status: replica.status(),
-                stamp: Some(replica.live_stamp()),
+                doc_id: Some(doc_id),
+                row_count: Some(row_count),
+                inbox: Some(inbox),
+                status,
+                stamp: Some(stamp),
                 ..Default::default()
             })
         }
         ClientRequest::Forget(agent_id) => {
-            replica::forget(&agent_id).await;
+            replica::forget(&agent_id);
             Ok(ClientReply::default())
         }
     }

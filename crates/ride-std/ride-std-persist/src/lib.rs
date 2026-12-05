@@ -1,23 +1,18 @@
-//! The ride persistence module: one agent's conversation — its Loro document,
-//! the snapshot file it is kept as, and the `agent-events` stream that keeps
-//! two copies of it one.
-//!
-//! One wasm is mounted twice, as `ride-std-persist-server` on the kernel table
-//! and `ride-std-persist-client` on a client's, and each instance hears only the
-//! channels its own `listens` declares. A caller above it — the workspace on the
-//! daemon's side, the client on a screen's — asks in the records it already
-//! understands and never sees a document byte: the document crosses a link
-//! whole or not at all, and here it does not.
+//! The ride persistence module: one agent's conversation — its event-projected
+//! state, the `snapshot.json` file it is kept as, and the `agent-events` stream
+//! that keeps server and client in sync.
 
 pub(crate) mod channels;
 pub(crate) mod client;
-pub(crate) mod doc;
-pub(crate) mod ext;
+pub(crate) mod conversation;
 pub(crate) mod network;
 pub(crate) mod persist;
 pub(crate) mod server;
+pub(crate) mod store;
 pub(crate) mod types;
 pub(crate) mod wire;
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 wit_bindgen::generate!({
     path: "wit",
@@ -30,6 +25,12 @@ wit_bindgen::generate!({
         serde::Deserialize,
     ],
 });
+
+static IS_CLIENT: AtomicBool = AtomicBool::new(false);
+
+fn is_client() -> bool {
+    IS_CLIENT.load(Ordering::Relaxed)
+}
 
 pub struct PersistComponent;
 
@@ -48,20 +49,22 @@ impl exports::ride::kernel::ride_module_guest::Guest for PersistComponent {
     }
 
     async fn teardown() -> Result<(), String> {
-        // What this instance still owes the disk lands before it stops: a
-        // successor's first open reads a settled conversation, not one cut
-        // mid-write.
-        server::flush_all().await;
-        for (_, peer) in server::sessions::every() {
-            server::goodbye_peer(&peer).await;
+        if is_client() {
+            client::teardown().await;
+        } else {
+            // What this instance still owes the disk lands before it stops: a
+            // successor's first open reads a settled conversation, not one cut
+            // mid-write.
+            server::flush_all().await;
+            for (_, peer) in server::sessions::every() {
+                server::goodbye_peer(&peer).await;
+            }
+            server::sessions::drop_all();
         }
-        server::sessions::drop_all();
         Ok(())
     }
 }
 
-/// What a frame on `channel` is: a request to answer, a stream to open, a write
-/// for a stream already open, or a link's notice.
 async fn route(
     channel: &str,
     ctx: &crate::ride::kernel::ride_network_host::Context,
@@ -85,6 +88,7 @@ async fn route(
             server::project(event)
         }
         channels::CLIENT_CHANNEL => {
+            IS_CLIENT.store(true, Ordering::Relaxed);
             let request: channels::ClientRequest =
                 serde_json::from_str(&frame).map_err(|err| err.to_string())?;
             let answer = match client::handle(request).await {
@@ -133,33 +137,36 @@ async fn route(
             Ok(())
         }
         network::LINK_GONE => {
-            server::sessions::drop_peer(&peer);
-            network::drop_streams(&[network::LINK_UP_CH]);
+            if is_client() {
+                network::drop_events();
+            } else {
+                server::sessions::drop_peer(&peer);
+            }
             Ok(())
         }
         network::LINK_UP_CH => {
+            IS_CLIENT.store(true, Ordering::Relaxed);
             network::link_up().notify_waiters();
             Ok(())
         }
-        // A refused write: the transport names the frame the daemon or the
-        // link gave, and a reader waiting on the stream is the one that acts
-        // on it.
         network::LINK_ERROR => {
-            network::deliver(channels::AGENT_EVENTS, frame);
+            IS_CLIENT.store(true, Ordering::Relaxed);
+            network::deliver_event(frame);
             Ok(())
         }
         other => Err(format!("ride-std-persist does not listen on `{other}`")),
     }
 }
 
-/// Serializes one WIT response variant onto the bus.
 fn response<T: serde::Serialize>(answer: &T) -> Vec<u8> {
     serde_json::to_vec(answer).unwrap_or_default()
 }
 
-/// A frame on `agent-events`: a subscribe opens a session, a typed frame is a
-/// write for the session already open or a frame for this client's reader.
 async fn agent_events(peer: &str, frame: &str) {
+    if is_client() {
+        network::deliver_event(frame.to_string());
+        return;
+    }
     #[derive(serde::Deserialize)]
     struct Peek<'a> {
         #[serde(default, borrow)]
@@ -173,28 +180,14 @@ async fn agent_events(peer: &str, frame: &str) {
         return;
     };
     if parsed.r#type.is_some() {
-        if client::has_selected() {
-            network::deliver(channels::AGENT_EVENTS, frame.to_string());
-        } else {
-            server::sessions::write(peer, frame.to_string());
-        }
+        server::sessions::write(peer, frame.to_string());
         return;
     }
     let Some(agent_id) = parsed.id else {
         return;
     };
     let query = parsed.query.unwrap_or_default().to_string();
-    let (inbound, incoming) = tokio::sync::mpsc::unbounded_channel();
-    let agent_id = agent_id.to_string();
-    let opened = server::agent_events(agent_id.clone(), query, incoming).await;
-    match opened {
-        Ok(frames) => server::sessions::open(&agent_id, peer, frames, inbound),
-        Err(failure) => {
-            if let Ok(text) = serde_json::to_string(&wire::SyncFrame::Error { failure }) {
-                let _ = network::emit(channels::AGENT_EVENTS, Some(peer), text).await;
-            }
-        }
-    }
+    server::open_agent_events(agent_id, peer, query).await;
 }
 
 export!(PersistComponent);

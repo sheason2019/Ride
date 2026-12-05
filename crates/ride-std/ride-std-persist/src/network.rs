@@ -1,9 +1,6 @@
 //! This module's end of `ride-network`: the frames it writes to a link, the
-//! request it makes of another module, and the callback it announces without
-//! waiting for an answer.
-//!
-//! What arrives on the channels this instance listens on reaches it through
-//! `handle`; this file is the other direction.
+//! request it makes of another module, and the single client-side reader slot
+//! for `agent-events`.
 
 use crate::ride::kernel::ride_network_host::{self, Context};
 use std::sync::{LazyLock, Mutex};
@@ -48,18 +45,28 @@ pub(crate) async fn call(channel: &str, frame: &[u8]) -> Result<Option<Vec<u8>>,
     Ok(ctx.get_value("response"))
 }
 
-/// The frames a reader holds for a channel, oldest subscription first.
-pub(crate) fn read(channel: &str) -> UnboundedReceiver<String> {
-    let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
+static READER: LazyLock<Mutex<Option<UnboundedSender<String>>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+/// Opens the single client-side event stream reader, replacing any earlier one.
+pub(crate) fn read_events() -> UnboundedReceiver<String> {
     let (tx, rx) = unbounded_channel();
-    let readers = heard.entry(channel.to_string()).or_default();
-    readers.retain(|reader| !reader.is_closed());
-    readers.push(tx);
+    *READER.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
     rx
 }
 
-static HEARD: LazyLock<Mutex<Heard>> = LazyLock::new(|| Mutex::new(Heard::default()));
-type Heard = std::collections::HashMap<String, Vec<UnboundedSender<String>>>;
+/// Hands a frame from `agent-events` or `link-error` to the active client reader.
+pub(crate) fn deliver_event(text: String) {
+    let mut reader = READER.lock().unwrap_or_else(|e| e.into_inner());
+    if reader.as_ref().is_some_and(|tx| tx.send(text).is_err()) {
+        *reader = None;
+    }
+}
+
+/// Ends the active client reader on `link-gone`, letting the reconnect loop reopen.
+pub(crate) fn drop_events() {
+    *READER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
 
 /// The request a chain carries, read off its context.
 pub(crate) fn frame_of(ctx: &Context) -> String {
@@ -72,26 +79,6 @@ pub(crate) fn peer_of(ctx: &Context) -> String {
     ctx.get_value("peer")
         .and_then(|value| String::from_utf8(value).ok())
         .unwrap_or_default()
-}
-
-/// Hands a frame to the readers this instance holds on `channel`.
-pub(crate) fn deliver(channel: &str, text: String) {
-    let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(readers) = heard.get_mut(channel) {
-        readers.retain(|reader| reader.send(text.clone()).is_ok());
-    }
-}
-
-/// Ends every subscription this instance holds but those named: a link that
-/// dropped ends its streams, and a reader that reopens asks again on the next
-/// one. The rpc and link-up readers are the caller's own and outlive a link.
-pub(crate) fn drop_streams(keep: &[&str]) {
-    let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
-    for (name, readers) in heard.iter_mut() {
-        if !keep.contains(&name.as_str()) {
-            readers.clear();
-        }
-    }
 }
 
 /// Wait on this component's monotonic clock; a zero wait returns at once.

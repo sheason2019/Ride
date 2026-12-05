@@ -18,7 +18,6 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use base64::Engine;
 use futures::{SinkExt, StreamExt};
 use ride_kernel::{ClientCredential, Daemon, DaemonConfig, RidePaths};
 use ride_ratatui::engine::DaemonClient;
@@ -51,7 +50,7 @@ async fn connect(home: &std::path::Path, port: u16, agent: &str, uid: &str) -> W
     Ws {
         socket,
         uid: uid.to_string(),
-        doc: loro::LoroDoc::new(),
+        held: String::new(),
     }
 }
 
@@ -61,17 +60,16 @@ struct Ws {
     >,
     /// The connection id this peer always uses, which is what a redial keeps.
     uid: String,
-    /// Everything this subscriber has been sent, accumulated the way a client
-    /// accumulates it: a delta only means something on top of its opening.
-    doc: loro::LoroDoc,
+    /// Serialized sync payloads received so far.
+    held: String,
 }
 
 impl Ws {
     /// Asks for `agent`'s conversation, which is what a client sends when it
     /// opens or reopens its stream.
-    async fn subscribe(&mut self, agent: &str, vv: Option<String>) {
-        let query = match &vv {
-            Some(vv) => format!("vv={vv}&chunks=1"),
+    async fn subscribe(&mut self, agent: &str, since: Option<(String, u64)>) {
+        let query = match since {
+            Some((epoch, seq)) => format!("epoch={epoch}&seq={seq}&chunks=1"),
             None => "chunks=1".to_string(),
         };
         let frame = json!({
@@ -87,7 +85,7 @@ impl Ws {
             .expect("the subscribe is written");
     }
 
-    /// The next text frame the daemon wrote, with its updates applied, or None
+    /// The next text frame the daemon wrote, with its updates accumulated, or None
     /// when the socket ended.
     async fn next_frame(&mut self) -> Option<Value> {
         loop {
@@ -102,13 +100,7 @@ impl Ws {
             let Some(inner) = inner_frame(&text) else {
                 continue;
             };
-            if let Some(bytes) = inner["update"].as_str().and_then(|update| {
-                base64::engine::general_purpose::STANDARD
-                    .decode(update)
-                    .ok()
-            }) {
-                let _ = self.doc.import(&bytes);
-            }
+            self.held.push_str(&inner.to_string());
             return Some(inner);
         }
     }
@@ -130,8 +122,8 @@ impl Ws {
     /// What this subscriber has accumulated, whole: a message that no model
     /// takes in stays in the inbox, and it is still something the stream has to
     /// carry.
-    fn held(&self) -> String {
-        Value::from(self.doc.get_deep_value()).to_string()
+    fn held(&self) -> &str {
+        &self.held
     }
 
     /// Reads until the conversation this subscriber accumulated holds `needle`.

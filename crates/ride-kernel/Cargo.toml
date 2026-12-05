@@ -36,7 +36,6 @@ wasmtime-wasi-http = { version = "51", default-features = false, features = ["p3
 libc = "0.2"
 
 [dev-dependencies]
-loro = "1.19"
 tempfile = "3"
 
 [lints]

@@ -1,71 +1,71 @@
-//! The daemon side: every opened conversation, its writer, the stream that
-//! keeps a client's copy one, and what the workspace above it asks.
-//!
-//! The workspace never holds a document. It appends a record, settles one,
-//! writes a state; this module writes them into the one Loro document, keeps
-//! that document on disk as a snapshot, and tells the far end what moved over
-//! the socket it opened. What a client wrote the document sees as an import,
-//! and an import is the one thing this side tells the workspace about without
-//! being asked — a stop or a compaction a screen decided.
+//! The daemon side: open conversations, event projection, snapshot
+//! persistence, extension state, and peer `agent-events` sessions.
 
-pub(crate) mod registry;
 pub(crate) mod sessions;
 mod stream;
 
 use crate::channels::{
     AgentEvent, ExtStateRequest, HomeRequest, HomeResponse, ServerRead, ServerReply, ServerRequest,
 };
+use crate::persist::PersistPolicy;
 use crate::ride::std_provider::types::{ContentBlock, Prompt as CorePrompt, Usage};
+use crate::store::{DocTable, HeldDoc};
+use crate::types::state_name;
 use crate::wire::Failure;
 use std::path::PathBuf;
+use std::sync::{Arc, LazyLock};
 
-pub(crate) use registry::{flush_all, open, opened, remove};
+static DOCS: LazyLock<DocTable> = LazyLock::new(DocTable::new);
 
-/// Projects one domain event onto the daemon-side Loro document.
+pub(crate) async fn flush_all() {
+    DOCS.flush_all().await;
+}
+
+fn opened(agent_id: &str) -> Result<Arc<HeldDoc>, Failure> {
+    DOCS.get(agent_id)
+        .ok_or_else(|| Failure::new("unopened", format!("agent `{agent_id}` is not open")))
+}
+
+async fn ensure_open(agent_id: &str) -> Result<Arc<HeldDoc>, Failure> {
+    if let Some(held) = DOCS.get(agent_id) {
+        return Ok(held);
+    }
+    let home = home_of(agent_id).await?;
+    let opened = Arc::new(HeldDoc::open(home, PersistPolicy::server())?);
+    Ok(DOCS.get_or_insert(agent_id, opened))
+}
+
+/// Projects one domain event onto the daemon-side conversation.
 pub(crate) fn project(event: AgentEvent) -> Result<(), String> {
     let held = opened(event.agent_id()).map_err(|err| err.message)?;
-    let conversation = &held.conversation;
-    match event {
-        AgentEvent::EntryAppended(mut ev) => {
-            ev.entry.parent_id = conversation.last_id();
-            conversation.append(&ev.entry)
-        }
-        AgentEvent::EntryRewritten(ev) => conversation.rewrite(&ev.entry),
-        AgentEvent::DraftDelta(ev) => conversation.draft_apply(&ev.delta).map(|_| ()),
-        AgentEvent::ToolOutput(ev) => conversation
-            .draft_output(&ev.call_id, &ev.chunk)
-            .map(|_| ()),
-        AgentEvent::ThinkingMarked(ev) => conversation
-            .draft_thinking(ev.started_at.as_deref(), ev.ended_at.as_deref())
-            .map(|_| ()),
-        AgentEvent::DraftEnded(_) => conversation.draft_end().map(|_| ()),
-        AgentEvent::StatusChanged(ev) => conversation.set_state(&ev.status),
-        AgentEvent::ConfigChanged(ev) => {
-            conversation.set_config(ev.model.as_deref(), ev.effort.as_deref())
-        }
-        AgentEvent::InboxQueued(ev) => conversation.inbox_append(&ev.entry),
-        AgentEvent::InboxRemoved(ev) => conversation.inbox_remove(&ev.id).map(|_| ()),
-        AgentEvent::RecoveryReset(_) => conversation.reset_recovery_attempts(),
-    }
+    held.project(event);
+    Ok(())
 }
 
 /// The workspace's request, answered.
 pub(crate) async fn handle(request: ServerRequest) -> Result<ServerReply, Failure> {
     match request {
         ServerRequest::Open(req) => {
-            open(&req.agent_id, &req.home, req.clear_writing).await?;
+            if DOCS.get(&req.agent_id).is_none() {
+                let doc = Arc::new(HeldDoc::open(
+                    PathBuf::from(&req.home),
+                    PersistPolicy::server(),
+                )?);
+                DOCS.get_or_insert(&req.agent_id, doc);
+            }
+            let _ = req.clear_writing;
             Ok(ServerReply::default())
         }
         ServerRequest::Close(agent_id) => {
-            if let Some(held) = registry::get(&agent_id) {
-                held.persister.persisted().await;
+            if let Some(held) = DOCS.get(&agent_id) {
+                held.flush().await;
             }
-            remove(&agent_id);
+            DOCS.remove(&agent_id);
             sessions::drop_agent(&agent_id);
             Ok(ServerReply::default())
         }
         ServerRequest::Flush(agent_id) => {
-            opened(&agent_id)?.persister.persisted().await;
+            opened(&agent_id)?.flush().await;
             Ok(ServerReply::default())
         }
         ServerRequest::NeedsRecovery(home) => Ok(ServerReply {
@@ -74,35 +74,24 @@ pub(crate) async fn handle(request: ServerRequest) -> Result<ServerReply, Failur
             )),
             ..Default::default()
         }),
-        ServerRequest::RecordRecovery(req) => Ok(ServerReply {
-            accepted: Some(
-                opened(&req.agent_id)?
-                    .conversation
-                    .record_recovery_attempt(req.now_secs)
-                    .map_err(|err| Failure::new("corrupt", err))?,
-            ),
-            ..Default::default()
-        }),
+        ServerRequest::RecordRecovery(req) => {
+            let accepted = opened(&req.agent_id)?
+                .mutate_dirty(|data| data.record_recovery_attempt(req.now_secs));
+            Ok(ServerReply {
+                accepted: Some(accepted),
+                ..Default::default()
+            })
+        }
         ServerRequest::Read(read) => read_one(read).await,
         ServerRequest::SnapshotFile(agent_id) => {
             let held = ensure_open(&agent_id).await?;
-            // Nothing dirty means the debounced writer has nothing to do, and
-            // a conversation nobody wrote yet has no file at all: the export
-            // below is what makes the answer exist, compacted, whatever the
-            // writer owed.
-            held.persister.persisted().await;
-            let dir = crate::persist::conversation_dir(&held.home);
-            crate::persist::write_snapshot_sync(&held.conversation.document(), &dir, true)
-                .map_err(|err| Failure::new("io", format!("{}: {err}", dir.display())))?;
+            let path = held.write_snapshot_now().await?;
             Ok(ServerReply {
-                path: Some(dir.join(crate::persist::SNAPSHOT).display().to_string()),
+                path: Some(path.display().to_string()),
                 ..Default::default()
             })
         }
         ServerRequest::ImportSnapshot(req) => {
-            // Nothing has to be open: a bundle's conversation arrives before
-            // any turn did, and a copy already open here is told to read it
-            // again on its next ask.
             crate::persist::import_snapshot(
                 std::path::Path::new(&req.home),
                 std::path::Path::new(&req.path),
@@ -116,7 +105,11 @@ pub(crate) async fn handle(request: ServerRequest) -> Result<ServerReply, Failur
 async fn read_one(read: ServerRead) -> Result<ServerReply, Failure> {
     Ok(match read {
         ServerRead::Context(agent_id) => ServerReply {
-            records: Some(opened(&agent_id)?.conversation.context_entries()),
+            records: Some(
+                opened(&agent_id)?
+                    .conversation
+                    .read(|d| d.context_entries()),
+            ),
             ..Default::default()
         },
         ServerRead::Page(req) => ServerReply {
@@ -124,7 +117,7 @@ async fn read_one(read: ServerRead) -> Result<ServerReply, Failure> {
                 ensure_open(&req.agent_id)
                     .await?
                     .conversation
-                    .page(req.before.as_deref(), req.limit)
+                    .read(|d| d.page(req.before.as_deref(), req.limit))
                     .map_err(|err| Failure::new("unknown_record", err))?,
             ),
             ..Default::default()
@@ -133,57 +126,48 @@ async fn read_one(read: ServerRead) -> Result<ServerReply, Failure> {
             entry: ensure_open(&req.agent_id)
                 .await?
                 .conversation
-                .record_by_id(&req.id),
+                .read(|d| d.record_by_id(&req.id)),
             ..Default::default()
         },
-        ServerRead::Search(req) => {
-            let held = ensure_open(&req.agent_id).await?;
-            let needle = req.query.to_lowercase();
-            let mut hits = Vec::new();
-            for at in 0..held.conversation.row_count() {
-                let Some(record) = held.conversation.record_at(at) else {
-                    continue;
-                };
-                if serde_json::to_string(&record)
-                    .unwrap_or_default()
-                    .to_lowercase()
-                    .contains(&needle)
-                {
-                    hits.push(record);
-                    if hits.len() >= req.limit as usize {
-                        break;
-                    }
-                }
-            }
-            ServerReply {
-                records: Some(hits),
-                ..Default::default()
-            }
-        }
+        ServerRead::Search(req) => ServerReply {
+            records: Some(
+                ensure_open(&req.agent_id)
+                    .await?
+                    .conversation
+                    .read(|d| d.search(&req.query, req.limit)),
+            ),
+            ..Default::default()
+        },
         ServerRead::RecordAt(req) => ServerReply {
             entry: opened(&req.agent_id)?
                 .conversation
-                .record_at(req.at as usize),
+                .read(|d| d.record_at(req.at as usize)),
             ..Default::default()
         },
         ServerRead::RowCount(agent_id) => ServerReply {
-            count: Some(opened(&agent_id)?.conversation.row_count() as u64),
+            count: Some(
+                opened(&agent_id)?
+                    .conversation
+                    .read(|d| d.row_count() as u64),
+            ),
             ..Default::default()
         },
         ServerRead::LastCreatedAt(agent_id) => ServerReply {
-            at: opened(&agent_id)?.conversation.last_created_at(),
+            at: opened(&agent_id)?
+                .conversation
+                .read(|d| d.last_created_at()),
             ..Default::default()
         },
         ServerRead::Spent(agent_id) => ServerReply {
-            spent: Some(opened(&agent_id)?.conversation.spent()),
+            spent: Some(opened(&agent_id)?.conversation.read(|d| d.spent)),
             ..Default::default()
         },
         ServerRead::State(agent_id) => ServerReply {
-            status: opened(&agent_id)?.conversation.state(),
+            status: opened(&agent_id)?.conversation.read(|d| d.state.clone()),
             ..Default::default()
         },
         ServerRead::Inbox(agent_id) => ServerReply {
-            inbox: Some(opened(&agent_id)?.conversation.inbox()),
+            inbox: Some(opened(&agent_id)?.conversation.read(|d| d.inbox.clone())),
             ..Default::default()
         },
     })
@@ -197,7 +181,7 @@ pub(crate) async fn read_history_page(
     ensure_open(agent_id)
         .await?
         .conversation
-        .page(before, limit)
+        .read(|d| d.page(before, limit))
         .map_err(|err| Failure::new("unknown_record", err))
 }
 
@@ -232,7 +216,7 @@ pub(crate) struct AuditEntry<'a> {
 }
 
 /// Converts a stored conversation record into the `Entry` wire shape expected by
-/// extensions calling `ReadHistoryPage` (`id`, `at`, `body`, grouped `usage`).
+/// extensions calling `ReadHistoryPage`.
 pub(crate) fn audit_entry(record: &crate::types::Record) -> AuditEntry<'_> {
     let body = match &record.prompt {
         crate::types::Prompt::Provider(p) => AuditBody::Provider(p),
@@ -252,14 +236,13 @@ pub(crate) fn audit_entry(record: &crate::types::Record) -> AuditEntry<'_> {
         at: &record.created_at,
         body,
         usage: record.usage(),
-        state: crate::doc::state_name(record.state),
+        state: state_name(record.state),
         thinking_started_at: record.thinking_started_at.as_deref(),
         thinking_ended_at: record.thinking_ended_at.as_deref(),
     }
 }
 
 pub(crate) async fn ext_state(request: ExtStateRequest) -> Result<Option<String>, Failure> {
-    let corrupt = |err: String| Failure::new("corrupt", err);
     match request {
         ExtStateRequest::Get {
             agent_id,
@@ -268,8 +251,7 @@ pub(crate) async fn ext_state(request: ExtStateRequest) -> Result<Option<String>
             let held = ensure_open(&agent_id).await?;
             Ok(held
                 .conversation
-                .ext_get(&namespace)
-                .map(|value| value.to_string()))
+                .read(|d| d.extensions.get(&namespace).map(|v| v.to_string())))
         }
         ExtStateRequest::Set {
             agent_id,
@@ -279,14 +261,14 @@ pub(crate) async fn ext_state(request: ExtStateRequest) -> Result<Option<String>
             let value: serde_json::Value = serde_json::from_str(&value_json)
                 .map_err(|err| Failure::new("invalid_request", err.to_string()))?;
             let held = ensure_open(&agent_id).await?;
-            if value.is_null() {
-                held.conversation.ext_delete(&namespace).map_err(corrupt)?;
-            } else {
-                held.conversation
-                    .ext_set(&namespace, &value)
-                    .map_err(corrupt)?;
-            }
-            held.persister.persisted().await;
+            held.mutate_dirty(|data| {
+                if value.is_null() {
+                    data.extensions.remove(&namespace);
+                } else {
+                    data.extensions.insert(namespace, value);
+                }
+            });
+            held.flush().await;
             Ok(None)
         }
         ExtStateRequest::Delete {
@@ -294,28 +276,15 @@ pub(crate) async fn ext_state(request: ExtStateRequest) -> Result<Option<String>
             namespace,
         } => {
             let held = ensure_open(&agent_id).await?;
-            held.conversation.ext_delete(&namespace).map_err(corrupt)?;
-            held.persister.persisted().await;
+            held.mutate_dirty(|data| data.extensions.remove(&namespace));
+            held.flush().await;
             Ok(None)
         }
     }
 }
 
-/// `agent_id`'s conversation as this instance holds it, opened as a reader when
-/// nobody has: the workspace asks about agents nobody has running, and a
-/// reader's open never touches a run left writing.
-async fn ensure_open(agent_id: &str) -> Result<std::sync::Arc<registry::Opened>, Failure> {
-    if let Some(held) = registry::get(agent_id) {
-        return Ok(held);
-    }
-    let home = home_of(agent_id).await?;
-    open(agent_id, &home.display().to_string(), false).await
-}
-
-/// Where `agent_id`'s files live, asked of the workspace when this instance has
-/// not opened it: a stream can name an agent nobody has opened.
 pub(crate) async fn home_of(agent_id: &str) -> Result<PathBuf, Failure> {
-    if let Some(held) = registry::get(agent_id) {
+    if let Some(held) = DOCS.get(agent_id) {
         return Ok(held.home.clone());
     }
     let ask = HomeRequest {
@@ -338,20 +307,17 @@ pub(crate) async fn home_of(agent_id: &str) -> Result<PathBuf, Failure> {
     }
 }
 
-/// The `agent-events` stream a client holds: the conversation it names, caught
-/// up from the version it holds, then kept current frame by frame.
-pub(crate) async fn agent_events(
-    agent_id: String,
-    query: String,
-    inbound: tokio::sync::mpsc::UnboundedReceiver<String>,
-) -> Result<impl futures::Stream<Item = String> + Send + 'static, Failure> {
-    let home = home_of(&agent_id).await?;
-    let held = open(&agent_id, &home.display().to_string(), false).await?;
-    Ok(stream::frames(held, query, inbound))
+pub(crate) async fn open_agent_events(agent_id: &str, peer: &str, query: String) {
+    match ensure_open(agent_id).await {
+        Ok(held) => sessions::open(agent_id, peer, held, query),
+        Err(failure) => {
+            if let Ok(text) = serde_json::to_string(&crate::wire::SyncFrame::Error { failure }) {
+                let _ = crate::network::emit(crate::channels::AGENT_EVENTS, Some(peer), text).await;
+            }
+        }
+    }
 }
 
-/// Every stream of `agent_id` this instance serves hears the goodbye, so its
-/// reader reopens on the successor that serves the conversation.
 pub(crate) async fn goodbye_peer(peer: &str) {
     stream::goodbye(peer).await;
 }
@@ -368,10 +334,11 @@ mod tests {
             id: uuid::Uuid::from_u128(1).to_string(),
             parent_id: Some(uuid::Uuid::from_u128(0).to_string()),
             created_at: chrono::Utc::now().to_rfc3339(),
-            prompt: Prompt::Provider(CorePrompt::new(
-                Role::User,
-                vec![ContentBlock::Text("hello".into())],
-            )),
+            prompt: Prompt::Provider(CorePrompt {
+                role: Role::User,
+                content: vec![ContentBlock::Text("hello".into())],
+                extra_json: None,
+            }),
             input_tokens: Some(7),
             output_tokens: Some(3),
             cache_read_tokens: None,

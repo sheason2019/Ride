@@ -5,7 +5,7 @@
 //! Nothing here reaches the daemon's filesystem: a client has no `host_fs`, and
 //! a path that would climb out of the root is refused rather than resolved.
 
-use crate::persist::{SNAPSHOT, conversation_dir};
+use crate::persist::conversation_dir;
 use crate::wire::Failure;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, RwLock};
@@ -37,15 +37,6 @@ pub(crate) fn owner(owner: &str) -> Result<PathBuf, Failure> {
 /// The conversation directory of `owner`.
 pub(crate) fn conversation(owner_id: &str) -> Result<PathBuf, Failure> {
     Ok(conversation_dir(&owner(owner_id)?))
-}
-
-/// The snapshot file of `owner`.
-pub(crate) fn snapshot(owner: &str) -> Result<PathBuf, Failure> {
-    Ok(conversation(owner)?.join(SNAPSHOT))
-}
-
-pub(crate) fn read(path: &Path) -> Option<Vec<u8>> {
-    std::fs::read(path).ok()
 }
 
 pub(crate) fn remove(owner: &str) {

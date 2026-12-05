@@ -1,25 +1,23 @@
 //! The shapes a conversation is kept and spoken in: WIT-defined records
-//! from `ride:std-persist/types` plus document-local move/extra types.
+//! from `ride:std-persist/types` plus row move descriptors.
 
 pub use crate::ride::std_persist::types::{
-    Compaction, InboxEntry, Notice, Prompt, RecordEntry as Record, Spent, State, Status,
+    InboxEntry, Notice, Prompt, RecordEntry as Record, Spent, State, Status,
 };
 use crate::ride::std_provider::types::{ContentBlock, Usage};
-use std::collections::BTreeMap;
-
-/// One extension namespace's value, or one record's extra metadata: a JSON
-/// object the document keeps field by field.
-pub type Extra = BTreeMap<String, serde_json::Value>;
 
 impl Record {
     pub fn usage(&self) -> Option<Usage> {
-        let usage = Usage {
+        let empty = self.input_tokens.is_none()
+            && self.output_tokens.is_none()
+            && self.cache_read_tokens.is_none()
+            && self.cache_write_tokens.is_none();
+        (!empty).then_some(Usage {
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             cache_read_tokens: self.cache_read_tokens,
             cache_write_tokens: self.cache_write_tokens,
-        };
-        (!usage.is_empty()).then_some(usage)
+        })
     }
 
     pub fn content(&self) -> &[ContentBlock] {
@@ -34,6 +32,23 @@ impl Record {
 impl Status {
     pub fn is_busy(&self) -> bool {
         matches!(self, Status::Answering | Status::Compacting)
+    }
+}
+
+pub fn status_name(status: &Status) -> &'static str {
+    match status {
+        Status::Idle => "idle",
+        Status::Answering => "answering",
+        Status::Compacting => "compacting",
+        Status::Interrupted | Status::Failed(_) => "interrupted",
+    }
+}
+
+pub fn state_name(state: State) -> &'static str {
+    match state {
+        State::Done => "done",
+        State::Writing => "writing",
+        State::Cut => "cut",
     }
 }
 
@@ -52,9 +67,9 @@ impl Default for Spent {
     }
 }
 
-/// What moved in a conversation's rows since the event before: another
-/// document standing here is every row's news; otherwise the listing's new
-/// length (when it changed) and every row whose view changed, by index.
+/// What moved in a conversation's rows since the event before: a cold opening
+/// refreshes every row; otherwise the listing's new length (when it changed)
+/// and every row whose view changed, by index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowMove {
     Whole,
@@ -64,7 +79,5 @@ pub enum RowMove {
     },
 }
 
-/// The most rows one move may name before the move is said whole: a name list
-/// longer than this is every row anyway, and a screen reading it pays for the
-/// enumeration to save nothing.
+/// The most rows one move may name before the move is said whole.
 pub const MAX_NAMED_ROWS: usize = 1024;

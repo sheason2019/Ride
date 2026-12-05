@@ -1,139 +1,272 @@
-//! The conversation stream's frames: the catch-up a subscription is answered
-//! with, the chunked update a large snapshot crosses in, and the pushes that
-//! follow. The whole of a document's bytes live and move here — they are never
-//! marshalled onto the bus, which is why this half of the sync lives with the
-//! document rather than with the workspace that serves it.
+//! The conversation stream's frames: initial `Snapshot` or `Patch` catch-up,
+//! bounded chunking with optional ACK pacing, and coalesced live `Event` pushes.
 
-use super::registry::Opened;
 use super::sessions;
-use crate::wire::{
-    AckWindow, Failure, STREAM_GONE, SyncFrame, UPDATE_WINDOW_BYTES, UpdateFrames, decode_vv,
-    encode_vv, update_id,
-};
+use crate::channels::AgentEvent;
+use crate::ride::std_provider::types::PromptDelta;
+use crate::store::HeldDoc;
+use crate::wire::{AckWindow, Failure, FrameChunks, STREAM_GONE, SyncFrame, UPDATE_WINDOW_BYTES};
 use std::sync::Arc;
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::watch;
 
-/// The whole of an `agent-events` subscription: what was asked for under
-/// `query`, and the frames the peer writes back.
-pub(crate) fn frames(
-    held: Arc<Opened>,
-    query: String,
-    mut inbound: UnboundedReceiver<String>,
-) -> impl futures::Stream<Item = String> + Send + 'static {
-    let mut since_vv: Option<loro::VersionVector> = None;
-    let mut chunked = false;
-    let mut acked_flow = false;
-    let mut resume_id: Option<String> = None;
-    let mut resume_from: Option<usize> = None;
-    for (key, value) in form_urlencoded::parse(query.as_bytes()) {
-        match key.as_ref() {
-            "vv" => since_vv = decode_vv(&value),
-            "chunks" => chunked = value == "1",
-            "ack" => acked_flow = value == "1",
-            "update" => resume_id = Some(value.into_owned()),
-            "offset" => resume_from = value.parse::<usize>().ok(),
-            _ => {}
-        }
-    }
-    let resuming = match (resume_id, resume_from) {
-        (Some(update), Some(offset)) if chunked => Some((update, offset)),
-        _ => None,
-    };
-    async_stream::stream! {
-        let conversation = held.conversation.clone();
-        let (touched, mut writes) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let watched = conversation.subscribe(move || {
-            let _ = touched.send(());
-        });
-        let mut since = conversation.version_now();
-        let pieces = match (&resuming, &since_vv) {
-            (Some(_), _) => conversation.snapshot().ok().map(|bytes| vec![bytes]),
-            (None, Some(from)) => Some(conversation.updates_since(from)),
-            (None, None) => conversation.snapshot().ok().map(|bytes| vec![bytes]),
-        };
-        let Some(pieces) = pieces else { return };
-        for piece in pieces {
-            let from = match &resuming {
-                Some((wanted, offset)) if update_id(&piece) == *wanted => *offset,
-                _ => 0,
-            };
-            let mut frames = UpdateFrames::new(&piece, chunked, from);
-            let mut window = acked_flow
-                .then(|| AckWindow::new(frames.id().to_string(), from, UPDATE_WINDOW_BYTES));
-            while let Some((text, chunk_start)) = frames.next_frame() {
-                if let (Some(win), Some(start)) = (window.as_mut(), chunk_start)
-                    && !wait_window(&mut inbound, start, win).await
-                {
-                    return;
-                }
-                yield text;
-            }
-        }
-        let Some(vv) = encode_vv(&since) else { return };
-        if let Ok(ready) = serde_json::to_string(&SyncFrame::Ready { vv }) {
-            yield ready;
-        }
-        loop {
-            tokio::select! {
-                biased;
-                incoming = inbound.recv() => {
-                    if incoming.is_none() {
-                        break;
-                    }
-                }
-                Some(()) = writes.recv() => {
-                    crate::network::sleep(sessions::PUSH_WINDOW).await;
-                    if inbound.is_closed() {
-                        break;
-                    }
-                    while writes.try_recv().is_ok() {}
-                    let now = conversation.version_now();
-                    let Ok(bytes) = conversation
-                        .document()
-                        .export(loro::ExportMode::updates(&since))
-                    else {
-                        continue;
-                    };
-                    since = now;
-                    let mut frames = UpdateFrames::new(&bytes, chunked, 0);
-                    let mut window = acked_flow
-                        .then(|| AckWindow::new(frames.id().to_string(), 0, UPDATE_WINDOW_BYTES));
-                    while let Some((text, chunk_start)) = frames.next_frame() {
-                        if let (Some(win), Some(start)) = (window.as_mut(), chunk_start)
-                            && !wait_window(&mut inbound, start, win).await
-                        {
-                            return;
-                        }
-                        yield text;
-                    }
-                }
-            }
-        }
-        drop(watched);
-    }
+struct Query {
+    epoch: Option<String>,
+    seq: u64,
+    chunked: bool,
+    acked_flow: bool,
 }
 
-async fn wait_window(
+fn parse_query(query: &str) -> Query {
+    let mut parsed = Query {
+        epoch: None,
+        seq: 0,
+        chunked: false,
+        acked_flow: false,
+    };
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        if let Some((key, value)) = pair.split_once('=') {
+            match key {
+                "epoch" if !value.is_empty() => parsed.epoch = Some(value.to_string()),
+                "seq" => parsed.seq = value.parse().unwrap_or(0),
+                "chunks" => parsed.chunked = value == "1",
+                "ack" => parsed.acked_flow = value == "1",
+                _ => {}
+            }
+        }
+    }
+    parsed
+}
+
+async fn send_frame(
+    peer: &str,
+    frame: &SyncFrame,
+    chunked: bool,
+    acked_flow: bool,
     inbound: &mut UnboundedReceiver<String>,
-    chunk_start: usize,
-    window: &mut AckWindow,
+    stop: &mut watch::Receiver<()>,
 ) -> bool {
-    while !window.can_send(chunk_start) {
-        let Some(incoming) = inbound.recv().await else {
-            return false;
-        };
-        if let Ok(SyncFrame::UpdateAck { id, offset }) =
-            serde_json::from_str::<SyncFrame>(&incoming)
+    let Ok(bytes) = serde_json::to_vec(frame) else {
+        return false;
+    };
+    let mut chunks = FrameChunks::new(bytes, chunked);
+    let mut window = acked_flow.then(|| AckWindow::new(chunks.id(), UPDATE_WINDOW_BYTES));
+    while let Some((text, chunk_start)) = chunks.next_frame() {
+        if let (Some(win), Some(start)) = (window.as_mut(), chunk_start)
+            && !wait_window(inbound, stop, start, win).await
         {
-            window.record_ack(&id, offset);
+            return false;
+        }
+        if !crate::network::emit(crate::channels::AGENT_EVENTS, Some(peer), text).await {
+            return false;
         }
     }
     true
 }
 
-/// Says goodbye on `peer`'s stream: a conversation whose module is being
-/// replaced tells its reader to reopen, and the frame goes out on the wire it
-/// is reading, not on this instance's own map of readers.
+fn build_catchup(held: &HeldDoc, epoch: &str, since_seq: u64) -> (String, u64, Option<SyncFrame>) {
+    held.conversation.read(|data| {
+        let frame = if epoch.is_empty() {
+            Some(SyncFrame::Snapshot { data: data.clone() })
+        } else {
+            match data.patch_since(epoch, since_seq) {
+                None => Some(SyncFrame::Snapshot { data: data.clone() }),
+                Some(None) => None,
+                Some(Some(patch)) => Some(SyncFrame::Patch { patch }),
+            }
+        };
+        (data.epoch.clone(), data.seq, frame)
+    })
+}
+
+fn is_streaming(event: &AgentEvent) -> bool {
+    matches!(event, AgentEvent::DraftDelta(_) | AgentEvent::ToolOutput(_))
+}
+
+fn push_coalesced(queue: &mut Vec<(u64, AgentEvent)>, seq: u64, ev: AgentEvent) {
+    if let Some((last_seq, last_ev)) = queue.last_mut() {
+        match (last_ev, &ev) {
+            (AgentEvent::DraftDelta(prev), AgentEvent::DraftDelta(next)) => {
+                match (&mut prev.delta, &next.delta) {
+                    (PromptDelta::Text(a), PromptDelta::Text(b)) => {
+                        a.push_str(b);
+                        *last_seq = seq;
+                        return;
+                    }
+                    (PromptDelta::Thinking(a), PromptDelta::Thinking(b)) => {
+                        a.text.push_str(&b.text);
+                        if b.signature.is_some() {
+                            a.signature = b.signature.clone();
+                        }
+                        *last_seq = seq;
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            (AgentEvent::ToolOutput(prev), AgentEvent::ToolOutput(next))
+                if prev.call_id == next.call_id =>
+            {
+                prev.chunk.push_str(&next.chunk);
+                *last_seq = seq;
+                return;
+            }
+            _ => {}
+        }
+    }
+    queue.push((seq, ev));
+}
+
+/// Serves one `agent-events` peer subscription until the peer closes, leaves,
+/// or a newer subscription replaces it.
+pub(crate) async fn serve(
+    held: Arc<HeldDoc>,
+    query: String,
+    peer: String,
+    mut inbound: UnboundedReceiver<String>,
+    mut stop: watch::Receiver<()>,
+) {
+    let opts = parse_query(&query);
+    let mut events = held.conversation.subscribe();
+    let (mut epoch, mut sent_seq, initial) =
+        build_catchup(&held, opts.epoch.as_deref().unwrap_or(""), opts.seq);
+
+    if let Some(frame) = initial
+        && !send_frame(
+            &peer,
+            &frame,
+            opts.chunked,
+            opts.acked_flow,
+            &mut inbound,
+            &mut stop,
+        )
+        .await
+    {
+        return;
+    }
+    if !send_frame(
+        &peer,
+        &SyncFrame::Ready {
+            epoch: epoch.clone(),
+            seq: sent_seq,
+        },
+        false,
+        false,
+        &mut inbound,
+        &mut stop,
+    )
+    .await
+    {
+        return;
+    }
+
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.changed() => break,
+            incoming = inbound.recv() => {
+                if incoming.is_none() {
+                    break;
+                }
+            }
+            recv = events.recv() => match recv {
+                Ok((seq, ev)) => {
+                    if seq <= sent_seq {
+                        continue;
+                    }
+                    let coalesce = is_streaming(&ev);
+                    let mut queue = vec![(seq, ev)];
+                    let mut lagged = false;
+                    if coalesce {
+                        tokio::select! {
+                            _ = crate::network::sleep(sessions::PUSH_WINDOW) => {}
+                            _ = stop.changed() => break,
+                        }
+                        if inbound.is_closed() {
+                            break;
+                        }
+                        loop {
+                            match events.try_recv() {
+                                Ok((s, next)) if s > sent_seq => {
+                                    push_coalesced(&mut queue, s, next);
+                                }
+                                Ok(_) => {}
+                                Err(TryRecvError::Lagged(_)) => {
+                                    lagged = true;
+                                    break;
+                                }
+                                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                            }
+                        }
+                    }
+                    if lagged {
+                        let (new_epoch, new_seq, catchup) = build_catchup(&held, &epoch, sent_seq);
+                        epoch = new_epoch;
+                        sent_seq = new_seq;
+                        if let Some(frame) = catchup
+                            && !send_frame(&peer, &frame, opts.chunked, opts.acked_flow, &mut inbound, &mut stop).await
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                    for (s, event) in queue {
+                        if !send_frame(
+                            &peer,
+                            &SyncFrame::Event { seq: s, event },
+                            opts.chunked,
+                            opts.acked_flow,
+                            &mut inbound,
+                            &mut stop,
+                        )
+                        .await
+                        {
+                            return;
+                        }
+                        sent_seq = s;
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {
+                    let (new_epoch, new_seq, catchup) = build_catchup(&held, &epoch, sent_seq);
+                    epoch = new_epoch;
+                    sent_seq = new_seq;
+                    if let Some(frame) = catchup
+                        && !send_frame(&peer, &frame, opts.chunked, opts.acked_flow, &mut inbound, &mut stop).await
+                    {
+                        break;
+                    }
+                }
+                Err(RecvError::Closed) => break,
+            }
+        }
+    }
+}
+
+async fn wait_window(
+    inbound: &mut UnboundedReceiver<String>,
+    stop: &mut watch::Receiver<()>,
+    chunk_start: usize,
+    window: &mut AckWindow,
+) -> bool {
+    while !window.can_send(chunk_start) {
+        tokio::select! {
+            _ = stop.changed() => return false,
+            incoming = inbound.recv() => match incoming {
+                Some(text) => {
+                    if let Ok(SyncFrame::Ack { id, offset }) =
+                        serde_json::from_str::<SyncFrame>(&text)
+                    {
+                        window.record_ack(id, offset);
+                    }
+                }
+                None => return false,
+            }
+        }
+    }
+    true
+}
+
 pub(crate) async fn goodbye(peer: &str) {
     let failure = Failure::new(
         STREAM_GONE,

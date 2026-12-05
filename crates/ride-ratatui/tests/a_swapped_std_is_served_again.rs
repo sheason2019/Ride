@@ -29,7 +29,6 @@ use async_stream::stream;
 use axum::Router;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
-use base64::Engine;
 use ride_kernel::RidePaths;
 use ride_kernel::host::{HostedWasmServer, serve_wasm_daemon};
 use ride_ratatui::engine::DaemonClient;
@@ -170,7 +169,10 @@ struct RawPeer {
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
     uid: String,
-    doc: loro::LoroDoc,
+    epoch: Option<String>,
+    seq: u64,
+    records: Vec<Value>,
+    held_text: String,
     /// Every inner frame, in arrival order, across re-subscribes.
     seen: Arc<Mutex<Vec<Value>>>,
 }
@@ -197,16 +199,19 @@ async fn raw_peer(home: &Path, port: u16, uid: &str) -> RawPeer {
     RawPeer {
         socket,
         uid: uid.to_string(),
-        doc: loro::LoroDoc::new(),
+        epoch: None,
+        seq: 0,
+        records: Vec::new(),
+        held_text: String::new(),
         seen: Arc::default(),
     }
 }
 
 impl RawPeer {
-    async fn subscribe(&mut self, agent: &str, vv: Option<String>) {
+    async fn subscribe(&mut self, agent: &str, version: Option<(String, u64)>) {
         use futures::SinkExt;
-        let query = match &vv {
-            Some(vv) => format!("vv={vv}&chunks=1"),
+        let query = match version {
+            Some((epoch, seq)) => format!("epoch={epoch}&seq={seq}&chunks=1"),
             None => "chunks=1".to_string(),
         };
         let frame = json!({
@@ -222,15 +227,11 @@ impl RawPeer {
             .expect("the subscribe is written");
     }
 
-    fn version(&self) -> Option<String> {
-        // The wire's own encoding: the version vector as JSON, base64url.
-        serde_json::to_vec(&self.doc.oplog_vv())
-            .ok()
-            .map(|bytes| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+    fn version(&self) -> Option<(String, u64)> {
+        self.epoch.clone().map(|epoch| (epoch, self.seq))
     }
 
-    /// The next inner frame, applying any update it carries; `None` when the
-    /// socket ended.
+    /// The next inner frame, applying any snapshot/patch/event it carries; `None` when closed.
     async fn next_frame(&mut self) -> Option<Value> {
         use futures::StreamExt;
         loop {
@@ -244,14 +245,51 @@ impl RawPeer {
             let inner: Value = serde_json::from_str(outer["value"].as_str()?).ok()?;
             if inner.get("type").is_some() {
                 self.seen.lock().unwrap().push(inner.clone());
+                self.held_text.push_str(&inner.to_string());
             }
-            let bytes = inner["update"].as_str().and_then(|update| {
-                base64::engine::general_purpose::STANDARD
-                    .decode(update)
-                    .ok()
-            });
-            if let Some(bytes) = bytes {
-                let _ = self.doc.import(&bytes);
+            match inner["type"].as_str() {
+                Some("snapshot") => {
+                    self.epoch = inner["data"]["epoch"].as_str().map(str::to_string);
+                    self.seq = inner["data"]["seq"].as_u64().unwrap_or(0);
+                    self.records = inner["data"]["records"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                }
+                Some("patch") => {
+                    self.epoch = inner["patch"]["epoch"].as_str().map(str::to_string);
+                    self.seq = inner["patch"]["seq"].as_u64().unwrap_or(self.seq);
+                    if let Some(items) = inner["patch"]["records"].as_array() {
+                        for pair in items {
+                            if let (Some(idx), Some(rec)) = (pair[0].as_u64(), pair.get(1)) {
+                                let at = idx as usize;
+                                if at < self.records.len() {
+                                    self.records[at] = rec.clone();
+                                } else if at == self.records.len() {
+                                    self.records.push(rec.clone());
+                                }
+                            }
+                        }
+                    }
+                    if let Some(len) = inner["patch"]["len"].as_u64() {
+                        self.records.truncate(len as usize);
+                    }
+                }
+                Some("event") => {
+                    self.seq = inner["seq"].as_u64().unwrap_or(self.seq);
+                    if let Some(ev) = inner["event"].get("EntryAppended") {
+                        self.records.push(ev["entry"].clone());
+                    }
+                }
+                Some("ready") => {
+                    if let Some(ep) = inner["epoch"].as_str() {
+                        self.epoch = Some(ep.to_string());
+                    }
+                    if let Some(s) = inner["seq"].as_u64() {
+                        self.seq = s;
+                    }
+                }
+                _ => {}
             }
             return Some(inner);
         }
@@ -271,7 +309,7 @@ impl RawPeer {
     }
 
     fn holds(&self, needle: &str) -> bool {
-        serde_json::to_string(&self.doc.get_deep_value()).is_ok_and(|t| t.contains(needle))
+        self.held_text.contains(needle)
     }
 
     async fn until_holds(&mut self, needle: &str) -> bool {
@@ -333,14 +371,10 @@ async fn a_swapped_std_serves_the_conversation_and_the_streams_again() {
         .bundle_sandbox("ride-std")
         .join("agents")
         .join(&id)
-        .join("conversation/snapshot.loro");
+        .join("conversation/snapshot.json");
     eventually("teardown flushed the conversation to disk", || {
-        std::fs::read(&snapshot).is_ok_and(|bytes| {
-            let doc = loro::LoroDoc::new();
-            doc.import(&bytes).is_ok()
-                && serde_json::to_string(&doc.get_deep_value())
-                    .is_ok_and(|text| text.contains("written before the swap"))
-        })
+        std::fs::read_to_string(&snapshot)
+            .is_ok_and(|text| text.contains("written before the swap"))
     })
     .await;
 
@@ -418,7 +452,7 @@ async fn a_held_version_is_resumed_incrementally_across_the_swap() {
         "the peer holds the whole turn before it names a version"
     );
     let version = peer.version().expect("the peer holds a version");
-    let rows_before = peer.doc.get_list("prompts").len();
+    let rows_before = peer.records.len();
 
     // The swap. The old instance's teardown says goodbye on this peer's
     // stream; the socket itself stays open — the host owns it.
@@ -466,15 +500,12 @@ async fn a_held_version_is_resumed_incrementally_across_the_swap() {
         peer.holds("missed across the swap"),
         "the resume carried what the peer missed"
     );
-    let rows_after = peer.doc.get_list("prompts").len();
+    let rows_after = peer.records.len();
     assert!(
         rows_after > rows_before,
         "the resume grew the conversation: {rows_before} -> {rows_after}"
     );
-    // Incremental, not whole: decode every update the opening carried (whole
-    // or chunked) and import it into a fresh document. A resume from the held
-    // version carries only the ops since it — the words the peer already
-    // held must not be in those bytes. A whole snapshot would carry them.
+    // Incremental, not whole: check every frame the opening carried before `ready`.
     let opening = {
         let seen = peer.seen.lock().unwrap();
         let ready_at = seen
@@ -485,35 +516,16 @@ async fn a_held_version_is_resumed_incrementally_across_the_swap() {
     };
     assert!(
         !opening.is_empty(),
-        "the resume answered with the ops the peer missed"
+        "the resume answered with the patch the peer missed"
     );
-    // The ops are read as bytes: an update since a version holds only what
-    // moved, and the words it carries are in it. A whole snapshot would
-    // carry the old words too.
-    let mut delta_bytes = Vec::new();
-    let mut chunked = String::new();
-    for frame in &opening {
-        let piece = match frame["type"].as_str() {
-            Some("update") => frame["update"].as_str().unwrap_or_default().to_string(),
-            Some("update_chunk") => {
-                chunked.push_str(frame["update"].as_str().unwrap_or_default());
-                continue;
-            }
-            Some("update_end") => std::mem::take(&mut chunked),
-            _ => continue,
-        };
-        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&piece) {
-            delta_bytes.extend_from_slice(&bytes);
-        }
-    }
-    let delta_text = String::from_utf8_lossy(&delta_bytes);
+    let delta_text = serde_json::to_string(&opening).unwrap();
     assert!(
         delta_text.contains("missed across the swap"),
         "the delta carries the missed record"
     );
     assert!(
         !delta_text.contains("held before the swap"),
-        "the resume is incremental: the ops since the held version carry no old records"
+        "the resume is incremental: the patch since the held version carries no old records"
     );
 
     // And the stream is live: a further write arrives without asking again.
@@ -625,11 +637,8 @@ async fn a_turn_in_flight_finishes_before_the_old_instance_retires() {
         .bundle_sandbox("ride-std")
         .join("agents")
         .join(&id)
-        .join("conversation/snapshot.loro");
-    if let Ok(bytes) = std::fs::read(&snapshot) {
-        let doc = loro::LoroDoc::new();
-        doc.import(&bytes).unwrap();
-        let entries = serde_json::to_string(&doc.get_list("prompts").get_deep_value()).unwrap();
+        .join("conversation/snapshot.json");
+    if let Ok(entries) = std::fs::read_to_string(&snapshot) {
         assert!(
             !entries.contains("working done"),
             "the turn has not finished, so its answer cannot be on disk yet"
@@ -645,11 +654,7 @@ async fn a_turn_in_flight_finishes_before_the_old_instance_retires() {
     let deadline = tokio::time::Instant::now() + WITHIN;
     let mut last = String::new();
     loop {
-        let on_disk = std::fs::read(&snapshot).ok().and_then(|bytes| {
-            let doc = loro::LoroDoc::new();
-            doc.import(&bytes).ok()?;
-            serde_json::to_string(&doc.get_list("prompts").get_deep_value()).ok()
-        });
+        let on_disk = std::fs::read_to_string(&snapshot).ok();
         if let Some(entries) = &on_disk {
             last = entries.clone();
         }
