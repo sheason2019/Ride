@@ -1,13 +1,12 @@
 package ride:std-agent@0.1.0;
 
-/// The agent module: the turn loop the workspace drives — the steps, the
-/// provider stream and the tool calls — over prompts it rendered itself.
+/// Pure live turn execution engine and compaction loop: stateless when
+/// persistence or workspace hooks are unmounted, disk-free by design.
 world agent-guest {
     import ride:std-provider/types@0.1.0;
     import ride:std-provider/provider@0.1.0;
-    import ride:std-persist/types@0.1.0;
+    import events;
     import agent;
-    import api;
     import ride:std-workspace/ext@0.1.0;
     import ride:kernel/sys@0.1.0;
     import ride:kernel/ride-network-host@0.1.0;

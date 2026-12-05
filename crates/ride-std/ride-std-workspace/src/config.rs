@@ -2,11 +2,14 @@
 //! projection for the `models` stream, and `host_fs` read/write helpers.
 
 use crate::error::RideError;
+use crate::ride::std_provider::types::{ApiType, AuthStyle, Effort, ModelConfig, ProviderConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::RwLock;
+
+const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8192;
 
 /// `config.json`, as it is read and written.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -45,6 +48,101 @@ impl RideConfig {
             .map(|(_, model)| model)
     }
 
+    pub fn context_window_of(&self, name: Option<&str>) -> Option<u32> {
+        self.resolve_model(name?)
+            .ok()
+            .and_then(|r| r.context_length)
+    }
+
+    pub fn resolve_model(&self, name: &str) -> Result<ResolvedModel, RideError> {
+        let (provider_name, model) = self
+            .providers
+            .iter()
+            .find_map(|(pn, provider)| {
+                provider
+                    .get("models")
+                    .and_then(Value::as_object)
+                    .and_then(|m| m.get(name))
+                    .map(|m| (pn.as_str(), m))
+            })
+            .ok_or_else(|| {
+                RideError::agent("unknown_model", format!("unknown model `{name}`"), 400)
+            })?;
+        let provider = self.providers.get(provider_name).ok_or_else(|| {
+            RideError::agent("unknown_model", format!("unknown model `{name}`"), 400)
+        })?;
+        let ep = endpoint(provider).map_err(|err| RideError::agent("unknown_model", err, 400))?;
+        Ok(ResolvedModel {
+            endpoint: ep,
+            id: model
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or(name)
+                .to_string(),
+            max_output_tokens: model
+                .get("max_output_tokens")
+                .and_then(Value::as_u64)
+                .and_then(|count| u32::try_from(count).ok())
+                .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
+            context_length: model
+                .get("context_length")
+                .and_then(Value::as_u64)
+                .and_then(|count| u32::try_from(count).ok()),
+            efforts: model_efforts(model),
+            sees_images: model
+                .get("input")
+                .and_then(Value::as_array)
+                .is_some_and(|inputs| inputs.iter().any(|input| input == "image")),
+        })
+    }
+
+    pub fn check_model(&self, model: Option<&str>) -> Result<(), RideError> {
+        if let Some(model) = model {
+            self.resolve_model(model)?;
+        }
+        Ok(())
+    }
+
+    pub fn check_effort(
+        &self,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<Option<Effort>, RideError> {
+        let Some(effort) = effort else {
+            return Ok(None);
+        };
+        let parsed = effort_from_name(effort).ok_or_else(|| RideError::Usage {
+            usage: format!("unknown effort `{effort}`; use low, medium, high, xhigh, or max"),
+        })?;
+        let accepted = model
+            .and_then(|name| self.resolve_model(name).ok())
+            .map(|resolved| resolved.efforts)
+            .unwrap_or_default();
+        if accepted.is_empty() {
+            return Err(RideError::Usage {
+                usage: format!(
+                    "model `{}` has no thinking effort to set",
+                    model.unwrap_or("none")
+                ),
+            });
+        }
+        if !accepted.contains(&parsed) {
+            let accepted = accepted
+                .iter()
+                .map(|e| effort_name(*e))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(RideError::Usage {
+                usage: format!(
+                    "model `{}` accepts effort {accepted}, not `{}`",
+                    model.unwrap_or("none"),
+                    effort_name(parsed)
+                ),
+            });
+        }
+        Ok(Some(parsed))
+    }
+
     /// Everything wrong with the file, in reading order.
     pub fn issues(&self) -> Vec<ConfigIssue> {
         let mut issues = Vec::new();
@@ -78,6 +176,90 @@ impl RideConfig {
         }
         issues
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedModel {
+    pub endpoint: ProviderConfig,
+    pub id: String,
+    pub max_output_tokens: u32,
+    pub context_length: Option<u32>,
+    pub efforts: Vec<Effort>,
+    pub sees_images: bool,
+}
+
+impl ResolvedModel {
+    pub fn model_config(&self, effort: Option<&str>) -> ModelConfig {
+        ModelConfig {
+            id: self.id.clone(),
+            max_output_tokens: self.max_output_tokens,
+            effort: effort
+                .and_then(effort_from_name)
+                .filter(|e| self.efforts.contains(e)),
+        }
+    }
+
+    pub fn compact_effort(&self) -> Option<Effort> {
+        self.efforts.contains(&Effort::Low).then_some(Effort::Low)
+    }
+}
+
+fn endpoint(provider: &Value) -> Result<ProviderConfig, String> {
+    let field = |name: &str| {
+        provider
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    let api_type = match field("apiType") {
+        "openai_chat_complete" => ApiType::OpenaiChatComplete,
+        "openai_responses" => ApiType::OpenaiResponses,
+        "anthropic_messages" => ApiType::AnthropicMessages,
+        other => return Err(format!("unknown apiType `{other}`")),
+    };
+    let auth_style = match provider.get("authHeader").and_then(Value::as_str) {
+        None | Some("x_api_key") => AuthStyle::XApiKey,
+        Some("bearer") => AuthStyle::Bearer,
+        Some(other) => return Err(format!("unknown authHeader `{other}`")),
+    };
+    Ok(ProviderConfig {
+        api_type,
+        base_url: field("base_url").to_string(),
+        api_key: field("api_key").to_string(),
+        auth_style,
+    })
+}
+
+fn model_efforts(model: &Value) -> Vec<Effort> {
+    model
+        .get("effort")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(effort_from_name)
+        .collect()
+}
+
+pub fn effort_name(effort: Effort) -> &'static str {
+    match effort {
+        Effort::Low => "low",
+        Effort::Medium => "medium",
+        Effort::High => "high",
+        Effort::Xhigh => "xhigh",
+        Effort::Max => "max",
+    }
+}
+
+pub fn effort_from_name(name: &str) -> Option<Effort> {
+    Some(match name {
+        "low" => Effort::Low,
+        "medium" => Effort::Medium,
+        "high" => Effort::High,
+        "xhigh" => Effort::Xhigh,
+        "max" => Effort::Max,
+        _ => return None,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

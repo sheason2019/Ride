@@ -393,8 +393,16 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     for channel in [
         "models",
         "rpc",
-        "ride-std::workspace::providers",
+        "agent-rpc",
+        "agents",
+        "link-gone",
+        "link-error",
         "ride-std::core::ext-config",
+        "ride-std::core::agent-ops",
+        "ride-std::agent::api",
+        "ride-std::agent::resolve-media",
+        "ride-std::agent::externalize-media",
+        "ride-std::agent::event",
     ] {
         assert!(
             manifest.listens.iter().any(|route| route == channel),
@@ -403,7 +411,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         );
     }
     for stale in [
-        "agents",
+        "ride-std::workspace::providers",
         "ride-std::agent::changed",
         "ride-std::persist::agent-home",
         "ride-std::persist::event",
@@ -411,7 +419,6 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         "ride-std::workspace::agent-event",
         "ride-std::core::tool-result",
         "ride-std::core::ext-state",
-        "ride-std::core::agent-ops",
         "ride-std::workspace::sub-agent-finish",
         "ride-std::ext::tool-catalog",
         "ride-std::ext::tool-execute",
@@ -447,31 +454,51 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     let agent_manifest = ride_kernel::BusModule::manifest(&agent_module);
     assert_eq!(agent_manifest.name, "ride-std-agent");
     assert_eq!(agent_manifest.phase, ride_kernel::ModulePhase::Core);
-    for channel in [
-        "agent-rpc",
-        "agents",
-        "link-gone",
-        "link-error",
-        "ride-std::agent::api",
-        "ride-std::agent::provider-delta",
-        "ride-std::persist::agent-home",
-        "ride-std::workspace::tool-output",
-        "ride-std::core::agent-ops",
-    ] {
+    for channel in ["ride-std::agent::cmd", "ride-std::agent::provider-delta"] {
         assert!(
             agent_manifest.listens.iter().any(|route| route == channel),
             "the agent module listens on {channel}: {:?}",
             agent_manifest.listens
         );
     }
-    assert!(
-        !agent_manifest
-            .listens
-            .iter()
-            .any(|route| route == "ride-std::persist::event"),
-        "the agent module no longer listens on ride-std::persist::event: {:?}",
-        agent_manifest.listens
-    );
+    for stale in [
+        "agent-rpc",
+        "agents",
+        "link-gone",
+        "link-error",
+        "ride-std::agent::api",
+        "ride-std::core::agent-ops",
+        "ride-std::persist::agent-home",
+        "ride-std::persist::event",
+        "ride-std::workspace::tool-output",
+    ] {
+        assert!(
+            !agent_manifest.listens.iter().any(|route| route == stale),
+            "the agent module no longer listens on {stale}: {:?}",
+            agent_manifest.listens
+        );
+    }
+    let persist_server_manifest = bundle
+        .modules
+        .iter()
+        .find(|module| {
+            module.target == ride_kernel::ModuleTarget::Kernel
+                && module.name == "ride-std-persist-server"
+        })
+        .expect("the kernel ride-std-persist-server module");
+    for channel in [
+        "ride-std::ext::tool-output",
+        "ride-std::agent::resolve-context",
+    ] {
+        assert!(
+            persist_server_manifest
+                .listens
+                .iter()
+                .any(|route| route == channel),
+            "ride-std-persist-server listens on {channel}: {:?}",
+            persist_server_manifest.listens
+        );
+    }
     let subagents_wasm_path = wasm_engine::engine_dir().join("ride_std_subagents.wasm");
     let subagents_wasm_bytes = std::fs::read(&subagents_wasm_path)
         .expect("ride_std_subagents.wasm beside the bundle.json RIDE_BUNDLE_DIR names");
@@ -505,7 +532,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     for channel in [
         "ride-std::ext::tool-catalog",
         "ride-std::ext::tool-execute",
-        "ride-std::subagents::finish",
+        "ride-std::agent::event",
     ] {
         assert!(
             subagents_manifest

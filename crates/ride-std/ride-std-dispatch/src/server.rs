@@ -198,6 +198,54 @@ pub(crate) async fn execute(ctx: &Context) -> Result<(), String> {
     write(ctx, response)
 }
 
+const MACHINE_URLS_MAX: usize = 5;
+
+fn push_recent(list: &mut Vec<String>, value: &str, max: usize) {
+    if value.is_empty() {
+        return;
+    }
+    list.retain(|held| held != value);
+    list.push(value.to_string());
+    if list.len() > max {
+        list.remove(0);
+    }
+}
+
+fn collect_dispatch_facts(
+    entries: &[crate::ride::std_provider::types::Prompt],
+) -> (Vec<String>, Vec<String>) {
+    let mut writes = Vec::new();
+    let mut machines = Vec::new();
+    for prompt in entries {
+        let extra: Value = prompt
+            .extra_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or(Value::Null);
+        if extra.get("kind").and_then(Value::as_str) == Some("compaction") {
+            continue;
+        }
+        if let Some(machine) = extra.get("machine").and_then(Value::as_str) {
+            push_recent(&mut machines, machine, MACHINE_URLS_MAX);
+        }
+        for block in &prompt.content {
+            let ContentBlock::ToolCall(call) = block else {
+                continue;
+            };
+            let input: Value = serde_json::from_str(&call.input_json).unwrap_or(Value::Null);
+            if let Some(machine) = input.get("machine").and_then(Value::as_str) {
+                push_recent(&mut machines, machine, MACHINE_URLS_MAX);
+            }
+            if matches!(call.name.as_str(), "write" | "edit")
+                && let Some(path) = input.get("path").and_then(Value::as_str)
+            {
+                writes.push(path.to_string());
+            }
+        }
+    }
+    (machines, writes)
+}
+
 pub(crate) async fn facts(ctx: &Context) -> Result<(), String> {
     let request: CompactionFactsRequest =
         serde_json::from_slice(&ctx.get_value("request").unwrap_or_default())
@@ -207,23 +255,14 @@ pub(crate) async fn facts(ctx: &Context) -> Result<(), String> {
         Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
         None => CompactionFactsResponse { facts: Vec::new() },
     };
-    let writes = request
-        .entries
-        .iter()
-        .flat_map(|prompt| &prompt.content)
-        .filter_map(|block| match block {
-            ContentBlock::ToolCall(call) => Some(call),
-            _ => None,
-        })
-        .filter(|call| matches!(call.name.as_str(), "write" | "edit"))
-        .filter_map(|call| {
-            let input: Value = serde_json::from_str(&call.input_json).unwrap_or_default();
-            input
-                .get("path")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .collect::<Vec<_>>();
+    let (machines, writes) = collect_dispatch_facts(&request.entries);
+    if !machines.is_empty() {
+        let quoted: Vec<String> = machines.iter().map(|m| format!("`{m}`")).collect();
+        response.facts.push(format!(
+            "- **最近使用的 machine URL**：{}",
+            quoted.join("、")
+        ));
+    }
     if !writes.is_empty() {
         response
             .facts
@@ -286,5 +325,44 @@ mod tests {
             assert_eq!(reason, "the instance retired");
         }
         assert!(lock().is_empty());
+    }
+
+    #[test]
+    fn machine_and_write_facts_are_extracted_and_deduplicated() {
+        use crate::ride::std_provider::types::{Prompt, Role, ToolCall};
+        let entries = vec![
+            Prompt {
+                role: Role::User,
+                content: vec![ContentBlock::Text("hi".into())],
+                extra_json: Some(serde_json::json!({ "machine": "m1@x:/a" }).to_string()),
+            },
+            Prompt {
+                role: Role::Assistant,
+                content: vec![
+                    ContentBlock::ToolCall(ToolCall {
+                        id: "c1".into(),
+                        name: "write".into(),
+                        input_json: serde_json::json!({ "path": "/tmp/a.rs" }).to_string(),
+                        display: None,
+                    }),
+                    ContentBlock::ToolCall(ToolCall {
+                        id: "c2".into(),
+                        name: "bash".into(),
+                        input_json: serde_json::json!({ "machine": "m2@y:/b" }).to_string(),
+                        display: None,
+                    }),
+                    ContentBlock::ToolCall(ToolCall {
+                        id: "c3".into(),
+                        name: "bash".into(),
+                        input_json: serde_json::json!({ "machine": "m1@x:/a" }).to_string(),
+                        display: None,
+                    }),
+                ],
+                extra_json: None,
+            },
+        ];
+        let (machines, writes) = collect_dispatch_facts(&entries);
+        assert_eq!(machines, vec!["m2@y:/b", "m1@x:/a"]);
+        assert_eq!(writes, vec!["/tmp/a.rs"]);
     }
 }

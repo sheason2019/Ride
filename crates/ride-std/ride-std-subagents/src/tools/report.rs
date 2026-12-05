@@ -2,7 +2,7 @@
 
 use super::display;
 use crate::api;
-use crate::ride::std_agent::api::TaskFinishEvent;
+use crate::ride::std_agent::events::Status;
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayStyle, ToolSpec};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -48,7 +48,6 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
         vec![ContentBlock::Text(text.to_string())],
         extra,
         true,
-        None,
     )
     .await?;
     Ok(json!({ "text": "已汇报。" }))
@@ -56,21 +55,18 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
 
 /// The ending line posted to the parent that assigned the task when a watched
 /// task finishes — not to the top-level agent unless that parent is top-level.
-pub(crate) fn ended_line(finish: &TaskFinishEvent, name: &str) -> String {
-    let ending = match finish.status.as_str() {
-        "idle" => "finished".to_string(),
-        "interrupted" => "was interrupted".to_string(),
-        "failed" => format!(
-            "failed: {}",
-            finish.error.as_deref().unwrap_or("unknown reason")
-        ),
-        other => format!("could not be watched to its end: {other}"),
+pub(crate) fn ended_line(status: &Status, answer: Option<&str>, name: &str) -> String {
+    let ending = match status {
+        Status::Idle => "finished".to_string(),
+        Status::Interrupted => "was interrupted".to_string(),
+        Status::Failed(reason) => format!("failed: {reason}"),
+        _ => "could not be watched to its end".to_string(),
     };
     let mut line = format!(
         "sub-agent `{name}` task {ending}. What it did is in its history: \
          audit(action:\"history\", agent:\"{name}\"), then audit(action:\"read\", agent:\"{name}\", record:\"<id>\")."
     );
-    if let Some(answer) = finish.answer.as_deref()
+    if let Some(answer) = answer
         && !answer.trim().is_empty()
     {
         line.push_str(&format!("\nIts last answer: {answer}"));

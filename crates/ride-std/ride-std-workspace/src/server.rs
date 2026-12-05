@@ -3,7 +3,7 @@
 
 use crate::config::{ModelEntry, RideConfig, deserialize_config, deserialize_patch};
 use crate::error::{failure, failure_with_status};
-use crate::ride::std_persist::types::Failure;
+use crate::ride::std_agent::events::Failure;
 use crate::ride::std_workspace::rpc::{
     RpcError, RpcOp, RpcOutcome, RpcReply, RpcRequest, RpcResponse,
 };
@@ -12,10 +12,18 @@ use futures::stream::BoxStream;
 use futures::{Stream, StreamExt};
 use serde::Serialize;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, RwLock};
 use tokio::sync::broadcast;
 
 const RPC_CHANNEL: &str = "rpc";
+const BOOT_ID_FILE: &str = "/bundle/.boot-id";
+static RETIRING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn is_retiring() -> bool {
+    RETIRING.load(Ordering::Acquire)
+}
 
 /// The control plane `ride-std-workspace` holds: active config plus `reloads`
 /// broadcast for the `models` live stream.
@@ -37,8 +45,6 @@ impl Ride {
     }
 
     pub async fn reload(&self, config: RideConfig) -> Result<(), crate::error::RideError> {
-        let providers = serde_json::to_string(&config.providers)?;
-        crate::agent_api::set_providers(providers).await?;
         *self.config.write().expect("config lock poisoned") = Arc::new(config);
         let _ = self.reloads.send(());
         Ok(())
@@ -55,16 +61,6 @@ pub(crate) fn workspace() -> Result<Arc<Ride>, Failure> {
         .ok_or_else(|| failure_with_status("unavailable", "workspace not opened", 503))
 }
 
-/// Returns `providers` out of `config.json` when `ride-std-agent` asks on cold boot.
-pub(crate) async fn answer_providers() -> Result<Vec<u8>, String> {
-    let config = crate::config::load_config()?;
-    let providers_json = serde_json::to_string(&config.providers).map_err(|err| err.to_string())?;
-    serde_json::to_vec(&crate::agent_api::ProvidersResponse {
-        providers_json: Some(providers_json),
-    })
-    .map_err(|err| err.to_string())
-}
-
 pub async fn open_workspace() -> Result<(), Failure> {
     let home = std::path::PathBuf::from(
         std::env::var("RIDE_HOME")
@@ -73,12 +69,24 @@ pub async fn open_workspace() -> Result<(), Failure> {
     crate::config::set_config_home(home);
     let config = crate::config::load_config().map_err(|err| failure("internal", err))?;
     let ride = Ride::open(config);
-    *STATE.write().unwrap_or_else(|e| e.into_inner()) = Some(ride);
+    *STATE.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&ride));
+    let bundle_root = PathBuf::from("/bundle");
+    std::fs::create_dir_all(&bundle_root)
+        .map_err(|err| failure("internal", format!("/bundle: {err}")))?;
+    let agents = crate::agents::Agents::new(bundle_root, ride);
+    crate::agents::install(Arc::clone(&agents));
+    let connect_id = crate::ride::kernel::sys::env().connect_id;
+    let previous = std::fs::read_to_string(Path::new(BOOT_ID_FILE)).ok();
+    if previous.as_deref() != Some(connect_id.as_str()) {
+        agents.recover_interrupted().await;
+        let _ = std::fs::write(BOOT_ID_FILE, &connect_id);
+    }
     Ok(())
 }
 
 /// Retires held streams with a `stream_gone` frame before dropping state.
 pub(crate) async fn retire() {
+    RETIRING.store(true, Ordering::Release);
     let state = STATE.write().unwrap_or_else(|e| e.into_inner()).take();
     let held: Vec<Arc<PeerStream>> = STREAMS
         .write()
@@ -96,6 +104,7 @@ pub(crate) async fn retire() {
             crate::network::emit(channel, Some(peer), text).await;
         }
     }
+    crate::agents::clear();
     drop(state);
 }
 
@@ -143,6 +152,13 @@ pub(crate) async fn take_frame(channel: &str, peer: &str, text: String) {
         for old in taken {
             old.abort.abort();
         }
+        return;
+    }
+    if channel == crate::agent_rpc::AGENT_RPC {
+        let peer = peer.to_string();
+        drop(wit_bindgen::rt::async_support::spawn_local(async move {
+            crate::agent_rpc::handle_rpc(peer, text).await;
+        }));
         return;
     }
     if channel == RPC_CHANNEL {
@@ -333,6 +349,17 @@ impl PeerStream {
         };
         let mut frames = if channel == "models" {
             ws_models(ride)
+        } else if channel == crate::agent_rpc::AGENTS_STREAM {
+            match crate::agent_rpc::ws_agents().await {
+                Ok(stream) => stream,
+                Err(failure) => {
+                    if let Ok(text) = error_frame(failure) {
+                        crate::network::emit(channel, Some(peer), text).await;
+                    }
+                    Self::retire(&self);
+                    return;
+                }
+            }
         } else {
             if let Ok(text) = error_frame(failure_with_status("not_found", "not found", 404)) {
                 crate::network::emit(channel, Some(peer), text).await;

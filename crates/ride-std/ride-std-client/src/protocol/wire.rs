@@ -1,7 +1,7 @@
 //! Wire shapes, sync frames, version vector encoding and media path helpers
 //! spoken between this client module and the daemon.
 
-pub use crate::ride::std_persist::types::Failure;
+pub use crate::ride::std_agent::events::Failure;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

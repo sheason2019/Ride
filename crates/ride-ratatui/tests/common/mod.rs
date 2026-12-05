@@ -71,46 +71,44 @@ fn normalize_entry(entry: &Value) -> Value {
         Some("Cut") => "cut",
         _ => "done",
     };
-    let mut source = Value::Null;
-    let mut blocks = Vec::new();
-    let prompt = if let Some(p) = entry["prompt"].get("Provider") {
-        let role = match p["role"].as_str() {
-            Some("User") => "user",
-            Some("Assistant") => "assistant",
-            Some("ToolResult") => "tool_result",
-            Some("System") => "system",
-            _ => "",
-        };
-        let extra: Value = p["extra_json"]
-            .as_str()
-            .and_then(|raw| serde_json::from_str(raw).ok())
-            .unwrap_or(Value::Null);
-        source = extra["source"].clone();
-        blocks = p["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(normalize_block)
-            .collect();
-        json!({ "kind": "provider", "role": role, "extra": extra })
-    } else if let Some(c) = entry["prompt"].get("Compaction") {
-        blocks = c["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(normalize_block)
-            .collect();
-        json!({ "kind": "compaction", "kept_from": c["kept_from"] })
-    } else if let Some(n) = entry["prompt"].get("Notice") {
-        if n.as_str() == Some("Interrupted") {
-            json!({ "kind": "notice", "notice": "interrupted" })
-        } else if let Some(msg) = n.get("Failed") {
-            json!({ "kind": "notice", "notice": "failed", "message": msg })
-        } else {
-            Value::Null
+    let p = &entry["prompt"];
+    let role = match p["role"].as_str() {
+        Some("User") => "user",
+        Some("Assistant") => "assistant",
+        Some("ToolResult") => "tool_result",
+        Some("System") => "system",
+        _ => "",
+    };
+    let extra: Value = p["extra_json"]
+        .as_str()
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or(Value::Null);
+    let source = extra["source"].clone();
+    let blocks: Vec<Value> = p["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(normalize_block)
+        .collect();
+    let prompt = match extra["kind"].as_str() {
+        Some("compaction") => json!({
+            "kind": "compaction",
+            "kept_from": extra["kept_from"],
+        }),
+        Some("notice") => {
+            let notice = extra["notice"].as_str().unwrap_or("interrupted");
+            if notice == "failed" {
+                let message = blocks
+                    .first()
+                    .and_then(|b| b["text"].as_str())
+                    .unwrap_or("")
+                    .to_string();
+                json!({ "kind": "notice", "notice": "failed", "message": message })
+            } else {
+                json!({ "kind": "notice", "notice": "interrupted" })
+            }
         }
-    } else {
-        Value::Null
+        _ => json!({ "kind": "provider", "role": role, "extra": extra }),
     };
     json!({
         "id": entry["id"],

@@ -3,14 +3,10 @@ package ride:std-persist@0.1.0;
 /// The persistence module, on both tables. One wasm is mounted twice — as
 /// `ride-std-persist-server` on the kernel table and `ride-std-persist-client`
 /// on a client's — and the bundle's `listens` say which channels reach which.
-///
-/// Everything it owns is one agent's conversation: the Loro document that is
-/// the single truth of a ride, the snapshot file it is kept as, and the
-/// `agent-events` stream that keeps two copies of it one. A caller above it —
-/// the workspace on the daemon's side, the client on a screen's — asks in
-/// records it already understands and never sees a document byte.
 world persist-guest {
     import ride:std-provider/types@0.1.0;
+    import ride:std-agent/events@0.1.0;
+    import ride:std-agent/agent@0.1.0;
     import ride:std-workspace/ext@0.1.0;
     import types;
     import ride:kernel/ride-network-host@0.1.0;

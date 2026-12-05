@@ -1,13 +1,12 @@
 //! The daemon side: open conversations, event projection, snapshot
-//! persistence, extension state, and peer `agent-events` sessions.
+//! persistence, extension state, recovery, and peer `agent-events` sessions.
 
 pub(crate) mod sessions;
 mod stream;
 
-use crate::channels::{
-    AgentEvent, ExtStateRequest, HomeRequest, HomeResponse, ServerRead, ServerReply, ServerRequest,
-};
+use crate::channels::{AgentEvent, AgentSummary, ExtStateRequest, ServerReply, ServerRequest};
 use crate::persist::PersistPolicy;
+use crate::recovery;
 use crate::store::{DocTable, HeldDoc};
 use crate::wire::Failure;
 use std::path::PathBuf;
@@ -19,68 +18,120 @@ pub(crate) async fn flush_all() {
     DOCS.flush_all().await;
 }
 
-fn opened(agent_id: &str) -> Result<Arc<HeldDoc>, Failure> {
-    DOCS.get(agent_id)
-        .ok_or_else(|| Failure::new("unopened", format!("agent `{agent_id}` is not open")))
-}
-
 async fn ensure_open(agent_id: &str) -> Result<Arc<HeldDoc>, Failure> {
     if let Some(held) = DOCS.get(agent_id) {
         return Ok(held);
     }
-    let home = home_of(agent_id).await?;
+    let home = agent_home(agent_id)?;
     let opened = Arc::new(HeldDoc::open(home, PersistPolicy::server())?);
     Ok(DOCS.get_or_insert(agent_id, opened))
 }
 
-/// Projects one domain event onto the daemon-side conversation.
-pub(crate) fn project(event: AgentEvent) -> Result<(), String> {
-    let held = opened(event.agent_id()).map_err(|err| err.message)?;
+/// Projects one domain event onto the daemon-side conversation, auto-opening
+/// on demand and immediately flushing boundary (non-streaming) events.
+pub(crate) async fn project(event: AgentEvent) -> Result<(), String> {
+    if matches!(event, AgentEvent::TurnDetached(_)) {
+        return Ok(());
+    }
+    if let AgentEvent::AgentDeleted(agent_id) = event {
+        DOCS.remove(&agent_id);
+        sessions::drop_agent(&agent_id);
+        return Ok(());
+    }
+    if matches!(event, AgentEvent::ToolOutput(_)) {
+        if let Some(held) = DOCS.get(event.agent_id()) {
+            held.project(event);
+        }
+        return Ok(());
+    }
+    let streaming = matches!(
+        event,
+        AgentEvent::DraftDelta(_) | AgentEvent::ThinkingMarked(_)
+    );
+    let held = ensure_open(event.agent_id())
+        .await
+        .map_err(|err| err.message)?;
     held.project(event);
+    if !streaming {
+        held.flush().await;
+    }
     Ok(())
 }
 
-/// The workspace's request, answered.
+/// The workspace, agent, or subagents request, answered.
 pub(crate) async fn handle(request: ServerRequest) -> Result<ServerReply, Failure> {
     match request {
-        ServerRequest::Open(req) => {
-            if DOCS.get(&req.agent_id).is_none() {
-                let doc = Arc::new(HeldDoc::open(
-                    PathBuf::from(&req.home),
-                    PersistPolicy::server(),
-                )?);
-                DOCS.get_or_insert(&req.agent_id, doc);
-            }
-            let _ = req.clear_writing;
-            Ok(ServerReply::default())
-        }
-        ServerRequest::Close(agent_id) => {
-            if let Some(held) = DOCS.get(&agent_id) {
-                held.flush().await;
-            }
-            DOCS.remove(&agent_id);
-            sessions::drop_agent(&agent_id);
-            Ok(ServerReply::default())
-        }
-        ServerRequest::Flush(agent_id) => {
-            opened(&agent_id)?.flush().await;
-            Ok(ServerReply::default())
-        }
-        ServerRequest::NeedsRecovery(home) => Ok(ServerReply {
-            accepted: Some(crate::persist::needs_recovery_on_disk(
-                std::path::Path::new(&home),
-            )),
+        ServerRequest::PendingRecovery => Ok(ServerReply {
+            agent_ids: Some(recovery::pending_recovery_agents()),
             ..Default::default()
         }),
-        ServerRequest::RecordRecovery(req) => {
-            let accepted = opened(&req.agent_id)?
-                .mutate_dirty(|data| data.record_recovery_attempt(req.now_secs));
+        ServerRequest::Bootstrap(req) => {
+            let held = ensure_open(&req.agent_id).await?;
+            let reply =
+                recovery::bootstrap(&held, &req.agent_id, req.now_secs, &req.at, req.read_only)
+                    .await;
             Ok(ServerReply {
-                accepted: Some(accepted),
+                bootstrap: Some(reply),
                 ..Default::default()
             })
         }
-        ServerRequest::Read(read) => read_one(read).await,
+        ServerRequest::Interrupt(req) => {
+            let held = ensure_open(&req.agent_id).await?;
+            recovery::interrupt(&held, &req.agent_id, &req.at).await;
+            Ok(ServerReply::default())
+        }
+        ServerRequest::Context(agent_id) => {
+            let held = ensure_open(&agent_id).await?;
+            Ok(ServerReply {
+                context: Some(held.conversation.read(|d| d.context_messages())),
+                ..Default::default()
+            })
+        }
+        ServerRequest::LastAnswer(agent_id) => {
+            let held = ensure_open(&agent_id).await?;
+            Ok(ServerReply {
+                text: held.conversation.read(|d| d.last_answer()),
+                ..Default::default()
+            })
+        }
+        ServerRequest::Summary(agent_id) => {
+            let held = ensure_open(&agent_id).await?;
+            let summary = held.conversation.read(|d| AgentSummary {
+                spent: d.spent,
+                last_active_at: d.last_created_at(),
+                status: d.state.clone(),
+            });
+            Ok(ServerReply {
+                summary: Some(summary),
+                ..Default::default()
+            })
+        }
+        ServerRequest::Page(req) => Ok(ServerReply {
+            records: Some(
+                ensure_open(&req.agent_id)
+                    .await?
+                    .conversation
+                    .read(|d| d.page(req.before.as_deref(), req.limit))
+                    .map_err(|err| Failure::new("unknown_record", err))?,
+            ),
+            ..Default::default()
+        }),
+        ServerRequest::RecordById(req) => Ok(ServerReply {
+            entry: ensure_open(&req.agent_id)
+                .await?
+                .conversation
+                .read(|d| d.record_by_id(&req.id)),
+            ..Default::default()
+        }),
+        ServerRequest::Search(req) => Ok(ServerReply {
+            records: Some(
+                ensure_open(&req.agent_id)
+                    .await?
+                    .conversation
+                    .read(|d| d.search(&req.query, req.limit)),
+            ),
+            ..Default::default()
+        }),
         ServerRequest::SnapshotFile(agent_id) => {
             let held = ensure_open(&agent_id).await?;
             let path = held.write_snapshot_now().await?;
@@ -90,85 +141,12 @@ pub(crate) async fn handle(request: ServerRequest) -> Result<ServerReply, Failur
             })
         }
         ServerRequest::ImportSnapshot(req) => {
-            crate::persist::import_snapshot(
-                std::path::Path::new(&req.home),
-                std::path::Path::new(&req.path),
-            )
-            .map_err(|err| Failure::new("corrupt", err))?;
+            let home = agent_home(&req.agent_id)?;
+            crate::persist::import_snapshot(&home, std::path::Path::new(&req.path))
+                .map_err(|err| Failure::new("corrupt", err))?;
             Ok(ServerReply::default())
         }
     }
-}
-
-async fn read_one(read: ServerRead) -> Result<ServerReply, Failure> {
-    Ok(match read {
-        ServerRead::Context(agent_id) => ServerReply {
-            records: Some(
-                opened(&agent_id)?
-                    .conversation
-                    .read(|d| d.context_entries()),
-            ),
-            ..Default::default()
-        },
-        ServerRead::Page(req) => ServerReply {
-            records: Some(
-                ensure_open(&req.agent_id)
-                    .await?
-                    .conversation
-                    .read(|d| d.page(req.before.as_deref(), req.limit))
-                    .map_err(|err| Failure::new("unknown_record", err))?,
-            ),
-            ..Default::default()
-        },
-        ServerRead::RecordById(req) => ServerReply {
-            entry: ensure_open(&req.agent_id)
-                .await?
-                .conversation
-                .read(|d| d.record_by_id(&req.id)),
-            ..Default::default()
-        },
-        ServerRead::Search(req) => ServerReply {
-            records: Some(
-                ensure_open(&req.agent_id)
-                    .await?
-                    .conversation
-                    .read(|d| d.search(&req.query, req.limit)),
-            ),
-            ..Default::default()
-        },
-        ServerRead::RecordAt(req) => ServerReply {
-            entry: opened(&req.agent_id)?
-                .conversation
-                .read(|d| d.record_at(req.at as usize)),
-            ..Default::default()
-        },
-        ServerRead::RowCount(agent_id) => ServerReply {
-            count: Some(
-                opened(&agent_id)?
-                    .conversation
-                    .read(|d| d.row_count() as u64),
-            ),
-            ..Default::default()
-        },
-        ServerRead::LastCreatedAt(agent_id) => ServerReply {
-            at: opened(&agent_id)?
-                .conversation
-                .read(|d| d.last_created_at()),
-            ..Default::default()
-        },
-        ServerRead::Spent(agent_id) => ServerReply {
-            spent: Some(opened(&agent_id)?.conversation.read(|d| d.spent)),
-            ..Default::default()
-        },
-        ServerRead::State(agent_id) => ServerReply {
-            status: opened(&agent_id)?.conversation.read(|d| d.state.clone()),
-            ..Default::default()
-        },
-        ServerRead::Inbox(agent_id) => ServerReply {
-            inbox: Some(opened(&agent_id)?.conversation.read(|d| d.inbox.clone())),
-            ..Default::default()
-        },
-    })
 }
 
 pub(crate) async fn ext_state(request: ExtStateRequest) -> Result<Option<String>, Failure> {
@@ -202,27 +180,28 @@ pub(crate) async fn ext_state(request: ExtStateRequest) -> Result<Option<String>
     }
 }
 
-pub(crate) async fn home_of(agent_id: &str) -> Result<PathBuf, Failure> {
+fn plain(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\'])
+}
+
+pub(crate) fn agent_home(agent_id: &str) -> Result<PathBuf, Failure> {
+    if !plain(agent_id) {
+        return Err(Failure::new(
+            "unknown_agent",
+            format!("agent `{agent_id}` is unknown"),
+        ));
+    }
     if let Some(held) = DOCS.get(agent_id) {
         return Ok(held.home.clone());
     }
-    let ask = HomeRequest {
-        agent_id: agent_id.to_string(),
-    };
-    let frame =
-        serde_json::to_vec(&ask).map_err(|err| Failure::new("internal", err.to_string()))?;
-    let answer = crate::network::call(crate::channels::HOME_CHANNEL, &frame)
-        .await
-        .map_err(|err| Failure::new("internal", err))?;
-    match answer.and_then(|raw| serde_json::from_slice::<HomeResponse>(&raw).ok()) {
-        Some(HomeResponse::Ok(reply)) => reply.home.map(PathBuf::from).ok_or_else(|| {
-            Failure::new("unknown_agent", format!("agent `{agent_id}` has no home"))
-        }),
-        Some(HomeResponse::Err(failure)) => Err(failure),
-        None => Err(Failure::new(
+    let home = PathBuf::from("/bundle/agents").join(agent_id);
+    if home.join("agent.json").exists() || home.join("conversation/snapshot.json").exists() {
+        Ok(home)
+    } else {
+        Err(Failure::new(
             "unknown_agent",
             format!("agent `{agent_id}` is unknown"),
-        )),
+        ))
     }
 }
 

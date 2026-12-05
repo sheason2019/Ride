@@ -51,7 +51,7 @@ pub enum SyncFrame {
     },
 }
 
-pub use crate::ride::std_persist::types::Failure;
+pub use crate::ride::std_agent::events::Failure;
 
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

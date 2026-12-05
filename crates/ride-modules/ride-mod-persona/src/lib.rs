@@ -4,7 +4,7 @@
 //! opens a document or a file — `CORE_EXT_STATE` and `CORE_AGENT_OPS` are the
 //! only doors, which is why this bundle needs no dangerous permission.
 
-use crate::ride::std_persist::types::{Prompt as RecordPrompt, RecordEntry};
+use crate::ride::std_persist::types::RecordEntry;
 use crate::ride::std_provider::types::{
     ContentBlock, ImageSource, Role, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
 };
@@ -202,9 +202,7 @@ async fn latest_images(agent_id: &str) -> Result<Vec<String>, String> {
 /// exercised without a host bus.
 fn images_from_rows(rows: Vec<RecordEntry>) -> Vec<String> {
     for entry in rows.into_iter().rev() {
-        let RecordPrompt::Provider(prompt) = entry.prompt else {
-            continue;
-        };
+        let prompt = entry.prompt;
         if prompt.role != Role::User {
             continue;
         }
@@ -213,7 +211,12 @@ fn images_from_rows(rows: Vec<RecordEntry>) -> Vec<String> {
             .as_deref()
             .and_then(|text| serde_json::from_str(text).ok())
             .unwrap_or_default();
-        if extra.is_empty() {
+        if extra.is_empty()
+            || matches!(
+                extra.get("kind").and_then(serde_json::Value::as_str),
+                Some("compaction" | "notice")
+            )
+        {
             continue;
         }
         let images: Vec<String> = prompt.content.iter().filter_map(image_url).collect();
@@ -485,14 +488,14 @@ mod tests {
             id: "01900000-0000-7000-8000-000000000001".into(),
             parent_id: None,
             created_at: "2026-01-01T00:00:00Z".into(),
-            prompt: RecordPrompt::Provider(Prompt {
+            prompt: Prompt {
                 role: Role::User,
                 content: vec![
                     ContentBlock::Text("look at this".into()),
                     ContentBlock::Image(ImageSource::Url("asset:images/a.png".into())),
                 ],
                 extra_json: Some("{\"source\":\"web\"}".into()),
-            }),
+            },
             input_tokens: None,
             output_tokens: None,
             cache_read_tokens: None,

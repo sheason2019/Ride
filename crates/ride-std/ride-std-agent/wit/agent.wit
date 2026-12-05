@@ -1,20 +1,198 @@
 package ride:std-agent@0.1.0;
 
-/// The request/response DTOs this module exchanges with other wasm modules.
-///
-/// The agent owns the turn loop, the conversation documents and the agent rows,
-/// so the DTOs it once exchanged with the workspace *about a run* — its
-/// request, its steps, its outcome, its cancel — are in-process calls now.
-///
-/// The workspace reaches this module over `ride-std::agent::api` via the
-/// typed `api` interface below.
+/// Domain events and shared status/inbox/failure vocabulary emitted by
+/// `ride-std-agent` and `ride-std-workspace` on `ride-std::agent::event`.
+/// Type-only — no functions, no resources.
+interface events {
+    use ride:std-provider/types@0.1.0.{
+        content-block, prompt as core-prompt, prompt-delta, role, tool-result,
+        tool-result-block, usage,
+    };
+
+    record inbox-entry {
+        id: string,
+        role: role,
+        content: list<content-block>,
+        sent-at: string,
+        extra-json: option<string>,
+        taken: option<string>,
+        notification: bool,
+    }
+
+    variant status {
+        idle,
+        answering,
+        compacting,
+        interrupted,
+        failed(string),
+    }
+
+    record spent {
+        input-tokens: option<u64>,
+        output-tokens: option<u64>,
+        cache-read-tokens: option<u64>,
+        cache-write-tokens: option<u64>,
+    }
+
+    record failure {
+        code: string,
+        message: string,
+        status: option<u16>,
+        detail: option<string>,
+    }
+
+    record context-message {
+        id: string,
+        prompt: core-prompt,
+    }
+
+    record user-prompt-event {
+        agent-id: string,
+        id: string,
+        prompt: core-prompt,
+        created-at: string,
+        inbox-id: option<string>,
+    }
+
+    record assistant-started-event {
+        agent-id: string,
+        id: string,
+        created-at: string,
+    }
+
+    record draft-delta-event {
+        agent-id: string,
+        delta: prompt-delta,
+    }
+
+    record thinking-marked-event {
+        agent-id: string,
+        started-at: option<string>,
+        ended-at: option<string>,
+    }
+
+    record assistant-finished-event {
+        agent-id: string,
+        id: string,
+        content: list<content-block>,
+        usage: option<usage>,
+        thinking-started-at: option<string>,
+        thinking-ended-at: option<string>,
+    }
+
+    record tool-started-event {
+        agent-id: string,
+        id: string,
+        call-id: string,
+        name: string,
+        created-at: string,
+    }
+
+    record tool-output-event {
+        agent-id: string,
+        call-id: string,
+        chunk: string,
+    }
+
+    record tool-finished-event {
+        agent-id: string,
+        id: string,
+        call-id: string,
+        name: string,
+        content: list<tool-result-block>,
+        is-error: bool,
+        ended-at: string,
+    }
+
+    record compacted-event {
+        agent-id: string,
+        id: string,
+        content: list<content-block>,
+        kept-from: option<string>,
+        usage: option<usage>,
+        created-at: string,
+    }
+
+    record notice-appended-event {
+        agent-id: string,
+        id: string,
+        kind: string,
+        message: option<string>,
+        created-at: string,
+    }
+
+    record record-cut-event {
+        agent-id: string,
+        id: string,
+        content: option<list<content-block>>,
+        ended-at: string,
+    }
+
+    record owed-tool-results-event {
+        agent-id: string,
+        id: string,
+        created-at: string,
+        results: list<tool-result>,
+    }
+
+    record recovery-prompt-event {
+        agent-id: string,
+        id: string,
+        created-at: string,
+        text: string,
+    }
+
+    record status-changed-event {
+        agent-id: string,
+        status: status,
+    }
+
+    record config-changed-event {
+        agent-id: string,
+        model: option<string>,
+        effort: option<string>,
+    }
+
+    record inbox-queued-event {
+        agent-id: string,
+        entry: inbox-entry,
+    }
+
+    record inbox-removed-event {
+        agent-id: string,
+        id: string,
+    }
+
+    variant agent-event {
+        user-prompt(user-prompt-event),
+        assistant-started(assistant-started-event),
+        draft-delta(draft-delta-event),
+        thinking-marked(thinking-marked-event),
+        assistant-finished(assistant-finished-event),
+        tool-started(tool-started-event),
+        tool-output(tool-output-event),
+        tool-finished(tool-finished-event),
+        compacted(compacted-event),
+        notice-appended(notice-appended-event),
+        record-cut(record-cut-event),
+        owed-tool-results(owed-tool-results-event),
+        recovery-prompted(recovery-prompt-event),
+        status-changed(status-changed-event),
+        config-changed(config-changed-event),
+        inbox-queued(inbox-queued-event),
+        inbox-removed(inbox-removed-event),
+        agent-deleted(string),
+        turn-detached(string),
+    }
+}
+
+/// Commands and optional hooks for the pure live agent loop (`ride-std-agent`).
 interface agent {
-    /// The instructions a turn runs on, asked for on
-    /// `ride-std::agent::make-instruction`. Whoever needs them asks with what
-    /// it knows and reads the response back. Today only the loop asks, and only
-    /// the instructions module listens: it gathers what the bundles contribute
-    /// on `ride-std::ext::instruction`, adds what the host says, orders and
-    /// bounds the whole, and leaves the result in `prompt`.
+    use ride:std-provider/types@0.1.0.{
+        content-block, effort, model-config, prompt, provider-config,
+    };
+    use events.{context-message};
+
     record make-instruction-request {
         agent-id: string,
         subagent: bool,
@@ -24,13 +202,81 @@ interface agent {
     record make-instruction-response {
         prompt: string,
     }
+
+    record run-config {
+        provider: provider-config,
+        model: model-config,
+        subagent: bool,
+        places-images: bool,
+        context-window: option<u32>,
+        compact-effort: option<effort>,
+    }
+
+    record enqueue-cmd {
+        agent-id: string,
+        item-id: string,
+        prompt: prompt,
+        created-at: string,
+        notification: bool,
+        config: run-config,
+    }
+
+    record compact-cmd {
+        agent-id: string,
+        config: run-config,
+    }
+
+    record resume-cmd {
+        agent-id: string,
+        config: run-config,
+    }
+
+    variant agent-command {
+        enqueue(enqueue-cmd),
+        compact(compact-cmd),
+        resume(resume-cmd),
+        interrupt(string),
+        withdraw(string),
+        close(string),
+    }
+
+    record agent-command-reply {
+        withdrawn-id: option<string>,
+    }
+
+    record resolve-context-request {
+        agent-id: string,
+    }
+
+    record resolve-context-response {
+        messages: list<context-message>,
+    }
+
+    record media-resolve-request {
+        agent-id: string,
+        prompts: list<prompt>,
+        vision: bool,
+    }
+
+    record media-resolve-response {
+        prompts: list<prompt>,
+    }
+
+    record media-externalize-request {
+        agent-id: string,
+        blocks: list<content-block>,
+    }
+
+    record media-externalize-response {
+        blocks: list<content-block>,
+    }
 }
 
-/// Request/response DTOs exchanged on `ride-std::agent::api`, `agent-rpc`,
-/// `agents`, `ride-std::workspace::providers`, and task finish callbacks.
+/// Request/response DTOs exchanged on `ride-std::agent::api`, `agent-rpc`, and
+/// `agents` between the workspace registry and clients / subagents.
 interface api {
     use ride:std-provider/types@0.1.0.{content-block, usage};
-    use ride:std-persist/types@0.1.0.{failure, inbox-entry, spent, status};
+    use events.{failure, inbox-entry, spent, status};
 
     variant field-patch {
         clear,
@@ -68,7 +314,6 @@ interface api {
         content: list<content-block>,
         extra-json: option<string>,
         notification: bool,
-        watch-sink: option<string>,
     }
 
     record media-write-request {
@@ -83,7 +328,6 @@ interface api {
     }
 
     variant api-request {
-        set-providers(string),
         create(create-request),
         get(get-request),
         list-agents,
@@ -153,17 +397,5 @@ interface api {
         snapshot(list<agent-view>),
         changed(agent-view),
         removed(string),
-    }
-
-    record providers-response {
-        providers-json: option<string>,
-    }
-
-    record task-finish-event {
-        agent-id: string,
-        item-id: string,
-        status: string,
-        answer: option<string>,
-        error: option<string>,
     }
 }

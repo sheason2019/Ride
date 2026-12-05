@@ -1,11 +1,15 @@
 package ride:std-persist@0.1.0;
 
-/// Wire and stored shapes shared between `ride-std-persist` and the core
-/// modules that speak to it over the bus (`ride-std-agent`,
-/// `ride-std-client`, `ride-std-workspace`). Type-only — no functions, no
-/// resources — so importing it generates Rust structs with no component import.
+/// Stored conversation shapes and persistence RPC/stream types shared between
+/// `ride-std-persist`, `ride-std-workspace`, `ride-std-client`, and
+/// `ride-std-subagents`.
+/// Type-only — no functions, no resources — so importing it generates Rust
+/// structs with no component import.
 interface types {
-    use ride:std-provider/types@0.1.0.{content-block, prompt as core-prompt, prompt-delta, role};
+    use ride:std-provider/types@0.1.0.{prompt as core-prompt};
+    use ride:std-agent/events@0.1.0.{
+        agent-event, context-message, failure, inbox-entry, spent, status,
+    };
 
     enum state {
         done,
@@ -13,27 +17,11 @@ interface types {
         cut,
     }
 
-    record compaction {
-        content: list<content-block>,
-        kept-from: option<string>,
-    }
-
-    variant notice {
-        interrupted,
-        failed(string),
-    }
-
-    variant prompt {
-        provider(core-prompt),
-        compaction(compaction),
-        notice(notice),
-    }
-
     record record-entry {
         id: string,
         parent-id: option<string>,
         created-at: string,
-        prompt: prompt,
+        prompt: core-prompt,
         input-tokens: option<u32>,
         output-tokens: option<u32>,
         cache-read-tokens: option<u32>,
@@ -43,59 +31,40 @@ interface types {
         thinking-ended-at: option<string>,
     }
 
-    record inbox-entry {
-        id: string,
-        role: role,
-        content: list<content-block>,
-        sent-at: string,
-        extra-json: option<string>,
-        taken: option<string>,
-        notification: bool,
+    enum recovery-action {
+        none,
+        resume-answering,
+        resume-compacting,
     }
 
-    variant status {
-        idle,
-        answering,
-        compacting,
-        interrupted,
-        failed(string),
-    }
-
-    record spent {
-        input-tokens: option<u64>,
-        output-tokens: option<u64>,
-        cache-read-tokens: option<u64>,
-        cache-write-tokens: option<u64>,
-    }
-
-    record failure {
-        code: string,
-        message: string,
-        status: option<u16>,
-        detail: option<string>,
-    }
-
-    record home-request {
-        agent-id: string,
-    }
-
-    record home-reply {
-        home: option<string>,
-    }
-
-    record open-request {
-        agent-id: string,
-        home: string,
-        clear-writing: bool,
-    }
-
-    record record-recovery-request {
+    record bootstrap-request {
         agent-id: string,
         now-secs: s64,
+        at: string,
+        read-only: bool,
+    }
+
+    record bootstrap-reply {
+        action: recovery-action,
+        inbox: list<inbox-entry>,
+        status: option<status>,
+        spent: spent,
+        last-active-at: option<string>,
+    }
+
+    record interrupt-request {
+        agent-id: string,
+        at: string,
+    }
+
+    record agent-summary {
+        spent: spent,
+        last-active-at: option<string>,
+        status: option<status>,
     }
 
     record import-snapshot-request {
-        home: string,
+        agent-id: string,
         path: string,
     }
 
@@ -116,102 +85,29 @@ interface types {
         limit: u32,
     }
 
-    record record-at-read {
-        agent-id: string,
-        at: u64,
-    }
-
-    variant server-read {
+    variant server-request {
+        pending-recovery,
+        bootstrap(bootstrap-request),
+        interrupt(interrupt-request),
         context(string),
+        last-answer(string),
+        summary(string),
         page(page-read),
         record-by-id(record-by-id-read),
         search(search-read),
-        record-at(record-at-read),
-        row-count(string),
-        last-created-at(string),
-        spent(string),
-        state(string),
-        inbox(string),
-    }
-
-    variant server-request {
-        open(open-request),
-        close(string),
-        flush(string),
-        needs-recovery(string),
-        record-recovery(record-recovery-request),
-        read(server-read),
         snapshot-file(string),
         import-snapshot(import-snapshot-request),
     }
 
     record server-reply {
+        agent-ids: option<list<string>>,
+        bootstrap: option<bootstrap-reply>,
+        context: option<list<context-message>>,
+        text: option<string>,
+        summary: option<agent-summary>,
         records: option<list<record-entry>>,
         entry: option<record-entry>,
-        count: option<u64>,
-        at: option<string>,
-        spent: option<spent>,
-        status: option<status>,
-        inbox: option<list<inbox-entry>>,
         path: option<string>,
-        accepted: option<bool>,
-    }
-
-    record record-event {
-        agent-id: string,
-        entry: record-entry,
-    }
-
-    record draft-delta-event {
-        agent-id: string,
-        delta: prompt-delta,
-    }
-
-    record tool-output-event {
-        agent-id: string,
-        call-id: string,
-        chunk: string,
-    }
-
-    record thinking-marked-event {
-        agent-id: string,
-        started-at: option<string>,
-        ended-at: option<string>,
-    }
-
-    record status-changed-event {
-        agent-id: string,
-        status: status,
-    }
-
-    record config-changed-event {
-        agent-id: string,
-        model: option<string>,
-        effort: option<string>,
-    }
-
-    record inbox-queued-event {
-        agent-id: string,
-        entry: inbox-entry,
-    }
-
-    record inbox-removed-event {
-        agent-id: string,
-        id: string,
-    }
-
-    variant agent-event {
-        entry-appended(record-event),
-        entry-rewritten(record-event),
-        draft-delta(draft-delta-event),
-        tool-output(tool-output-event),
-        thinking-marked(thinking-marked-event),
-        draft-ended(string),
-        status-changed(status-changed-event),
-        config-changed(config-changed-event),
-        inbox-queued(inbox-queued-event),
-        inbox-removed(inbox-removed-event),
-        recovery-reset(string),
     }
 
     record rows-request {
@@ -263,11 +159,6 @@ interface types {
 
     variant client-response {
         ok(client-reply),
-        err(failure),
-    }
-
-    variant home-response {
-        ok(home-reply),
         err(failure),
     }
 }

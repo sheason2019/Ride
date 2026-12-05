@@ -131,7 +131,6 @@ impl Agents {
                 content: content.to_vec(),
                 extra_json,
                 notification: false,
-                watch_sink: None,
             }))
             .await?;
         Ok(())

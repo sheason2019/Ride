@@ -1,15 +1,19 @@
 package ride:std-workspace@0.1.0;
 
-/// The workspace module: config ownership, `models` listing, control-plane RPC,
+/// The workspace module: control-plane config ownership, `models` listing,
+/// agent registry & media, client `agent-rpc`/`agents`, recovery orchestration,
 /// portable agent bundles, and extension-point host channels.
 world workspace-guest {
     import ride:std-provider/types@0.1.0;
-    import ride:std-persist/types@0.1.0;
+    import ride:std-agent/events@0.1.0;
+    import ride:std-agent/agent@0.1.0;
     import ride:std-agent/api@0.1.0;
+    import ride:std-persist/types@0.1.0;
     import ext;
     import rpc;
     import ride:kernel/sys@0.1.0;
     import ride:kernel/ride-network-host@0.1.0;
+    import wasi:clocks/monotonic-clock@0.3.0;
 
     export ride:kernel/ride-network-guest@0.1.0;
     export ride:kernel/ride-module-guest@0.1.0;

@@ -17,8 +17,8 @@ pub enum Status {
 }
 
 impl Status {
-    pub(crate) fn from_wire(status: crate::ride::std_persist::types::Status) -> Self {
-        use crate::ride::std_persist::types::Status as Wire;
+    pub(crate) fn from_wire(status: crate::ride::std_agent::events::Status) -> Self {
+        use crate::ride::std_agent::events::Status as Wire;
         match status {
             Wire::Idle => Self::Idle,
             Wire::Answering => Self::Answering,
@@ -43,7 +43,7 @@ impl Status {
     }
 }
 
-pub use crate::ride::std_persist::types::Spent;
+pub use crate::ride::std_agent::events::Spent;
 
 impl Eq for Spent {}
 

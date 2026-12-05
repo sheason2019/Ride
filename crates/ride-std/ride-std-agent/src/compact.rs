@@ -9,13 +9,113 @@
 //! compacts its own list in place.
 
 use super::cancel::CancelReason;
-use crate::engine::{CompactRequest, Fold};
-use crate::history::{COMPACTION_WRAP_HEAD, wrap_summary};
 use crate::ride::std_provider::types::{
-    ContentBlock, FinishReason, Prompt, PromptDelta, Role, ToolResultBlock, ToolSpec, Usage,
+    ContentBlock, FinishReason, ModelConfig, Prompt, PromptDelta, ProviderConfig, Role,
+    ToolResultBlock, ToolSpec, Usage,
 };
-use futures::{FutureExt, StreamExt};
+use futures::FutureExt;
+use serde_json::Value;
 use tokio::sync::watch;
+
+pub(crate) const COMPACTION: &str = r#"停在这里，为下一轮 LLM 写一份高信息密度、结构化的上下文交接文档。只输出交接文档正文；绝不调用任何工具。
+
+目标是让下一轮模型仅凭这份交接文档（加上保留的最近对话）就能准确延续当前工作，不丢要求、不重复踩坑、不靠猜测编造细节。
+
+必须遵守的原则：
+1. 跨次压缩不丢锚点：将更早检查点中仍然有效的原始目标、硬性约束、已修改文件与关键技术决定完整合并到对应小节，不要因二次压缩而逐层丢弃早期需求。
+2. 保留精确细节而非空泛概括：保留准确的文件路径、函数/类型/符号名、配置项、命令、接口契约、数值参数与关键报错原文。
+3. 保留负向知识（Negative Knowledge）：明确记录尝试过但失败的方案、被排除的假设及原因，避免下一轮重走弯路。
+4. 严格区分事实来源：区分用户明确要求、模型推断、工具实际返回的结果；提议但未执行的改动不得写成已完成。未解决的矛盾与待确认项必须明确保留。
+5. 不要自行生成或复述「## 自动提取的工作区事实（系统确定性记录）」小节，该小节由系统在摘要之后自动附加。
+
+严格使用以下结构输出（无内容的小节可写“无”）：
+
+## 原始目标与不可违背的约束
+- **总目标**：[用户最终要达成什么]
+- **硬性约束与偏好**：[用户提出的所有规则、风格偏好、禁止项、验收标准]
+
+## 关键技术事实与代码上下文
+- [精确文件路径、核心类型/函数/接口、架构约定、环境/机器信息、命令]
+
+## 已完成工作与变更清单
+- [x] [已完成事项，注明涉及文件、具体改动点与验证结果]
+
+## 排查记录与已排除路径
+- [试过但不可行/已放弃的方案及具体原因；若无则写“无”]
+
+## 当前状态、未决问题与报错
+- [当前进行到哪一步、未解决的阻塞、关键报错原文及堆栈要点]
+
+## 下一步具体行动
+1. [按顺序列出紧接着应执行的明确步骤]"#;
+
+pub(crate) struct CompactRequest {
+    pub(crate) run_id: String,
+    pub(crate) agent_id: String,
+    pub(crate) subagent: bool,
+    pub(crate) provider: ProviderConfig,
+    pub(crate) model: ModelConfig,
+    pub(crate) prompts: Vec<Prompt>,
+    pub(crate) whole: bool,
+    pub(crate) answer_due: bool,
+    pub(crate) tools: Vec<ToolSpec>,
+    pub(crate) instructions: String,
+    pub(crate) context_window: Option<u32>,
+}
+
+pub(crate) struct Fold {
+    pub(crate) summary: Vec<ContentBlock>,
+    pub(crate) usage: Usage,
+    pub(crate) kept_from: Option<usize>,
+}
+
+pub(crate) async fn summary_with_facts(
+    agent_id: &str,
+    prompts: &[Prompt],
+    mut summary: Vec<ContentBlock>,
+) -> Vec<ContentBlock> {
+    let entries: Vec<Prompt> = prompts
+        .iter()
+        .filter(|p| !p.content.is_empty())
+        .cloned()
+        .collect();
+    let contributed = crate::bus::compaction_facts(agent_id, entries).await;
+    if !contributed.is_empty() {
+        let section = format!(
+            "## 自动提取的工作区事实（系统确定性记录）\n{}",
+            contributed.join("\n")
+        );
+        append_text(&mut summary, &section);
+    }
+    summary
+}
+
+fn append_text(summary: &mut Vec<ContentBlock>, text: &str) {
+    match summary.last_mut() {
+        Some(ContentBlock::Text(tail)) => {
+            tail.push_str("\n\n");
+            tail.push_str(text);
+        }
+        _ => summary.push(ContentBlock::Text(text.to_string())),
+    }
+}
+
+pub(crate) const COMPACTION_WRAP_HEAD: &str = "以下是此前对话的上下文压缩交接记录（并非用户刚刚发出的新指令）。后续消息为紧接其后的原始对话或新输入；请在此基础上无缝延续当前工作，不要重复执行已完成事项。\n\n<compaction_summary>\n";
+pub(crate) const COMPACTION_WRAP_TAIL: &str = "\n</compaction_summary>";
+
+/// Wraps clean compaction summary blocks for provider consumption while
+/// preserving `extra["kind"] == "compaction"` for repeat compaction checks.
+pub(crate) fn wrap_summary(content: &[ContentBlock]) -> Prompt {
+    let mut wrapped = Vec::with_capacity(content.len() + 2);
+    wrapped.push(ContentBlock::Text(COMPACTION_WRAP_HEAD.to_string()));
+    wrapped.extend(content.iter().cloned());
+    wrapped.push(ContentBlock::Text(COMPACTION_WRAP_TAIL.to_string()));
+    let mut prompt = Prompt::new(Role::User, wrapped);
+    let mut extra = prompt.extra();
+    extra.insert("kind".into(), Value::String("compaction".into()));
+    prompt.set_extra(&extra);
+    prompt
+}
 
 /// What one image costs, whatever it holds: a reference names a file far
 /// heavier than the name of it.
@@ -149,10 +249,9 @@ struct Turn {
     substantive: bool,
 }
 
-/// A summary is a user turn that opens with the compaction wrapper heading.
-fn is_summary(prompt: &Prompt) -> bool {
-    prompt.role == Role::User
-        && matches!(prompt.content.first(), Some(ContentBlock::Text(text)) if text == COMPACTION_WRAP_HEAD)
+/// A summary is marked with `extra["kind"] == "compaction"`.
+pub(crate) fn is_summary(prompt: &Prompt) -> bool {
+    prompt.extra().get("kind").and_then(Value::as_str) == Some("compaction")
 }
 
 /// Group the history into atomic turns. The packing groups and the tail policy
@@ -269,13 +368,10 @@ async fn fold(
     // here, once, when the caller has not already supplied them.
     let (mut system, mut history) = split_prompts(std::mem::take(&mut request.prompts));
     if system.is_empty() {
-        let instructions = crate::network::system_prompt(
-            &request.agent_id,
-            request.subagent,
-            request.context_window,
-        )
-        .await
-        .map_err(|error| failed(&error))?;
+        let instructions =
+            crate::bus::system_prompt(&request.agent_id, request.subagent, request.context_window)
+                .await
+                .map_err(|error| failed(&error))?;
         system.push(instructions);
     }
     if history.is_empty() {
@@ -441,15 +537,16 @@ async fn stream_once(
     tools: Vec<ToolSpec>,
     cancel: &mut watch::Receiver<CancelReason>,
 ) -> Result<(String, Usage), Stopped> {
-    let provider = super::ai::AiProvider::new(request.provider.clone());
-    let mut stream = provider.stream(&request.model, &request.agent_id, &prompts, &tools, true);
+    let mut stream = crate::bus::stream_provider(
+        &request.provider,
+        &request.model,
+        &request.agent_id,
+        &prompts,
+        &tools,
+        true,
+    );
     let mut text = String::new();
-    let mut usage = Usage {
-        input_tokens: None,
-        output_tokens: None,
-        cache_read_tokens: None,
-        cache_write_tokens: None,
-    };
+    let mut usage = Usage::ZERO;
     let mut truncated = false;
     let peek = cancel.clone();
     loop {
@@ -470,7 +567,7 @@ async fn stream_once(
                         truncated = finish_truncated(truncated, &reason);
                     }
                     Ok(_) => {}
-                    Err(err) => return Err(failed(&err.to_string())),
+                    Err(err) => return Err(failed(&err)),
                 }
             }
         }
@@ -809,6 +906,9 @@ fn compacted(text: String, usage: Usage, kept_from: Option<usize>) -> Fold {
 }
 
 fn failed(message: &str) -> Stopped {
+    if crate::is_retiring() {
+        return Stopped::Detached;
+    }
     Stopped::Failed(message.to_string())
 }
 
@@ -1141,9 +1241,17 @@ mod tests {
         assert!(instruction.contains("最近 5 条原始消息"));
     }
 
+    fn tagged_summary(content: &[ContentBlock]) -> Prompt {
+        let mut prompt = wrap_summary(content);
+        let mut extra = prompt.extra();
+        extra.insert("kind".into(), Value::String("compaction".into()));
+        prompt.set_extra(&extra);
+        prompt
+    }
+
     #[test]
     fn a_summary_is_not_a_substantive_prefix() {
-        let summary = wrap_summary(&[]);
+        let summary = tagged_summary(&[]);
         assert!(is_summary(&summary));
         let history = vec![summary, text(Role::User, "a fresh question")];
         assert!(!is_summary(&history[1]));
@@ -1170,8 +1278,8 @@ mod tests {
         assert_eq!(folded[0], system);
         assert_eq!(
             folded[1],
-            wrap_summary(&summary),
-            "the summary is exactly what the document renders"
+            tagged_summary(&summary),
+            "the summary is wrapped and tagged for compact detection"
         );
         assert_eq!(folded[2], history[1]);
         assert_eq!(folded[3], history[2]);
@@ -1191,7 +1299,7 @@ mod tests {
         assert_eq!(folded[0], text(Role::System, "system"));
         assert_eq!(
             folded[1],
-            wrap_summary(&[ContentBlock::Text("hand-off".into())])
+            tagged_summary(&[ContentBlock::Text("hand-off".into())])
         );
     }
 

@@ -72,14 +72,8 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
         Value::String(format!("agent:{}", owner.name)),
     );
     extra.insert("kind".into(), Value::String("task".into()));
-    let item = api::post(
-        &child_id,
-        vec![ContentBlock::Text(prompt)],
-        extra,
-        false,
-        Some(api::SUB_AGENT_FINISH),
-    )
-    .await?;
+    let item = api::post(&child_id, vec![ContentBlock::Text(prompt)], extra, false).await?;
+    crate::watch_task(&child_id, &item).await;
 
     Ok(json!({
         "task_id": uuid::Uuid::new_v4().to_string(),

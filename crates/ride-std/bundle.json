@@ -44,8 +44,11 @@
       ],
       "listens": [
         "ride-std::persist::server",
+        "ride-std::agent::resolve-context",
         "ride-std::agent::event",
+        "ride-std::ext::tool-output",
         "ride-std::core::ext-state",
+        "ride-std::core::agent-ops",
         "agent-events",
         "link-gone"
       ]
@@ -66,10 +69,16 @@
       "listens": [
         "models",
         "rpc",
+        "agent-rpc",
+        "agents",
         "link-gone",
         "link-error",
-        "ride-std::workspace::providers",
-        "ride-std::core::ext-config"
+        "ride-std::core::ext-config",
+        "ride-std::core::agent-ops",
+        "ride-std::agent::api",
+        "ride-std::agent::resolve-media",
+        "ride-std::agent::externalize-media",
+        "ride-std::agent::event"
       ]
     },
     {
@@ -86,15 +95,8 @@
         "ride:kernel/ride-module-guest@0.1.0"
       ],
       "listens": [
-        "agent-rpc",
-        "agents",
-        "link-gone",
-        "link-error",
-        "ride-std::agent::api",
-        "ride-std::agent::provider-delta",
-        "ride-std::persist::agent-home",
-        "ride-std::workspace::tool-output",
-        "ride-std::core::agent-ops"
+        "ride-std::agent::cmd",
+        "ride-std::agent::provider-delta"
       ]
     },
     {
@@ -220,7 +222,8 @@
       "listens": [
         "ride-std::ext::tool-catalog",
         "ride-std::ext::tool-execute",
-        "ride-std::subagents::finish"
+        "ride-std::ext::compaction-facts",
+        "ride-std::agent::event"
       ]
     }
   ],

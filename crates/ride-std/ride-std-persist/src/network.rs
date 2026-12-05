@@ -1,6 +1,5 @@
-//! This module's end of `ride-network`: the frames it writes to a link, the
-//! request it makes of another module, and the single client-side reader slot
-//! for `agent-events`.
+//! This module's end of `ride-network`: the frames it writes to a link, and
+//! the single client-side reader slot for `agent-events`.
 
 use crate::ride::kernel::ride_network_host::{self, Context};
 use std::sync::{LazyLock, Mutex};
@@ -34,15 +33,6 @@ pub(crate) async fn emit(channel: &str, to: Option<&str>, frame: String) -> bool
     ride_network_host::emit(crate::channels::EGRESS.to_string(), &ctx)
         .await
         .is_ok()
-}
-
-/// A request on `channel`, answered by whatever listener owns it: the bytes
-/// under `request`, the reply read back from `response`.
-pub(crate) async fn call(channel: &str, frame: &[u8]) -> Result<Option<Vec<u8>>, String> {
-    let ctx = Context::new();
-    ctx.set_value("request", frame);
-    ride_network_host::emit(channel.to_string(), &ctx).await?;
-    Ok(ctx.get_value("response"))
 }
 
 static READER: LazyLock<Mutex<Option<UnboundedSender<String>>>> =

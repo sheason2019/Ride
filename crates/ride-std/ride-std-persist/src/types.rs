@@ -1,10 +1,10 @@
 //! The shapes a conversation is kept and spoken in: WIT-defined records
 //! from `ride:std-persist/types` plus row move descriptors.
 
-pub use crate::ride::std_persist::types::{
-    InboxEntry, Prompt, RecordEntry as Record, Spent, State, Status,
-};
+pub use crate::ride::std_agent::events::{InboxEntry, Spent, Status};
+pub use crate::ride::std_persist::types::{RecordEntry as Record, State};
 use crate::ride::std_provider::types::{ContentBlock, Usage};
+use serde_json::Value;
 
 impl Record {
     pub fn usage(&self) -> Option<Usage> {
@@ -21,11 +21,37 @@ impl Record {
     }
 
     pub fn content(&self) -> &[ContentBlock] {
-        match &self.prompt {
-            Prompt::Provider(prompt) => &prompt.content,
-            Prompt::Compaction(compaction) => &compaction.content,
-            Prompt::Notice(_) => &[],
-        }
+        &self.prompt.content
+    }
+
+    pub fn extra_value(&self) -> Value {
+        self.prompt
+            .extra_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or(Value::Null)
+    }
+
+    pub fn kind(&self) -> Option<String> {
+        self.extra_value()
+            .get("kind")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }
+
+    pub fn is_compaction(&self) -> bool {
+        self.kind().as_deref() == Some("compaction")
+    }
+
+    pub fn is_notice(&self) -> bool {
+        self.kind().as_deref() == Some("notice")
+    }
+
+    pub fn kept_from(&self) -> Option<String> {
+        self.extra_value()
+            .get("kept_from")
+            .and_then(Value::as_str)
+            .map(str::to_string)
     }
 }
 

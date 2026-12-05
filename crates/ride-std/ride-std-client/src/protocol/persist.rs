@@ -1,9 +1,10 @@
 //! The persistence module's WIT-defined contract (`ride:std-persist/types`)
 //! and the client bus helper on `ride-std::persist::client`.
 
+pub(crate) use crate::ride::std_agent::events::{InboxEntry, Status as PersistStatus};
 pub(crate) use crate::ride::std_persist::types::{
-    ClientReply, ClientRequest, ClientResponse, InboxEntry, MovedEvent, Notice, PersistEvent,
-    Prompt, RecordEntry as Record, RowsRequest, State, Status as PersistStatus, SyncFailedEvent,
+    ClientReply, ClientRequest, ClientResponse, MovedEvent, PersistEvent, RecordEntry as Record,
+    RowsRequest, State, SyncFailedEvent,
 };
 
 use crate::client::api_error::ApiError;
@@ -18,10 +19,7 @@ pub(crate) const EVENT_CHANNEL: &str = "ride-std::persist::event";
 impl Record {
     /// The channel-specific context the record's prompt carries, if any.
     pub(crate) fn extra(&self) -> Extra {
-        match &self.prompt {
-            Prompt::Provider(prompt) => prompt.extra(),
-            _ => Extra::new(),
-        }
+        self.prompt.extra()
     }
 }
 

@@ -2,7 +2,7 @@
 
 use super::display;
 use crate::api;
-use crate::ride::std_persist::types::{Prompt, RecordEntry, State};
+use crate::ride::std_persist::types::{RecordEntry, State};
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayStyle, ToolResultBlock, ToolSpec};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -150,13 +150,11 @@ fn state_str(state: State) -> &'static str {
 
 fn listed(record: &RecordEntry) -> Value {
     let text = said(record);
-    let extra = match &record.prompt {
-        Prompt::Provider(p) => p
-            .extra_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<Value>(raw).ok()),
-        _ => None,
-    };
+    let extra = record
+        .prompt
+        .extra_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
     json!({
         "record": record.id,
         "at": record.created_at,
@@ -168,29 +166,27 @@ fn listed(record: &RecordEntry) -> Value {
 }
 
 fn said(record: &RecordEntry) -> String {
-    let text = match &record.prompt {
-        Prompt::Provider(p) => p
-            .content
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Text(text) => Some(text.clone()),
-                ContentBlock::ToolResult(result) => Some(
-                    result
-                        .content
-                        .iter()
-                        .filter_map(|item| match item {
-                            ToolResultBlock::Text(text) => Some(text.as_str()),
-                            ToolResultBlock::Image(_) => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                ),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    };
+    let text = record
+        .prompt
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text(text) => Some(text.clone()),
+            ContentBlock::ToolResult(result) => Some(
+                result
+                    .content
+                    .iter()
+                    .filter_map(|item| match item {
+                        ToolResultBlock::Text(text) => Some(text.as_str()),
+                        ToolResultBlock::Image(_) => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     if text.trim().is_empty() {
         kept(record)
     } else {
@@ -217,7 +213,7 @@ mod tests {
             id: "01900000-0000-7000-8000-000000000001".into(),
             parent_id: None,
             created_at: "2026-01-01T00:00:00Z".into(),
-            prompt: Prompt::Provider(prompt),
+            prompt,
             input_tokens: None,
             output_tokens: None,
             cache_read_tokens: None,

@@ -277,8 +277,19 @@ impl RawPeer {
                 }
                 Some("event") => {
                     self.seq = inner["seq"].as_u64().unwrap_or(self.seq);
-                    if let Some(ev) = inner["event"].get("EntryAppended") {
-                        self.records.push(ev["entry"].clone());
+                    for key in [
+                        "UserPrompt",
+                        "AssistantStarted",
+                        "ToolStarted",
+                        "Compacted",
+                        "NoticeAppended",
+                        "OwedToolResults",
+                        "RecoveryPrompted",
+                    ] {
+                        if let Some(ev) = inner["event"].get(key) {
+                            self.records.push(ev.clone());
+                            break;
+                        }
                     }
                 }
                 Some("ready") => {

@@ -12,7 +12,7 @@ use serde_json::Value;
 pub use super::markdown::MediaStat;
 use super::markdown::{file_name, media_kind, media_path, place_markdown};
 
-use crate::protocol::persist::{InboxEntry, Notice, Prompt as WorkspacePrompt, Record, State};
+use crate::protocol::persist::{InboxEntry, Record, State};
 use crate::ride::std_provider::types::{
     ContentBlock, ImageSource, Role as CoreRole, ToolDisplayStyle as CoreDisplayStyle, ToolResult,
     ToolResultBlock,
@@ -82,30 +82,30 @@ pub fn row(
     let thinking_started = record.thinking_started_at.clone();
     let thinking_ended = record.thinking_ended_at.clone();
 
-    let (role, content, notice): (PromptRole, &[ContentBlock], Option<NoticePart>) =
-        match &record.prompt {
-            WorkspacePrompt::Provider(prompt) => {
-                let role = match prompt.role {
-                    // A sub-agent's report is a message the task sent, not a
-                    // person: it reads as a report, not as a turn of the chat.
-                    CoreRole::User if reported => PromptRole::Report,
-                    CoreRole::User => PromptRole::User,
-                    CoreRole::Assistant => PromptRole::Assistant,
-                    _ => PromptRole::Other,
-                };
-                (role, &prompt.content, None)
-            }
-            WorkspacePrompt::Compaction(compaction) => {
-                (PromptRole::Compaction, &compaction.content, None)
-            }
-            WorkspacePrompt::Notice(found) => {
-                let part = match found {
-                    Notice::Interrupted => NoticePart::Interrupted,
-                    Notice::Failed(message) => NoticePart::Failed(message.clone()),
-                };
-                (PromptRole::Notice, &[], Some(part))
-            }
-        };
+    let extra = record.extra();
+    let kind = extra.get("kind").and_then(Value::as_str);
+    let content: &[ContentBlock] = &record.prompt.content;
+    let (role, notice): (PromptRole, Option<NoticePart>) = match kind {
+        Some("notice") => {
+            let notice = match extra.get("notice").and_then(Value::as_str) {
+                Some("failed") => NoticePart::Failed(text_of(content)),
+                _ => NoticePart::Interrupted,
+            };
+            (PromptRole::Notice, Some(notice))
+        }
+        Some("compaction") => (PromptRole::Compaction, None),
+        _ => {
+            let role = match record.prompt.role {
+                // A sub-agent's report is a message the task sent, not a
+                // person: it reads as a report, not as a turn of the chat.
+                CoreRole::User if reported => PromptRole::Report,
+                CoreRole::User => PromptRole::User,
+                CoreRole::Assistant => PromptRole::Assistant,
+                _ => PromptRole::Other,
+            };
+            (role, None)
+        }
+    };
 
     let parts = match notice {
         Some(part) => vec![ChatPart::Notice(part)],
@@ -476,11 +476,9 @@ pub fn answers<'a>(
 pub(crate) fn record_results(records: &[Record]) -> Vec<&ToolResult> {
     let mut results = Vec::new();
     for result in records {
-        if let WorkspacePrompt::Provider(prompt) = &result.prompt {
-            for block in &prompt.content {
-                if let ContentBlock::ToolResult(result) = block {
-                    results.push(result);
-                }
+        for block in &result.prompt.content {
+            if let ContentBlock::ToolResult(result) = block {
+                results.push(result);
             }
         }
     }
@@ -512,25 +510,21 @@ fn sender(record: &Record) -> Option<(SenderView, bool)> {
 pub(crate) fn media_paths(records: &[Record]) -> Vec<String> {
     let mut paths = std::collections::HashSet::new();
     for record in records {
-        if let WorkspacePrompt::Provider(prompt) = &record.prompt {
-            for block in &prompt.content {
-                match block {
-                    ContentBlock::Text(text) => collect_media_paths(text, &mut paths),
-                    ContentBlock::Image(source) => collect_image_path(source, &mut paths),
-                    ContentBlock::ToolResult(result) => {
-                        for inner in &result.content {
-                            match inner {
-                                ToolResultBlock::Text(text) => {
-                                    collect_media_paths(text, &mut paths)
-                                }
-                                ToolResultBlock::Image(source) => {
-                                    collect_image_path(source, &mut paths)
-                                }
+        for block in &record.prompt.content {
+            match block {
+                ContentBlock::Text(text) => collect_media_paths(text, &mut paths),
+                ContentBlock::Image(source) => collect_image_path(source, &mut paths),
+                ContentBlock::ToolResult(result) => {
+                    for inner in &result.content {
+                        match inner {
+                            ToolResultBlock::Text(text) => collect_media_paths(text, &mut paths),
+                            ToolResultBlock::Image(source) => {
+                                collect_image_path(source, &mut paths)
                             }
                         }
                     }
-                    _ => {}
                 }
+                _ => {}
             }
         }
     }
@@ -582,11 +576,7 @@ mod tests {
             id: uuid::Uuid::now_v7().to_string(),
             parent_id: None,
             created_at: Utc::now().to_rfc3339(),
-            prompt: WorkspacePrompt::Provider(CorePrompt::with_extra(
-                CoreRole::User,
-                vec![],
-                extra,
-            )),
+            prompt: CorePrompt::with_extra(CoreRole::User, vec![], extra),
             input_tokens: None,
             output_tokens: None,
             cache_read_tokens: None,

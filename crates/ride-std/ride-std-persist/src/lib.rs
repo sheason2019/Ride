@@ -7,6 +7,7 @@ pub(crate) mod client;
 pub(crate) mod conversation;
 pub(crate) mod network;
 pub(crate) mod persist;
+pub(crate) mod recovery;
 pub(crate) mod server;
 pub(crate) mod store;
 pub(crate) mod types;
@@ -82,10 +83,42 @@ async fn route(
             ctx.set_value("response", response(&answer).as_slice());
             Ok(())
         }
+        channels::RESOLVE_CONTEXT_CHANNEL => {
+            use crate::ride::std_agent::agent::{ResolveContextRequest, ResolveContextResponse};
+            let request: ResolveContextRequest =
+                serde_json::from_str(&frame).map_err(|err| err.to_string())?;
+            let reply = server::handle(channels::ServerRequest::Context(request.agent_id))
+                .await
+                .map_err(|err| err.message)?;
+            let messages = reply.context.unwrap_or_default();
+            let bytes = serde_json::to_vec(&ResolveContextResponse { messages })
+                .map_err(|err| err.to_string())?;
+            ctx.set_value("response", bytes.as_slice());
+            Ok(())
+        }
         channels::AGENT_EVENT_CHANNEL => {
             let event: channels::AgentEvent =
                 serde_json::from_str(&frame).map_err(|err| err.to_string())?;
-            server::project(event)
+            server::project(event).await
+        }
+        channels::TOOL_OUTPUT_CHANNEL => {
+            use crate::ride::std_workspace::ext::{
+                ToolOutputDelta, ToolOutputEvent as ExtToolOutput,
+            };
+            let Ok(ev) = serde_json::from_str::<ExtToolOutput>(&frame) else {
+                return Ok(());
+            };
+            let chunk = match ev.delta {
+                ToolOutputDelta::Stdout(chunk) | ToolOutputDelta::Stderr(chunk) => chunk,
+            };
+            server::project(channels::AgentEvent::ToolOutput(
+                channels::ToolOutputEvent {
+                    agent_id: ev.agent_id,
+                    call_id: ev.call_id,
+                    chunk,
+                },
+            ))
+            .await
         }
         channels::CLIENT_CHANNEL => {
             IS_CLIENT.store(true, Ordering::Relaxed);
@@ -105,6 +138,41 @@ async fn route(
                 .await
                 .map_err(|err| err.message)?;
             let bytes = serde_json::to_vec(&channels::ExtStateResponse { value_json })
+                .map_err(|err| err.to_string())?;
+            ctx.set_value("response", bytes.as_slice());
+            Ok(())
+        }
+        channels::CORE_AGENT_OPS => {
+            use crate::ride::std_workspace::ext::{
+                AgentOpsRequest, AgentOpsResponse, ReadHistoryPageOp,
+            };
+            let request: AgentOpsRequest =
+                serde_json::from_str(&frame).map_err(|err| err.to_string())?;
+            let AgentOpsRequest::ReadHistoryPage(ReadHistoryPageOp {
+                agent_id,
+                before,
+                limit,
+            }) = request
+            else {
+                return ctx.next().await;
+            };
+            if let Some(id) = before.as_deref()
+                && id.parse::<uuid::Uuid>().is_err()
+            {
+                return Err("before must be a record id".to_string());
+            }
+            let reply = server::handle(channels::ServerRequest::Page(
+                crate::ride::std_persist::types::PageRead {
+                    agent_id,
+                    before,
+                    limit,
+                },
+            ))
+            .await
+            .map_err(|err| err.message)?;
+            let records = reply.records.unwrap_or_default();
+            let value_json = Some(serde_json::to_string(&records).map_err(|err| err.to_string())?);
+            let bytes = serde_json::to_vec(&AgentOpsResponse { value_json })
                 .map_err(|err| err.to_string())?;
             ctx.set_value("response", bytes.as_slice());
             Ok(())

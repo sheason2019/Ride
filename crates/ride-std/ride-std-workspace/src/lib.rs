@@ -3,23 +3,24 @@
 //!
 //! What it owns: `config.json` (providers, models, extension namespaces), the
 //! `models` live stream, typed control-plane `rpc` (config CRUD/reload, agent
-//! bundle export/import, extension HTTP forwarding), and controlled config
-//! access for optional extensions.
-//!
-//! Channels declared in `bundle.json`'s `listens`:
-//!
-//! * `models`, `rpc`, `link-gone`, `link-error`
-//! * `ride-std::workspace::providers`
-//! * `ride-std::core::ext-config`
+//! bundle export/import, extension HTTP forwarding), the agent entity registry
+//! (`agent.json`, `media/`, `agent-rpc`, `agents` stream, recovery
+//! orchestration, `ride-std::agent::api`), and controlled config/agent-ops
+//! channels for optional extensions.
 
-mod agent_api;
+mod agent_cmd;
+mod agent_live;
+mod agent_rpc;
+mod agents;
 mod bundle;
 mod config;
 mod error;
 mod ext_host;
+mod media;
 mod network;
 mod persist_api;
 mod server;
+mod store;
 
 wit_bindgen::generate!({
     path: "wit",

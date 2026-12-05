@@ -1,29 +1,82 @@
-//! The turn runner. The runtime hands it a fully-rendered turn and the sink its
-//! events go to: every step the loop takes is emitted there, and the fold in
-//! this module writes it into the document and stamps the moment it writes. An
-//! overflowing window is folded inside the loop over its own prompt list, and
-//! the run goes on without resting or starting another one. It still calls
-//! tools through the extension chain, since that is a real component boundary.
+//! Pure multi-round turn loop over `ride-network`, plus prompt preparation and
+//! deterministic `#[info(...)]` rendering.
 
 use super::cancel::CancelReason;
-use crate::engine::{Answer, CompactRequest, Event, Fold, RunOutcome, RunRequest};
-use crate::ride::std_provider::types::{ContentBlock, PromptDelta, ToolCall, Usage};
-use crate::turn::journal::FoldItem;
+use super::compact::{self, CompactRequest, Fold};
+use crate::Extra;
+use crate::ride::std_agent::events::{
+    AgentEvent, AssistantFinishedEvent, AssistantStartedEvent, CompactedEvent, DraftDeltaEvent,
+    ThinkingMarkedEvent, ToolFinishedEvent, ToolStartedEvent,
+};
+use crate::ride::std_provider::types::{
+    ContentBlock, Effort, ModelConfig, Prompt, PromptDelta, ProviderConfig, Role, ToolCall,
+    ToolSpec, Usage,
+};
 use futures::FutureExt;
-use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
+use uuid::Uuid;
 
-/// Run one turn to its end. Returns when the provider stream ends: completed,
-/// `Cancelled`/`Detached` if stopped, `Failed` if the stream, a tool or a fold
-/// refused. A full window is folded in place and the loop goes on.
-///
-/// Every step goes straight onto the run's fold queue: a streamed tool
-/// increment from a machine module joins the same queue, so the document takes
-/// them in the order they were queued.
-pub(crate) async fn run(request: RunRequest, events: UnboundedSender<FoldItem>) -> RunOutcome {
+pub(crate) struct RunRequest {
+    pub(crate) run_id: String,
+    pub(crate) agent_id: String,
+    pub(crate) provider: ProviderConfig,
+    pub(crate) model: ModelConfig,
+    pub(crate) subagent: bool,
+    pub(crate) vision: bool,
+    pub(crate) context_window: Option<u32>,
+    pub(crate) compact_effort: Option<Effort>,
+    pub(crate) tools: Vec<ToolSpec>,
+    pub(crate) ids: Vec<String>,
+    pub(crate) messages: Vec<Prompt>,
+}
+
+pub(crate) enum RunOutcome {
+    Completed,
+    Cancelled,
+    Detached,
+    Failed(String),
+}
+
+pub(crate) fn render_info_lines(prompts: &mut [Prompt]) -> bool {
+    let mut rendered = false;
+    for prompt in prompts.iter_mut() {
+        if prompt.role == Role::System || prompt.extra().is_empty() || compact::is_summary(prompt) {
+            continue;
+        }
+        let Ok(json_text) = serde_json::to_string(&prompt.extra()) else {
+            continue;
+        };
+        prompt
+            .content
+            .insert(0, ContentBlock::Text(format!("#[info({json_text})]")));
+        prompt.set_extra(&Extra::new());
+        rendered = true;
+    }
+    rendered
+}
+
+pub(crate) async fn prepare_prompts(
+    prompts: Vec<Prompt>,
+    agent_id: &str,
+    vision: bool,
+) -> Vec<Prompt> {
+    let mut out = Vec::with_capacity(prompts.len());
+    for mut prompt in prompts {
+        if compact::is_summary(&prompt) {
+            let wrapped = compact::wrap_summary(&prompt.content);
+            prompt.content = wrapped.content;
+            prompt.extra_json = wrapped.extra_json;
+        }
+        out.push(prompt);
+    }
+    render_info_lines(&mut out);
+    crate::bus::resolve_media(agent_id, out, vision).await
+}
+
+pub(crate) async fn run(request: RunRequest) -> RunOutcome {
     let run_id = request.run_id.clone();
     let mut cancel = super::cancel::begin(&run_id);
-    let outcome = run_inner(request, &mut cancel, &events).await;
+    let outcome = run_inner(request, &mut cancel).await;
     super::cancel::forget(&run_id);
     outcome
 }
@@ -32,54 +85,34 @@ pub(crate) async fn run(request: RunRequest, events: UnboundedSender<FoldItem>) 
     clippy::too_many_lines,
     reason = "one turn is one multi-round loop: stream, deltas, tools, repeat"
 )]
-async fn run_inner(
-    request: RunRequest,
-    cancel: &mut watch::Receiver<CancelReason>,
-    events: &UnboundedSender<FoldItem>,
-) -> RunOutcome {
-    use crate::ride::std_provider::types::{Prompt, Role};
-    // The request is taken apart here: the messages the turn grows are the
-    // ones it reads, so no round clones the whole conversation to send it.
-    // The run id and the sink stay for the events this loop emits.
+async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReason>) -> RunOutcome {
     let RunRequest {
         run_id,
         agent_id,
         provider,
         model,
-        mut messages,
-        tools,
-        compaction,
-        vision,
-        media,
         subagent,
+        vision,
+        context_window,
+        compact_effort,
+        tools,
+        mut ids,
+        mut messages,
     } = request;
-    // The fold runs on the other end of this channel: an event a reader has
-    // gone from is an event nobody will write, which is the run being torn
-    // down.
-    let emit = |event| {
-        let _ = events.send(FoldItem::Event(event));
-    };
-    let ai = super::ai::AiProvider::new(provider.clone());
-    // Folds of this run's own list: two at most, the second keeping no tail.
     let mut folds = 0;
 
-    // The instructions are the loop's to ask for, once per run: every round
-    // and every fold of this run goes on the same prompt.
-    let instructions =
-        match crate::network::system_prompt(&agent_id, subagent, compaction.context_window).await {
-            Ok(prompt) => prompt,
-            Err(error) => return RunOutcome::Failed(error),
-        };
+    let instructions = match crate::bus::system_prompt(&agent_id, subagent, context_window).await {
+        Ok(prompt) => prompt,
+        Err(error) => return stopped_or_failed(error),
+    };
     messages.insert(0, instructions);
 
-    // One round: a provider stream, then the tools it asked for. Repeat while
-    // the model keeps calling tools, so a turn can be several steps long.
     'round: loop {
         if let Some(reason) = super::cancel::stopping(cancel) {
             return stopped(reason);
         }
-        let stream = ai.stream(&model, &agent_id, &messages, &tools, false);
-        futures::pin_mut!(stream);
+        let mut stream =
+            crate::bus::stream_provider(&provider, &model, &agent_id, &messages, &tools, false);
         let mut peek = cancel.clone();
 
         let mut answer: Vec<ContentBlock> = Vec::new();
@@ -87,11 +120,11 @@ async fn run_inner(
         let mut usage = Usage::ZERO;
         let mut thinking_started = false;
         let mut thinking_ended = false;
-        let mut started = false;
+        let mut thinking_started_at: Option<String> = None;
+        let mut thinking_ended_at: Option<String> = None;
+        let mut writing_id: Option<String> = None;
 
         loop {
-            // A stop can arrive between frames — a held provider reply has no
-            // next delta to wake the loop, so listen for the cancel too.
             let changed = cancel.changed().fuse();
             futures::pin_mut!(changed);
             futures::select_biased! {
@@ -101,25 +134,23 @@ async fn run_inner(
                     }
                     continue;
                 }
-                next_item = futures::StreamExt::next(&mut stream).fuse() => {
+                next_item = stream.next().fuse() => {
                     let Some(item) = next_item else { break };
                     let mut delta = match item {
                         Ok(delta) => delta,
-                        Err(err) => {
-                            let msg = err.to_string();
-                            if !started && is_context_overflow(&msg) {
-                                // The window is full: fold this run's own list
-                                // and go on. Two folds at most, the second
-                                // keeping no tail; a third overflow is final.
+                        Err(msg) => {
+                            if writing_id.is_none() && is_context_overflow(&msg) {
                                 if folds == 2 {
                                     return RunOutcome::Failed(
-                                        "context still exceeds the model window after compaction".into(),
+                                        "context still exceeds the model window after compaction"
+                                            .into(),
                                     );
                                 }
                                 folds += 1;
                                 let mut fold_model = model.clone();
-                                fold_model.effort = compaction.effort;
-                                let request = CompactRequest {
+                                fold_model.effort = compact_effort;
+                                let pre_history = messages.get(1..).unwrap_or(&[]).to_vec();
+                                let compact_req = CompactRequest {
                                     run_id: run_id.clone(),
                                     agent_id: agent_id.clone(),
                                     subagent,
@@ -129,11 +160,11 @@ async fn run_inner(
                                     whole: folds == 2,
                                     answer_due: true,
                                     tools: tools.clone(),
-                                    instructions: compaction.instructions.clone(),
-                                    context_window: compaction.context_window,
+                                    instructions: compact::COMPACTION.to_string(),
+                                    context_window,
                                 };
-                                match super::compact::compact_in_place(
-                                    request,
+                                match compact::compact_in_place(
+                                    compact_req,
                                     &mut messages,
                                     &mut peek,
                                 )
@@ -144,108 +175,158 @@ async fn run_inner(
                                         usage,
                                         kept_from,
                                     }) => {
-                                        emit(Event::Compacted(Fold {
+                                        let kept_id = kept_from.and_then(|at| ids.get(at).cloned());
+                                        let compact_id = Uuid::now_v7().to_string();
+                                        let content = compact::summary_with_facts(
+                                            &agent_id,
+                                            &pre_history,
                                             summary,
-                                            usage,
-                                            kept_from,
-                                        }));
+                                        )
+                                        .await;
+                                        crate::bus::emit_event(&AgentEvent::Compacted(
+                                            CompactedEvent {
+                                                agent_id: agent_id.clone(),
+                                                id: compact_id.clone(),
+                                                content,
+                                                kept_from: kept_id,
+                                                usage: usage.counted().then_some(usage),
+                                                created_at: crate::now_rfc3339(),
+                                            },
+                                        ))
+                                        .await;
+                                        let mut next_ids = vec![compact_id];
+                                        if let Some(at) = kept_from
+                                            && at <= ids.len()
+                                        {
+                                            next_ids.extend_from_slice(&ids[at..]);
+                                        }
+                                        ids = next_ids;
                                     }
-                                    Err(super::compact::Stopped::Cancelled) => {
+                                    Err(compact::Stopped::Cancelled) => {
                                         return RunOutcome::Cancelled;
                                     }
-                                    Err(super::compact::Stopped::Detached) => {
+                                    Err(compact::Stopped::Detached) => {
                                         return RunOutcome::Detached;
                                     }
-                                    Err(super::compact::Stopped::Failed(error)) => {
+                                    Err(compact::Stopped::Failed(error)) => {
                                         return RunOutcome::Failed(error);
                                     }
                                 }
                                 continue 'round;
                             }
-                            return RunOutcome::Failed(msg);
+                            return stopped_or_failed(msg);
                         }
                     };
-                if !started {
-                    started = true;
-                    emit(Event::AssistantStart);
-                }
-                // The boundary rule sees every delta — including the ones the
-                // fold never hears about, like arguments and usage — so it
-                // stays here instead of moving into the fold.
-                let thinking = thinking_change(&delta, &mut thinking_started, &mut thinking_ended);
-                if let PromptDelta::Usage(count) = delta {
-                    usage.merge(count);
-                }
-                if let PromptDelta::ToolCallStop(ref mut call) = delta {
-                    // Stamp the delta itself, not a copy: the same delta is
-                    // handed to the fold below, and that is what lands in the
-                    // document. A card then still renders after its bundle is
-                    // uninstalled.
-                    if call.display.is_none() {
-                        call.display = tools
-                            .iter()
-                            .find(|spec| spec.name == call.name)
-                            .and_then(|spec| spec.display.clone());
+                    if writing_id.is_none() {
+                        let id = Uuid::now_v7().to_string();
+                        writing_id = Some(id.clone());
+                        crate::bus::emit_event(&AgentEvent::AssistantStarted(
+                            AssistantStartedEvent {
+                                agent_id: agent_id.clone(),
+                                id,
+                                created_at: crate::now_rfc3339(),
+                            },
+                        ))
+                        .await;
                     }
-                    calls.push(call.clone());
-                }
-                // A thought's boundary is queued before the delta that closed
-                // it, so the fold sees the mark before the prose it belongs to.
-                match thinking {
-                    ThinkingChange::Started => emit(Event::ThinkingStarted),
-                    ThinkingChange::Ended => emit(Event::ThinkingEnded),
-                    ThinkingChange::None => {}
-                }
-                // The fold keeps the text, the thinking and the whole tool
-                // call; a start, an argument fragment or the goodbye only
-                // shapes the answer here. Sending one would be a trip across
-                // the bus for a reader that drops it — hundreds of them while
-                // a tool call's arguments stream.
-                if !matches!(
-                    &delta,
-                    PromptDelta::ToolCallStart(_)
-                        | PromptDelta::ToolCallArgument(_)
-                        | PromptDelta::Finish(_)
-                ) {
-                    emit(Event::Delta(delta.clone()));
-                }
-                delta.fold_into(&mut answer);
+                    let thinking =
+                        thinking_change(&delta, &mut thinking_started, &mut thinking_ended);
+                    if let PromptDelta::Usage(count) = delta {
+                        usage.merge(count);
+                    }
+                    if let PromptDelta::ToolCallStop(ref mut call) = delta {
+                        if call.display.is_none() {
+                            call.display = tools
+                                .iter()
+                                .find(|spec| spec.name == call.name)
+                                .and_then(|spec| spec.display.clone());
+                        }
+                        calls.push(call.clone());
+                    }
+                    match thinking {
+                        ThinkingChange::Started => {
+                            thinking_started_at = Some(crate::now_rfc3339());
+                            crate::bus::emit_event(&AgentEvent::ThinkingMarked(
+                                ThinkingMarkedEvent {
+                                    agent_id: agent_id.clone(),
+                                    started_at: thinking_started_at.clone(),
+                                    ended_at: None,
+                                },
+                            ))
+                            .await;
+                        }
+                        ThinkingChange::Ended => {
+                            thinking_ended_at = Some(crate::now_rfc3339());
+                            crate::bus::emit_event(&AgentEvent::ThinkingMarked(
+                                ThinkingMarkedEvent {
+                                    agent_id: agent_id.clone(),
+                                    started_at: thinking_started_at.clone(),
+                                    ended_at: thinking_ended_at.clone(),
+                                },
+                            ))
+                            .await;
+                        }
+                        ThinkingChange::None => {}
+                    }
+                    if !matches!(
+                        &delta,
+                        PromptDelta::ToolCallStart(_)
+                            | PromptDelta::ToolCallArgument(_)
+                            | PromptDelta::Finish(_)
+                    ) {
+                        crate::bus::emit_event(&AgentEvent::DraftDelta(DraftDeltaEvent {
+                            agent_id: agent_id.clone(),
+                            delta: delta.clone(),
+                        }))
+                        .await;
+                    }
+                    delta.fold_into(&mut answer);
                 }
             }
         }
 
-        if started {
-            emit(Event::AssistantDone(Answer {
+        if let Some(id) = writing_id.take() {
+            crate::bus::emit_event(&AgentEvent::AssistantFinished(AssistantFinishedEvent {
+                agent_id: agent_id.clone(),
+                id: id.clone(),
                 content: answer.clone(),
-                usage,
-            }));
+                usage: usage.counted().then_some(usage),
+                thinking_started_at,
+                thinking_ended_at,
+            }))
+            .await;
+            ids.push(id);
         }
 
         if calls.is_empty() {
             return RunOutcome::Completed;
         }
 
-        // Persist every Writing record before any call starts. A `ToolDone`
-        // rewrites the record its call id opened, so the calls can run in
-        // parallel without one overwriting another's slot; `join_all` still
-        // hands the results back in the order the model asked for them.
         let mut starts = Vec::with_capacity(calls.len());
+        let mut tool_record_ids = Vec::with_capacity(calls.len());
         for call in calls {
             if let Some(reason) = super::cancel::stopping(cancel) {
                 return stopped(reason);
             }
-            emit(Event::ToolStart(call.clone()));
+            let record_id = Uuid::now_v7().to_string();
+            crate::bus::emit_event(&AgentEvent::ToolStarted(ToolStartedEvent {
+                agent_id: agent_id.clone(),
+                id: record_id.clone(),
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                created_at: crate::now_rfc3339(),
+            }))
+            .await;
+            tool_record_ids.push(record_id);
             starts.push(call);
         }
-        let calls = starts.into_iter().map(|call| {
+
+        let running_calls = starts.into_iter().map(|call| {
             let session = agent_id.clone();
-            let media = media.clone();
-            async move { crate::network::call_tool(&media, call, vision, subagent, &session).await }
+            async move { crate::bus::call_tool(call, vision, subagent, &session).await }
         });
-        let mut running = Box::pin(futures::future::join_all(calls).fuse());
+        let mut running = Box::pin(futures::future::join_all(running_calls).fuse());
         let mut changed = Box::pin(cancel.changed().fuse());
-        // A stop during long calls returns without waiting for them; the tools
-        // keep running under the kernel's own budget.
         let completed = futures::select_biased! {
             _ = changed => {
                 if let Some(reason) = super::cancel::stopping(&peek) {
@@ -257,14 +338,39 @@ async fn run_inner(
         };
 
         let mut results = Vec::with_capacity(completed.len());
-        for result in completed {
-            emit(Event::ToolDone(result.clone()));
+        for (result, record_id) in completed.into_iter().zip(tool_record_ids.iter()) {
+            crate::bus::emit_event(&AgentEvent::ToolFinished(ToolFinishedEvent {
+                agent_id: agent_id.clone(),
+                id: record_id.clone(),
+                call_id: result.tool_use_id.clone(),
+                name: result.name.clone(),
+                content: result.content.clone(),
+                is_error: result.is_error,
+                ended_at: crate::now_rfc3339(),
+            }))
+            .await;
             results.push(ContentBlock::ToolResult(result));
         }
+        if let Some(first_id) = tool_record_ids.into_iter().next() {
+            ids.push(first_id);
+        }
 
-        // The next round reads its own answer and the tool results it owes.
+        let tool_prompt = prepare_prompts(
+            vec![Prompt::new(Role::ToolResult, results)],
+            &agent_id,
+            vision,
+        )
+        .await;
         messages.push(Prompt::new(Role::Assistant, answer));
-        messages.push(Prompt::new(Role::ToolResult, results));
+        messages.extend(tool_prompt);
+    }
+}
+
+fn stopped_or_failed(message: String) -> RunOutcome {
+    if crate::is_retiring() {
+        RunOutcome::Detached
+    } else {
+        RunOutcome::Failed(message)
     }
 }
 
@@ -289,7 +395,6 @@ pub(crate) fn is_context_overflow(message: &str) -> bool {
     PATTERNS.iter().any(|p| lower.contains(p))
 }
 
-/// Map a cancel reason to the outcome the workspace acts on.
 fn stopped(reason: CancelReason) -> RunOutcome {
     match reason {
         CancelReason::Cancelled => RunOutcome::Cancelled,
@@ -297,10 +402,6 @@ fn stopped(reason: CancelReason) -> RunOutcome {
     }
 }
 
-/// Whether this delta opened or closed the round's thought, which opens once
-/// and closes once: a later thinking delta never moves the start again. The
-/// rule sees every delta, including those the fold never hears about, so it
-/// stays in the loop.
 #[derive(Debug, PartialEq, Eq)]
 enum ThinkingChange {
     None,
@@ -326,10 +427,13 @@ fn thinking_change(delta: &PromptDelta, started: &mut bool, ended: &mut bool) ->
 
 #[cfg(test)]
 mod tests {
-    use super::{ThinkingChange, is_context_overflow, thinking_change};
+    use super::{ThinkingChange, is_context_overflow, render_info_lines, thinking_change};
+    use crate::Extra;
     use crate::ride::std_provider::types::{
-        FinishReason, PromptDelta, Thinking, ToolCall, ToolCallArgument, ToolCallStart, Usage,
+        ContentBlock, FinishReason, Prompt, PromptDelta, Role, Thinking, ToolCall,
+        ToolCallArgument, ToolCallStart, Usage,
     };
+    use serde_json::json;
 
     fn thinking_delta() -> PromptDelta {
         PromptDelta::Thinking(Thinking {
@@ -457,5 +561,36 @@ mod tests {
                 ThinkingChange::None,
             ]
         );
+    }
+
+    #[test]
+    fn render_info_lines_prepends_deterministic_json_and_clears_extra() {
+        let mut extra = Extra::new();
+        extra.insert("time".into(), json!("2026-01-01T00:00:00Z"));
+        extra.insert("source".into(), json!("user"));
+        let mut p = Prompt::new(Role::User, vec![ContentBlock::Text("hello".into())]);
+        p.set_extra(&extra);
+        let mut prompts = vec![p];
+        assert!(render_info_lines(&mut prompts));
+        assert_eq!(
+            prompts[0].content.first(),
+            Some(&ContentBlock::Text(
+                r#"#[info({"source":"user","time":"2026-01-01T00:00:00Z"})]"#.into()
+            ))
+        );
+        assert!(prompts[0].extra().is_empty());
+        assert!(!render_info_lines(&mut prompts));
+    }
+
+    #[test]
+    fn render_info_lines_skips_system_and_compaction() {
+        let mut extra = Extra::new();
+        extra.insert("kind".into(), json!("compaction"));
+        let mut p1 = Prompt::new(Role::System, vec![ContentBlock::Text("sys".into())]);
+        p1.set_extra(&extra);
+        let mut p2 = Prompt::new(Role::User, vec![ContentBlock::Text("sum".into())]);
+        p2.set_extra(&extra);
+        let mut prompts = vec![p1, p2];
+        assert!(!render_info_lines(&mut prompts));
     }
 }

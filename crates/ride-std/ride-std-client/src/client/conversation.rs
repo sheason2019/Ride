@@ -9,7 +9,7 @@ use crate::MessageDraft;
 use crate::client::api_error::ApiError;
 use crate::client::media::MediaCache;
 use crate::protocol::persist::{
-    ClientReply, ClientRequest, InboxEntry, PersistStatus, Prompt as RecordPrompt, RowsRequest,
+    ClientReply, ClientRequest, InboxEntry, PersistStatus, RowsRequest,
 };
 use crate::ride::std_provider::types::Role;
 use crate::view::row::{PromptView, media_paths};
@@ -36,7 +36,7 @@ pub(crate) fn row_view(
     let record = reply.entry?;
     // A standalone tool-result record is absorbed by the row above it: it has
     // no row of its own to draw.
-    if matches!(&record.prompt, RecordPrompt::Provider(prompt) if prompt.role == Role::ToolResult) {
+    if record.prompt.role == Role::ToolResult {
         return None;
     }
     let mut records = vec![record];

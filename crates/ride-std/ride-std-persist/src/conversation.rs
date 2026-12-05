@@ -1,23 +1,22 @@
 //! Single-writer conversation state, event projection, context slicing, and
 //! incremental patch computation.
 
-use crate::channels::AgentEvent;
+use crate::channels::{AgentEvent, ContextMessage, NoticeAppendedEvent, RecordCutEvent};
 use crate::ride::std_provider::types::{
-    ContentBlock, ImageSource, PromptDelta, Role, ToolResultBlock, Usage,
+    ContentBlock, ImageSource, Prompt as CorePrompt, PromptDelta, Role, ToolResult,
+    ToolResultBlock, Usage,
 };
 use crate::types::{
-    InboxEntry, MAX_NAMED_ROWS, Prompt, Record, RowMove, Spent, State, Status, status_name,
+    InboxEntry, MAX_NAMED_ROWS, Record, RowMove, Spent, State, Status, status_name,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
-/// How long a recovery window lasts, and how many restarts within it are
-/// tried before the breaker stops resuming a turn that keeps dying.
-pub const RECOVERY_WINDOW_SECS: i64 = 300;
-pub const RECOVERY_MAX_ATTEMPTS: u32 = 3;
+pub use crate::recovery::{RECOVERY_MAX_ATTEMPTS, RECOVERY_WINDOW_SECS};
 
 const BROADCAST_CAP: usize = 512;
 
@@ -114,35 +113,95 @@ impl ConversationData {
             .collect()
     }
 
-    /// The state a turn goes on from: its last settled compaction summary, the
-    /// kept tail starting at `kept_from`, then everything after the summary.
-    pub fn context_entries(&self) -> Vec<Record> {
+    /// The settled tail of records starting at the latest settled compaction
+    /// summary (plus its `kept_from` tail), or all records if none.
+    pub fn context_slice(&self) -> Vec<Record> {
         let Some(summary_at) = self
             .records
             .iter()
-            .rposition(|r| r.state == State::Done && matches!(r.prompt, Prompt::Compaction(_)))
+            .rposition(|r| r.state == State::Done && r.is_compaction())
         else {
             return self.records.clone();
         };
         let summary = &self.records[summary_at];
-        let kept_from = match &summary.prompt {
-            Prompt::Compaction(c) => c
-                .kept_from
-                .as_deref()
-                .and_then(|id| self.place_of(id))
-                .filter(|&kept| kept < summary_at)
-                .unwrap_or(summary_at),
-            _ => summary_at,
-        };
+        let kept_from = summary
+            .kept_from()
+            .as_deref()
+            .and_then(|id| self.place_of(id))
+            .filter(|&kept| kept < summary_at)
+            .unwrap_or(summary_at);
         let mut context = Vec::with_capacity(self.records.len() - kept_from + 1);
         context.push(summary.clone());
         for rec in &self.records[kept_from..summary_at] {
-            if !matches!(rec.prompt, Prompt::Compaction(_)) {
+            if !rec.is_compaction() {
                 context.push(rec.clone());
             }
         }
         context.extend(self.records[summary_at + 1..].iter().cloned());
         context
+    }
+
+    /// Context prompts ready for `ride-std-agent`'s turn loop, filtering out
+    /// notices, unfinished compactions, and empty records.
+    pub fn context_messages(&self) -> Vec<ContextMessage> {
+        self.context_slice()
+            .into_iter()
+            .filter(|r| {
+                if r.is_compaction() {
+                    r.state == State::Done
+                } else if r.is_notice() {
+                    false
+                } else {
+                    !r.prompt.content.is_empty()
+                }
+            })
+            .map(|r| ContextMessage {
+                id: r.id,
+                prompt: r.prompt,
+            })
+            .collect()
+    }
+
+    /// Last non-empty assistant answer since the most recent user prompt or
+    /// compaction checkpoint, matching subagent completion extraction.
+    pub fn last_answer(&self) -> Option<String> {
+        for rec in self.records.iter().rev() {
+            if rec.is_compaction() {
+                return None;
+            }
+            if rec.is_notice() {
+                continue;
+            }
+            match rec.prompt.role {
+                Role::Assistant => {
+                    if rec.state != State::Done {
+                        return None;
+                    }
+                    let text = rec
+                        .prompt
+                        .content
+                        .iter()
+                        .filter_map(|block| match block {
+                            ContentBlock::Text(text) => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    return (!text.trim().is_empty()).then_some(text);
+                }
+                Role::User => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+
+    pub fn reset_recovery(&mut self) {
+        if self.recovery_count != 0 || self.recovery_window_at.is_some() {
+            self.recovery_count = 0;
+            self.recovery_window_at = None;
+            self.seq += 1;
+        }
     }
 
     pub fn page(&self, before: Option<&str>, limit: u32) -> Result<Vec<Record>, String> {
@@ -217,6 +276,31 @@ impl ConversationData {
         true
     }
 
+    fn push_record(&mut self, mut entry: Record, seq: u64) -> RowMove {
+        if entry.parent_id.is_none() {
+            entry.parent_id = self.last_id();
+        }
+        strip_record_images(&mut entry);
+        if entry.state != State::Writing
+            && let Some(usage) = entry.usage()
+        {
+            self.add_spent(usage);
+        }
+        let at = self.records.len();
+        self.records.push(entry);
+        self.record_seq.push(seq);
+        let owner = self.owner_row(at);
+        let changed = if owner < at {
+            vec![owner, at]
+        } else {
+            vec![at]
+        };
+        RowMove::Rows {
+            listing: Some(self.records.len()),
+            changed,
+        }
+    }
+
     /// Projects one domain event onto this conversation state. Returns the
     /// resulting row movement when the state changed.
     pub fn apply_event(
@@ -227,116 +311,313 @@ impl ConversationData {
         self.ensure_invariants();
         let seq = explicit_seq.unwrap_or_else(|| self.seq + 1);
         let mv = match event {
-            AgentEvent::EntryAppended(ev) => {
-                let mut entry = ev.entry.clone();
-                if entry.parent_id.is_none() {
-                    entry.parent_id = self.last_id();
-                }
-                strip_record_images(&mut entry);
-                if entry.state != State::Writing
-                    && let Some(usage) = entry.usage()
-                {
-                    self.add_spent(usage);
-                }
-                let at = self.records.len();
-                self.records.push(entry);
-                self.record_seq.push(seq);
-                let owner = self.owner_row(at);
-                let changed = if owner < at {
-                    vec![owner, at]
-                } else {
-                    vec![at]
-                };
-                RowMove::Rows {
-                    listing: Some(self.records.len()),
-                    changed,
-                }
-            }
-            AgentEvent::EntryRewritten(ev) => {
-                let at = self.place_of(&ev.entry.id)?;
-                let mut entry = ev.entry.clone();
-                entry.parent_id = self.records[at]
-                    .parent_id
-                    .clone()
-                    .or_else(|| entry.parent_id.take());
-                strip_record_images(&mut entry);
-                if entry.state != State::Writing
-                    && let Some(usage) = entry.usage()
-                {
-                    self.add_spent(usage);
-                }
-                self.records[at] = entry;
-                self.record_seq[at] = seq;
-                RowMove::Rows {
-                    listing: None,
-                    changed: vec![self.owner_row(at)],
-                }
-            }
+            AgentEvent::UserPrompt(ev) => self.apply_user_prompt(ev, seq),
+            AgentEvent::AssistantStarted(ev) => self.push_record(
+                plain_record(
+                    ev.id.clone(),
+                    ev.created_at.clone(),
+                    empty_prompt(Role::Assistant),
+                    State::Writing,
+                    None,
+                ),
+                seq,
+            ),
             AgentEvent::DraftDelta(ev) => self.apply_draft_delta(&ev.delta, seq)?,
-            AgentEvent::ToolOutput(ev) => self.apply_tool_output(&ev.call_id, &ev.chunk, seq)?,
             AgentEvent::ThinkingMarked(ev) => {
                 self.apply_thinking_marked(ev.started_at.as_deref(), ev.ended_at.as_deref(), seq)?
             }
-            AgentEvent::DraftEnded(_) => return None,
-            AgentEvent::StatusChanged(ev) => {
-                let next = match &ev.status {
-                    Status::Failed(_) => Status::Interrupted,
-                    other => other.clone(),
-                };
-                if self.state.as_ref() == Some(&next) {
-                    return None;
-                }
-                self.state = Some(next);
-                RowMove::Rows {
-                    listing: None,
-                    changed: Vec::new(),
-                }
-            }
-            AgentEvent::ConfigChanged(ev) => {
-                if ev.model.is_some()
-                    && self.config.model == ev.model
-                    && self.config.effort == ev.effort
-                {
-                    return None;
-                }
-                self.config.model = ev.model.clone();
-                self.config.effort = ev.effort.clone();
-                RowMove::Rows {
-                    listing: None,
-                    changed: Vec::new(),
-                }
-            }
-            AgentEvent::InboxQueued(ev) => {
-                let mut entry = ev.entry.clone();
-                strip_blocks(&mut entry.content);
-                self.inbox.push(entry);
-                RowMove::Rows {
-                    listing: None,
-                    changed: Vec::new(),
-                }
-            }
-            AgentEvent::InboxRemoved(ev) => {
-                let pos = self.inbox.iter().position(|e| e.id == ev.id)?;
-                self.inbox.remove(pos);
-                RowMove::Rows {
-                    listing: None,
-                    changed: Vec::new(),
-                }
-            }
-            AgentEvent::RecoveryReset(_) => {
-                if self.recovery_count == 0 && self.recovery_window_at.is_none() {
-                    return None;
-                }
-                self.recovery_count = 0;
-                self.recovery_window_at = None;
-                RowMove::Rows {
-                    listing: None,
-                    changed: Vec::new(),
-                }
-            }
+            AgentEvent::AssistantFinished(ev) => self.apply_assistant_finished(ev, seq)?,
+            AgentEvent::ToolStarted(ev) => self.apply_tool_started(ev, seq),
+            AgentEvent::ToolOutput(ev) => self.apply_tool_output(&ev.call_id, &ev.chunk, seq)?,
+            AgentEvent::ToolFinished(ev) => self.apply_tool_finished(ev, seq)?,
+            AgentEvent::Compacted(ev) => self.apply_compacted(ev, seq),
+            AgentEvent::NoticeAppended(ev) => self.apply_notice(ev, seq),
+            AgentEvent::RecordCut(ev) => self.apply_record_cut(ev, seq)?,
+            AgentEvent::OwedToolResults(ev) => self.push_record(
+                plain_record(
+                    ev.id.clone(),
+                    ev.created_at.clone(),
+                    CorePrompt {
+                        role: Role::ToolResult,
+                        content: ev
+                            .results
+                            .iter()
+                            .cloned()
+                            .map(ContentBlock::ToolResult)
+                            .collect(),
+                        extra_json: None,
+                    },
+                    State::Done,
+                    None,
+                ),
+                seq,
+            ),
+            AgentEvent::RecoveryPrompted(ev) => self.push_record(
+                plain_record(
+                    ev.id.clone(),
+                    ev.created_at.clone(),
+                    CorePrompt {
+                        role: Role::User,
+                        content: vec![ContentBlock::Text(ev.text.clone())],
+                        extra_json: None,
+                    },
+                    State::Done,
+                    None,
+                ),
+                seq,
+            ),
+            AgentEvent::StatusChanged(ev) => self.apply_status_changed(&ev.status)?,
+            AgentEvent::ConfigChanged(ev) => self.apply_config_changed(ev)?,
+            AgentEvent::InboxQueued(ev) => self.apply_inbox_queued(ev),
+            AgentEvent::InboxRemoved(ev) => self.apply_inbox_removed(&ev.id)?,
+            AgentEvent::AgentDeleted(_) | AgentEvent::TurnDetached(_) => return None,
         };
         self.seq = self.seq.max(seq);
         Some(mv)
+    }
+
+    fn apply_user_prompt(
+        &mut self,
+        ev: &crate::ride::std_agent::events::UserPromptEvent,
+        seq: u64,
+    ) -> RowMove {
+        if let Some(inbox_id) = &ev.inbox_id
+            && let Some(pos) = self.inbox.iter().position(|e| e.id == *inbox_id)
+        {
+            self.inbox.remove(pos);
+        }
+        self.recovery_count = 0;
+        self.recovery_window_at = None;
+        self.state = Some(Status::Answering);
+        self.push_record(
+            plain_record(
+                ev.id.clone(),
+                ev.created_at.clone(),
+                ev.prompt.clone(),
+                State::Done,
+                None,
+            ),
+            seq,
+        )
+    }
+
+    fn apply_assistant_finished(
+        &mut self,
+        ev: &crate::ride::std_agent::events::AssistantFinishedEvent,
+        seq: u64,
+    ) -> Option<RowMove> {
+        let at = self.place_of(&ev.id)?;
+        let rec = &mut self.records[at];
+        rec.prompt.content = ev.content.clone();
+        rec.state = State::Done;
+        if let Some(usage) = ev.usage {
+            rec.input_tokens = usage.input_tokens;
+            rec.output_tokens = usage.output_tokens;
+            rec.cache_read_tokens = usage.cache_read_tokens;
+            rec.cache_write_tokens = usage.cache_write_tokens;
+        }
+        if ev.thinking_started_at.is_some() {
+            rec.thinking_started_at = ev.thinking_started_at.clone();
+        }
+        if ev.thinking_ended_at.is_some() {
+            rec.thinking_ended_at = ev.thinking_ended_at.clone();
+        }
+        strip_record_images(rec);
+        self.record_seq[at] = seq;
+        if let Some(usage) = ev.usage {
+            self.add_spent(usage);
+        }
+        Some(RowMove::Rows {
+            listing: None,
+            changed: vec![self.owner_row(at)],
+        })
+    }
+
+    fn apply_tool_started(
+        &mut self,
+        ev: &crate::ride::std_agent::events::ToolStartedEvent,
+        seq: u64,
+    ) -> RowMove {
+        self.push_record(
+            plain_record(
+                ev.id.clone(),
+                ev.created_at.clone(),
+                CorePrompt {
+                    role: Role::ToolResult,
+                    content: vec![ContentBlock::ToolResult(ToolResult {
+                        tool_use_id: ev.call_id.clone(),
+                        name: ev.name.clone(),
+                        content: Vec::new(),
+                        is_error: false,
+                        started_at: Some(ev.created_at.clone()),
+                        ended_at: None,
+                    })],
+                    extra_json: None,
+                },
+                State::Writing,
+                None,
+            ),
+            seq,
+        )
+    }
+
+    fn apply_tool_finished(
+        &mut self,
+        ev: &crate::ride::std_agent::events::ToolFinishedEvent,
+        seq: u64,
+    ) -> Option<RowMove> {
+        let at = self.place_of(&ev.id)?;
+        let started_at = match self.records[at].prompt.content.first() {
+            Some(ContentBlock::ToolResult(kept)) => kept.started_at.clone(),
+            _ => Some(self.records[at].created_at.clone()),
+        };
+        let rec = &mut self.records[at];
+        rec.prompt = CorePrompt {
+            role: Role::ToolResult,
+            content: vec![ContentBlock::ToolResult(ToolResult {
+                tool_use_id: ev.call_id.clone(),
+                name: ev.name.clone(),
+                content: ev.content.clone(),
+                is_error: ev.is_error,
+                started_at,
+                ended_at: Some(ev.ended_at.clone()),
+            })],
+            extra_json: None,
+        };
+        rec.state = State::Done;
+        strip_record_images(rec);
+        self.record_seq[at] = seq;
+        Some(RowMove::Rows {
+            listing: None,
+            changed: vec![self.owner_row(at)],
+        })
+    }
+
+    fn apply_compacted(
+        &mut self,
+        ev: &crate::ride::std_agent::events::CompactedEvent,
+        seq: u64,
+    ) -> RowMove {
+        let mut extra = Map::new();
+        extra.insert("kind".into(), Value::String("compaction".into()));
+        if let Some(id) = &ev.kept_from {
+            extra.insert("kept_from".into(), Value::String(id.clone()));
+        }
+        self.push_record(
+            plain_record(
+                ev.id.clone(),
+                ev.created_at.clone(),
+                CorePrompt {
+                    role: Role::User,
+                    content: ev.content.clone(),
+                    extra_json: Some(Value::Object(extra).to_string()),
+                },
+                State::Done,
+                ev.usage,
+            ),
+            seq,
+        )
+    }
+
+    fn apply_notice(&mut self, ev: &NoticeAppendedEvent, seq: u64) -> RowMove {
+        let extra = serde_json::json!({
+            "kind": "notice",
+            "notice": ev.kind,
+        });
+        let content = ev
+            .message
+            .clone()
+            .into_iter()
+            .map(ContentBlock::Text)
+            .collect();
+        self.push_record(
+            plain_record(
+                ev.id.clone(),
+                ev.created_at.clone(),
+                CorePrompt {
+                    role: Role::System,
+                    content,
+                    extra_json: Some(extra.to_string()),
+                },
+                State::Done,
+                None,
+            ),
+            seq,
+        )
+    }
+
+    fn apply_record_cut(&mut self, ev: &RecordCutEvent, seq: u64) -> Option<RowMove> {
+        let at = self.place_of(&ev.id)?;
+        let rec = &mut self.records[at];
+        if let Some(content) = &ev.content {
+            rec.prompt.content = content.clone();
+        }
+        if rec.thinking_started_at.is_some() && rec.thinking_ended_at.is_none() {
+            rec.thinking_ended_at = Some(ev.ended_at.clone());
+        }
+        rec.state = State::Cut;
+        strip_record_images(rec);
+        self.record_seq[at] = seq;
+        Some(RowMove::Rows {
+            listing: None,
+            changed: vec![self.owner_row(at)],
+        })
+    }
+
+    fn apply_status_changed(&mut self, status: &Status) -> Option<RowMove> {
+        let next = match status {
+            Status::Failed(_) => Status::Interrupted,
+            other => other.clone(),
+        };
+        if self.state.as_ref() == Some(&next) {
+            return None;
+        }
+        self.state = Some(next);
+        Some(RowMove::Rows {
+            listing: None,
+            changed: Vec::new(),
+        })
+    }
+
+    fn apply_config_changed(
+        &mut self,
+        ev: &crate::ride::std_agent::events::ConfigChangedEvent,
+    ) -> Option<RowMove> {
+        if ev.model.is_some() && self.config.model == ev.model && self.config.effort == ev.effort {
+            return None;
+        }
+        self.config.model = ev.model.clone();
+        self.config.effort = ev.effort.clone();
+        Some(RowMove::Rows {
+            listing: None,
+            changed: Vec::new(),
+        })
+    }
+
+    fn apply_inbox_queued(
+        &mut self,
+        ev: &crate::ride::std_agent::events::InboxQueuedEvent,
+    ) -> RowMove {
+        let mut entry = ev.entry.clone();
+        strip_blocks(&mut entry.content);
+        if !entry.notification {
+            self.recovery_count = 0;
+            self.recovery_window_at = None;
+        }
+        self.inbox.push(entry);
+        RowMove::Rows {
+            listing: None,
+            changed: Vec::new(),
+        }
+    }
+
+    fn apply_inbox_removed(&mut self, id: &str) -> Option<RowMove> {
+        let pos = self.inbox.iter().position(|e| e.id == id)?;
+        self.inbox.remove(pos);
+        Some(RowMove::Rows {
+            listing: None,
+            changed: Vec::new(),
+        })
     }
 
     fn apply_draft_delta(&mut self, delta: &PromptDelta, seq: u64) -> Option<RowMove> {
@@ -344,7 +625,7 @@ impl ConversationData {
             .records
             .iter()
             .rposition(|r| r.state == State::Writing && is_visible_row(r))?;
-        let blocks = record_blocks_mut(&mut self.records[at])?;
+        let blocks = &mut self.records[at].prompt.content;
         match delta {
             PromptDelta::Text(more) => match blocks.last_mut() {
                 Some(ContentBlock::Text(text)) => text.push_str(more),
@@ -385,7 +666,7 @@ impl ConversationData {
                     Some(ContentBlock::ToolResult(tr)) if tr.tool_use_id == call_id
                 )
         })?;
-        let blocks = record_blocks_mut(&mut self.records[at])?;
+        let blocks = &mut self.records[at].prompt.content;
         let Some(ContentBlock::ToolResult(tr)) = blocks.first_mut() else {
             return None;
         };
@@ -512,22 +793,42 @@ impl ConversationData {
     }
 }
 
-pub fn is_visible_row(record: &Record) -> bool {
-    !matches!(&record.prompt, Prompt::Provider(p) if p.role == Role::ToolResult)
+fn empty_prompt(role: Role) -> CorePrompt {
+    CorePrompt {
+        role,
+        content: Vec::new(),
+        extra_json: None,
+    }
 }
 
-fn record_blocks_mut(record: &mut Record) -> Option<&mut Vec<ContentBlock>> {
-    match &mut record.prompt {
-        Prompt::Provider(p) => Some(&mut p.content),
-        Prompt::Compaction(c) => Some(&mut c.content),
-        Prompt::Notice(_) => None,
+fn plain_record(
+    id: String,
+    created_at: String,
+    prompt: CorePrompt,
+    state: State,
+    usage: Option<Usage>,
+) -> Record {
+    Record {
+        id,
+        parent_id: None,
+        created_at,
+        prompt,
+        input_tokens: usage.and_then(|u| u.input_tokens),
+        output_tokens: usage.and_then(|u| u.output_tokens),
+        cache_read_tokens: usage.and_then(|u| u.cache_read_tokens),
+        cache_write_tokens: usage.and_then(|u| u.cache_write_tokens),
+        state,
+        thinking_started_at: None,
+        thinking_ended_at: None,
     }
+}
+
+pub fn is_visible_row(record: &Record) -> bool {
+    record.prompt.role != Role::ToolResult
 }
 
 fn strip_record_images(record: &mut Record) {
-    if let Some(blocks) = record_blocks_mut(record) {
-        strip_blocks(blocks);
-    }
+    strip_blocks(&mut record.prompt.content);
 }
 
 fn strip_blocks(blocks: &mut Vec<ContentBlock>) {
@@ -580,14 +881,11 @@ impl Conversation {
         f(&mut guard)
     }
 
-    /// Daemon-side projection: assigns `parent_id`, mutates state, and
+    /// Daemon-side projection: mutates state, and
     /// broadcasts `(seq, event)` under the lock so subscribers preserve order.
-    pub fn project(&self, mut event: AgentEvent) -> Option<(u64, RowMove, bool)> {
+    pub fn project(&self, event: AgentEvent) -> Option<(u64, RowMove, bool)> {
         let streaming = matches!(event, AgentEvent::DraftDelta(_) | AgentEvent::ToolOutput(_));
         let mut guard = self.data.lock().unwrap_or_else(|e| e.into_inner());
-        if let AgentEvent::EntryAppended(ev) = &mut event {
-            ev.entry.parent_id = guard.last_id();
-        }
         let mv = guard.apply_event(&event, None)?;
         let seq = guard.seq;
         let _ = self.events.send((seq, event));
@@ -613,53 +911,31 @@ impl Conversation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_persist::types::{
-        Compaction, DraftDeltaEvent, InboxQueuedEvent, InboxRemovedEvent, RecordEvent,
-        StatusChangedEvent, ToolOutputEvent,
+    use crate::ride::std_agent::events::{
+        AssistantFinishedEvent, AssistantStartedEvent, CompactedEvent, DraftDeltaEvent,
+        InboxQueuedEvent, InboxRemovedEvent, StatusChangedEvent, ToolFinishedEvent,
+        ToolOutputEvent, ToolStartedEvent, UserPromptEvent,
     };
-    use crate::ride::std_provider::types::{
-        Base64Image, Prompt as CorePrompt, Thinking, ToolCall, ToolResult,
-    };
-
-    fn provider_record(id: &str, role: Role, state: State, content: Vec<ContentBlock>) -> Record {
-        Record {
-            id: id.to_string(),
-            parent_id: None,
-            created_at: "2026-01-01T00:00:00Z".to_string(),
-            prompt: Prompt::Provider(CorePrompt {
-                role,
-                content,
-                extra_json: None,
-            }),
-            input_tokens: None,
-            output_tokens: None,
-            cache_read_tokens: None,
-            cache_write_tokens: None,
-            state,
-            thinking_started_at: None,
-            thinking_ended_at: None,
-        }
-    }
+    use crate::ride::std_provider::types::{Thinking, ToolCall};
 
     #[test]
-    fn append_rewrite_and_streaming_deltas_converge() {
+    fn user_and_assistant_domain_events_converge_across_stream() {
         let server = Conversation::new(ConversationData::new());
         let client = Conversation::new(ConversationData::new());
         let snap = server.read(|d| d.clone());
         assert_eq!(client.apply_snapshot(snap), RowMove::Whole);
-
-        let user = provider_record(
-            "u1",
-            Role::User,
-            State::Done,
-            vec![ContentBlock::Text("hi".into())],
-        );
-        let assistant = provider_record("a1", Role::Assistant, State::Writing, Vec::new());
         let mut rx = server.subscribe();
 
-        let mv_u = server.project(AgentEvent::EntryAppended(RecordEvent {
+        let mv_u = server.project(AgentEvent::UserPrompt(UserPromptEvent {
             agent_id: "a".into(),
-            entry: user,
+            id: "u1".into(),
+            prompt: CorePrompt {
+                role: Role::User,
+                content: vec![ContentBlock::Text("hi".into())],
+                extra_json: None,
+            },
+            created_at: "2026-01-01T00:00:00Z".into(),
+            inbox_id: None,
         }));
         assert!(matches!(
             mv_u,
@@ -673,9 +949,10 @@ mod tests {
             ))
         ));
 
-        let mv_a = server.project(AgentEvent::EntryAppended(RecordEvent {
+        let mv_a = server.project(AgentEvent::AssistantStarted(AssistantStartedEvent {
             agent_id: "a".into(),
-            entry: assistant,
+            id: "a1".into(),
+            created_at: "2026-01-01T00:00:01Z".into(),
         }));
         assert!(matches!(
             mv_a,
@@ -689,38 +966,40 @@ mod tests {
             ))
         ));
 
+        let thought = Thinking {
+            text: "let me ".into(),
+            signature: Some("sig".into()),
+        };
         server.project(AgentEvent::DraftDelta(DraftDeltaEvent {
             agent_id: "a".into(),
-            delta: PromptDelta::Thinking(Thinking {
-                text: "let me ".into(),
-                signature: Some("sig".into()),
+            delta: PromptDelta::Thinking(thought.clone()),
+        }));
+        server.project(AgentEvent::DraftDelta(DraftDeltaEvent {
+            agent_id: "a".into(),
+            delta: PromptDelta::Text("hello".into()),
+        }));
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "ls".into(),
+            input_json: "{}".into(),
+            display: None,
+        };
+        server.project(AgentEvent::AssistantFinished(AssistantFinishedEvent {
+            agent_id: "a".into(),
+            id: "a1".into(),
+            content: vec![
+                ContentBlock::Thinking(thought),
+                ContentBlock::Text("hello".into()),
+                ContentBlock::ToolCall(call),
+            ],
+            usage: Some(Usage {
+                input_tokens: None,
+                output_tokens: Some(42),
+                cache_read_tokens: None,
+                cache_write_tokens: None,
             }),
-        }));
-        server.project(AgentEvent::DraftDelta(DraftDeltaEvent {
-            agent_id: "a".into(),
-            delta: PromptDelta::Text("hel".into()),
-        }));
-        server.project(AgentEvent::DraftDelta(DraftDeltaEvent {
-            agent_id: "a".into(),
-            delta: PromptDelta::Text("lo".into()),
-        }));
-        server.project(AgentEvent::DraftDelta(DraftDeltaEvent {
-            agent_id: "a".into(),
-            delta: PromptDelta::ToolCallStop(ToolCall {
-                id: "c1".into(),
-                name: "ls".into(),
-                input_json: "{}".into(),
-                display: None,
-            }),
-        }));
-
-        let mut settled = server.read(|d| d.record_at(1).unwrap());
-        settled.state = State::Done;
-        settled.output_tokens = Some(42);
-        settled.parent_id = None;
-        server.project(AgentEvent::EntryRewritten(RecordEvent {
-            agent_id: "a".into(),
-            entry: settled,
+            thinking_started_at: None,
+            thinking_ended_at: None,
         }));
 
         while let Ok((seq, ev)) = rx.try_recv() {
@@ -741,49 +1020,18 @@ mod tests {
     #[test]
     fn concurrent_tool_outputs_and_row_move_ownership() {
         let conv = Conversation::new(ConversationData::new());
-        let call = provider_record(
-            "call",
-            Role::Assistant,
-            State::Done,
-            vec![ContentBlock::Text("running".into())],
-        );
-        let tr1 = provider_record(
-            "r1",
-            Role::ToolResult,
-            State::Writing,
-            vec![ContentBlock::ToolResult(ToolResult {
-                tool_use_id: "c1".into(),
-                name: "sh".into(),
-                content: vec![ToolResultBlock::Image(ImageSource::Base64(Base64Image {
-                    media_type: "image/png".into(),
-                    data: "xxx".into(),
-                }))],
-                is_error: false,
-                started_at: None,
-                ended_at: None,
-            })],
-        );
-        let tr2 = provider_record(
-            "r2",
-            Role::ToolResult,
-            State::Writing,
-            vec![ContentBlock::ToolResult(ToolResult {
-                tool_use_id: "c2".into(),
-                name: "sh".into(),
-                content: Vec::new(),
-                is_error: false,
-                started_at: None,
-                ended_at: None,
-            })],
-        );
-        conv.project(AgentEvent::EntryAppended(RecordEvent {
+        conv.project(AgentEvent::AssistantStarted(AssistantStartedEvent {
             agent_id: "a".into(),
-            entry: call,
+            id: "call".into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
         }));
         let (_, mv1, _) = conv
-            .project(AgentEvent::EntryAppended(RecordEvent {
+            .project(AgentEvent::ToolStarted(ToolStartedEvent {
                 agent_id: "a".into(),
-                entry: tr1,
+                id: "r1".into(),
+                call_id: "c1".into(),
+                name: "sh".into(),
+                created_at: "2026-01-01T00:00:01Z".into(),
             }))
             .unwrap();
         assert_eq!(
@@ -793,12 +1041,14 @@ mod tests {
                 changed: vec![0, 1]
             }
         );
-        conv.project(AgentEvent::EntryAppended(RecordEvent {
+        conv.project(AgentEvent::ToolStarted(ToolStartedEvent {
             agent_id: "a".into(),
-            entry: tr2,
+            id: "r2".into(),
+            call_id: "c2".into(),
+            name: "sh".into(),
+            created_at: "2026-01-01T00:00:02Z".into(),
         }));
 
-        // Both concurrent results receive chunks cleanly.
         let (_, out1, _) = conv
             .project(AgentEvent::ToolOutput(ToolOutputEvent {
                 agent_id: "a".into(),
@@ -825,60 +1075,70 @@ mod tests {
             let ContentBlock::ToolResult(r1) = &results[0].content()[0] else {
                 panic!("expected tool result");
             };
-            // Inline base64 image was stripped; output text landed.
             assert_eq!(r1.content, vec![ToolResultBlock::Text("out1".into())]);
             let ContentBlock::ToolResult(r2) = &results[1].content()[0] else {
                 panic!("expected tool result");
             };
             assert_eq!(r2.content, vec![ToolResultBlock::Text("out2".into())]);
         });
+
+        // Finishing preserves `started_at` from `ToolStarted`.
+        conv.project(AgentEvent::ToolFinished(ToolFinishedEvent {
+            agent_id: "a".into(),
+            id: "r1".into(),
+            call_id: "c1".into(),
+            name: "sh".into(),
+            content: vec![ToolResultBlock::Text("done".into())],
+            is_error: false,
+            ended_at: "2026-01-01T00:00:05Z".into(),
+        }));
+        conv.read(|d| {
+            let ContentBlock::ToolResult(r1) = &d.records[1].prompt.content[0] else {
+                panic!("expected tool result");
+            };
+            assert_eq!(r1.started_at.as_deref(), Some("2026-01-01T00:00:01Z"));
+            assert_eq!(r1.ended_at.as_deref(), Some("2026-01-01T00:00:05Z"));
+        });
     }
 
     #[test]
-    fn context_entries_respect_settled_compaction_and_patch_round_trip() {
+    fn context_messages_respect_settled_compaction_and_patch_round_trip() {
         let server = Conversation::new(ConversationData::new());
         let client = Conversation::new(ConversationData::new());
         client.apply_snapshot(server.read(|d| d.clone()));
         let (base_epoch, base_seq) = server.read(|d| (d.epoch.clone(), d.seq));
 
         for id in ["r1", "r2", "r3"] {
-            server.project(AgentEvent::EntryAppended(RecordEvent {
+            server.project(AgentEvent::UserPrompt(UserPromptEvent {
                 agent_id: "a".into(),
-                entry: provider_record(
-                    id,
-                    Role::User,
-                    State::Done,
-                    vec![ContentBlock::Text(id.into())],
-                ),
+                id: id.into(),
+                prompt: CorePrompt {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text(id.into())],
+                    extra_json: None,
+                },
+                created_at: "2026-01-01T00:00:00Z".into(),
+                inbox_id: None,
             }));
         }
-        server.project(AgentEvent::EntryAppended(RecordEvent {
+        server.project(AgentEvent::Compacted(CompactedEvent {
             agent_id: "a".into(),
-            entry: Record {
-                id: "sum".into(),
-                parent_id: None,
-                created_at: "2026-01-01T00:00:00Z".into(),
-                prompt: Prompt::Compaction(Compaction {
-                    content: vec![ContentBlock::Text("summary".into())],
-                    kept_from: Some("r3".into()),
-                }),
-                input_tokens: None,
-                output_tokens: None,
-                cache_read_tokens: None,
-                cache_write_tokens: None,
-                state: State::Done,
-                thinking_started_at: None,
-                thinking_ended_at: None,
-            },
+            id: "sum".into(),
+            content: vec![ContentBlock::Text("summary".into())],
+            kept_from: Some("r3".into()),
+            usage: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
         }));
-        server.project(AgentEvent::EntryAppended(RecordEvent {
+        server.project(AgentEvent::UserPrompt(UserPromptEvent {
             agent_id: "a".into(),
-            entry: provider_record(
-                "r4",
-                Role::User,
-                State::Done,
-                vec![ContentBlock::Text("r4".into())],
-            ),
+            id: "r4".into(),
+            prompt: CorePrompt {
+                role: Role::User,
+                content: vec![ContentBlock::Text("r4".into())],
+                extra_json: None,
+            },
+            created_at: "2026-01-01T00:00:00Z".into(),
+            inbox_id: None,
         }));
         server.project(AgentEvent::StatusChanged(StatusChangedEvent {
             agent_id: "a".into(),
@@ -912,7 +1172,7 @@ mod tests {
                 assert_eq!(s.records, c.records);
                 assert_eq!(s.state, c.state);
                 assert_eq!(s.inbox, c.inbox);
-                let ids: Vec<_> = c.context_entries().into_iter().map(|r| r.id).collect();
+                let ids: Vec<_> = c.context_messages().into_iter().map(|m| m.id).collect();
                 assert_eq!(ids, vec!["sum", "r3", "r4"]);
             });
         });

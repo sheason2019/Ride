@@ -175,7 +175,7 @@ pub(crate) fn failed(agent_id: &str, failure: Failure) {
 mod tests {
     use super::*;
     use crate::conversation::Conversation;
-    use crate::ride::std_persist::types::StatusChangedEvent;
+    use crate::ride::std_agent::events::StatusChangedEvent;
     use crate::types::Status;
     use uuid::Uuid;
 

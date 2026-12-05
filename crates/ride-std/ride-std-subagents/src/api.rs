@@ -4,9 +4,9 @@ use crate::ride::kernel::ride_network_host::{self, Context};
 use crate::ride::std_agent::api::{
     AgentView, ApiReply, ApiRequest, ApiResponse, CreateRequest, GetRequest, PostRequest,
 };
+use crate::ride::std_agent::events::Status as WireStatus;
 use crate::ride::std_persist::types::{
-    PageRead, RecordByIdRead, RecordEntry, SearchRead, ServerRead, ServerReply, ServerRequest,
-    ServerResponse, Status as WireStatus,
+    PageRead, RecordByIdRead, RecordEntry, SearchRead, ServerReply, ServerRequest, ServerResponse,
 };
 use crate::ride::std_provider::types::ContentBlock;
 use serde::Serialize;
@@ -16,7 +16,6 @@ use uuid::Uuid;
 
 const AGENT_API: &str = "ride-std::agent::api";
 const PERSIST_SERVER: &str = "ride-std::persist::server";
-pub(crate) const SUB_AGENT_FINISH: &str = "ride-std::subagents::finish";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -123,7 +122,6 @@ pub(crate) async fn post(
     content: Vec<ContentBlock>,
     extra: serde_json::Map<String, serde_json::Value>,
     notification: bool,
-    watch_sink: Option<&str>,
 ) -> Result<String, String> {
     let extra_json = if extra.is_empty() {
         None
@@ -135,13 +133,19 @@ pub(crate) async fn post(
         content,
         extra_json,
         notification,
-        watch_sink: watch_sink.map(str::to_string),
     }))
     .await?
     {
         ApiReply::ItemId(id) => Ok(id),
         _ => Err("the agent answered post with something else".into()),
     }
+}
+
+pub(crate) async fn last_answer(agent_id: &str) -> Option<String> {
+    call_persist(&ServerRequest::LastAnswer(agent_id.to_string()))
+        .await
+        .ok()
+        .and_then(|reply| reply.text)
 }
 
 pub(crate) async fn descendants(agent_id: &str) -> Result<Vec<Descendant>, String> {
@@ -207,22 +211,20 @@ pub(crate) async fn history_page(
     before: Option<Uuid>,
     limit: u32,
 ) -> Result<Vec<RecordEntry>, String> {
-    let reply = call_persist(&ServerRequest::Read(ServerRead::Page(PageRead {
+    let reply = call_persist(&ServerRequest::Page(PageRead {
         agent_id: agent_id.to_string(),
         before: before.map(|id| id.to_string()),
         limit,
-    })))
+    }))
     .await?;
     Ok(reply.records.unwrap_or_default())
 }
 
 pub(crate) async fn history_record(agent_id: &str, record_id: Uuid) -> Result<RecordEntry, String> {
-    let reply = call_persist(&ServerRequest::Read(ServerRead::RecordById(
-        RecordByIdRead {
-            agent_id: agent_id.to_string(),
-            id: record_id.to_string(),
-        },
-    )))
+    let reply = call_persist(&ServerRequest::RecordById(RecordByIdRead {
+        agent_id: agent_id.to_string(),
+        id: record_id.to_string(),
+    }))
     .await?;
     reply.entry.ok_or_else(|| "record not found".to_string())
 }
@@ -232,11 +234,11 @@ pub(crate) async fn search_history(
     query: &str,
     limit: u32,
 ) -> Result<Vec<RecordEntry>, String> {
-    let reply = call_persist(&ServerRequest::Read(ServerRead::Search(SearchRead {
+    let reply = call_persist(&ServerRequest::Search(SearchRead {
         agent_id: agent_id.to_string(),
         query: query.to_string(),
         limit,
-    })))
+    }))
     .await?;
     Ok(reply.records.unwrap_or_default())
 }

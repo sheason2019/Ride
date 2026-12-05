@@ -225,7 +225,7 @@ impl Persister {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_persist::types::StatusChangedEvent;
+    use crate::ride::std_agent::events::StatusChangedEvent;
 
     fn temp_home(label: &str) -> PathBuf {
         let dir =

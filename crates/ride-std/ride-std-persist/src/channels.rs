@@ -1,25 +1,33 @@
 //! The channels this module listens on, and the request/reply shapes that
 //! travel under them (defined in `wit/persist.wit`).
 
+pub use crate::ride::std_agent::events::{
+    AgentEvent, ContextMessage, NoticeAppendedEvent, OwedToolResultsEvent, RecordCutEvent,
+    RecoveryPromptEvent, StatusChangedEvent, ToolOutputEvent,
+};
 pub use crate::ride::std_persist::types::{
-    AgentEvent, ClientReply, ClientRequest, ClientResponse, HomeRequest, HomeResponse, MovedEvent,
-    PersistEvent, ServerRead, ServerReply, ServerRequest, ServerResponse, SyncFailedEvent,
+    AgentSummary, ClientReply, ClientRequest, ClientResponse, MovedEvent, PersistEvent,
+    RecoveryAction, ServerReply, ServerRequest, ServerResponse, SyncFailedEvent,
 };
 pub use crate::ride::std_workspace::ext::{ExtStateRequest, ExtStateResponse};
 
-/// Requests the workspace and agent make of the daemon-side documents.
+/// Requests the workspace, agent, and subagents make of the daemon-side documents.
 pub const SERVER_CHANNEL: &str = "ride-std::persist::server";
-/// Domain events emitted by `ride-std-agent` and projected into Loro here.
+/// Context resolution requests from `ride-std-agent`.
+pub const RESOLVE_CONTEXT_CHANNEL: &str = "ride-std::agent::resolve-context";
+/// Domain events emitted by `ride-std-agent` and projected into conversations here.
 pub const AGENT_EVENT_CHANNEL: &str = "ride-std::agent::event";
+/// Streamed tool output chunks from extension bundles, projected directly onto
+/// open running tool-result records.
+pub const TOOL_OUTPUT_CHANNEL: &str = "ride-std::ext::tool-output";
 /// Requests a client makes of its cached documents.
 pub const CLIENT_CHANNEL: &str = "ride-std::persist::client";
 /// Controlled extension state channel (owned by `ride-std-persist-server`).
 pub const CORE_EXT_STATE: &str = "ride-std::core::ext-state";
+/// Controlled agent operations channel (intercepts `ReadHistoryPage` here).
+pub const CORE_AGENT_OPS: &str = "ride-std::core::agent-ops";
 /// What a side is told when a document moved without it writing.
 pub const EVENT_CHANNEL: &str = "ride-std::persist::event";
-/// The reverse lookup the daemon side makes for an agent nobody opened yet:
-/// where that agent's files live. Answered by the agent module.
-pub const HOME_CHANNEL: &str = "ride-std::persist::agent-home";
 /// The conversation stream itself: what a client subscribes to and writes on.
 pub const AGENT_EVENTS: &str = "agent-events";
 /// The channel a frame goes out on: the host's socket transport writes it.
@@ -28,15 +36,24 @@ pub const EGRESS: &str = "egress";
 impl AgentEvent {
     pub fn agent_id(&self) -> &str {
         match self {
-            AgentEvent::EntryAppended(ev) | AgentEvent::EntryRewritten(ev) => &ev.agent_id,
+            AgentEvent::UserPrompt(ev) => &ev.agent_id,
+            AgentEvent::AssistantStarted(ev) => &ev.agent_id,
             AgentEvent::DraftDelta(ev) => &ev.agent_id,
-            AgentEvent::ToolOutput(ev) => &ev.agent_id,
             AgentEvent::ThinkingMarked(ev) => &ev.agent_id,
-            AgentEvent::DraftEnded(agent_id) | AgentEvent::RecoveryReset(agent_id) => agent_id,
+            AgentEvent::AssistantFinished(ev) => &ev.agent_id,
+            AgentEvent::ToolStarted(ev) => &ev.agent_id,
+            AgentEvent::ToolOutput(ev) => &ev.agent_id,
+            AgentEvent::ToolFinished(ev) => &ev.agent_id,
+            AgentEvent::Compacted(ev) => &ev.agent_id,
+            AgentEvent::NoticeAppended(ev) => &ev.agent_id,
+            AgentEvent::RecordCut(ev) => &ev.agent_id,
+            AgentEvent::OwedToolResults(ev) => &ev.agent_id,
+            AgentEvent::RecoveryPrompted(ev) => &ev.agent_id,
             AgentEvent::StatusChanged(ev) => &ev.agent_id,
             AgentEvent::ConfigChanged(ev) => &ev.agent_id,
             AgentEvent::InboxQueued(ev) => &ev.agent_id,
             AgentEvent::InboxRemoved(ev) => &ev.agent_id,
+            AgentEvent::AgentDeleted(agent_id) | AgentEvent::TurnDetached(agent_id) => agent_id,
         }
     }
 }
@@ -48,15 +65,14 @@ impl AgentEvent {
 impl Default for ServerReply {
     fn default() -> Self {
         Self {
+            agent_ids: None,
+            bootstrap: None,
+            context: None,
+            text: None,
+            summary: None,
             records: None,
             entry: None,
-            count: None,
-            at: None,
-            spent: None,
-            status: None,
-            inbox: None,
             path: None,
-            accepted: None,
         }
     }
 }
@@ -82,7 +98,8 @@ impl Default for ClientReply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_persist::types::{SearchRead, StatusChangedEvent};
+    use crate::ride::std_agent::events::StatusChangedEvent;
+    use crate::ride::std_persist::types::SearchRead;
     use crate::ride::std_workspace::ext::{ExtStateKey, ExtStateWrite};
     use crate::types::Status;
 
@@ -105,20 +122,20 @@ mod tests {
 
     #[test]
     fn a_search_read_round_trips_through_wit_variant() {
-        let request = ServerRequest::Read(ServerRead::Search(SearchRead {
+        let request = ServerRequest::Search(SearchRead {
             agent_id: "alice".into(),
             query: "needle".into(),
             limit: 7,
-        }));
+        });
         let text = serde_json::to_string(&request).expect("a request serializes");
         let read: ServerRequest = serde_json::from_str(&text).expect("a request reads back");
         assert!(matches!(
             read,
-            ServerRequest::Read(ServerRead::Search(SearchRead {
+            ServerRequest::Search(SearchRead {
                 agent_id,
                 query,
                 limit
-            })) if agent_id == "alice" && query == "needle" && limit == 7
+            }) if agent_id == "alice" && query == "needle" && limit == 7
         ));
     }
 
@@ -142,7 +159,7 @@ mod tests {
     #[test]
     fn server_and_client_responses_round_trip() {
         let ok = ServerResponse::Ok(ServerReply {
-            count: Some(42),
+            text: Some("hello".into()),
             ..Default::default()
         });
         let text = serde_json::to_string(&ok).unwrap();
