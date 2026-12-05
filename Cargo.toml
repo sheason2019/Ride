@@ -1,7 +1,6 @@
 [workspace]
 members = [
     "crates/ride-kernel",
-    "crates/ride-modules/ride-mod-persona",
     "crates/ride-modules/ride-mod-sources",
     "crates/ride-std/ride-std-agent",
     "crates/ride-std/ride-std-instructions",
@@ -11,6 +10,7 @@ members = [
     "crates/ride-std/ride-std-dispatch",
     "crates/ride-std/ride-std-persist",
     "crates/ride-std/ride-std-subagents",
+    "crates/ride-std/ride-std-persona",
     "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-flutter/rust",

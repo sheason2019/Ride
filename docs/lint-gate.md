@@ -24,8 +24,8 @@
 
 第 2 道覆盖的是**十个** wasm crate，不是一个：`ride-std-agent`、
 `ride-std-instructions`、`ride-std-provider`、`ride-std-workspace`、`ride-std-client`、
-`ride-std-dispatch`、`ride-std-persist`、`ride-std-subagents`、`ride-mod-persona`、`ride-mod-sources`。
-前八个 crate 由 `crates/ride-std/bundle.json` 声明为十个模块（派发与持久化的 server 与 client 各自是两个独立模块，共用一个 wasm）；`ride-mod-*` 是可选 bundle。
+`ride-std-dispatch`、`ride-std-persist`、`ride-std-subagents`、`ride-std-persona`、`ride-mod-sources`。
+前九个 crate 由 `crates/ride-std/bundle.json` 声明为十一个模块（派发与持久化的 server 与 client 各自是两个独立模块，共用一个 wasm）；`ride-mod-*` 是可选 bundle。
 它们都被 `default-members` 排除（只对 wasm32-wasip2 编译），所以 workspace 级的
 `cargo clippy` 看不到它们。
 
@@ -72,7 +72,7 @@
 
 ## 重复代码扫描覆盖哪些目录（第 3 道）
 
-`crates/ride-kernel/src`、十个 wasm crate 的 `src`（含 `ride-std-dispatch`、`ride-std-subagents`、`ride-mod-persona`、`ride-mod-sources`），加上 `crates/ride-ratatui/src`、
+`crates/ride-kernel/src`、十个 wasm crate 的 `src`（含 `ride-std-dispatch`、`ride-std-subagents`、`ride-std-persona`、`ride-mod-sources`），加上 `crates/ride-ratatui/src`、
 `crates/ride-cli/src`、`crates/ride-flutter/{lib,rust/src}`。
 `ride-std-core` 与 `ride-std-conversation` 均已删除，不再扫描。
 
@@ -446,7 +446,7 @@ sh .githooks/pre-commit
 cargo clippy --tests -- -D warnings
 for c in ride-std-agent ride-std-instructions ride-std-provider ride-std-workspace \
          ride-std-dispatch ride-std-client ride-std-persist ride-std-subagents \
-         ride-mod-persona ride-mod-sources; do
+         ride-std-persona ride-mod-sources; do
   cargo clippy -p "$c" --target wasm32-wasip2 --tests -- -D warnings
 done
 jscpd --min-tokens 100 --format rust,dart --baseline .jscpd-baseline.json \
@@ -463,12 +463,12 @@ cargo fmt
 
 `ride-kernel` 没有 `build.rs`（仓库里哪个 crate 都没有），运行时零内嵌 wasm：它从 `<home>/bundles/<name>/code/`
 扫描并挂载已启用的 bundle，所以 `cargo check -p ride-kernel --tests` 不依赖任何 wasm
-产物。构建 8 个 `ride-std` wasm 供集成测试或磁盘安装：
+产物。构建 9 个 `ride-std` wasm 供集成测试或磁盘安装：
 
 ```sh
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    -p ride-std-subagents --target wasm32-wasip2
+    -p ride-std-subagents -p ride-std-persona --target wasm32-wasip2
 cp crates/ride-std/bundle.json target/wasm32-wasip2/release/
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 ```

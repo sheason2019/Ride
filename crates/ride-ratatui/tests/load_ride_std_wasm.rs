@@ -566,6 +566,54 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
             subagents_manifest.listens
         );
     }
+    let persona_wasm_path = wasm_engine::engine_dir().join("ride_std_persona.wasm");
+    let persona_wasm_bytes = std::fs::read(&persona_wasm_path)
+        .expect("ride_std_persona.wasm beside the bundle.json RIDE_BUNDLE_DIR names");
+    let persona_module_manifest = bundle
+        .modules
+        .iter()
+        .find(|module| {
+            module.target == ride_kernel::ModuleTarget::Kernel && module.name == "ride-std-persona"
+        })
+        .expect("the kernel ride-std-persona module")
+        .clone();
+    let persona_perms =
+        bundle.module_permissions(&persona_module_manifest, &bundle.permissions.dangerous);
+    assert!(
+        persona_perms.dangerous.is_empty(),
+        "ride-std-persona requires zero dangerous permissions: {:?}",
+        persona_perms.dangerous
+    );
+    let persona_context = ride_kernel::BundleContext::new(
+        bundle.name.clone(),
+        ride_kernel::RidePaths::new(home.path()).bundle_sandbox(&bundle.name),
+        persona_perms,
+    );
+    let persona_module = runtime
+        .prepare_module(
+            persona_module_manifest,
+            persona_context,
+            &persona_wasm_bytes,
+        )
+        .expect("ride-kernel lifts and compiles ride_std_persona.wasm");
+    let persona_manifest = ride_kernel::BusModule::manifest(&persona_module);
+    assert_eq!(persona_manifest.name, "ride-std-persona");
+    assert_eq!(persona_manifest.phase, ride_kernel::ModulePhase::Extension);
+    for channel in [
+        "ride-std::ext::instruction",
+        "ride-std::ext::tool-catalog",
+        "ride-std::ext::tool-execute",
+        "ride-std::ext::http",
+    ] {
+        assert!(
+            persona_manifest
+                .listens
+                .iter()
+                .any(|route| route == channel),
+            "the persona module listens on {channel}: {:?}",
+            persona_manifest.listens
+        );
+    }
     let instructions_module_manifest = bundle
         .modules
         .iter()

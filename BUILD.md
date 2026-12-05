@@ -6,7 +6,7 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 
 标「**实测**」的在构建机上真跑过并附耗时/字节数；标「**未实测**」的只经代码审查。
 
-**引擎现在是 10 个模块、8 个 wasm，不是一个。** `crates/ride-std/bundle.json` 声明哪些模块（含派发的
+**引擎现在是 11 个模块、9 个 wasm，不是一个。** `crates/ride-std/bundle.json` 声明哪些模块（含派发的
 server 与 client 两个独立模块，共用一个 wasm）、各自哪个文件；下面所有命令都按那个声明来。
 
 ---
@@ -16,10 +16,10 @@ server 与 client 两个独立模块，共用一个 wasm）、各自哪个文件
 ```
 ① cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
        -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-       -p ride-std-subagents --target wasm32-wasip2
-        →  target/wasm32-wasip2/release/ride_std_{agent,instructions,provider,workspace,client,dispatch,persist,subagents}.wasm
+       -p ride-std-subagents -p ride-std-persona --target wasm32-wasip2
+        →  target/wasm32-wasip2/release/ride_std_{agent,instructions,provider,workspace,client,dispatch,persist,subagents,persona}.wasm
            开发/测试不安装：把 bundle.json 拷进同一个目录，RIDE_BUNDLE_DIR 指向它（§3）
-        ↓   把 bundle.json + 8 个 wasm 安装到目标 home 的 bundles/ride-std/
+        ↓   把 bundle.json + 9 个 wasm 安装到目标 home 的 bundles/ride-std/
 ② cargo build -p ride-cli          →  target/<profile>/ride      TUI
    flutter build apk               →  app-*-<profile>.apk         手机端
 ```
@@ -54,7 +54,7 @@ shell 首次启动时也会把打包好的 bundle 预置进去。
 ```sh
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    -p ride-std-subagents --target wasm32-wasip2
+    -p ride-std-subagents -p ride-std-persona --target wasm32-wasip2
 cp crates/ride-std/bundle.json target/wasm32-wasip2/release/
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 #   增量 11.57s（原先五个 crate 都已编过一遍后）→ 七个文件，字节数见 §7
@@ -85,7 +85,7 @@ export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 # ① 九个模块、七个 wasm（一条命令，七个 -p；顺序无关，cargo 自己排）
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    -p ride-std-subagents --target wasm32-wasip2
+    -p ride-std-subagents -p ride-std-persona --target wasm32-wasip2
 #   冷 ~40s / 增量 11.57s（原先五个）→ target/wasm32-wasip2/release/ 下七个 .wasm（§7 有字节数）
 cp crates/ride-std/bundle.json target/wasm32-wasip2/release/
 
@@ -111,7 +111,7 @@ flutter build apk --release --target-platform android-arm64,android-arm --split-
 ```bash
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    -p ride-std-subagents --target wasm32-wasip2
+    -p ride-std-subagents -p ride-std-persona --target wasm32-wasip2
 cp crates/ride-std/bundle.json target/wasm32-wasip2/release/
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 cargo build --release -p ride-cli
@@ -138,7 +138,7 @@ macOS 特有陷阱（**均实测**）：
 # ① 九个模块、七个 wasm
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider `
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist `
-    -p ride-std-subagents --target wasm32-wasip2
+    -p ride-std-subagents -p ride-std-persona --target wasm32-wasip2
 Copy-Item crates\ride-std\bundle.json target\wasm32-wasip2\release\
 
 # ② TUI（产物名是 ride.exe）
@@ -203,15 +203,14 @@ done
 走 `crates/ride-ratatui/tests` 下的端到端测试，由内核当宿主；那些测试用的是 TUI
 自己的引擎客户端。
 
-其中调用了住在可选 bundle 里的工具的测试（sources、persona 的工具），会把自己
+其中调用了住在可选 bundle 里的工具的测试（`sources`），会把自己
 用到的 bundle 装进测试用的 home（`crates/ride-ratatui/tests/common/bundles.rs`），wasm 取自
-`RIDE_BUNDLE_DIR`。`instructions`、子 agent 的四个工具、以及 `bash` 与文件工具（`ride-std-dispatch`
+`RIDE_BUNDLE_DIR`。`instructions`、`persona`、子 agent 的四个工具、以及 `bash` 与文件工具（`ride-std-dispatch`
 的 server 与 client 两个模块，连 `machines` 列表）都属于 ride-std bundle 自己，不需要装 bundle。
-所以第 ① 步的七个之外，下面这些 bundle 也要编进同一个目录：
+所以第 ① 步的 9 个之外，下面这个可选 bundle 也按需编进同一个目录：
 
 ```sh
-cargo build --release -p ride-mod-sources \
-    -p ride-mod-persona --target wasm32-wasip2
+cargo build --release -p ride-mod-sources --target wasm32-wasip2
 ```
 
 **实测**（macOS arm64，在 ① 之后逐个编）：sources 6s，其余各 2s 左右。

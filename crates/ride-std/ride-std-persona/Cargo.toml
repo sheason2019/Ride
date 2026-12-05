@@ -1,10 +1,10 @@
 [package]
-name = "ride-mod-persona"
+name = "ride-std-persona"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Official optional bundle: an agent's self-design and public profile."
+description = "Standard ride-std extension module: an agent's self-design and public profile."
 
 [lib]
 crate-type = ["cdylib"]

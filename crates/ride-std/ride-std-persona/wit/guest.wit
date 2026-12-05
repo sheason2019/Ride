@@ -1,4 +1,4 @@
-package ride:mod-persona@0.1.0;
+package ride:std-persona@0.1.0;
 
 /// The persona extension: an agent's self-design and public profile. It holds
 /// no state itself — persona text lives in the conversation's `extensions`

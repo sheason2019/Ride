@@ -20,7 +20,7 @@ use serde::Deserialize;
 
 wit_bindgen::generate!({
     path: "wit",
-    world: "ride:mod-persona/persona-guest@0.1.0",
+    world: "ride:std-persona/persona-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
@@ -36,8 +36,8 @@ pub struct PersonaState {
     pub updated_at: String,
 }
 
-/// The `GET /api/agents/<id>/self` answer: the public profile and the persona,
-/// in the exact snake_case shape the client's `agent-self` record parses.
+/// The `GET /agents/<id>/self` answer: the public profile and the persona,
+/// served on `ride-std::ext::http` (`module = "persona"`).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AgentSelf {
     pub agent_id: String,
@@ -57,7 +57,7 @@ impl exports::ride::kernel::ride_network_guest::Guest for PersonaComponent {
             "ride-std::ext::tool-catalog" => catalog(ctx).await,
             "ride-std::ext::tool-execute" => execute(ctx).await,
             "ride-std::ext::http" => http(ctx).await,
-            other => Err(format!("ride-mod-persona does not listen on `{other}`")),
+            other => Err(format!("ride-std-persona does not listen on `{other}`")),
         }
     }
 }
