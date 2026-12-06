@@ -264,7 +264,7 @@ fn answer_parts(
                 parts.push(ChatPart::Tool(part));
                 parts.extend(result_media(result, sizes, kinds));
             }
-            ContentBlock::ToolResult(_) | ContentBlock::Image(_) => {}
+            ContentBlock::ToolResult(_) | ContentBlock::Image(_) | ContentBlock::Info(_) => {}
         }
     }
     parts
@@ -456,7 +456,8 @@ fn sender(record: &Record) -> Option<(SenderView, bool)> {
     let sent_at = extra
         .get("time")
         .and_then(Value::as_str)
-        .map(str::to_string);
+        .map(str::to_string)
+        .or_else(|| (!record.created_at.is_empty()).then(|| record.created_at.clone()));
     Some((SenderView { label, sent_at }, reported))
 }
 
@@ -476,6 +477,7 @@ pub(crate) fn media_paths(records: &[Record]) -> Vec<String> {
                             ToolResultBlock::Image(source) => {
                                 collect_image_path(source, &mut paths)
                             }
+                            ToolResultBlock::Info(_) => {}
                         }
                     }
                 }
@@ -631,5 +633,101 @@ mod tests {
                 .as_deref()
                 .is_some_and(|s| s.contains("\"command\""))
         );
+    }
+
+    #[test]
+    fn info_blocks_never_leak_into_view_rows_or_drafts() {
+        let user_content = vec![
+            ContentBlock::Info("[time: 2026-12-06T05:30:00Z]".into()),
+            ContentBlock::Info("[machine: m1@host:/repo]".into()),
+            ContentBlock::Info("[source: user]".into()),
+            ContentBlock::Text("actual user text".into()),
+        ];
+        assert_eq!(draft_of(&user_content).text, "actual user text");
+
+        let user_rec = Record {
+            id: "u1".into(),
+            parent_id: None,
+            created_at: Utc::now().to_rfc3339(),
+            prompt: CorePrompt {
+                role: CoreRole::User,
+                content: user_content,
+                extra_json: None,
+            },
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            state: State::Done,
+            thinking_started_at: None,
+            thinking_ended_at: None,
+        };
+        let user_view = row(
+            &user_rec,
+            &HashMap::new(),
+            0,
+            1,
+            &HashMap::new(),
+            &HashMap::new(),
+        );
+        assert_eq!(
+            user_view.parts,
+            vec![ChatPart::Content(ContentPart {
+                text: "actual user text".into(),
+                image_sizes: Vec::new(),
+            })]
+        );
+
+        let tool_res = ToolResult {
+            tool_use_id: "c1".into(),
+            name: "bash".into(),
+            content: vec![
+                ToolResultBlock::Info(
+                    "[time: started=2026-12-06T05:30:00Z ended=2026-12-06T05:30:01Z elapsed=1000ms]"
+                        .into(),
+                ),
+                ToolResultBlock::Text(
+                    r#"{"exit_code":0,"stdout":"ok\n","stderr":""}"#.into(),
+                ),
+            ],
+            is_error: false,
+            started_at: Some("2026-12-06T05:30:00Z".into()),
+            ended_at: Some("2026-12-06T05:30:01Z".into()),
+        };
+        let asst_rec = Record {
+            id: "a1".into(),
+            parent_id: None,
+            created_at: Utc::now().to_rfc3339(),
+            prompt: CorePrompt {
+                role: CoreRole::Assistant,
+                content: vec![
+                    ContentBlock::Info("internal annotation".into()),
+                    ContentBlock::ToolCall(crate::ride::std_provider::types::ToolCall {
+                        id: "c1".into(),
+                        name: "bash".into(),
+                        input_json: r#"{"command":"echo ok"}"#.into(),
+                        display: None,
+                    }),
+                ],
+                extra_json: None,
+            },
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            state: State::Done,
+            thinking_started_at: None,
+            thinking_ended_at: None,
+        };
+        let mut ans = HashMap::new();
+        ans.insert("c1".to_string(), &tool_res);
+        let asst_view = row(&asst_rec, &ans, 1, 2, &HashMap::new(), &HashMap::new());
+        assert_eq!(asst_view.parts.len(), 1);
+        let ChatPart::Tool(part) = &asst_view.parts[0] else {
+            panic!("expected Tool part");
+        };
+        assert_eq!(part.output.as_deref(), Some("ok"));
+        assert_eq!(part.exit_code, Some(0));
+        assert_eq!(part.elapsed_ms, Some(1000));
     }
 }

@@ -349,16 +349,39 @@ async fn deliver(
         "source".into(),
         Value::String(format!("{name}:{who_label}")),
     );
-    extra.insert("conversation".into(), Value::String(conversation.clone()));
-    if let Some(tips) = tips {
-        extra.insert("tips".into(), Value::String(tips.to_string()));
+    let mut content = content;
+    let mut tags = vec![format!("[source: {name}:{who_label}]")];
+    if !conversation.is_empty() {
+        tags.push(format!("[conversation: {conversation}]"));
     }
+    if let Some(tips) = tips {
+        tags.push(format!("[tips: {tips}]"));
+    }
+    let mut explicit_time = None;
     if let Some(Value::Object(object)) = params.get("extra") {
         for (key, value) in object {
-            if key != "source" {
-                extra.insert(key.clone(), value.clone());
+            if key == "source" {
+                continue;
+            }
+            if key == "time" {
+                if let Some(ts) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    extra.insert("time".into(), Value::String(ts.to_string()));
+                    explicit_time = Some(ts.to_string());
+                }
+                continue;
+            }
+            let rendered = match value {
+                Value::String(s) => s.trim().to_string(),
+                other => other.to_string(),
+            };
+            if !rendered.is_empty() {
+                tags.push(format!("[{key}: {rendered}]"));
             }
         }
+    }
+    content.insert(0, ContentBlock::Info(tags.join(" ")));
+    if let Some(ts) = explicit_time {
+        content.insert(0, ContentBlock::Info(format!("[time: {ts}]")));
     }
     for subscriber in subscribers {
         let Some(item) = crate::post_to_agent(PostRequest {

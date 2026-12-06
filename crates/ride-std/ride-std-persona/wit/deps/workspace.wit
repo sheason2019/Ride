@@ -9,7 +9,7 @@ package ride:std-workspace@0.1.0;
 /// `*-response` record the answer fills in, so no record has to spell out which
 /// of its fields belong to the question and which to the answer.
 interface ext {
-    use ride:std-provider/types@0.1.0.{prompt, tool-spec};
+    use ride:std-provider/types@0.1.0.{content-block, prompt, tool-spec};
 
     /// One paragraph of the system prompt. `priority` says where it stands
     /// among the others, ties going by `id`: 0-9 who the agent is, 10-19 who
@@ -79,14 +79,16 @@ interface ext {
         facts: list<string>,
     }
 
-    /// The hook that lets a bundle supply extra prompt context.
-    record prompt-extra-request {
+    /// Write-time ingress hook: lets extensions attach LLM-facing `info` blocks
+    /// to an incoming message before persistence.
+    record prompt-ingest-request {
         agent-id: string,
-        entry-id: string,
+        content: list<content-block>,
+        notification: bool,
     }
 
-    record prompt-extra-response {
-        extra-json: option<string>,
+    record prompt-ingest-response {
+        content: list<content-block>,
     }
 
     /// The hook that lets a bundle reject parts of a config before it lands.

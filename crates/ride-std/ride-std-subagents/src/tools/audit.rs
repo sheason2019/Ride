@@ -178,7 +178,7 @@ fn said(record: &RecordEntry) -> String {
                     .iter()
                     .filter_map(|item| match item {
                         ToolResultBlock::Text(text) => Some(text.as_str()),
-                        ToolResultBlock::Image(_) => None,
+                        ToolResultBlock::Image(_) | ToolResultBlock::Info(_) => None,
                     })
                     .collect::<Vec<_>>()
                     .join("\n"),

@@ -242,7 +242,7 @@
         "ride:kernel/ride-module-guest@0.1.0"
       ],
       "listens": [
-        "ride-std::ext::prompt-extra",
+        "ride-std::ext::prompt-ingest",
         "dispatch"
       ]
     },
@@ -315,6 +315,26 @@
         "ride-std::ext::config-reloaded",
         "ride-std::ext::instruction",
         "ride-std::agent::event"
+      ]
+    },
+    {
+      "name": "ride-std-time",
+      "target": "kernel",
+      "wasm": "ride_std_time.wasm",
+      "phase": "intercept",
+      "permissions": {
+        "dangerous": []
+      },
+      "emits": [
+        "ride:kernel/ride-network-host@0.1.0"
+      ],
+      "accepts": [
+        "ride:kernel/ride-network-guest@0.1.0",
+        "ride:kernel/ride-module-guest@0.1.0"
+      ],
+      "listens": [
+        "ride-std::ext::prompt-ingest",
+        "ride-std::ext::tool-execute"
       ]
     }
   ],

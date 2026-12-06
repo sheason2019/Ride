@@ -40,7 +40,10 @@ async fn completions(
         .flatten()
         .filter(|m| m["role"] == "tool")
         .filter_map(|m| m["content"].as_str())
-        .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
+        .filter_map(|raw| {
+            let body = raw.find('{').map_or(raw, |at| &raw[at..]);
+            serde_json::from_str::<Value>(body).ok()
+        })
         .find(|v| v.get("machines").is_some())
         .and_then(|listed| {
             // The daemon's own machine is the one working from the process's

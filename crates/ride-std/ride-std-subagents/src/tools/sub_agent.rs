@@ -72,12 +72,14 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
     };
 
     let mut extra = serde_json::Map::new();
-    extra.insert(
-        "source".into(),
-        Value::String(format!("agent:{owner_name}")),
-    );
+    let source = format!("agent:{owner_name}");
+    extra.insert("source".into(), Value::String(source.clone()));
     extra.insert("kind".into(), Value::String("task".into()));
-    let item = api::post(&child_id, vec![ContentBlock::Text(prompt)], extra, false).await?;
+    let content = vec![
+        ContentBlock::Info(format!("[source: {source}] [kind: task]")),
+        ContentBlock::Text(prompt),
+    ];
+    let item = api::post(&child_id, content, extra, false).await?;
     crate::watch_task(&child_id, &item).await;
 
     Ok(json!({

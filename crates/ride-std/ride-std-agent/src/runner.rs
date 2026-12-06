@@ -1,9 +1,7 @@
-//! Pure multi-round turn loop over `ride-network`, plus prompt preparation and
-//! deterministic `#[info(...)]` rendering.
+//! Pure multi-round turn loop over `ride-network` and prompt preparation.
 
 use super::cancel::CancelReason;
 use super::compact::{self, CompactRequest, Fold};
-use crate::Extra;
 use crate::ride::std_agent::events::{
     AgentEvent, AssistantFinishedEvent, AssistantStartedEvent, CompactedEvent, DraftDeltaEvent,
     ThinkingMarkedEvent, ToolFinishedEvent, ToolStartedEvent,
@@ -47,30 +45,6 @@ impl From<compact::Stopped> for RunOutcome {
     }
 }
 
-pub(crate) fn render_info_lines(prompts: &mut [Prompt]) -> bool {
-    let mut rendered = false;
-    for prompt in prompts.iter_mut() {
-        if prompt.role == Role::System {
-            continue;
-        }
-        let extra = prompt.extra();
-        if extra.is_empty()
-            || extra.get("kind").and_then(serde_json::Value::as_str) == Some("compaction")
-        {
-            continue;
-        }
-        let Ok(json_text) = serde_json::to_string(&extra) else {
-            continue;
-        };
-        prompt
-            .content
-            .insert(0, ContentBlock::Text(format!("#[info({json_text})]")));
-        prompt.set_extra(&Extra::new());
-        rendered = true;
-    }
-    rendered
-}
-
 pub(crate) async fn prepare_prompts(
     prompts: Vec<Prompt>,
     agent_id: &str,
@@ -85,7 +59,6 @@ pub(crate) async fn prepare_prompts(
         }
         out.push(prompt);
     }
-    render_info_lines(&mut out);
     crate::bus::resolve_media(agent_id, out, vision).await
 }
 
@@ -309,21 +282,22 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
         }
 
         let mut starts = Vec::with_capacity(calls.len());
-        let mut tool_record_ids = Vec::with_capacity(calls.len());
+        let mut tool_records = Vec::with_capacity(calls.len());
         for call in calls {
             if let Some(reason) = super::cancel::stopping(cancel) {
                 return stopped(reason);
             }
             let record_id = Uuid::now_v7().to_string();
+            let started_at = crate::now_rfc3339();
             crate::bus::emit_event(&AgentEvent::ToolStarted(ToolStartedEvent {
                 agent_id: agent_id.clone(),
                 id: record_id.clone(),
                 call_id: call.id.clone(),
                 name: call.name.clone(),
-                created_at: crate::now_rfc3339(),
+                created_at: started_at.clone(),
             }))
             .await;
-            tool_record_ids.push(record_id);
+            tool_records.push((record_id, started_at));
             starts.push(call);
         }
 
@@ -344,20 +318,24 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
         };
 
         let mut results = Vec::with_capacity(completed.len());
-        for (result, record_id) in completed.into_iter().zip(tool_record_ids.iter()) {
+        let first_id = tool_records.first().map(|(id, _)| id.clone());
+        for (mut result, (record_id, started_at)) in completed.into_iter().zip(tool_records) {
+            let ended_at = crate::now_rfc3339();
             crate::bus::emit_event(&AgentEvent::ToolFinished(ToolFinishedEvent {
                 agent_id: agent_id.clone(),
-                id: record_id.clone(),
+                id: record_id,
                 call_id: result.tool_use_id.clone(),
                 name: result.name.clone(),
                 content: result.content.clone(),
                 is_error: result.is_error,
-                ended_at: crate::now_rfc3339(),
+                ended_at: ended_at.clone(),
             }))
             .await;
+            result.started_at = Some(started_at);
+            result.ended_at = Some(ended_at);
             results.push(ContentBlock::ToolResult(result));
         }
-        if let Some(first_id) = tool_record_ids.into_iter().next() {
+        if let Some(first_id) = first_id {
             ids.push(first_id);
         }
 
@@ -433,13 +411,10 @@ fn thinking_change(delta: &PromptDelta, started: &mut bool, ended: &mut bool) ->
 
 #[cfg(test)]
 mod tests {
-    use super::{ThinkingChange, is_context_overflow, render_info_lines, thinking_change};
-    use crate::Extra;
+    use super::{ThinkingChange, is_context_overflow, thinking_change};
     use crate::ride::std_provider::types::{
-        ContentBlock, FinishReason, Prompt, PromptDelta, Role, Thinking, ToolCall, ToolCallStart,
-        Usage,
+        FinishReason, PromptDelta, Thinking, ToolCall, ToolCallStart, Usage,
     };
-    use serde_json::json;
 
     fn thinking_delta() -> PromptDelta {
         PromptDelta::Thinking(Thinking {
@@ -563,36 +538,5 @@ mod tests {
                 ThinkingChange::None,
             ]
         );
-    }
-
-    #[test]
-    fn render_info_lines_prepends_deterministic_json_and_clears_extra() {
-        let mut extra = Extra::new();
-        extra.insert("time".into(), json!("2026-01-01T00:00:00Z"));
-        extra.insert("source".into(), json!("user"));
-        let mut p = Prompt::new(Role::User, vec![ContentBlock::Text("hello".into())]);
-        p.set_extra(&extra);
-        let mut prompts = vec![p];
-        assert!(render_info_lines(&mut prompts));
-        assert_eq!(
-            prompts[0].content.first(),
-            Some(&ContentBlock::Text(
-                r#"#[info({"source":"user","time":"2026-01-01T00:00:00Z"})]"#.into()
-            ))
-        );
-        assert!(prompts[0].extra().is_empty());
-        assert!(!render_info_lines(&mut prompts));
-    }
-
-    #[test]
-    fn render_info_lines_skips_system_and_compaction() {
-        let mut extra = Extra::new();
-        extra.insert("kind".into(), json!("compaction"));
-        let mut p1 = Prompt::new(Role::System, vec![ContentBlock::Text("sys".into())]);
-        p1.set_extra(&extra);
-        let mut p2 = Prompt::new(Role::User, vec![ContentBlock::Text("sum".into())]);
-        p2.set_extra(&extra);
-        let mut prompts = vec![p1, p2];
-        assert!(!render_info_lines(&mut prompts));
     }
 }

@@ -3312,7 +3312,6 @@ name = "ride-std-dispatch"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "chrono",
  "futures",
  "glob",
  "regex",
@@ -3392,6 +3391,16 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+ "wit-bindgen 0.64.0",
+]
+
+[[package]]
+name = "ride-std-time"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
  "wit-bindgen 0.64.0",
 ]
 

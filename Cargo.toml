@@ -12,6 +12,7 @@ members = [
     "crates/ride-std/ride-std-subagents",
     "crates/ride-std/ride-std-persona",
     "crates/ride-std/ride-std-sources",
+    "crates/ride-std/ride-std-time",
     "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-flutter/rust",

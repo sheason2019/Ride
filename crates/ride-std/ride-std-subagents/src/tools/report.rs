@@ -48,11 +48,15 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
         .name
         .clone();
     let mut extra = serde_json::Map::new();
-    extra.insert("source".into(), Value::String(format!("agent:{name}")));
+    let source = format!("agent:{name}");
+    extra.insert("source".into(), Value::String(source.clone()));
     extra.insert("kind".into(), Value::String("report".into()));
     api::post(
         &top,
-        vec![ContentBlock::Text(text.to_string())],
+        vec![
+            ContentBlock::Info(format!("[source: {source}] [kind: report]")),
+            ContentBlock::Text(text.to_string()),
+        ],
         extra,
         true,
     )

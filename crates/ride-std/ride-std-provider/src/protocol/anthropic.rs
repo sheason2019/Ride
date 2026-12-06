@@ -55,7 +55,7 @@ impl<'a> Request<'a> {
             .iter()
             .filter(|p| p.role == Role::System)
             .flat_map(|p| &p.content)
-            .filter(|b| matches!(b, ContentBlock::Text { .. }))
+            .filter(|b| matches!(b, ContentBlock::Text(_) | ContentBlock::Info(_)))
             .filter_map(Block::from_content)
             .collect();
 
@@ -170,7 +170,7 @@ impl<'a> Block<'a> {
     /// The block a result block is sent as (results hold only text and images).
     fn from_result(block: &'a ToolResultBlock) -> Option<Self> {
         let kind = match block {
-            ToolResultBlock::Text(text) => Kind::Text { text },
+            ToolResultBlock::Text(text) | ToolResultBlock::Info(text) => Kind::Text { text },
             ToolResultBlock::Image(source) => Kind::Image {
                 source: source.into(),
             },
@@ -185,7 +185,7 @@ impl<'a> Block<'a> {
     /// none: the API takes thinking back only under the signature it issued.
     fn from_content(block: &'a ContentBlock) -> Option<Self> {
         let kind = match block {
-            ContentBlock::Text(text) => Kind::Text { text },
+            ContentBlock::Text(text) | ContentBlock::Info(text) => Kind::Text { text },
             ContentBlock::Image(source) => Kind::Image {
                 source: source.into(),
             },

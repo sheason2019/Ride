@@ -228,10 +228,15 @@ fn collect_dispatch_facts(
         if extra.get("kind").and_then(Value::as_str) == Some("compaction") {
             continue;
         }
-        if let Some(machine) = extra.get("machine").and_then(Value::as_str) {
-            push_recent(&mut machines, machine, MACHINE_URLS_MAX);
-        }
         for block in &prompt.content {
+            if let ContentBlock::Info(text) = block
+                && let Some(machine) = text
+                    .strip_prefix("[machine: ")
+                    .and_then(|rest| rest.strip_suffix(']'))
+            {
+                push_recent(&mut machines, machine, MACHINE_URLS_MAX);
+                continue;
+            }
             let ContentBlock::ToolCall(call) = block else {
                 continue;
             };
@@ -336,8 +341,11 @@ mod tests {
         let entries = vec![
             Prompt {
                 role: Role::User,
-                content: vec![ContentBlock::Text("hi".into())],
-                extra_json: Some(serde_json::json!({ "machine": "m1@x:/a" }).to_string()),
+                content: vec![
+                    ContentBlock::Info("[machine: m1@x:/a]".into()),
+                    ContentBlock::Text("hi".into()),
+                ],
+                extra_json: None,
             },
             Prompt {
                 role: Role::Assistant,

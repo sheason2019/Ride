@@ -232,7 +232,7 @@ async fn chat_completions(
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["role"] == "tool")
+        .filter(|m| matches!(m["role"].as_str(), Some("user" | "tool")))
         .filter_map(|m| m["content"].as_str().map(str::to_string))
         .collect();
     llm.seen.lock().unwrap().extend(tool_texts);
@@ -243,7 +243,10 @@ async fn chat_completions(
         .flatten()
         .filter(|m| m["role"] == "tool")
         .filter_map(|m| m["content"].as_str())
-        .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
+        .filter_map(|raw| {
+            let body = raw.find('{').map_or(raw, |at| &raw[at..]);
+            serde_json::from_str::<Value>(body).ok()
+        })
         .find(|v| v.get("machines").is_some())
         .and_then(|listed| {
             // The daemon's own machine is the one working from the process's
@@ -624,6 +627,24 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
             "ride-std::ext::tool-execute",
         ],
     );
+    let time_manifest = check_kernel_module(
+        &runtime,
+        &bundle,
+        home.path(),
+        "ride-std-time",
+        ride_kernel::ModulePhase::Intercept,
+        &[
+            "ride-std::ext::prompt-ingest",
+            "ride-std::ext::tool-execute",
+        ],
+    );
+    assert!(
+        bundle
+            .module_permissions(&time_manifest, &bundle.permissions.dangerous)
+            .dangerous
+            .is_empty(),
+        "ride-std-time requires zero dangerous permissions"
+    );
 
     // 2. Spin up a local mock OpenAI SSE server. `PWD` is the workspace the
     //    tools run in: without the host fix, wasi-libc aliases the preopen
@@ -843,6 +864,15 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     }
 
     let seen = llm.seen.lock().unwrap();
+    assert!(
+        seen.iter()
+            .any(|text| text.contains("[time: ") && text.contains("run tools")),
+        "the model saw write-time user prompt timestamps from ride-std-time: {seen:?}"
+    );
+    assert!(
+        seen.iter().any(|text| text.contains("[time: started=")),
+        "the model saw write-time tool result timestamps from ride-std-time: {seen:?}"
+    );
     assert!(
         seen.iter().any(|text| text.contains("wasm-std-bash-ok")),
         "the bash tool ran in the workspace: {seen:?}"

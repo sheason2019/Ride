@@ -1,0 +1,12 @@
+package ride:std-time@0.1.0;
+
+/// Time annotation extension: stamps write-time `[time: ...]` `info` blocks
+/// onto incoming prompts (`ride-std::ext::prompt-ingest`) and tool results
+/// (`ride-std::ext::tool-execute`). Zero dangerous permissions.
+world time-guest {
+    import ride:std-provider/types@0.1.0;
+    import ride:std-workspace/ext@0.1.0;
+    import ride:kernel/ride-network-host@0.1.0;
+    export ride:kernel/ride-network-guest@0.1.0;
+    export ride:kernel/ride-module-guest@0.1.0;
+}

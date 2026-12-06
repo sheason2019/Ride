@@ -27,7 +27,6 @@ use crate::exports::ride::std_client::view::{
     SlashAnswer, StartAgentRequest, WatchEvent,
 };
 use crate::protocol::config::{RideConfig, RideConfigPatch};
-use crate::protocol::types_ext::Extra;
 use crate::protocol::wire::Failure;
 use crate::ride::std_provider::types::{ApiType, ContentBlock, Effort, ImageSource};
 use crate::view::slash::{self, catalog};
@@ -460,8 +459,8 @@ async fn send_chat(
 }
 
 /// Sends `content` to the conversation as this client's turn: the pictures it
-/// carries are kept as files first, and the entry's metadata is offered to the
-/// bus so a listener may fill in who sent it.
+/// carries are kept as files first, and the incoming message is offered to the
+/// bus on `ride-std::ext::prompt-ingest` so extensions may enrich it.
 async fn chat(
     client: &DaemonClient,
     agent_id: &str,
@@ -475,42 +474,44 @@ async fn chat(
             *source = kept;
         }
     }
-    let extra = enriched(agent_id, &uuid::Uuid::new_v4().to_string()).await;
+    let content = ingested(agent_id, content).await;
     client
         .agents
-        .send_message(agent_id, &content, &extra)
+        .send_message(agent_id, &content)
         .await
         .map_err(from_api_err)?;
     Ok(())
 }
 
-/// The metadata an entry carries, as the bus fills it in: the machine module
-/// there names the source, this machine's URL and the time. Going out through
-/// the chain is what lets a listener see and patch the request.
-async fn enriched(agent_id: &str, entry_id: &str) -> Extra {
-    let request = crate::ride::std_workspace::ext::PromptExtraRequest {
+/// Offers the outgoing client turn to `ride-std::ext::prompt-ingest` so client
+/// extensions (such as `ride-std-dispatch-client`) can attach `info` blocks before sending.
+async fn ingested(agent_id: &str, content: Vec<ContentBlock>) -> Vec<ContentBlock> {
+    let request = crate::ride::std_workspace::ext::PromptIngestRequest {
         agent_id: agent_id.to_string(),
-        entry_id: entry_id.to_string(),
+        content: content.clone(),
+        notification: false,
     };
     let Ok(request_bytes) = serde_json::to_vec(&request) else {
-        return Extra::new();
+        return content;
     };
     let ctx = crate::ride::kernel::ride_network_host::Context::new();
     ctx.set_value("request", &request_bytes);
     ctx.set_value("optional", b"1".as_slice());
-    if crate::ride::kernel::ride_network_host::emit("ride-std::ext::prompt-extra".to_string(), &ctx)
-        .await
-        .is_err()
+    if crate::ride::kernel::ride_network_host::emit(
+        "ride-std::ext::prompt-ingest".to_string(),
+        &ctx,
+    )
+    .await
+    .is_err()
     {
-        return Extra::new();
+        return content;
     }
     ctx.get_value("response")
         .and_then(|raw| {
-            serde_json::from_slice::<crate::ride::std_workspace::ext::PromptExtraResponse>(&raw)
+            serde_json::from_slice::<crate::ride::std_workspace::ext::PromptIngestResponse>(&raw)
                 .ok()
         })
-        .and_then(|enriched| serde_json::from_str(&enriched.extra_json.unwrap_or_default()).ok())
-        .unwrap_or_default()
+        .map_or(content, |enriched| enriched.content)
 }
 
 /// Stage any inline `data:` attachments into `agent_id`'s media store; reject raw paths

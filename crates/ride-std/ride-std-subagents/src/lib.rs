@@ -177,12 +177,19 @@ async fn post_finish(agent_id: &str, status: &Status) {
     };
     let line = tools::ended_line(status, answer.as_deref(), &view.meta.name);
     let mut extra = serde_json::Map::new();
-    extra.insert(
-        "source".into(),
-        serde_json::Value::String(format!("agent:{}", view.meta.name)),
-    );
+    let source = format!("agent:{}", view.meta.name);
+    extra.insert("source".into(), serde_json::Value::String(source.clone()));
     extra.insert("kind".into(), serde_json::Value::String("report".into()));
-    let _ = api::post(parent, vec![ContentBlock::Text(line)], extra, true).await;
+    let _ = api::post(
+        parent,
+        vec![
+            ContentBlock::Info(format!("[source: {source}] [kind: report]")),
+            ContentBlock::Text(line),
+        ],
+        extra,
+        true,
+    )
+    .await;
 }
 
 const SUB_AGENTS_MAX: usize = 10;

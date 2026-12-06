@@ -62,7 +62,7 @@ impl exports::ride::kernel::ride_network_guest::Guest for DispatchComponent {
                 server::fail_owed(&peer(), "the machine left");
                 Ok(())
             }
-            "ride-std::ext::prompt-extra" => client::prompt_extra(ctx).await,
+            "ride-std::ext::prompt-ingest" => client::prompt_ingest(ctx).await,
             wire::CHANNEL => server::serve(&peer(), ctx).await,
             other => Err(format!("ride-std-dispatch does not listen on `{other}`")),
         }

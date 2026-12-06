@@ -37,7 +37,7 @@ pub(crate) fn estimate_text_tokens(text: &str) -> u64 {
 
 fn estimate_block_tokens(block: &ContentBlock) -> u64 {
     match block {
-        ContentBlock::Text(text) => estimate_text_tokens(text),
+        ContentBlock::Text(text) | ContentBlock::Info(text) => estimate_text_tokens(text),
         ContentBlock::Thinking(thinking) => {
             estimate_text_tokens(&thinking.text)
                 + thinking
@@ -57,7 +57,9 @@ fn estimate_block_tokens(block: &ContentBlock) -> u64 {
                     .content
                     .iter()
                     .map(|item| match item {
-                        ToolResultBlock::Text(text) => estimate_text_tokens(text),
+                        ToolResultBlock::Text(text) | ToolResultBlock::Info(text) => {
+                            estimate_text_tokens(text)
+                        }
                         ToolResultBlock::Image(_) => IMAGE_ESTIMATE_TOKENS,
                     })
                     .sum::<u64>()
@@ -67,13 +69,11 @@ fn estimate_block_tokens(block: &ContentBlock) -> u64 {
 }
 
 fn estimate_prompt_tokens(prompt: &Prompt) -> u64 {
-    let extra_tokens = prompt.extra_json.as_deref().map_or(0, estimate_text_tokens);
     prompt
         .content
         .iter()
         .map(estimate_block_tokens)
         .sum::<u64>()
-        + extra_tokens
         + 4
 }
 

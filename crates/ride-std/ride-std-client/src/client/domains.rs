@@ -6,7 +6,6 @@ use crate::client::cache::Cache;
 use crate::client::session::{LiveStream, Session};
 use crate::protocol::config::{RideConfig, RideConfigPatch, SettingsFile};
 use crate::protocol::persist::InboxEntry;
-use crate::protocol::types_ext::Extra;
 use crate::protocol::wire::{content_path, decode_bytes, encode_bytes};
 use crate::ride::std_agent::api::{
     ApiReply, ApiRequest, CreateRequest, FieldPatch, GetRequest, MediaReadRequest,
@@ -114,18 +113,12 @@ impl Agents {
         &self,
         agent_id: &str,
         content: &[ContentBlock],
-        extra: &Extra,
     ) -> Result<(), ApiError> {
-        let extra_json = if extra.is_empty() {
-            None
-        } else {
-            Some(serde_json::to_string(extra)?)
-        };
         self.session
             .agent_call(ApiRequest::Post(PostRequest {
                 id: agent_id.to_string(),
                 content: content.to_vec(),
-                extra_json,
+                extra_json: None,
                 notification: false,
             }))
             .await?;

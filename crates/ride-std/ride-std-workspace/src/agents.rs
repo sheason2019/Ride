@@ -17,7 +17,7 @@ use crate::store::{
     unknown_agent,
 };
 use chrono::{DateTime, Utc};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
@@ -483,15 +483,13 @@ impl Agents {
         self: &Arc<Self>,
         id: &str,
         content: Vec<ContentBlock>,
-        mut extra: Map<String, Value>,
+        extra: Map<String, Value>,
         notification: bool,
     ) -> Result<Uuid, RideError> {
         let decoded = media::check_images(&content).map_err(|usage| RideError::Usage { usage })?;
         self.open_agent(id, false).await?;
         let content = self.media.externalize_decoded(id, content, decoded).await;
-        if !notification {
-            normalize_ingest_extra(&mut extra, now_rfc3339());
-        }
+        let content = crate::ext_host::prompt_ingest(id, content, notification).await;
         let item_id = Uuid::now_v7();
         let item_str = item_id.to_string();
         let entry = InboxEntry {
@@ -701,9 +699,4 @@ fn recovery_delay_ms() -> u64 {
         .ok()
         .and_then(|text| text.trim().parse().ok())
         .unwrap_or(RECOVERY_DELAY_MS)
-}
-
-fn normalize_ingest_extra(extra: &mut Map<String, Value>, time: String) {
-    extra.entry("source").or_insert_with(|| json!("unknown"));
-    extra.entry("time").or_insert(Value::String(time));
 }

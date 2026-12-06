@@ -200,15 +200,31 @@ fn truncate(text: &str, max: usize) -> String {
     format!("{}…", text.chars().take(max).collect::<String>())
 }
 
-/// The text blocks of a content list, concatenated.
+/// Joins text and `info` chunks, inserting a newline boundary whenever an `info`
+/// annotation precedes or follows another non-empty chunk.
+pub(super) fn join_annotated<'a>(items: impl Iterator<Item = (bool, &'a str)>) -> String {
+    let mut out = String::new();
+    let mut prev_was_info = false;
+    for (is_info, chunk) in items {
+        if chunk.is_empty() {
+            continue;
+        }
+        if !out.is_empty() && (prev_was_info || is_info) && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(chunk);
+        prev_was_info = is_info;
+    }
+    out
+}
+
+/// The text and info blocks of a content list, separated clearly at info boundaries.
 fn text(blocks: &[ContentBlock]) -> String {
-    blocks
-        .iter()
-        .filter_map(|b| match b {
-            ContentBlock::Text(text) => Some(text.as_str()),
-            _ => None,
-        })
-        .collect()
+    join_annotated(blocks.iter().filter_map(|b| match b {
+        ContentBlock::Info(text) => Some((true, text.as_str())),
+        ContentBlock::Text(text) => Some((false, text.as_str())),
+        _ => None,
+    }))
 }
 
 /// An image as OpenAI takes it: its URL, or its data as a data URL.
@@ -516,6 +532,60 @@ mod tool_choice_tests {
                     "{api_type:?} must not name a choice"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn info_blocks_serialize_with_newline_boundaries_across_all_protocols() {
+        use crate::ride::std_provider::types::{ToolResult, ToolResultBlock};
+        let prompts = vec![
+            Prompt::new(
+                Role::User,
+                vec![
+                    ContentBlock::Info("[time: 2026-12-06T05:30:00Z]".into()),
+                    ContentBlock::Text("hello".into()),
+                ],
+            ),
+            Prompt::new(
+                Role::Assistant,
+                vec![ContentBlock::ToolCall(ToolCall {
+                    id: "c1".into(),
+                    name: "read".into(),
+                    input_json: r#"{"path":"a"}"#.into(),
+                    display: None,
+                })],
+            ),
+            Prompt::new(
+                Role::ToolResult,
+                vec![ContentBlock::ToolResult(ToolResult {
+                    tool_use_id: "c1".into(),
+                    name: "read".into(),
+                    content: vec![
+                        ToolResultBlock::Info(
+                            "[time: started=2026-12-06T05:30:00Z ended=2026-12-06T05:30:01Z elapsed=1000ms]"
+                                .into(),
+                        ),
+                        ToolResultBlock::Text("file body".into()),
+                    ],
+                    is_error: false,
+                    started_at: None,
+                    ended_at: None,
+                })],
+            ),
+        ];
+        for api_type in ApiType::ALL {
+            let (_, _, raw) = protocol(api_type).http_spec(&model(), "s", &prompts, &[], false);
+            assert!(
+                raw.contains("[time: 2026-12-06T05:30:00Z]\\nhello")
+                    || raw.contains("[time: 2026-12-06T05:30:00Z]"),
+                "{api_type:?}: {raw}"
+            );
+            assert!(
+                raw.contains("[time: started=2026-12-06T05:30:00Z ended=2026-12-06T05:30:01Z elapsed=1000ms]\\nfile body")
+                    || raw.contains("[time: started=2026-12-06T05:30:00Z ended=2026-12-06T05:30:01Z elapsed=1000ms]"),
+                "{api_type:?}: {raw}"
+            );
+            assert!(raw.contains("file body"), "{api_type:?}: {raw}");
         }
     }
 }

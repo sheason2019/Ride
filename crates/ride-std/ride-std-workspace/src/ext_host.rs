@@ -2,9 +2,10 @@
 //! `http`) and the controlled config API (`ride-std::core::ext-config`).
 
 use crate::ride::kernel::ride_network_host::Context;
+use crate::ride::std_provider::types::ContentBlock;
 use crate::ride::std_workspace::ext::{
     ConfigValidateRequest, ConfigValidateResponse, ExtConfigRequest, ExtConfigResponse,
-    ExtHttpRequest, ExtHttpResponse,
+    ExtHttpRequest, ExtHttpResponse, PromptIngestRequest, PromptIngestResponse,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -28,6 +29,28 @@ where
             .map_err(|e| e.to_string()),
         None => Ok(None),
     }
+}
+
+/// Offer an incoming prompt to kernel-side extensions (`ride-std-time`, etc.)
+/// before it is queued/persisted so `info` annotations are frozen at write time.
+pub async fn prompt_ingest(
+    agent_id: &str,
+    content: Vec<ContentBlock>,
+    notification: bool,
+) -> Vec<ContentBlock> {
+    let request = PromptIngestRequest {
+        agent_id: agent_id.to_string(),
+        content: content.clone(),
+        notification,
+    };
+    emit_optional::<PromptIngestRequest, PromptIngestResponse>(
+        "ride-std::ext::prompt-ingest",
+        &request,
+    )
+    .await
+    .ok()
+    .flatten()
+    .map_or(content, |response| response.content)
 }
 
 /// Let config-owning extensions validate `config.extensions` before saving.

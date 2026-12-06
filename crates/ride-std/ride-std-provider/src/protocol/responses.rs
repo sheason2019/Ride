@@ -183,20 +183,23 @@ enum Content<'a> {
 
 impl<'a> From<&'a [ToolResultBlock]> for Content<'a> {
     fn from(blocks: &'a [ToolResultBlock]) -> Self {
-        if blocks.iter().all(|b| matches!(b, ToolResultBlock::Text(_))) {
-            let joined = blocks
-                .iter()
-                .filter_map(|b| match b {
-                    ToolResultBlock::Text(text) => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<String>();
+        if blocks
+            .iter()
+            .all(|b| matches!(b, ToolResultBlock::Text(_) | ToolResultBlock::Info(_)))
+        {
+            let joined = super::join_annotated(blocks.iter().filter_map(|b| match b {
+                ToolResultBlock::Info(text) => Some((true, text.as_str())),
+                ToolResultBlock::Text(text) => Some((false, text.as_str())),
+                ToolResultBlock::Image(_) => None,
+            }));
             return Content::Text(joined);
         }
         let parts = blocks
             .iter()
             .map(|block| match block {
-                ToolResultBlock::Text(text) => Part::InputText { text },
+                ToolResultBlock::Text(text) | ToolResultBlock::Info(text) => {
+                    Part::InputText { text }
+                }
                 ToolResultBlock::Image(source) => Part::InputImage {
                     image_url: image_url(source),
                 },
@@ -210,14 +213,16 @@ impl<'a> From<&'a [ContentBlock]> for Content<'a> {
     fn from(blocks: &'a [ContentBlock]) -> Self {
         if blocks
             .iter()
-            .all(|b| matches!(b, ContentBlock::Text { .. }))
+            .all(|b| matches!(b, ContentBlock::Text(_) | ContentBlock::Info(_)))
         {
             return Content::Text(text(blocks));
         }
         let parts = blocks
             .iter()
             .filter_map(|block| match block {
-                ContentBlock::Text(text) => Some(Part::InputText { text }),
+                ContentBlock::Text(text) | ContentBlock::Info(text) => {
+                    Some(Part::InputText { text })
+                }
                 ContentBlock::Image(source) => Some(Part::InputImage {
                     image_url: image_url(source),
                 }),

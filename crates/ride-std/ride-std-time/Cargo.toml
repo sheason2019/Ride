@@ -1,0 +1,19 @@
+[package]
+name = "ride-std-time"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Zero-permission ride-std extension module: stamps write-time timestamps onto incoming prompts and tool results."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+chrono = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wit-bindgen = { version = "0.64", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
+
+[lints]
+workspace = true

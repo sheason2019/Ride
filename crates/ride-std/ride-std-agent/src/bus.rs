@@ -415,6 +415,7 @@ pub(crate) async fn call_tool(
             .filter_map(|block| match block {
                 ContentBlock::Text(text) => Some(ToolResultBlock::Text(text)),
                 ContentBlock::Image(source) => Some(ToolResultBlock::Image(source)),
+                ContentBlock::Info(info) => Some(ToolResultBlock::Info(info)),
                 _ => None,
             })
             .collect(),

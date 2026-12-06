@@ -154,7 +154,7 @@ impl<'a> From<&'a [ContentBlock]> for Content<'a> {
     fn from(blocks: &'a [ContentBlock]) -> Self {
         if blocks
             .iter()
-            .all(|b| matches!(b, ContentBlock::Text { .. }))
+            .all(|b| matches!(b, ContentBlock::Text(_) | ContentBlock::Info(_)))
         {
             Content::Text(text(blocks))
         } else {
@@ -174,17 +174,17 @@ impl<'a> Part<'a> {
     /// The part a result block is sent as.
     fn from_result(block: &'a ToolResultBlock) -> Option<Self> {
         match block {
-            ToolResultBlock::Text(text) => Some(Part::Text { text }),
+            ToolResultBlock::Text(text) | ToolResultBlock::Info(text) => Some(Part::Text { text }),
             ToolResultBlock::Image(source) => Some(Part::ImageUrl {
                 image_url: source.into(),
             }),
         }
     }
 
-    /// The part a text or image block is sent as. Other blocks are no part.
+    /// The part a text, info, or image block is sent as. Other blocks are no part.
     fn from_content(block: &'a ContentBlock) -> Option<Self> {
         match block {
-            ContentBlock::Text(text) => Some(Part::Text { text }),
+            ContentBlock::Text(text) | ContentBlock::Info(text) => Some(Part::Text { text }),
             ContentBlock::Image(source) => Some(Part::ImageUrl {
                 image_url: source.into(),
             }),
@@ -490,13 +490,11 @@ impl From<WireUsage> for Usage {
 
 /// The text of a result's non-recursive blocks, concatenated.
 fn text_result(blocks: &[ToolResultBlock]) -> String {
-    blocks
-        .iter()
-        .filter_map(|block| match block {
-            ToolResultBlock::Text(text) => Some(text.as_str()),
-            _ => None,
-        })
-        .collect()
+    super::join_annotated(blocks.iter().filter_map(|block| match block {
+        ToolResultBlock::Info(text) => Some((true, text.as_str())),
+        ToolResultBlock::Text(text) => Some((false, text.as_str())),
+        ToolResultBlock::Image(_) => None,
+    }))
 }
 
 // ----- protocol entrypoints -------------------------------------------------
