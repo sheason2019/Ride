@@ -26,6 +26,7 @@ pub enum Focus {
 pub enum BundleAction {
     Refresh,
     InstallPath { path: String },
+    Upgrade(String),
     Enable { name: String, approve: Vec<String> },
     Disable(String),
     Remove { name: String, purge: bool },

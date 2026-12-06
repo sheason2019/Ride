@@ -26,7 +26,7 @@
 use std::sync::Arc;
 
 use super::archive::{self, Unpacked};
-use super::state::BundleState;
+use super::state::{BundleSource, BundleState};
 use super::{BundleDirs, BundleView, LoaderContext, pending_permissions, valid_bundle_name};
 use crate::wasm::{BundleManifest, DangerousPermission, Placement};
 
@@ -157,6 +157,85 @@ impl ModuleLoader {
         zip: &[u8],
         approve: &[DangerousPermission],
     ) -> Result<BundleReport, String> {
+        self.install_checked(bus, zip, approve, BundleSource::Binary, None)
+            .await
+    }
+
+    /// Install (or upgrade) the code bundle in `zip` with an explicit provenance
+    /// `source` recorded in `state.json`.
+    pub async fn install_with_source(
+        &self,
+        bus: &crate::wasm::Bus,
+        zip: &[u8],
+        approve: &[DangerousPermission],
+        source: BundleSource,
+    ) -> Result<BundleReport, String> {
+        self.install_checked(bus, zip, approve, source, None).await
+    }
+
+    /// Fetch a bundle from a remote URL or GitHub spec and install it.
+    pub async fn install_remote(
+        &self,
+        bus: &crate::wasm::Bus,
+        spec: &str,
+        approve: &[DangerousPermission],
+    ) -> Result<BundleReport, String> {
+        let fetched = super::remote::fetch(spec).await?;
+        self.install_checked(bus, &fetched.zip, approve, fetched.source, None)
+            .await
+    }
+
+    /// Re-fetch and upgrade an installed bundle from its recorded remote source.
+    pub async fn upgrade(
+        &self,
+        bus: &crate::wasm::Bus,
+        name: &str,
+        approve: &[DangerousPermission],
+    ) -> Result<BundleReport, String> {
+        valid_bundle_name(name)?;
+        let dirs = BundleDirs::new(&self.context.paths, name);
+        let state = BundleState::load(&dirs.state())?
+            .ok_or_else(|| format!("bundle `{name}` is not installed"))?;
+        let BundleSource::Remote {
+            spec,
+            sha256: current_sha,
+            ..
+        } = &state.source
+        else {
+            return Err(format!(
+                "bundle `{name}` was installed from a local zip and has no remote source to upgrade from"
+            ));
+        };
+        let fetched = super::remote::fetch(spec).await?;
+        if let BundleSource::Remote {
+            sha256: fetched_sha,
+            ..
+        } = &fetched.source
+            && fetched_sha == current_sha
+            && dirs.code().join(archive::MANIFEST).is_file()
+            && approve.is_empty()
+        {
+            let manifest = self.installed_manifest(&dirs)?;
+            let pending = pending_permissions(&manifest.permissions, &state.approved);
+            return Ok(self.report(
+                &manifest,
+                state.enabled && pending.is_empty(),
+                pending,
+                vec!["already up to date".into()],
+            ));
+        }
+        self.install_checked(bus, &fetched.zip, approve, fetched.source, Some(name))
+            .await
+    }
+
+    async fn install_checked(
+        &self,
+        bus: &crate::wasm::Bus,
+        zip: &[u8],
+        approve: &[DangerousPermission],
+        source: BundleSource,
+        expected_name: Option<&str>,
+    ) -> Result<BundleReport, String> {
         let _serialized = self.lock.lock().await;
         let unpacked = archive::unpack(zip)?;
         let manifest = BundleManifest::parse(
@@ -164,6 +243,14 @@ impl ModuleLoader {
                 .map_err(|err| format!("bundle.json is not utf-8: {err}"))?,
         )?;
         valid_bundle_name(&manifest.name)?;
+        if let Some(expected) = expected_name
+            && manifest.name != expected
+        {
+            return Err(format!(
+                "remote archive declares bundle `{}`, expected `{expected}`",
+                manifest.name
+            ));
+        }
         let dirs = BundleDirs::new(&self.context.paths, &manifest.name);
         check_artifact(&manifest, &unpacked)?;
         let existing = BundleState::load(&dirs.state())?;
@@ -178,7 +265,7 @@ impl ModuleLoader {
         let pending = pending_permissions(&manifest.permissions, &approved);
         let staging = self.stage(&manifest, &unpacked)?;
         if !pending.is_empty() {
-            self.commit(&manifest, &dirs, existing.as_ref(), approve)?;
+            self.commit(&manifest, &dirs, existing.as_ref(), approve, source)?;
             return Ok(self.report(&manifest, false, pending, Vec::new()));
         }
         // Compile and health-probe every matching module against the staged
@@ -200,7 +287,7 @@ impl ModuleLoader {
         };
         // Every probe passed: only now may the artifact replace the installed
         // code and the probed instances take their places on the table.
-        let state = self.commit(&manifest, &dirs, existing.as_ref(), approve)?;
+        let state = self.commit(&manifest, &dirs, existing.as_ref(), approve, source)?;
         let mut warnings = Vec::new();
         match self.mount_probed_from(bus, probe, &previous_orders).await {
             Ok((orders, repositioned)) => {
@@ -428,6 +515,28 @@ impl ModuleLoader {
                 broken.join("; ")
             ))
         }
+    }
+
+    /// Mount any installed, enabled, and fully approved bundle modules for this
+    /// loader's target that are not yet mounted on `bus`, running each new
+    /// module's `init` hook once via [`Bus::mount`].
+    pub async fn sync_installed(&self, bus: &crate::wasm::Bus) -> Result<(), String> {
+        let _serialized = self.lock.lock().await;
+        for state in self.list()? {
+            match self.mountable_modules(&state) {
+                Ok(modules) => {
+                    for module in modules {
+                        if bus.mounted_order(&module.manifest().name).is_none() {
+                            bus.mount(Placement::Fresh, module).await?;
+                        }
+                    }
+                }
+                Err(err) => {
+                    eprintln!("bundle `{}` did not mount: {err}", state.name);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Compile every module of `manifest` that belongs on this target, reading
@@ -661,6 +770,7 @@ impl ModuleLoader {
         dirs: &BundleDirs,
         existing: Option<&BundleState>,
         approve: &[DangerousPermission],
+        source: BundleSource,
     ) -> Result<BundleState, String> {
         let staging = BundleDirs::staging_root(&self.context.paths).join(&manifest.name);
         if dirs.code().is_dir() {
@@ -683,9 +793,7 @@ impl ModuleLoader {
         }
         let mut state = BundleState::new(&manifest.name, &manifest.version);
         state.approved = approved_for(manifest, existing, approve);
-        state.source = existing
-            .map(|state| state.source.clone())
-            .unwrap_or_default();
+        state.source = source;
         state.installed_at = existing
             .map(|state| state.installed_at.clone())
             .unwrap_or_else(|| state.installed_at.clone());

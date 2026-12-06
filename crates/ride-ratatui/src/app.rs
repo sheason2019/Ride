@@ -119,6 +119,7 @@ impl App {
         if app.session.is_none() {
             show_help_card(&mut app);
         }
+        crate::bundle_manager::actions::maybe_bootstrap(&mut app);
         app
     }
 

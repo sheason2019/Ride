@@ -30,6 +30,19 @@ pub enum BundleSource {
     /// A zip the caller handed over: no origin to remember.
     #[default]
     Binary,
+    /// Installed from a remote HTTPS URL or GitHub repository spec.
+    Remote {
+        /// Original user-facing spec (e.g. `owner/repo`, `owner/repo#ride-std`,
+        /// or `https://example.com/ride-release.json`) used by `upgrade`.
+        spec: String,
+        /// Concrete zip URL fetched for this installed revision.
+        url: String,
+        /// Release tag when known (e.g. `v0.2.0`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Lowercase hex SHA-256 digest of the installed zip bytes.
+        sha256: String,
+    },
 }
 
 /// The host's record of one installed bundle.
@@ -177,6 +190,25 @@ mod tests {
         assert_eq!(read.module_orders.get("second"), Some(&7));
         // The reported bundle order is the outermost of its modules.
         assert_eq!(read.module_orders.values().copied().min(), Some(3));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_remote_source_round_trips_through_state() {
+        let dir = scratch("remote-source");
+        let path = dir.join("state.json");
+        let mut state = BundleState::new("ride-std", "0.2.0");
+        state.source = BundleSource::Remote {
+            spec: "owner/ride#ride-std".into(),
+            url: "https://github.com/owner/ride/releases/download/v0.2.0/ride-std-0.2.0.zip".into(),
+            tag: Some("v0.2.0".into()),
+            sha256: "abc123".into(),
+        };
+        state.save(&path).expect("state saves");
+        let read = BundleState::load(&path)
+            .expect("state loads")
+            .expect("state exists");
+        assert_eq!(read, state);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

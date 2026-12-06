@@ -134,7 +134,7 @@ impl InstallForm {
             ),
         ]));
         lines.push(footer(
-            " Enter install · Esc cancel · a zip of bundle.json plus its wasm",
+            " Enter install · Esc cancel · zip path, owner/repo, or https://...",
             width,
         ));
         lines

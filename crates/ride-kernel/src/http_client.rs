@@ -162,6 +162,31 @@ impl KernelHttpClient {
         .await
     }
 
+    pub async fn bundles_install_url(
+        &self,
+        spec: &str,
+        approve: &[String],
+    ) -> Result<BundleReport, KernelError> {
+        self.rpc_typed(BundleOp::InstallUrl {
+            spec: spec.to_string(),
+            approve: approve.to_vec(),
+        })
+        .await
+    }
+
+    pub async fn bundles_upgrade(
+        &self,
+        name: &str,
+        approve: &[String],
+    ) -> Result<BundleReport, KernelError> {
+        valid_bundle_name(name).map_err(KernelError::invalid)?;
+        self.rpc_typed(BundleOp::Upgrade {
+            name: name.to_string(),
+            approve: approve.to_vec(),
+        })
+        .await
+    }
+
     pub async fn bundles_set_enabled(
         &self,
         name: &str,

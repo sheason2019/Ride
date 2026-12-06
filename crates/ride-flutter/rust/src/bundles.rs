@@ -69,11 +69,21 @@ pub(crate) async fn run(client: &DaemonClient, kind: &str, cmd: &Value) -> Resul
             let removed = client.bundles_remove(name, purge).await?;
             Ok(json!({ "removed": removed }).to_string())
         }
+        "bundle_install_url" => {
+            let spec = cmd["spec"].as_str().unwrap_or_default();
+            let report = client.bundles_install_url(spec, &approves(cmd)).await?;
+            Ok(json!({ "report": report_json(&report) }).to_string())
+        }
+        "bundle_upgrade" => {
+            let name = cmd["name"].as_str().unwrap_or_default();
+            let report = client.bundles_upgrade(name, &approves(cmd)).await?;
+            Ok(json!({ "report": report_json(&report) }).to_string())
+        }
         other => Err(Failure::invalid(format!("unknown bundle command {other}"))),
     }
 }
 
-/// Subscribes the screen to the bundle listing the daemon pushes.
+/// Subscribes the screen to the bundle listing and engine readiness state.
 pub(crate) fn watch_bundles(handle: &Handle, inner: &Arc<Inner>) {
     crate::api::forward(
         handle,
@@ -81,6 +91,13 @@ pub(crate) fn watch_bundles(handle: &Handle, inner: &Arc<Inner>) {
         inner.client.bundles_stream(),
         "bundles",
         views,
+    );
+    crate::api::forward(
+        handle,
+        inner,
+        inner.client.engine_ready_stream(),
+        "engine_ready",
+        |ready| Value::Bool(*ready),
     );
 }
 

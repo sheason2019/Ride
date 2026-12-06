@@ -430,6 +430,30 @@
       }
     }
   },
+  "bundleInstallDialogTitle": "安装扩展包",
+  "bundleInstallSpecLabel": "GitHub 仓库或扩展包 URL",
+  "bundleInstallSpecHint": "owner/repo、owner/repo@tag 或 https://…",
+  "bundleInstallAction": "安装",
+  "bundleChooseLocalZip": "选择本地 .zip…",
+  "bundleUpgrade": "升级",
+  "bundleUpgradedNotice": "已升级 {name}",
+  "@bundleUpgradedNotice": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "bundleAlreadyUpToDate": "{name} 已是最新版本",
+  "@bundleAlreadyUpToDate": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "engineBootstrapTitle": "安装 Ride 引擎",
+  "engineBootstrapDescription": "当前轻外壳未内嵌引擎。请输入 GitHub 仓库地址或扩展包 URL，或选择本地 .zip 文件开始使用。",
   "bundleApprovalTitle": "审批 {name}",
   "@bundleApprovalTitle": {
     "placeholders": {

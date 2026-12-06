@@ -122,19 +122,25 @@ impl BootMode {
 
 struct ClientInner {
     url: String,
+    local_home: bool,
     orchestrator: Orchestrator,
     bus: Bus,
     sandbox_dir: PathBuf,
+    engine_ready: watch::Sender<bool>,
     agents: watch::Receiver<Option<Vec<view::AgentView>>>,
     models: watch::Receiver<Option<Vec<view::ModelView>>>,
     commands: watch::Receiver<Vec<view::SlashCommand>>,
     errors: watch::Receiver<Option<ClientError>>,
     conversation: watch::Receiver<Option<ConversationSnapshot>>,
+    agents_tx: watch::Sender<Option<Vec<view::AgentView>>>,
+    models_tx: watch::Sender<Option<Vec<view::ModelView>>>,
+    commands_tx: watch::Sender<Vec<view::SlashCommand>>,
+    errors_tx: watch::Sender<Option<ClientError>>,
     conversation_tx: watch::Sender<Option<ConversationSnapshot>>,
     moves_tx: mpsc::UnboundedSender<ConversationMove>,
     selection: watch::Sender<Option<Option<String>>>,
     moves: Mutex<Option<mpsc::UnboundedReceiver<ConversationMove>>>,
-    _abort: AbortGuard,
+    watch_abort: Mutex<Option<AbortGuard>>,
 }
 
 struct AbortGuard(tokio::task::AbortHandle);
@@ -165,6 +171,51 @@ fn tell(
     let _ = conversation.send(step.snapshot);
 }
 
+fn spawn_watch_loop(
+    watch_bus: Bus,
+    agents_tx: watch::Sender<Option<Vec<view::AgentView>>>,
+    models_tx: watch::Sender<Option<Vec<view::ModelView>>>,
+    commands_tx: watch::Sender<Vec<view::SlashCommand>>,
+    errors_tx: watch::Sender<Option<ClientError>>,
+    watch_conversation: watch::Sender<Option<ConversationSnapshot>>,
+    watch_moves: mpsc::UnboundedSender<ConversationMove>,
+) -> AbortGuard {
+    let abort = wasm_executor()
+        .spawn(async move {
+            let Ok(mut stream) = bindings::watch(&watch_bus).await else {
+                return;
+            };
+            while let Some(item) = stream.next().await {
+                let event = match item {
+                    Ok(event) => event,
+                    Err(err) => {
+                        let _ = errors_tx.send(Some(err));
+                        break;
+                    }
+                };
+                match event {
+                    view::WatchEvent::Agents(list) => {
+                        let _ = agents_tx.send(Some(list));
+                    }
+                    view::WatchEvent::Models(list) => {
+                        let _ = models_tx.send(Some(list));
+                    }
+                    view::WatchEvent::Errors(err) => {
+                        let _ = errors_tx.send(err);
+                    }
+                    view::WatchEvent::Commands(list) => {
+                        let _ = commands_tx.send(list);
+                    }
+                    view::WatchEvent::Conversation(step) => {
+                        tell(&watch_moves, &watch_conversation, step);
+                    }
+                }
+            }
+        })
+        .abort_handle();
+    AbortGuard(abort)
+}
+
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<ClientInner>,
@@ -184,11 +235,13 @@ impl Client {
                 .map(PathBuf::from)
                 .as_deref(),
         ))
-        .expect("the orchestrator hosting ride_std_client.wasm boots");
+        .expect("client orchestrator boots");
         let bus = orchestrator.bus();
-        let url = block_on_here(bindings::init(&bus, url)).expect(
-            "ride_std_client.wasm init succeeds; the engine is the bundle RIDE_BUNDLE_DIR names, else one installed under the home (BUILD.md section 1)",
-        );
+        let (url, ready) = match block_on_here(bindings::init(&bus, url.clone())) {
+            Ok(resolved) => (resolved, true),
+            Err(_) => (url, false),
+        };
+        let (engine_ready, _) = watch::channel(ready);
         let (agents_tx, agents) = watch::channel(None);
         let (models_tx, models) = watch::channel(None);
         let (commands_tx, commands) = watch::channel(Vec::new());
@@ -196,60 +249,41 @@ impl Client {
         let (conversation_tx, conversation) = watch::channel(None);
         let (moves_tx, moves_rx) = mpsc::unbounded_channel();
         let (selection_tx, selection_rx) = watch::channel(None);
-        let watch_bus = bus.clone();
-        let watch_conversation = conversation_tx.clone();
-        let watch_moves = moves_tx.clone();
-        let abort = wasm_executor()
-            .spawn(async move {
-                let Ok(mut stream) = bindings::watch(&watch_bus).await else {
-                    return;
-                };
-                while let Some(item) = stream.next().await {
-                    let event = match item {
-                        Ok(event) => event,
-                        Err(err) => {
-                            let _ = errors_tx.send(Some(err));
-                            break;
-                        }
-                    };
-                    match event {
-                        view::WatchEvent::Agents(list) => {
-                            let _ = agents_tx.send(Some(list));
-                        }
-                        view::WatchEvent::Models(list) => {
-                            let _ = models_tx.send(Some(list));
-                        }
-                        view::WatchEvent::Errors(err) => {
-                            let _ = errors_tx.send(err);
-                        }
-                        view::WatchEvent::Commands(list) => {
-                            let _ = commands_tx.send(list);
-                        }
-                        view::WatchEvent::Conversation(step) => {
-                            tell(&watch_moves, &watch_conversation, step);
-                        }
-                    }
-                }
-            })
-            .abort_handle();
+        let guard = ready.then(|| {
+            spawn_watch_loop(
+                bus.clone(),
+                agents_tx.clone(),
+                models_tx.clone(),
+                commands_tx.clone(),
+                errors_tx.clone(),
+                conversation_tx.clone(),
+                moves_tx.clone(),
+            )
+        });
         let sandbox_dir = orchestrator
             .bundle_sandbox_for("ride-std-client")
             .unwrap_or_else(|| paths.bundle_sandbox("ride-std"));
         let inner = Arc::new(ClientInner {
             url,
+            local_home: takeover,
             orchestrator,
             bus,
             sandbox_dir,
+            engine_ready,
             agents,
             models,
             commands,
             errors,
             conversation,
+            agents_tx,
+            models_tx,
+            commands_tx,
+            errors_tx,
             conversation_tx,
             moves_tx,
             selection: selection_tx,
             moves: Mutex::new(Some(moves_rx)),
-            _abort: AbortGuard(abort),
+            watch_abort: Mutex::new(guard),
         });
         let weak = Arc::downgrade(&inner);
         let mut selection = selection_rx;
@@ -298,6 +332,52 @@ impl Client {
 
     pub fn url(&self) -> &str {
         &self.inner.url
+    }
+
+    pub fn engine_ready(&self) -> bool {
+        *self.inner.engine_ready.borrow()
+    }
+
+    pub fn engine_ready_stream(&self) -> watch::Receiver<bool> {
+        self.inner.engine_ready.subscribe()
+    }
+
+    pub async fn reload_engine(&self) -> Result<bool, ClientError> {
+        if self.engine_ready() {
+            return Ok(true);
+        }
+        if let Some(loader) = self.bus().loader() {
+            loader
+                .sync_installed(self.bus())
+                .await
+                .map_err(ClientError::Transport)?;
+        }
+        match bindings::init(self.bus(), self.inner.url.clone()).await {
+            Ok(_) => {
+                {
+                    let mut guard = self
+                        .inner
+                        .watch_abort
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if guard.is_none() {
+                        *guard = Some(spawn_watch_loop(
+                            self.bus().clone(),
+                            self.inner.agents_tx.clone(),
+                            self.inner.models_tx.clone(),
+                            self.inner.commands_tx.clone(),
+                            self.inner.errors_tx.clone(),
+                            self.inner.conversation_tx.clone(),
+                            self.inner.moves_tx.clone(),
+                        ));
+                    }
+                }
+                self.reconnect();
+                let _ = self.inner.engine_ready.send(true);
+                Ok(true)
+            }
+            Err(_) => Ok(false),
+        }
     }
 
     fn orchestrator(&self) -> &Orchestrator {
@@ -605,10 +685,69 @@ impl Client {
         zip: Vec<u8>,
         approve: &[String],
     ) -> Result<BundleReport, ClientError> {
-        self.bundle_channel()
-            .install(zip, approve)
+        let report = self
+            .bundle_channel()
+            .install(zip.clone(), approve)
             .await
-            .map_err(ClientError::from)
+            .map_err(ClientError::from)?;
+        if !self.engine_ready() {
+            if !self.inner.local_home
+                && let Some(loader) = self.bus().loader()
+            {
+                let parsed = parse_approvals(approve);
+                let _ = loader.install(self.bus(), &zip, &parsed).await;
+            }
+            if report.enabled {
+                let _ = self.reload_engine().await;
+            }
+        }
+        Ok(report)
+    }
+
+    pub async fn bundles_install_url(
+        &self,
+        spec: &str,
+        approve: &[String],
+    ) -> Result<BundleReport, ClientError> {
+        let report = self
+            .bundle_channel()
+            .install_url(spec, approve)
+            .await
+            .map_err(ClientError::from)?;
+        if !self.engine_ready() {
+            if !self.inner.local_home
+                && let Some(loader) = self.bus().loader()
+            {
+                let parsed = parse_approvals(approve);
+                let _ = loader.install_remote(self.bus(), spec, &parsed).await;
+            }
+            if report.enabled {
+                let _ = self.reload_engine().await;
+            }
+        }
+        Ok(report)
+    }
+
+    pub async fn bundles_upgrade(
+        &self,
+        name: &str,
+        approve: &[String],
+    ) -> Result<BundleReport, ClientError> {
+        let report = self
+            .bundle_channel()
+            .upgrade(name, approve)
+            .await
+            .map_err(ClientError::from)?;
+        if !self.engine_ready() && report.enabled {
+            if !self.inner.local_home
+                && let Some(loader) = self.bus().loader()
+            {
+                let parsed = parse_approvals(approve);
+                let _ = loader.upgrade(self.bus(), name, &parsed).await;
+            }
+            let _ = self.reload_engine().await;
+        }
+        Ok(report)
     }
 
     pub async fn bundles_set_enabled(
@@ -617,10 +756,21 @@ impl Client {
         enabled: bool,
         approve: &[String],
     ) -> Result<BundleReport, ClientError> {
-        self.bundle_channel()
+        let report = self
+            .bundle_channel()
             .set_enabled(name, enabled, approve)
             .await
-            .map_err(ClientError::from)
+            .map_err(ClientError::from)?;
+        if enabled && report.enabled && !self.engine_ready() {
+            if !self.inner.local_home
+                && let Some(loader) = self.bus().loader()
+            {
+                let parsed = parse_approvals(approve);
+                let _ = loader.set_enabled(self.bus(), name, true, &parsed).await;
+            }
+            let _ = self.reload_engine().await;
+        }
+        Ok(report)
     }
 
     pub async fn bundles_remove(&self, name: &str, purge: bool) -> Result<Value, ClientError> {
@@ -746,5 +896,31 @@ impl Client {
         ride_kernel::auth::TokenIssuer::load(&RidePaths::new(home).jwt_key())
             .and_then(|i| i.issue_access(std::time::Duration::from_secs(ttl)))
             .map_err(|e| ClientError::Unauthorized(e.to_string()))
+    }
+}
+
+fn parse_approvals(names: &[String]) -> Vec<ride_kernel::DangerousPermission> {
+    names
+        .iter()
+        .filter_map(|name| ride_kernel::bundle::parse_permission(name).ok())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_boots_without_panic_when_home_has_no_engine() {
+        let _rt = wasm_executor().enter();
+        let dir = std::env::temp_dir().join(format!("ride-client-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp home");
+        let client = Client::with_files(RidePaths::new(&dir), "http://127.0.0.1:1");
+        if std::env::var_os("RIDE_BUNDLE_DIR").is_none() {
+            assert!(!client.engine_ready());
+        }
+        drop(client);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

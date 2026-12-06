@@ -63,6 +63,16 @@ pub enum BundleOp {
         #[serde(default)]
         approve: Vec<String>,
     },
+    InstallUrl {
+        spec: String,
+        #[serde(default)]
+        approve: Vec<String>,
+    },
+    Upgrade {
+        name: String,
+        #[serde(default)]
+        approve: Vec<String>,
+    },
     Enable {
         name: String,
         #[serde(default)]
@@ -180,6 +190,16 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
             let approve = approved(&approve)?;
             let zip = decode_zip(&zip_base64)?;
             let report = loader.install(bus, &zip, &approve).await?;
+            Ok(json!(report))
+        }
+        BundleOp::InstallUrl { spec, approve } => {
+            let approve = approved(&approve)?;
+            let report = loader.install_remote(bus, &spec, &approve).await?;
+            Ok(json!(report))
+        }
+        BundleOp::Upgrade { name, approve } => {
+            let approve = approved(&approve)?;
+            let report = loader.upgrade(bus, &name, &approve).await?;
             Ok(json!(report))
         }
         BundleOp::Enable { name, approve } => {
@@ -415,6 +435,34 @@ impl BundleChannel {
         report_of(value)
     }
 
+    pub async fn install_url(
+        &self,
+        spec: &str,
+        approve: &[String],
+    ) -> Result<BundleReport, KernelError> {
+        let value = self
+            .rpc(BundleOp::InstallUrl {
+                spec: spec.to_string(),
+                approve: approve.to_vec(),
+            })
+            .await?;
+        report_of(value)
+    }
+
+    pub async fn upgrade(
+        &self,
+        name: &str,
+        approve: &[String],
+    ) -> Result<BundleReport, KernelError> {
+        let value = self
+            .rpc(BundleOp::Upgrade {
+                name: name.to_string(),
+                approve: approve.to_vec(),
+            })
+            .await?;
+        report_of(value)
+    }
+
     pub async fn set_enabled(
         &self,
         name: &str,
@@ -524,6 +572,22 @@ mod tests {
         let read: BundleRequest = serde_json::from_str(&text).expect("parses");
         assert_eq!(read.id, "1");
         assert!(matches!(read.op, BundleOp::Enable { .. }));
+
+        let url_req = BundleRequest {
+            id: "2".into(),
+            op: BundleOp::InstallUrl {
+                spec: "owner/repo".into(),
+                approve: vec![],
+            },
+        };
+        let url_text = serde_json::to_string(&url_req).expect("serializes");
+        assert!(url_text.contains("\"op\":\"install_url\""), "{url_text}");
+        assert!(matches!(
+            serde_json::from_str::<BundleRequest>(&url_text)
+                .expect("parses")
+                .op,
+            BundleOp::InstallUrl { .. }
+        ));
     }
 
     #[test]
@@ -549,6 +613,20 @@ mod tests {
     fn only_a_mutating_op_asks_for_a_broadcast() {
         assert!(!BundleOp::List.mutates());
         assert!(!BundleOp::Version.mutates());
+        assert!(
+            BundleOp::InstallUrl {
+                spec: "owner/repo".into(),
+                approve: vec![],
+            }
+            .mutates()
+        );
+        assert!(
+            BundleOp::Upgrade {
+                name: "x".into(),
+                approve: vec![],
+            }
+            .mutates()
+        );
         assert!(
             BundleOp::Remove {
                 name: "x".into(),

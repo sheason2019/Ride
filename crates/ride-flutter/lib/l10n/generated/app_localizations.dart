@@ -2210,6 +2210,66 @@ abstract class AppLocalizations {
   /// **'Source: {source}'**
   String bundleSource(String source);
 
+  /// No description provided for @bundleInstallDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Install bundle'**
+  String get bundleInstallDialogTitle;
+
+  /// No description provided for @bundleInstallSpecLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'GitHub repo or bundle URL'**
+  String get bundleInstallSpecLabel;
+
+  /// No description provided for @bundleInstallSpecHint.
+  ///
+  /// In en, this message translates to:
+  /// **'owner/repo, owner/repo@tag, or https://…'**
+  String get bundleInstallSpecHint;
+
+  /// No description provided for @bundleInstallAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Install'**
+  String get bundleInstallAction;
+
+  /// No description provided for @bundleChooseLocalZip.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose local .zip…'**
+  String get bundleChooseLocalZip;
+
+  /// No description provided for @bundleUpgrade.
+  ///
+  /// In en, this message translates to:
+  /// **'Upgrade'**
+  String get bundleUpgrade;
+
+  /// No description provided for @bundleUpgradedNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Upgraded {name}'**
+  String bundleUpgradedNotice(String name);
+
+  /// No description provided for @bundleAlreadyUpToDate.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} is already up to date'**
+  String bundleAlreadyUpToDate(String name);
+
+  /// No description provided for @engineBootstrapTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Install Ride engine'**
+  String get engineBootstrapTitle;
+
+  /// No description provided for @engineBootstrapDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'This lightweight shell does not ship with an embedded engine. Enter a GitHub repository or bundle URL, or pick a local .zip file to get started.'**
+  String get engineBootstrapDescription;
+
   /// No description provided for @bundleApprovalTitle.
   ///
   /// In en, this message translates to:

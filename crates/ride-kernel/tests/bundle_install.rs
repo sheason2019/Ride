@@ -983,4 +983,148 @@ mod fix_tests {
             "the second module keeps its position"
         );
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn remote_bundle_install_and_upgrade_with_permission_gate() {
+        use axum::Router;
+        use axum::body::Bytes;
+        use axum::extract::State;
+        use axum::http::StatusCode;
+        use axum::routing::get;
+        use ride_kernel::bundle::BundleSource;
+        use sha2::{Digest, Sha256};
+
+        fn sha256_hex(bytes: &[u8]) -> String {
+            let digest = Sha256::digest(bytes);
+            let mut out = String::with_capacity(digest.len() * 2);
+            for byte in digest {
+                use std::fmt::Write as _;
+                let _ = write!(out, "{byte:02x}");
+            }
+            out
+        }
+
+        fn release_json(version: &str, zip: &[u8]) -> Vec<u8> {
+            serde_json::json!({
+                "format": 1,
+                "tag": format!("v{version}"),
+                "bundles": [{
+                    "name": "hello-bundle",
+                    "version": version,
+                    "protocol": "0.1.0",
+                    "asset": "/hello-bundle.zip",
+                    "sha256": sha256_hex(zip),
+                    "size": zip.len(),
+                }]
+            })
+            .to_string()
+            .into_bytes()
+        }
+
+        #[derive(Clone)]
+        struct ServerState {
+            manifest: Arc<std::sync::Mutex<Vec<u8>>>,
+            zip: Arc<std::sync::Mutex<Vec<u8>>>,
+        }
+
+        let zip_v1 = bundle_zip("0.1.0", &[]);
+        let sha_v1 = sha256_hex(&zip_v1);
+        let state = ServerState {
+            manifest: Arc::new(std::sync::Mutex::new(release_json("0.1.0", &zip_v1))),
+            zip: Arc::new(std::sync::Mutex::new(zip_v1)),
+        };
+
+        let app = Router::new()
+            .route(
+                "/ride-release.json",
+                get(|State(s): State<ServerState>| async move {
+                    (
+                        StatusCode::OK,
+                        Bytes::from(s.manifest.lock().unwrap().clone()),
+                    )
+                }),
+            )
+            .route(
+                "/hello-bundle.zip",
+                get(|State(s): State<ServerState>| async move {
+                    (StatusCode::OK, Bytes::from(s.zip.lock().unwrap().clone()))
+                }),
+            )
+            .with_state(state.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind remote test server");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let harness = Harness::new();
+        let manifest_url = format!("http://{addr}/ride-release.json");
+        let report = harness
+            .loader
+            .install_remote(&harness.bus, &manifest_url, &[])
+            .await
+            .expect("remote install succeeds");
+        assert!(report.enabled);
+        assert_eq!(report.name, "hello-bundle");
+        assert_eq!(report.version, "0.1.0");
+        assert_eq!(
+            harness.state("hello-bundle").source,
+            BundleSource::Remote {
+                spec: manifest_url.clone(),
+                url: format!("http://{addr}/hello-bundle.zip"),
+                tag: Some("v0.1.0".into()),
+                sha256: sha_v1,
+            }
+        );
+        assert!(hello(&harness.bus).await.is_ok());
+
+        // Publish v0.2.0 with a newly declared dangerous permission.
+        let zip_v2 = bundle_zip("0.2.0", &[DangerousPermission::HostEnv]);
+        let sha_v2 = sha256_hex(&zip_v2);
+        *state.manifest.lock().unwrap() = release_json("0.2.0", &zip_v2);
+        *state.zip.lock().unwrap() = zip_v2;
+
+        let upgraded = harness
+            .loader
+            .upgrade(&harness.bus, "hello-bundle", &[])
+            .await
+            .expect("upgrade stages and pauses for approval");
+        assert!(!upgraded.enabled);
+        assert_eq!(upgraded.version, "0.2.0");
+        assert_eq!(upgraded.pending, vec![DangerousPermission::HostEnv]);
+        assert_eq!(
+            harness.state("hello-bundle").source,
+            BundleSource::Remote {
+                spec: manifest_url,
+                url: format!("http://{addr}/hello-bundle.zip"),
+                tag: Some("v0.2.0".into()),
+                sha256: sha_v2,
+            }
+        );
+
+        let enabled = harness
+            .loader
+            .set_enabled(
+                &harness.bus,
+                "hello-bundle",
+                true,
+                &[DangerousPermission::HostEnv],
+            )
+            .await
+            .expect("enabling after approval mounts v0.2.0");
+        assert!(enabled.enabled);
+
+        let again = harness
+            .loader
+            .upgrade(&harness.bus, "hello-bundle", &[])
+            .await
+            .expect("up-to-date upgrade returns cleanly");
+        assert!(
+            again.warnings.iter().any(|w| w.contains("up to date")),
+            "{again:?}"
+        );
+    }
 }

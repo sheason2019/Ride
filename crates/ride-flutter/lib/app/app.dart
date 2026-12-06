@@ -11,6 +11,7 @@ import '../l10n/l10n.dart';
 import '../theme.dart';
 import '../ui/failure_view.dart';
 import '../ui/title_bar.dart';
+import 'engine_bootstrap.dart';
 import 'resume.dart';
 import 'router.dart';
 import 'window.dart';
@@ -186,6 +187,8 @@ class _RideAppState extends State<RideApp>
                           // reopens on its own.
                           child: !ride.ready
                               ? BootScreen(ride: ride)
+                              : !ride.engineReady
+                              ? EngineBootstrapScreen(ride: ride)
                               : child ?? const SizedBox(),
                         ),
                       ],

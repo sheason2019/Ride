@@ -1185,6 +1185,42 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get bundleInstallDialogTitle => 'Install bundle';
+
+  @override
+  String get bundleInstallSpecLabel => 'GitHub repo or bundle URL';
+
+  @override
+  String get bundleInstallSpecHint =>
+      'owner/repo, owner/repo@tag, or https://…';
+
+  @override
+  String get bundleInstallAction => 'Install';
+
+  @override
+  String get bundleChooseLocalZip => 'Choose local .zip…';
+
+  @override
+  String get bundleUpgrade => 'Upgrade';
+
+  @override
+  String bundleUpgradedNotice(String name) {
+    return 'Upgraded $name';
+  }
+
+  @override
+  String bundleAlreadyUpToDate(String name) {
+    return '$name is already up to date';
+  }
+
+  @override
+  String get engineBootstrapTitle => 'Install Ride engine';
+
+  @override
+  String get engineBootstrapDescription =>
+      'This lightweight shell does not ship with an embedded engine. Enter a GitHub repository or bundle URL, or pick a local .zip file to get started.';
+
+  @override
   String bundleApprovalTitle(String name) {
     return 'Approve $name';
   }

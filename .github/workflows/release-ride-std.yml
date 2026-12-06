@@ -1,0 +1,115 @@
+name: Release ride-std bundle
+
+on:
+  push:
+    tags:
+      - 'ride-std-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag name (defaults to github.ref_name)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (wasm32-wasip2)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+
+      - name: Build ride-std wasm modules
+        run: |
+          cargo build --release --target wasm32-wasip2 \
+            -p ride-std-agent \
+            -p ride-std-instructions \
+            -p ride-std-provider \
+            -p ride-std-workspace \
+            -p ride-std-client \
+            -p ride-std-dispatch \
+            -p ride-std-persist \
+            -p ride-std-subagents \
+            -p ride-std-persona \
+            -p ride-std-sources \
+            -p ride-std-time
+
+      - name: Package bundle zip and ride-release.json
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import zipfile
+          from pathlib import Path
+
+          tag = os.environ["RELEASE_TAG"]
+          manifest_path = Path("crates/ride-std/bundle.json")
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          name = manifest["name"]
+          version = manifest["version"]
+          protocol = manifest["protocol"]
+          permissions = manifest.get("permissions", {"dangerous": []})
+
+          wasm_dir = Path("target/wasm32-wasip2/release")
+          dist_dir = Path("dist")
+          dist_dir.mkdir(parents=True, exist_ok=True)
+          asset_name = f"{name}-{version}.zip"
+          zip_path = dist_dir / asset_name
+
+          seen = set()
+          wasm_files = []
+          for mod in manifest.get("modules", []):
+              wasm = mod.get("wasm")
+              if wasm and wasm not in seen:
+                  seen.add(wasm)
+                  wasm_files.append(wasm)
+
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              zf.write(manifest_path, "bundle.json")
+              for wasm in wasm_files:
+                  src = wasm_dir / wasm
+                  if not src.is_file():
+                      raise FileNotFoundError(f"missing compiled wasm artifact: {src}")
+                  zf.write(src, wasm)
+
+          raw_zip = zip_path.read_bytes()
+          release_manifest = {
+              "format": 1,
+              "tag": tag,
+              "bundles": [
+                  {
+                      "name": name,
+                      "version": version,
+                      "protocol": protocol,
+                      "asset": asset_name,
+                      "sha256": hashlib.sha256(raw_zip).hexdigest(),
+                      "size": len(raw_zip),
+                      "permissions": permissions,
+                  }
+              ],
+          }
+          (dist_dir / "ride-release.json").write_text(
+              json.dumps(release_manifest, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* --title "$RELEASE_TAG" --generate-notes
+          fi

@@ -1155,6 +1155,41 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get bundleInstallDialogTitle => '安装扩展包';
+
+  @override
+  String get bundleInstallSpecLabel => 'GitHub 仓库或扩展包 URL';
+
+  @override
+  String get bundleInstallSpecHint => 'owner/repo、owner/repo@tag 或 https://…';
+
+  @override
+  String get bundleInstallAction => '安装';
+
+  @override
+  String get bundleChooseLocalZip => '选择本地 .zip…';
+
+  @override
+  String get bundleUpgrade => '升级';
+
+  @override
+  String bundleUpgradedNotice(String name) {
+    return '已升级 $name';
+  }
+
+  @override
+  String bundleAlreadyUpToDate(String name) {
+    return '$name 已是最新版本';
+  }
+
+  @override
+  String get engineBootstrapTitle => '安装 Ride 引擎';
+
+  @override
+  String get engineBootstrapDescription =>
+      '当前轻外壳未内嵌引擎。请输入 GitHub 仓库地址或扩展包 URL，或选择本地 .zip 文件开始使用。';
+
+  @override
   String bundleApprovalTitle(String name) {
     return '审批 $name';
   }

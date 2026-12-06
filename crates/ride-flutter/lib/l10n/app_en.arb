@@ -661,6 +661,30 @@
       }
     }
   },
+  "bundleInstallDialogTitle": "Install bundle",
+  "bundleInstallSpecLabel": "GitHub repo or bundle URL",
+  "bundleInstallSpecHint": "owner/repo, owner/repo@tag, or https://…",
+  "bundleInstallAction": "Install",
+  "bundleChooseLocalZip": "Choose local .zip…",
+  "bundleUpgrade": "Upgrade",
+  "bundleUpgradedNotice": "Upgraded {name}",
+  "@bundleUpgradedNotice": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "bundleAlreadyUpToDate": "{name} is already up to date",
+  "@bundleAlreadyUpToDate": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "engineBootstrapTitle": "Install Ride engine",
+  "engineBootstrapDescription": "This lightweight shell does not ship with an embedded engine. Enter a GitHub repository or bundle URL, or pick a local .zip file to get started.",
   "bundleApprovalTitle": "Approve {name}",
   "@bundleApprovalTitle": {
     "placeholders": {

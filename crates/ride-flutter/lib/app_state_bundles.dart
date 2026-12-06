@@ -27,6 +27,32 @@ extension BundleCommands on Ride {
     return (reply['report'] as Map?)?.cast<String, dynamic>() ?? reply;
   }
 
+  /// Installs a code bundle from a remote HTTPS URL or GitHub repo spec.
+  Future<Map<String, dynamic>> installCodeBundleUrl(
+    String spec, {
+    List<String> approve = const [],
+  }) async {
+    final reply = await send({
+      'type': 'bundle_install_url',
+      'spec': spec,
+      if (approve.isNotEmpty) 'approve': approve,
+    });
+    return (reply['report'] as Map?)?.cast<String, dynamic>() ?? reply;
+  }
+
+  /// Upgrades an installed bundle from its recorded remote source.
+  Future<Map<String, dynamic>> upgradeBundle(
+    String name, {
+    List<String> approve = const [],
+  }) async {
+    final reply = await send({
+      'type': 'bundle_upgrade',
+      'name': name,
+      if (approve.isNotEmpty) 'approve': approve,
+    });
+    return (reply['report'] as Map?)?.cast<String, dynamic>() ?? reply;
+  }
+
   /// Switches an installed bundle on or off. Enabling one with pending
   /// permissions hands them over in the same call: no zip is sent again.
   Future<Map<String, dynamic>> setBundleEnabled(

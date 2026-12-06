@@ -81,6 +81,9 @@ class Ride extends ChangeNotifier {
   /// Whether the daemon's bundle listing has arrived; an empty list before
   /// then says nothing about what is installed.
   bool bundlesReady = false;
+
+  /// Whether `ride-std-client` is mounted and ready to serve this shell.
+  bool engineReady = true;
   /// Every slash command there is, as the engine's stream last pushed the
   /// catalog.
   List<Map<String, dynamic>> menu = [];
@@ -857,6 +860,8 @@ class Ride extends ChangeNotifier {
       case 'bundles':
         bundles = _list(event['data']);
         bundlesReady = true;
+      case 'engine_ready':
+        engineReady = event['data'] == true;
       case 'commands':
         menu = _list(event['data']);
       case 'step':

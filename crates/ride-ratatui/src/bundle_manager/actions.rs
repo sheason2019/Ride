@@ -31,6 +31,14 @@ pub fn open(app: &mut App, bus: &BusHandle) {
     refresh(app, bus);
 }
 
+/// If the client booted without an engine bundle, open onboarding right away.
+pub fn maybe_bootstrap(app: &mut App) {
+    if !app.client.engine_ready() {
+        app.bundles.open_bootstrap();
+        app.mode = AppMode::BundleManager;
+    }
+}
+
 /// Run one action the manager asked for.
 pub fn dispatch(app: &mut App, action: BundleAction, bus: &BusHandle) {
     match action {
@@ -40,17 +48,18 @@ pub fn dispatch(app: &mut App, action: BundleAction, bus: &BusHandle) {
             let client = app.client.clone();
             bus.push_action(async move {
                 let resolved = expand(&path);
-                let bytes = match tokio::fs::read(&resolved).await {
-                    Ok(bytes) => bytes,
-                    Err(err) => {
-                        return ActionResult::Bundle(BundleResult::Installed(Err(
-                            ClientError::Transport(format!("{}: {err}", resolved.display())),
-                        )));
+                let result = if !resolved.exists() && ride_kernel::bundle::is_remote_spec(&path) {
+                    client.bundles_install_url(&path, &[]).await
+                } else {
+                    match tokio::fs::read(&resolved).await {
+                        Ok(bytes) => client.bundles_install(bytes, &[]).await,
+                        Err(err) => Err(ClientError::Transport(format!(
+                            "{}: {err}",
+                            resolved.display()
+                        ))),
                     }
                 };
-                ActionResult::Bundle(BundleResult::Installed(
-                    client.bundles_install(bytes, &[]).await,
-                ))
+                ActionResult::Bundle(BundleResult::Installed(result))
             });
         }
         BundleAction::Enable { name, approve } => {
@@ -59,6 +68,15 @@ pub fn dispatch(app: &mut App, action: BundleAction, bus: &BusHandle) {
             bus.push_action(async move {
                 ActionResult::Bundle(BundleResult::Enabled(
                     client.bundles_set_enabled(&name, true, &approve).await,
+                ))
+            });
+        }
+        BundleAction::Upgrade(name) => {
+            app.bundles.begin(format!("upgrading {name}…"));
+            let client = app.client.clone();
+            bus.push_action(async move {
+                ActionResult::Bundle(BundleResult::Installed(
+                    client.bundles_upgrade(&name, &[]).await,
                 ))
             });
         }
@@ -92,6 +110,10 @@ pub fn handle(app: &mut App, result: BundleResult) {
         BundleResult::Listed(Ok(list)) => app.bundles.apply_listed(&list),
         BundleResult::Installed(Ok(report)) | BundleResult::Enabled(Ok(report)) => {
             app.bundles.apply_report(report);
+            if app.bundles.in_bootstrap() && app.client.engine_ready() {
+                app.bundles.leave();
+                app.mode = AppMode::Chat;
+            }
         }
         BundleResult::Removed(Ok(name)) => app.bundles.apply_removed(&name),
         BundleResult::Listed(Err(err))

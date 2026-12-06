@@ -33,11 +33,13 @@ use crate::wasm::{
 mod archive;
 pub mod channel;
 mod install;
+mod remote;
 mod state;
 
 pub use archive::{MAX_BUNDLE_ARTIFACT_BYTES, MAX_BUNDLE_ENTRIES};
 pub use channel::{BUNDLES_CHANNEL, ClientBundleModule, KernelBundleModule};
 pub use install::{BundleReport, ModuleLoader};
+pub use remote::is_remote_spec;
 pub use state::{BundleSource, BundleState};
 
 /// One installed bundle as every client reads it: the record on disk

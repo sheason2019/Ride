@@ -129,6 +129,21 @@ class _BundlesSectionState extends State<BundlesSection> {
     );
   }
 
+  Future<void> _upgrade(Map<String, dynamic> bundle) async {
+    final name = '${bundle['name'] ?? ''}';
+    var upToDate = false;
+    await _perform(
+      name,
+      () async {
+        final outcome = await upgradeCodeBundleFlow(context, ride, name);
+        upToDate = outcome.upToDate;
+      },
+      () => upToDate
+          ? context.l10n.bundleAlreadyUpToDate(name)
+          : context.l10n.bundleUpgradedNotice(name),
+    );
+  }
+
   Future<void> _install() async {
     if (_installing) return;
     setState(() {
@@ -300,6 +315,17 @@ class _BundlesSectionState extends State<BundlesSection> {
                 onPressed: () => _approve(bundle),
                 child: Text(l10n.bundleApprove),
               ),
+            if (bundle['source'] is Map &&
+                (bundle['source'] as Map)['kind'] == 'remote') ...[
+              const SizedBox(width: 4),
+              Tooltip(
+                message: l10n.bundleUpgrade,
+                child: IconButton(
+                  icon: const Icon(FluentIcons.update_restore),
+                  onPressed: () => _upgrade(bundle),
+                ),
+              ),
+            ],
             const SizedBox(width: 8),
             IconButton(
               icon: const Icon(FluentIcons.delete),
@@ -434,6 +460,9 @@ class _BundlesSectionState extends State<BundlesSection> {
       'binary' => l10n.bundleSourceBinary,
       'path' => '${source['path']}',
       'url' => '${source['url']}',
+      'remote' => source['tag'] != null && '${source['tag']}'.isNotEmpty
+          ? '${source['spec']} (${source['tag']})'
+          : '${source['spec'] ?? source['url'] ?? ''}',
       _ => null,
     };
   }

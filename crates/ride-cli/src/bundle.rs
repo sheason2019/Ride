@@ -12,12 +12,12 @@
 //! client here already has.
 
 use std::io::{IsTerminal, Write};
-use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 use ride_kernel::RidePaths;
 use ride_kernel::bundle::{
-    BundleReport, BundleView, describe_permission, parse_permission, permission_name,
+    BundleReport, BundleSource, BundleView, describe_permission, is_remote_spec, parse_permission,
+    permission_name,
 };
 use ride_kernel::http_client::KernelHttpClient;
 use serde_json::Value;
@@ -42,10 +42,10 @@ pub struct BundleArgs {
 enum BundleCommand {
     /// Every installed bundle, and whether it is running
     List,
-    /// Install (or upgrade) the code bundle in a zip
+    /// Install (or upgrade) a code bundle from a local zip, GitHub repo, or HTTPS URL
     Install {
-        /// The bundle's zip: `bundle.json` plus its wasm
-        path: PathBuf,
+        /// Local zip path, GitHub repo (`owner/repo[@tag][#bundle]`), or HTTPS URL
+        source: String,
         /// Approve one dangerous permission; repeatable
         #[arg(long = "approve", value_parser = permission_parser)]
         approve: Vec<String>,
@@ -56,6 +56,16 @@ enum BundleCommand {
         /// Install and leave it off, approving nothing yet
         #[arg(long)]
         no_mount: bool,
+    },
+    /// Upgrade an installed bundle from its recorded remote source
+    Upgrade {
+        name: String,
+        /// Approve one dangerous permission; repeatable
+        #[arg(long = "approve", value_parser = permission_parser)]
+        approve: Vec<String>,
+        /// Approve every newly declared permission (non-interactive stdin only)
+        #[arg(long)]
+        yes: bool,
     },
     /// Switch an installed bundle on
     Enable {
@@ -94,11 +104,14 @@ impl BundleArgs {
                 Ok(())
             }
             BundleCommand::Install {
-                path,
+                source,
                 approve,
                 yes,
                 no_mount,
-            } => install(&client, &path, approve, yes, no_mount).await,
+            } => install(&client, &source, approve, yes, no_mount).await,
+            BundleCommand::Upgrade { name, approve, yes } => {
+                upgrade(&client, &name, approve, yes).await
+            }
             BundleCommand::Enable { name, approve } => {
                 print_report(&client.bundles_set_enabled(&name, true, &approve).await?);
                 Ok(())
@@ -129,34 +142,72 @@ impl BundleArgs {
 
 async fn install(
     client: &KernelHttpClient,
-    path: &PathBuf,
+    source: &str,
     mut approve: Vec<String>,
     yes: bool,
     no_mount: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let zip = std::fs::read(path)?;
-    // Installing with an approval nobody typed is a decision, so it is only
-    // allowed when nothing is watching: a pipe may pass `--yes`, a person is
-    // asked. Installing with nothing approved is always fine: the bundle lands
-    // and does not run, which is the state approval starts from.
     let interactive = std::io::stdin().is_terminal();
+    ensure_yes_flag(yes, interactive)?;
+    if no_mount {
+        approve.clear();
+    }
+    let ask_or_auto = !no_mount && approve.is_empty();
+    let initial = if ask_or_auto { &[][..] } else { &approve[..] };
+    let report = if std::path::Path::new(source).exists() {
+        let zip = std::fs::read(source)?;
+        client.bundles_install(zip, initial).await?
+    } else if is_remote_spec(source) {
+        client.bundles_install_url(source, initial).await?
+    } else {
+        return Err(format!(
+            "`{source}` is not an existing file and not a valid GitHub/URL bundle spec"
+        )
+        .into());
+    };
+    finish_approval(client, report, interactive, ask_or_auto, yes).await
+}
+
+async fn upgrade(
+    client: &KernelHttpClient,
+    name: &str,
+    approve: Vec<String>,
+    yes: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let interactive = std::io::stdin().is_terminal();
+    ensure_yes_flag(yes, interactive)?;
+    let ask_or_auto = approve.is_empty();
+    let report = client.bundles_upgrade(name, &approve).await?;
+    finish_approval(client, report, interactive, ask_or_auto, yes).await
+}
+
+fn ensure_yes_flag(yes: bool, interactive: bool) -> Result<(), Box<dyn std::error::Error>> {
     if yes && interactive {
         return Err(
             "`--yes` approves every declared permission; run it with a non-interactive stdin, or name them with `--approve`"
                 .into(),
         );
     }
-    if no_mount {
-        approve.clear();
+    Ok(())
+}
+
+async fn finish_approval(
+    client: &KernelHttpClient,
+    report: BundleReport,
+    interactive: bool,
+    ask_or_auto: bool,
+    yes: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if report.pending.is_empty() || !ask_or_auto {
+        print_report(&report);
+        return Ok(());
     }
-    if interactive && approve.is_empty() && !no_mount {
-        // Ask what the bundle wants before granting anything: install it with
-        // nothing approved, read back what is pending, then ask.
-        let report = client.bundles_install(zip.clone(), &[]).await?;
-        if report.pending.is_empty() {
-            print_report(&report);
-            return Ok(());
-        }
+    let pending_names: Vec<String> = report
+        .pending
+        .iter()
+        .map(|p| permission_name(*p).to_string())
+        .collect();
+    if interactive {
         println!("{} {} asks for:", report.name, report.version);
         for permission in &report.pending {
             println!(
@@ -173,35 +224,21 @@ async fn install(
             print_report(&report);
             return Ok(());
         }
-        approve = report
-            .pending
-            .iter()
-            .map(|p| permission_name(*p).to_string())
-            .collect();
-        let report = client.bundles_install(zip, &approve).await?;
+        let report = client
+            .bundles_set_enabled(&report.name, true, &pending_names)
+            .await?;
         print_report(&report);
         return Ok(());
     }
-    // `--yes` with a non-interactive stdin: every permission the bundle
-    // declares is approved, and the report says so rather than granting it
-    // quietly.
     if yes {
-        let report = client.bundles_install(zip.clone(), &[]).await?;
-        approve = report
-            .pending
-            .iter()
-            .map(|p| permission_name(*p).to_string())
-            .collect();
-        if !approve.is_empty() {
-            eprintln!("approving without asking: {}", approve.join(", "));
-            let report = client.bundles_install(zip, &approve).await?;
-            print_report(&report);
-            return Ok(());
-        }
+        eprintln!("approving without asking: {}", pending_names.join(", "));
+        let report = client
+            .bundles_set_enabled(&report.name, true, &pending_names)
+            .await?;
         print_report(&report);
         return Ok(());
     }
-    print_report(&client.bundles_install(zip, &approve).await?);
+    print_report(&report);
     Ok(())
 }
 
@@ -226,7 +263,10 @@ fn print_report(report: &BundleReport) {
                 describe_permission(*permission)
             );
         }
-        println!("  `ride bundle install <zip> --approve <permission>` grants one");
+        println!(
+            "  `ride bundle enable {} --approve <permission>` grants one",
+            report.name
+        );
     }
     for warning in &report.warnings {
         println!("  warning: {warning}");
@@ -269,6 +309,12 @@ fn print_bundles(bundles: &[BundleView]) {
                     permission_name(*permission),
                     describe_permission(*permission)
                 );
+            }
+        }
+        if let BundleSource::Remote { spec, tag, .. } = &bundle.source {
+            match tag {
+                Some(tag) => println!("  source: {spec} ({tag})"),
+                None => println!("  source: {spec}"),
             }
         }
         if let Some(error) = &bundle.last_error {
@@ -315,5 +361,37 @@ mod tests {
         }))
         .expect("empty report decodes");
         assert!(empty.pending.is_empty());
+    }
+
+    #[test]
+    fn cli_parses_remote_install_and_upgrade_subcommands() {
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            bundle: BundleArgs,
+        }
+
+        let parsed = Cli::try_parse_from([
+            "ride-bundle",
+            "install",
+            "owner/repo@v0.1.0",
+            "--approve",
+            "host_net",
+        ])
+        .expect("parses install");
+        assert!(matches!(
+            parsed.bundle.command,
+            BundleCommand::Install { source, approve, .. }
+                if source == "owner/repo@v0.1.0" && approve == vec!["host_net"]
+        ));
+
+        let upgrade =
+            Cli::try_parse_from(["ride-bundle", "upgrade", "ride-std"]).expect("parses upgrade");
+        assert!(matches!(
+            upgrade.bundle.command,
+            BundleCommand::Upgrade { name, .. } if name == "ride-std"
+        ));
     }
 }

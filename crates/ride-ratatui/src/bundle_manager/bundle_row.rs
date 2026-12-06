@@ -9,7 +9,7 @@
 use ratatui::style::Style;
 use ratatui::text::Span;
 
-use ride_kernel::bundle::{BundleView, permission_name};
+use ride_kernel::bundle::{BundleSource, BundleView, permission_name};
 
 use crate::framed_list::{Item, Row};
 use crate::theme::{BG, CODE_FG, ERROR_FG, MUTED_FG, TEXT_FG, TOOL_WARN_FG};
@@ -74,8 +74,19 @@ fn detail(view: &BundleView) -> Span<'static> {
             Style::new().fg(TOOL_WARN_FG),
         );
     }
+    let source = match &view.source {
+        BundleSource::Remote {
+            spec,
+            tag: Some(tag),
+            ..
+        } => format!(" · {spec} ({tag})"),
+        BundleSource::Remote {
+            spec, tag: None, ..
+        } => format!(" · {spec}"),
+        BundleSource::Binary => String::new(),
+    };
     Span::styled(
-        format!("  modules: {}", view.modules.join(", ")),
+        format!("  modules: {}{source}", view.modules.join(", ")),
         Style::new().fg(MUTED_FG),
     )
 }
@@ -84,7 +95,6 @@ fn detail(view: &BundleView) -> Span<'static> {
 mod tests {
     use super::*;
     use ride_kernel::DangerousPermission;
-    use ride_kernel::bundle::BundleSource;
 
     fn view() -> BundleView {
         BundleView {
@@ -133,5 +143,21 @@ mod tests {
         view.last_error = Some("init failed".into());
         let text = text(&item(&view));
         assert!(text.contains("ERROR: init failed"), "{text}");
+    }
+
+    #[test]
+    fn a_remote_bundle_shows_its_source_in_the_second_row() {
+        let mut view = view();
+        view.source = BundleSource::Remote {
+            spec: "owner/repo".into(),
+            url: "https://example.com/demo.zip".into(),
+            tag: Some("v0.2.0".into()),
+            sha256: "abc".into(),
+        };
+        let text = text(&item(&view));
+        assert!(
+            text.contains("modules: hello-bundle · owner/repo (v0.2.0)"),
+            "{text}"
+        );
     }
 }

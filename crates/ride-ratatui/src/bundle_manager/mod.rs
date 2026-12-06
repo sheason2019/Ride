@@ -16,7 +16,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use ride_kernel::bundle::{BundleReport, BundleView, permission_name};
+use ride_kernel::bundle::{BundleReport, BundleSource, BundleView, permission_name};
 
 use crate::focus::{AppMode, BundleAction, Outcome};
 use crate::framed_list::{FramedList, Item};
@@ -74,6 +74,7 @@ pub struct BundleManager {
     notice: Option<(bool, String)>,
     subview: Subview,
     top: Cell<usize>,
+    bootstrap: bool,
 }
 
 impl BundleManager {
@@ -84,10 +85,28 @@ impl BundleManager {
         self.notice = None;
         self.busy = None;
         self.pending_select = None;
+        self.bootstrap = false;
+    }
+
+    /// Cold-start onboarding when no client engine bundle is mounted yet.
+    pub fn open_bootstrap(&mut self) {
+        self.open();
+        self.bootstrap = true;
+        self.subview = Subview::Install(InstallForm::new());
+        self.notice = Some((
+            false,
+            "no engine bundle installed — enter a GitHub repo (owner/repo), URL, or .zip path"
+                .into(),
+        ));
+    }
+
+    pub fn in_bootstrap(&self) -> bool {
+        self.bootstrap
     }
 
     pub fn leave(&mut self) {
         self.subview = Subview::None;
+        self.bootstrap = false;
     }
 
     /// The daemon's latest listing. The selection stays in range as bundles
@@ -147,18 +166,16 @@ impl BundleManager {
             ));
             self.subview = Subview::Approve(form);
         } else {
+            let status_text = if report.warnings.iter().any(|w| w == "already up to date") {
+                "is already up to date"
+            } else if report.enabled {
+                "is running"
+            } else {
+                "is installed and off"
+            };
             self.notice = Some((
                 false,
-                format!(
-                    "{} {} {}",
-                    report.name,
-                    report.version,
-                    if report.enabled {
-                        "is running"
-                    } else {
-                        "is installed and off"
-                    }
-                ),
+                format!("{} {} {}", report.name, report.version, status_text),
             ));
             self.subview = Subview::None;
         }
@@ -278,6 +295,7 @@ impl BundleManager {
                 self.subview = Subview::Install(InstallForm::new());
                 Outcome::Continue
             }
+            KeyCode::Char('u') | KeyCode::Char('U') => self.start_upgrade(),
             KeyCode::Char('a') | KeyCode::Char('A') => self.open_approve(),
             KeyCode::Char('d') | KeyCode::Char('D') => self.open_remove(),
             KeyCode::Char('r') | KeyCode::Char('R') => Outcome::Bundle(BundleAction::Refresh),
@@ -309,6 +327,24 @@ impl BundleManager {
                 name: view.name,
                 approve: Vec::new(),
             })
+        }
+    }
+
+    fn start_upgrade(&mut self) -> Outcome {
+        let Some(view) = self.bundles.get(self.selected) else {
+            return Outcome::Continue;
+        };
+        if matches!(view.source, BundleSource::Remote { .. }) {
+            Outcome::Bundle(BundleAction::Upgrade(view.name.clone()))
+        } else {
+            self.notice = Some((
+                false,
+                format!(
+                    "{} was installed from a local zip; no remote source to upgrade",
+                    view.name
+                ),
+            ));
+            Outcome::Continue
         }
     }
 
@@ -344,7 +380,7 @@ impl BundleManager {
             None => {
                 let at = self.selected.min(self.rows() - 1);
                 format!(
-                    "{}/{}  ↑↓ select  Enter switch  i install  a approve  d remove  r refresh  Esc back",
+                    "{}/{}  ↑↓ select  Enter switch  i install  u upgrade  a approve  d remove  r refresh  Esc back",
                     at + 1,
                     self.rows()
                 )
@@ -410,7 +446,6 @@ mod tests {
     use super::*;
     use crossterm::event::KeyModifiers;
     use ride_kernel::DangerousPermission;
-    use ride_kernel::bundle::BundleSource;
 
     fn view(name: &str, enabled: bool, pending: Vec<DangerousPermission>) -> BundleView {
         BundleView {
@@ -564,5 +599,41 @@ mod tests {
             view("second", true, Vec::new()),
         ]);
         assert_eq!(manager.selected, 1, "the listing landed on it");
+    }
+
+    #[test]
+    fn bootstrap_and_remote_upgrade_actions_work() {
+        let mut manager = BundleManager::default();
+        manager.open_bootstrap();
+        assert!(manager.in_bootstrap());
+        assert!(manager.subview_is_open());
+        manager.leave();
+        assert!(!manager.in_bootstrap());
+
+        let mut remote = view("remote-pkg", true, Vec::new());
+        remote.source = BundleSource::Remote {
+            spec: "owner/repo".into(),
+            url: "https://example.com/remote-pkg.zip".into(),
+            tag: Some("v0.1.0".into()),
+            sha256: "deadbeef".into(),
+        };
+        manager.set_bundles_for_test(vec![remote]);
+        assert_eq!(
+            manager.handle_key(key(KeyCode::Char('u'))),
+            Outcome::Bundle(BundleAction::Upgrade("remote-pkg".into()))
+        );
+
+        manager.apply_report(BundleReport {
+            name: "remote-pkg".into(),
+            version: "0.1.0".into(),
+            installed: true,
+            enabled: true,
+            pending: Vec::new(),
+            warnings: vec!["already up to date".into()],
+        });
+        assert_eq!(
+            manager.notice,
+            Some((false, "remote-pkg 0.1.0 is already up to date".into()))
+        );
     }
 }

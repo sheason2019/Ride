@@ -24,20 +24,13 @@ String bundlePermissionText(AppLocalizations l10n, String permission) {
 /// running — the section's banner says which.
 typedef InstallOutcome = ({String name, bool running});
 
-/// Picks a code bundle's zip, installs it, and — when it landed waiting for
-/// approval — asks for it in one dialog. Approving there enables the bundle
-/// without uploading the zip a second time: the permissions are already on
-/// disk, and the daemon only needs to hear yes.
-///
-/// A failure is thrown to the caller, which keeps the one banner a section
-/// has; a cancelled pick is `null`.
-Future<InstallOutcome?> installCodeBundleFlow(
+/// Resolves an install or upgrade report: if dangerous permissions remain
+/// pending, asks the user in one dialog and enables without re-uploading.
+Future<InstallOutcome> finishBundleInstallReport(
   BuildContext context,
   Ride ride,
+  Map<String, dynamic> report,
 ) async {
-  final path = await openBundlePath(context);
-  if (path == null || !context.mounted) return null;
-  final report = await ride.installCodeBundle(await File(path).readAsBytes());
   final name = '${report['name'] ?? ''}';
   final pending = ((report['pending'] as List?) ?? const [])
       .whereType<String>()
@@ -56,6 +49,130 @@ Future<InstallOutcome?> installCodeBundleFlow(
   }
   await ride.setBundleEnabled(name, enabled: true, approve: approve);
   return (name: name, running: true);
+}
+
+sealed class _InstallPick {}
+
+final class _PickRemote extends _InstallPick {
+  _PickRemote(this.spec);
+  final String spec;
+}
+
+final class _PickLocal extends _InstallPick {}
+
+class _InstallBundleDialog extends StatefulWidget {
+  const _InstallBundleDialog();
+
+  @override
+  State<_InstallBundleDialog> createState() => _InstallBundleDialogState();
+}
+
+class _InstallBundleDialogState extends State<_InstallBundleDialog> {
+  final _spec = TextEditingController();
+
+  @override
+  void dispose() {
+    _spec.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final value = _spec.text.trim();
+    if (value.isEmpty) return;
+    Navigator.pop(context, _PickRemote(value));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    return ContentDialog(
+      title: Text(l10n.bundleInstallDialogTitle),
+      constraints: const BoxConstraints(maxWidth: 520),
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          InfoLabel(
+            label: l10n.bundleInstallSpecLabel,
+            child: TextBox(
+              controller: _spec,
+              autofocus: true,
+              placeholder: l10n.bundleInstallSpecHint,
+              onSubmitted: (_) => _submit(),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        Button(
+          onPressed: () => Navigator.pop(context, _PickLocal()),
+          child: Text(l10n.bundleChooseLocalZip),
+        ),
+        Button(
+          onPressed: () => Navigator.pop(context),
+          child: Text(l10n.bundleCancel),
+        ),
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: _spec,
+          builder: (context, value, _) => FilledButton(
+            onPressed: value.text.trim().isEmpty ? null : _submit,
+            child: Text(l10n.bundleInstallAction),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Asks for a GitHub repo / URL or a local zip, installs it, and handles any
+/// pending dangerous permission approval in one flow.
+///
+/// A failure is thrown to the caller, which keeps the one banner a section
+/// has; a cancelled pick is `null`.
+Future<InstallOutcome?> installCodeBundleFlow(
+  BuildContext context,
+  Ride ride,
+) async {
+  final pick = await showDialog<_InstallPick>(
+    context: context,
+    builder: (context) => const _InstallBundleDialog(),
+  );
+  if (pick == null || !context.mounted) return null;
+  final Map<String, dynamic> report;
+  switch (pick) {
+    case _PickRemote(:final spec):
+      report = await ride.installCodeBundleUrl(spec);
+    case _PickLocal():
+      final path = await openBundlePath(context);
+      if (path == null || !context.mounted) return null;
+      report = await ride.installCodeBundle(await File(path).readAsBytes());
+  }
+  if (!context.mounted) {
+    return (name: '${report['name'] ?? ''}', running: report['enabled'] == true);
+  }
+  return finishBundleInstallReport(context, ride, report);
+}
+
+/// Upgrades a remote-sourced bundle and prompts if new permissions are added.
+Future<({String name, bool running, bool upToDate})> upgradeCodeBundleFlow(
+  BuildContext context,
+  Ride ride,
+  String name,
+) async {
+  final report = await ride.upgradeBundle(name);
+  final warnings = ((report['warnings'] as List?) ?? const [])
+      .whereType<String>()
+      .toList();
+  final upToDate = warnings.contains('already up to date');
+  if (!context.mounted) {
+    return (
+      name: '${report['name'] ?? name}',
+      running: report['enabled'] == true,
+      upToDate: upToDate,
+    );
+  }
+  final outcome = await finishBundleInstallReport(context, ride, report);
+  return (name: outcome.name, running: outcome.running, upToDate: upToDate);
 }
 
 /// Every pending permission, always shown, never pre-decided: a dialog that
