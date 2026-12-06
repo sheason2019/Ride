@@ -106,7 +106,11 @@ fn resolve_host(cwd: Option<&Path>, raw: &str) -> Result<PathBuf, String> {
         .map_err(|err| err.to_string())
 }
 
-pub async fn execute(request: ToolExecuteRequest, cwd: Option<PathBuf>) -> ToolExecuteResponse {
+pub async fn execute(
+    request: ToolExecuteRequest,
+    cwd: Option<PathBuf>,
+    remote_peer: Option<&str>,
+) -> ToolExecuteResponse {
     let answer = match request.tool_name.as_str() {
         "bash" => match parse_input::<BashInput>("bash", &request.arguments_json) {
             Ok(input) => {
@@ -116,6 +120,7 @@ pub async fn execute(request: ToolExecuteRequest, cwd: Option<PathBuf>) -> ToolE
                     &request.agent_id,
                     &request.call_id,
                     request.output_sink.as_deref(),
+                    remote_peer,
                 )
                 .await
             }

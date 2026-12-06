@@ -364,7 +364,7 @@ impl State {
             .agent_list
             .borrow()
             .as_ref()
-            .map(|list| list.iter().map(|info| info.record.id.clone()).collect())
+            .map(|list| list.iter().map(|info| info.meta.id.clone()).collect())
             .unwrap_or_default();
         self.agent_list
             .send_modify(|list| change.apply(list.get_or_insert_default()));
@@ -374,16 +374,16 @@ impl State {
         match change {
             AgentChange::Snapshot(all) => {
                 for info in all {
-                    self.keep_row(&info.record.id, "agent.json", info);
+                    self.keep_row(&info.meta.id, "agent.json", info);
                 }
-                let kept: Vec<&str> = all.iter().map(|info| info.record.id.as_str()).collect();
+                let kept: Vec<&str> = all.iter().map(|info| info.meta.id.as_str()).collect();
                 for id in before {
                     if !kept.contains(&id.as_str()) {
                         self.forget_row(&id);
                     }
                 }
             }
-            AgentChange::Changed(info) => self.keep_row(&info.record.id, "agent.json", info),
+            AgentChange::Changed(info) => self.keep_row(&info.meta.id, "agent.json", info),
             AgentChange::Removed(id) => self.forget_row(id),
         }
     }
@@ -486,7 +486,7 @@ async fn follow(
                     state.agent_list.send_modify(|list| {
                         if let Some(list) = list.as_mut() {
                             for info in list.iter_mut() {
-                                if let Some(model) = info.record.model.as_deref()
+                                if let Some(model) = info.meta.model.as_deref()
                                     && let Some(entry) = models.iter().find(|m| m.name == model)
                                 {
                                     info.window = entry.model.context_length;

@@ -14,27 +14,20 @@ use tokio::sync::mpsc;
 
 use crate::hub::{CONNECT_TIMEOUT, MAX_SOCKET_FRAME_BYTES, QUIET_AFTER, write_half};
 
-#[derive(Clone)]
-pub struct ClientSocket {
-    http: reqwest::Client,
-}
+#[derive(Clone, Copy, Default)]
+pub struct ClientSocket;
 
-impl Default for ClientSocket {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-pub(crate) fn http_client() -> reqwest::Client {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::new()
+pub(crate) fn http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        reqwest::Client::new()
+    })
 }
 
 impl ClientSocket {
     pub fn new() -> Self {
-        Self {
-            http: http_client(),
-        }
+        Self
     }
 
     pub async fn request(
@@ -45,7 +38,7 @@ impl ClientSocket {
         body: Option<Vec<u8>>,
     ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
         let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
-        let mut req = self.http.request(method, url);
+        let mut req = http_client().request(method, url);
         for (k, v) in headers {
             req = req.header(k, v);
         }

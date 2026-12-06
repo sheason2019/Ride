@@ -87,10 +87,9 @@ async fn route(
             use crate::ride::std_agent::agent::{ResolveContextRequest, ResolveContextResponse};
             let request: ResolveContextRequest =
                 serde_json::from_str(&frame).map_err(|err| err.to_string())?;
-            let reply = server::handle(channels::ServerRequest::Context(request.agent_id))
+            let messages = server::context(&request.agent_id)
                 .await
                 .map_err(|err| err.message)?;
-            let messages = reply.context.unwrap_or_default();
             let bytes = serde_json::to_vec(&ResolveContextResponse { messages })
                 .map_err(|err| err.to_string())?;
             ctx.set_value("response", bytes.as_slice());
@@ -142,53 +141,13 @@ async fn route(
             ctx.set_value("response", bytes.as_slice());
             Ok(())
         }
-        channels::CORE_HISTORY => {
-            use crate::ride::std_workspace::ext::{
-                HistoryOpsRequest, HistoryOpsResponse, ReadHistoryPageOp,
-            };
-            let request: HistoryOpsRequest =
-                serde_json::from_str(&frame).map_err(|err| err.to_string())?;
-            let value_json = match request {
-                HistoryOpsRequest::ReadPage(ReadHistoryPageOp {
-                    agent_id,
-                    before,
-                    limit,
-                }) => {
-                    if let Some(id) = before.as_deref()
-                        && id.parse::<uuid::Uuid>().is_err()
-                    {
-                        return Err("before must be a record id".to_string());
-                    }
-                    let reply = server::handle(channels::ServerRequest::Page(
-                        crate::ride::std_persist::types::PageRead {
-                            agent_id,
-                            before,
-                            limit,
-                        },
-                    ))
-                    .await
-                    .map_err(|err| err.message)?;
-                    let records = reply.records.unwrap_or_default();
-                    Some(serde_json::to_string(&records).map_err(|err| err.to_string())?)
-                }
-                HistoryOpsRequest::LastAnswer(agent_id) => {
-                    server::handle(channels::ServerRequest::LastAnswer(agent_id))
-                        .await
-                        .map_err(|err| err.message)?
-                        .text
-                }
-            };
-            let bytes = serde_json::to_vec(&HistoryOpsResponse { value_json })
-                .map_err(|err| err.to_string())?;
-            ctx.set_value("response", bytes.as_slice());
-            Ok(())
-        }
         channels::AGENT_EVENTS => {
             agent_events(&peer, &frame).await;
             Ok(())
         }
         network::LINK_GONE => {
-            if is_client() {
+            if peer.is_empty() || is_client() {
+                IS_CLIENT.store(true, Ordering::Relaxed);
                 network::drop_events();
             } else {
                 server::sessions::drop_peer(&peer);
@@ -214,7 +173,8 @@ fn response<T: serde::Serialize>(answer: &T) -> Vec<u8> {
 }
 
 async fn agent_events(peer: &str, frame: &str) {
-    if is_client() {
+    if peer.is_empty() || is_client() {
+        IS_CLIENT.store(true, Ordering::Relaxed);
         network::deliver_event(frame.to_string());
         return;
     }

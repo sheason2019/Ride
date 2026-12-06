@@ -1,7 +1,6 @@
 //! Error vocabulary for `ride-std-workspace` operations and RPC replies.
 
 use crate::ride::std_persist::types::Failure;
-use crate::ride::std_workspace::rpc::RpcError;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -53,13 +52,8 @@ impl RideError {
         }
     }
 
-    pub(crate) fn rpc_error(&self) -> RpcError {
-        RpcError {
-            code: self.code().to_string(),
-            message: self.to_string(),
-            status: Some(self.status()),
-            detail: None,
-        }
+    pub(crate) fn failure(&self) -> Failure {
+        failure_with_status(self.code(), self.to_string(), self.status())
     }
 }
 

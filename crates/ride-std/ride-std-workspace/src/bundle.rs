@@ -12,49 +12,16 @@
 use crate::agents::CreateAgent;
 use crate::error::RideError;
 use crate::media::{MAX_MEDIA_BYTES, MAX_VIDEO_BYTES, check_relative};
-use crate::ride::std_agent::events::{Spent, Status};
+use crate::ride::std_agent::events::Status;
 use crate::server::Ride;
+use crate::store::AgentRecord;
 use base64::Engine;
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{Cursor, Read, Write};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
-
-fn bundle_record(meta: crate::store::AgentRecord) -> AgentRecord {
-    AgentRecord {
-        id: meta.id,
-        name: meta.name,
-        model: meta.model,
-        effort: meta.effort,
-        created_at: meta.created_at,
-        parent_id: meta.parent_id,
-        description: meta.description,
-        avatar: meta.avatar,
-        cached_spent: meta.cached_spent,
-        last_active_at: meta.last_active_at,
-    }
-}
-
-/// One agent's row, as portable bundles serve it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentRecord {
-    pub id: String,
-    pub name: String,
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    pub created_at: DateTime<FixedOffset>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_id: Option<String>,
-    pub description: Option<String>,
-    pub avatar: Option<String>,
-    #[serde(default)]
-    pub cached_spent: Spent,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_active_at: Option<String>,
-}
 
 const SCHEMA: u32 = 5;
 const MANIFEST: &str = "manifest.json";
@@ -113,18 +80,19 @@ pub struct ImportedAgent {
 }
 /// A full Agent bundle: one top-level Agent, every descendant, the conversation
 /// each keeps, and the owner's media.
-pub async fn export_agent(_ride: &Ride, agent_id: &str) -> Result<Vec<u8>, RideError> {
+pub async fn export_agent(agent_id: &str) -> Result<Vec<u8>, RideError> {
     let reg = crate::agents::get()?;
-    let root = bundle_record(reg.record(agent_id).await?);
+    let mut root = reg.record(agent_id).await?;
+    root.media_owner = None;
     if root.parent_id.is_some() {
         return Err(RideError::Usage {
             usage: "export a top-level Agent".into(),
         });
     }
-    let views = reg.views().await?;
+    let rows = reg.rows().await?;
     let mut by_parent: HashMap<String, Vec<AgentRecord>> = HashMap::new();
-    for view in views {
-        let rec = bundle_record(view.meta);
+    for mut rec in rows {
+        rec.media_owner = None;
         if let Some(parent) = rec.parent_id.clone() {
             by_parent.entry(parent).or_default().push(rec);
         }
@@ -248,21 +216,33 @@ async fn import_agent(
             usage: "an Agent bundle is not one tree".into(),
         });
     }
-    for old_id in ordered.iter().skip(1) {
-        let parent = by_id[old_id].parent_id.as_deref();
-        if parent.is_some_and(|p| !by_id.contains_key(p)) {
-            return Err(RideError::Usage {
-                usage: "an Agent bundle has a missing parent".into(),
-            });
-        }
-    }
 
     let reg = crate::agents::get()?;
+    let config = ride.config();
+    let mut warnings = Vec::new();
+    let resolve_imported_model = |model: Option<&str>,
+                                  effort: Option<&str>,
+                                  warnings: &mut Vec<String>|
+     -> (Option<String>, Option<String>) {
+        let Some(model) = model else {
+            return (None, None);
+        };
+        if config.model(model).is_none() {
+            warnings.push(format!("model `{model}` is not configured"));
+            return (None, None);
+        }
+        (Some(model.to_string()), effort.map(str::to_string))
+    };
+    let (root_model, root_effort) = resolve_imported_model(
+        by_id[&old_root].agent.model.as_deref(),
+        by_id[&old_root].agent.effort.as_deref(),
+        &mut warnings,
+    );
     let new_root_id = reg
         .create(CreateAgent {
             name: &root_name,
-            model: by_id[&old_root].agent.model.as_deref(),
-            effort: by_id[&old_root].agent.effort.as_deref(),
+            model: root_model.as_deref(),
+            effort: root_effort.as_deref(),
             parent_id: None,
             media_owner: None,
             subagent: false,
@@ -270,9 +250,7 @@ async fn import_agent(
         .await?
         .id;
     let mut created = vec![new_root_id.clone()];
-    let mut warnings = Vec::new();
     let mut remap: HashMap<String, String> = HashMap::from([(old_root, new_root_id.clone())]);
-    let config = ride.config();
     for old_id in ordered.iter().skip(1) {
         let record = &by_id[old_id];
         let new_parent = record
@@ -280,16 +258,16 @@ async fn import_agent(
             .as_ref()
             .and_then(|parent| remap.get(parent))
             .cloned();
-        if let Some(model) = record.agent.model.as_deref()
-            && config.model(model).is_none()
-        {
-            warnings.push(format!("model `{model}` is not configured"));
-        }
+        let (child_model, child_effort) = resolve_imported_model(
+            record.agent.model.as_deref(),
+            record.agent.effort.as_deref(),
+            &mut warnings,
+        );
         let created_child = reg
             .create(CreateAgent {
                 name: &record.agent.name,
-                model: record.agent.model.as_deref(),
-                effort: record.agent.effort.as_deref(),
+                model: child_model.as_deref(),
+                effort: child_effort.as_deref(),
                 parent_id: new_parent.as_deref(),
                 media_owner: Some(&new_root_id),
                 subagent: true,

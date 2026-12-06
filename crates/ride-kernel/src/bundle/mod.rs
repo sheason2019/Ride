@@ -138,10 +138,9 @@ pub fn seed_bundle_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> 
     std::fs::copy(source_dir.join("bundle.json"), code.join("bundle.json"))
         .map_err(|err| err.to_string())?;
     // Copy the wasm files the manifest names — nothing else.
-    let manifest_copy: serde_json::Value =
-        serde_json::from_str(&raw).map_err(|err| err.to_string())?;
-    for module in manifest_copy["modules"].as_array().into_iter().flatten() {
-        if let Some(wasm) = module["wasm"].as_str() {
+    let mut copied = std::collections::HashSet::new();
+    for wasm in manifest.modules.iter().filter_map(|m| m.wasm.as_deref()) {
+        if copied.insert(wasm) {
             std::fs::copy(source_dir.join(wasm), code.join(wasm)).map_err(|err| err.to_string())?;
         }
     }

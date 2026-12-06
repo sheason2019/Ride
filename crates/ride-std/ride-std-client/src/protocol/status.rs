@@ -1,49 +1,12 @@
-//! Client-side agent/model wire records and direct projections onto the
-//! generated `ride:std-client/view` records.
+//! Direct projections and extensions over the generated WIT agent/model
+//! types (`ride:std-agent/{events,api}`) onto `ride:std-client/view`.
 
 use crate::protocol::config::Model;
+pub use crate::ride::std_agent::api::{AgentChange, AgentView as AgentInfo};
+pub use crate::ride::std_agent::events::{Spent, Status};
 use crate::ride::std_provider::types::Usage;
-use chrono::{DateTime, FixedOffset};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Status {
-    Idle,
-    Answering,
-    Compacting,
-    Interrupted,
-    Failed(String),
-}
-
-impl Status {
-    pub(crate) fn from_wire(status: crate::ride::std_agent::events::Status) -> Self {
-        use crate::ride::std_agent::events::Status as Wire;
-        match status {
-            Wire::Idle => Self::Idle,
-            Wire::Answering => Self::Answering,
-            Wire::Compacting => Self::Compacting,
-            Wire::Interrupted => Self::Interrupted,
-            Wire::Failed(msg) => Self::Failed(msg),
-        }
-    }
-
-    pub fn is_busy(&self) -> bool {
-        matches!(self, Self::Answering | Self::Compacting)
-    }
-
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Idle => "idle",
-            Self::Answering => "answering",
-            Self::Compacting => "compacting",
-            Self::Interrupted => "interrupted",
-            Self::Failed(_) => "failed",
-        }
-    }
-}
-
-pub use crate::ride::std_agent::events::Spent;
 
 impl Eq for Spent {}
 
@@ -62,40 +25,9 @@ impl Default for Spent {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentRecord {
-    pub id: String,
-    pub name: String,
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    pub created_at: DateTime<FixedOffset>,
-    pub parent_id: Option<String>,
-    pub description: Option<String>,
-    pub avatar: Option<String>,
-    #[serde(default)]
-    pub cached_spent: Spent,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_active_at: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AgentInfo {
-    #[serde(flatten)]
-    pub record: AgentRecord,
-    pub status: Status,
-    pub seen_at: chrono::DateTime<chrono::Utc>,
-    #[serde(default)]
-    pub spent: Spent,
-    #[serde(default)]
-    pub context: Option<Usage>,
-    #[serde(default)]
-    pub window: Option<u32>,
-}
-
 pub fn listing_order(
-    left: (chrono::DateTime<chrono::Utc>, &str, &str),
-    right: (chrono::DateTime<chrono::Utc>, &str, &str),
+    left: (DateTime<Utc>, &str, &str),
+    right: (DateTime<Utc>, &str, &str),
 ) -> std::cmp::Ordering {
     right
         .0
@@ -103,67 +35,34 @@ pub fn listing_order(
         .then_with(|| (left.1, left.2).cmp(&(right.1, right.2)))
 }
 
-impl AgentInfo {
-    pub(crate) fn from_wire(view: crate::ride::std_agent::api::AgentView) -> Self {
-        let meta = view.meta;
-        let created_at = DateTime::parse_from_rfc3339(&meta.created_at)
-            .unwrap_or_else(|_| chrono::Utc::now().fixed_offset());
-        let seen_at = DateTime::parse_from_rfc3339(&view.seen_at)
-            .map(|dt| dt.with_timezone(&chrono::Utc))
-            .unwrap_or_else(|_| chrono::Utc::now());
-        Self {
-            record: AgentRecord {
-                id: meta.id,
-                name: meta.name,
-                model: meta.model,
-                effort: meta.effort,
-                created_at,
-                parent_id: meta.parent_id,
-                description: meta.description,
-                avatar: meta.avatar,
-                cached_spent: meta.cached_spent,
-                last_active_at: meta.last_active_at,
-            },
-            status: Status::from_wire(view.status),
-            seen_at,
-            spent: view.spent,
-            context: view.context,
-            window: view.window,
-        }
-    }
+fn parsed_seen_at(seen_at: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(seen_at)
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or(DateTime::<Utc>::MIN_UTC)
+}
 
+impl AgentInfo {
     pub fn listing_order(&self, other: &Self) -> std::cmp::Ordering {
         listing_order(
-            (self.seen_at, &self.record.name, &self.record.id),
-            (other.seen_at, &other.record.name, &other.record.id),
+            (
+                parsed_seen_at(&self.seen_at),
+                &self.meta.name,
+                &self.meta.id,
+            ),
+            (
+                parsed_seen_at(&other.seen_at),
+                &other.meta.name,
+                &other.meta.id,
+            ),
         )
     }
 
     pub fn description(&self) -> Option<&str> {
-        self.record.description.as_deref().filter(|d| !d.is_empty())
+        self.meta.description.as_deref().filter(|d| !d.is_empty())
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
-pub enum AgentChange {
-    Snapshot(Vec<AgentInfo>),
-    Changed(Box<AgentInfo>),
-    Removed(String),
 }
 
 impl AgentChange {
-    pub(crate) fn from_wire(change: crate::ride::std_agent::api::AgentChange) -> Self {
-        use crate::ride::std_agent::api::AgentChange as Wire;
-        match change {
-            Wire::Snapshot(views) => {
-                Self::Snapshot(views.into_iter().map(AgentInfo::from_wire).collect())
-            }
-            Wire::Changed(view) => Self::Changed(Box::new(AgentInfo::from_wire(view))),
-            Wire::Removed(id) => Self::Removed(id),
-        }
-    }
-
     pub fn apply(&self, agents: &mut Vec<AgentInfo>) {
         match self {
             Self::Snapshot(all) => {
@@ -171,16 +70,13 @@ impl AgentChange {
                 agents.sort_by(AgentInfo::listing_order);
             }
             Self::Changed(info) => {
-                match agents
-                    .iter_mut()
-                    .find(|held| held.record.id == info.record.id)
-                {
-                    Some(slot) => *slot = (**info).clone(),
-                    None => agents.push((**info).clone()),
+                match agents.iter_mut().find(|held| held.meta.id == info.meta.id) {
+                    Some(slot) => *slot = info.clone(),
+                    None => agents.push(info.clone()),
                 }
                 agents.sort_by(AgentInfo::listing_order);
             }
-            Self::Removed(id) => agents.retain(|held| held.record.id != *id),
+            Self::Removed(id) => agents.retain(|held| held.meta.id != *id),
         }
     }
 }
@@ -236,9 +132,8 @@ pub fn agent_view(info: &AgentInfo) -> crate::AgentView {
         context_tokens,
         context_window: info.window,
     };
-    let seen_at = info.seen_at.to_rfc3339();
     let state_label = info.status.label().to_string();
-    let time_label = format_time_label(&seen_at);
+    let time_label = format_time_label(&info.seen_at);
     let usage_parts = format_usage_parts(&usage);
     let context_label = format_context_label(&usage);
     let spent_line = usage_parts.join(" ");
@@ -248,15 +143,15 @@ pub fn agent_view(info: &AgentInfo) -> crate::AgentView {
         None => spent_line,
     };
     crate::AgentView {
-        id: info.record.id.clone(),
-        name: info.record.name.clone(),
-        model: info.record.model.clone(),
-        effort: info.record.effort.clone(),
+        id: info.meta.id.clone(),
+        name: info.meta.name.clone(),
+        model: info.meta.model.clone(),
+        effort: info.meta.effort.clone(),
         description: info.description().map(str::to_string),
-        avatar: info.record.avatar.clone(),
-        parent_id: info.record.parent_id.clone(),
+        avatar: info.meta.avatar.clone(),
+        parent_id: info.meta.parent_id.clone(),
         state: agent_state(&info.status),
-        seen_at,
+        seen_at: info.seen_at.clone(),
         usage,
         state_label,
         time_label,
@@ -308,11 +203,11 @@ fn format_token_count(n: u64) -> String {
 }
 
 fn format_time_label(at: &str) -> String {
-    let Ok(at) = chrono::DateTime::parse_from_rfc3339(at) else {
+    let Ok(at) = DateTime::parse_from_rfc3339(at) else {
         return String::new();
     };
-    let at = at.with_timezone(&chrono::Utc);
-    if at.date_naive() == chrono::Utc::now().date_naive() {
+    let at = at.with_timezone(&Utc);
+    if at.date_naive() == Utc::now().date_naive() {
         at.format("%H:%M").to_string()
     } else {
         at.format("%m-%d %H:%M").to_string()

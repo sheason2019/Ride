@@ -5,7 +5,7 @@ package ride:std-agent@0.1.0;
 /// Type-only — no functions, no resources.
 interface events {
     use ride:std-provider/types@0.1.0.{
-        content-block, prompt as core-prompt, prompt-delta, role, tool-result,
+        content-block, failure, prompt as core-prompt, prompt-delta, role, tool-result,
         tool-result-block, usage,
     };
 
@@ -32,13 +32,6 @@ interface events {
         output-tokens: option<u64>,
         cache-read-tokens: option<u64>,
         cache-write-tokens: option<u64>,
-    }
-
-    record failure {
-        code: string,
-        message: string,
-        status: option<u16>,
-        detail: option<string>,
     }
 
     record context-message {
@@ -145,12 +138,7 @@ interface events {
     record status-changed-event {
         agent-id: string,
         status: status,
-    }
-
-    record config-changed-event {
-        agent-id: string,
-        model: option<string>,
-        effort: option<string>,
+        inbox-id: option<string>,
     }
 
     record inbox-queued-event {
@@ -178,7 +166,6 @@ interface events {
         owed-tool-results(owed-tool-results-event),
         recovery-prompted(recovery-prompt-event),
         status-changed(status-changed-event),
-        config-changed(config-changed-event),
         inbox-queued(inbox-queued-event),
         inbox-removed(inbox-removed-event),
         agent-deleted(string),
@@ -207,7 +194,7 @@ interface agent {
         provider: provider-config,
         model: model-config,
         subagent: bool,
-        places-images: bool,
+        vision: bool,
         context-window: option<u32>,
         compact-effort: option<effort>,
     }
@@ -337,7 +324,6 @@ interface api {
         interrupt(string),
         compact(string),
         withdraw(string),
-        media-dir(string),
         media-write(media-write-request),
         media-read(media-read-request),
     }
@@ -373,7 +359,6 @@ interface api {
         item-id(string),
         withdrawn(option<inbox-entry>),
         deleted(list<string>),
-        path(string),
         bytes(string),
         done,
     }

@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/ride-kernel",
+    "crates/ride-client",
     "crates/ride-std/ride-std-agent",
     "crates/ride-std/ride-std-instructions",
     "crates/ride-std/ride-std-provider",
@@ -20,6 +21,7 @@ resolver = "2"
 # exercised through ride-kernel integration tests.
 default-members = [
     "crates/ride-kernel",
+    "crates/ride-client",
     "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-flutter/rust",

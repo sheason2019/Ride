@@ -8,7 +8,7 @@ use crate::ride::std_agent::agent::{
     AgentCommand, AgentCommandReply, CompactCmd, EnqueueCmd, ResumeCmd, RunConfig,
 };
 use crate::ride::std_agent::events::{
-    AgentEvent, ConfigChangedEvent, InboxQueuedEvent, InboxRemovedEvent, Status, StatusChangedEvent,
+    AgentEvent, InboxQueuedEvent, InboxRemovedEvent, Status, StatusChangedEvent,
 };
 use crate::store::AgentRecord;
 
@@ -20,7 +20,7 @@ pub(crate) fn run_config(record: &AgentRecord, resolved: &ResolvedModel) -> RunC
         provider: resolved.endpoint.clone(),
         model: resolved.model_config(record.effort.as_deref()),
         subagent: record.subagent,
-        places_images: !resolved.sees_images,
+        vision: resolved.sees_images,
         context_window: resolved.context_length,
         compact_effort: resolved.compact_effort(),
     }
@@ -37,17 +37,9 @@ pub(crate) async fn emit_status(agent_id: &str, status: &Status) -> Result<(), R
     emit_event(&AgentEvent::StatusChanged(StatusChangedEvent {
         agent_id: agent_id.to_string(),
         status: status.clone(),
+        inbox_id: None,
     }))
     .await
-}
-
-pub(crate) async fn emit_config(agent_id: &str, row: &AgentRecord) {
-    let _ = emit_event(&AgentEvent::ConfigChanged(ConfigChangedEvent {
-        agent_id: agent_id.to_string(),
-        model: row.model.clone(),
-        effort: row.effort.clone(),
-    }))
-    .await;
 }
 
 pub(crate) async fn emit_inbox_queued(

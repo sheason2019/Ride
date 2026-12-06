@@ -50,17 +50,22 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
     if prompt.is_empty() {
         return Err("the sub-agent needs a task".into());
     }
-    let owner = api::view(agent_id).await?.meta;
+    let views = api::list().await?;
+    let owner = views
+        .iter()
+        .find(|view| view.meta.id == agent_id)
+        .ok_or_else(|| format!("agent `{agent_id}` not found"))?;
+    let owner_name = owner.meta.name.clone();
+    let owner_model = owner.meta.model.clone();
 
-    let existing = api::descendants(agent_id)
-        .await?
+    let existing = api::descendants_of(&views, agent_id)
         .into_iter()
         .find(|row| row.name == requested);
     let child_id = match existing {
         Some(row) => row.agent_id,
         None => {
-            let model = input.model.or(owner.model);
-            let top = api::top_agent_id(agent_id).await?;
+            let model = input.model.or(owner_model);
+            let top = api::top_agent_id_of(&views, agent_id);
             let child = api::create(&requested, model.as_deref(), agent_id, &top).await?;
             child.meta.id
         }
@@ -69,7 +74,7 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
     let mut extra = serde_json::Map::new();
     extra.insert(
         "source".into(),
-        Value::String(format!("agent:{}", owner.name)),
+        Value::String(format!("agent:{owner_name}")),
     );
     extra.insert("kind".into(), Value::String("task".into()));
     let item = api::post(&child_id, vec![ContentBlock::Text(prompt)], extra, false).await?;

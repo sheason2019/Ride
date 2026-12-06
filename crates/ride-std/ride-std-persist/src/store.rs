@@ -80,9 +80,12 @@ impl HeldDoc {
     pub(crate) async fn write_snapshot_now(&self) -> Result<PathBuf, Failure> {
         self.flush().await;
         let dir = conversation_dir(&self.home);
-        write_snapshot_sync(&self.conversation.data_arc(), &dir)
-            .map_err(|err| Failure::new("io", format!("{}: {err}", dir.display())))?;
-        Ok(dir.join(SNAPSHOT))
+        let path = dir.join(SNAPSHOT);
+        if !path.exists() {
+            write_snapshot_sync(&self.conversation.data_arc(), &dir)
+                .map_err(|err| Failure::new("io", format!("{}: {err}", dir.display())))?;
+        }
+        Ok(path)
     }
 
     #[cfg(test)]

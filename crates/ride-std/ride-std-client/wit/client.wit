@@ -305,7 +305,7 @@ interface view {
     }
 }
 interface session {
-    use view.{client-error, conversation-snapshot, watch-event};
+    use view.{client-error, watch-event};
     /// Opens this client on the daemon at `url`. The answer is the URL the
     /// client holds.
     init: async func(url: string) -> result<string, client-error>;

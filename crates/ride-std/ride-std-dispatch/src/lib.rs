@@ -133,8 +133,12 @@ pub fn answered(answer: Result<Vec<ContentBlock>, String>) -> ToolExecuteRespons
 
 /// Run one of the six tools here, streaming what it prints to the caller's
 /// sink when it named one; the response comes back as it ended.
-pub async fn run_local(request: ToolExecuteRequest, cwd: Option<String>) -> ToolExecuteResponse {
-    tools::execute(request, cwd.map(std::path::PathBuf::from)).await
+pub async fn run_local(
+    request: ToolExecuteRequest,
+    cwd: Option<String>,
+    remote_peer: Option<&str>,
+) -> ToolExecuteResponse {
+    tools::execute(request, cwd.map(std::path::PathBuf::from), remote_peer).await
 }
 
 #[cfg(test)]

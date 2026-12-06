@@ -1,12 +1,10 @@
 //! Serving gateway for `ride-std-workspace`: control-plane `Ride` state,
 //! strongly-typed `rpc` ops, `models` live stream, and provider table handoff.
 
-use crate::config::{ModelEntry, RideConfig, deserialize_config, deserialize_patch};
-use crate::error::{failure, failure_with_status};
+use crate::config::{ModelEntry, RideConfig, RideConfigPatch};
+use crate::error::{RideError, failure, failure_with_status};
 use crate::ride::std_agent::events::Failure;
-use crate::ride::std_workspace::rpc::{
-    RpcError, RpcOp, RpcOutcome, RpcReply, RpcRequest, RpcResponse,
-};
+use crate::ride::std_workspace::rpc::{RpcOp, RpcOutcome, RpcReply, RpcRequest, RpcResponse};
 use base64::Engine;
 use futures::stream::BoxStream;
 use futures::{Stream, StreamExt};
@@ -45,8 +43,12 @@ impl Ride {
     }
 
     pub async fn reload(&self, config: RideConfig) -> Result<(), crate::error::RideError> {
+        let extensions = config.extensions.clone();
         *self.config.write().expect("config lock poisoned") = Arc::new(config);
         let _ = self.reloads.send(());
+        drop(wit_bindgen::rt::async_support::spawn_local(async move {
+            crate::ext_host::config_reloaded(&extensions).await;
+        }));
         Ok(())
     }
 }
@@ -111,14 +113,14 @@ pub(crate) async fn retire() {
 pub(crate) async fn apply_config(
     ride: &Ride,
     config: RideConfig,
-) -> Result<Vec<ModelEntry>, RpcError> {
+) -> Result<Vec<ModelEntry>, Failure> {
     validate_config(&config).await?;
     crate::config::save_config(&config).map_err(invalid_request)?;
-    ride.reload(config).await.map_err(|err| err.rpc_error())?;
+    ride.reload(config).await.map_err(|err| err.failure())?;
     Ok(ModelEntry::list(&ride.config()))
 }
 
-async fn validate_config(config: &RideConfig) -> Result<(), RpcError> {
+async fn validate_config(config: &RideConfig) -> Result<(), Failure> {
     if let Some(issue) = config.issues().first() {
         return Err(invalid_request(issue.message()));
     }
@@ -188,22 +190,21 @@ async fn answer_rpc(peer: String, text: String) {
     }
 }
 
-async fn dispatch_op(op: RpcOp) -> Result<RpcReply, RpcError> {
-    let ws = workspace().map_err(|err| RpcError {
-        code: err.code,
-        message: err.message,
-        status: err.status,
-        detail: err.detail,
-    })?;
+async fn dispatch_op(op: RpcOp) -> Result<RpcReply, Failure> {
+    let ws = workspace()?;
     match op {
         RpcOp::GetConfig => Ok(RpcReply::Json(to_json(&(*ws.config()))?)),
         RpcOp::PutConfig(json) => {
-            let config = deserialize_config(&json).map_err(bad_body)?;
+            let config = serde_json::from_str::<RideConfig>(&json)
+                .map_err(RideError::from)
+                .map_err(bad_body)?;
             let models = apply_config(&ws, config).await?;
             Ok(RpcReply::Json(to_json(&models)?))
         }
         RpcOp::PatchConfig(json) => {
-            let patch = deserialize_patch(&json).map_err(bad_body)?;
+            let patch = serde_json::from_str::<RideConfigPatch>(&json)
+                .map_err(RideError::from)
+                .map_err(bad_body)?;
             let mut config = (*ws.config()).clone();
             patch.apply(&mut config);
             let models = apply_config(&ws, config).await?;
@@ -211,13 +212,13 @@ async fn dispatch_op(op: RpcOp) -> Result<RpcReply, RpcError> {
         }
         RpcOp::ReloadConfig => {
             let config = crate::config::load_config().map_err(invalid_request)?;
-            ws.reload(config).await.map_err(|err| err.rpc_error())?;
+            ws.reload(config).await.map_err(|err| err.failure())?;
             Ok(RpcReply::Json(to_json(&ModelEntry::list(&ws.config()))?))
         }
         RpcOp::ExportAgent(id) => {
-            let bytes = crate::bundle::export_agent(&ws, &id)
+            let bytes = crate::bundle::export_agent(&id)
                 .await
-                .map_err(|err| err.rpc_error())?;
+                .map_err(|err| err.failure())?;
             Ok(RpcReply::Bytes(
                 base64::engine::general_purpose::STANDARD.encode(&bytes),
             ))
@@ -225,15 +226,12 @@ async fn dispatch_op(op: RpcOp) -> Result<RpcReply, RpcError> {
         RpcOp::ImportBundle(bytes_b64) => {
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(&bytes_b64)
-                .map_err(|err| RpcError {
-                    code: "conversation".to_string(),
-                    message: format!("conversation: {err}"),
-                    status: Some(400),
-                    detail: None,
+                .map_err(|err| {
+                    failure_with_status("conversation", format!("conversation: {err}"), 400)
                 })?;
             let summary = crate::bundle::import_bundle(&ws, bytes)
                 .await
-                .map_err(|err| err.rpc_error())?;
+                .map_err(|err| err.failure())?;
             Ok(RpcReply::Json(to_json(&summary)?))
         }
         RpcOp::ExtHttp(ext_req) => Ok(RpcReply::ExtHttp(crate::ext_host::ext_http(&ext_req).await)),
@@ -260,37 +258,27 @@ fn heard<T: Clone + Send + 'static>(
     mut receiver: broadcast::Receiver<T>,
 ) -> impl Stream<Item = T> + Send + 'static {
     async_stream::stream! {
-        while let Ok(item) = receiver.recv().await {
-            yield item;
+        loop {
+            match receiver.recv().await {
+                Ok(item) => yield item,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
         }
     }
 }
 
-fn to_json<T: Serialize>(value: &T) -> Result<String, RpcError> {
-    serde_json::to_string(value).map_err(|err| RpcError {
-        code: "internal".to_string(),
-        message: err.to_string(),
-        status: Some(500),
-        detail: None,
-    })
+fn to_json<T: Serialize>(value: &T) -> Result<String, Failure> {
+    serde_json::to_string(value)
+        .map_err(|err| failure_with_status("internal", err.to_string(), 500))
 }
 
-fn invalid_request(message: impl Into<String>) -> RpcError {
-    RpcError {
-        code: "invalid_request".to_string(),
-        message: message.into(),
-        status: Some(400),
-        detail: None,
-    }
+fn invalid_request(message: impl Into<String>) -> Failure {
+    failure_with_status("invalid_request", message, 400)
 }
 
-fn bad_body(err: impl std::fmt::Display) -> RpcError {
-    RpcError {
-        code: "bad_body".to_string(),
-        message: format!("bad body: {err}"),
-        status: Some(400),
-        detail: None,
-    }
+fn bad_body(err: impl std::fmt::Display) -> Failure {
+    failure_with_status("bad_body", format!("bad body: {err}"), 400)
 }
 
 type StreamKey = (String, String);

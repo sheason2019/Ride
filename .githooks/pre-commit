@@ -97,6 +97,7 @@ if command -v jscpd >/dev/null 2>&1; then
             --baseline .jscpd-baseline.json --fail-on-new-clones 0 \
             --reporters console --no-tips \
             crates/ride-kernel/src \
+            crates/ride-client/src \
             crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
             crates/ride-std/ride-std-instructions/src crates/ride-std/ride-std-dispatch/src \
             crates/ride-std/ride-std-workspace/src \
@@ -118,7 +119,7 @@ if command -v jscpd >/dev/null 2>&1; then
         echo "commit that adds it, and say so in the message:" >&2
         echo "  jscpd --min-tokens 100 --format rust,dart \\" >&2
         echo "    --ignore '**/frb_generated.rs,**/l10n/generated/**,**/lib/src/rust/**' \\" >&2
-        echo "    --baseline .jscpd-baseline.json --update-baseline crates/ride-kernel/src crates/ride-std/ride-std-*/src crates/ride-ratatui/src crates/ride-cli/src crates/ride-flutter/lib crates/ride-flutter/rust/src" >&2
+        echo "    --baseline .jscpd-baseline.json --update-baseline crates/ride-kernel/src crates/ride-client/src crates/ride-std/ride-std-*/src crates/ride-ratatui/src crates/ride-cli/src crates/ride-flutter/lib crates/ride-flutter/rust/src" >&2
         exit 1
     fi
 elif [ -n "$(git diff --cached --name-only -- '*.rs' '*.dart')" ]; then
@@ -198,7 +199,7 @@ wit_source() {
         persist.wit)   echo crates/ride-std/ride-std-persist/wit/persist.wit ;;
         workspace.wit) echo crates/ride-std/ride-std-workspace/wit/workspace.wit ;;
         client.wit)    echo crates/ride-std/ride-std-client/wit/client.wit ;;
-        clocks.wit|http.wit|cli.wit|filesystem.wit|random.wit|sockets.wit)
+        clocks.wit|http.wit)
                        echo "crates/ride-std/ride-std-provider/wit/deps/$1" ;;
     esac
 }

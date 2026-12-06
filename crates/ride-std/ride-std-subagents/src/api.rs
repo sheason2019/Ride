@@ -142,16 +142,18 @@ pub(crate) async fn post(
 }
 
 pub(crate) async fn last_answer(agent_id: &str) -> Option<String> {
-    call_persist(&ServerRequest::LastAnswer(agent_id.to_string()))
+    match call_persist(&ServerRequest::LastAnswer(agent_id.to_string()))
         .await
-        .ok()
-        .and_then(|reply| reply.text)
+        .ok()?
+    {
+        ServerReply::Text(text) => text,
+        _ => None,
+    }
 }
 
-pub(crate) async fn descendants(agent_id: &str) -> Result<Vec<Descendant>, String> {
-    let views = list().await?;
+pub(crate) fn descendants_of(views: &[AgentView], agent_id: &str) -> Vec<Descendant> {
     let mut by_parent: HashMap<&str, Vec<&str>> = HashMap::new();
-    for view in &views {
+    for view in views {
         if let Some(parent) = view.meta.parent_id.as_deref() {
             by_parent
                 .entry(parent)
@@ -172,12 +174,10 @@ pub(crate) async fn descendants(agent_id: &str) -> Result<Vec<Descendant>, Strin
             }
         }
     }
-    let by_id: HashMap<String, AgentView> =
-        views.into_iter().map(|v| (v.meta.id.clone(), v)).collect();
-    Ok(ids
-        .into_iter()
+    let by_id: HashMap<&str, &AgentView> = views.iter().map(|v| (v.meta.id.as_str(), v)).collect();
+    ids.into_iter()
         .filter_map(|id| {
-            let view = by_id.get(&id)?;
+            let view = by_id.get(id.as_str())?;
             Some(Descendant {
                 agent_id: id,
                 name: view.meta.name.clone(),
@@ -186,24 +186,27 @@ pub(crate) async fn descendants(agent_id: &str) -> Result<Vec<Descendant>, Strin
                 description: view.meta.description.clone(),
             })
         })
-        .collect())
+        .collect()
 }
 
-pub(crate) async fn top_agent_id(agent_id: &str) -> Result<String, String> {
-    let views = list().await?;
-    let parents: HashMap<String, Option<String>> = views
-        .into_iter()
-        .map(|v| (v.meta.id, v.meta.parent_id))
+pub(crate) async fn descendants(agent_id: &str) -> Result<Vec<Descendant>, String> {
+    Ok(descendants_of(&list().await?, agent_id))
+}
+
+pub(crate) fn top_agent_id_of(views: &[AgentView], agent_id: &str) -> String {
+    let parents: HashMap<&str, Option<&str>> = views
+        .iter()
+        .map(|v| (v.meta.id.as_str(), v.meta.parent_id.as_deref()))
         .collect();
     let mut id = agent_id.to_string();
     let mut seen = HashSet::new();
     while seen.insert(id.clone()) {
-        let Some(Some(parent)) = parents.get(&id) else {
+        let Some(Some(parent)) = parents.get(id.as_str()) else {
             break;
         };
-        id = parent.clone();
+        id = (*parent).to_string();
     }
-    Ok(id)
+    id
 }
 
 pub(crate) async fn history_page(
@@ -211,22 +214,29 @@ pub(crate) async fn history_page(
     before: Option<Uuid>,
     limit: u32,
 ) -> Result<Vec<RecordEntry>, String> {
-    let reply = call_persist(&ServerRequest::Page(PageRead {
+    match call_persist(&ServerRequest::Page(PageRead {
         agent_id: agent_id.to_string(),
         before: before.map(|id| id.to_string()),
         limit,
     }))
-    .await?;
-    Ok(reply.records.unwrap_or_default())
+    .await?
+    {
+        ServerReply::Records(records) => Ok(records),
+        _ => Err("unexpected persist reply for page".to_string()),
+    }
 }
 
 pub(crate) async fn history_record(agent_id: &str, record_id: Uuid) -> Result<RecordEntry, String> {
-    let reply = call_persist(&ServerRequest::RecordById(RecordByIdRead {
+    match call_persist(&ServerRequest::RecordById(RecordByIdRead {
         agent_id: agent_id.to_string(),
         id: record_id.to_string(),
     }))
-    .await?;
-    reply.entry.ok_or_else(|| "record not found".to_string())
+    .await?
+    {
+        ServerReply::Entry(Some(entry)) => Ok(entry),
+        ServerReply::Entry(None) => Err("record not found".to_string()),
+        _ => Err("unexpected persist reply for record".to_string()),
+    }
 }
 
 pub(crate) async fn search_history(
@@ -234,11 +244,14 @@ pub(crate) async fn search_history(
     query: &str,
     limit: u32,
 ) -> Result<Vec<RecordEntry>, String> {
-    let reply = call_persist(&ServerRequest::Search(SearchRead {
+    match call_persist(&ServerRequest::Search(SearchRead {
         agent_id: agent_id.to_string(),
         query: query.to_string(),
         limit,
     }))
-    .await?;
-    Ok(reply.records.unwrap_or_default())
+    .await?
+    {
+        ServerReply::Records(records) => Ok(records),
+        _ => Err("unexpected persist reply for search".to_string()),
+    }
 }

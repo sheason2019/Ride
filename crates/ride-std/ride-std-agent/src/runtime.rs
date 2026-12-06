@@ -172,10 +172,11 @@ pub(crate) async fn teardown() {
     }
 }
 
-async fn emit_status(agent_id: &str, status: Status) {
+async fn emit_status(agent_id: &str, status: Status, inbox_id: Option<String>) {
     bus::emit_event(&AgentEvent::StatusChanged(StatusChangedEvent {
         agent_id: agent_id.to_string(),
         status,
+        inbox_id,
     }))
     .await;
 }
@@ -216,10 +217,11 @@ async fn drive(agent_id: String, initial_run_id: String, done_tx: watch::Sender<
         let Some(task) = pop_next(&agent_id, &current_run_id) else {
             break;
         };
+        let item_id = task.item_id().map(str::to_string);
         let outcome = run_one(&current_run_id, task).await;
         match outcome {
             RunOutcome::Completed => {
-                emit_status(&agent_id, Status::Idle).await;
+                emit_status(&agent_id, Status::Idle, item_id).await;
                 let next_id = Uuid::now_v7().to_string();
                 let mut map = AGENTS.lock().unwrap_or_else(|e| e.into_inner());
                 let keep_going = map.get_mut(&agent_id).is_some_and(|slot| {
@@ -240,7 +242,7 @@ async fn drive(agent_id: String, initial_run_id: String, done_tx: watch::Sender<
             }
             RunOutcome::Cancelled => {
                 finish_active(&agent_id, &current_run_id, true);
-                emit_status(&agent_id, Status::Interrupted).await;
+                emit_status(&agent_id, Status::Interrupted, item_id).await;
                 break;
             }
             RunOutcome::Detached => {
@@ -257,7 +259,7 @@ async fn drive(agent_id: String, initial_run_id: String, done_tx: watch::Sender<
                     created_at: crate::now_rfc3339(),
                 }))
                 .await;
-                emit_status(&agent_id, Status::Failed(message)).await;
+                emit_status(&agent_id, Status::Failed(message), item_id).await;
                 break;
             }
         }
@@ -277,7 +279,7 @@ async fn run_one(run_id: &str, task: QueuedTask) -> RunOutcome {
                 inbox_id: Some(cmd.item_id),
             }))
             .await;
-            emit_status(&cmd.agent_id, Status::Answering).await;
+            emit_status(&cmd.agent_id, Status::Answering, None).await;
             run_turn(
                 run_id,
                 &cmd.agent_id,
@@ -308,7 +310,7 @@ async fn run_turn(
             None => (Vec::new(), Vec::new()),
         },
     };
-    let vision = !config.places_images;
+    let vision = config.vision;
     let messages = runner::prepare_prompts(raw_prompts, agent_id, vision).await;
     let tools = bus::extend_catalog(agent_id, vision, config.subagent).await;
     if crate::is_retiring() {
@@ -343,8 +345,8 @@ async fn compact_turn(run_id: &str, agent_id: &str, config: RunConfig) -> RunOut
     if !substantive {
         return RunOutcome::Completed;
     }
-    emit_status(agent_id, Status::Compacting).await;
-    let vision = !config.places_images;
+    emit_status(agent_id, Status::Compacting, None).await;
+    let vision = config.vision;
     let prompts = runner::prepare_prompts(raw_prompts.clone(), agent_id, vision).await;
     let tools = bus::extend_catalog(agent_id, vision, config.subagent).await;
     if crate::is_retiring() {
@@ -385,8 +387,6 @@ async fn compact_turn(run_id: &str, agent_id: &str, config: RunConfig) -> RunOut
             .await;
             RunOutcome::Completed
         }
-        Err(compact::Stopped::Cancelled) => RunOutcome::Cancelled,
-        Err(compact::Stopped::Detached) => RunOutcome::Detached,
-        Err(compact::Stopped::Failed(error)) => RunOutcome::Failed(error),
+        Err(stopped) => stopped.into(),
     }
 }

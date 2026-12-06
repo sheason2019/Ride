@@ -2,7 +2,7 @@
 //! and live status tracking over `ride-std::agent::event`.
 
 use crate::agent_cmd;
-use crate::agent_live::{LiveAgent, add_usage};
+use crate::agent_live::LiveAgent;
 use crate::config::{ResolvedModel, RideConfig};
 use crate::error::RideError;
 use crate::media::{self, Media};
@@ -149,8 +149,7 @@ impl Agents {
         ask: &CreateAgent<'_>,
     ) -> Result<AgentRecord, RideError> {
         let cfg = self.ride.config();
-        cfg.check_model(model)?;
-        let effort = cfg.check_effort(model, ask.effort)?;
+        let effort = cfg.check_model_effort(model, ask.effort)?;
         let _naming = self.store.naming().await;
         if self.named(name).await?.is_some() {
             return Err(RideError::agent(
@@ -176,7 +175,6 @@ impl Agents {
     pub(crate) async fn update(
         &self,
         id: &str,
-        config_changed: bool,
         change: impl FnOnce(&mut AgentRecord) -> Result<(), RideError>,
     ) -> Result<(), RideError> {
         let home = self.store.agent_home(id).ok_or_else(|| unknown_agent(id))?;
@@ -184,9 +182,6 @@ impl Agents {
             .modify(&home.join(AGENT), change)
             .await?
             .ok_or_else(|| unknown_agent(id))?;
-        if config_changed && let Ok(row) = self.record(id).await {
-            agent_cmd::emit_config(id, &row).await;
-        }
         let _ = self.changes.send(id.to_string());
         Ok(())
     }
@@ -267,8 +262,7 @@ impl Agents {
         if already_open {
             return Ok(());
         }
-        let row = self.record(id).await?;
-        agent_cmd::emit_config(id, &row).await;
+        let _ = self.record(id).await?;
         let boot =
             persist_api::bootstrap(id, Utc::now().timestamp(), &now_rfc3339(), !settle).await?;
         let action = if let Some(boot) = boot {
@@ -330,16 +324,13 @@ impl Agents {
         let agent_id = id.to_string();
         drop(wit_bindgen::rt::async_support::spawn_local(async move {
             crate::network::sleep(std::time::Duration::from_millis(recovery_delay_ms())).await;
-            let cancelled = {
+            let cancelled_or_interrupted = {
                 let live = agents.live.lock().unwrap_or_else(|e| e.into_inner());
-                live.get(&agent_id)
-                    .is_none_or(|e| e.recovery_generation != generation)
+                live.get(&agent_id).is_none_or(|e| {
+                    e.recovery_generation != generation || e.status == Some(Status::Interrupted)
+                })
             };
-            let interrupted = matches!(
-                persist_api::summary(&agent_id).await.and_then(|s| s.status),
-                Some(Status::Interrupted)
-            );
-            if cancelled || interrupted || is_retiring() {
+            if cancelled_or_interrupted || is_retiring() {
                 return;
             }
             let config = match agents.resolve_run_config(&agent_id).await {
@@ -417,7 +408,7 @@ impl Agents {
         if !is_open {
             return Ok(cold_view_of(meta));
         }
-        Ok(self.open_view(meta).await)
+        Ok(self.open_view(meta))
     }
 
     pub(crate) async fn views(self: &Arc<Self>) -> Result<Vec<AgentView>, RideError> {
@@ -434,7 +425,7 @@ impl Agents {
         let mut views = Vec::with_capacity(rows.len());
         for row in rows {
             if open_ids.contains(&row.id) {
-                views.push(self.open_view(row).await);
+                views.push(self.open_view(row));
             } else {
                 views.push(cold_view_of(row));
             }
@@ -442,49 +433,20 @@ impl Agents {
         Ok(views)
     }
 
-    async fn open_view(&self, meta: AgentRecord) -> AgentView {
-        let summary = persist_api::summary(&meta.id).await;
-        let (live_status, context, writing_spent, seen_at) = {
+    fn open_view(&self, meta: AgentRecord) -> AgentView {
+        let (live_status, context, spent, seen_at) = {
             let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
             let entry = live.get(&meta.id);
             let live_status = entry.and_then(|e| e.status.clone());
             let context = entry.and_then(|e| e.context);
-            let writing_spent = entry.map(LiveAgent::spent_with_writing).unwrap_or_default();
+            let spent = entry
+                .map(LiveAgent::spent_with_writing)
+                .unwrap_or(meta.cached_spent);
             let last_at = entry.and_then(|e| e.last_active_at.clone());
-            (live_status, context, writing_spent, last_at)
+            (live_status, context, spent, last_at)
         };
-        let status = if let Some(ref s) = live_status
-            && status_is_busy(s)
-        {
-            s.clone()
-        } else {
-            summary
-                .as_ref()
-                .and_then(|s| s.status.clone())
-                .or(live_status)
-                .unwrap_or(Status::Idle)
-        };
-        let spent = summary
-            .as_ref()
-            .map(|s| {
-                let mut total = s.spent;
-                if let Some(w) = self
-                    .live
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&meta.id)
-                    .and_then(|e| e.writing)
-                {
-                    add_usage(&mut total, w);
-                }
-                total
-            })
-            .unwrap_or(writing_spent);
-        let active_str = summary
-            .as_ref()
-            .and_then(|s| s.last_active_at.clone())
-            .or(seen_at)
-            .or_else(|| meta.last_active_at.clone());
+        let status = live_status.unwrap_or(Status::Idle);
+        let active_str = seen_at.or_else(|| meta.last_active_at.clone());
         let seen = active_str
             .as_deref()
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
@@ -513,23 +475,8 @@ impl Agents {
         Ok((resolved, run_cfg))
     }
 
-    async fn current_status(&self, id: &str) -> Status {
-        let live = self
-            .live
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(id)
-            .and_then(|l| l.status.clone());
-        if let Some(ref s) = live
-            && status_is_busy(s)
-        {
-            return s.clone();
-        }
-        persist_api::summary(id)
-            .await
-            .and_then(|s| s.status)
-            .or(live)
-            .unwrap_or(Status::Idle)
+    fn current_status(&self, id: &str) -> Status {
+        self.live_status(id).unwrap_or(Status::Idle)
     }
 
     pub(crate) async fn post(
@@ -576,7 +523,7 @@ impl Agents {
                 return Err(err);
             }
         };
-        let current = self.current_status(id).await;
+        let current = self.current_status(id);
         let wake = if !notification {
             self.cancel_recovery(id);
             if current != Status::Answering {
@@ -613,20 +560,7 @@ impl Agents {
         Ok(item_id)
     }
 
-    async fn enqueue_pending_before(&self, id: &str, exclude_id: &str, config: &RunConfig) {
-        let entries: Vec<InboxEntry> = self
-            .live
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(id)
-            .map(|l| {
-                l.pending_inbox
-                    .iter()
-                    .filter(|e| e.id != exclude_id)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+    async fn enqueue_entries(&self, id: &str, entries: Vec<InboxEntry>, config: &RunConfig) {
         for entry in entries {
             let prompt = Prompt {
                 role: Role::User,
@@ -645,52 +579,47 @@ impl Agents {
         }
     }
 
-    pub(crate) async fn resume_inbox(self: &Arc<Self>, id: &str) {
-        let entries = self
+    async fn enqueue_pending_before(&self, id: &str, exclude_id: &str, config: &RunConfig) {
+        let entries: Vec<InboxEntry> = self
             .live
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(id)
-            .map(|l| l.pending_inbox.clone())
+            .map(|l| {
+                l.pending_inbox
+                    .iter()
+                    .filter(|e| e.id != exclude_id)
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default();
+        self.enqueue_entries(id, entries, config).await;
+    }
+
+    pub(crate) async fn resume_inbox(self: &Arc<Self>, id: &str) {
+        let (entries, active) = {
+            let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = live.get(id);
+            (
+                entry.map(|l| l.pending_inbox.clone()).unwrap_or_default(),
+                entry.and_then(|l| l.active_item.clone()),
+            )
+        };
         if entries.is_empty() {
             return;
         }
         let Ok((_, config)) = self.resolve_run_config(id).await else {
             return;
         };
-        let stopped = self.current_status(id).await == Status::Interrupted;
-        let active = self
-            .live
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(id)
-            .and_then(|l| l.active_item.clone());
-        let mut wake = false;
-        for entry in entries {
-            if active.as_deref() == Some(entry.id.as_str()) {
-                continue;
-            }
-            if entry.notification && stopped {
-                continue;
-            }
-            wake = true;
-            let prompt = Prompt {
-                role: Role::User,
-                content: entry.content,
-                extra_json: entry.extra_json,
-            };
-            let _ = agent_cmd::enqueue(EnqueueCmd {
-                agent_id: id.to_string(),
-                item_id: entry.id,
-                prompt,
-                created_at: now_rfc3339(),
-                notification: entry.notification,
-                config: config.clone(),
+        let stopped = self.current_status(id) == Status::Interrupted;
+        let filtered: Vec<InboxEntry> = entries
+            .into_iter()
+            .filter(|entry| {
+                active.as_deref() != Some(entry.id.as_str()) && !(entry.notification && stopped)
             })
-            .await;
-        }
-        if wake {
+            .collect();
+        if !filtered.is_empty() {
+            self.enqueue_entries(id, filtered, &config).await;
             let _ = self.changes.send(id.to_string());
         }
     }

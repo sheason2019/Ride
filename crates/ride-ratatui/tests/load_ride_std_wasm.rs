@@ -532,7 +532,6 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     for channel in [
         "ride-std::ext::tool-output",
         "ride-std::agent::resolve-context",
-        "ride-std::core::history",
     ] {
         assert!(
             persist_server_manifest
@@ -543,14 +542,16 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
             persist_server_manifest.listens
         );
     }
-    assert!(
-        !persist_server_manifest
-            .listens
-            .iter()
-            .any(|route| route == "ride-std::core::agent-ops"),
-        "ride-std-persist-server no longer intercepts ride-std::core::agent-ops: {:?}",
-        persist_server_manifest.listens
-    );
+    for stale in ["ride-std::core::agent-ops", "ride-std::core::history"] {
+        assert!(
+            !persist_server_manifest
+                .listens
+                .iter()
+                .any(|route| route == stale),
+            "ride-std-persist-server no longer intercepts {stale}: {:?}",
+            persist_server_manifest.listens
+        );
+    }
     let subagents_manifest = check_kernel_module(
         &runtime,
         &bundle,
@@ -600,6 +601,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
             "ride-std::ext::tool-catalog",
             "ride-std::ext::tool-execute",
             "ride-std::ext::config-validate",
+            "ride-std::ext::config-reloaded",
             "ride-std::ext::instruction",
             "ride-std::agent::event",
         ],

@@ -176,20 +176,16 @@ impl Media {
         owner: &str,
         handle: &str,
     ) -> Result<(Vec<u8>, &'static str), RideError> {
+        use std::io::Read as _;
         let handle = handle.trim();
-        let path = if let Some(rel) = handle.strip_prefix("asset:") {
-            self.path(owner, rel).await?
-        } else if Path::new(handle).is_absolute() {
-            PathBuf::from(handle)
-        } else {
-            self.path(owner, handle).await?
-        };
-        let meta = std::fs::metadata(&path)?;
+        let relative = handle.strip_prefix("asset:").unwrap_or(handle);
+        let path = self.path(owner, relative).await?;
         let mut file = std::fs::File::open(&path)?;
-        let mut head = vec![0u8; 256];
-        let read = std::io::Read::read(&mut file, &mut head)?;
-        head.truncate(read);
-        let mt = media_type(&head).ok_or_else(|| RideError::Usage {
+        let len = file.metadata()?.len();
+        let mut buf = vec![0u8; 256];
+        let read = file.read(&mut buf)?;
+        buf.truncate(read);
+        let mt = media_type(&buf).ok_or_else(|| RideError::Usage {
             usage: "media must be an image or a video".into(),
         })?;
         let limit = if mt.starts_with("video/") {
@@ -197,12 +193,14 @@ impl Media {
         } else {
             MAX_MEDIA_BYTES
         };
-        if meta.len() > limit as u64 {
+        if len > limit as u64 {
             return Err(RideError::Usage {
                 usage: format!("a media file is at most {limit} bytes"),
             });
         }
-        Ok((std::fs::read(&path)?, mt))
+        buf.reserve(usize::try_from(len).unwrap_or(0).saturating_sub(buf.len()));
+        file.read_to_end(&mut buf)?;
+        Ok((buf, mt))
     }
 
     pub async fn write(&self, owner: &str, relative: &str, bytes: &[u8]) -> Result<(), RideError> {
@@ -290,21 +288,21 @@ impl Media {
         Some(ImageSource::Url(format!("asset:{relative}")))
     }
 
-    async fn place(&self, agent_id: &str, url: &str) -> Option<String> {
+    async fn place(&self, owner: Option<&str>, url: &str) -> Option<String> {
         let relative = url.strip_prefix("asset:")?;
-        let owner = self.owner_of(agent_id).await.ok()?;
-        let path = self.dir(&owner).await.ok()?.join(relative);
+        let owner = owner?;
+        let path = self.dir(owner).await.ok()?.join(relative);
         path.try_exists()
             .unwrap_or(false)
             .then(|| path.display().to_string())
     }
 
-    async fn resolve(&self, agent_id: &str, url: &str) -> Option<ImageSource> {
+    async fn resolve(&self, owner: Option<&str>, url: &str) -> Option<ImageSource> {
         if !url.starts_with("asset:") {
             return None;
         }
-        let owner = self.owner_of(agent_id).await.ok()?;
-        let (bytes, mt) = self.read_handle(&owner, url).await.ok()?;
+        let owner = owner?;
+        let (bytes, mt) = self.read_handle(owner, url).await.ok()?;
         if !mt.starts_with("image/") {
             return None;
         }
@@ -314,10 +312,15 @@ impl Media {
         }))
     }
 
-    async fn adapt_image(&self, source: ImageSource, agent_id: &str, vision: bool) -> ContentBlock {
+    async fn adapt_image(
+        &self,
+        source: ImageSource,
+        owner: Option<&str>,
+        vision: bool,
+    ) -> ContentBlock {
         match source {
             ImageSource::Url(url) if !vision => {
-                let text = match self.place(agent_id, &url).await {
+                let text = match self.place(owner, &url).await {
                     Some(path) => format!(
                         "（一张图片，保存在服务器：{path}）\n\
                          此模型不接收图片输入。如需了解图片内容，请使用可用的图片分析工具并传入上述路径。"
@@ -328,7 +331,7 @@ impl Media {
                 };
                 ContentBlock::Text(text)
             }
-            ImageSource::Url(url) => match self.resolve(agent_id, &url).await {
+            ImageSource::Url(url) => match self.resolve(owner, &url).await {
                 Some(resolved) => ContentBlock::Image(resolved),
                 None => ContentBlock::Image(ImageSource::Url(url)),
             },
@@ -347,18 +350,20 @@ impl Media {
         mut prompts: Vec<Prompt>,
         vision: bool,
     ) -> Vec<Prompt> {
+        let owner = self.owner_of(agent_id).await.ok();
+        let owner = owner.as_deref();
         for prompt in &mut prompts {
             for block in &mut prompt.content {
                 match block {
                     ContentBlock::Image(source) => {
-                        *block = self.adapt_image(source.clone(), agent_id, vision).await;
+                        *block = self.adapt_image(source.clone(), owner, vision).await;
                     }
                     ContentBlock::ToolResult(result) => {
                         for b in &mut result.content {
                             let ToolResultBlock::Image(source) = b else {
                                 continue;
                             };
-                            *b = match self.adapt_image(source.clone(), agent_id, vision).await {
+                            *b = match self.adapt_image(source.clone(), owner, vision).await {
                                 ContentBlock::Image(replacement) => {
                                     ToolResultBlock::Image(replacement)
                                 }

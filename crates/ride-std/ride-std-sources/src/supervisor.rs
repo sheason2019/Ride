@@ -66,13 +66,39 @@ struct PendingReply {
     source: String,
     conversation: String,
     from: String,
-    taken: bool,
 }
 
-static PENDING: LazyLock<Mutex<HashMap<String, PendingReply>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-static ACTIVE_ITEMS: LazyLock<Mutex<HashMap<String, String>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+#[derive(Default)]
+struct PendingTable {
+    by_id: HashMap<String, PendingReply>,
+    order: VecDeque<String>,
+}
+
+impl PendingTable {
+    fn insert(&mut self, id: String, reply: PendingReply) {
+        while self.by_id.len() >= PENDING_MAX {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.by_id.remove(&oldest);
+        }
+        if !self.by_id.contains_key(&id) {
+            self.order.push_back(id.clone());
+        }
+        self.by_id.insert(id, reply);
+    }
+
+    fn remove(&mut self, id: &str) -> Option<PendingReply> {
+        self.by_id.remove(id)
+    }
+
+    fn retain_other_agents(&mut self, agent_id: &str) {
+        self.by_id.retain(|_, p| p.agent_id != agent_id);
+    }
+}
+
+static PENDING: LazyLock<Mutex<PendingTable>> =
+    LazyLock::new(|| Mutex::new(PendingTable::default()));
 static FINISHED: LazyLock<Mutex<VecDeque<(String, Status)>>> =
     LazyLock::new(|| Mutex::new(VecDeque::new()));
 static BOOT: LazyLock<Mutex<Option<JoinHandle<()>>>> = LazyLock::new(|| Mutex::new(None));
@@ -210,7 +236,7 @@ async fn start(name: &str, source: &SourceConfig) -> Result<BoxFuture<'static, (
             }
         }
     });
-    let mut process_reader = process::spawn(
+    let process_reader = process::spawn(
         SpawnRequest {
             command: source.command.clone(),
             args: source.args.clone(),
@@ -223,12 +249,7 @@ async fn start(name: &str, source: &SourceConfig) -> Result<BoxFuture<'static, (
     .map_err(|err| match err {
         process::SpawnError::Forbidden(message) | process::SpawnError::Failed(message) => message,
     })?;
-    let raw_events: BoxStream<'static, ProcessEvent> = Box::pin(async_stream::stream! {
-        while let Some(event) = process_reader.next().await {
-            yield event;
-        }
-    });
-    let mut events = line_framed(raw_events);
+    let mut events = line_framed(process_reader);
     let init = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -353,114 +374,72 @@ async fn deliver(
         };
         let item = item.as_str();
         let already_finished = {
-            FINISHED
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .rev()
-                .find(|(id, _)| id == item)
-                .map(|(_, status)| status.clone())
+            let mut fin = FINISHED.lock().unwrap_or_else(|e| e.into_inner());
+            fin.iter()
+                .rposition(|(id, _)| id == item)
+                .and_then(|pos| fin.remove(pos))
+                .map(|(_, status)| status)
         };
         if let Some(status) = already_finished {
             let _ = send_reply(subscriber, item, &status, name, &conversation, from).await;
             continue;
         }
-        let taken = ACTIVE_ITEMS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(subscriber.as_str())
-            .is_some_and(|active| active == item);
-        {
-            let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-            if pending.len() >= PENDING_MAX {
-                let oldest = pending.keys().next().cloned();
-                if let Some(key) = oldest {
-                    pending.remove(&key);
-                }
-            }
-            pending.insert(
-                item.to_string(),
-                PendingReply {
-                    agent_id: subscriber.clone(),
-                    source: name.to_string(),
-                    conversation: conversation.clone(),
-                    from: from.to_string(),
-                    taken,
-                },
-            );
-        }
+        PENDING.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            item.to_string(),
+            PendingReply {
+                agent_id: subscriber.clone(),
+                source: name.to_string(),
+                conversation: conversation.clone(),
+                from: from.to_string(),
+            },
+        );
     }
 }
 
-/// Reacts to `ride-std::agent::event`: marks dispatched items taken on
-/// `UserPrompt` and sends `inbox/reply` back to the owning source on idle.
+/// Reacts to `ride-std::agent::event`: sends `inbox/reply` back to the owning
+/// source when a tracked inbox turn reaches a terminal status.
 pub(crate) async fn on_agent_event(frame: &[u8]) -> Result<(), String> {
     let Ok(event) = serde_json::from_slice::<AgentEvent>(frame) else {
         return Ok(());
     };
     match event {
-        AgentEvent::UserPrompt(ev) => {
-            if let Some(inbox_id) = ev.inbox_id {
-                ACTIVE_ITEMS
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(ev.agent_id, inbox_id.clone());
-                if let Some(pending) = PENDING
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get_mut(&inbox_id)
-                {
-                    pending.taken = true;
-                }
-            }
-        }
         AgentEvent::StatusChanged(ev) => {
             if matches!(ev.status, Status::Answering | Status::Compacting) {
                 return Ok(());
             }
-            if let Some(item) = ACTIVE_ITEMS
+            let Some(item_id) = ev.inbox_id else {
+                return Ok(());
+            };
+            let pending = PENDING
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .remove(&ev.agent_id)
-            {
-                let mut fin = FINISHED.lock().unwrap_or_else(|e| e.into_inner());
-                if fin.len() >= FINISHED_CAP {
-                    fin.pop_front();
+                .remove(&item_id);
+            match pending {
+                Some(pending) => {
+                    let _ = send_reply(
+                        &ev.agent_id,
+                        &item_id,
+                        &ev.status,
+                        &pending.source,
+                        &pending.conversation,
+                        &pending.from,
+                    )
+                    .await;
                 }
-                fin.push_back((item, ev.status.clone()));
-            }
-            let due: Vec<(String, PendingReply)> = {
-                let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-                let keys: Vec<String> = pending
-                    .iter()
-                    .filter(|(_, p)| p.agent_id == ev.agent_id && p.taken)
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                keys.into_iter()
-                    .filter_map(|k| pending.remove(&k).map(|p| (k, p)))
-                    .collect()
-            };
-            for (item_id, pending) in due {
-                let _ = send_reply(
-                    &ev.agent_id,
-                    &item_id,
-                    &ev.status,
-                    &pending.source,
-                    &pending.conversation,
-                    &pending.from,
-                )
-                .await;
+                None => {
+                    let mut fin = FINISHED.lock().unwrap_or_else(|e| e.into_inner());
+                    if fin.len() >= FINISHED_CAP {
+                        fin.pop_front();
+                    }
+                    fin.push_back((item_id, ev.status));
+                }
             }
         }
         AgentEvent::AgentDeleted(id) => {
-            ACTIVE_ITEMS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
             PENDING
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .retain(|_, p| p.agent_id != id);
+                .retain_other_agents(&id);
         }
         _ => {}
     }
@@ -558,7 +537,9 @@ impl LineBuffer {
 
 /// Frames a raw process-event stream into lines on stdout, passing other
 /// events through. Moved whole from the original `sources/stdio.rs`.
-fn line_framed(mut events: BoxStream<'static, ProcessEvent>) -> BoxStream<'static, ProcessEvent> {
+fn line_framed(
+    mut events: wit_bindgen::rt::async_support::StreamReader<ProcessEvent>,
+) -> BoxStream<'static, ProcessEvent> {
     Box::pin(async_stream::stream! {
         let mut buffer = LineBuffer::default();
         while let Some(event) = events.next().await {

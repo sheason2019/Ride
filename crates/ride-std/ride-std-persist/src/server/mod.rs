@@ -4,7 +4,7 @@
 pub(crate) mod sessions;
 mod stream;
 
-use crate::channels::{AgentEvent, AgentSummary, ExtStateRequest, ServerReply, ServerRequest};
+use crate::channels::{AgentEvent, ExtStateRequest, ServerReply, ServerRequest, is_streaming};
 use crate::persist::PersistPolicy;
 use crate::recovery;
 use crate::store::{DocTable, HeldDoc};
@@ -44,10 +44,7 @@ pub(crate) async fn project(event: AgentEvent) -> Result<(), String> {
         }
         return Ok(());
     }
-    let streaming = matches!(
-        event,
-        AgentEvent::DraftDelta(_) | AgentEvent::ThinkingMarked(_)
-    );
+    let streaming = is_streaming(&event);
     let held = ensure_open(event.agent_id())
         .await
         .map_err(|err| err.message)?;
@@ -61,92 +58,65 @@ pub(crate) async fn project(event: AgentEvent) -> Result<(), String> {
 /// The workspace, agent, or subagents request, answered.
 pub(crate) async fn handle(request: ServerRequest) -> Result<ServerReply, Failure> {
     match request {
-        ServerRequest::PendingRecovery => Ok(ServerReply {
-            agent_ids: Some(recovery::pending_recovery_agents()),
-            ..Default::default()
-        }),
+        ServerRequest::PendingRecovery => {
+            Ok(ServerReply::AgentIds(recovery::pending_recovery_agents()))
+        }
         ServerRequest::Bootstrap(req) => {
             let held = ensure_open(&req.agent_id).await?;
             let reply =
                 recovery::bootstrap(&held, &req.agent_id, req.now_secs, &req.at, req.read_only)
                     .await;
-            Ok(ServerReply {
-                bootstrap: Some(reply),
-                ..Default::default()
-            })
+            Ok(ServerReply::Bootstrap(reply))
         }
         ServerRequest::Interrupt(req) => {
             let held = ensure_open(&req.agent_id).await?;
             recovery::interrupt(&held, &req.agent_id, &req.at).await;
-            Ok(ServerReply::default())
-        }
-        ServerRequest::Context(agent_id) => {
-            let held = ensure_open(&agent_id).await?;
-            Ok(ServerReply {
-                context: Some(held.conversation.read(|d| d.context_messages())),
-                ..Default::default()
-            })
+            Ok(ServerReply::Done)
         }
         ServerRequest::LastAnswer(agent_id) => {
             let held = ensure_open(&agent_id).await?;
-            Ok(ServerReply {
-                text: held.conversation.read(|d| d.last_answer()),
-                ..Default::default()
-            })
+            Ok(ServerReply::Text(
+                held.conversation.read(|d| d.last_answer()),
+            ))
         }
-        ServerRequest::Summary(agent_id) => {
-            let held = ensure_open(&agent_id).await?;
-            let summary = held.conversation.read(|d| AgentSummary {
-                spent: d.spent,
-                last_active_at: d.last_created_at(),
-                status: d.state.clone(),
-            });
-            Ok(ServerReply {
-                summary: Some(summary),
-                ..Default::default()
-            })
-        }
-        ServerRequest::Page(req) => Ok(ServerReply {
-            records: Some(
-                ensure_open(&req.agent_id)
-                    .await?
-                    .conversation
-                    .read(|d| d.page(req.before.as_deref(), req.limit))
-                    .map_err(|err| Failure::new("unknown_record", err))?,
-            ),
-            ..Default::default()
-        }),
-        ServerRequest::RecordById(req) => Ok(ServerReply {
-            entry: ensure_open(&req.agent_id)
+        ServerRequest::Page(req) => Ok(ServerReply::Records(
+            ensure_open(&req.agent_id)
+                .await?
+                .conversation
+                .read(|d| d.page(req.before.as_deref(), req.limit))
+                .map_err(|err| Failure::new("unknown_record", err))?,
+        )),
+        ServerRequest::RecordById(req) => Ok(ServerReply::Entry(
+            ensure_open(&req.agent_id)
                 .await?
                 .conversation
                 .read(|d| d.record_by_id(&req.id)),
-            ..Default::default()
-        }),
-        ServerRequest::Search(req) => Ok(ServerReply {
-            records: Some(
-                ensure_open(&req.agent_id)
-                    .await?
-                    .conversation
-                    .read(|d| d.search(&req.query, req.limit)),
-            ),
-            ..Default::default()
-        }),
+        )),
+        ServerRequest::Search(req) => Ok(ServerReply::Records(
+            ensure_open(&req.agent_id)
+                .await?
+                .conversation
+                .read(|d| d.search(&req.query, req.limit)),
+        )),
         ServerRequest::SnapshotFile(agent_id) => {
             let held = ensure_open(&agent_id).await?;
             let path = held.write_snapshot_now().await?;
-            Ok(ServerReply {
-                path: Some(path.display().to_string()),
-                ..Default::default()
-            })
+            Ok(ServerReply::Path(path.display().to_string()))
         }
         ServerRequest::ImportSnapshot(req) => {
             let home = agent_home(&req.agent_id)?;
             crate::persist::import_snapshot(&home, std::path::Path::new(&req.path))
                 .map_err(|err| Failure::new("corrupt", err))?;
-            Ok(ServerReply::default())
+            Ok(ServerReply::Done)
         }
     }
+}
+
+pub(crate) async fn context(
+    agent_id: &str,
+) -> Result<Vec<crate::ride::std_agent::events::ContextMessage>, Failure> {
+    let held = ensure_open(agent_id).await?;
+    Ok(held.conversation.read(|d| d.context_messages()))
 }
 
 pub(crate) async fn ext_state(request: ExtStateRequest) -> Result<Option<String>, Failure> {
@@ -168,12 +138,6 @@ pub(crate) async fn ext_state(request: ExtStateRequest) -> Result<Option<String>
                     data.extensions.insert(write.namespace, value);
                 }
             });
-            held.flush().await;
-            Ok(None)
-        }
-        ExtStateRequest::Delete(key) => {
-            let held = ensure_open(&key.agent_id).await?;
-            held.mutate_dirty(|data| data.extensions.remove(&key.namespace));
             held.flush().await;
             Ok(None)
         }

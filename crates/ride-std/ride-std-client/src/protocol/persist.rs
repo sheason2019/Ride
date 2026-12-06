@@ -4,7 +4,7 @@
 pub(crate) use crate::ride::std_agent::events::{InboxEntry, Status as PersistStatus};
 pub(crate) use crate::ride::std_persist::types::{
     ClientReply, ClientRequest, ClientResponse, MovedEvent, PersistEvent, RecordEntry as Record,
-    RowsRequest, State, SyncFailedEvent,
+    RowsReply, RowsRequest, State, SyncFailedEvent,
 };
 
 use crate::client::api_error::ApiError;

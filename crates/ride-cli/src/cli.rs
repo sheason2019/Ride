@@ -85,7 +85,7 @@ impl Cli {
             _ => return Ok((Some(url), None)),
         }
         let home = ride_kernel::RidePaths::default().root().to_path_buf();
-        if let Some(token) = ride_kernel::http_client::stored_token(&home, &url) {
+        if let Some(token) = ride_kernel::auth::stored_token(&home, &url) {
             match ride_kernel::http_client::probe(&url, Some(&token)).await {
                 Err(e) if e.is_unauthorized() => {}
                 _ => return Ok((Some(url), Some(token))),
@@ -98,7 +98,7 @@ impl Cli {
         let token = ride_kernel::http_client::login(&url, &secret)
             .await
             .map_err(|e| e.reason())?;
-        let _ = ride_kernel::http_client::remember_token(&home, &url, &token);
+        let _ = ride_kernel::auth::remember_token(&home, &url, &token);
         Ok((Some(url), Some(token)))
     }
 

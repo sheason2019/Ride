@@ -2,37 +2,11 @@
 //! capability, forwarding real-time stdout/stderr increments and exit/cut status.
 
 use crate::ride::kernel::process;
-use crate::ride::kernel::ride_network_host::{self, Context};
 use crate::ride::std_provider::types::ContentBlock;
 use crate::ride::std_workspace::ext::{ToolOutputDelta, ToolOutputEvent};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-
-/// Whether a POSIX `sh` is installed on the host: the script the model writes
-/// is sh syntax, so it is the shell of choice wherever it exists. Resolved
-/// once from the PATH and kept.
-fn sh_available() -> bool {
-    #[cfg(target_arch = "wasm32")]
-    {
-        crate::ride::kernel::sys::env().os != "windows"
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        static SH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *SH.get_or_init(|| {
-            let Some(path) = std::env::var_os("PATH") else {
-                return false;
-            };
-            std::env::split_paths(&path).any(|dir| {
-                if !dir.is_absolute() {
-                    return false;
-                }
-                dir.join("sh").is_file() || dir.join("sh.exe").is_file()
-            })
-        })
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct BashInput {
@@ -75,9 +49,11 @@ fn truncate(text: String) -> String {
 }
 
 fn shell_for(command: &str) -> (&'static str, Vec<String>) {
-    if sh_available() {
-        ("sh", vec!["-c".to_string(), command.to_string()])
-    } else if crate::ride::kernel::sys::env().os == "windows" {
+    #[cfg(target_arch = "wasm32")]
+    let windows = crate::ride::kernel::sys::env().os == "windows";
+    #[cfg(not(target_arch = "wasm32"))]
+    let windows = cfg!(target_os = "windows");
+    if windows {
         (
             "powershell",
             vec![
@@ -101,6 +77,7 @@ pub(crate) async fn execute(
     agent_id: &str,
     call_id: &str,
     output_sink: Option<&str>,
+    remote_peer: Option<&str>,
 ) -> Result<Vec<ContentBlock>, String> {
     let fs_cwd = cwd.as_deref().map(super::host_fs_path);
     if let Some(fs_cwd) = &fs_cwd
@@ -158,6 +135,7 @@ pub(crate) async fn execute(
                         agent_id,
                         call_id,
                         output_sink,
+                        remote_peer,
                         ToolOutputDelta::Stdout(text),
                     )
                     .await;
@@ -171,6 +149,7 @@ pub(crate) async fn execute(
                         agent_id,
                         call_id,
                         output_sink,
+                        remote_peer,
                         ToolOutputDelta::Stderr(text),
                     )
                     .await;
@@ -200,20 +179,20 @@ async fn emit_delta(
     agent_id: &str,
     call_id: &str,
     output_sink: Option<&str>,
+    remote_peer: Option<&str>,
     delta: ToolOutputDelta,
 ) {
     let Some(sink) = output_sink else {
         return;
     };
-    let Ok(bytes) = serde_json::to_vec(&ToolOutputEvent {
+    let event = ToolOutputEvent {
         agent_id: agent_id.to_string(),
         call_id: call_id.to_string(),
         delta,
-    }) else {
-        return;
     };
-    let out = Context::new();
-    out.set_value("request", &bytes);
-    out.set_value("callback", b"1".as_slice());
-    let _ = ride_network_host::emit(sink.to_string(), &out).await;
+    if let Some(peer) = remote_peer {
+        crate::wire::send(peer, &crate::wire::DispatchMessage::Output { event }).await;
+    } else {
+        crate::wire::emit_tool_output(sink, &event).await;
+    }
 }

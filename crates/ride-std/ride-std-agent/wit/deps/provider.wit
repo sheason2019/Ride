@@ -100,16 +100,10 @@ interface types {
         name: string,
     }
 
-    record tool-call-argument {
-        id: string,
-        partial-json: string,
-    }
-
     variant prompt-delta {
         text(string),
         thinking(thinking),
         tool-call-start(tool-call-start),
-        tool-call-argument(tool-call-argument),
         tool-call-stop(tool-call),
         usage(usage),
         finish(finish-reason),
@@ -153,6 +147,13 @@ interface types {
         api-key: string,
         auth-style: auth-style,
     }
+
+    record failure {
+        code: string,
+        message: string,
+        status: option<u16>,
+        detail: option<string>,
+    }
 }
 
 /// Frames between the workspace and the provider module.
@@ -160,10 +161,8 @@ interface provider {
     use types.{model-config, prompt, prompt-delta, provider-config, tool-spec};
 
     variant provider-error {
-        invalid-request(string),
         upstream(string),
         refused(string),
-        cut-off,
         internal(string),
     }
 

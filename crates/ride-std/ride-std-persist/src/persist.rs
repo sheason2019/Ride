@@ -268,6 +268,7 @@ mod tests {
             &crate::channels::AgentEvent::StatusChanged(StatusChangedEvent {
                 agent_id: "a".into(),
                 status: Status::Idle,
+                inbox_id: None,
             }),
             None,
         );

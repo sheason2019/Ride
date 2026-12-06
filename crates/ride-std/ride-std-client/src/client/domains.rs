@@ -9,15 +9,14 @@ use crate::protocol::persist::InboxEntry;
 use crate::protocol::types_ext::Extra;
 use crate::protocol::wire::{content_path, decode_bytes, encode_bytes};
 use crate::ride::std_agent::api::{
-    AgentChange as WireAgentChange, ApiReply, ApiRequest, CreateRequest, FieldPatch, GetRequest,
-    MediaReadRequest, MediaWriteRequest, PostRequest, PutRequest,
+    ApiReply, ApiRequest, CreateRequest, FieldPatch, GetRequest, MediaReadRequest,
+    MediaWriteRequest, PostRequest, PutRequest,
 };
 use crate::ride::std_provider::types::{ContentBlock, ImageSource};
 use crate::ride::std_workspace::ext::ExtHttpRequest;
 use crate::ride::std_workspace::rpc::{RpcOp, RpcReply};
 use crate::view::{AgentChange, AgentInfo, ModelEntry};
 use base64::Engine;
-use futures::StreamExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -49,7 +48,7 @@ impl Agents {
             }))
             .await?
         {
-            ApiReply::View(view) => Ok(AgentInfo::from_wire(view)),
+            ApiReply::View(view) => Ok(view),
             _ => Err(ApiError::Other("unexpected reply to agent create".into())),
         }
     }
@@ -63,7 +62,7 @@ impl Agents {
             }))
             .await?
         {
-            ApiReply::View(view) => Ok(AgentInfo::from_wire(view)),
+            ApiReply::View(view) => Ok(view),
             _ => Err(ApiError::Other("unexpected reply to agent get".into())),
         }
     }
@@ -197,10 +196,7 @@ impl Agents {
     }
 
     pub fn changes(&self) -> LiveStream<AgentChange> {
-        self.session
-            .live::<WireAgentChange>("agents", String::new)
-            .map(|item| item.map(AgentChange::from_wire))
-            .boxed()
+        self.session.live("agents", String::new)
     }
 
     pub fn watch_models(&self) -> LiveStream<Vec<ModelEntry>> {
@@ -273,15 +269,6 @@ pub struct Media {
 impl Media {
     pub(crate) fn new(session: Arc<Session>, cache: Cache) -> Self {
         Self { session, cache }
-    }
-
-    /// Stages `source` into `scope`'s media directory and answers the
-    /// `asset:` URL the conversation names: the bytes are hashed into their
-    /// path, so the same picture is one file however often it is staged.
-    pub async fn upload(&self, scope: &str, source: &std::path::Path) -> Result<String, ApiError> {
-        let bytes = std::fs::read(source)
-            .map_err(|err| ApiError::Other(format!("{}: {err}", source.display())))?;
-        self.upload_bytes(scope, bytes).await
     }
 
     /// Stage bytes already in memory. A shell uses this instead of writing a

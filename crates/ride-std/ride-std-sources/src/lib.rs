@@ -7,11 +7,11 @@ mod config;
 mod supervisor;
 
 use crate::ride::std_agent::api::{ApiReply, ApiRequest, ApiResponse, PostRequest};
+use crate::ride::std_persist::types::{ServerReply, ServerRequest, ServerResponse};
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use crate::ride::std_workspace::ext::{
-    ConfigValidateRequest, ConfigValidateResponse, HistoryOpsRequest, HistoryOpsResponse,
-    InstructionResponse, InstructionSection, ToolCatalogRequest, ToolCatalogResponse,
-    ToolExecuteRequest, ToolExecuteResponse,
+    ConfigValidateRequest, ConfigValidateResponse, InstructionResponse, InstructionSection,
+    ToolCatalogRequest, ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -39,6 +39,10 @@ impl exports::ride::kernel::ride_network_guest::Guest for SourcesComponent {
             "ride-std::ext::tool-catalog" => catalog(ctx).await,
             "ride-std::ext::tool-execute" => execute(ctx).await,
             "ride-std::ext::config-validate" => validate(ctx).await,
+            "ride-std::ext::config-reloaded" => {
+                reconcile_reloaded(&ctx.get_value("request").unwrap_or_default());
+                Ok(())
+            }
             "ride-std::ext::instruction" => instruction(ctx).await,
             "ride-std::agent::event" => {
                 supervisor::on_agent_event(&ctx.get_value("request").unwrap_or_default()).await
@@ -82,16 +86,18 @@ pub(crate) async fn post_to_agent(request: PostRequest) -> Result<String, String
 }
 
 pub(crate) async fn history_last_answer(agent_id: &str) -> Option<String> {
-    let channel = "ride-std::core::history";
-    let frame = serde_json::to_vec(&HistoryOpsRequest::LastAnswer(agent_id.to_string())).ok()?;
+    let channel = "ride-std::persist::server";
+    let frame = serde_json::to_vec(&ServerRequest::LastAnswer(agent_id.to_string())).ok()?;
     let ctx = crate::ride::kernel::ride_network_host::Context::new();
     ctx.set_value("request", &frame);
     crate::ride::kernel::ride_network_host::emit(channel.to_string(), &ctx)
         .await
         .ok()?;
     let raw_frame = ctx.get_value("response")?;
-    let answer: HistoryOpsResponse = serde_json::from_slice(&raw_frame).ok()?;
-    answer.value_json
+    match serde_json::from_slice::<ServerResponse>(&raw_frame).ok()? {
+        ServerResponse::Ok(ServerReply::Text(text)) => text,
+        ServerResponse::Ok(_) | ServerResponse::Err(_) => None,
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -245,7 +251,6 @@ async fn apply(input: SourcesInput) -> Result<String, String> {
     }
     if !matches!(input.action, SourcesAction::List) {
         config::save(&sources).await?;
-        supervisor::reconcile(sources.clone());
     }
     let entries: Vec<Value> = sources
         .iter()
@@ -262,6 +267,19 @@ async fn apply(input: SourcesInput) -> Result<String, String> {
         })
         .collect();
     serde_json::to_string_pretty(&json!({ "sources": entries })).map_err(|e| e.to_string())
+}
+
+fn reconcile_reloaded(frame: &[u8]) {
+    let Ok(payload) = serde_json::from_slice::<ConfigValidateRequest>(frame) else {
+        return;
+    };
+    let extensions: BTreeMap<String, Value> =
+        serde_json::from_str(&payload.extensions_json).unwrap_or_default();
+    let sources: BTreeMap<String, config::SourceConfig> = extensions
+        .get(config::NAMESPACE)
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    supervisor::reconcile(sources);
 }
 
 async fn validate(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {

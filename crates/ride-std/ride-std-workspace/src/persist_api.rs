@@ -5,8 +5,8 @@ use crate::error::RideError;
 use crate::network;
 use crate::ride::std_agent::events::Failure;
 use crate::ride::std_persist::types::{
-    AgentSummary, BootstrapReply, BootstrapRequest, ImportSnapshotRequest, InterruptRequest,
-    ServerReply, ServerRequest, ServerResponse,
+    BootstrapReply, BootstrapRequest, ImportSnapshotRequest, InterruptRequest, ServerReply,
+    ServerRequest, ServerResponse,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -55,12 +55,10 @@ fn refused(failure: Failure) -> RideError {
 }
 
 pub(crate) async fn pending_recovery() -> Vec<String> {
-    optional_server(&ServerRequest::PendingRecovery)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|r| r.agent_ids)
-        .unwrap_or_default()
+    match optional_server(&ServerRequest::PendingRecovery).await {
+        Ok(Some(ServerReply::AgentIds(ids))) => ids,
+        _ => Vec::new(),
+    }
 }
 
 pub(crate) async fn bootstrap(
@@ -69,14 +67,17 @@ pub(crate) async fn bootstrap(
     at: &str,
     read_only: bool,
 ) -> Result<Option<BootstrapReply>, RideError> {
-    let reply = optional_server(&ServerRequest::Bootstrap(BootstrapRequest {
+    match optional_server(&ServerRequest::Bootstrap(BootstrapRequest {
         agent_id: agent_id.to_string(),
         now_secs,
         at: at.to_string(),
         read_only,
     }))
-    .await?;
-    Ok(reply.and_then(|r| r.bootstrap))
+    .await?
+    {
+        Some(ServerReply::Bootstrap(reply)) => Ok(Some(reply)),
+        _ => Ok(None),
+    }
 }
 
 pub(crate) async fn interrupt(agent_id: &str, at: &str) -> Result<(), RideError> {
@@ -88,19 +89,13 @@ pub(crate) async fn interrupt(agent_id: &str, at: &str) -> Result<(), RideError>
     .map(|_| ())
 }
 
-pub(crate) async fn summary(agent_id: &str) -> Option<AgentSummary> {
-    optional_server(&ServerRequest::Summary(agent_id.to_string()))
-        .await
-        .ok()
-        .flatten()
-        .and_then(|r| r.summary)
-}
-
 pub(crate) async fn snapshot_file(agent_id: &str) -> Result<String, RideError> {
-    let reply = call_server(&ServerRequest::SnapshotFile(agent_id.to_string())).await?;
-    reply
-        .path
-        .ok_or_else(|| RideError::Bus("the persistence module named no snapshot file".into()))
+    match call_server(&ServerRequest::SnapshotFile(agent_id.to_string())).await? {
+        ServerReply::Path(path) => Ok(path),
+        _ => Err(RideError::Bus(
+            "the persistence module named no snapshot file".into(),
+        )),
+    }
 }
 
 pub(crate) async fn import_snapshot(agent_id: &str, path: &str) -> Result<(), RideError> {

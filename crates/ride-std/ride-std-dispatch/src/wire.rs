@@ -6,7 +6,7 @@
 //! machine — is the server's; what travels is here.
 
 use crate::ride::kernel::ride_network_host::{self, Context};
-use crate::ride::std_workspace::ext::{ToolExecuteRequest, ToolExecuteResponse};
+use crate::ride::std_workspace::ext::{ToolExecuteRequest, ToolExecuteResponse, ToolOutputEvent};
 
 /// The channel a dispatch travels on, in both directions.
 pub const CHANNEL: &str = "dispatch";
@@ -22,6 +22,9 @@ pub enum DispatchMessage {
         #[serde(flatten)]
         request: ToolExecuteRequest,
         cwd: Option<String>,
+    },
+    Output {
+        event: ToolOutputEvent,
     },
     Response {
         call_id: String,
@@ -43,11 +46,22 @@ pub async fn send(to: &str, message: &DispatchMessage) -> bool {
         .is_ok()
 }
 
+/// Emits one streamed `ToolOutputEvent` onto a local `tool-output` sink.
+pub async fn emit_tool_output(sink: &str, event: &ToolOutputEvent) {
+    let Ok(bytes) = serde_json::to_vec(event) else {
+        return;
+    };
+    let out = Context::new();
+    out.set_value("request", &bytes);
+    out.set_value("callback", b"1".as_slice());
+    let _ = ride_network_host::emit(sink.to_string(), &out).await;
+}
+
 /// A call that reached this machine: run it here, with the tools a local call
 /// gets, and send `peer` the response it ended as.
 pub async fn answer_call(peer: &str, request: ToolExecuteRequest, cwd: Option<String>) {
     let call_id = request.call_id.clone();
-    let response = crate::run_local(request, cwd).await;
+    let response = crate::run_local(request, cwd, Some(peer)).await;
     send(peer, &DispatchMessage::Response { call_id, response }).await;
 }
 

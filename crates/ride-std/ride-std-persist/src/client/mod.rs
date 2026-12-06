@@ -5,7 +5,7 @@ mod cache;
 mod replica;
 mod stream;
 
-use crate::channels::{ClientReply, ClientRequest};
+use crate::channels::{ClientReply, ClientRequest, RowsReply, SnapshotReply};
 use crate::wire::Failure;
 
 /// Ends active streams and flushes cached snapshots before module shutdown.
@@ -19,15 +19,15 @@ pub(crate) async fn handle(request: ClientRequest) -> Result<ClientReply, Failur
         ClientRequest::Init(cache_root) => {
             cache::init(&cache_root)?;
             replica::reset();
-            Ok(ClientReply::default())
+            Ok(ClientReply::Done)
         }
         ClientRequest::Select(agent_id) => {
             replica::select(&agent_id)?;
-            Ok(ClientReply::default())
+            Ok(ClientReply::Done)
         }
         ClientRequest::Unselect => {
             replica::unselect();
-            Ok(ClientReply::default())
+            Ok(ClientReply::Done)
         }
         ClientRequest::Rows(req) => {
             let held = replica::of(&req.agent_id)?;
@@ -39,12 +39,11 @@ pub(crate) async fn handle(request: ClientRequest) -> Result<ClientReply, Failur
                     d.row_count() as u64,
                 )
             });
-            Ok(ClientReply {
+            Ok(ClientReply::Rows(RowsReply {
                 entry,
-                results: Some(results),
-                row_count: Some(row_count),
-                ..Default::default()
-            })
+                results,
+                row_count,
+            }))
         }
         ClientRequest::Snapshot(agent_id) => {
             let held = replica::of(&agent_id)?;
@@ -57,18 +56,17 @@ pub(crate) async fn handle(request: ClientRequest) -> Result<ClientReply, Failur
                     d.live_stamp(),
                 )
             });
-            Ok(ClientReply {
-                doc_id: Some(doc_id),
-                row_count: Some(row_count),
-                inbox: Some(inbox),
+            Ok(ClientReply::Snapshot(SnapshotReply {
+                doc_id,
+                row_count,
+                inbox,
                 status,
-                stamp: Some(stamp),
-                ..Default::default()
-            })
+                stamp,
+            }))
         }
         ClientRequest::Forget(agent_id) => {
             replica::forget(&agent_id);
-            Ok(ClientReply::default())
+            Ok(ClientReply::Done)
         }
     }
 }

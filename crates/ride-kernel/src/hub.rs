@@ -147,7 +147,7 @@ struct Frame {
 }
 
 impl ConnectionHub {
-    pub fn new(auth: Option<ClientCredential>, paths: Option<RidePaths>) -> Self {
+    pub(crate) fn fresh_uid() -> (String, String) {
         let connect_id: String = uuid::Uuid::new_v4()
             .simple()
             .to_string()
@@ -155,6 +155,37 @@ impl ConnectionHub {
             .take(8)
             .collect();
         let machine_code = crate::host::host_machine_code();
+        (format!("{machine_code}@{connect_id}"), connect_id)
+    }
+
+    pub(crate) fn ws_url(url: &str) -> String {
+        let url = url.trim_end_matches('/');
+        if let Some(rest) = url.strip_prefix("https://") {
+            format!("wss://{rest}/")
+        } else if let Some(rest) = url.strip_prefix("http://") {
+            format!("ws://{rest}/")
+        } else if url.starts_with("ws://") || url.starts_with("wss://") {
+            format!("{url}/")
+        } else {
+            format!("ws://{url}/")
+        }
+    }
+
+    pub(crate) fn encode_frame(
+        channel: &str,
+        source: &str,
+        value: &str,
+    ) -> Result<String, KernelError> {
+        serde_json::to_string(&Frame {
+            channel: channel.to_string(),
+            source: source.to_string(),
+            value: value.to_string(),
+        })
+        .map_err(|e| KernelError::internal(e.to_string()))
+    }
+
+    pub fn new(auth: Option<ClientCredential>, paths: Option<RidePaths>) -> Self {
+        let (uid, connect_id) = Self::fresh_uid();
         Self {
             state: Arc::new(Mutex::new(HubState {
                 wake_reconnect: Some(Arc::new(tokio::sync::Notify::new())),
@@ -163,7 +194,7 @@ impl ConnectionHub {
             socket: ClientSocket::new(),
             auth,
             paths,
-            uid: format!("{machine_code}@{connect_id}"),
+            uid,
             connect_id,
         }
     }
@@ -193,12 +224,7 @@ impl ConnectionHub {
         channel: &str,
         value: String,
     ) -> Result<(), KernelError> {
-        let frame = serde_json::to_string(&Frame {
-            channel: channel.to_string(),
-            source: self.uid.clone(),
-            value,
-        })
-        .map_err(|e| KernelError::internal(e.to_string()))?;
+        let frame = Self::encode_frame(channel, &self.uid, &value)?;
         let mut cancelled = Vec::new();
         let outcome = self.write_frame(to, frame, &mut cancelled);
         // Cancels fire with the lock long gone: a cancellation that ends a
@@ -377,13 +403,7 @@ impl ConnectionHub {
         bus: &crate::wasm::Bus,
         url: &str,
     ) -> Result<tokio::sync::oneshot::Receiver<()>, KernelError> {
-        let url = if let Some(rest) = url.strip_prefix("https://") {
-            format!("wss://{rest}")
-        } else if let Some(rest) = url.strip_prefix("http://") {
-            format!("ws://{rest}")
-        } else {
-            url.to_string()
-        };
+        let url = Self::ws_url(url);
         let url = url.as_str();
         let mut headers = vec![
             (CONNECT_UID_HEADER.to_string(), self.uid.clone()),

@@ -7,9 +7,7 @@ package ride:std-persist@0.1.0;
 /// structs with no component import.
 interface types {
     use ride:std-provider/types@0.1.0.{prompt as core-prompt};
-    use ride:std-agent/events@0.1.0.{
-        agent-event, context-message, failure, inbox-entry, spent, status,
-    };
+    use ride:std-agent/events@0.1.0.{failure, inbox-entry, spent, status};
 
     enum state {
         done,
@@ -57,12 +55,6 @@ interface types {
         at: string,
     }
 
-    record agent-summary {
-        spent: spent,
-        last-active-at: option<string>,
-        status: option<status>,
-    }
-
     record import-snapshot-request {
         agent-id: string,
         path: string,
@@ -89,9 +81,7 @@ interface types {
         pending-recovery,
         bootstrap(bootstrap-request),
         interrupt(interrupt-request),
-        context(string),
         last-answer(string),
-        summary(string),
         page(page-read),
         record-by-id(record-by-id-read),
         search(search-read),
@@ -99,15 +89,14 @@ interface types {
         import-snapshot(import-snapshot-request),
     }
 
-    record server-reply {
-        agent-ids: option<list<string>>,
-        bootstrap: option<bootstrap-reply>,
-        context: option<list<context-message>>,
-        text: option<string>,
-        summary: option<agent-summary>,
-        records: option<list<record-entry>>,
-        entry: option<record-entry>,
-        path: option<string>,
+    variant server-reply {
+        done,
+        agent-ids(list<string>),
+        bootstrap(bootstrap-reply),
+        text(option<string>),
+        records(list<record-entry>),
+        entry(option<record-entry>),
+        path(string),
     }
 
     record rows-request {
@@ -124,14 +113,44 @@ interface types {
         forget(string),
     }
 
-    record client-reply {
+    record rows-reply {
         entry: option<record-entry>,
-        results: option<list<record-entry>>,
-        row-count: option<u64>,
-        doc-id: option<u64>,
-        inbox: option<list<inbox-entry>>,
+        results: list<record-entry>,
+        row-count: u64,
+    }
+
+    record snapshot-reply {
+        doc-id: u64,
+        row-count: u64,
+        inbox: list<inbox-entry>,
         status: option<status>,
-        stamp: option<string>,
+        stamp: string,
+    }
+
+    variant client-reply {
+        done,
+        rows(rows-reply),
+        snapshot(snapshot-reply),
+    }
+
+    record ext-state-key {
+        agent-id: string,
+        namespace: string,
+    }
+
+    record ext-state-write {
+        agent-id: string,
+        namespace: string,
+        value-json: string,
+    }
+
+    variant ext-state-request {
+        get(ext-state-key),
+        set(ext-state-write),
+    }
+
+    record ext-state-response {
+        value-json: option<string>,
     }
 
     record moved-event {

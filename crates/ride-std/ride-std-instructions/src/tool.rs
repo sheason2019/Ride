@@ -42,6 +42,9 @@ pub(crate) async fn catalog(ctx: &Context) -> Result<(), String> {
     let raw = ctx.get_value("request").unwrap_or_default();
     let request: ToolCatalogRequest =
         serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    if request.subagent {
+        return ctx.next().await;
+    }
     ctx.next().await?;
     let mut response = match ctx.get_value("response") {
         Some(raw) => {
@@ -49,12 +52,24 @@ pub(crate) async fn catalog(ctx: &Context) -> Result<(), String> {
         }
         None => ToolCatalogResponse { specs: Vec::new() },
     };
-    if !request.subagent && !response.specs.iter().any(|spec| spec.name == NAME) {
+    if !response.specs.iter().any(|spec| spec.name == NAME) {
         response.specs.push(spec());
     }
     let encoded = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
     ctx.set_value("response", encoded.as_slice());
     Ok(())
+}
+
+fn tool_response(result: Result<String, String>) -> Result<ToolExecuteResponse, String> {
+    let (content, is_error) = match result {
+        Ok(text) => (text, false),
+        Err(err) => (err, true),
+    };
+    Ok(ToolExecuteResponse {
+        content_json: serde_json::to_string(&vec![ContentBlock::Text(content)])
+            .map_err(|err| err.to_string())?,
+        is_error,
+    })
 }
 
 pub(crate) async fn execute(ctx: &Context) -> Result<(), String> {
@@ -65,27 +80,11 @@ pub(crate) async fn execute(ctx: &Context) -> Result<(), String> {
         // Not ours: the next listener owns it. Never claim the whole chain.
         return ctx.next().await;
     }
-    let response = match serde_json::from_str::<InstructionsInput>(&request.arguments_json) {
-        Ok(input) => match text(input.cwd.map(PathBuf::from)) {
-            Ok(content) => ToolExecuteResponse {
-                content_json: serde_json::to_string(&vec![ContentBlock::Text(content)])
-                    .map_err(|err| err.to_string())?,
-                is_error: false,
-            },
-            Err(err) => ToolExecuteResponse {
-                content_json: serde_json::to_string(&vec![ContentBlock::Text(err)])
-                    .map_err(|err| err.to_string())?,
-                is_error: true,
-            },
-        },
-        Err(err) => ToolExecuteResponse {
-            content_json: serde_json::to_string(&vec![ContentBlock::Text(format!(
-                "invalid instructions arguments: {err}"
-            ))])
-            .map_err(|err| err.to_string())?,
-            is_error: true,
-        },
+    let result = match serde_json::from_str::<InstructionsInput>(&request.arguments_json) {
+        Ok(input) => text(input.cwd.map(PathBuf::from)),
+        Err(err) => Err(format!("invalid instructions arguments: {err}")),
     };
+    let response = tool_response(result)?;
     let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
     ctx.set_value("response", bytes.as_slice());
     Ok(())

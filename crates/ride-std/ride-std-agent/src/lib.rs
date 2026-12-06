@@ -4,6 +4,7 @@
 mod bus;
 mod cancel;
 mod compact;
+mod compact_policy;
 mod runner;
 mod runtime;
 
@@ -25,7 +26,6 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const MODULE_NAME: &str = "ride-std-agent";
 const CMD_CHANNEL: &str = "ride-std::agent::cmd";
 const PROVIDER_DELTA_CHANNEL: &str = "ride-std::agent::provider-delta";
 const REQUEST: &str = "request";
@@ -106,10 +106,7 @@ impl PromptDelta {
                 _ => answer.push(ContentBlock::Thinking(more)),
             },
             Self::ToolCallStop(call) => answer.push(ContentBlock::ToolCall(call)),
-            Self::ToolCallStart(_)
-            | Self::ToolCallArgument(_)
-            | Self::Usage(_)
-            | Self::Finish(_) => {}
+            Self::ToolCallStart(_) | Self::Usage(_) | Self::Finish(_) => {}
         }
     }
 }
@@ -136,21 +133,12 @@ impl exports::ride::kernel::ride_network_guest::Guest for AgentComponent {
 
 impl exports::ride::kernel::ride_module_guest::Guest for AgentComponent {
     async fn init() -> Result<(), String> {
-        if std::env::var_os("RIDE_LIFE_LOG").is_some() {
-            eprintln!("life: init done {MODULE_NAME}");
-        }
         Ok(())
     }
 
     async fn teardown() -> Result<(), String> {
-        if std::env::var_os("RIDE_LIFE_LOG").is_some() {
-            eprintln!("life: teardown begin {MODULE_NAME}");
-        }
         RETIRING.store(true, Ordering::Release);
         runtime::teardown().await;
-        if std::env::var_os("RIDE_LIFE_LOG").is_some() {
-            eprintln!("life: teardown done {MODULE_NAME}");
-        }
         Ok(())
     }
 }

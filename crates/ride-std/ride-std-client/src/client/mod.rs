@@ -513,30 +513,39 @@ async fn enriched(agent_id: &str, entry_id: &str) -> Extra {
         .unwrap_or_default()
 }
 
-/// The draft with every local file it names staged under `agent_id`: a
-/// reference or a remote URL is sent as it is, a path is uploaded first.
+/// Stage any inline `data:` attachments into `agent_id`'s media store; reject raw paths
+/// so the client module stays free of host filesystem permissions.
 async fn staged(agent_id: &str, mut draft: MessageDraft) -> Result<MessageDraft, ClientError> {
+    let client = current_client()?;
     let mut urls = Vec::with_capacity(draft.media.len());
     for item in draft.media {
         if item.starts_with("asset:") || item.starts_with("http://") || item.starts_with("https://")
         {
             urls.push(item);
+        } else if let Some((_, payload)) = item
+            .strip_prefix("data:")
+            .and_then(|rest| rest.split_once(";base64,"))
+        {
+            let bytes = crate::protocol::wire::decode_bytes(payload).map_err(|failure| {
+                from_api_err(ApiError::Api {
+                    status: 400,
+                    failure,
+                })
+            })?;
+            let uploaded = client
+                .media
+                .upload_bytes(agent_id, bytes)
+                .await
+                .map_err(from_api_err)?;
+            urls.push(uploaded);
         } else {
-            urls.push(upload_media(agent_id.to_string(), item).await?);
+            return Err(invalid_err(
+                "local attachment paths must be uploaded by the host shell",
+            ));
         }
     }
     draft.media = urls;
     Ok(draft)
-}
-
-/// Stage bytes that arrived with the call, not through a host temp file.
-async fn upload_media(scope: String, source_path: String) -> Result<String, ClientError> {
-    let path = std::path::PathBuf::from(crate::ride::kernel::sys::host_fs_path(&source_path));
-    current_client()?
-        .media
-        .upload(&scope, &path)
-        .await
-        .map_err(from_api_err)
 }
 
 impl crate::exports::ride::std_client::session::Guest for crate::ClientComponent {

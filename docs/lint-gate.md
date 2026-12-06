@@ -47,9 +47,9 @@
   `path: "wit"` 一个条目，依赖清单就是这个目录本身。
 - 契约的源在 owner 自己的 `wit/`：`kernel.wit` 在 `ride-kernel`，
   `provider.wit` / `agent.wit` / `persist.wit` / `workspace.wit` / `client.wit` 各在
-  `ride-std-<name>`。WASI 0.3 六份的源在 `ride-std-provider/wit/deps/`——
-  它是唯一 world 需要整个闭包（http 拖 cli / filesystem / random / sockets）
-  的模块，其余七个只要 `clocks.wit`。
+  `ride-std-<name>`。WASI 0.3 两份的源在 `ride-std-provider/wit/deps/`——
+  它按需保留 `clocks.wit` 与 `http.wit`（已裁去未用的 `service`/`middleware` world
+  及 `cli`/`filesystem`/`random`/`sockets`），其余需要时钟的模块只保留 `clocks.wit`。
 - 契约与 world 分文件，是为了消费方 vendor 契约时不被 owner 的 world 拖进
   自己不用的 wasi：instructions 与扩展模块需要 `workspace.wit` 的 `ext`
   接口，不需要 workspace 自己 world 里的 `wasi:clocks`。
@@ -72,7 +72,7 @@
 
 ## 重复代码扫描覆盖哪些目录（第 3 道）
 
-`crates/ride-kernel/src`、十个 wasm crate 的 `src`（含 `ride-std-dispatch`、`ride-std-subagents`、`ride-std-persona`、`ride-std-sources`），加上 `crates/ride-ratatui/src`、
+`crates/ride-kernel/src`、`crates/ride-client/src`、十个 wasm crate 的 `src`（含 `ride-std-dispatch`、`ride-std-subagents`、`ride-std-persona`、`ride-std-sources`），加上 `crates/ride-ratatui/src`、
 `crates/ride-cli/src`、`crates/ride-flutter/{lib,rust/src}`。
 `ride-std-core` 与 `ride-std-conversation` 均已删除，不再扫描。
 
@@ -218,7 +218,7 @@ EOF」这个前提已经不成立，结论却仍然成立，因为前提本身�
 - 修掉一处重复后，规范做法是**降低**基线（重跑 `--update-baseline`，count 变少）
   或什么都不做——旧指纹留着不会误报，只是账上有条死记录。
 
-**引擎客户端有两份。** `crates/ride-ratatui/src/engine/` 和 `crates/ride-flutter/rust/src/engine/` 出自同一个来源：共用的 `ride-std-types` 取消之后（2026-11-27），每个 shell 在自己的 crate 里调 `ride:std-client` 的 `bindgen!`、各带一份客户端。于是取代理的胶水、错误映射、启动和订阅任务、两边共有的方法各有一份，jscpd 为此多报 14 处重复、654 行。这是有意的重复，已接受进基线。两边同步改一块代码，指纹就变了，jscpd 会把它报成新增：确认两边仍然一致之后重新接受，并在提交说明里写明。
+**引擎客户端已收拢到共享 crate。** 原先 `crates/ride-ratatui/src/engine/` 和 `crates/ride-flutter/rust/src/engine/` 的重复客户端宿主绑定已提取到 `crates/ride-client`，两壳直接 `pub use ride_client as engine;`。
 
 **独立 wasm 模块之间的协议边界有两份（`workspace` ↔ `persist` ↔ `client` / `agent`）。** 共用的 `ride-std-conversation` rlib 取消之后，每个 `ride-std-*` crate 都是零内部 Rust 依赖的独立 wasm 模块：`ride-std-persist` 持有 Loro 文档与 schema，`ride-std-workspace`（`src/doc/`）持有服务端会话读写与状态机，`ride-std-client`（`src/protocol/`）只保留客户端请求/回复镜像与 wire 类型，`ride-std-agent`（`src/types_ext.rs`）只保留 turn 所需的最小 WIT 辅助。它们通过同一份 Loro 文档 schema、同一套 RPC/HTTP wire DTO 与同一份 `ride:std-provider/types` WIT 记录协作，天然存在协议/wire 边界拼写重复（`PromptRecord` / `Record` 字段、`Status` / `InboxEntry`、`config` / `time_at` 文档读取、`RideConfig` / `Provider` / `Model`、`Effort` / `ApiType` 名称映射、RPC/Frame wire 编解码）。这是取消共享 rlib 后的有意重复，已接受进基线；`ride-std-client/src/client/` 内部自己的重复**不**接受，必须复用一个函数。
 
@@ -230,7 +230,7 @@ EOF」这个前提已经不成立，结论却仍然成立，因为前提本身�
 jscpd --min-tokens 100 --format rust,dart \
   --ignore '**/frb_generated.rs,**/l10n/generated/**,**/lib/src/rust/**,**/build/**,**/.dart_tool/**,**/ephemeral/**,**/rust_builder/**' \
   --baseline .jscpd-baseline.json --update-baseline \
-  crates/ride-kernel/src \
+  crates/ride-kernel/src crates/ride-client/src \
   crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
   crates/ride-std/ride-std-instructions/src crates/ride-std/ride-std-dispatch/src \
   crates/ride-std/ride-std-workspace/src \

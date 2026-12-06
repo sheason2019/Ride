@@ -86,6 +86,9 @@ pub(crate) async fn serve(peer: &str, ctx: &Context) -> Result<(), String> {
     let raw = ctx.get_value("request").unwrap_or_default();
     let message: DispatchMessage = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     match message {
+        DispatchMessage::Output { event } => {
+            wire::emit_tool_output("ride-std::ext::tool-output", &event).await;
+        }
         DispatchMessage::Response { call_id, response } => {
             if let Some(owed) = lock().remove(&call_id) {
                 let _ = owed.caller.send(Ok(response));
@@ -179,7 +182,7 @@ pub(crate) async fn execute(ctx: &Context) -> Result<(), String> {
             Ok((peer, cwd)) => {
                 request.arguments_json = input.to_string();
                 if peer == crate::machines::own().uid {
-                    crate::run_local(request, Some(cwd)).await
+                    crate::run_local(request, Some(cwd), None).await
                 } else {
                     dispatch(&peer, request, Some(cwd)).await
                 }

@@ -9,9 +9,6 @@ wasmtime::component::bindgen!({
     path: "../ride-std/ride-std-client/wit",
     world: "ride:std-client/client-host@0.1.0",
     exports: { default: async },
-    with: {
-        "ride:kernel/sys@0.1.0": ride_kernel::bindings::ride::kernel::sys,
-    },
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
 pub use self::exports::ride::std_client::view::*;
@@ -154,6 +151,9 @@ pub fn send_chat(bus: &Bus, id: String, draft: MessageDraft) -> Fut<Option<Conve
 pub fn interrupt(bus: &Bus, id: String) -> BoxFuture<'_, Result<(), ClientError>> {
     typed_call!(bus, API, api_guest, (), call_interrupt(id))
 }
+pub fn compact(bus: &Bus, id: String) -> BoxFuture<'_, Result<(), ClientError>> {
+    typed_call!(bus, API, api_guest, (), call_compact(id))
+}
 pub fn withdraw(bus: &Bus, id: String) -> Fut<Option<MessageDraft>> {
     typed_call!(bus, API, api_guest, Option<MessageDraft>, call_withdraw(id))
 }
@@ -190,6 +190,9 @@ pub fn get_agent(bus: &Bus, id: String) -> Fut<AgentView> {
 pub fn delete_agent(bus: &Bus, id: String) -> Fut<Vec<String>> {
     typed_call!(bus, API, api_guest, Vec<String>, call_delete_agent(id))
 }
+pub fn ext_http(bus: &Bus, req: ExtHttpCall) -> Fut<ExtHttpReply> {
+    typed_call!(bus, API, api_guest, ExtHttpReply, call_ext_http(req))
+}
 pub fn set_model(bus: &Bus, assignment: ModelAssignment) -> BoxFuture<'_, Result<(), ClientError>> {
     typed_call!(bus, API, api_guest, (), call_set_model(assignment))
 }
@@ -199,6 +202,66 @@ pub fn set_effort(
 ) -> BoxFuture<'_, Result<(), ClientError>> {
     typed_call!(bus, API, api_guest, (), call_set_effort(assignment))
 }
+pub fn export_bundle(bus: &Bus, id: String) -> Fut<Vec<u8>> {
+    typed_call!(bus, API, api_guest, Vec<u8>, call_export_bundle(id))
+}
+pub fn import_bundle(bus: &Bus, bytes: Vec<u8>) -> Fut<ImportSummary> {
+    typed_call!(
+        bus,
+        API,
+        api_guest,
+        ImportSummary,
+        call_import_bundle(bytes)
+    )
+}
+pub fn meta(bus: &Bus) -> Fut<ClientMeta> {
+    typed_call!(bus, API, api_guest, ClientMeta, call_meta())
+}
+pub fn config_issues(bus: &Bus, raw: String) -> Fut<Vec<String>> {
+    typed_call!(bus, API, api_guest, Vec<String>, call_config_issues(raw))
+}
+pub fn get_config(bus: &Bus) -> Fut<String> {
+    typed_call!(bus, API, api_guest, String, call_get_config())
+}
+pub fn save_config(bus: &Bus, patch: String) -> Fut<Vec<ModelView>> {
+    typed_call!(bus, API, api_guest, Vec<ModelView>, call_save_config(patch))
+}
 pub fn reload_config(bus: &Bus) -> Fut<ReloadOutcome> {
     typed_call!(bus, API, api_guest, ReloadOutcome, call_reload_config())
+}
+pub fn export_settings(bus: &Bus) -> Fut<String> {
+    typed_call!(bus, API, api_guest, String, call_export_settings())
+}
+pub fn import_settings(bus: &Bus, raw: String) -> Fut<Vec<ModelView>> {
+    typed_call!(
+        bus,
+        API,
+        api_guest,
+        Vec<ModelView>,
+        call_import_settings(raw)
+    )
+}
+pub fn upload_media_bytes(bus: &Bus, upload: MediaUploadBytes, bytes: Vec<u8>) -> Fut<String> {
+    typed_call!(
+        bus,
+        API,
+        api_guest,
+        String,
+        call_upload_media_bytes(upload, bytes)
+    )
+}
+pub fn media_size(bus: &Bus, scope: String, path: String) -> Fut<Option<(u32, u32)>> {
+    typed_call!(
+        bus,
+        API,
+        api_guest,
+        Option<(u32, u32)>,
+        call_media_size(scope, path)
+    )
+}
+pub fn media_path(bus: &Bus, scope: String, path: String) -> Fut<String> {
+    typed_call!(bus, API, api_guest, String, call_media_path(scope, path))
+}
+pub fn media_ok(bus: &Bus, path: String) -> Fut<bool> {
+    typed_call!(bus, API, api_guest, bool, call_media_ok(path))
 }

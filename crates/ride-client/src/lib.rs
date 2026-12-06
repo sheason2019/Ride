@@ -1,11 +1,12 @@
-//! This screen's own handle on the engine: the `ride:std-client` interfaces
-//! bound in [`bindings`], the client that boots the engine and fans what it
-//! says into the channels a screen reads, and the calls a screen makes. The
-//! terminal UI keeps a client of its own with the same shape.
-pub(crate) mod bindings;
+//! Shared native host handle on the engine (`ride:std-client` bound in
+//! [`bindings`]) for both `ride-ratatui` and `ride-flutter`.
+
+pub mod bindings;
 mod error;
+
 pub mod view {
     pub use super::bindings::exports::ride::std_client::view::*;
+
     impl AgentView {
         pub fn is_busy(&self) -> bool {
             matches!(self.state, AgentState::Answering | AgentState::Compacting)
@@ -42,32 +43,62 @@ pub mod view {
             }
         }
     }
+
     impl MessageDraft {
         pub fn draft_text(&self) -> String {
             self.display_text.clone()
         }
     }
 }
-pub use self::bindings::{ClientError, ConversationMove, ConversationSnapshot};
+
+pub use self::bindings::{ClientError, ConversationMove, ConversationSnapshot, ExternalError};
+
 use futures::stream::{BoxStream, StreamExt};
 use ride_kernel::auth::ClientCredential;
 use ride_kernel::bundle::channel::BundleChannel;
 use ride_kernel::bundle::{BundleReport, BundleView};
-use ride_kernel::host::{RidePaths, boot_client_orchestrator};
+use ride_kernel::host::{DEFAULT_PORT, Daemon, RidePaths, boot_client_orchestrator, local_url};
 use ride_kernel::wasm::wasm_executor;
 use ride_kernel::{Bus, Orchestrator};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::{mpsc, watch};
+
 pub type DaemonClient = Client;
-pub(crate) fn block_on_here<F: std::future::Future>(future: F) -> F::Output {
+
+fn block_on_here<F: std::future::Future>(future: F) -> F::Output {
     futures::executor::block_on(tokio::task::coop::unconstrained(future))
 }
+
+fn stage_local_media(media: &[PathBuf]) -> Result<Vec<String>, ClientError> {
+    use base64::Engine;
+    media
+        .iter()
+        .map(|p| {
+            let s = p.to_string_lossy();
+            if s.starts_with("asset:")
+                || s.starts_with("http://")
+                || s.starts_with("https://")
+                || s.starts_with("data:")
+            {
+                return Ok(s.into_owned());
+            }
+            let bytes = std::fs::read(p)
+                .map_err(|err| ClientError::InvalidRequest(format!("{}: {err}", p.display())))?;
+            Ok(format!(
+                "data:application/octet-stream;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(&bytes)
+            ))
+        })
+        .collect()
+}
+
 enum BootMode {
     Files { url: String, paths: RidePaths },
     Token { url: String, token: Arc<str> },
 }
+
 impl BootMode {
     fn parts(&self) -> (RidePaths, String, ClientCredential, bool, &str) {
         match self {
@@ -88,6 +119,7 @@ impl BootMode {
         }
     }
 }
+
 struct ClientInner {
     url: String,
     orchestrator: Orchestrator,
@@ -96,18 +128,23 @@ struct ClientInner {
     agents: watch::Receiver<Option<Vec<view::AgentView>>>,
     models: watch::Receiver<Option<Vec<view::ModelView>>>,
     commands: watch::Receiver<Vec<view::SlashCommand>>,
+    errors: watch::Receiver<Option<ClientError>>,
     conversation: watch::Receiver<Option<ConversationSnapshot>>,
     conversation_tx: watch::Sender<Option<ConversationSnapshot>>,
     moves_tx: mpsc::UnboundedSender<ConversationMove>,
+    selection: watch::Sender<Option<Option<String>>>,
     moves: Mutex<Option<mpsc::UnboundedReceiver<ConversationMove>>>,
     _abort: AbortGuard,
 }
+
 struct AbortGuard(tokio::task::AbortHandle);
+
 impl Drop for AbortGuard {
     fn drop(&mut self) {
         self.0.abort();
     }
 }
+
 impl Drop for ClientInner {
     fn drop(&mut self) {
         if let Some(connections) = self.orchestrator.connections() {
@@ -115,6 +152,7 @@ impl Drop for ClientInner {
         }
     }
 }
+
 /// Tells the screen of one step of the stream, as it came: the move first —
 /// it is what says which rows of what follows are to be read again — then
 /// what the engine says of the conversation.
@@ -126,10 +164,12 @@ fn tell(
     let _ = moves.send(step.moved);
     let _ = conversation.send(step.snapshot);
 }
+
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<ClientInner>,
 }
+
 impl Client {
     fn boot(mode: BootMode) -> Self {
         let (paths, url, credential, takeover, endpoint) = mode.parts();
@@ -152,8 +192,10 @@ impl Client {
         let (agents_tx, agents) = watch::channel(None);
         let (models_tx, models) = watch::channel(None);
         let (commands_tx, commands) = watch::channel(Vec::new());
+        let (errors_tx, errors) = watch::channel(None);
         let (conversation_tx, conversation) = watch::channel(None);
         let (moves_tx, moves_rx) = mpsc::unbounded_channel();
+        let (selection_tx, selection_rx) = watch::channel(None);
         let watch_bus = bus.clone();
         let watch_conversation = conversation_tx.clone();
         let watch_moves = moves_tx.clone();
@@ -165,7 +207,10 @@ impl Client {
                 while let Some(item) = stream.next().await {
                     let event = match item {
                         Ok(event) => event,
-                        Err(_) => break,
+                        Err(err) => {
+                            let _ = errors_tx.send(Some(err));
+                            break;
+                        }
                     };
                     match event {
                         view::WatchEvent::Agents(list) => {
@@ -174,7 +219,9 @@ impl Client {
                         view::WatchEvent::Models(list) => {
                             let _ = models_tx.send(Some(list));
                         }
-                        view::WatchEvent::Errors(_) => {}
+                        view::WatchEvent::Errors(err) => {
+                            let _ = errors_tx.send(err);
+                        }
                         view::WatchEvent::Commands(list) => {
                             let _ = commands_tx.send(list);
                         }
@@ -196,19 +243,49 @@ impl Client {
             agents,
             models,
             commands,
+            errors,
             conversation,
             conversation_tx,
             moves_tx,
+            selection: selection_tx,
             moves: Mutex::new(Some(moves_rx)),
             _abort: AbortGuard(abort),
         });
+        let weak = Arc::downgrade(&inner);
+        let mut selection = selection_rx;
+        drop(wasm_executor().spawn(async move {
+            while selection.changed().await.is_ok() {
+                let Some(target) = selection.borrow_and_update().clone() else {
+                    continue;
+                };
+                let Some(inner) = weak.upgrade() else { return };
+                let bus = inner.bus.clone();
+                let result = match target {
+                    Some(id) => bindings::select(&bus, id).await,
+                    None => bindings::unselect(&bus).await,
+                };
+                let _ = result;
+            }
+        }));
         Self { inner }
     }
 
+    pub fn connect(url: Option<String>) -> Self {
+        let paths = RidePaths::default();
+        let resolved = url
+            .or_else(|| Daemon::running_url(&paths))
+            .unwrap_or_else(|| local_url(DEFAULT_PORT));
+        Self::with_files(paths, resolved)
+    }
+
     pub fn new(base_url: impl Into<String>) -> Self {
+        Self::with_files(RidePaths::default(), base_url)
+    }
+
+    pub fn with_files(paths: RidePaths, base_url: impl Into<String>) -> Self {
         Self::boot(BootMode::Files {
             url: base_url.into(),
-            paths: RidePaths::default(),
+            paths,
         })
     }
 
@@ -247,6 +324,10 @@ impl Client {
         self.inner.commands.clone()
     }
 
+    pub fn errors(&self) -> watch::Receiver<Option<ClientError>> {
+        self.inner.errors.clone()
+    }
+
     /// The selected conversation as the engine last described it, when one
     /// is selected: what the agent is doing, the inbox, and how long the
     /// listing is.
@@ -274,6 +355,16 @@ impl Client {
 
     pub fn unselect(&self) {
         let _ = block_on_here(bindings::unselect(self.bus()));
+    }
+
+    pub fn spawn_select(&self, id: &str) {
+        self.inner
+            .selection
+            .send_replace(Some(Some(id.to_string())));
+    }
+
+    pub fn spawn_unselect(&self) {
+        self.inner.selection.send_replace(Some(None));
     }
 
     /// One row of `agent_id`'s conversation by place, read from the engine as
@@ -309,10 +400,7 @@ impl Client {
     ) -> Result<view::AgentView, ClientError> {
         let draft = view::MessageDraft {
             text: text.to_string(),
-            media: media
-                .iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect(),
+            media: stage_local_media(media)?,
             display_text: text.to_string(),
         };
         bindings::start_agent(
@@ -388,10 +476,7 @@ impl Client {
     ) -> Result<(), ClientError> {
         let draft = view::MessageDraft {
             text: text.to_string(),
-            media: media
-                .iter()
-                .map(|file| file.to_string_lossy().into_owned())
-                .collect(),
+            media: stage_local_media(media)?,
             display_text: text.to_string(),
         };
         let snapshot = bindings::send_chat(self.bus(), agent_id.to_string(), draft).await?;
@@ -499,6 +584,13 @@ impl Client {
 
     pub fn bundles_stream(&self) -> watch::Receiver<Option<Vec<BundleView>>> {
         self.bundle_channel().watch()
+    }
+
+    pub async fn version(&self) -> Result<Value, ClientError> {
+        self.bundle_channel()
+            .version()
+            .await
+            .map_err(ClientError::from)
     }
 
     pub async fn bundles(&self) -> Result<Vec<BundleView>, ClientError> {
@@ -642,5 +734,17 @@ impl Client {
         ride_kernel::http_client::login(url, secret)
             .await
             .map_err(ClientError::from)
+    }
+
+    pub fn token_new(home: &Path) -> Result<(), ClientError> {
+        ride_kernel::auth::TokenIssuer::new(&RidePaths::new(home).jwt_key())
+            .map(drop)
+            .map_err(|e| ClientError::Unauthorized(e.to_string()))
+    }
+
+    pub fn token_issue(home: &Path, ttl: u64) -> Result<String, ClientError> {
+        ride_kernel::auth::TokenIssuer::load(&RidePaths::new(home).jwt_key())
+            .and_then(|i| i.issue_access(std::time::Duration::from_secs(ttl)))
+            .map_err(|e| ClientError::Unauthorized(e.to_string()))
     }
 }

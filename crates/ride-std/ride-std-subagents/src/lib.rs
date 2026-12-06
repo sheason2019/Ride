@@ -12,7 +12,7 @@ use crate::ride::std_workspace::ext::{
     ToolExecuteRequest, ToolExecuteResponse,
 };
 use serde_json::Value;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::{LazyLock, Mutex};
 
 const FINISHED_CAP: usize = 64;
@@ -20,11 +20,8 @@ const FINISHED_CAP: usize = 64;
 struct FinishWatch {
     agent_id: String,
     item_id: String,
-    taken: bool,
 }
 
-static ACTIVE_ITEMS: LazyLock<Mutex<HashMap<String, String>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
 static FINISHED: LazyLock<Mutex<VecDeque<(String, Status)>>> =
     LazyLock::new(|| Mutex::new(VecDeque::new()));
 static WATCHERS: LazyLock<Mutex<Vec<FinishWatch>>> = LazyLock::new(|| Mutex::new(Vec::new()));
@@ -101,30 +98,22 @@ async fn tool_execute(ctx: &Context) -> Result<(), String> {
 
 pub(crate) async fn watch_task(agent_id: &str, item_id: &str) {
     let already_finished = {
-        FINISHED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .rev()
-            .find(|(id, _)| id == item_id)
-            .map(|(_, status)| status.clone())
+        let mut fin = FINISHED.lock().unwrap_or_else(|e| e.into_inner());
+        fin.iter()
+            .rposition(|(id, _)| id == item_id)
+            .and_then(|pos| fin.remove(pos))
+            .map(|(_, status)| status)
     };
     if let Some(status) = already_finished {
         post_finish(agent_id, &status).await;
         return;
     }
-    let taken = ACTIVE_ITEMS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(agent_id)
-        .is_some_and(|active| active == item_id);
     WATCHERS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push(FinishWatch {
             agent_id: agent_id.to_string(),
             item_id: item_id.to_string(),
-            taken,
         });
 }
 
@@ -133,46 +122,31 @@ async fn on_agent_event(frame: &[u8]) {
         return;
     };
     match event {
-        AgentEvent::UserPrompt(ev) => {
-            if let Some(inbox_id) = ev.inbox_id {
-                ACTIVE_ITEMS
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(ev.agent_id.clone(), inbox_id.clone());
-                let mut watchers = WATCHERS.lock().unwrap_or_else(|e| e.into_inner());
-                for watch in watchers.iter_mut() {
-                    if watch.agent_id == ev.agent_id && watch.item_id == inbox_id {
-                        watch.taken = true;
-                    }
-                }
-            }
-        }
         AgentEvent::StatusChanged(ev) => {
             if matches!(ev.status, Status::Answering | Status::Compacting) {
                 return;
             }
-            if let Some(item) = ACTIVE_ITEMS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&ev.agent_id)
-            {
-                let mut fin = FINISHED.lock().unwrap_or_else(|e| e.into_inner());
-                if fin.len() >= FINISHED_CAP {
-                    fin.pop_front();
-                }
-                fin.push_back((item, ev.status.clone()));
-            }
+            let Some(item_id) = ev.inbox_id else {
+                return;
+            };
             let due = {
                 let mut watchers = WATCHERS.lock().unwrap_or_else(|e| e.into_inner());
                 let mut ready = Vec::new();
                 watchers.retain(|w| {
-                    if w.agent_id == ev.agent_id && w.taken {
+                    if w.agent_id == ev.agent_id && w.item_id == item_id {
                         ready.push(w.agent_id.clone());
                         false
                     } else {
                         true
                     }
                 });
+                if ready.is_empty() {
+                    let mut fin = FINISHED.lock().unwrap_or_else(|e| e.into_inner());
+                    if fin.len() >= FINISHED_CAP {
+                        fin.pop_front();
+                    }
+                    fin.push_back((item_id, ev.status.clone()));
+                }
                 ready
             };
             for agent_id in due {
@@ -180,10 +154,6 @@ async fn on_agent_event(frame: &[u8]) {
             }
         }
         AgentEvent::AgentDeleted(id) => {
-            ACTIVE_ITEMS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
             WATCHERS
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

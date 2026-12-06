@@ -20,17 +20,9 @@ pub use crate::recovery::{RECOVERY_MAX_ATTEMPTS, RECOVERY_WINDOW_SECS};
 
 const BROADCAST_CAP: usize = 512;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Config {
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub effort: Option<String>,
-}
-
 /// Complete serialized state of one agent's conversation (`snapshot.json`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct ConversationData {
     pub epoch: String,
     pub seq: u64,
@@ -38,7 +30,6 @@ pub struct ConversationData {
     pub record_seq: Vec<u64>,
     pub inbox: Vec<InboxEntry>,
     pub state: Option<Status>,
-    pub config: Config,
     pub spent: Spent,
     pub extensions: BTreeMap<String, serde_json::Value>,
     pub recovery_count: u32,
@@ -115,13 +106,13 @@ impl ConversationData {
 
     /// The settled tail of records starting at the latest settled compaction
     /// summary (plus its `kept_from` tail), or all records if none.
-    pub fn context_slice(&self) -> Vec<Record> {
+    pub fn context_slice(&self) -> Vec<&Record> {
         let Some(summary_at) = self
             .records
             .iter()
             .rposition(|r| r.state == State::Done && r.is_compaction())
         else {
-            return self.records.clone();
+            return self.records.iter().collect();
         };
         let summary = &self.records[summary_at];
         let kept_from = summary
@@ -131,13 +122,13 @@ impl ConversationData {
             .filter(|&kept| kept < summary_at)
             .unwrap_or(summary_at);
         let mut context = Vec::with_capacity(self.records.len() - kept_from + 1);
-        context.push(summary.clone());
+        context.push(summary);
         for rec in &self.records[kept_from..summary_at] {
             if !rec.is_compaction() {
-                context.push(rec.clone());
+                context.push(rec);
             }
         }
-        context.extend(self.records[summary_at + 1..].iter().cloned());
+        context.extend(&self.records[summary_at + 1..]);
         context
     }
 
@@ -156,8 +147,8 @@ impl ConversationData {
                 }
             })
             .map(|r| ContextMessage {
-                id: r.id,
-                prompt: r.prompt,
+                id: r.id.clone(),
+                prompt: r.prompt.clone(),
             })
             .collect()
     }
@@ -367,7 +358,6 @@ impl ConversationData {
                 seq,
             ),
             AgentEvent::StatusChanged(ev) => self.apply_status_changed(&ev.status)?,
-            AgentEvent::ConfigChanged(ev) => self.apply_config_changed(ev)?,
             AgentEvent::InboxQueued(ev) => self.apply_inbox_queued(ev),
             AgentEvent::InboxRemoved(ev) => self.apply_inbox_removed(&ev.id)?,
             AgentEvent::AgentDeleted(_) | AgentEvent::TurnDetached(_) => return None,
@@ -579,21 +569,6 @@ impl ConversationData {
         })
     }
 
-    fn apply_config_changed(
-        &mut self,
-        ev: &crate::ride::std_agent::events::ConfigChangedEvent,
-    ) -> Option<RowMove> {
-        if ev.model.is_some() && self.config.model == ev.model && self.config.effort == ev.effort {
-            return None;
-        }
-        self.config.model = ev.model.clone();
-        self.config.effort = ev.effort.clone();
-        Some(RowMove::Rows {
-            listing: None,
-            changed: Vec::new(),
-        })
-    }
-
     fn apply_inbox_queued(
         &mut self,
         ev: &crate::ride::std_agent::events::InboxQueuedEvent,
@@ -643,10 +618,9 @@ impl ConversationData {
             PromptDelta::ToolCallStop(call) => {
                 blocks.push(ContentBlock::ToolCall(call.clone()));
             }
-            PromptDelta::ToolCallStart(_)
-            | PromptDelta::ToolCallArgument(_)
-            | PromptDelta::Usage(_)
-            | PromptDelta::Finish(_) => return None,
+            PromptDelta::ToolCallStart(_) | PromptDelta::Usage(_) | PromptDelta::Finish(_) => {
+                return None;
+            }
         }
         self.record_seq[at] = seq;
         Some(RowMove::Rows {
@@ -884,7 +858,7 @@ impl Conversation {
     /// Daemon-side projection: mutates state, and
     /// broadcasts `(seq, event)` under the lock so subscribers preserve order.
     pub fn project(&self, event: AgentEvent) -> Option<(u64, RowMove, bool)> {
-        let streaming = matches!(event, AgentEvent::DraftDelta(_) | AgentEvent::ToolOutput(_));
+        let streaming = crate::channels::is_streaming(&event);
         let mut guard = self.data.lock().unwrap_or_else(|e| e.into_inner());
         let mv = guard.apply_event(&event, None)?;
         let seq = guard.seq;
@@ -893,7 +867,7 @@ impl Conversation {
     }
 
     pub fn apply_remote_event(&self, seq: u64, event: &AgentEvent) -> Option<(RowMove, bool)> {
-        let streaming = matches!(event, AgentEvent::DraftDelta(_) | AgentEvent::ToolOutput(_));
+        let streaming = crate::channels::is_streaming(event);
         let mut guard = self.data.lock().unwrap_or_else(|e| e.into_inner());
         let mv = guard.apply_event(event, Some(seq))?;
         Some((mv, streaming))
@@ -1143,6 +1117,7 @@ mod tests {
         server.project(AgentEvent::StatusChanged(StatusChangedEvent {
             agent_id: "a".into(),
             status: Status::Idle,
+            inbox_id: None,
         }));
         server.project(AgentEvent::InboxQueued(InboxQueuedEvent {
             agent_id: "a".into(),

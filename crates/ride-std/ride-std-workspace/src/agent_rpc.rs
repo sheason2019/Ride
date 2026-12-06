@@ -3,7 +3,7 @@
 
 use crate::agents::{self, Agents, CreateAgent};
 use crate::config::RideConfig;
-use crate::error::RideError;
+use crate::error::{RideError, failure_with_status};
 use crate::media;
 use crate::ride::std_agent::agent::{
     MediaExternalizeRequest, MediaExternalizeResponse, MediaResolveRequest, MediaResolveResponse,
@@ -28,19 +28,6 @@ use uuid::Uuid;
 pub(crate) const AGENT_RPC: &str = "agent-rpc";
 pub(crate) const AGENTS_STREAM: &str = "agents";
 const CHANGE_WINDOW: Duration = Duration::from_millis(200);
-
-fn api_failure(code: impl Into<String>, message: impl Into<String>, status: u16) -> Failure {
-    Failure {
-        code: code.into(),
-        message: message.into(),
-        status: Some(status),
-        detail: None,
-    }
-}
-
-fn from_ride_err(err: &RideError) -> Failure {
-    api_failure(err.code(), err.to_string(), err.status())
-}
 
 fn ok_response(reply: ApiReply) -> Vec<u8> {
     serde_json::to_vec(&ApiResponse::Ok(reply)).unwrap_or_default()
@@ -81,7 +68,7 @@ pub(crate) async fn handle_api(request: &[u8]) -> Vec<u8> {
     let request = match serde_json::from_slice::<ApiRequest>(request) {
         Ok(request) => request,
         Err(err) => {
-            return err_response(api_failure(
+            return err_response(failure_with_status(
                 "usage",
                 format!("the request did not read: {err}"),
                 400,
@@ -113,7 +100,7 @@ pub(crate) async fn handle_rpc(peer: String, text: String) {
                 .unwrap_or_default();
             AgentRpcResponse {
                 id,
-                response: ApiResponse::Err(api_failure(
+                response: ApiResponse::Err(failure_with_status(
                     "usage",
                     format!("the request did not read: {err}"),
                     400,
@@ -127,10 +114,10 @@ pub(crate) async fn handle_rpc(peer: String, text: String) {
 }
 
 pub(crate) async fn ws_agents() -> Result<BoxStream<'static, String>, Failure> {
-    let reg = agents::get().map_err(|e| from_ride_err(&e))?;
+    let reg = agents::get().map_err(|e| e.failure())?;
     let rx = reg.changes().subscribe();
     let cfg = reg.config();
-    let views = reg.views().await.map_err(|e| from_ride_err(&e))?;
+    let views = reg.views().await.map_err(|e| e.failure())?;
     let visible: Vec<WireAgentView> = views
         .into_iter()
         .filter(|view| view.meta.parent_id.is_none() || view.is_open)
@@ -223,7 +210,7 @@ fn throttled(
 }
 
 pub(crate) async fn answer(request: ApiRequest) -> Result<ApiReply, Failure> {
-    let reg = agents::get().map_err(|e| from_ride_err(&e))?;
+    let reg = agents::get().map_err(|e| e.failure())?;
     let cfg = reg.config();
     match request {
         ApiRequest::Create(CreateRequest {
@@ -244,18 +231,18 @@ pub(crate) async fn answer(request: ApiRequest) -> Result<ApiReply, Failure> {
                     subagent,
                 })
                 .await
-                .map_err(|e| from_ride_err(&e))?;
+                .map_err(|e| e.failure())?;
             Ok(ApiReply::View(wire_view(
                 agents::cold_view_of(record),
                 &cfg,
             )))
         }
         ApiRequest::Get(GetRequest { id, open }) => {
-            let view = reg.view(&id, open).await.map_err(|e| from_ride_err(&e))?;
+            let view = reg.view(&id, open).await.map_err(|e| e.failure())?;
             Ok(ApiReply::View(wire_view(view, &cfg)))
         }
         ApiRequest::ListAgents => {
-            let views = reg.views().await.map_err(|e| from_ride_err(&e))?;
+            let views = reg.views().await.map_err(|e| e.failure())?;
             Ok(ApiReply::Views(
                 views
                     .into_iter()
@@ -266,14 +253,11 @@ pub(crate) async fn answer(request: ApiRequest) -> Result<ApiReply, Failure> {
         ApiRequest::Put(req) => {
             let id = req.id.clone();
             put(&reg, req).await?;
-            let view = reg.view(&id, false).await.map_err(|e| from_ride_err(&e))?;
+            let view = reg.view(&id, false).await.map_err(|e| e.failure())?;
             Ok(ApiReply::View(wire_view(view, &cfg)))
         }
         ApiRequest::Delete(id) => {
-            let family = reg
-                .delete_subtree(&id)
-                .await
-                .map_err(|e| from_ride_err(&e))?;
+            let family = reg.delete_subtree(&id).await.map_err(|e| e.failure())?;
             Ok(ApiReply::Deleted(family))
         }
         ApiRequest::Post(PostRequest {
@@ -286,33 +270,20 @@ pub(crate) async fn answer(request: ApiRequest) -> Result<ApiReply, Failure> {
             let item_id = reg
                 .post(&id, content, extra, notification)
                 .await
-                .map_err(|e| from_ride_err(&e))?;
+                .map_err(|e| e.failure())?;
             Ok(ApiReply::ItemId(item_id.to_string()))
         }
         ApiRequest::Interrupt(id) => {
-            reg.interrupt(&id).await.map_err(|e| from_ride_err(&e))?;
+            reg.interrupt(&id).await.map_err(|e| e.failure())?;
             Ok(ApiReply::Done)
         }
         ApiRequest::Compact(id) => {
-            reg.compact(&id).await.map_err(|e| from_ride_err(&e))?;
+            reg.compact(&id).await.map_err(|e| e.failure())?;
             Ok(ApiReply::Done)
         }
         ApiRequest::Withdraw(id) => {
-            let entry = reg.withdraw(&id).await.map_err(|e| from_ride_err(&e))?;
+            let entry = reg.withdraw(&id).await.map_err(|e| e.failure())?;
             Ok(ApiReply::Withdrawn(entry))
-        }
-        ApiRequest::MediaDir(owner) => {
-            let owner = reg
-                .media()
-                .owner_of(&owner)
-                .await
-                .map_err(|e| from_ride_err(&e))?;
-            let dir = reg
-                .media()
-                .dir(&owner)
-                .await
-                .map_err(|e| from_ride_err(&e))?;
-            Ok(ApiReply::Path(dir.display().to_string()))
         }
         ApiRequest::MediaWrite(MediaWriteRequest {
             owner,
@@ -322,17 +293,17 @@ pub(crate) async fn answer(request: ApiRequest) -> Result<ApiReply, Failure> {
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(bytes_base64.as_bytes())
                 .map_err(|err| {
-                    api_failure("usage", format!("the bytes are not base64: {err}"), 400)
+                    failure_with_status("usage", format!("the bytes are not base64: {err}"), 400)
                 })?;
             let owner = reg
                 .media()
                 .owner_of(&owner)
                 .await
-                .map_err(|e| from_ride_err(&e))?;
+                .map_err(|e| e.failure())?;
             reg.media()
                 .write(&owner, &relative, &bytes)
                 .await
-                .map_err(|e| from_ride_err(&e))?;
+                .map_err(|e| e.failure())?;
             Ok(ApiReply::Done)
         }
         ApiRequest::MediaRead(req) => media_read(&reg, req).await,
@@ -344,20 +315,24 @@ async fn media_read(
     MediaReadRequest { owner, relative }: MediaReadRequest,
 ) -> Result<ApiReply, Failure> {
     let relative = relative.trim_start_matches('/');
-    media::check_relative(relative).map_err(|reason| api_failure("usage", reason, 400))?;
+    media::check_relative(relative).map_err(|reason| failure_with_status("usage", reason, 400))?;
     let owner = reg
         .media()
         .owner_of(&owner)
         .await
-        .map_err(|e| from_ride_err(&e))?;
+        .map_err(|e| e.failure())?;
     let path = reg
         .media()
         .path(&owner, relative)
         .await
-        .map_err(|e| from_ride_err(&e))?;
+        .map_err(|e| e.failure())?;
     let meta = std::fs::metadata(&path).map_err(|err| media_io_failure(&err))?;
     if meta.len() > media::MAX_VIDEO_BYTES as u64 {
-        return Err(api_failure("too_large", "media file is too large", 413));
+        return Err(failure_with_status(
+            "too_large",
+            "media file is too large",
+            413,
+        ));
     }
     let bytes = std::fs::read(&path).map_err(|err| media_io_failure(&err))?;
     Ok(ApiReply::Bytes(
@@ -367,9 +342,9 @@ async fn media_read(
 
 fn media_io_failure(err: &std::io::Error) -> Failure {
     if err.kind() == std::io::ErrorKind::NotFound {
-        api_failure("not_found", "media file not found", 404)
+        failure_with_status("not_found", "media file not found", 404)
     } else {
-        api_failure("io", err.to_string(), 500)
+        failure_with_status("io", err.to_string(), 500)
     }
 }
 
@@ -378,7 +353,7 @@ fn parse_extra(extra_json: Option<&str>) -> Result<Map<String, Value>, Failure> 
         return Ok(Map::new());
     };
     serde_json::from_str(raw)
-        .map_err(|err| api_failure("usage", format!("the extra did not read: {err}"), 400))
+        .map_err(|err| failure_with_status("usage", format!("the extra did not read: {err}"), 400))
 }
 
 fn field_patch(patch: Option<FieldPatch>) -> Option<Option<String>> {
@@ -414,12 +389,12 @@ async fn put(reg: &Arc<Agents>, req: PutRequest) -> Result<(), Failure> {
         Some(name) => {
             let name = name.trim();
             if name.is_empty() {
-                return Err(api_failure("usage", "an agent needs a name", 400));
+                return Err(failure_with_status("usage", "an agent needs a name", 400));
             }
-            if let Some(other) = reg.named(name).await.map_err(|e| from_ride_err(&e))?
+            if let Some(other) = reg.named(name).await.map_err(|e| e.failure())?
                 && other.id != id
             {
-                return Err(api_failure(
+                return Err(failure_with_status(
                     "agent_name_taken",
                     format!("agent name `{name}` is already taken"),
                     409,
@@ -430,8 +405,7 @@ async fn put(reg: &Arc<Agents>, req: PutRequest) -> Result<(), Failure> {
         None => None,
     };
     let settled = config_change(reg, &id, model_patch, effort_patch).await?;
-    let resume_inbox = settled.as_ref().is_some_and(|(m, _, _)| m.is_some());
-    let config_changed = settled.as_ref().is_some_and(|(_, _, changed)| *changed);
+    let resume_inbox = settled.as_ref().is_some_and(|(m, _)| m.is_some());
     let touches_row = next_name.is_some()
         || settled.is_some()
         || description_patch.is_some()
@@ -439,11 +413,11 @@ async fn put(reg: &Arc<Agents>, req: PutRequest) -> Result<(), Failure> {
         || media_owner_patch.is_some()
         || req.subagent.is_some();
     if touches_row {
-        reg.update(&id, config_changed, |row| {
+        reg.update(&id, |row| {
             if let Some(name) = next_name {
                 row.name = name;
             }
-            if let Some((next_model, next_effort, _)) = settled {
+            if let Some((next_model, next_effort)) = settled {
                 row.model = next_model;
                 row.effort = next_effort;
             }
@@ -462,7 +436,7 @@ async fn put(reg: &Arc<Agents>, req: PutRequest) -> Result<(), Failure> {
             Ok(())
         })
         .await
-        .map_err(|e| from_ride_err(&e))?;
+        .map_err(|e| e.failure())?;
     }
     if resume_inbox {
         reg.resume_inbox(&id).await;
@@ -475,42 +449,35 @@ async fn config_change(
     id: &str,
     model: Option<Option<String>>,
     effort: Option<Option<String>>,
-) -> Result<Option<(Option<String>, Option<String>, bool)>, Failure> {
+) -> Result<Option<(Option<String>, Option<String>)>, Failure> {
     if model.is_none() && effort.is_none() {
         return Ok(None);
     }
     let cfg = reg.config();
-    let held = reg.record(id).await.map_err(|e| from_ride_err(&e))?;
+    let held = reg.record(id).await.map_err(|e| e.failure())?;
     let next_model = match &model {
         Some(given) => given.clone(),
         None => held.model.clone(),
     };
-    cfg.check_model(next_model.as_deref())
-        .map_err(|e| from_ride_err(&e))?;
     let next_effort = match &effort {
         Some(Some(s)) if s.is_empty() => None,
         Some(given) => given.clone(),
         None if model.is_some() => None,
         None => held.effort.clone(),
     };
-    cfg.check_effort(next_model.as_deref(), next_effort.as_deref())
-        .map_err(|e| from_ride_err(&e))?;
-    let changed = next_model != held.model || next_effort != held.effort;
-    Ok(Some((next_model, next_effort, changed)))
+    cfg.check_model_effort(next_model.as_deref(), next_effort.as_deref())
+        .map_err(|e| e.failure())?;
+    Ok(Some((next_model, next_effort)))
 }
 
 async fn check_asset(reg: &Agents, id: &str, handle: &str) -> Result<(), Failure> {
-    let owner = reg
-        .media()
-        .owner_of(id)
-        .await
-        .map_err(|e| from_ride_err(&e))?;
+    let owner = reg.media().owner_of(id).await.map_err(|e| e.failure())?;
     reg.media()
         .read_handle(&owner, handle)
         .await
         .map(|_| ())
         .map_err(|err| {
-            api_failure(
+            failure_with_status(
                 "usage",
                 format!("avatar asset `{handle}` is not readable: {err}"),
                 400,
@@ -523,28 +490,24 @@ async fn store_avatar(reg: &Agents, id: &str, data_url: &str) -> Result<String, 
     let extension = media::media_extension(mt)
         .filter(|_| mt.starts_with("image/"))
         .ok_or_else(|| {
-            api_failure(
+            failure_with_status(
                 "usage",
                 format!("unsupported avatar media type `{mt}`"),
                 400,
             )
         })?;
-    let owner = reg
-        .media()
-        .owner_of(id)
-        .await
-        .map_err(|e| from_ride_err(&e))?;
+    let owner = reg.media().owner_of(id).await.map_err(|e| e.failure())?;
     let relative = format!("avatars/{}.{extension}", Uuid::new_v4());
     reg.media()
         .write(&owner, &relative, &bytes)
         .await
-        .map_err(|e| from_ride_err(&e))?;
+        .map_err(|e| e.failure())?;
     Ok(format!("asset:{relative}"))
 }
 
 fn split_avatar(url: &str) -> Result<(&str, Vec<u8>), Failure> {
     let rest = url.strip_prefix("data:").ok_or_else(|| {
-        api_failure(
+        failure_with_status(
             "usage",
             "an avatar must be a data URL or an `asset:<path>` handle",
             400,
@@ -552,13 +515,15 @@ fn split_avatar(url: &str) -> Result<(&str, Vec<u8>), Failure> {
     })?;
     let (meta, data) = rest
         .split_once(',')
-        .ok_or_else(|| api_failure("usage", "the avatar data URL has no comma", 400))?;
+        .ok_or_else(|| failure_with_status("usage", "the avatar data URL has no comma", 400))?;
     let media_type = meta
         .strip_suffix(";base64")
-        .ok_or_else(|| api_failure("usage", "the avatar data URL is not base64", 400))?;
+        .ok_or_else(|| failure_with_status("usage", "the avatar data URL is not base64", 400))?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data.as_bytes())
-        .map_err(|err| api_failure("usage", format!("the avatar is not base64: {err}"), 400))?;
+        .map_err(|err| {
+            failure_with_status("usage", format!("the avatar is not base64: {err}"), 400)
+        })?;
     Ok((media_type, bytes))
 }
 

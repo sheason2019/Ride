@@ -57,7 +57,6 @@
         "ride-std::agent::event",
         "ride-std::ext::tool-output",
         "ride-std::core::ext-state",
-        "ride-std::core::history",
         "agent-events",
         "link-gone"
       ]
@@ -144,12 +143,9 @@
       "wasm": "ride_std_client.wasm",
       "phase": "core",
       "permissions": {
-        "dangerous": [
-          "host_fs"
-        ]
+        "dangerous": []
       },
       "emits": [
-        "ride:kernel/sys@0.1.0",
         "ride:kernel/ride-network-host@0.1.0"
       ],
       "accepts": [
@@ -316,6 +312,7 @@
         "ride-std::ext::tool-catalog",
         "ride-std::ext::tool-execute",
         "ride-std::ext::config-validate",
+        "ride-std::ext::config-reloaded",
         "ride-std::ext::instruction",
         "ride-std::agent::event"
       ]

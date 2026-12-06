@@ -3,13 +3,13 @@ package ride:std-workspace@0.1.0;
 /// Request/response DTOs between the workspace/client and the optional
 /// extension modules. This is the extension-point API: the workspace asks the
 /// hooks a bundle may answer (catalog, instruction, config, http, facts) and
-/// serves the requests a bundle makes (state, config, agent ops).
+/// serves the requests a bundle makes (config, agent ops).
 ///
 /// Every hook is one `*-request` record the caller fills in and one
 /// `*-response` record the answer fills in, so no record has to spell out which
 /// of its fields belong to the question and which to the answer.
 interface ext {
-    use ride:std-provider/types@0.1.0.{content-block, prompt, tool-spec};
+    use ride:std-provider/types@0.1.0.{prompt, tool-spec};
 
     /// One paragraph of the system prompt. `priority` says where it stands
     /// among the others, ties going by `id`: 0-9 who the agent is, 10-19 who
@@ -98,27 +98,6 @@ interface ext {
         issues: list<string>,
     }
 
-    record ext-state-key {
-        agent-id: string,
-        namespace: string,
-    }
-
-    record ext-state-write {
-        agent-id: string,
-        namespace: string,
-        value-json: string,
-    }
-
-    variant ext-state-request {
-        get(ext-state-key),
-        set(ext-state-write),
-        delete(ext-state-key),
-    }
-
-    record ext-state-response {
-        value-json: option<string>,
-    }
-
     record ext-config-patch {
         namespace: string,
         value-json: string,
@@ -130,21 +109,6 @@ interface ext {
     }
 
     record ext-config-response {
-        value-json: option<string>,
-    }
-
-    record read-history-page-op {
-        agent-id: string,
-        before: option<string>,
-        limit: u32,
-    }
-
-    variant history-ops-request {
-        read-page(read-history-page-op),
-        last-answer(string),
-    }
-
-    record history-ops-response {
         value-json: option<string>,
     }
 
@@ -171,14 +135,8 @@ interface ext {
 /// Strongly-typed RPC envelope exchanged on the `rpc` channel between
 /// `ride-std-workspace` and `ride-std-client`.
 interface rpc {
+    use ride:std-provider/types@0.1.0.{failure};
     use ext.{ext-http-request, ext-http-response};
-
-    record rpc-error {
-        code: string,
-        message: string,
-        status: option<u16>,
-        detail: option<string>,
-    }
 
     variant rpc-op {
         get-config,
@@ -203,7 +161,7 @@ interface rpc {
 
     variant rpc-outcome {
         ok(rpc-reply),
-        err(rpc-error),
+        err(failure),
     }
 
     record rpc-response {

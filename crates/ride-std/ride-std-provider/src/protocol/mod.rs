@@ -7,8 +7,7 @@ mod responses;
 
 use crate::ride::std_provider::types::{ApiType, ModelConfig, ProviderConfig, Role};
 use crate::ride::std_provider::types::{
-    ContentBlock, ImageSource, Prompt, PromptDelta, ToolCall, ToolCallArgument, ToolCallStart,
-    ToolSpec,
+    ContentBlock, ImageSource, Prompt, PromptDelta, ToolCall, ToolCallStart, ToolSpec,
 };
 
 /// The provider's own alias for a tool it offers to the model.
@@ -264,14 +263,10 @@ impl ToolCalls {
         PromptDelta::ToolCallStart(ToolCallStart { id, name })
     }
 
-    /// `None` when no call is open at `index`.
-    pub(super) fn push(&mut self, index: u32, partial_json: String) -> Option<PromptDelta> {
-        let call = self.0.get_mut(&index)?;
-        call.arguments.push_str(&partial_json);
-        Some(PromptDelta::ToolCallArgument(ToolCallArgument {
-            id: call.id.clone(),
-            partial_json,
-        }))
+    pub(super) fn push(&mut self, index: u32, partial_json: &str) {
+        if let Some(call) = self.0.get_mut(&index) {
+            call.arguments.push_str(partial_json);
+        }
     }
 
     /// `None` when no call is open at `index`.

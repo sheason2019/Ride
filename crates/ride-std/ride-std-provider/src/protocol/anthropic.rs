@@ -330,7 +330,10 @@ impl StreamEvent for Event {
             Event::ContentBlockDelta {
                 index,
                 delta: BlockDelta::InputJsonDelta { partial_json },
-            } => calls.push(index, partial_json).into_iter().collect(),
+            } => {
+                calls.push(index, &partial_json);
+                vec![]
+            }
             Event::ContentBlockStop { index } => calls.stop(index).into_iter().collect(),
             Event::MessageDelta { delta, usage } => usage
                 .map(|usage| PromptDelta::Usage(usage.into()))

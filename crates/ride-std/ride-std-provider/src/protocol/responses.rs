@@ -323,7 +323,7 @@ impl StreamEvent for Event {
                 let mut deltas = Vec::new();
                 if !calls.is_open(output_index) {
                     deltas.push(calls.start(output_index, call_id, name));
-                    deltas.extend(calls.push(output_index, arguments));
+                    calls.push(output_index, &arguments);
                 }
                 deltas.extend(calls.stop(output_index));
                 deltas
@@ -352,7 +352,10 @@ impl StreamEvent for Event {
             Event::ArgumentsDelta {
                 output_index,
                 delta,
-            } => calls.push(output_index, delta).into_iter().collect(),
+            } => {
+                calls.push(output_index, &delta);
+                vec![]
+            }
             Event::Completed { response } => {
                 let reason = if response.output.iter().any(OutputItem::is_call) {
                     FinishReason::ToolCalls

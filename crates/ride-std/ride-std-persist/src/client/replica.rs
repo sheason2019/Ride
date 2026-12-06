@@ -198,6 +198,7 @@ mod tests {
         conv.project(AgentEvent::StatusChanged(StatusChangedEvent {
             agent_id: agent_id.clone(),
             status: Status::Answering,
+            inbox_id: None,
         }));
         hold(&agent_id, conv);
         let (epoch, seq) = version_of(&agent_id).expect("version");

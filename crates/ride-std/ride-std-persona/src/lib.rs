@@ -1,21 +1,22 @@
 //! The persona extension: validation, `PersonaInput` schema, image picking
 //! from the latest user message, and the `AgentSelf` HTTP answer. State lives
 //! in `ride-std-workspace` (`ride-std::agent::api`) and `ride-std-persist`
-//! (`CORE_EXT_STATE` / `CORE_HISTORY`), keeping this module zero-permission.
+//! (`CORE_EXT_STATE` / `PERSIST_SERVER`), keeping this module zero-permission.
 
 use crate::ride::kernel::ride_network_host::{self, Context};
 use crate::ride::std_agent::api::{
     AgentView, ApiReply, ApiRequest, ApiResponse, FieldPatch, GetRequest, PutRequest,
 };
-use crate::ride::std_persist::types::RecordEntry;
+use crate::ride::std_persist::types::{
+    ExtStateKey, ExtStateRequest, ExtStateResponse, ExtStateWrite, PageRead, RecordEntry,
+    ServerReply, ServerRequest, ServerResponse,
+};
 use crate::ride::std_provider::types::{
     ContentBlock, ImageSource, Role, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
 };
 use crate::ride::std_workspace::ext::{
-    ExtHttpRequest, ExtHttpResponse, ExtStateKey, ExtStateRequest, ExtStateResponse, ExtStateWrite,
-    HistoryOpsRequest, HistoryOpsResponse, InstructionRequest, InstructionResponse,
-    InstructionSection, ReadHistoryPageOp, ToolCatalogRequest, ToolCatalogResponse,
-    ToolExecuteRequest, ToolExecuteResponse,
+    ExtHttpRequest, ExtHttpResponse, InstructionRequest, InstructionResponse, InstructionSection,
+    ToolCatalogRequest, ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -107,7 +108,7 @@ const DESCRIPTION: &str = "获取或更新你对自己的定义。`name`/`descri
 /// Controlled core channels this bundle calls.
 const AGENT_API: &str = "ride-std::agent::api";
 const CORE_EXT_STATE: &str = "ride-std::core::ext-state";
-const CORE_HISTORY: &str = "ride-std::core::history";
+const PERSIST_SERVER: &str = "ride-std::persist::server";
 
 /// One typed request/response round-trip over a core bus channel.
 async fn call_raw<Req: serde::Serialize, Resp: DeserializeOwned>(
@@ -175,20 +176,23 @@ async fn agent_self(agent_id: &str) -> Result<AgentSelf, String> {
 /// The image URLs of the most recent user message that carried any, as the
 /// original tool read them — newest page first.
 async fn latest_images(agent_id: &str) -> Result<Vec<String>, String> {
-    let answer: HistoryOpsResponse = call_raw(
-        CORE_HISTORY,
-        &HistoryOpsRequest::ReadPage(ReadHistoryPageOp {
+    let reply = match call_raw::<_, ServerResponse>(
+        PERSIST_SERVER,
+        &ServerRequest::Page(PageRead {
             agent_id: agent_id.to_string(),
             before: None,
             limit: LATEST_IMAGES_PAGE,
         }),
     )
-    .await?;
-    let rows: Vec<RecordEntry> = answer
-        .value_json
-        .map(|text| serde_json::from_str(&text).map_err(|err| err.to_string()))
-        .transpose()?
-        .unwrap_or_default();
+    .await?
+    {
+        ServerResponse::Ok(reply) => reply,
+        ServerResponse::Err(failure) => return Err(failure.message),
+    };
+    let rows: Vec<RecordEntry> = match reply {
+        ServerReply::Records(rows) => rows,
+        _ => return Err("unexpected persist reply for page".into()),
+    };
     Ok(images_from_rows(rows))
 }
 
@@ -205,12 +209,10 @@ fn images_from_rows(rows: Vec<RecordEntry>) -> Vec<String> {
             .as_deref()
             .and_then(|text| serde_json::from_str(text).ok())
             .unwrap_or_default();
-        if extra.is_empty()
-            || matches!(
-                extra.get("kind").and_then(serde_json::Value::as_str),
-                Some("compaction" | "notice")
-            )
-        {
+        if matches!(
+            extra.get("kind").and_then(serde_json::Value::as_str),
+            Some("compaction" | "notice")
+        ) {
             continue;
         }
         let images: Vec<String> = prompt.content.iter().filter_map(image_url).collect();

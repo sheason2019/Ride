@@ -23,17 +23,13 @@ use crate::wasm::DangerousPermission;
 pub const STATE_FORMAT: u32 = 1;
 
 /// Where a bundle came from, for the listing and for a later upgrade to know
-/// what it is upgrading from. Only `binary` is produced in this phase.
+/// what it is upgrading from.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BundleSource {
     /// A zip the caller handed over: no origin to remember.
     #[default]
     Binary,
-    /// A local directory that was packed and installed.
-    Path { path: String },
-    /// An artifact URL, the form a later phase downloads from.
-    Url { url: String },
 }
 
 /// The host's record of one installed bundle.

@@ -267,13 +267,13 @@ impl HostState {
         // names the development bundle directory and must not leak into the
         // guest, where it would mean something entirely different.
         builder.env("RIDE_SANDBOX_DIR", "/bundle");
-        // Temp files must land under /host: the dispatch file tools read
-        // host paths, so a guest-local /tmp would be invisible to them.
-        // Point TMPDIR at the host's own temp dir through the /host mount.
-        let host_tmp = std::env::temp_dir();
-        let guest_tmp = sys_env::host_fs_path_of(&host_tmp.to_string_lossy());
-        builder.env("TMPDIR", &guest_tmp);
         if bundle_ctx.allows(DangerousPermission::HostFs) {
+            // Temp files land under /host when host_fs is granted so host tool
+            // runs can share them, while restricted bundles keep TMPDIR inside
+            // /bundle/tmp without leaking host paths.
+            let host_tmp = std::env::temp_dir();
+            let guest_tmp = sys_env::host_fs_path_of(&host_tmp.to_string_lossy());
+            builder.env("TMPDIR", &guest_tmp);
             // A bundle with the host filesystem may run the workspace: tell
             // it where its home is, so an unparameterised `init()` can open
             // the workspace from disk without a workspace-open channel
@@ -298,6 +298,9 @@ impl HostState {
                     }
                 }
             }
+        } else {
+            let _ = std::fs::create_dir_all(bundle_ctx.sandbox_dir.join("tmp"));
+            builder.env("TMPDIR", "/bundle/tmp");
         }
         let table = ResourceTable::new();
         Self {

@@ -38,8 +38,15 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
     if text.is_empty() {
         return Err("a report needs some text".into());
     }
-    let top = api::top_agent_id(agent_id).await?;
-    let name = api::view(agent_id).await?.meta.name;
+    let views = api::list().await?;
+    let top = api::top_agent_id_of(&views, agent_id);
+    let name = views
+        .iter()
+        .find(|v| v.meta.id == agent_id)
+        .ok_or_else(|| format!("agent `{agent_id}` not found"))?
+        .meta
+        .name
+        .clone();
     let mut extra = serde_json::Map::new();
     extra.insert("source".into(), Value::String(format!("agent:{name}")));
     extra.insert("kind".into(), Value::String("report".into()));

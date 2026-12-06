@@ -1,10 +1,12 @@
-//! How a failure reads on this screen: the WIT `client-error` variants with
-//! the status and the text a screen shows, and a native kernel failure mapped
-//! onto the nearest of them.
+//! How a failure reads on a screen: the WIT `client-error` variants with the
+//! status and text a screen shows, and a native kernel failure mapped onto the
+//! nearest of them.
+
 use super::bindings::ApiError as ViewApiError;
 use super::bindings::ClientError;
 use super::bindings::ExternalError;
 use ride_kernel::KernelError;
+
 impl ClientError {
     /// The HTTP status a screen should show, derived from the variant the WIT
     /// contract chose. `Other` keeps whatever status its third-party producer
@@ -56,6 +58,7 @@ impl ClientError {
         }
     }
 }
+
 /// A native kernel failure is a client failure at the WIT boundary. Known
 /// variants map to the client's typed vocabulary; everything else keeps its
 /// code, status and detail in `Other` so nothing is silently dropped.
@@ -80,6 +83,7 @@ impl From<KernelError> for ClientError {
         }
     }
 }
+
 #[cfg(test)]
 mod error_mapping_tests {
     use super::*;
@@ -116,13 +120,13 @@ mod error_mapping_tests {
         assert_eq!(invalid, ClientError::InvalidRequest("bad id".into()));
         assert_eq!(invalid.status(), Some(400));
 
-        let trapped: ClientError = KernelError::trapped("ride-mod-persona", "boom").into();
+        let trapped: ClientError = KernelError::trapped("ride-std-persona", "boom").into();
         assert_eq!(trapped.message(), "boom");
         assert_eq!(trapped.status(), Some(500));
         let ClientError::Other(external) = trapped else {
             panic!("a trap has no client variant; it must keep its code and detail");
         };
         assert_eq!(external.code, "module_trapped");
-        assert_eq!(external.detail.as_deref(), Some("ride-mod-persona"));
+        assert_eq!(external.detail.as_deref(), Some("ride-std-persona"));
     }
 }

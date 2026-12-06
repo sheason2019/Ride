@@ -199,11 +199,9 @@ fn deliver_delta(packet: crate::ride::std_provider::provider::ProviderDeltaPacke
 
 fn provider_error_message(error: ProviderError) -> String {
     match error {
-        ProviderError::InvalidRequest(message)
-        | ProviderError::Upstream(message)
+        ProviderError::Upstream(message)
         | ProviderError::Refused(message)
         | ProviderError::Internal(message) => message,
-        ProviderError::CutOff => "the provider stream ended without its goodbye".into(),
     }
 }
 

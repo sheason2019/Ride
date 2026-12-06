@@ -20,7 +20,7 @@ struct Kept {
     kind: Option<&'static str>,
 }
 
-type Known = Arc<Mutex<HashMap<(String, String), Option<Kept>>>>;
+type Known = Arc<Mutex<HashMap<(String, String), Kept>>>;
 
 #[derive(Debug, Clone)]
 pub(crate) struct MediaCache {
@@ -43,15 +43,15 @@ impl MediaCache {
         {
             let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(read) = known.get(&key) {
-                return *read;
+                return Some(*read);
             }
         }
-        let read = self.read(agent_id, relative);
+        let read = self.read(agent_id, relative)?;
         self.known
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key, read);
-        read
+        Some(read)
     }
 
     /// The file itself, read: its bytes, its pixels when it is an image, and

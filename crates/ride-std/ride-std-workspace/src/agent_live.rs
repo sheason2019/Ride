@@ -1,7 +1,6 @@
 //! Live in-memory agent tracking and `ride-std::agent::event` projection in workspace.
 
 use crate::agents::Agents;
-use crate::persist_api;
 use crate::ride::std_agent::events::{AgentEvent, InboxEntry, Spent, Status};
 use crate::ride::std_provider::types::{PromptDelta, Usage};
 use crate::store::{AGENT, AgentRecord, status_is_busy};
@@ -121,6 +120,11 @@ impl Agents {
                 }
                 remember = Some(ev.agent_id.clone());
             }
+            AgentEvent::NoticeAppended(ev) => {
+                let e = live.entry(ev.agent_id.clone()).or_default();
+                e.is_open = true;
+                e.last_active_at = Some(ev.created_at.clone());
+            }
             AgentEvent::StatusChanged(ev) => {
                 let e = live.entry(ev.agent_id.clone()).or_default();
                 e.is_open = true;
@@ -146,7 +150,12 @@ impl Agents {
     }
 
     async fn remember_summary(&self, agent_id: &str) {
-        let Some(summary) = persist_api::summary(agent_id).await else {
+        let summary = {
+            let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.get(agent_id)
+                .map(|e| (e.spent, e.last_active_at.clone()))
+        };
+        let Some((spent, last_active_at)) = summary else {
             return;
         };
         let Some(home) = self.store.agent_home(agent_id) else {
@@ -155,8 +164,8 @@ impl Agents {
         let _ = self
             .store
             .modify(&home.join(AGENT), |row: &mut AgentRecord| {
-                row.cached_spent = summary.spent;
-                row.last_active_at = summary.last_active_at.clone();
+                row.cached_spent = spent;
+                row.last_active_at = last_active_at;
                 Ok(())
             })
             .await;
@@ -179,7 +188,6 @@ fn event_agent_id(event: &AgentEvent) -> Option<&str> {
         AgentEvent::OwedToolResults(e) => &e.agent_id,
         AgentEvent::RecoveryPrompted(e) => &e.agent_id,
         AgentEvent::StatusChanged(e) => &e.agent_id,
-        AgentEvent::ConfigChanged(e) => &e.agent_id,
         AgentEvent::InboxQueued(e) => &e.agent_id,
         AgentEvent::InboxRemoved(e) => &e.agent_id,
         AgentEvent::AgentDeleted(id) | AgentEvent::TurnDetached(id) => id,

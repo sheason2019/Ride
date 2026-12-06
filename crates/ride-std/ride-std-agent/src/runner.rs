@@ -37,13 +37,29 @@ pub(crate) enum RunOutcome {
     Failed(String),
 }
 
+impl From<compact::Stopped> for RunOutcome {
+    fn from(stopped: compact::Stopped) -> Self {
+        match stopped {
+            compact::Stopped::Cancelled => Self::Cancelled,
+            compact::Stopped::Detached => Self::Detached,
+            compact::Stopped::Failed(error) => Self::Failed(error),
+        }
+    }
+}
+
 pub(crate) fn render_info_lines(prompts: &mut [Prompt]) -> bool {
     let mut rendered = false;
     for prompt in prompts.iter_mut() {
-        if prompt.role == Role::System || prompt.extra().is_empty() || compact::is_summary(prompt) {
+        if prompt.role == Role::System {
             continue;
         }
-        let Ok(json_text) = serde_json::to_string(&prompt.extra()) else {
+        let extra = prompt.extra();
+        if extra.is_empty()
+            || extra.get("kind").and_then(serde_json::Value::as_str) == Some("compaction")
+        {
+            continue;
+        }
+        let Ok(json_text) = serde_json::to_string(&extra) else {
             continue;
         };
         prompt
@@ -202,15 +218,7 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
                                         }
                                         ids = next_ids;
                                     }
-                                    Err(compact::Stopped::Cancelled) => {
-                                        return RunOutcome::Cancelled;
-                                    }
-                                    Err(compact::Stopped::Detached) => {
-                                        return RunOutcome::Detached;
-                                    }
-                                    Err(compact::Stopped::Failed(error)) => {
-                                        return RunOutcome::Failed(error);
-                                    }
+                                    Err(stopped) => return stopped.into(),
                                 }
                                 continue 'round;
                             }
@@ -270,9 +278,7 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
                     }
                     if !matches!(
                         &delta,
-                        PromptDelta::ToolCallStart(_)
-                            | PromptDelta::ToolCallArgument(_)
-                            | PromptDelta::Finish(_)
+                        PromptDelta::ToolCallStart(_) | PromptDelta::Finish(_)
                     ) {
                         crate::bus::emit_event(&AgentEvent::DraftDelta(DraftDeltaEvent {
                             agent_id: agent_id.clone(),
@@ -430,8 +436,8 @@ mod tests {
     use super::{ThinkingChange, is_context_overflow, render_info_lines, thinking_change};
     use crate::Extra;
     use crate::ride::std_provider::types::{
-        ContentBlock, FinishReason, Prompt, PromptDelta, Role, Thinking, ToolCall,
-        ToolCallArgument, ToolCallStart, Usage,
+        ContentBlock, FinishReason, Prompt, PromptDelta, Role, Thinking, ToolCall, ToolCallStart,
+        Usage,
     };
     use serde_json::json;
 
@@ -494,10 +500,6 @@ mod tests {
             PromptDelta::ToolCallStart(ToolCallStart {
                 id: "call".into(),
                 name: "bash".into(),
-            }),
-            PromptDelta::ToolCallArgument(ToolCallArgument {
-                id: "call".into(),
-                partial_json: "{}".into(),
             }),
             PromptDelta::ToolCallStop(ToolCall {
                 id: "call".into(),

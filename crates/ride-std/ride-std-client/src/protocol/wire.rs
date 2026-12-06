@@ -40,36 +40,6 @@ impl Failure {
         self.detail = Some(detail.into());
         self
     }
-
-    pub fn from_http(status: u16, body: &str) -> Self {
-        #[derive(Deserialize)]
-        struct Envelope {
-            error: serde_json::Value,
-        }
-        let parsed =
-            serde_json::from_str::<Envelope>(body)
-                .ok()
-                .and_then(|envelope| match envelope.error {
-                    serde_json::Value::String(message) => Some(Failure::new("api", message)),
-                    other => serde_json::from_value::<Failure>(other).ok(),
-                });
-        match parsed {
-            Some(mut failure) => {
-                if failure.status.is_none() {
-                    failure.status = Some(status);
-                }
-                failure
-            }
-            None => {
-                let message = if body.trim().is_empty() {
-                    format!("HTTP {status}")
-                } else {
-                    body.trim().to_string()
-                };
-                Failure::new("api", message).with_status(status)
-            }
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

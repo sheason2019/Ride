@@ -16,6 +16,9 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 use ride_kernel::RidePaths;
+use ride_kernel::bundle::{
+    BundleReport, BundleView, describe_permission, parse_permission, permission_name,
+};
 use ride_kernel::http_client::KernelHttpClient;
 use serde_json::Value;
 
@@ -75,16 +78,7 @@ enum BundleCommand {
 /// The four permissions a manifest may declare, spelled as the manifest spells
 /// them. The kernel owns the parse so the CLI and the daemon cannot drift.
 fn permission_parser(name: &str) -> Result<String, String> {
-    ride_kernel::bundle::parse_permission(name)
-        .map(|permission| ride_kernel::bundle::permission_name(permission).to_string())
-}
-
-/// One line per dangerous permission, saying what it grants. The kernel owns
-/// the sentence so the CLI, the TUI, and the GUI all say the same thing.
-fn describe(permission: &str) -> &'static str {
-    ride_kernel::bundle::parse_permission(permission)
-        .map(ride_kernel::bundle::describe_permission)
-        .unwrap_or("unknown permission")
+    parse_permission(name).map(|permission| permission_name(permission).to_string())
 }
 
 impl BundleArgs {
@@ -159,21 +153,17 @@ async fn install(
         // Ask what the bundle wants before granting anything: install it with
         // nothing approved, read back what is pending, then ask.
         let report = client.bundles_install(zip.clone(), &[]).await?;
-        let pending = pending_of(&report);
-        if pending.is_empty() {
+        if report.pending.is_empty() {
             print_report(&report);
             return Ok(());
         }
-        println!(
-            "{} {} asks for:",
-            report
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("this bundle"),
-            report.get("version").and_then(Value::as_str).unwrap_or("")
-        );
-        for permission in &pending {
-            println!("  {permission:<10} {}", describe(permission));
+        println!("{} {} asks for:", report.name, report.version);
+        for permission in &report.pending {
+            println!(
+                "  {:<10} {}",
+                permission_name(*permission),
+                describe_permission(*permission)
+            );
         }
         print!("Grant these? The bundle stays installed and off without them. [y/N] ");
         std::io::stdout().flush()?;
@@ -183,7 +173,11 @@ async fn install(
             print_report(&report);
             return Ok(());
         }
-        approve = pending;
+        approve = report
+            .pending
+            .iter()
+            .map(|p| permission_name(*p).to_string())
+            .collect();
         let report = client.bundles_install(zip, &approve).await?;
         print_report(&report);
         return Ok(());
@@ -193,7 +187,11 @@ async fn install(
     // quietly.
     if yes {
         let report = client.bundles_install(zip.clone(), &[]).await?;
-        approve = pending_of(&report);
+        approve = report
+            .pending
+            .iter()
+            .map(|p| permission_name(*p).to_string())
+            .collect();
         if !approve.is_empty() {
             eprintln!("approving without asking: {}", approve.join(", "));
             let report = client.bundles_install(zip, &approve).await?;
@@ -207,97 +205,73 @@ async fn install(
     Ok(())
 }
 
-fn pending_of(report: &Value) -> Vec<String> {
-    report
-        .get("pending")
-        .and_then(Value::as_array)
-        .map(|pending| {
-            pending
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn print_report(report: &Value) {
-    let name = report
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("bundle");
-    let version = report.get("version").and_then(Value::as_str).unwrap_or("");
-    let enabled = report
-        .get("enabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+fn print_report(report: &BundleReport) {
     println!(
-        "{name} {version}: {}",
-        if enabled {
+        "{} {}: {}",
+        report.name,
+        report.version,
+        if report.enabled {
             "running"
         } else {
             "installed, not running"
         }
     );
-    let pending = pending_of(report);
-    if !pending.is_empty() {
-        println!("  waiting for approval: {}", pending.join(", "));
-        for permission in &pending {
-            println!("    {permission:<10} {}", describe(permission));
+    if !report.pending.is_empty() {
+        let names: Vec<&str> = report.pending.iter().map(|p| permission_name(*p)).collect();
+        println!("  waiting for approval: {}", names.join(", "));
+        for permission in &report.pending {
+            println!(
+                "    {:<10} {}",
+                permission_name(*permission),
+                describe_permission(*permission)
+            );
         }
         println!("  `ride bundle install <zip> --approve <permission>` grants one");
     }
-    if let Some(warnings) = report.get("warnings").and_then(Value::as_array) {
-        for warning in warnings {
-            println!("  warning: {}", warning.as_str().unwrap_or_default());
-        }
+    for warning in &report.warnings {
+        println!("  warning: {warning}");
     }
 }
 
-fn print_bundles(list: &Value) {
-    let Some(bundles) = list.as_array() else {
-        println!("{list}");
-        return;
-    };
+fn print_bundles(bundles: &[BundleView]) {
     if bundles.is_empty() {
         println!("no bundles installed");
         return;
     }
     for bundle in bundles {
-        let name = bundle.get("name").and_then(Value::as_str).unwrap_or("");
-        let version = bundle.get("version").and_then(Value::as_str).unwrap_or("");
-        let enabled = bundle
-            .get("enabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
         let approved = bundle
-            .get("approved")
-            .and_then(Value::as_array)
-            .map(|approved| {
-                approved
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            })
-            .unwrap_or_default();
-        let pending = pending_of(bundle);
+            .approved
+            .iter()
+            .map(|p| permission_name(*p))
+            .collect::<Vec<_>>()
+            .join(",");
         println!(
-            "{name:<24} {version:<10} {:<10} approved: {}",
-            if enabled { "enabled" } else { "disabled" },
+            "{:<24} {:<10} {:<10} approved: {}",
+            bundle.name,
+            bundle.version,
+            if bundle.enabled {
+                "enabled"
+            } else {
+                "disabled"
+            },
             if approved.is_empty() {
                 "none"
             } else {
                 &approved
             }
         );
-        if !pending.is_empty() {
-            println!("  waiting for approval: {}", pending.join(", "));
-            for permission in &pending {
-                println!("    {permission:<10} {}", describe(permission));
+        if !bundle.pending.is_empty() {
+            let names: Vec<&str> = bundle.pending.iter().map(|p| permission_name(*p)).collect();
+            println!("  waiting for approval: {}", names.join(", "));
+            for permission in &bundle.pending {
+                println!(
+                    "    {:<10} {}",
+                    permission_name(*permission),
+                    describe_permission(*permission)
+                );
             }
         }
-        if let Some(error) = bundle.get("last_error").and_then(Value::as_str) {
+        if let Some(error) = &bundle.last_error {
             println!("  last error: {error}");
         }
     }
@@ -306,6 +280,7 @@ fn print_bundles(list: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ride_kernel::DangerousPermission;
 
     #[test]
     fn a_permission_a_manifest_could_declare_is_accepted() {
@@ -317,13 +292,28 @@ mod tests {
 
     #[test]
     fn pending_is_read_from_the_report_without_inventing_any() {
-        let report = serde_json::json!({
+        let report: BundleReport = serde_json::from_value(serde_json::json!({
             "name": "hello-bundle",
             "version": "0.1.0",
+            "installed": true,
             "enabled": false,
             "pending": ["host_fs", "host_exec"],
-        });
-        assert_eq!(pending_of(&report), vec!["host_fs", "host_exec"]);
-        assert!(pending_of(&serde_json::json!({})).is_empty());
+            "warnings": [],
+        }))
+        .expect("report decodes");
+        assert_eq!(
+            report.pending,
+            vec![DangerousPermission::HostFs, DangerousPermission::HostExec]
+        );
+        let empty: BundleReport = serde_json::from_value(serde_json::json!({
+            "name": "x",
+            "version": "0.1.0",
+            "installed": true,
+            "enabled": true,
+            "pending": [],
+            "warnings": [],
+        }))
+        .expect("empty report decodes");
+        assert!(empty.pending.is_empty());
     }
 }

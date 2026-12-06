@@ -233,10 +233,6 @@ impl RidePaths {
         self.root.join("config.json")
     }
 
-    pub fn cache(&self) -> PathBuf {
-        self.root.join("cache")
-    }
-
     pub fn jwt_key(&self) -> PathBuf {
         self.root.join("jwt-key")
     }

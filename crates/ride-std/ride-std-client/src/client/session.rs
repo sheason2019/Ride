@@ -256,12 +256,7 @@ impl Session {
         match self.ask(RPC_CHANNEL, id, frame).await? {
             RpcAnswer::Workspace(outcome) => match *outcome {
                 RpcOutcome::Ok(reply) => Ok(reply),
-                RpcOutcome::Err(err) => Err(ApiError::from(Failure {
-                    code: err.code,
-                    message: err.message,
-                    status: err.status,
-                    detail: err.detail,
-                })),
+                RpcOutcome::Err(failure) => Err(ApiError::from(failure)),
             },
             RpcAnswer::Transport(failure) => Err(ApiError::from(failure)),
             RpcAnswer::Agent(_) => Err(ApiError::Other(

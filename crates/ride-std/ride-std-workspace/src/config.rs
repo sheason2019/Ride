@@ -96,28 +96,19 @@ impl RideConfig {
         })
     }
 
-    pub fn check_model(&self, model: Option<&str>) -> Result<(), RideError> {
-        if let Some(model) = model {
-            self.resolve_model(model)?;
-        }
-        Ok(())
-    }
-
-    pub fn check_effort(
+    pub fn check_model_effort(
         &self,
         model: Option<&str>,
         effort: Option<&str>,
     ) -> Result<Option<Effort>, RideError> {
+        let resolved = model.map(|name| self.resolve_model(name)).transpose()?;
         let Some(effort) = effort else {
             return Ok(None);
         };
         let parsed = effort_from_name(effort).ok_or_else(|| RideError::Usage {
             usage: format!("unknown effort `{effort}`; use low, medium, high, xhigh, or max"),
         })?;
-        let accepted = model
-            .and_then(|name| self.resolve_model(name).ok())
-            .map(|resolved| resolved.efforts)
-            .unwrap_or_default();
+        let accepted = resolved.map(|r| r.efforts).unwrap_or_default();
         if accepted.is_empty() {
             return Err(RideError::Usage {
                 usage: format!(
@@ -348,16 +339,6 @@ impl ModelEntry {
             })
             .collect()
     }
-}
-
-pub(crate) fn deserialize_config(raw: &str) -> Result<RideConfig, RideError> {
-    let config: RideConfig = serde_json::from_str(raw)?;
-    Ok(config)
-}
-
-pub(crate) fn deserialize_patch(raw: &str) -> Result<RideConfigPatch, RideError> {
-    let patch: RideConfigPatch = serde_json::from_str(raw)?;
-    Ok(patch)
 }
 
 static CONFIG_HOME: RwLock<Option<PathBuf>> = RwLock::new(None);

@@ -397,7 +397,7 @@ mod tests {
         // Its "enabled" is the daemon running at all; there is no switch, and
         // a caller that read one would try to flip it.
         let version = json!({
-            "bundles": [{ "name": "ride-std", "version": "0.1.0", "enabled": true }],
+            "bundles": [{ "name": "ride-std", "version": "0.1.0", "enabled": true, "essential": true }],
         });
         let checks = bundle_checks(&version);
         assert_eq!(checks[0].level, Level::Ok);

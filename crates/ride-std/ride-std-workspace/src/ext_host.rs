@@ -6,6 +6,8 @@ use crate::ride::std_workspace::ext::{
     ConfigValidateRequest, ConfigValidateResponse, ExtConfigRequest, ExtConfigResponse,
     ExtHttpRequest, ExtHttpResponse,
 };
+use serde_json::Value;
+use std::collections::BTreeMap;
 
 pub(crate) async fn emit_optional<Req, Resp>(
     channel: &str,
@@ -66,6 +68,18 @@ pub async fn ext_config(request: Vec<u8>) -> Result<Vec<u8>, String> {
         }
     };
     serde_json::to_vec(&response).map_err(|e| e.to_string())
+}
+
+/// Notify config-owning extensions that workspace config reloaded.
+pub async fn config_reloaded(extensions: &BTreeMap<String, Value>) {
+    let request = ConfigValidateRequest {
+        extensions_json: serde_json::to_string(extensions).unwrap_or_default(),
+    };
+    let _ = emit_optional::<ConfigValidateRequest, serde_json::Value>(
+        "ride-std::ext::config-reloaded",
+        &request,
+    )
+    .await;
 }
 
 /// Forward an extension HTTP request over `ride-std::ext::http`; returns 404

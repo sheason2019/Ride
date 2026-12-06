@@ -11,14 +11,14 @@
 
 use crate::auth::{ClientCredential, SESSION_COOKIE, Stretch, proof};
 use crate::bundle::channel::{BUNDLES_CHANNEL, BundleMessage, BundleOp, BundleRequest};
-use crate::bundle::valid_bundle_name;
+use crate::bundle::{BundleReport, BundleView, valid_bundle_name};
 use crate::hub::ConnectionHub;
-use crate::socket::ClientSocket;
+use crate::socket::{ClientSocket, http_client};
 use crate::wasm::KernelError;
 use futures::StreamExt;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::path::Path;
 use std::time::Duration;
 
 /// How long one CLI request may wait for its answer. An install unpacks,
@@ -32,25 +32,12 @@ pub struct KernelHttpClient {
     credential: ClientCredential,
 }
 
-/// The envelope every socket frame is: one JSON object, whatever carried it.
-#[derive(Serialize)]
-struct Frame<'a> {
-    channel: &'a str,
-    source: &'a str,
-    value: &'a str,
-}
-
 impl KernelHttpClient {
     pub fn new(url: impl Into<String>, credential: ClientCredential) -> Self {
         Self {
             url: url.into(),
             credential,
         }
-    }
-
-    fn http() -> &'static reqwest::Client {
-        static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-        CLIENT.get_or_init(crate::socket::http_client)
     }
 
     pub fn url(&self) -> &str {
@@ -72,22 +59,13 @@ impl KernelHttpClient {
             .credential
             .token()
             .map_err(|err| KernelError::Unauthorized(err.to_string()))?;
-        let uid = format!(
-            "{}@{}",
-            crate::host::host_machine_code(),
-            uuid::Uuid::new_v4()
-                .simple()
-                .to_string()
-                .chars()
-                .take(8)
-                .collect::<String>()
-        );
+        let (uid, _) = ConnectionHub::fresh_uid();
         let headers = vec![
             ("cookie".to_string(), format!("{SESSION_COOKIE}={token}")),
             ("x-ride-connect-uid".to_string(), uid.clone()),
         ];
         let (mut inbound, egress, _) = ClientSocket::new()
-            .connect_ws(&ws_url(&self.url), &headers)
+            .connect_ws(&ConnectionHub::ws_url(&self.url), &headers)
             .await
             .map_err(|(status, message)| match status {
                 Some(code) => KernelError::Http { status: code, message: message.to_string() },
@@ -96,12 +74,7 @@ impl KernelHttpClient {
                         self.url
                     )),
             })?;
-        let envelope = serde_json::to_string(&Frame {
-            channel: target_channel,
-            source: &uid,
-            value,
-        })
-        .map_err(|err| KernelError::internal(err.to_string()))?;
+        let envelope = ConnectionHub::encode_frame(target_channel, &uid, value)?;
         egress.send(envelope).await.map_err(|_| {
             KernelError::Transport("the daemon link closed before the request was sent".to_string())
         })?;
@@ -163,21 +136,26 @@ impl KernelHttpClient {
         .await
     }
 
+    async fn rpc_typed<T: DeserializeOwned>(&self, op: BundleOp) -> Result<T, KernelError> {
+        let value = self.rpc(op).await?;
+        serde_json::from_value(value).map_err(|err| KernelError::internal(err.to_string()))
+    }
+
     pub async fn version(&self) -> Result<Value, KernelError> {
         self.rpc(BundleOp::Version).await
     }
 
-    pub async fn bundles(&self) -> Result<Value, KernelError> {
-        self.rpc(BundleOp::List).await
+    pub async fn bundles(&self) -> Result<Vec<BundleView>, KernelError> {
+        self.rpc_typed(BundleOp::List).await
     }
 
     pub async fn bundles_install(
         &self,
         zip: Vec<u8>,
         approve: &[String],
-    ) -> Result<Value, KernelError> {
+    ) -> Result<BundleReport, KernelError> {
         use base64::Engine as _;
-        self.rpc(BundleOp::Install {
+        self.rpc_typed(BundleOp::Install {
             zip_base64: base64::engine::general_purpose::STANDARD.encode(zip),
             approve: approve.to_vec(),
         })
@@ -189,7 +167,7 @@ impl KernelHttpClient {
         name: &str,
         enabled: bool,
         approve: &[String],
-    ) -> Result<Value, KernelError> {
+    ) -> Result<BundleReport, KernelError> {
         valid_bundle_name(name).map_err(KernelError::invalid)?;
         let op = if enabled {
             BundleOp::Enable {
@@ -201,7 +179,7 @@ impl KernelHttpClient {
                 name: name.to_string(),
             }
         };
-        self.rpc(op).await
+        self.rpc_typed(op).await
     }
 
     pub async fn bundles_remove(&self, name: &str, purge: bool) -> Result<Value, KernelError> {
@@ -211,21 +189,6 @@ impl KernelHttpClient {
             purge,
         })
         .await
-    }
-}
-
-/// The WebSocket URL behind an HTTP one: the same host and port, one scheme
-/// over.
-fn ws_url(url: &str) -> String {
-    let url = url.trim_end_matches('/');
-    if let Some(rest) = url.strip_prefix("https://") {
-        format!("wss://{rest}/")
-    } else if let Some(rest) = url.strip_prefix("http://") {
-        format!("ws://{rest}/")
-    } else if url.starts_with("ws://") || url.starts_with("wss://") {
-        format!("{url}/")
-    } else {
-        format!("ws://{url}/")
     }
 }
 
@@ -273,7 +236,7 @@ pub async fn login(url: &str, secret: &str) -> Result<String, KernelError> {
         token: String,
     }
     let base = url.trim_end_matches('/');
-    let client = KernelHttpClient::http();
+    let client = http_client();
     let challenge: Challenge = client
         .post(format!("{base}/api/auth/challenge"))
         .json(&json!({}))
@@ -305,17 +268,6 @@ pub async fn login(url: &str, secret: &str) -> Result<String, KernelError> {
     Ok(issued.token)
 }
 
-/// A remembered token for `url`, if one was stored in `home`.
-pub fn stored_token(home: &Path, url: &str) -> Option<String> {
-    crate::auth::stored_token(home, url)
-}
-
-/// Remember a session token for `url` in `home`.
-pub fn remember_token(home: &Path, url: &str, token: &str) -> Result<(), KernelError> {
-    crate::auth::remember_token(home, url, token)
-        .map_err(|err| KernelError::Internal(err.to_string()))
-}
-
 /// Resolve a daemon URL and build a client for `home`: an explicit URL is
 /// normalized, otherwise a running local daemon is discovered, else the
 /// default loopback port. The credential is this home's signing key. This is
@@ -341,11 +293,17 @@ mod tests {
 
     #[test]
     fn an_http_url_becomes_the_socket_url_on_the_same_host() {
-        assert_eq!(ws_url("http://127.0.0.1:17433"), "ws://127.0.0.1:17433/");
         assert_eq!(
-            ws_url("https://daemon.example:443/"),
+            ConnectionHub::ws_url("http://127.0.0.1:17433"),
+            "ws://127.0.0.1:17433/"
+        );
+        assert_eq!(
+            ConnectionHub::ws_url("https://daemon.example:443/"),
             "wss://daemon.example:443/"
         );
-        assert_eq!(ws_url("ws://127.0.0.1:1/"), "ws://127.0.0.1:1/");
+        assert_eq!(
+            ConnectionHub::ws_url("ws://127.0.0.1:1/"),
+            "ws://127.0.0.1:1/"
+        );
     }
 }

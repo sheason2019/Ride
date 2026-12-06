@@ -63,18 +63,22 @@ fn is_readable(rec: &Record) -> bool {
     }
 }
 
-fn last_readable_role(records: &[Record]) -> Option<Role> {
-    let rec = records.iter().rev().find(|r| is_readable(r))?;
+fn last_readable_role(records: &[&Record]) -> Option<Role> {
+    let rec = records.iter().rev().copied().find(|r| is_readable(r))?;
     (!rec.is_compaction() && !rec.is_notice()).then_some(rec.prompt.role)
 }
 
 fn cut_writing_event(
     agent_id: &str,
-    records: &[Record],
+    records: &[&Record],
     tool_note: Option<&str>,
     at: &str,
 ) -> Option<(AgentEvent, Role, bool)> {
-    let writing = records.iter().rev().find(|r| r.state == State::Writing)?;
+    let writing = records
+        .iter()
+        .rev()
+        .copied()
+        .find(|r| r.state == State::Writing)?;
     let is_compaction = writing.is_compaction();
     let role = writing.prompt.role;
     let content = if role == Role::ToolResult && !is_compaction {
@@ -116,10 +120,10 @@ fn cut_writing_event(
     ))
 }
 
-fn owed_after_tool_results(records: &[Record], note: &str, at: &str) -> Option<Vec<ToolResult>> {
+fn owed_after_tool_results(records: &[&Record], note: &str, at: &str) -> Option<Vec<ToolResult>> {
     let mut answered: HashSet<String> = HashSet::new();
     let mut asked: Option<&Record> = None;
-    for rec in records.iter().rev() {
+    for &rec in records.iter().rev() {
         if rec.is_compaction() && rec.state == State::Done {
             break;
         }
@@ -225,6 +229,7 @@ fn project_recovery_sync(
         held.project(AgentEvent::StatusChanged(StatusChangedEvent {
             agent_id: agent_id.to_string(),
             status: Status::Failed(reason.clone()),
+            inbox_id: None,
         }));
         return (
             snapshot_reply(held, RecoveryAction::None, Some(Status::Failed(reason))),
@@ -282,6 +287,7 @@ fn project_recovery_sync(
         held.project(AgentEvent::StatusChanged(StatusChangedEvent {
             agent_id: agent_id.to_string(),
             status: Status::Idle,
+            inbox_id: None,
         }));
         held.mutate_dirty(|d| d.reset_recovery());
     }
@@ -355,6 +361,7 @@ pub(crate) fn project_interrupt_sync(held: &HeldDoc, agent_id: &str, at: &str) {
     held.project(AgentEvent::StatusChanged(StatusChangedEvent {
         agent_id: agent_id.to_string(),
         status: Status::Interrupted,
+        inbox_id: None,
     }));
 }
 

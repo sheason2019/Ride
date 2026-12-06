@@ -383,11 +383,9 @@ impl StreamEvent for Chunk {
                 let id = id.unwrap_or_else(|| format!("tool_call_{index}"));
                 deltas.push(calls.start(index, id, name.unwrap_or_default()));
             }
-            deltas.extend(
-                arguments
-                    .filter(|a| !a.is_empty())
-                    .and_then(|a| calls.push(index, a)),
-            );
+            if let Some(a) = arguments.filter(|a| !a.is_empty()) {
+                calls.push(index, &a);
+            }
         }
 
         // Calls stop only with the reply, and they stop before it finishes.
