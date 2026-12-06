@@ -25,7 +25,7 @@ pub const RECOVERED_UNRUN_TOOL_NOTE: &str =
 pub const RECOVERED_ANSWER_PROMPT: &str =
     "[daemon restarted while you were responding; please continue from where you left off]";
 
-/// Scans `/bundle/agents/*/conversation/snapshot.json` and returns every agent
+/// Scans `/bundle/agents/*/conversation/conversation.db` and returns every agent
 /// id whose persisted state says a turn was in progress.
 pub(crate) fn pending_recovery_agents() -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(Path::new("/bundle/agents")) else {
@@ -63,22 +63,18 @@ fn is_readable(rec: &Record) -> bool {
     }
 }
 
-fn last_readable_role(records: &[&Record]) -> Option<Role> {
-    let rec = records.iter().rev().copied().find(|r| is_readable(r))?;
+fn last_readable_role(records: &[Record]) -> Option<Role> {
+    let rec = records.iter().rev().find(|r| is_readable(r))?;
     (!rec.is_compaction() && !rec.is_notice()).then_some(rec.prompt.role)
 }
 
 fn cut_writing_event(
     agent_id: &str,
-    records: &[&Record],
+    records: &[Record],
     tool_note: Option<&str>,
     at: &str,
 ) -> Option<(AgentEvent, Role, bool)> {
-    let writing = records
-        .iter()
-        .rev()
-        .copied()
-        .find(|r| r.state == State::Writing)?;
+    let writing = records.iter().rev().find(|r| r.state == State::Writing)?;
     let is_compaction = writing.is_compaction();
     let role = writing.prompt.role;
     let content = if role == Role::ToolResult && !is_compaction {
@@ -120,10 +116,10 @@ fn cut_writing_event(
     ))
 }
 
-fn owed_after_tool_results(records: &[&Record], note: &str, at: &str) -> Option<Vec<ToolResult>> {
+fn owed_after_tool_results(records: &[Record], note: &str, at: &str) -> Option<Vec<ToolResult>> {
     let mut answered: HashSet<String> = HashSet::new();
     let mut asked: Option<&Record> = None;
-    for &rec in records.iter().rev() {
+    for rec in records.iter().rev() {
         if rec.is_compaction() && rec.state == State::Done {
             break;
         }
@@ -187,7 +183,7 @@ fn project_recovery_sync(
         return (snapshot_reply(held, RecoveryAction::None, None), false);
     }
     let at = at.to_string();
-    let disk_state = held.conversation.read(|d| d.state.clone());
+    let disk_state = held.conversation.read(|d| d.meta.state.clone());
     let Some(busy) = disk_state.filter(Status::is_busy) else {
         let mut mutated = false;
         let cut = held.conversation.read(|d| {
@@ -320,9 +316,9 @@ fn snapshot_reply(
 ) -> BootstrapReply {
     held.conversation.read(|d| BootstrapReply {
         action,
-        inbox: d.inbox.clone(),
-        status: override_status.or_else(|| d.state.clone()),
-        spent: d.spent,
+        inbox: d.meta.inbox.clone(),
+        status: override_status.or_else(|| d.meta.state.clone()),
+        spent: d.meta.spent,
         last_active_at: d.last_created_at(),
     })
 }
@@ -376,8 +372,9 @@ pub(crate) async fn interrupt(held: &HeldDoc, agent_id: &str, at: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conversation::{Conversation, ConversationData};
+    use crate::conversation::Conversation;
     use crate::ride::std_provider::types::{Prompt as CorePrompt, ToolCall};
+    use crate::wire::SNAPSHOT_WINDOW;
 
     fn record(id: &str, role: Role, state: State, content: Vec<ContentBlock>) -> Record {
         Record {
@@ -400,11 +397,15 @@ mod tests {
     }
 
     fn doc_with(records: Vec<Record>, state: Option<Status>) -> HeldDoc {
-        let mut data = ConversationData::new();
-        data.records = records;
-        data.state = state;
-        data.ensure_invariants();
-        HeldDoc::in_memory(Conversation::new(data))
+        let conv = Conversation::new_empty();
+        conv.mutate(|d| {
+            let mut snap = d.snapshot_window(SNAPSHOT_WINDOW);
+            snap.row_count = records.len() as u64;
+            snap.records = records.into_iter().enumerate().collect();
+            snap.state = state;
+            d.replace_snapshot(snap);
+        });
+        HeldDoc::in_memory(conv)
     }
 
     fn tool_call_answer(id: &str, calls: &[&str], state: State) -> Record {
@@ -459,7 +460,7 @@ mod tests {
         assert!(!mutated);
         assert_eq!(reply.action, RecoveryAction::None);
         assert_eq!(
-            held.conversation.read(|d| d.records[1].state),
+            held.conversation.read(|d| d.record_at(1).unwrap().state),
             State::Writing
         );
     }
@@ -472,7 +473,7 @@ mod tests {
         assert!(mutated);
         assert_eq!(reply.action, RecoveryAction::None);
         assert_eq!(
-            held.conversation.read(|d| d.state.clone()),
+            held.conversation.read(|d| d.meta.state.clone()),
             Some(Status::Idle)
         );
     }
@@ -501,9 +502,9 @@ mod tests {
         assert!(mutated);
         assert_eq!(reply.action, RecoveryAction::ResumeAnswering);
         held.conversation.read(|d| {
-            assert_eq!(d.records[1].state, State::Cut);
-            assert_eq!(d.records.len(), 3);
-            assert_eq!(d.records[2].prompt.role, Role::User);
+            assert_eq!(d.record_at(1).unwrap().state, State::Cut);
+            assert_eq!(d.row_count(), 3);
+            assert_eq!(d.record_at(2).unwrap().prompt.role, Role::User);
         });
     }
 
@@ -525,12 +526,14 @@ mod tests {
         let (reply, _) = project_recovery_sync(&held, "a", 100, "2026-01-01T00:00:00Z", false);
         assert_eq!(reply.action, RecoveryAction::ResumeAnswering);
         held.conversation.read(|d| {
-            assert_eq!(d.records[2].state, State::Cut);
-            let ContentBlock::ToolResult(tr) = &d.records[2].prompt.content[0] else {
+            let r2 = d.record_at(2).unwrap();
+            assert_eq!(r2.state, State::Cut);
+            let ContentBlock::ToolResult(tr) = &r2.prompt.content[0] else {
                 panic!("tool result");
             };
             assert_eq!(tr.content.len(), 2);
-            let ContentBlock::ToolResult(owed) = &d.records[3].prompt.content[0] else {
+            let r3 = d.record_at(3).unwrap();
+            let ContentBlock::ToolResult(owed) = &r3.prompt.content[0] else {
                 panic!("owed result");
             };
             assert_eq!(owed.tool_use_id, "b");
@@ -539,34 +542,33 @@ mod tests {
 
     #[test]
     fn a_breaker_tripping_notes_failure_without_resuming() {
-        let mut data = ConversationData::new();
-        data.records = vec![
-            record(
-                "u1",
-                Role::User,
-                State::Done,
-                vec![ContentBlock::Text("work".into())],
-            ),
-            tool_call_answer("a1", &["a"], State::Done),
-            tool_result("t1", "a", "half output", State::Writing),
-        ];
-        data.state = Some(Status::Answering);
-        data.recovery_count = RECOVERY_MAX_ATTEMPTS;
-        data.recovery_window_at = Some(100);
-        data.ensure_invariants();
-        let held = HeldDoc::in_memory(Conversation::new(data));
+        let held = doc_with(
+            vec![
+                record(
+                    "u1",
+                    Role::User,
+                    State::Done,
+                    vec![ContentBlock::Text("work".into())],
+                ),
+                tool_call_answer("a1", &["a"], State::Done),
+                tool_result("t1", "a", "half output", State::Writing),
+            ],
+            Some(Status::Answering),
+        );
+        held.conversation.mutate(|d| {
+            d.meta.recovery_count = RECOVERY_MAX_ATTEMPTS;
+            d.meta.recovery_window_at = Some(100);
+        });
         let (reply, mutated) =
             project_recovery_sync(&held, "a", 110, "2026-01-01T00:00:00Z", false);
         assert!(mutated);
         assert_eq!(reply.action, RecoveryAction::None);
         assert!(matches!(reply.status, Some(Status::Failed(_))));
         held.conversation.read(|d| {
-            assert_eq!(d.records[2].state, State::Cut);
-            assert!(d.records.last().unwrap().is_notice());
-            assert_eq!(
-                d.records.last().unwrap().extra_value()["notice"],
-                serde_json::json!("failed")
-            );
+            assert_eq!(d.record_at(2).unwrap().state, State::Cut);
+            let last = d.record_at(d.row_count() - 1).unwrap();
+            assert!(last.is_notice());
+            assert_eq!(last.extra_value()["notice"], serde_json::json!("failed"));
         });
     }
 
@@ -593,7 +595,10 @@ mod tests {
         );
         let (reply, _) = project_recovery_sync(&held, "a", 100, "2026-01-01T00:00:00Z", false);
         assert_eq!(reply.action, RecoveryAction::ResumeCompacting);
-        assert_eq!(held.conversation.read(|d| d.records[1].state), State::Cut);
+        assert_eq!(
+            held.conversation.read(|d| d.record_at(1).unwrap().state),
+            State::Cut
+        );
     }
 
     #[test]
@@ -613,14 +618,15 @@ mod tests {
         );
         project_interrupt_sync(&held, "a", "2026-01-01T00:00:01Z");
         held.conversation.read(|d| {
-            assert_eq!(d.state, Some(Status::Interrupted));
-            assert_eq!(d.records[2].state, State::Cut);
-            let ContentBlock::ToolResult(tr) = &d.records[2].prompt.content[0] else {
+            assert_eq!(d.meta.state, Some(Status::Interrupted));
+            let r2 = d.record_at(2).unwrap();
+            assert_eq!(r2.state, State::Cut);
+            let ContentBlock::ToolResult(tr) = &r2.prompt.content[0] else {
                 panic!("tool result");
             };
             assert_eq!(tr.content, vec![ToolResultBlock::Text(UNANSWERED.into())]);
-            assert_eq!(d.records[3].prompt.role, Role::ToolResult);
-            assert!(d.records[4].is_notice());
+            assert_eq!(d.record_at(3).unwrap().prompt.role, Role::ToolResult);
+            assert!(d.record_at(4).unwrap().is_notice());
         });
     }
 }

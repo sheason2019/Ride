@@ -1,77 +1,126 @@
-//! Single-writer conversation state, event projection, context slicing, and
-//! incremental patch computation.
+//! Single-writer conversation state backed by SQLite (`DbConn`) with a
+//! dirty write buffer for hot streaming deltas, indexed context slicing,
+//! and incremental patch / sparse page application.
 
-use crate::channels::{AgentEvent, ContextMessage, NoticeAppendedEvent, RecordCutEvent};
-use crate::ride::std_provider::types::{
-    ContentBlock, ImageSource, Prompt as CorePrompt, PromptDelta, Role, ToolResult,
-    ToolResultBlock, Usage,
-};
-use crate::types::{
-    InboxEntry, MAX_NAMED_ROWS, Record, RowMove, Spent, State, Status, status_name,
-};
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use crate::channels::{AgentEvent, ContextMessage};
+use crate::db::{ConversationMeta, DbConn};
+use crate::recovery::{RECOVERY_MAX_ATTEMPTS, RECOVERY_WINDOW_SECS};
+use crate::ride::std_provider::types::{ContentBlock, Role, Usage};
+use crate::types::{MAX_NAMED_ROWS, Record, RowMove, State, status_name};
+use crate::wire::{PatchData, SnapshotData};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
-pub use crate::recovery::{RECOVERY_MAX_ATTEMPTS, RECOVERY_WINDOW_SECS};
-
 const BROADCAST_CAP: usize = 512;
 
-/// Complete serialized state of one agent's conversation (`snapshot.json`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ConversationData {
-    pub epoch: String,
-    pub seq: u64,
-    pub records: Vec<Record>,
-    pub record_seq: Vec<u64>,
-    pub inbox: Vec<InboxEntry>,
-    pub state: Option<Status>,
-    pub spent: Spent,
-    pub extensions: BTreeMap<String, serde_json::Value>,
-    pub recovery_count: u32,
-    pub recovery_window_at: Option<i64>,
+/// Mutable conversation store pairing an open `DbConn` with an in-memory dirty
+/// buffer so streaming deltas stay zero-write-amplification until flushed.
+pub struct ConversationStore {
+    pub(crate) conn: DbConn,
+    pub meta: ConversationMeta,
+    pub(crate) dirty_meta: bool,
+    pub(crate) dirty_records: BTreeMap<u64, (u64, Record)>,
+    dirty_truncate: Option<u64>,
+    pub(crate) pending_replace_all: bool,
 }
 
-/// Incremental catch-up delta sent when the subscriber shares the current `epoch`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PatchData {
-    pub epoch: String,
-    pub seq: u64,
-    pub len: usize,
-    pub records: Vec<(usize, Record)>,
-    pub inbox: Vec<InboxEntry>,
-    pub state: Option<Status>,
-}
+impl ConversationStore {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let conn = DbConn::open(path)?;
+        let meta = conn.load_meta()?;
+        Ok(Self {
+            conn,
+            meta,
+            dirty_meta: false,
+            dirty_records: BTreeMap::new(),
+            dirty_truncate: None,
+            pending_replace_all: false,
+        })
+    }
 
-impl ConversationData {
-    pub fn new() -> Self {
-        Self {
-            epoch: Uuid::new_v4().to_string(),
-            ..Self::default()
-        }
+    #[cfg(test)]
+    pub fn new_in_memory() -> Result<Self, String> {
+        let conn = DbConn::open_in_memory()?;
+        let meta = ConversationMeta::new();
+        Ok(Self {
+            conn,
+            meta,
+            dirty_meta: true,
+            dirty_records: BTreeMap::new(),
+            dirty_truncate: None,
+            pending_replace_all: false,
+        })
+    }
+
+    pub fn flush_dirty(&mut self) -> Result<(), String> {
+        self.conn.flush_batch(
+            self.dirty_meta.then_some(&self.meta),
+            &self.dirty_records,
+            self.dirty_truncate,
+            self.pending_replace_all,
+        )?;
+        self.dirty_meta = false;
+        self.dirty_records.clear();
+        self.dirty_truncate = None;
+        self.pending_replace_all = false;
+        Ok(())
+    }
+
+    pub fn backup_to(&mut self, dest: &Path) -> Result<(), String> {
+        self.flush_dirty()?;
+        self.conn.backup_to(dest)
     }
 
     pub fn ensure_invariants(&mut self) {
-        if self.epoch.is_empty() {
-            self.epoch = Uuid::new_v4().to_string();
+        if self.meta.epoch.is_empty() {
+            self.meta.epoch = Uuid::new_v4().to_string();
+            self.dirty_meta = true;
         }
-        self.record_seq.resize(self.records.len(), self.seq);
     }
 
     pub fn row_count(&self) -> usize {
-        self.records.len()
+        usize::try_from(self.meta.row_count).unwrap_or(0)
+    }
+
+    pub(crate) fn visible_in_db(&self, idx: u64) -> bool {
+        !self.pending_replace_all && self.dirty_truncate.is_none_or(|t| idx < t)
     }
 
     pub fn record_at(&self, at: usize) -> Option<Record> {
-        self.records.get(at).cloned()
+        let idx = u64::try_from(at).ok()?;
+        if idx >= self.meta.row_count {
+            return None;
+        }
+        if let Some((_, rec)) = self.dirty_records.get(&idx) {
+            return Some(rec.clone());
+        }
+        self.visible_in_db(idx)
+            .then(|| self.conn.record_at(idx))
+            .flatten()
     }
 
     pub fn place_of(&self, id: &str) -> Option<usize> {
-        self.records.iter().rposition(|r| r.id == id)
+        if let Some((&idx, _)) = self
+            .dirty_records
+            .iter()
+            .rev()
+            .find(|(_, (_, r))| r.id == id)
+        {
+            return usize::try_from(idx).ok();
+        }
+        if self.pending_replace_all {
+            return None;
+        }
+        self.conn
+            .place_of(id)
+            .filter(|&idx| {
+                self.dirty_truncate.is_none_or(|t| idx < t)
+                    && !self.dirty_records.contains_key(&idx)
+            })
+            .and_then(|idx| usize::try_from(idx).ok())
     }
 
     pub fn record_by_id(&self, id: &str) -> Option<Record> {
@@ -79,62 +128,78 @@ impl ConversationData {
     }
 
     pub fn last_id(&self) -> Option<String> {
-        self.records.last().map(|r| r.id.clone())
+        let last = self.meta.row_count.checked_sub(1)?;
+        self.record_at(last as usize).map(|r| r.id)
     }
 
     pub fn last_created_at(&self) -> Option<String> {
-        self.records.last().map(|r| r.created_at.clone())
+        if self.meta.row_count == 0 {
+            return None;
+        }
+        if let Some((_, (_, rec))) = self.dirty_records.last_key_value() {
+            return Some(rec.created_at.clone());
+        }
+        self.conn.last_created_at()
     }
 
     pub fn owner_row(&self, at: usize) -> usize {
-        (0..=at)
+        let Ok(at_u64) = u64::try_from(at) else {
+            return at;
+        };
+        if self.record_at(at).is_some_and(|r| is_visible_row(&r)) {
+            return at;
+        }
+        let dirty_vis = self
+            .dirty_records
+            .range(..=at_u64)
             .rev()
-            .find(|&i| self.records.get(i).is_some_and(is_visible_row))
+            .find(|(_, (_, r))| is_visible_row(r))
+            .map(|(&idx, _)| idx);
+        let db_vis = if !self.pending_replace_all {
+            let cap = self
+                .dirty_truncate
+                .map_or(at_u64, |t| at_u64.min(t.saturating_sub(1)));
+            self.conn
+                .owner_row(cap)
+                .filter(|idx| !self.dirty_records.contains_key(idx))
+        } else {
+            None
+        };
+        dirty_vis
+            .into_iter()
+            .chain(db_vis)
+            .max()
+            .and_then(|idx| usize::try_from(idx).ok())
             .unwrap_or(at)
     }
 
     pub fn results_of(&self, at: usize) -> Vec<Record> {
-        if !self.records.get(at).is_some_and(is_visible_row) {
+        if !self.record_at(at).is_some_and(|r| is_visible_row(&r)) {
             return Vec::new();
         }
-        self.records[at + 1..]
-            .iter()
-            .take_while(|r| !is_visible_row(r))
-            .cloned()
-            .collect()
-    }
-
-    /// The settled tail of records starting at the latest settled compaction
-    /// summary (plus its `kept_from` tail), or all records if none.
-    pub fn context_slice(&self) -> Vec<&Record> {
-        let Some(summary_at) = self
-            .records
-            .iter()
-            .rposition(|r| r.state == State::Done && r.is_compaction())
-        else {
-            return self.records.iter().collect();
-        };
-        let summary = &self.records[summary_at];
-        let kept_from = summary
-            .kept_from()
-            .as_deref()
-            .and_then(|id| self.place_of(id))
-            .filter(|&kept| kept < summary_at)
-            .unwrap_or(summary_at);
-        let mut context = Vec::with_capacity(self.records.len() - kept_from + 1);
-        context.push(summary);
-        for rec in &self.records[kept_from..summary_at] {
-            if !rec.is_compaction() {
-                context.push(rec);
-            }
+        let at_u64 = at as u64;
+        if self.dirty_records.is_empty() && self.visible_in_db(at_u64 + 1) {
+            return self.conn.results_of(at_u64);
         }
-        context.extend(&self.records[summary_at + 1..]);
-        context
+        let mut out = Vec::new();
+        for idx in (at + 1)..self.row_count() {
+            let Some(rec) = self.record_at(idx) else {
+                break;
+            };
+            if is_visible_row(&rec) {
+                break;
+            }
+            out.push(rec);
+        }
+        out
     }
 
-    /// Context prompts ready for `ride-std-agent`'s turn loop, filtering out
-    /// notices, unfinished compactions, and empty records.
-    pub fn context_messages(&self) -> Vec<ContextMessage> {
+    pub fn context_slice(&mut self) -> Vec<Record> {
+        let _ = self.flush_dirty();
+        self.conn.context_records()
+    }
+
+    pub fn context_messages(&mut self) -> Vec<ContextMessage> {
         self.context_slice()
             .into_iter()
             .filter(|r| {
@@ -147,81 +212,69 @@ impl ConversationData {
                 }
             })
             .map(|r| ContextMessage {
-                id: r.id.clone(),
-                prompt: r.prompt.clone(),
+                id: r.id,
+                prompt: r.prompt,
             })
             .collect()
     }
 
-    /// Last non-empty assistant answer since the most recent user prompt or
-    /// compaction checkpoint, matching subagent completion extraction.
-    pub fn last_answer(&self) -> Option<String> {
-        for rec in self.records.iter().rev() {
-            if rec.is_compaction() {
+    pub fn last_answer(&mut self) -> Option<String> {
+        let _ = self.flush_dirty();
+        let mut cursor = None;
+        loop {
+            let chunk = self.conn.trailing_rows(32, cursor);
+            if chunk.is_empty() {
                 return None;
             }
-            if rec.is_notice() {
-                continue;
-            }
-            match rec.prompt.role {
-                Role::Assistant => {
-                    if rec.state != State::Done {
-                        return None;
-                    }
-                    let text = rec
-                        .prompt
-                        .content
-                        .iter()
-                        .filter_map(|block| match block {
-                            ContentBlock::Text(text) => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    return (!text.trim().is_empty()).then_some(text);
+            for (idx, rec) in chunk {
+                cursor = Some(idx);
+                if rec.is_compaction() {
+                    return None;
                 }
-                Role::User => return None,
-                _ => {}
+                if rec.is_notice() {
+                    continue;
+                }
+                match rec.prompt.role {
+                    Role::Assistant => {
+                        if rec.state != State::Done {
+                            return None;
+                        }
+                        let text = rec
+                            .prompt
+                            .content
+                            .iter()
+                            .filter_map(|block| match block {
+                                ContentBlock::Text(text) => Some(text.as_str()),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        return (!text.trim().is_empty()).then_some(text);
+                    }
+                    Role::User => return None,
+                    _ => {}
+                }
             }
         }
-        None
     }
 
     pub fn reset_recovery(&mut self) {
-        if self.recovery_count != 0 || self.recovery_window_at.is_some() {
-            self.recovery_count = 0;
-            self.recovery_window_at = None;
-            self.seq += 1;
+        if self.meta.recovery_count != 0 || self.meta.recovery_window_at.is_some() {
+            self.meta.recovery_count = 0;
+            self.meta.recovery_window_at = None;
+            self.meta.seq += 1;
+            self.dirty_meta = true;
         }
     }
 
-    pub fn page(&self, before: Option<&str>, limit: u32) -> Result<Vec<Record>, String> {
-        let end = match before {
-            Some(record) => self
-                .place_of(record)
-                .ok_or_else(|| format!("record `{record}` is not in this history"))?,
-            None => self.records.len(),
-        };
-        let start = end.saturating_sub(limit as usize);
-        Ok(self.records[start..end].to_vec())
+    pub fn page(&mut self, before: Option<&str>, limit: u32) -> Result<Vec<Record>, String> {
+        self.flush_dirty()?;
+        self.conn.page_before(before, limit, self.meta.row_count)
     }
 
-    pub fn search(&self, query: &str, limit: u32) -> Vec<Record> {
-        let needle = query.to_lowercase();
-        let mut hits = Vec::new();
-        for record in &self.records {
-            if serde_json::to_string(record)
-                .unwrap_or_default()
-                .to_lowercase()
-                .contains(&needle)
-            {
-                hits.push(record.clone());
-                if hits.len() >= limit as usize {
-                    break;
-                }
-            }
-        }
-        hits
+    pub fn search(&mut self, query: &str, limit: u32) -> Vec<Record> {
+        let _ = self.flush_dirty();
+        self.conn.search(query, limit)
     }
 
     pub fn live_stamp(&self) -> String {
@@ -230,570 +283,210 @@ impl ConversationData {
         let _ = write!(
             stamp,
             "{}|{}|{}",
-            self.inbox.len(),
-            self.records.len(),
-            self.state.as_ref().map_or("", status_name)
+            self.meta.inbox.len(),
+            self.meta.row_count,
+            self.meta.state.as_ref().map_or("", status_name)
         );
         stamp
     }
 
-    fn add_spent(&mut self, usage: Usage) {
+    pub(crate) fn add_spent(&mut self, usage: Usage) {
         let add = |slot: &mut Option<u64>, val: Option<u32>| {
             if let Some(n) = val {
                 *slot = Some(slot.unwrap_or(0) + u64::from(n));
             }
         };
-        add(&mut self.spent.input_tokens, usage.input_tokens);
-        add(&mut self.spent.output_tokens, usage.output_tokens);
-        add(&mut self.spent.cache_read_tokens, usage.cache_read_tokens);
-        add(&mut self.spent.cache_write_tokens, usage.cache_write_tokens);
+        add(&mut self.meta.spent.input_tokens, usage.input_tokens);
+        add(&mut self.meta.spent.output_tokens, usage.output_tokens);
+        add(
+            &mut self.meta.spent.cache_read_tokens,
+            usage.cache_read_tokens,
+        );
+        add(
+            &mut self.meta.spent.cache_write_tokens,
+            usage.cache_write_tokens,
+        );
+        self.dirty_meta = true;
     }
 
     pub fn record_recovery_attempt(&mut self, now_secs: i64) -> bool {
         if self
+            .meta
             .recovery_window_at
             .is_none_or(|at| now_secs - at > RECOVERY_WINDOW_SECS)
         {
-            self.recovery_window_at = Some(now_secs);
-            self.recovery_count = 1;
-            self.seq += 1;
+            self.meta.recovery_window_at = Some(now_secs);
+            self.meta.recovery_count = 1;
+            self.meta.seq += 1;
+            self.dirty_meta = true;
             return true;
         }
-        if self.recovery_count >= RECOVERY_MAX_ATTEMPTS {
+        if self.meta.recovery_count >= RECOVERY_MAX_ATTEMPTS {
             return false;
         }
-        self.recovery_count += 1;
-        self.seq += 1;
+        self.meta.recovery_count += 1;
+        self.meta.seq += 1;
+        self.dirty_meta = true;
         true
     }
 
-    fn push_record(&mut self, mut entry: Record, seq: u64) -> RowMove {
-        if entry.parent_id.is_none() {
-            entry.parent_id = self.last_id();
-        }
-        strip_record_images(&mut entry);
-        if entry.state != State::Writing
-            && let Some(usage) = entry.usage()
-        {
-            self.add_spent(usage);
-        }
-        let at = self.records.len();
-        self.records.push(entry);
-        self.record_seq.push(seq);
-        let owner = self.owner_row(at);
-        let changed = if owner < at {
-            vec![owner, at]
-        } else {
-            vec![at]
-        };
-        RowMove::Rows {
-            listing: Some(self.records.len()),
-            changed,
-        }
+    pub fn get_ext(&self, namespace: &str) -> Result<Option<String>, String> {
+        self.conn.get_ext(namespace)
     }
 
-    /// Projects one domain event onto this conversation state. Returns the
-    /// resulting row movement when the state changed.
-    pub fn apply_event(
-        &mut self,
-        event: &AgentEvent,
-        explicit_seq: Option<u64>,
-    ) -> Option<RowMove> {
+    pub fn set_ext(&self, namespace: &str, value_json: Option<&str>) -> Result<(), String> {
+        self.conn.set_ext(namespace, value_json)
+    }
+
+    pub fn snapshot_window(&mut self, window: usize) -> SnapshotData {
         self.ensure_invariants();
-        let seq = explicit_seq.unwrap_or_else(|| self.seq + 1);
-        let mv = match event {
-            AgentEvent::UserPrompt(ev) => self.apply_user_prompt(ev, seq),
-            AgentEvent::AssistantStarted(ev) => self.push_record(
-                plain_record(
-                    ev.id.clone(),
-                    ev.created_at.clone(),
-                    empty_prompt(Role::Assistant),
-                    State::Writing,
-                    None,
-                ),
-                seq,
-            ),
-            AgentEvent::DraftDelta(ev) => self.apply_draft_delta(&ev.delta, seq)?,
-            AgentEvent::ThinkingMarked(ev) => {
-                self.apply_thinking_marked(ev.started_at.as_deref(), ev.ended_at.as_deref(), seq)?
-            }
-            AgentEvent::AssistantFinished(ev) => self.apply_assistant_finished(ev, seq)?,
-            AgentEvent::ToolStarted(ev) => self.apply_tool_started(ev, seq),
-            AgentEvent::ToolOutput(ev) => self.apply_tool_output(&ev.call_id, &ev.chunk, seq)?,
-            AgentEvent::ToolFinished(ev) => self.apply_tool_finished(ev, seq)?,
-            AgentEvent::Compacted(ev) => self.apply_compacted(ev, seq),
-            AgentEvent::NoticeAppended(ev) => self.apply_notice(ev, seq),
-            AgentEvent::RecordCut(ev) => self.apply_record_cut(ev, seq)?,
-            AgentEvent::OwedToolResults(ev) => self.push_record(
-                plain_record(
-                    ev.id.clone(),
-                    ev.created_at.clone(),
-                    CorePrompt {
-                        role: Role::ToolResult,
-                        content: ev
-                            .results
-                            .iter()
-                            .cloned()
-                            .map(ContentBlock::ToolResult)
-                            .collect(),
-                        extra_json: None,
-                    },
-                    State::Done,
-                    None,
-                ),
-                seq,
-            ),
-            AgentEvent::RecoveryPrompted(ev) => self.push_record(
-                plain_record(
-                    ev.id.clone(),
-                    ev.created_at.clone(),
-                    CorePrompt {
-                        role: Role::User,
-                        content: vec![ContentBlock::Text(ev.text.clone())],
-                        extra_json: None,
-                    },
-                    State::Done,
-                    None,
-                ),
-                seq,
-            ),
-            AgentEvent::StatusChanged(ev) => self.apply_status_changed(&ev.status)?,
-            AgentEvent::InboxQueued(ev) => self.apply_inbox_queued(ev),
-            AgentEvent::InboxRemoved(ev) => self.apply_inbox_removed(&ev.id)?,
-            AgentEvent::AgentDeleted(_) | AgentEvent::TurnDetached(_) => return None,
+        let _ = self.flush_dirty();
+        let records = if self.meta.row_count == 0 || window == 0 {
+            Vec::new()
+        } else {
+            let raw_start = self.meta.row_count.saturating_sub(window as u64);
+            let start = self
+                .conn
+                .owner_row(raw_start)
+                .unwrap_or(raw_start)
+                .min(raw_start);
+            self.conn.records_range_asc(start, None)
         };
-        self.seq = self.seq.max(seq);
-        Some(mv)
-    }
-
-    fn apply_user_prompt(
-        &mut self,
-        ev: &crate::ride::std_agent::events::UserPromptEvent,
-        seq: u64,
-    ) -> RowMove {
-        if let Some(inbox_id) = &ev.inbox_id
-            && let Some(pos) = self.inbox.iter().position(|e| e.id == *inbox_id)
-        {
-            self.inbox.remove(pos);
-        }
-        self.recovery_count = 0;
-        self.recovery_window_at = None;
-        self.state = Some(Status::Answering);
-        self.push_record(
-            plain_record(
-                ev.id.clone(),
-                ev.created_at.clone(),
-                ev.prompt.clone(),
-                State::Done,
-                None,
-            ),
-            seq,
-        )
-    }
-
-    fn apply_assistant_finished(
-        &mut self,
-        ev: &crate::ride::std_agent::events::AssistantFinishedEvent,
-        seq: u64,
-    ) -> Option<RowMove> {
-        let at = self.place_of(&ev.id)?;
-        let rec = &mut self.records[at];
-        rec.prompt.content = ev.content.clone();
-        rec.state = State::Done;
-        if let Some(usage) = ev.usage {
-            rec.input_tokens = usage.input_tokens;
-            rec.output_tokens = usage.output_tokens;
-            rec.cache_read_tokens = usage.cache_read_tokens;
-            rec.cache_write_tokens = usage.cache_write_tokens;
-        }
-        if ev.thinking_started_at.is_some() {
-            rec.thinking_started_at = ev.thinking_started_at.clone();
-        }
-        if ev.thinking_ended_at.is_some() {
-            rec.thinking_ended_at = ev.thinking_ended_at.clone();
-        }
-        strip_record_images(rec);
-        self.record_seq[at] = seq;
-        if let Some(usage) = ev.usage {
-            self.add_spent(usage);
-        }
-        Some(RowMove::Rows {
-            listing: None,
-            changed: vec![self.owner_row(at)],
-        })
-    }
-
-    fn apply_tool_started(
-        &mut self,
-        ev: &crate::ride::std_agent::events::ToolStartedEvent,
-        seq: u64,
-    ) -> RowMove {
-        self.push_record(
-            plain_record(
-                ev.id.clone(),
-                ev.created_at.clone(),
-                CorePrompt {
-                    role: Role::ToolResult,
-                    content: vec![ContentBlock::ToolResult(ToolResult {
-                        tool_use_id: ev.call_id.clone(),
-                        name: ev.name.clone(),
-                        content: Vec::new(),
-                        is_error: false,
-                        started_at: Some(ev.created_at.clone()),
-                        ended_at: None,
-                    })],
-                    extra_json: None,
-                },
-                State::Writing,
-                None,
-            ),
-            seq,
-        )
-    }
-
-    fn apply_tool_finished(
-        &mut self,
-        ev: &crate::ride::std_agent::events::ToolFinishedEvent,
-        seq: u64,
-    ) -> Option<RowMove> {
-        let at = self.place_of(&ev.id)?;
-        let started_at = match self.records[at].prompt.content.first() {
-            Some(ContentBlock::ToolResult(kept)) => kept.started_at.clone(),
-            _ => Some(self.records[at].created_at.clone()),
-        };
-        let rec = &mut self.records[at];
-        rec.prompt = CorePrompt {
-            role: Role::ToolResult,
-            content: vec![ContentBlock::ToolResult(ToolResult {
-                tool_use_id: ev.call_id.clone(),
-                name: ev.name.clone(),
-                content: ev.content.clone(),
-                is_error: ev.is_error,
-                started_at,
-                ended_at: Some(ev.ended_at.clone()),
-            })],
-            extra_json: None,
-        };
-        rec.state = State::Done;
-        strip_record_images(rec);
-        self.record_seq[at] = seq;
-        Some(RowMove::Rows {
-            listing: None,
-            changed: vec![self.owner_row(at)],
-        })
-    }
-
-    fn apply_compacted(
-        &mut self,
-        ev: &crate::ride::std_agent::events::CompactedEvent,
-        seq: u64,
-    ) -> RowMove {
-        let mut extra = Map::new();
-        extra.insert("kind".into(), Value::String("compaction".into()));
-        if let Some(id) = &ev.kept_from {
-            extra.insert("kept_from".into(), Value::String(id.clone()));
-        }
-        self.push_record(
-            plain_record(
-                ev.id.clone(),
-                ev.created_at.clone(),
-                CorePrompt {
-                    role: Role::User,
-                    content: ev.content.clone(),
-                    extra_json: Some(Value::Object(extra).to_string()),
-                },
-                State::Done,
-                ev.usage,
-            ),
-            seq,
-        )
-    }
-
-    fn apply_notice(&mut self, ev: &NoticeAppendedEvent, seq: u64) -> RowMove {
-        let extra = serde_json::json!({
-            "kind": "notice",
-            "notice": ev.kind,
-        });
-        let content = ev
-            .message
-            .clone()
-            .into_iter()
-            .map(ContentBlock::Text)
-            .collect();
-        self.push_record(
-            plain_record(
-                ev.id.clone(),
-                ev.created_at.clone(),
-                CorePrompt {
-                    role: Role::System,
-                    content,
-                    extra_json: Some(extra.to_string()),
-                },
-                State::Done,
-                None,
-            ),
-            seq,
-        )
-    }
-
-    fn apply_record_cut(&mut self, ev: &RecordCutEvent, seq: u64) -> Option<RowMove> {
-        let at = self.place_of(&ev.id)?;
-        let rec = &mut self.records[at];
-        if let Some(content) = &ev.content {
-            rec.prompt.content = content.clone();
-        }
-        if rec.thinking_started_at.is_some() && rec.thinking_ended_at.is_none() {
-            rec.thinking_ended_at = Some(ev.ended_at.clone());
-        }
-        rec.state = State::Cut;
-        strip_record_images(rec);
-        self.record_seq[at] = seq;
-        Some(RowMove::Rows {
-            listing: None,
-            changed: vec![self.owner_row(at)],
-        })
-    }
-
-    fn apply_status_changed(&mut self, status: &Status) -> Option<RowMove> {
-        let next = match status {
-            Status::Failed(_) => Status::Interrupted,
-            other => other.clone(),
-        };
-        if self.state.as_ref() == Some(&next) {
-            return None;
-        }
-        self.state = Some(next);
-        Some(RowMove::Rows {
-            listing: None,
-            changed: Vec::new(),
-        })
-    }
-
-    fn apply_inbox_queued(
-        &mut self,
-        ev: &crate::ride::std_agent::events::InboxQueuedEvent,
-    ) -> RowMove {
-        let mut entry = ev.entry.clone();
-        strip_blocks(&mut entry.content);
-        if !entry.notification {
-            self.recovery_count = 0;
-            self.recovery_window_at = None;
-        }
-        self.inbox.push(entry);
-        RowMove::Rows {
-            listing: None,
-            changed: Vec::new(),
+        SnapshotData {
+            epoch: self.meta.epoch.clone(),
+            seq: self.meta.seq,
+            row_count: self.meta.row_count,
+            records,
+            inbox: self.meta.inbox.clone(),
+            state: self.meta.state.clone(),
+            spent: self.meta.spent,
         }
     }
 
-    fn apply_inbox_removed(&mut self, id: &str) -> Option<RowMove> {
-        let pos = self.inbox.iter().position(|e| e.id == id)?;
-        self.inbox.remove(pos);
-        Some(RowMove::Rows {
-            listing: None,
-            changed: Vec::new(),
-        })
-    }
-
-    fn apply_draft_delta(&mut self, delta: &PromptDelta, seq: u64) -> Option<RowMove> {
-        let at = self
-            .records
-            .iter()
-            .rposition(|r| r.state == State::Writing && is_visible_row(r))?;
-        let blocks = &mut self.records[at].prompt.content;
-        match delta {
-            PromptDelta::Text(more) => match blocks.last_mut() {
-                Some(ContentBlock::Text(text)) => text.push_str(more),
-                _ => blocks.push(ContentBlock::Text(more.clone())),
-            },
-            PromptDelta::Thinking(more) => match blocks.last_mut() {
-                Some(ContentBlock::Thinking(held)) => {
-                    held.text.push_str(&more.text);
-                    if more.signature.is_some() {
-                        held.signature = more.signature.clone();
-                    }
-                }
-                _ => blocks.push(ContentBlock::Thinking(more.clone())),
-            },
-            PromptDelta::ToolCallStop(call) => {
-                blocks.push(ContentBlock::ToolCall(call.clone()));
-            }
-            PromptDelta::ToolCallStart(_) | PromptDelta::Usage(_) | PromptDelta::Finish(_) => {
-                return None;
-            }
-        }
-        self.record_seq[at] = seq;
-        Some(RowMove::Rows {
-            listing: None,
-            changed: vec![self.owner_row(at)],
-        })
-    }
-
-    fn apply_tool_output(&mut self, call_id: &str, chunk: &str, seq: u64) -> Option<RowMove> {
-        if chunk.is_empty() {
-            return None;
-        }
-        let at = self.records.iter().rposition(|r| {
-            r.state == State::Writing
-                && matches!(
-                    r.content().first(),
-                    Some(ContentBlock::ToolResult(tr)) if tr.tool_use_id == call_id
-                )
-        })?;
-        let blocks = &mut self.records[at].prompt.content;
-        let Some(ContentBlock::ToolResult(tr)) = blocks.first_mut() else {
-            return None;
-        };
-        match tr.content.last_mut() {
-            Some(ToolResultBlock::Text(text)) => text.push_str(chunk),
-            _ => tr.content.push(ToolResultBlock::Text(chunk.to_string())),
-        }
-        self.record_seq[at] = seq;
-        Some(RowMove::Rows {
-            listing: None,
-            changed: vec![self.owner_row(at)],
-        })
-    }
-
-    fn apply_thinking_marked(
-        &mut self,
-        started_at: Option<&str>,
-        ended_at: Option<&str>,
-        seq: u64,
-    ) -> Option<RowMove> {
-        let at = self
-            .records
-            .iter()
-            .rposition(|r| r.state == State::Writing && is_visible_row(r))?;
-        let record = &mut self.records[at];
-        let mut changed = false;
-        if let Some(at_ts) = started_at
-            && record.thinking_started_at.as_deref() != Some(at_ts)
-        {
-            record.thinking_started_at = Some(at_ts.to_string());
-            changed = true;
-        }
-        if let Some(at_ts) = ended_at
-            && record.thinking_ended_at.as_deref() != Some(at_ts)
-        {
-            record.thinking_ended_at = Some(at_ts.to_string());
-            changed = true;
-        }
-        if !changed {
-            return None;
-        }
-        self.record_seq[at] = seq;
-        Some(RowMove::Rows {
-            listing: None,
-            changed: vec![self.owner_row(at)],
-        })
+    pub fn fetch_page(&mut self, start: u64, limit: usize) -> (String, Vec<(usize, Record)>) {
+        self.ensure_invariants();
+        let _ = self.flush_dirty();
+        (self.meta.epoch.clone(), self.conn.fetch_page(start, limit))
     }
 
     /// Computes an incremental patch from `(epoch, since_seq)`:
-    /// - `None`: epoch mismatch or client ahead — caller must send full `Snapshot`.
-    /// - `Some(None)`: already at `self.seq` — nothing to send.
+    /// - `None`: epoch mismatch or client ahead — caller must send `Snapshot`.
+    /// - `Some(None)`: already at `self.meta.seq` — nothing to send.
     /// - `Some(Some(patch))`: changed records + current inbox & status.
-    pub fn patch_since(&self, epoch: &str, since_seq: u64) -> Option<Option<PatchData>> {
-        if self.epoch.is_empty() || epoch != self.epoch || since_seq > self.seq {
+    pub fn patch_since(&mut self, epoch: &str, since_seq: u64) -> Option<Option<PatchData>> {
+        if self.meta.epoch.is_empty() || epoch != self.meta.epoch || since_seq > self.meta.seq {
             return None;
         }
-        if since_seq == self.seq {
+        if since_seq == self.meta.seq {
             return Some(None);
         }
-        let records = self
-            .records
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| self.record_seq.get(*i).copied().unwrap_or(0) > since_seq)
-            .map(|(i, rec)| (i, rec.clone()))
-            .collect();
+        let _ = self.flush_dirty();
+        let records = self.conn.records_since_seq(since_seq);
         Some(Some(PatchData {
-            epoch: self.epoch.clone(),
-            seq: self.seq,
-            len: self.records.len(),
+            epoch: self.meta.epoch.clone(),
+            seq: self.meta.seq,
+            len: self.row_count(),
             records,
-            inbox: self.inbox.clone(),
-            state: self.state.clone(),
+            inbox: self.meta.inbox.clone(),
+            state: self.meta.state.clone(),
         }))
     }
 
-    pub fn replace_snapshot(&mut self, mut data: ConversationData) -> RowMove {
-        data.ensure_invariants();
-        *self = data;
+    pub fn replace_snapshot(&mut self, data: SnapshotData) -> RowMove {
+        self.meta.epoch = if data.epoch.is_empty() {
+            Uuid::new_v4().to_string()
+        } else {
+            data.epoch
+        };
+        self.meta.seq = data.seq;
+        self.meta.row_count = data.row_count;
+        self.meta.inbox = data.inbox;
+        self.meta.state = data.state;
+        self.meta.spent = data.spent;
+        self.dirty_meta = true;
+        self.dirty_records.clear();
+        self.dirty_truncate = None;
+        self.pending_replace_all = true;
+        for (idx, rec) in data.records {
+            self.dirty_records.insert(idx as u64, (self.meta.seq, rec));
+        }
         RowMove::Whole
     }
 
     pub fn apply_patch(&mut self, patch: PatchData) -> RowMove {
         self.ensure_invariants();
-        let was_empty = self.seq == 0 && self.records.is_empty();
-        let prev_len = self.records.len();
-        self.epoch = patch.epoch;
-        self.seq = patch.seq;
-        self.inbox = patch.inbox;
-        self.state = patch.state;
+        let was_empty = self.meta.seq == 0 && self.meta.row_count == 0;
+        let prev_len = self.row_count();
+        self.meta.epoch = patch.epoch;
+        self.meta.seq = patch.seq;
+        self.meta.row_count = patch.len as u64;
+        self.meta.inbox = patch.inbox;
+        self.meta.state = patch.state;
+        self.dirty_meta = true;
 
-        let mut whole = was_empty;
+        if patch.len < prev_len {
+            let cut = patch.len as u64;
+            self.dirty_truncate = Some(self.dirty_truncate.map_or(cut, |held| held.min(cut)));
+            self.dirty_records.retain(|&idx, _| idx < cut);
+        }
+
         let mut changed = BTreeSet::new();
         for (at, record) in patch.records {
-            if at < self.records.len() {
-                self.records[at] = record;
-                self.record_seq[at] = self.seq;
-            } else if at == self.records.len() {
-                self.records.push(record);
-                self.record_seq.push(self.seq);
-            } else {
-                whole = true;
-                break;
-            }
-            if !whole {
-                changed.insert(self.owner_row(at));
-                changed.insert(at);
+            if at < patch.len {
+                self.dirty_records
+                    .insert(at as u64, (self.meta.seq, record));
+                if !was_empty {
+                    changed.insert(self.owner_row(at));
+                    changed.insert(at);
+                }
             }
         }
-        if self.records.len() > patch.len {
-            self.records.truncate(patch.len);
-            self.record_seq.truncate(patch.len);
-        } else if self.records.len() < patch.len {
-            whole = true;
-        }
-        if whole || changed.len() > MAX_NAMED_ROWS {
+        if was_empty || changed.len() > MAX_NAMED_ROWS {
             RowMove::Whole
         } else {
             RowMove::Rows {
-                listing: (self.records.len() != prev_len).then_some(self.records.len()),
+                listing: (self.row_count() != prev_len).then_some(self.row_count()),
                 changed: changed.into_iter().collect(),
             }
         }
     }
-}
 
-fn empty_prompt(role: Role) -> CorePrompt {
-    CorePrompt {
-        role,
-        content: Vec::new(),
-        extra_json: None,
+    pub fn apply_page(&mut self, epoch: &str, records: Vec<(usize, Record)>) -> Option<RowMove> {
+        if self.meta.epoch.is_empty() || epoch != self.meta.epoch || records.is_empty() {
+            return None;
+        }
+        let mut changed = BTreeSet::new();
+        let row_count = self.row_count();
+        for (at, record) in records {
+            if at >= row_count {
+                continue;
+            }
+            self.dirty_records
+                .insert(at as u64, (self.meta.seq, record));
+            changed.insert(self.owner_row(at));
+            changed.insert(at);
+        }
+        if changed.is_empty() {
+            return None;
+        }
+        if changed.len() > MAX_NAMED_ROWS {
+            Some(RowMove::Whole)
+        } else {
+            Some(RowMove::Rows {
+                listing: None,
+                changed: changed.into_iter().collect(),
+            })
+        }
     }
-}
 
-fn plain_record(
-    id: String,
-    created_at: String,
-    prompt: CorePrompt,
-    state: State,
-    usage: Option<Usage>,
-) -> Record {
-    Record {
-        id,
-        parent_id: None,
-        created_at,
-        prompt,
-        input_tokens: usage.and_then(|u| u.input_tokens),
-        output_tokens: usage.and_then(|u| u.output_tokens),
-        cache_read_tokens: usage.and_then(|u| u.cache_read_tokens),
-        cache_write_tokens: usage.and_then(|u| u.cache_write_tokens),
-        state,
-        thinking_started_at: None,
-        thinking_ended_at: None,
+    #[cfg(test)]
+    pub fn all_records(&mut self) -> Vec<Record> {
+        let _ = self.flush_dirty();
+        self.conn
+            .records_range_asc(0, None)
+            .into_iter()
+            .map(|(_, r)| r)
+            .collect()
     }
 }
 
@@ -801,84 +494,88 @@ pub fn is_visible_row(record: &Record) -> bool {
     record.prompt.role != Role::ToolResult
 }
 
-fn strip_record_images(record: &mut Record) {
-    strip_blocks(&mut record.prompt.content);
-}
-
-fn strip_blocks(blocks: &mut Vec<ContentBlock>) {
-    blocks.retain(|block| !matches!(block, ContentBlock::Image(ImageSource::Base64(_))));
-    for block in blocks {
-        if let ContentBlock::ToolResult(result) = block {
-            result
-                .content
-                .retain(|item| !matches!(item, ToolResultBlock::Image(ImageSource::Base64(_))));
-        }
-    }
-}
-
-/// Thread-safe handle to one open conversation plus its live event stream.
+/// Thread-safe handle to one open SQLite-backed conversation plus its live event stream.
 #[derive(Clone)]
 pub struct Conversation {
-    data: Arc<Mutex<ConversationData>>,
+    store: Arc<Mutex<ConversationStore>>,
     events: broadcast::Sender<(u64, AgentEvent)>,
 }
 
 impl Conversation {
-    pub fn new(mut data: ConversationData) -> Self {
-        data.ensure_invariants();
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let store = ConversationStore::open(path)?;
+        let (events, _) = broadcast::channel(BROADCAST_CAP);
+        Ok(Self {
+            store: Arc::new(Mutex::new(store)),
+            events,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn new_empty() -> Self {
+        let store = ConversationStore::new_in_memory().expect("in-memory sqlite conversation");
         let (events, _) = broadcast::channel(BROADCAST_CAP);
         Self {
-            data: Arc::new(Mutex::new(data)),
+            store: Arc::new(Mutex::new(store)),
             events,
         }
     }
 
     pub fn doc_id(&self) -> u64 {
-        Arc::as_ptr(&self.data) as usize as u64
+        Arc::as_ptr(&self.store) as usize as u64
     }
 
-    pub fn data_arc(&self) -> Arc<Mutex<ConversationData>> {
-        Arc::clone(&self.data)
+    pub fn store_arc(&self) -> Arc<Mutex<ConversationStore>> {
+        Arc::clone(&self.store)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<(u64, AgentEvent)> {
         self.events.subscribe()
     }
 
-    pub fn read<T>(&self, f: impl FnOnce(&ConversationData) -> T) -> T {
-        let guard = self.data.lock().unwrap_or_else(|e| e.into_inner());
-        f(&guard)
+    pub fn read<T>(&self, f: impl FnOnce(&mut ConversationStore) -> T) -> T {
+        let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut guard)
     }
 
-    pub fn mutate<T>(&self, f: impl FnOnce(&mut ConversationData) -> T) -> T {
-        let mut guard = self.data.lock().unwrap_or_else(|e| e.into_inner());
+    pub fn mutate<T>(&self, f: impl FnOnce(&mut ConversationStore) -> T) -> T {
+        let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut guard)
+    }
+
+    pub fn backup_to(&self, dest: &Path) -> Result<(), String> {
+        let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        guard.backup_to(dest)
     }
 
     /// Daemon-side projection: mutates state, and
     /// broadcasts `(seq, event)` under the lock so subscribers preserve order.
     pub fn project(&self, event: AgentEvent) -> Option<(u64, RowMove, bool)> {
         let streaming = crate::channels::is_streaming(&event);
-        let mut guard = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
         let mv = guard.apply_event(&event, None)?;
-        let seq = guard.seq;
+        let seq = guard.meta.seq;
         let _ = self.events.send((seq, event));
         Some((seq, mv, streaming))
     }
 
     pub fn apply_remote_event(&self, seq: u64, event: &AgentEvent) -> Option<(RowMove, bool)> {
         let streaming = crate::channels::is_streaming(event);
-        let mut guard = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
         let mv = guard.apply_event(event, Some(seq))?;
         Some((mv, streaming))
     }
 
-    pub fn apply_snapshot(&self, snapshot: ConversationData) -> RowMove {
-        self.mutate(|data| data.replace_snapshot(snapshot))
+    pub fn apply_snapshot(&self, snapshot: SnapshotData) -> RowMove {
+        self.mutate(|store| store.replace_snapshot(snapshot))
     }
 
     pub fn apply_patch(&self, patch: PatchData) -> RowMove {
-        self.mutate(|data| data.apply_patch(patch))
+        self.mutate(|store| store.apply_patch(patch))
+    }
+
+    pub fn apply_page(&self, epoch: &str, records: Vec<(usize, Record)>) -> Option<RowMove> {
+        self.mutate(|store| store.apply_page(epoch, records))
     }
 }
 
@@ -890,13 +587,17 @@ mod tests {
         InboxQueuedEvent, InboxRemovedEvent, StatusChangedEvent, ToolFinishedEvent,
         ToolOutputEvent, ToolStartedEvent, UserPromptEvent,
     };
-    use crate::ride::std_provider::types::{Thinking, ToolCall};
+    use crate::ride::std_provider::types::{
+        Prompt as CorePrompt, PromptDelta, Thinking, ToolCall, ToolResultBlock,
+    };
+    use crate::types::{InboxEntry, Status};
+    use crate::wire::SNAPSHOT_WINDOW;
 
     #[test]
     fn user_and_assistant_domain_events_converge_across_stream() {
-        let server = Conversation::new(ConversationData::new());
-        let client = Conversation::new(ConversationData::new());
-        let snap = server.read(|d| d.clone());
+        let server = Conversation::new_empty();
+        let client = Conversation::new_empty();
+        let snap = server.read(|d| d.snapshot_window(SNAPSHOT_WINDOW));
         assert_eq!(client.apply_snapshot(snap), RowMove::Whole);
         let mut rx = server.subscribe();
 
@@ -982,18 +683,18 @@ mod tests {
 
         server.read(|s| {
             client.read(|c| {
-                assert_eq!(s.seq, c.seq);
-                assert_eq!(s.records, c.records);
-                assert_eq!(s.spent, c.spent);
-                assert_eq!(c.records[1].parent_id.as_deref(), Some("u1"));
-                assert_eq!(c.spent.output_tokens, Some(42));
+                assert_eq!(s.meta.seq, c.meta.seq);
+                assert_eq!(s.all_records(), c.all_records());
+                assert_eq!(s.meta.spent, c.meta.spent);
+                assert_eq!(c.record_at(1).unwrap().parent_id.as_deref(), Some("u1"));
+                assert_eq!(c.meta.spent.output_tokens, Some(42));
             });
         });
     }
 
     #[test]
     fn concurrent_tool_outputs_and_row_move_ownership() {
-        let conv = Conversation::new(ConversationData::new());
+        let conv = Conversation::new_empty();
         conv.project(AgentEvent::AssistantStarted(AssistantStartedEvent {
             agent_id: "a".into(),
             id: "call".into(),
@@ -1056,7 +757,6 @@ mod tests {
             assert_eq!(r2.content, vec![ToolResultBlock::Text("out2".into())]);
         });
 
-        // Finishing preserves `started_at` from `ToolStarted`.
         conv.project(AgentEvent::ToolFinished(ToolFinishedEvent {
             agent_id: "a".into(),
             id: "r1".into(),
@@ -1067,7 +767,8 @@ mod tests {
             ended_at: "2026-01-01T00:00:05Z".into(),
         }));
         conv.read(|d| {
-            let ContentBlock::ToolResult(r1) = &d.records[1].prompt.content[0] else {
+            let rec = d.record_at(1).unwrap();
+            let ContentBlock::ToolResult(r1) = &rec.prompt.content[0] else {
                 panic!("expected tool result");
             };
             assert_eq!(r1.started_at.as_deref(), Some("2026-01-01T00:00:01Z"));
@@ -1077,10 +778,10 @@ mod tests {
 
     #[test]
     fn context_messages_respect_settled_compaction_and_patch_round_trip() {
-        let server = Conversation::new(ConversationData::new());
-        let client = Conversation::new(ConversationData::new());
-        client.apply_snapshot(server.read(|d| d.clone()));
-        let (base_epoch, base_seq) = server.read(|d| (d.epoch.clone(), d.seq));
+        let server = Conversation::new_empty();
+        let client = Conversation::new_empty();
+        client.apply_snapshot(server.read(|d| d.snapshot_window(SNAPSHOT_WINDOW)));
+        let (base_epoch, base_seq) = server.read(|d| (d.meta.epoch.clone(), d.meta.seq));
 
         for id in ["r1", "r2", "r3"] {
             server.project(AgentEvent::UserPrompt(UserPromptEvent {
@@ -1144,12 +845,99 @@ mod tests {
 
         server.read(|s| {
             client.read(|c| {
-                assert_eq!(s.records, c.records);
-                assert_eq!(s.state, c.state);
-                assert_eq!(s.inbox, c.inbox);
+                assert_eq!(s.all_records(), c.all_records());
+                assert_eq!(s.meta.state, c.meta.state);
+                assert_eq!(s.meta.inbox, c.meta.inbox);
                 let ids: Vec<_> = c.context_messages().into_iter().map(|m| m.id).collect();
                 assert_eq!(ids, vec!["sum", "r3", "r4"]);
             });
+        });
+    }
+
+    #[test]
+    fn fts5_trigram_search_and_short_query_fallback_work() {
+        let conv = Conversation::new_empty();
+        for (id, body) in [
+            ("r0", "alpha beta gamma"),
+            ("r1", "重构 persist 存储引擎 foo-bar::baz"),
+            ("r2", "ok short reply"),
+        ] {
+            conv.project(AgentEvent::UserPrompt(UserPromptEvent {
+                agent_id: "a".into(),
+                id: id.into(),
+                prompt: CorePrompt {
+                    role: Role::User,
+                    content: vec![
+                        ContentBlock::Text(body.into()),
+                        ContentBlock::Info("[time: 2026-12-06T00:00:00Z]".into()),
+                    ],
+                    extra_json: None,
+                },
+                created_at: "2026-12-06T00:00:00Z".into(),
+                inbox_id: None,
+            }));
+        }
+
+        conv.read(|d| {
+            // FTS5 trigram matches CJK >=3 chars and punctuated code symbols.
+            let cjk_hits = d.search("存储引擎", 10);
+            assert_eq!(cjk_hits.len(), 1);
+            assert_eq!(cjk_hits[0].id, "r1");
+
+            let sym_hits = d.search("foo-bar::baz", 10);
+            assert_eq!(sym_hits.len(), 1);
+            assert_eq!(sym_hits[0].id, "r1");
+
+            // Info annotations must NOT pollute search results.
+            assert!(d.search("2026-12-06T00", 10).is_empty());
+
+            // 1-2 char short queries fall back to bounded reverse scan.
+            let short_cjk = d.search("重构", 10);
+            assert_eq!(short_cjk.len(), 1);
+            assert_eq!(short_cjk[0].id, "r1");
+
+            let short_ascii = d.search("ok", 10);
+            assert_eq!(short_ascii.len(), 1);
+            assert_eq!(short_ascii[0].id, "r2");
+        });
+    }
+
+    #[test]
+    fn windowed_snapshot_and_sparse_page_fill_work() {
+        let server = Conversation::new_empty();
+        for i in 0..250usize {
+            server.project(AgentEvent::UserPrompt(UserPromptEvent {
+                agent_id: "a".into(),
+                id: format!("r{i}"),
+                prompt: CorePrompt {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text(format!("msg {i}"))],
+                    extra_json: None,
+                },
+                created_at: "2026-12-06T00:00:00Z".into(),
+                inbox_id: None,
+            }));
+        }
+
+        let snap = server.read(|d| d.snapshot_window(SNAPSHOT_WINDOW));
+        assert_eq!(snap.row_count, 250);
+        assert_eq!(snap.records.len(), SNAPSHOT_WINDOW);
+        assert_eq!(snap.records.first().unwrap().0, 50);
+
+        let client = Conversation::new_empty();
+        assert_eq!(client.apply_snapshot(snap), RowMove::Whole);
+        client.read(|c| {
+            assert_eq!(c.row_count(), 250);
+            assert!(c.record_at(10).is_none());
+            assert_eq!(c.record_at(249).unwrap().id, "r249");
+        });
+
+        let (epoch, page) = server.read(|d| d.fetch_page(0, 50));
+        assert_eq!(page.len(), 50);
+        let mv = client.apply_page(&epoch, page).expect("fills rows");
+        assert!(matches!(mv, RowMove::Rows { listing: None, .. }));
+        client.read(|c| {
+            assert_eq!(c.record_at(10).unwrap().id, "r10");
         });
     }
 }

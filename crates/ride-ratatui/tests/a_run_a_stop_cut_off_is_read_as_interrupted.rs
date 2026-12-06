@@ -422,14 +422,14 @@ async fn a_busy_document_with_nothing_to_resume_comes_back_to_rest() {
     let path = root
         .join("agents")
         .join(&id)
-        .join("conversation/snapshot.json");
+        .join("conversation/conversation.db");
     {
-        let mut doc: serde_json::Value = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_else(|| json!({}));
-        doc["state"] = json!("Answering");
-        std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).expect("the file");
+        let conn = rusqlite::Connection::open(&path).expect("the db");
+        conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('state', ?1)",
+            [r#""Answering""#],
+        )
+        .expect("mark state answering");
     }
 
     let daemon = Daemon::new(daemon_config(home.path(), &provider))

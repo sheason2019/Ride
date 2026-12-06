@@ -1,7 +1,8 @@
 //! Conversation documents as a test reads them: the daemon's live
-//! conversation over its own WebSocket, falling back to `snapshot.json`
+//! conversation over its own WebSocket, falling back to `conversation.db`
 //! when no daemon is listening.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -181,33 +182,116 @@ async fn live_doc(home: &Path, url: &str, agent_id: &str) -> Option<Value> {
             "value": subscribe,
         });
         let _ = outbound.send(frame.to_string()).await;
-        let mut data = None;
+        let mut snap: Option<Value> = None;
+        let mut by_idx: BTreeMap<usize, Value> = BTreeMap::new();
         loop {
             let text = frames.next().await?.ok()?;
             let outer: Value = serde_json::from_str(&text).ok()?;
             let frame: Value = serde_json::from_str(outer["value"].as_str()?).ok()?;
             match frame["type"].as_str() {
-                Some("snapshot") => data = Some(frame["data"].clone()),
-                Some("ready") => return data,
+                Some("snapshot") => {
+                    let data = frame["data"].clone();
+                    if let Some(arr) = data["records"].as_array() {
+                        for pair in arr {
+                            if let (Some(idx), Some(rec)) = (pair[0].as_u64(), pair.get(1).cloned())
+                            {
+                                by_idx.insert(idx as usize, rec);
+                            }
+                        }
+                    }
+                    snap = Some(data);
+                }
+                Some("page") => {
+                    if let Some(arr) = frame["records"].as_array() {
+                        for pair in arr {
+                            if let (Some(idx), Some(rec)) = (pair[0].as_u64(), pair.get(1).cloned())
+                            {
+                                by_idx.insert(idx as usize, rec);
+                            }
+                        }
+                    }
+                }
+                Some("ready") => break,
                 _ => {}
             }
         }
+        let mut data = snap?;
+        let total = data["row_count"].as_u64().unwrap_or(0) as usize;
+        while by_idx.len() < total {
+            let missing = (0..total).find(|i| !by_idx.contains_key(i))?;
+            let fetch = serde_json::json!({
+                "type": "fetch",
+                "start": missing,
+                "limit": 100,
+            })
+            .to_string();
+            let req = serde_json::json!({
+                "channel": "agent-events",
+                "source": uid,
+                "value": fetch,
+            });
+            outbound.send(req.to_string()).await.ok()?;
+            let text = frames.next().await?.ok()?;
+            let outer: Value = serde_json::from_str(&text).ok()?;
+            let frame: Value = serde_json::from_str(outer["value"].as_str()?).ok()?;
+            if frame["type"].as_str() == Some("page")
+                && let Some(arr) = frame["records"].as_array()
+            {
+                let before = by_idx.len();
+                for pair in arr {
+                    if let (Some(idx), Some(rec)) = (pair[0].as_u64(), pair.get(1).cloned()) {
+                        by_idx.insert(idx as usize, rec);
+                    }
+                }
+                if by_idx.len() == before {
+                    break;
+                }
+            }
+        }
+        data["records"] = Value::Array(by_idx.into_values().collect());
+        Some(data)
     })
     .await
     .ok()?
 }
 
-/// The snapshot the daemon last wrote: what a stopped daemon leaves behind.
+/// The SQLite document the daemon last wrote: what a stopped daemon leaves behind.
 fn snapshot_doc(home: &Path, agent_id: &str) -> Value {
     let path = RidePaths::new(home.to_path_buf())
         .bundle_sandbox("ride-std")
         .join("agents")
         .join(agent_id)
-        .join("conversation/snapshot.json");
-    std::fs::read(path)
+        .join("conversation/conversation.db");
+    let Ok(conn) =
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    else {
+        return json!({});
+    };
+    let read_meta = |key: &str| -> Value {
+        conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+            row.get::<_, String>(0)
+        })
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_else(|| json!({}))
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or(Value::Null)
+    };
+    let state = read_meta("state");
+    let inbox = read_meta("inbox");
+    let mut records = Vec::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT payload FROM records ORDER BY idx ASC")
+        && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0))
+    {
+        for raw in rows.flatten() {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                records.push(val);
+            }
+        }
+    }
+    json!({
+        "state": state,
+        "inbox": inbox,
+        "records": records,
+    })
 }
 
 /// The words a list of content blocks carries.

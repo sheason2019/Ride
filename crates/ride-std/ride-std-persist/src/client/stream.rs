@@ -2,8 +2,10 @@
 //! requests catch-up from `(epoch, seq)` and reassembles bounded chunks.
 
 use super::replica;
-use crate::wire::{Failure, STREAM_GONE, SyncFrame, decode_bytes};
+use crate::wire::{FETCH_PAGE_SIZE, Failure, STREAM_GONE, SyncFrame, decode_bytes};
+use std::collections::BTreeSet;
 use std::sync::{LazyLock, Mutex};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 
 struct Pending {
@@ -12,7 +14,11 @@ struct Pending {
     bytes: Vec<u8>,
 }
 
+type FetchChannel = (String, UnboundedSender<(u64, u32)>);
+
 static STOP: LazyLock<Mutex<Option<watch::Sender<()>>>> = LazyLock::new(|| Mutex::new(None));
+static FETCH_TX: LazyLock<Mutex<Option<FetchChannel>>> = LazyLock::new(|| Mutex::new(None));
+static IN_FLIGHT: LazyLock<Mutex<BTreeSet<u64>>> = LazyLock::new(|| Mutex::new(BTreeSet::new()));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StepAction {
@@ -33,6 +39,32 @@ pub(crate) fn open(agent_id: &str) {
 
 pub(crate) fn close() {
     *STOP.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *FETCH_TX.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+pub(crate) fn request_page(agent_id: &str, start: u64, limit: u32) {
+    {
+        let mut inflight = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        if !inflight.insert(start) {
+            return;
+        }
+    }
+    let tx = FETCH_TX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|(id, _)| id == agent_id)
+        .map(|(_, tx)| tx.clone());
+    if let Some(tx) = tx
+        && tx.send((start, limit)).is_ok()
+    {
+        return;
+    }
+    IN_FLIGHT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&start);
 }
 
 pub(crate) fn query_of(version: Option<&(String, u64)>) -> String {
@@ -61,7 +93,10 @@ async fn read(agent_id: String, mut stop: watch::Receiver<()>) {
 }
 
 async fn open_once(agent_id: &str, stop: &mut watch::Receiver<()>) -> StepAction {
+    IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let mut inbound = crate::network::read_events();
+    let (fetch_tx, mut fetch_rx) = unbounded_channel();
+    *FETCH_TX.lock().unwrap_or_else(|e| e.into_inner()) = Some((agent_id.to_string(), fetch_tx));
     let mut pending: Option<Pending> = None;
     let held = replica::version_of(agent_id);
     let query = query_of(held.as_ref());
@@ -78,6 +113,11 @@ async fn open_once(agent_id: &str, stop: &mut watch::Receiver<()>) -> StepAction
                     ended => return ended,
                 }
             }
+            Some((start, limit)) = fetch_rx.recv() => {
+                if let Ok(text) = serde_json::to_string(&SyncFrame::Fetch { start, limit }) {
+                    let _ = crate::network::emit(crate::channels::AGENT_EVENTS, None, text).await;
+                }
+            }
             _ = stop.changed() => return StepAction::Stop,
         }
     }
@@ -86,6 +126,7 @@ async fn open_once(agent_id: &str, stop: &mut watch::Receiver<()>) -> StepAction
 fn apply_frame(agent_id: &str, frame: SyncFrame, pending: &mut Option<Pending>) -> StepAction {
     match frame {
         SyncFrame::Snapshot { data } => {
+            IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner()).clear();
             if let Err(err) = replica::apply_snapshot(agent_id, data) {
                 *pending = None;
                 replica::failed(agent_id, err);
@@ -95,6 +136,25 @@ fn apply_frame(agent_id: &str, frame: SyncFrame, pending: &mut Option<Pending>) 
         }
         SyncFrame::Patch { patch } => {
             if let Err(err) = replica::apply_patch(agent_id, patch) {
+                *pending = None;
+                replica::failed(agent_id, err);
+                return StepAction::Resync;
+            }
+            StepAction::Continue
+        }
+        SyncFrame::Page { epoch, records } => {
+            {
+                let mut inflight = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+                if records.is_empty() {
+                    inflight.clear();
+                } else {
+                    let page = u64::from(FETCH_PAGE_SIZE);
+                    for (idx, _) in &records {
+                        inflight.remove(&((*idx as u64 / page) * page));
+                    }
+                }
+            }
+            if let Err(err) = replica::apply_page(agent_id, &epoch, records) {
                 *pending = None;
                 replica::failed(agent_id, err);
                 return StepAction::Resync;
@@ -127,7 +187,9 @@ fn apply_frame(agent_id: &str, frame: SyncFrame, pending: &mut Option<Pending>) 
                 StepAction::Stop
             }
         }
-        SyncFrame::Chunk { .. } | SyncFrame::Ack { .. } => StepAction::Continue,
+        SyncFrame::Fetch { .. } | SyncFrame::Chunk { .. } | SyncFrame::Ack { .. } => {
+            StepAction::Continue
+        }
     }
 }
 

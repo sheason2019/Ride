@@ -242,7 +242,7 @@ async fn ride_std_wasm_runs_full_workspace_ai_agent_and_tools_on_ride_kernel() {
         .join("agents")
         .join(&agent_id)
         .join("conversation")
-        .join("snapshot.json");
+        .join("conversation.db");
     let deadline = Instant::now() + Duration::from_secs(5);
     while !snapshot_file.is_file() {
         assert!(

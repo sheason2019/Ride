@@ -5,8 +5,10 @@
 pub(crate) mod channels;
 pub(crate) mod client;
 pub(crate) mod conversation;
+pub(crate) mod db;
 pub(crate) mod network;
 pub(crate) mod persist;
+pub(crate) mod project;
 pub(crate) mod recovery;
 pub(crate) mod server;
 pub(crate) mod store;

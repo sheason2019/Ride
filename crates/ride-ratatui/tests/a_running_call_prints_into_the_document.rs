@@ -51,7 +51,10 @@ async fn completions(
     // call answered: it is the place a call names.
     let machine = tool_results(&request)
         .iter()
-        .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
+        .filter_map(|raw| {
+            let body = raw.find('{').map_or(raw.as_str(), |at| &raw[at..]);
+            serde_json::from_str::<Value>(body).ok()
+        })
         .find(|value| value.get("machines").is_some())
         .and_then(|listed| {
             // The daemon's own machine is the one working from the process's

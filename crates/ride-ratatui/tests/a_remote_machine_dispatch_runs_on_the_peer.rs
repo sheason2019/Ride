@@ -87,7 +87,8 @@ async fn completions(
     let reply = {
         let mut seen = stub.seen.lock().expect("stub lock poisoned");
         for raw in &tools {
-            let Ok(value) = serde_json::from_str::<Value>(raw) else {
+            let body = raw.find('{').map_or(raw.as_str(), |at| &raw[at..]);
+            let Ok(value) = serde_json::from_str::<Value>(body) else {
                 continue;
             };
             if let Some(list) = value["machines"].as_array() {

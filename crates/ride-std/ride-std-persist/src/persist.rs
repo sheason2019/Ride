@@ -1,20 +1,15 @@
-//! Keeping a conversation where the next open finds it: `snapshot.json`
-//! written atomically via temp-file + rename, debounced during streaming.
+//! Debounced background SQLite flusher (`conversation.db`), state-only recovery
+//! probe, and clean `.db` backup/import helpers.
 
-use crate::conversation::ConversationData;
+use crate::conversation::ConversationStore;
+use crate::db::{DB_FILE, DbConn};
 use crate::network::sleep;
-use crate::types::Status;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
-pub const SNAPSHOT: &str = "snapshot.json";
-
-/// How long a change waits for the snapshot that carries it, and how far that
-/// wait may stretch: a daemon's snapshot is the conversation itself, a
-/// client's is a cache of one it can pull again, and the two are worth
-/// different latencies.
+/// How long a change waits before flushing dirty rows to `conversation.db`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PersistPolicy {
     pub window: Duration,
@@ -49,81 +44,36 @@ enum PersistMsg {
     Flush(tokio::sync::oneshot::Sender<()>),
 }
 
-/// Handle to one document's background snapshot writer. Dropping the last
-/// clone closes the channel and stops the writer loop.
+/// Handle to one document's background SQLite flusher. Dropping the last clone
+/// closes the channel and stops the writer loop.
 pub struct Persister {
     tx: UnboundedSender<PersistMsg>,
 }
 
-/// Where a conversation's snapshot lives: `conversation/snapshot.json` under
-/// the owner's directory.
+/// Where a conversation's database lives: `<home>/conversation/`.
 pub fn conversation_dir(home: &Path) -> PathBuf {
     home.join("conversation")
 }
 
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let staging = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
-    std::fs::write(&staging, bytes)?;
-    std::fs::rename(&staging, path)?;
-    Ok(())
-}
-
-pub fn write_snapshot_sync(
-    data: &Arc<Mutex<ConversationData>>,
-    dir: &Path,
-) -> Result<(), std::io::Error> {
-    let bytes = {
-        let guard = data.lock().unwrap_or_else(|e| e.into_inner());
-        serde_json::to_vec(&*guard)
-            .map_err(|err| std::io::Error::other(format!("conversation export: {err}")))?
-    };
-    write_atomic(&dir.join(SNAPSHOT), &bytes)
-}
-
-/// Reads the snapshot under `dir`, or returns a fresh empty document when none
-/// exists yet.
-pub fn read_data(dir: &Path) -> Result<ConversationData, String> {
-    match std::fs::read(dir.join(SNAPSHOT)) {
-        Ok(bytes) => {
-            let mut data: ConversationData = serde_json::from_slice(&bytes)
-                .map_err(|err| format!("conversation snapshot: {err}"))?;
-            data.ensure_invariants();
-            Ok(data)
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(ConversationData::new()),
-        Err(err) => Err(err.to_string()),
-    }
-}
-
-/// Reads and validates a snapshot file strictly (refuses missing or malformed files).
-pub fn read_snapshot(path: &Path) -> Result<ConversationData, String> {
-    let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
-    let mut data: ConversationData =
-        serde_json::from_slice(&bytes).map_err(|err| format!("conversation snapshot: {err}"))?;
-    data.ensure_invariants();
-    Ok(data)
+/// Full path to the per-agent or per-cache SQLite file (`conversation.db`).
+pub fn db_path(home: &Path) -> PathBuf {
+    conversation_dir(home).join(DB_FILE)
 }
 
 pub fn import_snapshot(home: &Path, source: &Path) -> Result<(), String> {
-    let data = read_snapshot(source)?;
-    let bytes = serde_json::to_vec(&data).map_err(|err| format!("conversation export: {err}"))?;
+    let src = DbConn::validate_source_db(source)?;
     let dir = conversation_dir(home);
-    write_atomic(&dir.join(SNAPSHOT), &bytes).map_err(|err| format!("{}: {err}", dir.display()))
+    std::fs::create_dir_all(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    src.backup_to(&db_path(home))
+        .map_err(|err| format!("{}: {err}", dir.display()))
 }
 
 pub fn needs_recovery_on_disk(home: &Path) -> bool {
-    let Ok(data) = read_data(&conversation_dir(home)) else {
-        return false;
-    };
-    data.state.as_ref().is_some_and(Status::is_busy)
+    DbConn::read_state_only(&db_path(home)).is_some_and(|status| status.is_busy())
 }
 
-pub fn start_persisting_with(
-    data: Arc<Mutex<ConversationData>>,
-    dir: PathBuf,
+pub(crate) fn start_persisting_with(
+    store: Arc<Mutex<ConversationStore>>,
     policy: PersistPolicy,
 ) -> Persister {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -182,14 +132,17 @@ pub fn start_persisting_with(
             if dirty {
                 dirty = false;
                 let started = Instant::now();
-                match write_snapshot_sync(&data, &dir) {
+                let flushed = {
+                    let mut guard = store.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.flush_dirty()
+                };
+                match flushed {
                     Ok(()) => {
                         spent = started.elapsed();
                         written = Some(Instant::now());
                     }
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
                     Err(err) => {
-                        eprintln!("warning: a conversation snapshot write failed: {err}");
+                        eprintln!("warning: a conversation sqlite write failed: {err}");
                         dirty = true;
                     }
                 }
@@ -225,7 +178,9 @@ impl Persister {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conversation::Conversation;
     use crate::ride::std_agent::events::StatusChangedEvent;
+    use crate::types::Status;
 
     fn temp_home(label: &str) -> PathBuf {
         let dir =
@@ -252,8 +207,8 @@ mod tests {
     #[test]
     fn a_file_that_is_not_a_conversation_is_refused() {
         let home = temp_home("bad");
-        let source = home.join("not_a_snapshot.json");
-        std::fs::write(&source, b"not-json").expect("source");
+        let source = home.join("not_a_snapshot.db");
+        std::fs::write(&source, b"not-sqlite").expect("source");
         let err = import_snapshot(&home, &source).expect_err("garbage must be refused");
         assert!(err.contains("conversation snapshot"), "{err}");
         let _ = std::fs::remove_dir_all(&home);
@@ -261,23 +216,31 @@ mod tests {
 
     #[test]
     fn a_snapshot_imports_whole_without_opening_a_conversation() {
-        let home = temp_home("import");
-        let source = home.join("source.json");
-        let mut data = ConversationData::new();
-        data.apply_event(
-            &crate::channels::AgentEvent::StatusChanged(StatusChangedEvent {
+        let src_home = temp_home("export-src");
+        let dst_home = temp_home("export-dst");
+        let conv = Conversation::open(&db_path(&src_home)).expect("open src");
+        conv.project(crate::channels::AgentEvent::StatusChanged(
+            StatusChangedEvent {
                 agent_id: "a".into(),
                 status: Status::Idle,
                 inbox_id: None,
-            }),
-            None,
-        );
-        std::fs::write(&source, serde_json::to_vec(&data).unwrap()).expect("source");
+            },
+        ));
+        let expected_epoch = conv.read(|d| {
+            d.flush_dirty().expect("flush");
+            d.meta.epoch.clone()
+        });
+        let source = src_home.join("export.db");
+        conv.backup_to(&source).expect("export backup");
+        drop(conv);
 
-        import_snapshot(&home, &source).expect("import succeeds");
-        let loaded = read_data(&conversation_dir(&home)).expect("reads back");
-        assert_eq!(loaded.state, Some(Status::Idle));
-        assert_eq!(loaded.epoch, data.epoch);
-        let _ = std::fs::remove_dir_all(&home);
+        import_snapshot(&dst_home, &source).expect("import succeeds");
+        let loaded = Conversation::open(&db_path(&dst_home)).expect("reads back");
+        loaded.read(|d| {
+            assert_eq!(d.meta.state, Some(Status::Idle));
+            assert_eq!(d.meta.epoch, expected_epoch);
+        });
+        let _ = std::fs::remove_dir_all(&src_home);
+        let _ = std::fs::remove_dir_all(&dst_home);
     }
 }

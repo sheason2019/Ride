@@ -6,7 +6,7 @@ mod replica;
 mod stream;
 
 use crate::channels::{ClientReply, ClientRequest, RowsReply, SnapshotReply};
-use crate::wire::Failure;
+use crate::wire::{FETCH_PAGE_SIZE, Failure};
 
 /// Ends active streams and flushes cached snapshots before module shutdown.
 pub(crate) async fn teardown() {
@@ -39,6 +39,10 @@ pub(crate) async fn handle(request: ClientRequest) -> Result<ClientReply, Failur
                     d.row_count() as u64,
                 )
             });
+            if entry.is_none() && req.index < row_count {
+                let start = (req.index / u64::from(FETCH_PAGE_SIZE)) * u64::from(FETCH_PAGE_SIZE);
+                stream::request_page(&req.agent_id, start, FETCH_PAGE_SIZE);
+            }
             Ok(ClientReply::Rows(RowsReply {
                 entry,
                 results,
@@ -51,8 +55,8 @@ pub(crate) async fn handle(request: ClientRequest) -> Result<ClientReply, Failur
             let (row_count, inbox, status, stamp) = held.conversation.read(|d| {
                 (
                     d.row_count() as u64,
-                    d.inbox.clone(),
-                    d.state.clone(),
+                    d.meta.inbox.clone(),
+                    d.meta.state.clone(),
                     d.live_stamp(),
                 )
             });

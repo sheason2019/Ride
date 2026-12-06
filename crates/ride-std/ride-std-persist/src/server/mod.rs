@@ -123,22 +123,18 @@ pub(crate) async fn ext_state(request: ExtStateRequest) -> Result<Option<String>
     match request {
         ExtStateRequest::Get(key) => {
             let held = ensure_open(&key.agent_id).await?;
-            Ok(held
-                .conversation
-                .read(|d| d.extensions.get(&key.namespace).map(|v| v.to_string())))
+            held.conversation
+                .read(|d| d.get_ext(&key.namespace))
+                .map_err(|err| Failure::new("io", err))
         }
         ExtStateRequest::Set(write) => {
             let value: serde_json::Value = serde_json::from_str(&write.value_json)
                 .map_err(|err| Failure::new("invalid_request", err.to_string()))?;
             let held = ensure_open(&write.agent_id).await?;
-            held.mutate_dirty(|data| {
-                if value.is_null() {
-                    data.extensions.remove(&write.namespace);
-                } else {
-                    data.extensions.insert(write.namespace, value);
-                }
-            });
-            held.flush().await;
+            let val = (!value.is_null()).then(|| value.to_string());
+            held.conversation
+                .read(|d| d.set_ext(&write.namespace, val.as_deref()))
+                .map_err(|err| Failure::new("io", err))?;
             Ok(None)
         }
     }
@@ -159,7 +155,7 @@ pub(crate) fn agent_home(agent_id: &str) -> Result<PathBuf, Failure> {
         return Ok(held.home.clone());
     }
     let home = PathBuf::from("/bundle/agents").join(agent_id);
-    if home.join("agent.json").exists() || home.join("conversation/snapshot.json").exists() {
+    if home.join("agent.json").exists() || crate::persist::db_path(&home).exists() {
         Ok(home)
     } else {
         Err(Failure::new(

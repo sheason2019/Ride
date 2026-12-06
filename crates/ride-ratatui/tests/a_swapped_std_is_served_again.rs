@@ -376,16 +376,29 @@ async fn a_swapped_std_serves_the_conversation_and_the_streams_again() {
         .await
         .expect("the swap succeeds: init reopened the workspace from disk");
 
-    // Teardown flushed what the conversation held: the snapshot on disk holds
+    // Teardown flushed what the conversation held: `conversation.db` on disk holds
     // the words the client wrote, without anyone asking for a save.
-    let snapshot = RidePaths::new(home.path())
+    let db_path = RidePaths::new(home.path())
         .bundle_sandbox("ride-std")
         .join("agents")
         .join(&id)
-        .join("conversation/snapshot.json");
+        .join("conversation/conversation.db");
     eventually("teardown flushed the conversation to disk", || {
-        std::fs::read_to_string(&snapshot)
-            .is_ok_and(|text| text.contains("written before the swap"))
+        let Ok(conn) = rusqlite::Connection::open_with_flags(
+            &db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ) else {
+            return false;
+        };
+        let Ok(mut stmt) = conn.prepare("SELECT payload FROM records") else {
+            return false;
+        };
+        stmt.query_map([], |row| row.get::<_, String>(0))
+            .ok()
+            .is_some_and(|rows| {
+                rows.flatten()
+                    .any(|p| p.contains("written before the swap"))
+            })
     })
     .await;
 
@@ -644,14 +657,24 @@ async fn a_turn_in_flight_finishes_before_the_old_instance_retires() {
     // through the new instance would open the agent there and mark the
     // abandoned run interrupted — the restart semantics — so the evidence
     // is the disk, not a read.)
-    let snapshot = RidePaths::new(home.path())
+    let db_path = RidePaths::new(home.path())
         .bundle_sandbox("ride-std")
         .join("agents")
         .join(&id)
-        .join("conversation/snapshot.json");
-    if let Ok(entries) = std::fs::read_to_string(&snapshot) {
+        .join("conversation/conversation.db");
+    let db_payloads = || -> Option<Vec<String>> {
+        let conn = rusqlite::Connection::open_with_flags(
+            &db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .ok()?;
+        let mut stmt = conn.prepare("SELECT payload FROM records").ok()?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0)).ok()?;
+        Some(rows.flatten().collect())
+    };
+    if let Some(entries) = db_payloads() {
         assert!(
-            !entries.contains("working done"),
+            !entries.iter().any(|p| p.contains("working done")),
             "the turn has not finished, so its answer cannot be on disk yet"
         );
     }
@@ -665,16 +688,16 @@ async fn a_turn_in_flight_finishes_before_the_old_instance_retires() {
     let deadline = tokio::time::Instant::now() + WITHIN;
     let mut last = String::new();
     loop {
-        let on_disk = std::fs::read_to_string(&snapshot).ok();
+        let on_disk = db_payloads();
         if let Some(entries) = &on_disk {
-            last = entries.clone();
+            last = entries.join("\n");
         }
-        if on_disk.is_some_and(|entries| entries.contains("working done")) {
+        if on_disk.is_some_and(|entries| entries.iter().any(|p| p.contains("working done"))) {
             break;
         }
         if tokio::time::Instant::now() >= deadline {
             panic!(
-                "the turn's answer never reached the disk: the old instance did not finish it;                  last entries: {last}"
+                "the turn's answer never reached the disk: the old instance did not finish it; last entries: {last}"
             );
         }
         tokio::time::sleep(Duration::from_millis(100)).await;

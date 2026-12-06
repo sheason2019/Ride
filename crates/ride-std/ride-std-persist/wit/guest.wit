@@ -10,6 +10,7 @@ world persist-guest {
     import ride:std-workspace/ext@0.1.0;
     import types;
     import ride:kernel/ride-network-host@0.1.0;
+    import ride:kernel/sqlite@0.1.0;
     import wasi:clocks/monotonic-clock@0.3.0;
 
     export ride:kernel/ride-network-guest@0.1.0;

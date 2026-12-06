@@ -45,7 +45,8 @@
         "dangerous": []
       },
       "emits": [
-        "ride:kernel/ride-network-host@0.1.0"
+        "ride:kernel/ride-network-host@0.1.0",
+        "ride:kernel/sqlite@0.1.0"
       ],
       "accepts": [
         "ride:kernel/ride-network-guest@0.1.0",
@@ -123,7 +124,8 @@
         "dangerous": []
       },
       "emits": [
-        "ride:kernel/ride-network-host@0.1.0"
+        "ride:kernel/ride-network-host@0.1.0",
+        "ride:kernel/sqlite@0.1.0"
       ],
       "accepts": [
         "ride:kernel/ride-network-guest@0.1.0",

@@ -78,10 +78,45 @@ interface ride-module-guest {
     teardown: async func() -> result<_, string>;
 }
 
+/// Sandboxed host-backed SQLite connections scoped strictly to the calling
+/// module's `/bundle` data directory. Requires no dangerous permissions.
+interface sqlite {
+    variant sql-value {
+        null,
+        integer(s64),
+        real(f64),
+        text(string),
+        blob(list<u8>),
+    }
+
+    record sql-row {
+        values: list<sql-value>,
+    }
+
+    record sql-result {
+        rows: list<sql-row>,
+        rows-affected: u64,
+    }
+
+    record sql-stmt {
+        sql: string,
+        params: list<sql-value>,
+    }
+
+    resource connection {
+        open: static func(path: string) -> result<connection, string>;
+        execute: func(sql: string, params: list<sql-value>) -> result<sql-result, string>;
+        execute-batch: func(sql: string) -> result<_, string>;
+        transaction: func(stmts: list<sql-stmt>) -> result<list<sql-result>, string>;
+        backup-to: func(dest-path: string) -> result<_, string>;
+    }
+}
+
 world kernel-module {
     import sys;
     import process;
     import ride-network-host;
+    import sqlite;
     export ride-network-guest;
     export ride-module-guest;
 }

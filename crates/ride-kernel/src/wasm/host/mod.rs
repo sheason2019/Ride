@@ -11,6 +11,7 @@ use super::*;
 
 mod actor;
 mod runtime;
+mod sqlite;
 mod stream;
 /// The `sys` interface's host side: what the guest learns about the machine
 /// and its connection. (`sys_env`, not `sys`: the bindgen module of that name
@@ -45,6 +46,7 @@ pub mod bindings {
         ],
         with: {
             "ride:kernel/ride-network-host.context": crate::wasm::NetworkContext,
+            "ride:kernel/sqlite.connection": crate::wasm::host::sqlite::HostSqliteConn,
         },
     });
 }

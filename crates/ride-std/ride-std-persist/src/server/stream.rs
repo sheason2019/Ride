@@ -5,11 +5,16 @@ use super::sessions;
 use crate::channels::AgentEvent;
 use crate::ride::std_provider::types::PromptDelta;
 use crate::store::HeldDoc;
-use crate::wire::{AckWindow, Failure, FrameChunks, STREAM_GONE, SyncFrame, UPDATE_WINDOW_BYTES};
+use crate::wire::{
+    AckWindow, Failure, FrameChunks, SNAPSHOT_WINDOW, STREAM_GONE, SyncFrame, UPDATE_WINDOW_BYTES,
+};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
+
+const MAX_FETCH_LIMIT: u32 = 500;
 
 struct Query {
     epoch: Option<String>,
@@ -39,44 +44,88 @@ fn parse_query(query: &str) -> Query {
     parsed
 }
 
-async fn send_frame(
-    peer: &str,
-    frame: &SyncFrame,
+struct StreamPeer {
+    peer: String,
     chunked: bool,
     acked_flow: bool,
-    inbound: &mut UnboundedReceiver<String>,
-    stop: &mut watch::Receiver<()>,
-) -> bool {
-    let Ok(bytes) = serde_json::to_vec(frame) else {
-        return false;
-    };
-    let mut chunks = FrameChunks::new(bytes, chunked);
-    let mut window = acked_flow.then(|| AckWindow::new(chunks.id(), UPDATE_WINDOW_BYTES));
-    while let Some((text, chunk_start)) = chunks.next_frame() {
-        if let (Some(win), Some(start)) = (window.as_mut(), chunk_start)
-            && !wait_window(inbound, stop, start, win).await
-        {
+    inbound: UnboundedReceiver<String>,
+    pending_fetches: VecDeque<(u64, u32)>,
+    stop: watch::Receiver<()>,
+}
+
+impl StreamPeer {
+    async fn send_frame(&mut self, frame: &SyncFrame, pace: bool) -> bool {
+        let Ok(bytes) = serde_json::to_vec(frame) else {
             return false;
+        };
+        let mut chunks = FrameChunks::new(bytes, pace && self.chunked);
+        let mut window =
+            (pace && self.acked_flow).then(|| AckWindow::new(chunks.id(), UPDATE_WINDOW_BYTES));
+        while let Some((text, chunk_start)) = chunks.next_frame() {
+            if let (Some(win), Some(start)) = (window.as_mut(), chunk_start)
+                && !self.wait_window(start, win).await
+            {
+                return false;
+            }
+            if !crate::network::emit(crate::channels::AGENT_EVENTS, Some(&self.peer), text).await {
+                return false;
+            }
         }
-        if !crate::network::emit(crate::channels::AGENT_EVENTS, Some(peer), text).await {
-            return false;
-        }
+        true
     }
-    true
+
+    async fn send_page(&mut self, held: &HeldDoc, start: u64, limit: u32) -> bool {
+        let capped = limit.min(MAX_FETCH_LIMIT) as usize;
+        let (epoch, records) = held.conversation.read(|d| d.fetch_page(start, capped));
+        self.send_frame(&SyncFrame::Page { epoch, records }, true)
+            .await
+    }
+
+    async fn flush_fetches(&mut self, held: &HeldDoc) -> bool {
+        while let Some((start, limit)) = self.pending_fetches.pop_front() {
+            if !self.send_page(held, start, limit).await {
+                return false;
+            }
+        }
+        true
+    }
+
+    async fn wait_window(&mut self, chunk_start: usize, window: &mut AckWindow) -> bool {
+        while !window.can_send(chunk_start) {
+            tokio::select! {
+                _ = self.stop.changed() => return false,
+                incoming = self.inbound.recv() => match incoming {
+                    Some(text) => match serde_json::from_str::<SyncFrame>(&text) {
+                        Ok(SyncFrame::Ack { id, offset }) => window.record_ack(id, offset),
+                        Ok(SyncFrame::Fetch { start, limit }) => {
+                            self.pending_fetches.push_back((start, limit));
+                        }
+                        _ => {}
+                    },
+                    None => return false,
+                }
+            }
+        }
+        true
+    }
 }
 
 fn build_catchup(held: &HeldDoc, epoch: &str, since_seq: u64) -> (String, u64, Option<SyncFrame>) {
     held.conversation.read(|data| {
         let frame = if epoch.is_empty() {
-            Some(SyncFrame::Snapshot { data: data.clone() })
+            Some(SyncFrame::Snapshot {
+                data: data.snapshot_window(SNAPSHOT_WINDOW),
+            })
         } else {
             match data.patch_since(epoch, since_seq) {
-                None => Some(SyncFrame::Snapshot { data: data.clone() }),
+                None => Some(SyncFrame::Snapshot {
+                    data: data.snapshot_window(SNAPSHOT_WINDOW),
+                }),
                 Some(None) => None,
                 Some(Some(patch)) => Some(SyncFrame::Patch { patch }),
             }
         };
-        (data.epoch.clone(), data.seq, frame)
+        (data.meta.epoch.clone(), data.meta.seq, frame)
     })
 }
 
@@ -118,110 +167,109 @@ fn push_coalesced(queue: &mut Vec<(u64, AgentEvent)>, seq: u64, ev: AgentEvent) 
     queue.push((seq, ev));
 }
 
+async fn drain_coalesced(
+    events: &mut tokio::sync::broadcast::Receiver<(u64, AgentEvent)>,
+    first_seq: u64,
+    first_ev: AgentEvent,
+    sent_seq: u64,
+    link: &mut StreamPeer,
+) -> Option<(Vec<(u64, AgentEvent)>, bool)> {
+    let coalesce = is_streaming(&first_ev);
+    let mut queue = vec![(first_seq, first_ev)];
+    if !coalesce {
+        return Some((queue, false));
+    }
+    tokio::select! {
+        _ = crate::network::sleep(sessions::PUSH_WINDOW) => {}
+        _ = link.stop.changed() => return None,
+    }
+    if link.inbound.is_closed() {
+        return None;
+    }
+    loop {
+        match events.try_recv() {
+            Ok((s, next)) if s > sent_seq => push_coalesced(&mut queue, s, next),
+            Ok(_) => {}
+            Err(TryRecvError::Lagged(_)) => return Some((queue, true)),
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return Some((queue, false)),
+        }
+    }
+}
+
 /// Serves one `agent-events` peer subscription until the peer closes, leaves,
 /// or a newer subscription replaces it.
 pub(crate) async fn serve(
     held: Arc<HeldDoc>,
     query: String,
     peer: String,
-    mut inbound: UnboundedReceiver<String>,
-    mut stop: watch::Receiver<()>,
+    inbound: UnboundedReceiver<String>,
+    stop: watch::Receiver<()>,
 ) {
     let opts = parse_query(&query);
     let mut events = held.conversation.subscribe();
+    let mut link = StreamPeer {
+        peer,
+        chunked: opts.chunked,
+        acked_flow: opts.acked_flow,
+        inbound,
+        pending_fetches: VecDeque::new(),
+        stop,
+    };
     let (mut epoch, mut sent_seq, initial) =
         build_catchup(&held, opts.epoch.as_deref().unwrap_or(""), opts.seq);
 
     if let Some(frame) = initial
-        && !send_frame(
-            &peer,
-            &frame,
-            opts.chunked,
-            opts.acked_flow,
-            &mut inbound,
-            &mut stop,
-        )
-        .await
+        && !link.send_frame(&frame, true).await
     {
         return;
     }
-    if !send_frame(
-        &peer,
-        &SyncFrame::Ready {
-            epoch: epoch.clone(),
-            seq: sent_seq,
-        },
-        false,
-        false,
-        &mut inbound,
-        &mut stop,
-    )
-    .await
-    {
+    let ready = SyncFrame::Ready {
+        epoch: epoch.clone(),
+        seq: sent_seq,
+    };
+    if !link.send_frame(&ready, false).await {
         return;
     }
 
     loop {
+        if !link.flush_fetches(&held).await {
+            return;
+        }
         tokio::select! {
             biased;
-            _ = stop.changed() => break,
-            incoming = inbound.recv() => {
-                if incoming.is_none() {
-                    break;
+            _ = link.stop.changed() => break,
+            incoming = link.inbound.recv() => match incoming {
+                Some(text) => {
+                    if let Ok(SyncFrame::Fetch { start, limit }) =
+                        serde_json::from_str::<SyncFrame>(&text)
+                        && !link.send_page(&held, start, limit).await
+                    {
+                        break;
+                    }
                 }
-            }
+                None => break,
+            },
             recv = events.recv() => match recv {
                 Ok((seq, ev)) => {
                     if seq <= sent_seq {
                         continue;
                     }
-                    let coalesce = is_streaming(&ev);
-                    let mut queue = vec![(seq, ev)];
-                    let mut lagged = false;
-                    if coalesce {
-                        tokio::select! {
-                            _ = crate::network::sleep(sessions::PUSH_WINDOW) => {}
-                            _ = stop.changed() => break,
-                        }
-                        if inbound.is_closed() {
-                            break;
-                        }
-                        loop {
-                            match events.try_recv() {
-                                Ok((s, next)) if s > sent_seq => {
-                                    push_coalesced(&mut queue, s, next);
-                                }
-                                Ok(_) => {}
-                                Err(TryRecvError::Lagged(_)) => {
-                                    lagged = true;
-                                    break;
-                                }
-                                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
-                            }
-                        }
-                    }
+                    let Some((queue, lagged)) =
+                        drain_coalesced(&mut events, seq, ev, sent_seq, &mut link).await
+                    else {
+                        break;
+                    };
                     if lagged {
                         let (new_epoch, new_seq, catchup) = build_catchup(&held, &epoch, sent_seq);
                         epoch = new_epoch;
                         sent_seq = new_seq;
-                        if let Some(frame) = catchup
-                            && !send_frame(&peer, &frame, opts.chunked, opts.acked_flow, &mut inbound, &mut stop).await
-                        {
+                        if let Some(frame) = catchup && !link.send_frame(&frame, true).await {
                             break;
                         }
                         continue;
                     }
                     for (s, event) in queue {
-                        if !send_frame(
-                            &peer,
-                            &SyncFrame::Event { seq: s, event },
-                            opts.chunked,
-                            opts.acked_flow,
-                            &mut inbound,
-                            &mut stop,
-                        )
-                        .await
-                        {
+                        if !link.send_frame(&SyncFrame::Event { seq: s, event }, true).await {
                             return;
                         }
                         sent_seq = s;
@@ -231,9 +279,7 @@ pub(crate) async fn serve(
                     let (new_epoch, new_seq, catchup) = build_catchup(&held, &epoch, sent_seq);
                     epoch = new_epoch;
                     sent_seq = new_seq;
-                    if let Some(frame) = catchup
-                        && !send_frame(&peer, &frame, opts.chunked, opts.acked_flow, &mut inbound, &mut stop).await
-                    {
+                    if let Some(frame) = catchup && !link.send_frame(&frame, true).await {
                         break;
                     }
                 }
@@ -241,30 +287,6 @@ pub(crate) async fn serve(
             }
         }
     }
-}
-
-async fn wait_window(
-    inbound: &mut UnboundedReceiver<String>,
-    stop: &mut watch::Receiver<()>,
-    chunk_start: usize,
-    window: &mut AckWindow,
-) -> bool {
-    while !window.can_send(chunk_start) {
-        tokio::select! {
-            _ = stop.changed() => return false,
-            incoming = inbound.recv() => match incoming {
-                Some(text) => {
-                    if let Ok(SyncFrame::Ack { id, offset }) =
-                        serde_json::from_str::<SyncFrame>(&text)
-                    {
-                        window.record_ack(id, offset);
-                    }
-                }
-                None => return false,
-            }
-        }
-    }
-    true
 }
 
 pub(crate) async fn goodbye(peer: &str) {

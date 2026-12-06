@@ -111,11 +111,9 @@ fn commands(dir: &Path) -> (Marks, String, String, String) {
     };
     let writes = |pid: &Path, marker: &Path, text: &str| {
         let (pid, marker) = (pid.display(), marker.display());
-        // The dispatched shell is sh on every platform. On Windows it is
-        // git-bash, whose `$$` is an MSYS2 pid the platform's process listing
-        // cannot see; read the Windows pid the shell itself holds instead.
+        // The dispatched shell is PowerShell on Windows and sh elsewhere.
         let pid_write = if cfg!(windows) {
-            format!("read wp < /proc/self/winpid; echo $wp > '{pid}'")
+            format!("$PID | Out-File -Encoding ascii -FilePath '{pid}'")
         } else {
             format!("echo $$ > '{pid}'")
         };
@@ -124,14 +122,14 @@ fn commands(dir: &Path) -> (Marks, String, String, String) {
     let long = format!(
         "{}; {}; sleep {LONG_SLEEP}",
         writes(&marks.worker_pid, &marks.worker_started, "started"),
-        "echo started",
+        "echo 'started'",
     );
     let noise_before = format!(
         "{}; {}; sleep {NOISE_SLEEP}",
         writes(&marks.noise_pid, &marks.noise_started, "before"),
-        "echo before ok",
+        "echo 'before ok'",
     );
-    let noise_after = "echo after ok".to_string();
+    let noise_after = "echo 'after ok'".to_string();
     (marks, long, noise_before, noise_after)
 }
 
@@ -179,7 +177,8 @@ async fn completions(
 /// command printed says which call it came from.
 fn route(stub: &Stub, seen: &mut Seen, mark: &str, tools: Vec<String>) -> Reply {
     for raw in &tools {
-        let Ok(value) = serde_json::from_str::<Value>(raw) else {
+        let body = raw.find('{').map_or(raw.as_str(), |at| &raw[at..]);
+        let Ok(value) = serde_json::from_str::<Value>(body) else {
             continue;
         };
         // The daemon's own machine is the one working from the process's
@@ -430,7 +429,8 @@ async fn wait_for(what: &str, mut until: impl FnMut() -> bool) {
 /// The outcome a dispatched `bash` call answered with, from the tool result
 /// the run quoted back: its exit code, whether it was cut, and its stdout.
 fn outcome(raw: &str) -> (i64, bool, String) {
-    let outcome: Value = serde_json::from_str(raw).expect("the bash answer is BashOutcome JSON");
+    let body = raw.find('{').map_or(raw, |at| &raw[at..]);
+    let outcome: Value = serde_json::from_str(body).expect("the bash answer is BashOutcome JSON");
     (
         outcome["exit_code"].as_i64().unwrap_or(-1),
         outcome["cut"].as_bool().unwrap_or(false),

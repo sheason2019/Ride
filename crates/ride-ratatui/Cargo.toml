@@ -38,6 +38,7 @@ tempfile = "3"
 
 # The engine's end-to-end suites under tests/: a real daemon and a real engine.
 base64 = "0.23"
+rusqlite = { workspace = true }
 sha2 = "0.11"
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }

@@ -2,13 +2,11 @@
 //! used by both daemon-side persistence and client-side cached replicas.
 
 use crate::channels::AgentEvent;
-use crate::conversation::{Conversation, ConversationData, PatchData};
-use crate::persist::{
-    PersistPolicy, Persister, SNAPSHOT, conversation_dir, read_data, start_persisting_with,
-    write_snapshot_sync,
-};
+use crate::conversation::{Conversation, ConversationStore};
+use crate::db::EXPORT_FILE;
+use crate::persist::{PersistPolicy, Persister, conversation_dir, db_path, start_persisting_with};
 use crate::types::RowMove;
-use crate::wire::Failure;
+use crate::wire::{Failure, PatchData, SnapshotData};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -25,9 +23,9 @@ impl HeldDoc {
         let dir = conversation_dir(&home);
         std::fs::create_dir_all(&dir)
             .map_err(|err| Failure::new("io", format!("{}: {err}", dir.display())))?;
-        let data = read_data(&dir).map_err(|err| Failure::new("corrupt", err))?;
-        let conversation = Conversation::new(data);
-        let persister = start_persisting_with(conversation.data_arc(), dir, policy);
+        let conversation =
+            Conversation::open(&db_path(&home)).map_err(|err| Failure::new("corrupt", err))?;
+        let persister = start_persisting_with(conversation.store_arc(), policy);
         Ok(Self {
             home,
             conversation,
@@ -53,7 +51,7 @@ impl HeldDoc {
         Some(mv)
     }
 
-    pub(crate) fn apply_snapshot(&self, snapshot: ConversationData) -> RowMove {
+    pub(crate) fn apply_snapshot(&self, snapshot: SnapshotData) -> RowMove {
         let mv = self.conversation.apply_snapshot(snapshot);
         self.mark(false);
         mv
@@ -65,7 +63,17 @@ impl HeldDoc {
         mv
     }
 
-    pub(crate) fn mutate_dirty<T>(&self, f: impl FnOnce(&mut ConversationData) -> T) -> T {
+    pub(crate) fn apply_page(
+        &self,
+        epoch: &str,
+        records: Vec<(usize, crate::types::Record)>,
+    ) -> Option<RowMove> {
+        let mv = self.conversation.apply_page(epoch, records)?;
+        self.mark(false);
+        Some(mv)
+    }
+
+    pub(crate) fn mutate_dirty<T>(&self, f: impl FnOnce(&mut ConversationStore) -> T) -> T {
         let out = self.conversation.mutate(f);
         self.mark(false);
         out
@@ -74,18 +82,21 @@ impl HeldDoc {
     pub(crate) async fn flush(&self) {
         if let Some(persister) = &self.persister {
             persister.persisted().await;
+        } else {
+            let _ = self.conversation.read(|d| d.flush_dirty());
         }
     }
 
     pub(crate) async fn write_snapshot_now(&self) -> Result<PathBuf, Failure> {
         self.flush().await;
         let dir = conversation_dir(&self.home);
-        let path = dir.join(SNAPSHOT);
-        if !path.exists() {
-            write_snapshot_sync(&self.conversation.data_arc(), &dir)
-                .map_err(|err| Failure::new("io", format!("{}: {err}", dir.display())))?;
-        }
-        Ok(path)
+        std::fs::create_dir_all(&dir)
+            .map_err(|err| Failure::new("io", format!("{}: {err}", dir.display())))?;
+        let export = dir.join(EXPORT_FILE);
+        self.conversation
+            .backup_to(&export)
+            .map_err(|err| Failure::new("io", format!("{}: {err}", export.display())))?;
+        Ok(export)
     }
 
     #[cfg(test)]

@@ -47,7 +47,10 @@ async fn completions(
         .flatten()
         .filter(|m| m["role"] == "tool")
         .filter_map(|m| m["content"].as_str())
-        .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
+        .filter_map(|raw| {
+            let body = raw.find('{').map_or(raw, |at| &raw[at..]);
+            serde_json::from_str::<Value>(body).ok()
+        })
         .find(|v| v.get("machines").is_some())
         .and_then(|listed| {
             listed["machines"]
@@ -220,7 +223,8 @@ async fn privileged_bundle_reads_host_cwd_even_when_pwd_matches() {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let ran_in_cwd = |text: &str| {
-        let stdout = match serde_json::from_str::<Value>(text) {
+        let body = text.find('{').map_or(text, |at| &text[at..]);
+        let stdout = match serde_json::from_str::<Value>(body) {
             Ok(value) => value["stdout"].as_str().unwrap_or("").to_string(),
             Err(_) => text.to_string(),
         };

@@ -2,10 +2,39 @@
 //! frames, bounded chunk slicing, and the sliding ACK window that paces it.
 
 use crate::channels::AgentEvent;
-use crate::conversation::{ConversationData, PatchData};
+use crate::types::{InboxEntry, Record, Spent, Status};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Number of trailing records included in a fresh `SyncFrame::Snapshot`.
+pub const SNAPSHOT_WINDOW: usize = 200;
+
+/// Default page size requested when scrolling into sparse historical gaps.
+pub const FETCH_PAGE_SIZE: u32 = 100;
+
+/// Windowed catch-up snapshot sent on initial open or after an `epoch` change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SnapshotData {
+    pub epoch: String,
+    pub seq: u64,
+    pub row_count: u64,
+    pub records: Vec<(usize, Record)>,
+    pub inbox: Vec<InboxEntry>,
+    pub state: Option<Status>,
+    pub spent: Spent,
+}
+
+/// Incremental catch-up delta sent when the subscriber shares the current `epoch`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PatchData {
+    pub epoch: String,
+    pub seq: u64,
+    pub len: usize,
+    pub records: Vec<(usize, Record)>,
+    pub inbox: Vec<InboxEntry>,
+    pub state: Option<Status>,
+}
 
 /// The stable code a goodbye on a replaced daemon carries: the conversation is
 /// intact on its disk, and its successor serves it.
@@ -23,7 +52,7 @@ pub const UPDATE_WINDOW_BYTES: usize = UPDATE_CHUNK_BYTES * 8;
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SyncFrame {
     Snapshot {
-        data: ConversationData,
+        data: SnapshotData,
     },
     Patch {
         patch: PatchData,
@@ -31,6 +60,14 @@ pub enum SyncFrame {
     Event {
         seq: u64,
         event: AgentEvent,
+    },
+    Fetch {
+        start: u64,
+        limit: u32,
+    },
+    Page {
+        epoch: String,
+        records: Vec<(usize, Record)>,
     },
     Chunk {
         id: u64,

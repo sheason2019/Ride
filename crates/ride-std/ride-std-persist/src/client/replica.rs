@@ -3,11 +3,10 @@
 
 use super::{cache, stream};
 use crate::channels::{AgentEvent, MovedEvent, PersistEvent, SyncFailedEvent};
-use crate::conversation::{ConversationData, PatchData};
 use crate::persist::PersistPolicy;
 use crate::store::{DocTable, HeldDoc};
-use crate::types::RowMove;
-use crate::wire::Failure;
+use crate::types::{Record, RowMove};
+use crate::wire::{Failure, PatchData, SnapshotData};
 use std::sync::{Arc, LazyLock, RwLock};
 
 static DOCS: LazyLock<DocTable> = LazyLock::new(DocTable::new);
@@ -56,10 +55,9 @@ pub(crate) async fn flush_all() {
 }
 
 pub(crate) fn version_of(agent_id: &str) -> Option<(String, u64)> {
-    of(agent_id)
-        .ok()?
-        .conversation
-        .read(|d| (d.seq > 0 && !d.epoch.is_empty()).then(|| (d.epoch.clone(), d.seq)))
+    of(agent_id).ok()?.conversation.read(|d| {
+        (d.meta.seq > 0 && !d.meta.epoch.is_empty()).then(|| (d.meta.epoch.clone(), d.meta.seq))
+    })
 }
 
 pub(crate) fn ensure(agent_id: &str) -> Result<Arc<HeldDoc>, Failure> {
@@ -73,7 +71,7 @@ pub(crate) fn ensure(agent_id: &str) -> Result<Arc<HeldDoc>, Failure> {
     Ok(DOCS.get_or_insert(agent_id, held))
 }
 
-pub(crate) fn apply_snapshot(agent_id: &str, snapshot: ConversationData) -> Result<(), Failure> {
+pub(crate) fn apply_snapshot(agent_id: &str, snapshot: SnapshotData) -> Result<(), Failure> {
     let held = ensure(agent_id)?;
     let mv = held.apply_snapshot(snapshot);
     announce_move(agent_id, &held, mv);
@@ -84,6 +82,18 @@ pub(crate) fn apply_patch(agent_id: &str, patch: PatchData) -> Result<(), Failur
     let held = ensure(agent_id)?;
     let mv = held.apply_patch(patch);
     announce_move(agent_id, &held, mv);
+    Ok(())
+}
+
+pub(crate) fn apply_page(
+    agent_id: &str,
+    epoch: &str,
+    records: Vec<(usize, Record)>,
+) -> Result<(), Failure> {
+    let held = ensure(agent_id)?;
+    if let Some(mv) = held.apply_page(epoch, records) {
+        announce_move(agent_id, &held, mv);
+    }
     Ok(())
 }
 
@@ -98,9 +108,9 @@ pub(crate) fn apply_event(agent_id: &str, seq: u64, event: &AgentEvent) -> Resul
 pub(crate) fn note_ready(agent_id: &str, epoch: String, seq: u64) {
     if let Ok(held) = of(agent_id) {
         held.conversation.mutate(|d| {
-            if d.epoch != epoch || d.seq < seq {
-                d.epoch = epoch;
-                d.seq = seq;
+            if d.meta.epoch != epoch || d.meta.seq < seq {
+                d.meta.epoch = epoch;
+                d.meta.seq = seq;
             }
         });
     }
@@ -187,14 +197,14 @@ mod tests {
     #[test]
     fn a_copy_with_no_base_names_no_version_to_the_daemon() {
         let agent_id = format!("empty-{}", Uuid::new_v4());
-        hold(&agent_id, Conversation::new(ConversationData::new()));
+        hold(&agent_id, Conversation::new_empty());
         assert_eq!(version_of(&agent_id), None);
     }
 
     #[test]
     fn a_copy_with_a_base_names_the_version_it_stands_at() {
         let agent_id = format!("based-{}", Uuid::new_v4());
-        let conv = Conversation::new(ConversationData::new());
+        let conv = Conversation::new_empty();
         conv.project(AgentEvent::StatusChanged(StatusChangedEvent {
             agent_id: agent_id.clone(),
             status: Status::Answering,

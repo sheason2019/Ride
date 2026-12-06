@@ -31,7 +31,7 @@ fn a_real_conversation() -> Option<PathBuf> {
         root.join("agents").join(&agent),
     ]
     .into_iter()
-    .find(|dir| dir.join("conversation").join("snapshot.json").exists())
+    .find(|dir| dir.join("conversation").join("conversation.db").exists())
 }
 
 /// The home a daemon serves, with that conversation in it: the agent's
