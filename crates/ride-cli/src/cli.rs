@@ -4,7 +4,12 @@ use std::path::PathBuf;
 
 /// Ride workspace client / daemon CLI
 #[derive(Debug, Parser)]
-#[command(name = "ride", version, long_about = None)]
+#[command(
+    name = "ride",
+    version = ride_kernel::BUILD_INFO.version,
+    long_version = ride_kernel::BUILD_VERSION_LONG,
+    long_about = None
+)]
 #[command(args_conflicts_with_subcommands = true)]
 pub struct Cli {
     #[command(subcommand)]

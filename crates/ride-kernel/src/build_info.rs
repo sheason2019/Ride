@@ -1,0 +1,52 @@
+//! Compile-time build provenance injected by `build.rs` and Cargo.
+
+use serde::Serialize;
+
+use crate::wasm::PROTOCOL_VERSION;
+
+/// Build provenance shared by the daemon, CLI, client, and GUI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct BuildInfo {
+    pub version: &'static str,
+    pub protocol: &'static str,
+    pub git_sha: &'static str,
+    pub build_time: &'static str,
+}
+
+/// Metadata embedded at build time for diagnostics and `--version`.
+pub const BUILD_INFO: BuildInfo = BuildInfo {
+    version: env!("CARGO_PKG_VERSION"),
+    protocol: PROTOCOL_VERSION,
+    git_sha: env!("RIDE_GIT_SHA"),
+    build_time: env!("RIDE_BUILD_TIME"),
+};
+
+/// Human-readable version line for `ride --version`.
+pub const BUILD_VERSION_LONG: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("RIDE_GIT_SHA"),
+    ", ",
+    env!("RIDE_BUILD_TIME"),
+    ", protocol 0.1.0)"
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_info_carries_v0_1_0_and_valid_utc_timestamp() {
+        assert_eq!(BUILD_INFO.version, "0.1.0");
+        assert_eq!(BUILD_INFO.protocol, PROTOCOL_VERSION);
+        assert!(BUILD_VERSION_LONG.contains(BUILD_INFO.protocol));
+        assert!(!BUILD_INFO.git_sha.is_empty());
+        assert_eq!(BUILD_INFO.build_time.len(), 20, "{}", BUILD_INFO.build_time);
+        assert!(BUILD_INFO.build_time.ends_with('Z'));
+        assert_eq!(&BUILD_INFO.build_time[4..5], "-");
+        assert_eq!(&BUILD_INFO.build_time[7..8], "-");
+        assert_eq!(&BUILD_INFO.build_time[10..11], "T");
+        assert_eq!(&BUILD_INFO.build_time[13..14], ":");
+        assert_eq!(&BUILD_INFO.build_time[16..17], ":");
+    }
+}

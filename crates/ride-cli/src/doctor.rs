@@ -156,6 +156,12 @@ async fn diagnose(client: &KernelHttpClient, paths: &RidePaths) -> Value {
         // The kernel's protocol and mounted modules, at the top level: a
         // caller that only wants the shape of the running kernel reads these.
         "protocol": version.as_ref().map(|version| version["protocol"].clone()),
+        "client": ride_kernel::BUILD_INFO,
+        "daemon": version.as_ref().map(|v| json!({
+            "version": v["version"],
+            "git_sha": v["git_sha"],
+            "build_time": v["build_time"],
+        })),
         "mounted": version.as_ref().map(|version| version["mounted"].clone()),
         "checks": checks.iter().map(Check::to_json).collect::<Vec<_>>(),
         // The one line a caller can print to a person without reading the rest.
@@ -175,7 +181,19 @@ async fn diagnose(client: &KernelHttpClient, paths: &RidePaths) -> Value {
 fn protocol_checks(version: &Value) -> Vec<Check> {
     let mut checks = Vec::new();
     match version["protocol"].as_str() {
-        Some(protocol) => checks.push(Check::ok("protocol", format!("kernel {protocol}"))),
+        Some(protocol) => {
+            let detail = match version["version"].as_str() {
+                Some(ver) => {
+                    let sha = version["git_sha"].as_str().unwrap_or("unknown");
+                    match version["build_time"].as_str() {
+                        Some(time) => format!("kernel {protocol} (v{ver} {sha}, built {time})"),
+                        None => format!("kernel {protocol} (v{ver} {sha})"),
+                    }
+                }
+                None => format!("kernel {protocol}"),
+            };
+            checks.push(Check::ok("protocol", detail));
+        }
         None => checks.push(Check::warn(
             "protocol",
             "the daemon did not say its protocol version",
@@ -341,13 +359,18 @@ mod tests {
     fn a_kernel_that_reports_its_protocol_and_modules_is_healthy() {
         let version = json!({
             "protocol": "0.1.0",
+            "version": "0.1.0",
+            "git_sha": "abc12345",
+            "build_time": "2026-12-06T00:00:00Z",
             "mounted": ["ride-std-workspace", "ride-std-client"],
             "bundles": [],
         });
+        let checks = protocol_checks(&version);
+        assert!(checks.iter().all(|check| check.level == Level::Ok));
         assert!(
-            protocol_checks(&version)
-                .iter()
-                .all(|check| check.level == Level::Ok)
+            checks[0].detail.contains("v0.1.0 abc12345"),
+            "{}",
+            checks[0].detail
         );
     }
 

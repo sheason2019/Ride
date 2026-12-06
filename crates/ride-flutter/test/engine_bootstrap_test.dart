@@ -84,6 +84,16 @@ void main() {
     );
     final commands = <Map<String, dynamic>>[];
     ride.commandStub = (command) async {
+      if (command['type'] == 'bundle_version') {
+        return {
+          'client': {
+            'version': '0.1.0',
+            'protocol': '0.1.0',
+            'git_sha': 'abc12345',
+            'build_time': '2026-12-06T00:00:00Z',
+          },
+        };
+      }
       commands.add(command);
       return {
         'report': {
@@ -101,6 +111,11 @@ void main() {
       _wrap(SingleChildScrollView(child: BundlesSection(ride: ride))),
     );
     await tester.pumpAndSettle();
+
+    expect(
+      find.text('Ride 0.1.0 (abc12345 · 2026-12-06T00:00:00Z)'),
+      findsOneWidget,
+    );
 
     await tester.tap(find.text('demo'));
     await tester.pumpAndSettle();

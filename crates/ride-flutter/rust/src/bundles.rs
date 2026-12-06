@@ -79,6 +79,14 @@ pub(crate) async fn run(client: &DaemonClient, kind: &str, cmd: &Value) -> Resul
             let report = client.bundles_upgrade(name, &approves(cmd)).await?;
             Ok(json!({ "report": report_json(&report) }).to_string())
         }
+        "bundle_version" => {
+            let daemon = client.version().await.ok();
+            Ok(json!({
+                "client": ride_kernel::BUILD_INFO,
+                "daemon": daemon,
+            })
+            .to_string())
+        }
         other => Err(Failure::invalid(format!("unknown bundle command {other}"))),
     }
 }

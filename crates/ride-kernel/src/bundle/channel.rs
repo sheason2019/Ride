@@ -179,6 +179,9 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
     match op {
         BundleOp::List => Ok(json!(loader.list_views()?)),
         BundleOp::Version => Ok(json!({
+            "version": crate::BUILD_INFO.version,
+            "git_sha": crate::BUILD_INFO.git_sha,
+            "build_time": crate::BUILD_INFO.build_time,
             "protocol": crate::wasm::PROTOCOL_VERSION,
             "mounted": bus.mounted_modules(),
             "bundles": loader.list_views()?,

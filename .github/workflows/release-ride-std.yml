@@ -43,8 +43,10 @@ jobs:
       - name: Package bundle zip and ride-release.json
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RIDE_GIT_SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
+          import datetime
           import hashlib
           import json
           import os
@@ -52,6 +54,8 @@ jobs:
           from pathlib import Path
 
           tag = os.environ["RELEASE_TAG"]
+          git_sha = os.environ["RIDE_GIT_SHA"][:8]
+          built_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
           manifest_path = Path("crates/ride-std/bundle.json")
           manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
           name = manifest["name"]
@@ -85,6 +89,8 @@ jobs:
           release_manifest = {
               "format": 1,
               "tag": tag,
+              "built_at": built_at,
+              "git_sha": git_sha,
               "bundles": [
                   {
                       "name": name,

@@ -35,6 +35,7 @@ class _BundlesSectionState extends State<BundlesSection> {
 
   String? _error;
   String? _notice;
+  String? _buildLine;
 
   /// Whether a zip is being uploaded and installed; the picker is disabled
   /// while it is, so one file is never sent twice.
@@ -46,11 +47,23 @@ class _BundlesSectionState extends State<BundlesSection> {
   void initState() {
     super.initState();
     if (!ride.bundlesReady) unawaited(_refresh());
+    unawaited(_loadVersion());
+  }
+
+  Future<void> _loadVersion() async {
+    try {
+      final info = await ride.send(const {'type': 'bundle_version'});
+      final line = _formatBuildLine(info);
+      if (mounted && line != null) setState(() => _buildLine = line);
+    } catch (_) {
+      // Optional build provenance banner; ignore if daemon or test stub omits it.
+    }
   }
 
   Future<void> _refresh() async {
     try {
       await ride.refreshBundles();
+      await _loadVersion();
     } catch (error) {
       if (mounted) setState(() => _error = errorText(context, error));
     }
@@ -223,6 +236,17 @@ class _BundlesSectionState extends State<BundlesSection> {
               ],
             ],
           ),
+        if (_buildLine != null) ...[
+          const SizedBox(height: 16),
+          Text(
+            _buildLine!,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontFamily: 'Consolas',
+              color: FluentTheme.of(context).resources.textFillColorSecondary,
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -452,6 +476,35 @@ class _BundlesSectionState extends State<BundlesSection> {
   static List<String> _names(dynamic raw) {
     if (raw is! List) return const [];
     return raw.whereType<String>().toList();
+  }
+
+  static String? _formatBuildLine(Map<String, dynamic> info) {
+    final clientRaw = info['client'];
+    if (clientRaw is! Map) return null;
+    final client = clientRaw.cast<String, dynamic>();
+    final ver = '${client['version'] ?? ''}'.trim();
+    if (ver.isEmpty) return null;
+    final sha = '${client['git_sha'] ?? ''}'.trim();
+    final time = '${client['build_time'] ?? ''}'.trim();
+    final buf = StringBuffer('Ride $ver');
+    if (sha.isNotEmpty || time.isNotEmpty) {
+      final parts = [
+        if (sha.isNotEmpty) sha,
+        if (time.isNotEmpty) time,
+      ].join(' · ');
+      buf.write(' ($parts)');
+    }
+    final daemonRaw = info['daemon'];
+    if (daemonRaw is Map) {
+      final daemon = daemonRaw.cast<String, dynamic>();
+      final dSha = '${daemon['git_sha'] ?? ''}'.trim();
+      final dVer = '${daemon['version'] ?? ''}'.trim();
+      if (dVer.isNotEmpty &&
+          (dVer != ver || (dSha.isNotEmpty && dSha != sha))) {
+        buf.write(' · daemon $dVer ($dSha)');
+      }
+    }
+    return buf.toString();
   }
 
   static String? _sourceText(AppLocalizations l10n, dynamic source) {
