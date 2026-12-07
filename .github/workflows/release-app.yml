@@ -37,6 +37,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Install Rust toolchain (wasm32-wasip2)
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -63,7 +68,7 @@ jobs:
           RIDE_BUILD_TIME: ${{ needs.meta.outputs.build_time }}
           RIDE_GIT_SHA: ${{ needs.meta.outputs.git_sha }}
         run: |
-          python3 scripts/package-ride-std.py \
+          node scripts/package-ride-std.mjs \
             --tag "$RELEASE_TAG" \
             --git-sha "$RIDE_GIT_SHA" \
             --built-at "$RIDE_BUILD_TIME"
@@ -193,7 +198,7 @@ jobs:
         env:
           RIDE_BUILD_TIME: ${{ needs.meta.outputs.build_time }}
           RIDE_GIT_SHA: ${{ needs.meta.outputs.git_sha }}
-        run: pnpm --dir ui exec tauri build --target ${{ matrix.target }}
+        run: node ./ui/node_modules/@tauri-apps/cli/tauri.js build --target ${{ matrix.target }}
 
       - name: Collect desktop installers
         shell: bash
@@ -241,17 +246,15 @@ jobs:
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
 
-      - name: Build frontend
-        run: |
-          pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
-          pnpm --dir crates/ride-tauri/ui --filter @ride/shell build
+      - name: Install frontend dependencies
+        run: pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
 
       - name: Build Android APK
         working-directory: crates/ride-tauri
         env:
           NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
-        run: pnpm --dir ui exec tauri android build --apk
+        run: node ./ui/node_modules/@tauri-apps/cli/tauri.js android build --apk
 
       - name: Collect Android APK
         run: |

@@ -2,7 +2,7 @@
 
 本文是构建的唯一权威指南。读者可能是第一次在本机构建的人，也可能是被派来构建的
 agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `cargo` / `pnpm` /
-`python3`（以及移动端需要的 Android SDK/NDK 或 Xcode），照抄即可。
+`node`（以及移动端需要的 Android SDK/NDK 或 Xcode），照抄即可。
 
 标「**实测**」的在构建机上真跑过并附耗时/字节数；标「**未实测**」的只经代码审查。
 
@@ -18,12 +18,11 @@ server 与 client 两个独立模块，共用一个 wasm）、各自哪个文件
        -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
        -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time --target wasm32-wasip2
         →  target/wasm32-wasip2/release/ride_std_*.wasm（11 个 wasm + bundle.json + ui/）
-           开发/测试不安装：运行 python3 scripts/package-ride-std.py --stage-only，RIDE_BUNDLE_DIR 指向它（§3）
+           开发/测试不安装：运行 node scripts/package-ride-std.mjs --stage-only，RIDE_BUNDLE_DIR 指向它（§3）
         ↓   把 bundle.json + 11 个 wasm + ui/ 安装到目标 home 的 bundles/ride-std/
 ② cargo build -p ride-cli          →  target/<profile>/ride      TUI / CLI
-   pnpm --dir crates/ride-tauri/ui --filter @ride/shell build
-   pnpm --dir crates/ride-tauri/ui exec tauri build              桌面端 GUI（dmg/AppImage/deb/msi）
-   pnpm --dir crates/ride-tauri/ui exec tauri android build      Android APK
+   (cd crates/ride-tauri && ./ui/node_modules/.bin/tauri build)             桌面端 GUI（dmg/AppImage/deb/msi）
+   (cd crates/ride-tauri && ./ui/node_modules/.bin/tauri android build)     Android APK
 ```
 
 `ride-kernel` 是**纯微内核**：没有 `build.rs`，不内嵌任何 wasm，也不知道
@@ -57,7 +56,7 @@ shell 首次启动时也会把打包好的 bundle 预置进去。
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
     -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time --target wasm32-wasip2
-python3 scripts/package-ride-std.py --stage-only
+node scripts/package-ride-std.mjs --stage-only
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 ```
 
@@ -68,9 +67,8 @@ export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 | 用途 | 依赖 | 检查 |
 |---|---|---|
 | 全部 | Rust + `wasm32-wasip2` target | `cargo --version`、`rustup target list --installed`（缺则 `rustup target add wasm32-wasip2`） |
-| 全部 | Python 3（打包 `ride-std` & 自检） | `python3 -V` / Windows `python --version` |
+| 全部 | Node.js 20+（打包 `ride-std`；桌面/移动端 GUI 另需 `pnpm` 9+） | `node -v`、`pnpm -v` |
 | 跑库的 wasm 单元测试（§4.1，可选） | `wasmtime` 命令行，与内核用的 wasmtime 同一版本（现为 50.0.1） | `wasmtime --version`；缺则从 wasmtime 的 GitHub release 取同版本的预编译包，放进 PATH |
-| 桌面/移动端 GUI | Node.js 20+、`pnpm` 9+ | `node -v`、`pnpm -v` |
 | Linux GUI 系统库 | WebKitGTK 4.1 & libappindicator | `pkg-config --modversion webkit2gtk-4.1` |
 | Android 打包 | JDK 17+（非 JRE）、Android SDK 35、NDK `27.3.13750724` | `javac -version`、`$ANDROID_HOME/ndk/27.3.13750724` |
 | iOS 打包 | macOS Xcode + `aarch64-apple-ios{,-sim}` target | `xcodebuild -version` |
@@ -89,43 +87,55 @@ export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
     -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time --target wasm32-wasip2
-python3 scripts/package-ride-std.py --stage-only
+node scripts/package-ride-std.mjs --stage-only
 
 # ② TUI（显式给目录：要跑的就是刚建的那十一个）
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 cargo build --release -p ride-cli
 #   → target/release/ride
 
-# ② 桌面 GUI（Tauri）
+# ② 桌面 GUI（Tauri，自动触发 beforeBuildCommand 构建 @ride/shell）
 pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
-pnpm --dir crates/ride-tauri/ui --filter @ride/shell build
-(cd crates/ride-tauri && pnpm --dir ui exec tauri build)
+(cd crates/ride-tauri && ./ui/node_modules/.bin/tauri build)
 #   → target/release/bundle/{appimage,deb}/
 
 # ② Android APK（Tauri Android）
 export JAVA_HOME=$HOME/jdk-21.0.13+9     # 指向 JDK，不是 JRE
 export ANDROID_HOME=$HOME/android-sdk
 export NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724
-(cd crates/ride-tauri && pnpm --dir ui exec tauri android build --apk)
+export ANDROID_NDK_HOME=$NDK_HOME
+(cd crates/ride-tauri && ./ui/node_modules/.bin/tauri android build --apk)
 #   → crates/ride-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
 ```
 
-### 3.2 macOS（TUI / Tauri Desktop / iOS）
+### 3.2 macOS（TUI / Tauri Desktop / iOS / Android）
 
 ```bash
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
     -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time --target wasm32-wasip2
-python3 scripts/package-ride-std.py --stage-only
+node scripts/package-ride-std.mjs --stage-only
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 cargo build --release -p ride-cli
 
-# Tauri 桌面端 & iOS 校验
+# Tauri 桌面端（开发热更新 / 打包；也可从仓库根目录运行 `pnpm --dir crates/ride-tauri/ui tauri dev|build`）
 pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
-pnpm --dir crates/ride-tauri/ui --filter @ride/shell build
-(cd crates/ride-tauri && pnpm --dir ui exec tauri build)
+(cd crates/ride-tauri && ./ui/node_modules/.bin/tauri dev)
+(cd crates/ride-tauri && ./ui/node_modules/.bin/tauri build)
+
+# iOS（首次需生成 gen/apple Xcode 工程）与 Rust 交叉编译校验
+(cd crates/ride-tauri && ./ui/node_modules/.bin/tauri ios init --skip-targets-install)
+(cd crates/ride-tauri && ./ui/node_modules/.bin/tauri ios dev)
+(cd crates/ride-tauri && ./ui/node_modules/.bin/tauri ios build)
 cargo check -p ride-tauri --target aarch64-apple-ios-sim
 cargo check -p ride-tauri --target aarch64-apple-ios
+
+# Android（macOS 本机 JDK 与 NDK 示例）
+export JAVA_HOME=$(dirname $(dirname $(readlink -f $(which javac))))
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+export NDK_HOME="$ANDROID_HOME/ndk/27.3.13750724"
+export ANDROID_NDK_HOME="$NDK_HOME"
+(cd crates/ride-tauri && ./ui/node_modules/.bin/tauri android build --apk)
 ```
 
 macOS 特有陷阱（**均实测**）：
@@ -135,7 +145,7 @@ macOS 特有陷阱（**均实测**）：
 | 没有 `setsid` | `setsid: command not found`（exit 127） | 用 `nohup cmd &`，别照抄 Linux 后台写法 |
 | BSD `touch` 不认 ISO 时间 | `touch -d "2020-01-01" f` → `out of range or illegal time specification` | 用 `touch -t 20200101` |
 | `stat` 参数不同 | `stat -c %y` → `illegal option -- c` | macOS 用 `stat -f "%Sm"`（BSD 格式） |
-| `sha256sum` 不能假定存在 | 别的 macOS 未必有 | 用 `shasum -a 256`，或直接用 §4 的 Python；别写 `sha256sum` |
+| `sha256sum` 不能假定存在 | 别的 macOS 未必有 | 用 `shasum -a 256`，或直接用 `node`；别写 `sha256sum` |
 | `/usr/libexec/java_home` 找不到 JDK | `Unable to locate a Java Runtime`，但 `javac` 在 Homebrew 里 | 优先 `which javac`；`export JAVA_HOME=$(dirname $(dirname $(which javac)))` |
 
 ### 3.3 Windows（TUI / Tauri Desktop；PowerShell）
@@ -150,17 +160,16 @@ macOS 特有陷阱（**均实测**）：
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider `
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist `
     -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time --target wasm32-wasip2
-python scripts/package-ride-std.py --stage-only
+node scripts/package-ride-std.mjs --stage-only
 
 # ② TUI（产物名是 ride.exe）
 $env:RIDE_BUNDLE_DIR = "$PWD\target\wasm32-wasip2\release"
 cargo build --release -p ride-cli
 #   → target\release\ride.exe
 
-# ② Tauri 桌面端
+# ② Tauri 桌面端（自动触发 beforeBuildCommand 构建 @ride/shell）
 pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
-pnpm --dir crates/ride-tauri/ui --filter @ride/shell build
-Push-Location crates/ride-tauri; pnpm --dir ui exec tauri build; Pop-Location
+Push-Location crates/ride-tauri; node .\ui\node_modules\@tauri-apps\cli\tauri.js build; Pop-Location
 
 # 可选：装到 cargo 的 bin
 Copy-Item target\release\ride.exe "$env:USERPROFILE\.cargo\bin\ride.exe" -Force
@@ -175,7 +184,7 @@ Copy-Item target\release\ride.exe "$env:USERPROFILE\.cargo\bin\ride.exe" -Force
 | `link.exe not found` | 缺 MSVC 工具链：装 Visual Studio Build Tools 的「C++ 生成工具」 |
 | 路径分隔符 | `RIDE_BUNDLE_DIR` 给 `\` 或 `/` 都能被运行时定位器接受 |
 | 长路径 | 仓库过深时报路径超长：开注册表 `LongPathsEnabled` |
-| Android 打包 | `$env:JAVA_HOME="C:\Program Files\Android\Android Studio\jbr"`、`$env:ANDROID_HOME="$env:LOCALAPPDATA\Android\Sdk"`，运行 `pnpm --dir ui exec tauri android build --apk` |
+| Android 打包 | `$env:JAVA_HOME="C:\Program Files\Android\Android Studio\jbr"`、`$env:ANDROID_HOME="$env:LOCALAPPDATA\Android\Sdk"`，在 `crates\ride-tauri` 下运行 `node .\ui\node_modules\@tauri-apps\cli\tauri.js android build --apk` |
 
 ---
 
@@ -185,11 +194,11 @@ Copy-Item target\release\ride.exe "$env:USERPROFILE\.cargo\bin\ride.exe" -Force
 `bundles/ride-std/`：
 
 - **开发/CLI/TUI**：`ride bundle install <zip>` 安装；或导出 `RIDE_BUNDLE_DIR` 直接指向
-  `target/wasm32-wasip2/release`（需已运行 `python3 scripts/package-ride-std.py --stage-only`）。
+  `target/wasm32-wasip2/release`（需已运行 `node scripts/package-ride-std.mjs --stage-only`）。
 - **Tauri GUI（桌面/手机）**：首次启动在引导页（`EngineBootstrapScreen`）或通过内置的
   `sync_bundles` / `bundle_install_url` 安装与同步 `ride-std`（含 `ride-std-persona` 等模块的
   `ui/` 资源，内容寻址缓存至客户端 UI 缓存目录并用 `ride-mod://` 提供）。发布包由
-  `python3 scripts/package-ride-std.py` 打包为 `dist/ride-std-<tag>.zip` 供远端/本地安装。
+  `node scripts/package-ride-std.mjs` 打包为 `dist/ride-std-<tag>.zip` 供远端/本地安装。
 
 ## 4. 验证 bundle 安装（唯一不能跳过的一步）
 

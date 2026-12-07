@@ -20,6 +20,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Install Rust toolchain (wasm32-wasip2)
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -45,7 +50,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           RIDE_GIT_SHA: ${{ github.sha }}
         run: |
-          python3 scripts/package-ride-std.py \
+          node scripts/package-ride-std.mjs \
             --tag "$RELEASE_TAG" \
             --git-sha "$RIDE_GIT_SHA"
 

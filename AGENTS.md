@@ -54,7 +54,7 @@
   只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。门禁在本仓库实测过**零误拦**（干净树 exit 0，热缓存约 5 秒），所以「它挡了我」不是跳过它的理由，是修代码的理由。
 - **内核不含引擎，bundle 全走磁盘**：仓库里没有 `build.rs`，`ride-kernel` 零内嵌 wasm；它启动时从
   `<home>/bundles/<name>/code/` 扫描并挂载已启用的 bundle。构建 11 个 `ride-std` wasm 用
-  `cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time --target wasm32-wasip2`，并运行 `python3 scripts/package-ride-std.py --stage-only` 同步 `bundle.json` 与扩展模块 UI；
+  `cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time --target wasm32-wasip2`，并运行 `node scripts/package-ride-std.mjs --stage-only` 同步 `bundle.json` 与扩展模块 UI；
   开发和集成测试用 `RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release` 指向那个输出目录（见 `BUILD.md` §1）；
   没有这个变量时只加载 home 里安装的 bundle，不回退到 `target/`。
   发布时先把 `bundle.json` + 11 个 wasm + `ui/` 安装到目标 home 的 `bundles/ride-std/`，再构建原生程序。
