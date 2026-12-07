@@ -60,76 +60,56 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
         const delta = e.deltaY < 0 ? 0.15 : -0.15;
         setScale((s) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, Number((s + delta).toFixed(2)))));
       }}
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 120,
-        background: 'rgb(0 0 0 / 0.82)',
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: '24px',
-      }}
+      className="fixed inset-0 z-120 flex flex-col items-center justify-center bg-black/80 p-6 backdrop-blur-md"
     >
+      <img
+        src={image.src}
+        alt={image.alt || t('preview')}
+        onClick={(e) => e.stopPropagation()}
+        className="max-h-[82vh] max-w-[90vw] rounded-2xl object-contain shadow-2xl transition-transform duration-150 ease-out"
+        style={{ transform: `scale(${scale})` }}
+      />
+
       <div
         onClick={(e) => e.stopPropagation()}
-        style={{
-          position: 'fixed',
-          top: 'calc(16px + var(--inset-top, 0px))',
-          right: 'calc(16px + var(--inset-right, 0px))',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '6px',
-          padding: '6px 10px',
-          borderRadius: 'var(--md-sys-shape-corner-full)',
-          background: 'var(--md-sys-color-surface-container-high)',
-          color: 'var(--md-sys-color-on-surface)',
-          boxShadow: 'var(--md-sys-elevation-level3)',
-        }}
+        className="glass-elevated fixed bottom-[calc(20px+var(--inset-bottom,0px))] left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full px-2.5 py-1.5 text-foreground"
       >
         <IconButton
           label={t('zoomOut')}
           data-testid="lightbox-zoom-out"
           onClick={() => setScale((s) => Math.max(MIN_SCALE, Number((s - 0.25).toFixed(2))))}
+          className="size-8 rounded-full"
         >
-          <ZoomOut size={18} />
+          <ZoomOut size={16} />
         </IconButton>
-        <span style={{ fontSize: '12px', minWidth: '42px', textAlign: 'center' }}>
+        <span className="min-w-11 text-center text-xs font-medium tabular-nums">
           {Math.round(scale * 100)}%
         </span>
         <IconButton
           label={t('zoomIn')}
           data-testid="lightbox-zoom-in"
           onClick={() => setScale((s) => Math.min(MAX_SCALE, Number((s + 0.25).toFixed(2))))}
+          className="size-8 rounded-full"
         >
-          <ZoomIn size={18} />
+          <ZoomIn size={16} />
         </IconButton>
         <IconButton
           label={t('resetZoom')}
           data-testid="lightbox-zoom-reset"
           onClick={() => setScale(1)}
+          className="size-8 rounded-full"
         >
-          <RotateCcw size={16} />
+          <RotateCcw size={15} />
         </IconButton>
-        <IconButton label={t('close')} data-testid="lightbox-close" onClick={onClose}>
-          <X size={18} />
+        <IconButton
+          label={t('close')}
+          data-testid="lightbox-close"
+          onClick={onClose}
+          className="size-8 rounded-full"
+        >
+          <X size={16} />
         </IconButton>
       </div>
-
-      <img
-        src={image.src}
-        alt={image.alt || t('preview')}
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          maxWidth: '90vw',
-          maxHeight: '85vh',
-          objectFit: 'contain',
-          borderRadius: '12px',
-          transform: `scale(${scale})`,
-          transition: 'transform 120ms ease-out',
-        }}
-      />
     </div>
   );
 }

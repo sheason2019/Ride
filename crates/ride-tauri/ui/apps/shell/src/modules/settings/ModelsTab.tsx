@@ -8,7 +8,13 @@ import {
   Dialog,
   IconButton,
   ProgressRing,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   TextField,
+  Textarea,
   useToast,
 } from '@ride/ui';
 import type { ConfigDocument, ConfigModelSpec, ConfigProviderSpec } from '@ride/sdk';
@@ -103,7 +109,11 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<string[]>([]);
-  const [apiTypes, setApiTypes] = useState<string[]>(['anthropic', 'openai-responses', 'openai-completions']);
+  const [apiTypes, setApiTypes] = useState<string[]>([
+    'anthropic',
+    'openai-responses',
+    'openai-completions',
+  ]);
   const [defaultApiType, setDefaultApiType] = useState('anthropic');
   const [effortChoices, setEffortChoices] = useState<string[]>(['low', 'medium', 'high']);
   const [rawDoc, setRawDoc] = useState<ConfigDocument>({});
@@ -121,7 +131,12 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
     setError(null);
     try {
       const [meta, cfg] = await Promise.all([
-        bridge.meta?.() ?? Promise.resolve({ efforts: ['low', 'medium', 'high'], api_types: ['anthropic', 'openai-responses'], default_api_type: 'anthropic' }),
+        bridge.meta?.() ??
+          Promise.resolve({
+            efforts: ['low', 'medium', 'high'],
+            api_types: ['anthropic', 'openai-responses'],
+            default_api_type: 'anthropic',
+          }),
         bridge.getConfig?.() ?? Promise.resolve({}),
       ]);
       setApiTypes(meta.api_types);
@@ -130,7 +145,8 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
       const doc = (cfg as ConfigDocument) ?? {};
       setRawDoc(doc);
       setProviders(toDrafts(doc, meta.default_api_type));
-      const foundIssues = await bridge.configIssues?.(JSON.stringify(doc)).catch(() => []) ?? [];
+      const foundIssues =
+        (await bridge.configIssues?.(JSON.stringify(doc)).catch(() => [])) ?? [];
       setIssues(foundIssues);
     } catch (err) {
       setError(t('loadFailed', { error: err instanceof Error ? err.message : String(err) }));
@@ -180,7 +196,8 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
     setError(null);
     try {
       const nextDoc = buildConfigPayload();
-      const foundIssues = await bridge.configIssues?.(JSON.stringify(nextDoc)).catch(() => []) ?? [];
+      const foundIssues =
+        (await bridge.configIssues?.(JSON.stringify(nextDoc)).catch(() => [])) ?? [];
       setIssues(foundIssues);
       if (foundIssues.length > 0) {
         setError(foundIssues.join('; '));
@@ -212,7 +229,10 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
       }
       await load();
     } catch (err) {
-      showToast(t('reloadFailed', { error: err instanceof Error ? err.message : String(err) }), 'error');
+      showToast(
+        t('reloadFailed', { error: err instanceof Error ? err.message : String(err) }),
+        'error',
+      );
     }
   };
 
@@ -233,7 +253,7 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
       setImportIssues([]);
       return;
     }
-    const found = await bridge.configIssues?.(raw).catch((e) => [String(e)]) ?? [];
+    const found = (await bridge.configIssues?.(raw).catch((e) => [String(e)])) ?? [];
     setImportIssues(found);
   };
 
@@ -251,34 +271,40 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
 
   if (loading) {
     return (
-      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '16px' }}>
-        <ProgressRing size={20} />
+      <div className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
+        <ProgressRing size={18} />
         <span>{t('loadingModelConfig')}</span>
       </div>
     );
   }
 
   return (
-    <div data-testid="settings-models-tab" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+    <div data-testid="settings-models-tab" className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <div style={{ fontSize: 'var(--md-sys-typescale-title-medium-size)', fontWeight: 500 }}>
-            {t('models')}
-          </div>
-          <div style={{ fontSize: '13px', color: 'var(--md-sys-color-on-surface-variant)' }}>
-            {t('modelsDescription')}
-          </div>
+          <div className="text-sm font-semibold text-foreground">{t('models')}</div>
+          <div className="text-xs text-muted-foreground">{t('modelsDescription')}</div>
         </div>
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          <Button variant="outlined" size="xs" onClick={() => void handleExport()} data-testid="export-settings-btn">
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="glass"
+            size="xs"
+            onClick={() => void handleExport()}
+            data-testid="export-settings-btn"
+          >
             <Download size={14} />
             <span>{t('settingsExport')}</span>
           </Button>
-          <Button variant="outlined" size="xs" onClick={() => setImportOpen(true)} data-testid="import-settings-btn">
+          <Button
+            variant="glass"
+            size="xs"
+            onClick={() => setImportOpen(true)}
+            data-testid="import-settings-btn"
+          >
             <Upload size={14} />
             <span>{t('settingsImport')}</span>
           </Button>
-          <Button variant="outlined" size="xs" onClick={() => void handleReload()}>
+          <Button variant="glass" size="xs" onClick={() => void handleReload()}>
             <RefreshCw size={14} />
             <span>{t('bundlesRefresh')}</span>
           </Button>
@@ -318,39 +344,44 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
       </div>
 
       {error && (
-        <Card variant="outlined" style={{ borderColor: 'var(--md-sys-color-error)', color: 'var(--md-sys-color-error)' }}>
+        <Card variant="outline" className="border-destructive/40 bg-destructive/10 text-sm text-destructive">
           {error}
         </Card>
       )}
       {issues.length > 0 && (
-        <Card variant="outlined" data-testid="config-issues-card">
-          <div style={{ fontWeight: 500, color: 'var(--md-sys-color-error)', marginBottom: '4px' }}>
-            Config issues
-          </div>
+        <Card variant="outline" data-testid="config-issues-card" className="border-destructive/40">
+          <div className="mb-1 text-sm font-medium text-destructive">Config issues</div>
           {issues.map((issue, idx) => (
-            <div key={idx} style={{ fontSize: '13px' }}>{issue}</div>
+            <div key={idx} className="text-xs text-foreground/85">
+              {issue}
+            </div>
           ))}
         </Card>
       )}
 
       {providers.length === 0 ? (
-        <Card variant="filled">{t('noProviders')}</Card>
+        <Card variant="glass" className="text-sm text-muted-foreground">
+          {t('noProviders')}
+        </Card>
       ) : (
         providers.map((provider, pIdx) => {
           const revealed = Boolean(revealedKeys[provider.idKey]);
           return (
-            <Card key={provider.idKey} variant="filled" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                <span style={{ fontWeight: 500 }}>{provider.name || t('untitledProvider')}</span>
+            <Card key={provider.idKey} variant="glass" className="flex flex-col gap-3 p-5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-semibold text-foreground">
+                  {provider.name || t('untitledProvider')}
+                </span>
                 <IconButton
                   label={t('deleteProvider')}
                   onClick={() => setProviders((prev) => prev.filter((_, i) => i !== pIdx))}
+                  className="size-8 rounded-lg hover:bg-destructive/12 hover:text-destructive"
                 >
-                  <Trash2 size={16} />
+                  <Trash2 size={15} />
                 </IconButton>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <TextField
                   label={t('providerName')}
                   placeholder={t('providerNameHint')}
@@ -361,49 +392,51 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
                     )
                   }
                 />
-                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12px' }}>
-                  <span>{t('protocol')}</span>
-                  <select
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-xs font-medium text-foreground/85">{t('protocol')}</span>
+                  <Select
                     value={provider.apiType}
-                    onChange={(e) =>
+                    onValueChange={(val) => {
+                      if (!val) return;
                       setProviders((prev) =>
-                        prev.map((item, i) => (i === pIdx ? { ...item, apiType: e.target.value } : item)),
-                      )
-                    }
-                    style={{
-                      height: '44px',
-                      borderRadius: '12px',
-                      paddingInline: '12px',
-                      border: '1px solid var(--md-sys-color-outline)',
-                      background: 'var(--md-sys-color-surface)',
-                      color: 'var(--md-sys-color-on-surface)',
+                        prev.map((item, i) => (i === pIdx ? { ...item, apiType: val } : item)),
+                      );
                     }}
                   >
-                    {apiTypes.map((type) => (
-                      <option key={type} value={type}>
-                        {type}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    <SelectTrigger aria-label={t('protocol')} className="h-10">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {apiTypes.map((type) => (
+                        <SelectItem key={type} value={type}>
+                          {type}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
                 <TextField
                   label={t('baseUrl')}
                   value={provider.baseUrl}
                   onChange={(e) =>
                     setProviders((prev) =>
-                      prev.map((item, i) => (i === pIdx ? { ...item, baseUrl: e.target.value } : item)),
+                      prev.map((item, i) =>
+                        i === pIdx ? { ...item, baseUrl: e.target.value } : item,
+                      ),
                     )
                   }
                 />
-                <div style={{ display: 'flex', alignItems: 'flex-end', gap: '4px' }}>
+                <div className="flex items-end gap-1.5">
                   <TextField
                     label={t('apiKey')}
                     type={revealed ? 'text' : 'password'}
                     value={provider.apiKey}
-                    style={{ flex: 1 }}
+                    containerClassName="flex-1"
                     onChange={(e) =>
                       setProviders((prev) =>
-                        prev.map((item, i) => (i === pIdx ? { ...item, apiKey: e.target.value } : item)),
+                        prev.map((item, i) =>
+                          i === pIdx ? { ...item, apiKey: e.target.value } : item,
+                        ),
                       )
                     }
                   />
@@ -412,18 +445,19 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
                     onClick={() =>
                       setRevealedKeys((prev) => ({ ...prev, [provider.idKey]: !revealed }))
                     }
+                    className="size-10 rounded-xl"
                   >
                     {revealed ? <EyeOff size={16} /> : <Eye size={16} />}
                   </IconButton>
                 </div>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '4px' }}>
-                <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--md-sys-color-on-surface-variant)' }}>
+              <div className="mt-1 flex items-center justify-between">
+                <span className="text-xs font-semibold text-muted-foreground">
                   {t('modelsCount', { count: provider.models.length })}
                 </span>
                 <Button
-                  variant="text"
+                  variant="ghost"
                   size="xs"
                   onClick={() =>
                     setProviders((prev) =>
@@ -456,16 +490,9 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
               {provider.models.map((m, mIdx) => (
                 <div
                   key={m.idKey}
-                  style={{
-                    padding: '10px 12px',
-                    borderRadius: '12px',
-                    background: 'var(--md-sys-color-surface-container-low)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '8px',
-                  }}
+                  className="glass-subtle flex flex-col gap-2.5 rounded-xl p-3"
                 >
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '8px', alignItems: 'end' }}>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-4 sm:items-end">
                     <TextField
                       label={t('modelName')}
                       placeholder={t('modelNameHint')}
@@ -515,7 +542,9 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
                               ? {
                                   ...pItem,
                                   models: pItem.models.map((mItem, mi) =>
-                                    mi === mIdx ? { ...mItem, contextLength: e.target.value } : mItem,
+                                    mi === mIdx
+                                      ? { ...mItem, contextLength: e.target.value }
+                                      : mItem,
                                   ),
                                 }
                               : pItem,
@@ -523,12 +552,12 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
                         )
                       }
                     />
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <div className="flex items-end gap-1">
                       <TextField
                         label={t('maxOutputTokens')}
                         placeholder={t('maxOutputHint')}
                         value={m.maxOutputTokens}
-                        style={{ flex: 1 }}
+                        containerClassName="flex-1"
                         onChange={(e) =>
                           setProviders((prev) =>
                             prev.map((pItem, pi) =>
@@ -536,7 +565,9 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
                                 ? {
                                     ...pItem,
                                     models: pItem.models.map((mItem, mi) =>
-                                      mi === mIdx ? { ...mItem, maxOutputTokens: e.target.value } : mItem,
+                                      mi === mIdx
+                                        ? { ...mItem, maxOutputTokens: e.target.value }
+                                        : mItem,
                                     ),
                                   }
                                 : pItem,
@@ -550,17 +581,21 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
                           setProviders((prev) =>
                             prev.map((pItem, pi) =>
                               pi === pIdx
-                                ? { ...pItem, models: pItem.models.filter((_, mi) => mi !== mIdx) }
+                                ? {
+                                    ...pItem,
+                                    models: pItem.models.filter((_, mi) => mi !== mIdx),
+                                  }
                                 : pItem,
                             ),
                           )
                         }
+                        className="size-10 rounded-xl hover:bg-destructive/12 hover:text-destructive"
                       >
                         <Trash2 size={15} />
                       </IconButton>
                     </div>
                   </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  <div className="flex flex-wrap gap-1.5">
                     {effortChoices.map((eff) => {
                       const active = m.efforts.includes(eff);
                       return (
@@ -602,7 +637,7 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
         })
       )}
 
-      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+      <div className="flex justify-end">
         <Button
           variant="filled"
           disabled={saving}
@@ -638,21 +673,7 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
           </>
         }
       >
-        <textarea
-          readOnly
-          value={exportText ?? ''}
-          rows={10}
-          style={{
-            width: '100%',
-            fontFamily: 'var(--md-sys-typescale-mono-font)',
-            fontSize: '12px',
-            borderRadius: '12px',
-            padding: '10px',
-            border: '1px solid var(--md-sys-color-outline)',
-            background: 'var(--md-sys-color-surface-container-low)',
-            color: 'var(--md-sys-color-on-surface)',
-          }}
-        />
+        <Textarea readOnly value={exportText ?? ''} rows={10} className="font-mono text-xs" />
       </Dialog>
 
       {/* Import Dialog */}
@@ -663,7 +684,7 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
         description={t('settingsImportConfirm')}
         actions={
           <>
-            <Button variant="text" onClick={() => setImportOpen(false)}>
+            <Button variant="ghost" onClick={() => setImportOpen(false)}>
               {t('cancel')}
             </Button>
             <Button
@@ -677,28 +698,17 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
           </>
         }
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-          <textarea
+        <div className="flex flex-col gap-2">
+          <Textarea
             data-testid="import-settings-textarea"
             rows={8}
             value={importText}
             onChange={(e) => void handleValidateImport(e.target.value)}
             placeholder='{"providers": {...}}'
-            style={{
-              width: '100%',
-              fontFamily: 'var(--md-sys-typescale-mono-font)',
-              fontSize: '12px',
-              borderRadius: '12px',
-              padding: '10px',
-              border: '1px solid var(--md-sys-color-outline)',
-              background: 'var(--md-sys-color-surface-container-low)',
-              color: 'var(--md-sys-color-on-surface)',
-            }}
+            className="font-mono text-xs"
           />
           {importIssues.length > 0 && (
-            <div style={{ color: 'var(--md-sys-color-error)', fontSize: '12px' }}>
-              {importIssues.join('\n')}
-            </div>
+            <div className="text-xs text-destructive">{importIssues.join('\n')}</div>
           )}
         </div>
       </Dialog>

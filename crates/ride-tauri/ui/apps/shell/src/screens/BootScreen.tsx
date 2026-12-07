@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, Copy, RefreshCw, Server } from 'lucide-react';
+import { AlertTriangle, Check, Copy, RefreshCw, Server, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { HostFailure } from '@ride/sdk';
 import { Button, Card, ProgressRing } from '@ride/ui';
@@ -11,7 +11,10 @@ export interface BootScreenProps {
   onOpenDaemonManager: () => void;
 }
 
-export function formatFailureSummary(t: (k: string, o?: Record<string, unknown>) => string, failure: HostFailure): string {
+export function formatFailureSummary(
+  t: (k: string, o?: Record<string, unknown>) => string,
+  failure: HostFailure,
+): string {
   switch (failure.code) {
     case 'daemon_running':
       return t('failureDaemonRunning');
@@ -66,74 +69,58 @@ export function BootScreen({ error, daemonUrl, onRetry, onOpenDaemonManager }: B
   return (
     <div
       data-testid="boot-screen"
-      style={{
-        flex: 1,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-      }}
+      className="flex flex-1 items-center justify-center p-6"
     >
-      <div
-        style={{
-          width: '100%',
-          maxWidth: '560px',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          gap: '16px',
-          textAlign: 'center',
-        }}
-      >
+      <div className="w-full max-w-md">
         {!error ? (
-          <>
-            <ProgressRing size={32} label={t('startingRide')} />
-            <p
-              style={{
-                margin: 0,
-                fontSize: 'var(--md-sys-typescale-title-medium-size)',
-                color: 'var(--md-sys-color-on-surface)',
-              }}
-            >
-              {t('startingRide')}
-            </p>
-          </>
+          <Card
+            variant="glass"
+            className="flex flex-col items-center gap-4 rounded-[24px] p-8 text-center"
+          >
+            <div className="flex size-12 items-center justify-center rounded-2xl bg-primary/12 text-primary">
+              <Sparkles className="size-6" />
+            </div>
+            <ProgressRing size={28} label={t('startingRide')} />
+            <p className="m-0 text-sm font-medium text-foreground/90">{t('startingRide')}</p>
+          </Card>
         ) : (
-          <Card variant="filled" style={{ width: '100%', textAlign: 'left', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div
-              style={{
-                fontSize: 'var(--md-sys-typescale-title-large-size)',
-                fontWeight: 500,
-                color: 'var(--md-sys-color-error)',
-              }}
-            >
-              {t('daemonStartFailed')}
+          <Card
+            variant="glass"
+            className="flex w-full flex-col gap-4 rounded-[24px] p-6 text-left"
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-destructive/12 text-destructive">
+                <AlertTriangle className="size-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 className="m-0 text-base font-semibold text-foreground">
+                  {t('daemonStartFailed')}
+                </h2>
+                <p className="mt-1 mb-0 text-sm text-muted-foreground">
+                  {formatFailureSummary(t, error)}
+                </p>
+              </div>
             </div>
-            <div style={{ color: 'var(--md-sys-color-on-surface-variant)' }}>
-              {formatFailureSummary(t, error)}
-            </div>
-            <div
-              style={{
-                padding: '12px',
-                borderRadius: 'var(--md-sys-shape-corner-small)',
-                background: 'var(--md-sys-color-surface-container)',
-                fontFamily: 'var(--md-ref-typeface-mono)',
-                fontSize: 'var(--md-sys-typescale-body-small-size)',
-                whiteSpace: 'pre-wrap',
-                wordBreak: 'break-word',
-              }}
-            >
+
+            <pre className="m-0 max-h-44 overflow-auto rounded-xl border border-border/70 bg-background/50 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-foreground/85">
               {detailsText}
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
-              <Button variant="filled" leadingIcon={<RefreshCw size={16} />} onClick={onRetry}>
+            </pre>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <Button variant="filled" leadingIcon={<RefreshCw size={15} />} onClick={onRetry}>
                 {t('retry')}
               </Button>
-              <Button variant="outlined" leadingIcon={<Server size={16} />} onClick={onOpenDaemonManager}>
+              <Button
+                variant="glass"
+                leadingIcon={<Server size={15} />}
+                onClick={onOpenDaemonManager}
+              >
                 {t('connectToDaemon')}
               </Button>
               <Button
-                variant="text"
-                leadingIcon={copied ? <Check size={16} /> : <Copy size={16} />}
+                variant="ghost"
+                size="sm"
+                leadingIcon={copied ? <Check size={15} /> : <Copy size={15} />}
                 onClick={copyDetails}
               >
                 {copied ? t('errorDetailsCopied') : t('copyErrorDetails')}

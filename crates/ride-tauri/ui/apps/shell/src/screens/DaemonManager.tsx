@@ -79,13 +79,13 @@ export function DaemonManager({
       title={t('connectDaemonTitle')}
       actions={
         !adding ? (
-          <Button variant="text" disabled={busy} onClick={() => onOpenChange(false)}>
+          <Button variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>
             {t('cancel')}
           </Button>
         ) : (
           <>
             <Button
-              variant="text"
+              variant="ghost"
               disabled={busy}
               onClick={() => {
                 setAdding(false);
@@ -97,7 +97,7 @@ export function DaemonManager({
             <Button
               variant="filled"
               disabled={busy}
-              leadingIcon={busy ? <ProgressRing size={16} /> : undefined}
+              leadingIcon={busy ? <ProgressRing size={15} /> : undefined}
               onClick={handleConnect}
             >
               {t('connect')}
@@ -142,7 +142,7 @@ export function DaemonManager({
                       disabled={busy}
                       onClick={() => void onForget(entry.url)}
                     >
-                      <Trash2 size={16} />
+                      <Trash2 size={15} />
                     </IconButton>
                   ) : undefined
                 }
@@ -160,7 +160,7 @@ export function DaemonManager({
           />
         </List>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <div className="flex flex-col gap-3.5">
           <TextField
             label="URL"
             placeholder="https://ride.example.com"
@@ -182,10 +182,7 @@ export function DaemonManager({
           {failure && (
             <div
               role="alert"
-              style={{
-                color: 'var(--md-sys-color-error)',
-                fontSize: 'var(--md-sys-typescale-body-medium-size)',
-              }}
+              className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
             >
               {formatFailureSummary(t, failure)}
             </div>

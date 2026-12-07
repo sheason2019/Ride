@@ -27,6 +27,20 @@ interface SandboxSlot {
   channel: ReturnType<typeof attachSandboxChannel> | null;
 }
 
+function withEmbeddedInsets(snapshot: RideThemeSnapshot): RideThemeSnapshot {
+  return {
+    mode: snapshot.mode,
+    tokens: {
+      '--inset-top': '0px',
+      '--inset-right': '0px',
+      '--inset-bottom': '0px',
+      '--inset-left': '0px',
+      '--keyboard-height': '0px',
+      ...snapshot.tokens,
+    },
+  };
+}
+
 export function L2SandboxHost({
   mod,
   sdk,
@@ -49,8 +63,8 @@ export function L2SandboxHost({
   const [slots, setSlots] = useState<SandboxSlot[]>([]);
   const sdkRef = useRef(sdk);
   sdkRef.current = sdk;
-  const themeRef = useRef(themeSnapshot);
-  themeRef.current = themeSnapshot;
+  const themeRef = useRef(withEmbeddedInsets(themeSnapshot));
+  themeRef.current = withEmbeddedInsets(themeSnapshot);
   const contextRef = useRef(context);
   contextRef.current = context;
 
@@ -86,8 +100,9 @@ export function L2SandboxHost({
   }, [activeKey, mod, subPath, pool]);
 
   useEffect(() => {
+    const nextSnapshot = withEmbeddedInsets(themeSnapshot);
     for (const slot of slots) {
-      slot.channel?.pushTheme(themeSnapshot);
+      slot.channel?.pushTheme(nextSnapshot);
     }
   }, [themeSnapshot, slots]);
 
@@ -113,7 +128,10 @@ export function L2SandboxHost({
       case 'context:get':
         return await currentSdk.context.get();
       case 'ui:toast': {
-        const p = req.payload as { message: string; severity?: 'info' | 'success' | 'warning' | 'error' };
+        const p = req.payload as {
+          message: string;
+          severity?: 'info' | 'success' | 'warning' | 'error';
+        };
         currentSdk.ui.toast(p.message, p.severity);
         return null;
       }
@@ -145,7 +163,7 @@ export function L2SandboxHost({
   };
 
   return (
-    <div style={{ position: 'relative', flex: 1, minHeight: '320px', display: 'flex' }}>
+    <div className="relative flex min-h-80 flex-1 overflow-hidden rounded-2xl border border-border/70">
       {slots.map((slot) => {
         const visible = slot.key === activeKey;
         return (
@@ -170,15 +188,8 @@ export function L2SandboxHost({
                 onRequest: handleRpc,
               });
             }}
-            style={{
-              display: visible ? 'block' : 'none',
-              width: '100%',
-              height: '100%',
-              minHeight: '320px',
-              border: 0,
-              borderRadius: 'var(--md-sys-shape-corner-medium)',
-              background: 'var(--md-sys-color-surface)',
-            }}
+            className="h-full min-h-80 w-full border-0 bg-background"
+            style={{ display: visible ? 'block' : 'none' }}
           />
         );
       })}

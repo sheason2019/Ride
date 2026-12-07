@@ -1,7 +1,7 @@
 import { Package, RefreshCw, Server } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { BundleSyncState } from '@ride/sdk';
-import { Button, Card, LinearProgress } from '@ride/ui';
+import { Badge, Button, Card, LinearProgress } from '@ride/ui';
 
 export interface BundleSyncScreenProps {
   state: BundleSyncState;
@@ -65,34 +65,27 @@ export function BundleSyncScreen({
   return (
     <div
       data-testid="bundle-sync-screen"
-      style={{
-        flex: 1,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-      }}
+      className="flex flex-1 items-center justify-center p-6"
     >
       <Card
-        variant="filled"
-        style={{
-          width: '100%',
-          maxWidth: '560px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '16px',
-          padding: '24px',
-        }}
+        variant="glass"
+        className="flex w-full max-w-lg flex-col gap-4 rounded-[24px] p-6"
       >
-        <div
-          style={{
-            fontSize: 'var(--md-sys-typescale-title-large-size)',
-            fontWeight: 500,
-          }}
-        >
-          {t('bundleSyncTitle')}
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex size-9 items-center justify-center rounded-xl bg-primary/12 text-primary">
+              <Package className="size-4.5" />
+            </div>
+            <h2 className="m-0 text-base font-semibold text-foreground">{t('bundleSyncTitle')}</h2>
+          </div>
+          {progress !== null && !errorMessage && (
+            <Badge variant="glass" className="tabular-nums">
+              {progress}%
+            </Badge>
+          )}
         </div>
 
-        <div style={{ color: 'var(--md-sys-color-on-surface-variant)' }}>{statusLabel}</div>
+        <p className="m-0 text-sm text-muted-foreground">{statusLabel}</p>
 
         {!errorMessage && <LinearProgress value={progress} label={statusLabel} />}
 
@@ -100,26 +93,23 @@ export function BundleSyncScreen({
           <>
             <div
               role="alert"
-              style={{
-                padding: '12px',
-                borderRadius: 'var(--md-sys-shape-corner-small)',
-                background: 'var(--md-sys-color-error-container)',
-                color: 'var(--md-sys-color-on-error-container)',
-              }}
+              className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
             >
               {errorMessage}
             </div>
-            <div style={{ color: 'var(--md-sys-color-on-surface-variant)' }}>
-              {t('bundleSyncReinstallHint')}
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-              <Button variant="filled" leadingIcon={<RefreshCw size={16} />} onClick={onRetrySync}>
+            <p className="m-0 text-xs text-muted-foreground">{t('bundleSyncReinstallHint')}</p>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <Button variant="filled" leadingIcon={<RefreshCw size={15} />} onClick={onRetrySync}>
                 {t('retry')}
               </Button>
-              <Button variant="tonal" leadingIcon={<Package size={16} />} onClick={onOpenBootstrap}>
+              <Button variant="tonal" leadingIcon={<Package size={15} />} onClick={onOpenBootstrap}>
                 {t('bundlesInstall')}
               </Button>
-              <Button variant="outlined" leadingIcon={<Server size={16} />} onClick={onOpenDaemonManager}>
+              <Button
+                variant="glass"
+                leadingIcon={<Server size={15} />}
+                onClick={onOpenDaemonManager}
+              >
                 {t('connectToDaemon')}
               </Button>
             </div>

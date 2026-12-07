@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Monitor, Moon, Server, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { ToastProvider, useToast } from '@ride/ui';
+import { IconButton, ToastProvider, TooltipProvider, useToast } from '@ride/ui';
 import {
   createHostModuleSdk,
   detectPlatform,
+  isTauriEnvironment,
   type RideModuleContext,
   type RideModuleSdk,
   type RideThemeSnapshot,
@@ -159,56 +161,92 @@ function ShellInner({
     return shell.uiModules.find((m) => `${m.bundle}/${m.module}` === key) ?? null;
   }, [shell.activeNav, shell.uiModules]);
 
+  const platform = detectPlatform();
+  const isMacOverlay = isTauriEnvironment() && platform === 'macos';
+  const ThemeIcon = shell.theme === 'dark' ? Moon : shell.theme === 'light' ? Sun : Monitor;
+
   return (
-    <>
-      <ResponsiveScaffold
-        breakpoint={breakpoint}
-        activeNav={shell.activeNav}
-        onSelectNav={shell.setActiveNav}
-        sidebarExpanded={shell.sidebarExpanded}
-        onToggleSidebar={() => void shell.toggleSidebar()}
-        theme={shell.theme}
-        onChangeTheme={(theme) => void shell.setTheme(theme)}
-        locale={shell.locale}
-        onChangeLocale={(locale) => void shell.setLocale(locale)}
-        daemonLabel={daemonLabel}
-        onOpenDaemonManager={() => shell.setDaemonDialogOpen(true)}
-        uiModules={shell.uiModules}
-      >
-        {effectivePhase === 'boot' && (
-          <BootScreen
-            error={shell.error}
-            daemonUrl={shell.url}
-            onRetry={() => void shell.boot()}
-            onOpenDaemonManager={() => shell.setDaemonDialogOpen(true)}
-          />
-        )}
+    <div className="ride-ambient-canvas flex h-full w-full flex-col overflow-hidden text-foreground">
+      {effectivePhase !== 'ready' ? (
+        <div className="relative flex h-full w-full flex-col overflow-auto">
+          {isMacOverlay && (
+            <div data-tauri-drag-region className="fixed top-0 right-0 left-0 z-10 h-7" />
+          )}
+          <div className="fixed top-[calc(14px+var(--inset-top,0px))] right-[calc(16px+var(--inset-right,0px))] z-20 flex items-center gap-1.5 rounded-full glass-surface px-2 py-1">
+            <button
+              type="button"
+              data-testid="daemon-switch-btn"
+              onClick={() => shell.setDaemonDialogOpen(true)}
+              className="inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-foreground hover:bg-accent/60 cursor-pointer"
+            >
+              <Server size={14} className="text-primary" />
+              <span className="max-w-36 truncate">{daemonLabel}</span>
+            </button>
+            <IconButton
+              label={t('colorTheme')}
+              onClick={() =>
+                void shell.setTheme(
+                  shell.theme === 'system' ? 'light' : shell.theme === 'light' ? 'dark' : 'system',
+                )
+              }
+              className="size-7 rounded-full"
+            >
+              <ThemeIcon size={15} />
+            </IconButton>
+          </div>
 
-        {effectivePhase === 'sync' && (
-          <BundleSyncScreen
-            state={shell.bundleSync}
-            onRetrySync={() => void shell.bridge.syncBundles()}
-            onOpenDaemonManager={() => shell.setDaemonDialogOpen(true)}
-            onOpenBootstrap={() => setForceBootstrap(true)}
-          />
-        )}
+          {effectivePhase === 'boot' && (
+            <BootScreen
+              error={shell.error}
+              daemonUrl={shell.url}
+              onRetry={() => void shell.boot()}
+              onOpenDaemonManager={() => shell.setDaemonDialogOpen(true)}
+            />
+          )}
 
-        {effectivePhase === 'bootstrap' && (
-          <EngineBootstrapScreen
-            bridge={shell.bridge}
-            bundles={shell.bundles}
-            onInstalled={async () => {
-              await shell.refreshBundles();
-              setForceBootstrap(false);
-            }}
-            onOpenDaemonManager={() => shell.setDaemonDialogOpen(true)}
-          />
-        )}
+          {effectivePhase === 'sync' && (
+            <BundleSyncScreen
+              state={shell.bundleSync}
+              onRetrySync={() => void shell.bridge.syncBundles()}
+              onOpenDaemonManager={() => shell.setDaemonDialogOpen(true)}
+              onOpenBootstrap={() => setForceBootstrap(true)}
+            />
+          )}
 
-        {effectivePhase === 'ready' && (
+          {effectivePhase === 'bootstrap' && (
+            <EngineBootstrapScreen
+              bridge={shell.bridge}
+              bundles={shell.bundles}
+              onInstalled={async () => {
+                await shell.refreshBundles();
+                setForceBootstrap(false);
+              }}
+              onOpenDaemonManager={() => shell.setDaemonDialogOpen(true)}
+            />
+          )}
+        </div>
+      ) : (
+        <ResponsiveScaffold
+          breakpoint={breakpoint}
+          activeNav={shell.activeNav}
+          onSelectNav={shell.setActiveNav}
+          sidebarExpanded={shell.sidebarExpanded}
+          onToggleSidebar={() => void shell.toggleSidebar()}
+          theme={shell.theme}
+          onChangeTheme={(theme) => void shell.setTheme(theme)}
+          locale={shell.locale}
+          onChangeLocale={(locale) => void shell.setLocale(locale)}
+          daemonLabel={daemonLabel}
+          onOpenDaemonManager={() => shell.setDaemonDialogOpen(true)}
+          uiModules={shell.uiModules}
+          agents={shell.agents}
+          selectedAgentId={shell.selectedAgentId}
+          onSelectAgent={shell.selectAgent}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+        >
           <div
             data-testid="host-ready-screen"
-            style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}
+            className="flex min-h-0 flex-1 flex-col overflow-hidden"
           >
             {shell.activeNav === 'chat' && (
               <ChatScreen
@@ -277,19 +315,21 @@ function ShellInner({
             )}
 
             {activeSidebarMod && (
-              <ModuleMountView
-                mod={activeSidebarMod}
-                sdk={createSdkForModule(activeSidebarMod.module)}
-                context={moduleContext}
-                themeSnapshot={themeSnapshot}
-                isCompact={breakpoint === 'compact'}
-                subPath={activeSidebarMod.ui.routes.find((r) => r.placement === 'sidebar')?.path}
-                loadL1Module={loadL1Module}
-              />
+              <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+                <ModuleMountView
+                  mod={activeSidebarMod}
+                  sdk={createSdkForModule(activeSidebarMod.module)}
+                  context={moduleContext}
+                  themeSnapshot={themeSnapshot}
+                  isCompact={breakpoint === 'compact'}
+                  subPath={activeSidebarMod.ui.routes.find((r) => r.placement === 'sidebar')?.path}
+                  loadL1Module={loadL1Module}
+                />
+              </div>
             )}
           </div>
-        )}
-      </ResponsiveScaffold>
+        </ResponsiveScaffold>
+      )}
 
       <DaemonManager
         open={shell.daemonDialogOpen}
@@ -311,11 +351,8 @@ function ShellInner({
         onOpenDaemonManager={() => shell.setDaemonDialogOpen(true)}
       />
 
-      <ImageLightbox
-        image={lightboxImage}
-        onClose={() => setLightboxImage(null)}
-      />
-    </>
+      <ImageLightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />
+    </div>
   );
 }
 
@@ -327,9 +364,11 @@ export function App({
   loadL1Module?: (url: string) => Promise<LoadedEsmModule>;
 }) {
   return (
-    <ToastProvider>
-      <ShellInner bridge={bridge} loadL1Module={loadL1Module} />
-    </ToastProvider>
+    <TooltipProvider>
+      <ToastProvider>
+        <ShellInner bridge={bridge} loadL1Module={loadL1Module} />
+      </ToastProvider>
+    </TooltipProvider>
   );
 }
 

@@ -84,112 +84,110 @@ export function SettingsScreen({
   const activeExt = settingsTabs.extTabs.find((item) => item.value === activeTab);
 
   return (
-    <div
-      data-testid="settings-screen"
-      style={{
-        maxWidth: '920px',
-        width: '100%',
-        marginInline: 'auto',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '20px',
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
-        <h1 style={{ margin: 0, fontSize: 'var(--md-sys-typescale-headline-small-size)', fontWeight: 500 }}>
-          {t('settingsTitle')}
-        </h1>
-        <Segmented
-          ariaLabel={t('settingsTitle')}
-          value={activeTab}
-          onValueChange={setActiveTab}
-          options={settingsTabs.options}
-        />
-      </div>
-
-      {activeTab === 'general' && (
-        <div data-testid="settings-general-tab" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-          <Card variant="filled" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            <div>
-              <div style={{ fontWeight: 500 }}>{t('colorTheme')}</div>
-              <div style={{ fontSize: '13px', color: 'var(--md-sys-color-on-surface-variant)' }}>
-                {t('colorThemeDescription')}
-              </div>
-            </div>
-            <Segmented
-              ariaLabel={t('colorTheme')}
-              value={theme}
-              onValueChange={(next) => void onChangeTheme(next)}
-              options={[
-                { value: 'system', label: t('followSystem'), icon: <Monitor size={14} /> },
-                { value: 'light', label: t('themeLight'), icon: <Sun size={14} /> },
-                { value: 'dark', label: t('themeDark'), icon: <Moon size={14} /> },
-              ]}
-            />
-          </Card>
-
-          <Card variant="filled" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            <div>
-              <div style={{ fontWeight: 500 }}>{t('language')}</div>
-              <div style={{ fontSize: '13px', color: 'var(--md-sys-color-on-surface-variant)' }}>
-                {t('languageDescription')}
-              </div>
-            </div>
-            <Segmented
-              ariaLabel={t('language')}
-              value={locale}
-              onValueChange={(next) => void onChangeLocale(next)}
-              options={[
-                { value: 'system', label: t('followSystem') },
-                { value: 'en', label: t('languageEnglish') },
-                { value: 'zh', label: t('languageChinese') },
-              ]}
-            />
-          </Card>
+    <div data-testid="settings-screen" className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+      <div className="mx-auto flex w-full max-w-[760px] flex-col gap-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="m-0 text-xl font-semibold tracking-tight text-foreground">
+            {t('settingsTitle')}
+          </h1>
+          <Segmented
+            ariaLabel={t('settingsTitle')}
+            value={activeTab}
+            onValueChange={setActiveTab}
+            options={settingsTabs.options}
+          />
         </div>
-      )}
 
-      {activeTab === 'models' && <ModelsTab bridge={bridge} />}
+        {activeTab === 'general' && (
+          <div data-testid="settings-general-tab" className="flex flex-col gap-3.5">
+            <Card variant="glass" className="flex flex-col gap-3.5 p-5">
+              <div>
+                <div className="text-sm font-semibold text-foreground">{t('colorTheme')}</div>
+                <div className="mt-0.5 text-xs text-muted-foreground">
+                  {t('colorThemeDescription')}
+                </div>
+              </div>
+              <Segmented
+                ariaLabel={t('colorTheme')}
+                value={theme}
+                onValueChange={(next) => void onChangeTheme(next)}
+                options={[
+                  { value: 'system', label: t('followSystem'), icon: <Monitor size={14} /> },
+                  { value: 'light', label: t('themeLight'), icon: <Sun size={14} /> },
+                  { value: 'dark', label: t('themeDark'), icon: <Moon size={14} /> },
+                ]}
+              />
+            </Card>
 
-      {activeTab === 'bundles' && (
-        <BundlesTab
-          bridge={bridge}
-          bundles={bundles}
-          uiModules={uiModules}
-          onRefreshBundles={onRefreshBundles}
-        />
-      )}
+            <Card variant="glass" className="flex flex-col gap-3.5 p-5">
+              <div>
+                <div className="text-sm font-semibold text-foreground">{t('language')}</div>
+                <div className="mt-0.5 text-xs text-muted-foreground">
+                  {t('languageDescription')}
+                </div>
+              </div>
+              <Segmented
+                ariaLabel={t('language')}
+                value={locale}
+                onValueChange={(next) => void onChangeLocale(next)}
+                options={[
+                  { value: 'system', label: t('followSystem') },
+                  { value: 'en', label: t('languageEnglish') },
+                  { value: 'zh', label: t('languageChinese') },
+                ]}
+              />
+            </Card>
+          </div>
+        )}
 
-      {activeTab === 'daemon' && (
-        <Card variant="filled" data-testid="settings-daemon-tab" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <Server size={20} />
-            <div>
-              <div style={{ fontWeight: 500 }}>{remoteUrl || t('daemonLocal')}</div>
-              <div style={{ fontSize: '13px', color: 'var(--md-sys-color-on-surface-variant)' }}>
-                {daemonUrl}
+        {activeTab === 'models' && <ModelsTab bridge={bridge} />}
+
+        {activeTab === 'bundles' && (
+          <BundlesTab
+            bridge={bridge}
+            bundles={bundles}
+            uiModules={uiModules}
+            onRefreshBundles={onRefreshBundles}
+          />
+        )}
+
+        {activeTab === 'daemon' && (
+          <Card
+            variant="glass"
+            data-testid="settings-daemon-tab"
+            className="flex flex-col gap-4 p-5"
+          >
+            <div className="flex items-center gap-3">
+              <div className="flex size-10 items-center justify-center rounded-xl bg-primary/12 text-primary">
+                <Server size={18} />
+              </div>
+              <div>
+                <div className="text-sm font-semibold text-foreground">
+                  {remoteUrl || t('daemonLocal')}
+                </div>
+                <div className="font-mono text-xs text-muted-foreground">{daemonUrl}</div>
               </div>
             </div>
-          </div>
-          <div>
-            <Button variant="tonal" onClick={onOpenDaemonManager}>
-              {t('switchDaemon')}
-            </Button>
-          </div>
-        </Card>
-      )}
+            <div>
+              <Button variant="tonal" onClick={onOpenDaemonManager}>
+                {t('switchDaemon')}
+              </Button>
+            </div>
+          </Card>
+        )}
 
-      {activeExt && (
-        <ModuleMountView
-          mod={activeExt.mod}
-          sdk={createSdkForModule(activeExt.mod.module)}
-          context={moduleContext}
-          themeSnapshot={themeSnapshot}
-          isCompact={isCompact}
-          subPath={activeExt.route.path}
-          loadL1Module={loadL1Module}
-        />
-      )}
+        {activeExt && (
+          <ModuleMountView
+            mod={activeExt.mod}
+            sdk={createSdkForModule(activeExt.mod.module)}
+            context={moduleContext}
+            themeSnapshot={themeSnapshot}
+            isCompact={isCompact}
+            subPath={activeExt.route.path}
+            loadL1Module={loadL1Module}
+          />
+        )}
+      </div>
     </div>
   );
 }

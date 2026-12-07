@@ -2,6 +2,7 @@ import { Fragment } from 'react';
 import { FileText } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { mediaAssetUrl, type ChatPart, type PromptView } from '@ride/sdk';
+import { cn } from '@ride/ui';
 import { MarkdownBody } from './MarkdownBody';
 import { ToolActivityGroup, type ActivityItem } from './ToolActivityGroup';
 
@@ -79,32 +80,30 @@ export function ChatRow({
 
   if (isUser) {
     const userTexts = row.parts
-      .filter((p): p is { Content: { text: string; image_sizes: Array<{ path: string; width: number; height: number }> } } => 'Content' in p)
+      .filter(
+        (
+          p,
+        ): p is {
+          Content: {
+            text: string;
+            image_sizes: Array<{ path: string; width: number; height: number }>;
+          };
+        } => 'Content' in p,
+      )
       .map((p) => p.Content.text);
 
     return (
       <div
         data-testid={`chat-row-${row.id}`}
         data-role="user"
-        style={{
-          maxWidth: '760px',
-          width: '100%',
-          marginInline: 'auto',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'flex-end',
-          gap: '8px',
-          paddingBlock: '8px',
-          outline: isActiveMatch
-            ? '2px solid var(--md-sys-color-primary)'
-            : matched
-              ? '1px solid var(--md-sys-color-tertiary)'
-              : 'none',
-          borderRadius: '16px',
-        }}
+        className={cn(
+          'mx-auto flex w-full max-w-[760px] flex-col items-end gap-2 py-2 rounded-2xl',
+          isActiveMatch && 'ring-2 ring-primary',
+          !isActiveMatch && matched && 'ring-1 ring-primary/50',
+        )}
       >
         {row.images.length > 0 && (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'flex-end' }}>
+          <div className="flex flex-wrap justify-end gap-2">
             {row.images.map((img, idx) => {
               const src = agentId ? mediaAssetUrl(agentId, img.url) : img.url;
               return (
@@ -113,13 +112,10 @@ export function ChatRow({
                   src={src}
                   alt=""
                   onClick={() => onPreviewImage?.(src, '')}
-                  style={{
-                    maxWidth: '240px',
-                    maxHeight: '180px',
-                    borderRadius: '12px',
-                    objectFit: 'cover',
-                    cursor: onPreviewImage ? 'zoom-in' : 'default',
-                  }}
+                  className={cn(
+                    'max-h-44 max-w-60 rounded-xl border border-border/60 object-cover shadow-xs',
+                    onPreviewImage ? 'cursor-zoom-in' : 'cursor-default',
+                  )}
                 />
               );
             })}
@@ -127,17 +123,11 @@ export function ChatRow({
         )}
         <div
           data-testid="user-bubble"
+          className="max-w-[min(620px,90%)] border border-primary/15 px-4 py-3 text-base leading-normal whitespace-pre-wrap break-words select-text shadow-xs"
           style={{
             background: 'var(--md-sys-color-secondary-container)',
             color: 'var(--md-sys-color-on-secondary-container)',
             borderRadius: '16px',
-            padding: '12px 16px',
-            maxWidth: 'min(620px, 90%)',
-            fontSize: 'var(--md-sys-typescale-body-large-size)',
-            lineHeight: 1.5,
-            whiteSpace: 'pre-wrap',
-            wordBreak: 'break-word',
-            userSelect: 'text',
           }}
         >
           {userTexts.join('\n')}
@@ -150,34 +140,15 @@ export function ChatRow({
     <div
       data-testid={`chat-row-${row.id}`}
       data-role="assistant"
-      style={{
-        maxWidth: '760px',
-        width: '100%',
-        marginInline: 'auto',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '10px',
-        paddingBlock: '10px',
-        userSelect: 'text',
-        outline: isActiveMatch
-          ? '2px solid var(--md-sys-color-primary)'
-          : matched
-            ? '1px solid var(--md-sys-color-tertiary)'
-            : 'none',
-        borderRadius: '12px',
-      }}
+      className={cn(
+        'mx-auto flex w-full max-w-[760px] flex-col gap-2.5 rounded-xl py-2.5 select-text',
+        isActiveMatch && 'ring-2 ring-primary',
+        !isActiveMatch && matched && 'ring-1 ring-primary/50',
+      )}
     >
       {row.sender && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            fontSize: 'var(--md-sys-typescale-label-medium-size)',
-            color: 'var(--md-sys-color-on-surface-variant)',
-          }}
-        >
-          <span style={{ fontWeight: 600 }}>{row.sender.label}</span>
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <span className="font-semibold text-foreground/85">{row.sender.label}</span>
           {row.sender.sent_at && <span>{row.sender.sent_at}</span>}
         </div>
       )}
@@ -218,11 +189,7 @@ export function ChatRow({
               src={src}
               controls
               aria-label={part.Video.alt}
-              style={{
-                maxWidth: '100%',
-                borderRadius: '12px',
-                background: 'var(--md-sys-color-surface-container)',
-              }}
+              className="max-w-full rounded-xl border border-border/70 bg-muted/50"
             />
           );
         }
@@ -235,19 +202,9 @@ export function ChatRow({
               href={href}
               target="_blank"
               rel="noopener noreferrer"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '10px 14px',
-                borderRadius: '12px',
-                background: 'var(--md-sys-color-surface-container)',
-                color: 'var(--md-sys-color-on-surface)',
-                textDecoration: 'none',
-                width: 'fit-content',
-              }}
+              className="inline-flex w-fit items-center gap-2 rounded-xl border border-border/70 bg-card/80 px-3.5 py-2.5 text-sm text-foreground no-underline hover:bg-accent/60"
             >
-              <FileText size={16} />
+              <FileText size={16} className="text-primary" />
               <span>{part.File.name}</span>
             </a>
           );
@@ -255,19 +212,14 @@ export function ChatRow({
 
         if ('Notice' in part) {
           const isFailed = typeof part.Notice === 'object' && 'Failed' in part.Notice;
-          const label =
-            part.Notice === 'Interrupted' ? t('interrupted') : part.Notice.Failed;
+          const label = part.Notice === 'Interrupted' ? t('interrupted') : part.Notice.Failed;
           return (
             <div
               key={`${row.id}-part-${seg.index}`}
-              style={{
-                textAlign: 'center',
-                fontSize: '12.5px',
-                color: isFailed
-                  ? 'var(--md-sys-color-error)'
-                  : 'var(--md-sys-color-on-surface-variant)',
-                paddingBlock: '4px',
-              }}
+              className={cn(
+                'py-1 text-center text-xs',
+                isFailed ? 'text-destructive' : 'text-muted-foreground',
+              )}
             >
               {label}
             </div>

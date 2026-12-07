@@ -17,7 +17,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { ProgressRing } from '@ride/ui';
+import { ProgressRing, cn } from '@ride/ui';
 import { mediaAssetUrl, type ThinkingChatPart, type ToolChatPart } from '@ride/sdk';
 import { MarkdownBody } from './MarkdownBody';
 
@@ -73,14 +73,7 @@ function ElapsedClock({
   if (ms === null || ms <= 0) return null;
 
   return (
-    <span
-      style={{
-        fontSize: '11.5px',
-        color: 'var(--md-sys-color-on-surface-variant)',
-        fontVariantNumeric: 'tabular-nums',
-        flexShrink: 0,
-      }}
-    >
+    <span className="shrink-0 text-[11.5px] text-muted-foreground tabular-nums">
       {formatElapsedMs(ms)}
     </span>
   );
@@ -190,47 +183,30 @@ export function ToolActivityGroup({
   return (
     <div
       data-testid="activity-group"
+      className="overflow-hidden border border-border/75"
       style={{
         background: 'var(--md-sys-color-surface-container)',
         borderRadius: '12px',
-        overflow: 'hidden',
       }}
     >
       {items.map((item, idx) => {
-        const dividerStyle =
-          idx > 0
-            ? { borderTop: '1px solid var(--md-sys-color-outline-variant)' }
-            : undefined;
+        const dividerClass = idx > 0 ? 'border-t border-border/60' : '';
 
         if (item.kind === 'thinking') {
           const key = `${rowId}:thinking:${item.blockIndex}`;
           const open = Boolean(openState[key]);
           return (
-            <div key={key} style={dividerStyle}>
+            <div key={key} className={dividerClass}>
               <button
                 type="button"
                 aria-expanded={open}
                 onClick={() => onToggle(key)}
-                className="m3-interactive"
-                style={{
-                  width: '100%',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  padding: '10px 14px',
-                  background: 'transparent',
-                  border: 0,
-                  cursor: 'pointer',
-                  color: 'var(--md-sys-color-on-surface)',
-                  textAlign: 'left',
-                  fontSize: '12.5px',
-                  fontWeight: 600,
-                }}
+                className="flex w-full items-center gap-2 bg-transparent px-3.5 py-2.5 text-left text-[12.5px] font-semibold text-foreground transition-colors hover:bg-accent/45 cursor-pointer outline-none"
               >
                 {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                <Lightbulb size={14} style={{ color: 'var(--md-sys-color-on-surface-variant)' }} />
+                <Lightbulb size={14} className="text-muted-foreground" />
                 <span>{t('thinking')}</span>
-                <span style={{ flex: 1 }} />
+                <span className="flex-1" />
                 <ElapsedClock
                   startedAt={item.part.started_at}
                   endedAt={item.part.ended_at}
@@ -238,7 +214,7 @@ export function ToolActivityGroup({
                 />
               </button>
               {open && (
-                <div style={{ padding: '0 14px 12px 36px' }}>
+                <div className="pr-3.5 pb-3 pl-9">
                   <MarkdownBody
                     text={item.part.text}
                     streaming={!item.part.ended}
@@ -267,62 +243,41 @@ export function ToolActivityGroup({
         const printedTail = !open && running && tool.output ? tailLines(tool.output) : '';
 
         return (
-          <div key={key} style={dividerStyle}>
+          <div key={key} className={dividerClass}>
             <button
               type="button"
               aria-expanded={open}
               onClick={() => onToggle(key)}
-              className="m3-interactive"
-              style={{
-                width: '100%',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '10px 14px',
-                background: 'transparent',
-                border: 0,
-                cursor: 'pointer',
-                color: failed
-                  ? 'var(--md-sys-color-error)'
-                  : 'var(--md-sys-color-on-surface)',
-                textAlign: 'left',
-                fontSize: '12.5px',
-              }}
+              className={cn(
+                'flex w-full items-center gap-2 bg-transparent px-3.5 py-2.5 text-left text-[12.5px] transition-colors hover:bg-accent/45 cursor-pointer outline-none',
+                failed ? 'text-destructive' : 'text-foreground',
+              )}
             >
               {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
               <span
-                style={{
-                  display: 'inline-flex',
-                  color: failed
-                    ? 'var(--md-sys-color-error)'
-                    : 'var(--md-sys-color-on-surface-variant)',
-                }}
+                className={cn(
+                  'inline-flex',
+                  failed ? 'text-destructive' : 'text-muted-foreground',
+                )}
               >
                 {running ? <ProgressRing size={14} /> : icon}
               </span>
-              <span style={{ fontWeight: 600, flexShrink: 0 }}>{shownLabel}</span>
+              <span className="shrink-0 font-semibold">{shownLabel}</span>
               {line && (
                 <span
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                    color: 'var(--md-sys-color-on-surface-variant)',
-                    fontFamily:
-                      tool.display_style === 'Prose'
-                        ? 'inherit'
-                        : 'var(--md-sys-typescale-mono-font)',
-                    fontSize: tool.display_style === 'Prose' ? '12.5px' : '11.5px',
-                  }}
+                  className={cn(
+                    'min-w-0 flex-1 truncate text-muted-foreground',
+                    tool.display_style === 'Prose'
+                      ? 'text-[12.5px]'
+                      : 'font-mono text-[11.5px]',
+                  )}
                 >
                   {line}
                 </span>
               )}
-              {!line && <span style={{ flex: 1 }} />}
+              {!line && <span className="flex-1" />}
               {tool.media.length > 0 && (
-                <span style={{ fontSize: '11px', color: 'var(--md-sys-color-on-surface-variant)' }}>
+                <span className="text-[11px] text-muted-foreground">
                   {t('toolReferenceImages', { count: tool.media.length })}
                 </span>
               )}
@@ -332,41 +287,23 @@ export function ToolActivityGroup({
                 fixedMs={tool.elapsed_ms}
               />
               {unfinished && (
-                <span style={{ fontSize: '11px', color: 'var(--md-sys-color-on-surface-variant)' }}>
-                  {t('toolUnfinished')}
-                </span>
+                <span className="text-[11px] text-muted-foreground">{t('toolUnfinished')}</span>
               )}
             </button>
 
             {printedTail && (
-              <pre
-                style={{
-                  margin: '0 14px 10px 36px',
-                  fontFamily: 'var(--md-sys-typescale-mono-font)',
-                  fontSize: '11px',
-                  color: 'var(--md-sys-color-on-surface-variant)',
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-word',
-                }}
-              >
+              <pre className="mx-3.5 mb-2.5 ml-9 font-mono text-[11px] whitespace-pre-wrap break-words text-muted-foreground">
                 {printedTail}
               </pre>
             )}
 
             {open && (
-              <div
-                style={{
-                  padding: '0 14px 12px 36px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '8px',
-                }}
-              >
+              <div className="flex flex-col gap-2 pr-3.5 pb-3 pl-9">
                 {tool.arguments && (
                   <DetailBlock label={t('toolArguments')} text={tool.arguments} />
                 )}
                 {tool.media.length > 0 && (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                  <div className="flex flex-wrap gap-2">
                     {tool.media.map((handle, mIdx) => {
                       const src = agentId ? mediaAssetUrl(agentId, handle) : handle;
                       return (
@@ -375,13 +312,10 @@ export function ToolActivityGroup({
                           src={src}
                           alt={handle}
                           onClick={() => onPreviewImage?.(src, handle)}
-                          style={{
-                            width: '72px',
-                            height: '72px',
-                            borderRadius: '8px',
-                            objectFit: 'cover',
-                            cursor: onPreviewImage ? 'zoom-in' : 'default',
-                          }}
+                          className={cn(
+                            'size-18 rounded-lg border border-border/60 object-cover',
+                            onPreviewImage ? 'cursor-zoom-in' : 'cursor-default',
+                          )}
                         />
                       );
                     })}
@@ -391,13 +325,12 @@ export function ToolActivityGroup({
                 {tool.stderr && <DetailBlock label={t('toolStderr')} text={tool.stderr} error />}
                 {(tool.status === 'TimedOut' || tool.exit_code != null) && (
                   <div
-                    style={{
-                      fontSize: '11px',
-                      color:
-                        tool.exit_code != null && tool.exit_code !== 0
-                          ? 'var(--md-sys-color-error)'
-                          : 'var(--md-sys-color-on-surface-variant)',
-                    }}
+                    className={cn(
+                      'text-[11px]',
+                      tool.exit_code != null && tool.exit_code !== 0
+                        ? 'text-destructive'
+                        : 'text-muted-foreground',
+                    )}
                   >
                     {tool.status === 'TimedOut'
                       ? t('toolTimedOut')
@@ -413,33 +346,23 @@ export function ToolActivityGroup({
   );
 }
 
-function DetailBlock({ label, text, error = false }: { label: string; text: string; error?: boolean }) {
+function DetailBlock({
+  label,
+  text,
+  error = false,
+}: {
+  label: string;
+  text: string;
+  error?: boolean;
+}) {
   return (
     <div>
-      <div
-        style={{
-          fontSize: '11px',
-          color: 'var(--md-sys-color-on-surface-variant)',
-          marginBottom: '4px',
-        }}
-      >
-        {label}
-      </div>
+      <div className="mb-1 text-[11px] text-muted-foreground">{label}</div>
       <pre
-        style={{
-          margin: 0,
-          padding: '8px 10px',
-          borderRadius: '8px',
-          background: 'var(--md-sys-color-surface-container-low)',
-          color: error ? 'var(--md-sys-color-error)' : 'var(--md-sys-color-on-surface)',
-          fontFamily: 'var(--md-sys-typescale-mono-font)',
-          fontSize: '12px',
-          lineHeight: 1.45,
-          overflowX: 'auto',
-          whiteSpace: 'pre-wrap',
-          wordBreak: 'break-word',
-          userSelect: 'text',
-        }}
+        className={cn(
+          'm-0 overflow-x-auto rounded-lg border border-border/60 bg-background/60 px-2.5 py-2 font-mono text-xs leading-snug whitespace-pre-wrap break-words select-text',
+          error ? 'text-destructive' : 'text-foreground',
+        )}
       >
         {text.trimEnd()}
       </pre>

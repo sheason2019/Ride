@@ -9,7 +9,7 @@ import {
 } from 'react';
 import { ArrowUp, Cpu, ImagePlus, Square, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Chip, IconButton, PopupMenu } from '@ride/ui';
+import { Chip, IconButton, PopupMenu, cn } from '@ride/ui';
 import { mediaAssetUrl, type ModelView, type SlashCommand } from '@ride/sdk';
 
 export interface ComposerAttachment {
@@ -88,6 +88,13 @@ export function Composer({
   useEffect(() => {
     setSlashIndex(0);
   }, [slashPrefix]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  }, [value]);
 
   const currentModelObj = useMemo(
     () => models.find((m) => m.name === selectedModel) ?? models.find((m) => m.default) ?? models[0],
@@ -195,7 +202,7 @@ export function Composer({
       return;
     }
 
-    if (e.key === 'Enter' && ((e.metaKey || e.ctrlKey) || !e.shiftKey)) {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !e.shiftKey)) {
       e.preventDefault();
       if (agentId && value.trim().startsWith('/')) {
         void onRunSlash(value.trim());
@@ -209,32 +216,12 @@ export function Composer({
   const canSubmit = (value.trim().length > 0 || attachments.length > 0) && !uploading;
 
   return (
-    <div
-      style={{
-        maxWidth: '760px',
-        width: '100%',
-        marginInline: 'auto',
-        position: 'relative',
-      }}
-    >
+    <div className="relative mx-auto w-full max-w-[760px]">
       {slashMatches.length > 0 && (
         <div
           data-testid="slash-menu"
           role="listbox"
-          style={{
-            position: 'absolute',
-            bottom: 'calc(100% + 8px)',
-            left: 0,
-            right: 0,
-            background: 'var(--md-sys-color-surface-container-high)',
-            borderRadius: '16px',
-            padding: '6px',
-            boxShadow: 'var(--md-sys-elevation-level3)',
-            zIndex: 20,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '2px',
-          }}
+          className="glass-elevated absolute right-0 bottom-[calc(100%+8px)] left-0 z-20 flex flex-col gap-0.5 rounded-2xl p-1.5"
         >
           {slashMatches.map((cmd, idx) => {
             const active = idx === slashIndex;
@@ -245,30 +232,17 @@ export function Composer({
                 role="option"
                 aria-selected={active}
                 onClick={() => void applySlashCompletion(idx)}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '12px',
-                  padding: '8px 12px',
-                  border: 0,
-                  borderRadius: '10px',
-                  cursor: 'pointer',
-                  textAlign: 'left',
-                  background: active
-                    ? 'var(--md-sys-color-secondary-container)'
-                    : 'transparent',
-                  color: active
-                    ? 'var(--md-sys-color-on-secondary-container)'
-                    : 'var(--md-sys-color-on-surface)',
-                }}
+                className={cn(
+                  'flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition-colors cursor-pointer outline-none',
+                  active
+                    ? 'bg-primary/14 text-primary dark:bg-primary/22'
+                    : 'text-foreground hover:bg-accent/60',
+                )}
               >
-                <span style={{ fontFamily: 'var(--md-sys-typescale-mono-font)', fontSize: '13px', fontWeight: 600 }}>
+                <span className="font-mono text-[13px] font-semibold">
                   {cmd.usage || `/${cmd.name}`}
                 </span>
-                <span style={{ fontSize: '12px', color: 'var(--md-sys-color-on-surface-variant)' }}>
-                  {cmd.description}
-                </span>
+                <span className="truncate text-xs text-muted-foreground">{cmd.description}</span>
               </button>
             );
           })}
@@ -281,57 +255,39 @@ export function Composer({
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        style={{
-          background: 'var(--md-sys-color-surface-container-high)',
-          borderRadius: '28px',
-          padding: '12px 14px 10px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '8px',
-          outline: dragging ? '2px dashed var(--md-sys-color-primary)' : 'none',
-          outlineOffset: '2px',
-        }}
+        className={cn(
+          'glass-surface flex flex-col gap-2 rounded-[24px] px-3.5 pt-3 pb-2.5 transition-shadow',
+          dragging && 'ring-2 ring-primary ring-offset-2 ring-offset-transparent',
+        )}
       >
         {attachments.length > 0 && (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+          <div className="flex flex-wrap gap-2">
             {attachments.map((att) => {
               const src = agentId ? mediaAssetUrl(agentId, att.handle) : att.previewUrl;
               return (
                 <div
                   key={att.id}
                   data-testid={`attachment-chip-${att.id}`}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '4px 8px 4px 4px',
-                    borderRadius: '12px',
-                    background: 'var(--md-sys-color-surface-container)',
-                  }}
+                  className="glass-subtle inline-flex items-center gap-1.5 rounded-xl py-1 pr-2 pl-1"
                 >
                   <img
                     src={src}
                     alt={att.label}
                     onClick={() => onPreviewImage?.(src, att.label)}
-                    style={{
-                      width: '28px',
-                      height: '28px',
-                      borderRadius: '8px',
-                      objectFit: 'cover',
-                      cursor: onPreviewImage ? 'zoom-in' : 'default',
-                    }}
+                    className={cn(
+                      'size-7 rounded-lg object-cover',
+                      onPreviewImage ? 'cursor-zoom-in' : 'cursor-default',
+                    )}
                   />
-                <span style={{ fontSize: '12px', maxWidth: '140px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {att.label}
-                </span>
-                <IconButton
-                  label={t('delete')}
-                  onClick={() => onRemoveAttachment(att.id)}
-                  style={{ width: '24px', height: '24px', minWidth: '24px', minHeight: '24px' }}
-                >
-                  <X size={14} />
-                </IconButton>
-              </div>
+                  <span className="max-w-36 truncate text-xs text-foreground">{att.label}</span>
+                  <IconButton
+                    label={t('delete')}
+                    onClick={() => onRemoveAttachment(att.id)}
+                    className="size-6 rounded-full"
+                  >
+                    <X size={13} />
+                  </IconButton>
+                </div>
               );
             })}
           </div>
@@ -347,39 +303,17 @@ export function Composer({
           onPaste={handlePaste}
           onKeyDown={handleKeyDown}
           placeholder={placeholder ?? (agentId ? t('messagePlaceholder') : t('newAgentPlaceholder'))}
-          style={{
-            width: '100%',
-            resize: 'none',
-            border: 0,
-            outline: 'none',
-            background: 'transparent',
-            color: 'var(--md-sys-color-on-surface)',
-            fontSize: 'var(--md-sys-typescale-body-large-size)',
-            lineHeight: 1.5,
-            minHeight: '28px',
-            maxHeight: '180px',
-            overflowY: 'auto',
-            padding: '2px 4px',
-            fontFamily: 'inherit',
-          }}
+          className="max-h-[180px] min-h-7 w-full resize-none overflow-y-auto border-0 bg-transparent px-1 py-0.5 text-base leading-normal text-foreground outline-none placeholder:text-muted-foreground"
         />
 
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '8px',
-            flexWrap: 'wrap',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <input
               ref={fileInputRef}
               type="file"
               accept="image/*"
               multiple
-              style={{ display: 'none' }}
+              className="hidden"
               onChange={(e) => {
                 if (e.target.files && e.target.files.length > 0) {
                   void onAttachFiles(e.target.files);
@@ -391,16 +325,19 @@ export function Composer({
               label={t('attachImage')}
               data-testid="attach-image-btn"
               onClick={() => fileInputRef.current?.click()}
+              className="size-8 rounded-full"
             >
-              <ImagePlus size={18} />
+              <ImagePlus size={17} />
             </IconButton>
 
             {models.length > 0 && (
               <PopupMenu
+                side="top"
+                align="start"
                 trigger={
                   <Chip variant="assist" data-testid="model-chip">
-                    <Cpu size={14} style={{ marginRight: '4px' }} />
-                    {currentModelObj?.name || t('selectModel')}
+                    <Cpu size={13} className="text-primary" />
+                    <span>{currentModelObj?.name || t('selectModel')}</span>
                   </Chip>
                 }
                 items={models.map((m) => ({
@@ -413,6 +350,8 @@ export function Composer({
 
             {availableEfforts.length > 0 && (
               <PopupMenu
+                side="top"
+                align="start"
                 trigger={
                   <Chip variant="assist" data-testid="effort-chip">
                     {selectedEffort || t('thinkingEffortDefault')}
@@ -434,15 +373,16 @@ export function Composer({
             )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div className="flex items-center gap-2">
             {busy && (
               <IconButton
                 label={t('stop')}
                 variant="tonal"
                 data-testid="interrupt-btn"
                 onClick={() => void onInterrupt()}
+                className="size-8 rounded-full"
               >
-                <Square size={16} />
+                <Square size={15} />
               </IconButton>
             )}
             <IconButton
@@ -458,8 +398,9 @@ export function Composer({
                   void onSend();
                 }
               }}
+              className="size-8 rounded-full"
             >
-              <ArrowUp size={18} />
+              <ArrowUp size={17} />
             </IconButton>
           </div>
         </div>

@@ -2,7 +2,7 @@ import { useRef, useState, type ChangeEvent } from 'react';
 import { FolderOpen, PackagePlus, Server, ShieldAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { BundleReport, BundleView } from '@ride/sdk';
-import { Button, Card, Dialog, ProgressRing, TextField } from '@ride/ui';
+import { Badge, Button, Card, Dialog, ProgressRing, TextField } from '@ride/ui';
 import { asHostFailure, type HostBridge } from '../state/hostBridge';
 
 export interface EngineBootstrapScreenProps {
@@ -128,45 +128,30 @@ export function EngineBootstrapScreen({
   return (
     <div
       data-testid="engine-bootstrap-screen"
-      style={{
-        flex: 1,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-      }}
+      className="flex flex-1 items-center justify-center p-6"
     >
       <Card
-        variant="filled"
-        style={{
-          width: '100%',
-          maxWidth: '560px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '16px',
-          padding: '24px',
-        }}
+        variant="glass"
+        className="flex w-full max-w-lg flex-col gap-4 rounded-[24px] p-6"
       >
-        <div
-          style={{
-            fontSize: 'var(--md-sys-typescale-title-large-size)',
-            fontWeight: 500,
-          }}
-        >
-          {t('engineBootstrapTitle')}
-        </div>
-        <div style={{ color: 'var(--md-sys-color-on-surface-variant)' }}>
-          {t('engineBootstrapDescription')}
+        <div className="flex items-start gap-3">
+          <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/12 text-primary">
+            <PackagePlus className="size-5" />
+          </div>
+          <div>
+            <h2 className="m-0 text-base font-semibold text-foreground">
+              {t('engineBootstrapTitle')}
+            </h2>
+            <p className="mt-1 mb-0 text-sm text-muted-foreground">
+              {t('engineBootstrapDescription')}
+            </p>
+          </div>
         </div>
 
         {error && (
           <div
             role="alert"
-            style={{
-              padding: '12px',
-              borderRadius: 'var(--md-sys-shape-corner-small)',
-              background: 'var(--md-sys-color-error-container)',
-              color: 'var(--md-sys-color-on-error-container)',
-            }}
+            className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
           >
             {error}
           </div>
@@ -187,23 +172,23 @@ export function EngineBootstrapScreen({
           ref={fileInputRef}
           type="file"
           accept=".zip"
-          style={{ display: 'none' }}
+          className="hidden"
           onChange={onFileSelected}
         />
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+        <div className="flex flex-wrap items-center gap-2 pt-1">
           <Button
             variant="filled"
             disabled={busy || spec.trim().length === 0}
-            leadingIcon={<PackagePlus size={16} />}
+            leadingIcon={<PackagePlus size={15} />}
             onClick={installSpec}
           >
             {t('bundleInstallAction')}
           </Button>
           <Button
-            variant="outlined"
+            variant="glass"
             disabled={busy}
-            leadingIcon={<FolderOpen size={16} />}
+            leadingIcon={<FolderOpen size={15} />}
             onClick={() => void chooseLocalZip()}
           >
             {t('bundleChooseLocalZip')}
@@ -211,7 +196,7 @@ export function EngineBootstrapScreen({
           <Button
             variant="tonal"
             disabled={busy}
-            leadingIcon={<Server size={16} />}
+            leadingIcon={<Server size={15} />}
             onClick={onOpenDaemonManager}
           >
             {t('connectToDaemon')}
@@ -231,7 +216,7 @@ export function EngineBootstrapScreen({
               {`${t('bundleApprove')} (${pendingBundle.name})`}
             </Button>
           )}
-          {busy && <ProgressRing size={20} />}
+          {busy && <ProgressRing size={18} />}
         </div>
       </Card>
 
@@ -241,11 +226,7 @@ export function EngineBootstrapScreen({
           if (!next) setApprovalTarget(null);
         }}
         icon={<ShieldAlert size={24} />}
-        title={
-          approvalTarget
-            ? t('bundleApprovalTitle', { name: approvalTarget.name })
-            : ''
-        }
+        title={approvalTarget ? t('bundleApprovalTitle', { name: approvalTarget.name }) : ''}
         description={
           approvalTarget
             ? t('bundleApprovalBody', {
@@ -256,7 +237,7 @@ export function EngineBootstrapScreen({
         }
         actions={
           <>
-            <Button variant="text" disabled={busy} onClick={() => setApprovalTarget(null)}>
+            <Button variant="ghost" disabled={busy} onClick={() => setApprovalTarget(null)}>
               {t('bundleCancel')}
             </Button>
             <Button variant="filled" disabled={busy} onClick={approveAndEnable}>
@@ -266,11 +247,13 @@ export function EngineBootstrapScreen({
         }
       >
         {approvalTarget && (
-          <ul style={{ margin: 0, paddingLeft: '20px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+          <div className="flex flex-wrap gap-2">
             {approvalTarget.pending.map((perm) => (
-              <li key={perm}>{describePermission(t, perm)}</li>
+              <Badge key={perm} variant="glass">
+                {describePermission(t, perm)}
+              </Badge>
             ))}
-          </ul>
+          </div>
         )}
       </Dialog>
     </div>

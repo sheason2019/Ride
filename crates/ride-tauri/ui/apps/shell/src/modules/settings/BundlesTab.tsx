@@ -1,7 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowUpCircle, Package, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Button, Card, Chip, Dialog, IconButton, TextField, useToast } from '@ride/ui';
+import {
+  Badge,
+  Button,
+  Card,
+  Dialog,
+  IconButton,
+  Switch,
+  TextField,
+  useToast,
+} from '@ride/ui';
 import type { BundleView, SyncedUiModule } from '@ride/sdk';
 import type { HostBridge } from '../../state/hostBridge';
 
@@ -29,12 +38,15 @@ export function BundlesTab({
   const [versionInfo, setVersionInfo] = useState<string | null>(null);
 
   useEffect(() => {
-    void bridge.bundleVersion?.().then((info) => {
-      const c = info?.client as { version?: string; git_sha?: string } | undefined;
-      if (c?.version) {
-        setVersionInfo(`client ${c.version}${c.git_sha ? ` (${c.git_sha.slice(0, 7)})` : ''}`);
-      }
-    }).catch(() => {});
+    void bridge
+      .bundleVersion?.()
+      .then((info) => {
+        const c = info?.client as { version?: string; git_sha?: string } | undefined;
+        if (c?.version) {
+          setVersionInfo(`client ${c.version}${c.git_sha ? ` (${c.git_sha.slice(0, 7)})` : ''}`);
+        }
+      })
+      .catch(() => {});
   }, [bridge]);
 
   const uiModuleNamesByBundle = useMemo(() => {
@@ -68,11 +80,12 @@ export function BundlesTab({
     try {
       const picked = await bridge.pickBundleZip();
       if (!picked) return;
-      const report = picked.path && bridge.bundleInstallPath
-        ? await bridge.bundleInstallPath(picked.path, [])
-        : picked.bytes
-          ? await bridge.bundleInstallBytes(picked.bytes, [])
-          : null;
+      const report =
+        picked.path && bridge.bundleInstallPath
+          ? await bridge.bundleInstallPath(picked.path, [])
+          : picked.bytes
+            ? await bridge.bundleInstallBytes(picked.bytes, [])
+            : null;
       if (report) {
         showToast(t('bundleInstalledNotice', { name: report.name }), 'success');
         await onRefreshBundles();
@@ -156,36 +169,34 @@ export function BundlesTab({
   };
 
   return (
-    <div data-testid="settings-bundles-tab" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+    <div data-testid="settings-bundles-tab" className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <div style={{ fontSize: 'var(--md-sys-typescale-title-medium-size)', fontWeight: 500 }}>
-            {t('bundlesTitle')}
-          </div>
-          <div style={{ fontSize: '13px', color: 'var(--md-sys-color-on-surface-variant)' }}>
-            {t('bundlesDescription')}
-          </div>
+          <div className="text-sm font-semibold text-foreground">{t('bundlesTitle')}</div>
+          <div className="text-xs text-muted-foreground">{t('bundlesDescription')}</div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div className="flex items-center gap-2">
           {versionInfo && (
-            <span style={{ fontSize: '12px', color: 'var(--md-sys-color-on-surface-variant)' }}>
-              {versionInfo}
-            </span>
+            <span className="font-mono text-xs text-muted-foreground">{versionInfo}</span>
           )}
-          <IconButton label={t('bundlesRefresh')} onClick={() => void onRefreshBundles()}>
-            <RefreshCw size={16} />
+          <IconButton
+            label={t('bundlesRefresh')}
+            onClick={() => void onRefreshBundles()}
+            className="size-8 rounded-lg"
+          >
+            <RefreshCw size={15} />
           </IconButton>
         </div>
       </div>
 
       {/* Install row */}
-      <Card variant="outlined" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+      <Card variant="glass" className="flex flex-wrap items-center gap-2 p-4">
         <TextField
           placeholder={t('bundleInstallSpecHint')}
           aria-label={t('bundleInstallSpecLabel')}
           value={specInput}
           onChange={(e) => setSpecInput(e.target.value)}
-          style={{ flex: 1, minWidth: '220px' }}
+          containerClassName="min-w-[220px] flex-1"
         />
         <Button
           variant="filled"
@@ -193,7 +204,7 @@ export function BundlesTab({
           data-testid="bundle-install-url-btn"
           onClick={() => void handleInstallUrl()}
         >
-          <Plus size={16} />
+          <Plus size={15} />
           <span>{t('bundleInstallAction')}</span>
         </Button>
         <Button
@@ -206,7 +217,9 @@ export function BundlesTab({
       </Card>
 
       {bundles.length === 0 ? (
-        <Card variant="filled">{t('bundlesEmpty')}</Card>
+        <Card variant="glass" className="text-sm text-muted-foreground">
+          {t('bundlesEmpty')}
+        </Card>
       ) : (
         bundles.map((bundle) => {
           const uiModSet = uiModuleNamesByBundle.get(bundle.name) ?? new Set<string>();
@@ -215,28 +228,33 @@ export function BundlesTab({
           return (
             <Card
               key={bundle.name}
-              variant="filled"
+              variant="glass"
               data-testid={`bundle-card-${bundle.name}`}
-              style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}
+              className="flex flex-col gap-2.5 p-5"
             >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  <Package size={18} />
-                  <span style={{ fontWeight: 500 }}>{bundle.name}</span>
-                  <Chip variant="assist">{bundle.version}</Chip>
-                  <Chip
-                    variant="assist"
-                    selected={bundle.enabled}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Package size={17} className="text-primary" />
+                  <span className="text-sm font-semibold text-foreground">{bundle.name}</span>
+                  <Badge variant="glass">{bundle.version}</Badge>
+                  <Badge
+                    variant={
+                      bundle.pending.length > 0
+                        ? 'warning'
+                        : bundle.enabled
+                          ? 'success'
+                          : 'secondary'
+                    }
                   >
                     {bundle.pending.length > 0
                       ? t('bundleApprovalNeeded')
                       : bundle.enabled
                         ? t('bundleRunning')
                         : t('bundleDisabled')}
-                  </Chip>
+                  </Badge>
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <div className="flex items-center gap-1.5">
                   {bundle.pending.length > 0 && (
                     <Button variant="filled" size="xs" onClick={() => setApprovalBundle(bundle)}>
                       {t('bundleApprove')}
@@ -254,53 +272,44 @@ export function BundlesTab({
                     label={t('bundleUpgrade')}
                     disabled={isBusy}
                     onClick={() => void handleUpgrade(bundle)}
+                    className="size-8 rounded-lg"
                   >
-                    <ArrowUpCircle size={16} />
+                    <ArrowUpCircle size={15} />
                   </IconButton>
                   <IconButton
                     label={t('bundleRemove')}
                     disabled={isBusy}
                     onClick={() => setRemoveTarget(bundle)}
+                    className="size-8 rounded-lg hover:bg-destructive/12 hover:text-destructive"
                   >
-                    <Trash2 size={16} />
+                    <Trash2 size={15} />
                   </IconButton>
                 </div>
               </div>
 
               {bundle.last_error && (
-                <div style={{ fontSize: '12.5px', color: 'var(--md-sys-color-error)' }}>
-                  {bundle.last_error}
-                </div>
+                <div className="text-xs text-destructive">{bundle.last_error}</div>
               )}
 
               {/* Declarative metadata for headless backend modules without UI */}
               {headlessModules.length > 0 && (
                 <div
                   data-testid={`headless-modules-${bundle.name}`}
-                  style={{
-                    padding: '8px 12px',
-                    borderRadius: '10px',
-                    background: 'var(--md-sys-color-surface-container-low)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '6px',
-                  }}
+                  className="glass-subtle flex flex-col gap-1.5 rounded-xl px-3 py-2"
                 >
-                  <div style={{ fontSize: '12px', color: 'var(--md-sys-color-on-surface-variant)' }}>
-                    {t('bundleModules')} (headless)
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  <div className="text-xs text-muted-foreground">{t('bundleModules')} (headless)</div>
+                  <div className="flex flex-wrap gap-1.5">
                     {headlessModules.map((modName) => (
-                      <Chip key={modName} variant="assist">
+                      <Badge key={modName} variant="outline">
                         {modName}
-                      </Chip>
+                      </Badge>
                     ))}
                   </div>
                 </div>
               )}
 
               {bundle.approved.length > 0 && (
-                <div style={{ fontSize: '12px', color: 'var(--md-sys-color-on-surface-variant)' }}>
+                <div className="text-xs text-muted-foreground">
                   {`${t('bundlePermissions')}: ${bundle.approved.join(', ')}`}
                 </div>
               )}
@@ -323,7 +332,7 @@ export function BundlesTab({
         })}
         actions={
           <>
-            <Button variant="text" onClick={() => setApprovalBundle(null)}>
+            <Button variant="ghost" onClick={() => setApprovalBundle(null)}>
               {t('bundleCancel')}
             </Button>
             <Button variant="filled" onClick={() => void handleApprove()}>
@@ -332,11 +341,11 @@ export function BundlesTab({
           </>
         }
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+        <div className="flex flex-wrap gap-1.5">
           {(approvalBundle?.pending ?? []).map((perm) => (
-            <Chip key={perm} variant="assist">
+            <Badge key={perm} variant="glass">
               {perm}
-            </Chip>
+            </Badge>
           ))}
         </div>
       </Dialog>
@@ -354,22 +363,18 @@ export function BundlesTab({
         description={t('bundleRemoveBody')}
         actions={
           <>
-            <Button variant="text" onClick={() => setRemoveTarget(null)}>
+            <Button variant="ghost" onClick={() => setRemoveTarget(null)}>
               {t('cancel')}
             </Button>
-            <Button variant="filled" onClick={() => void handleRemove()}>
+            <Button variant="destructive" onClick={() => void handleRemove()}>
               {t('bundleRemove')}
             </Button>
           </>
         }
       >
-        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
-          <input
-            type="checkbox"
-            checked={purgeData}
-            onChange={(e) => setPurgeData(e.target.checked)}
-          />
-          <span>{t('bundlePurgeData')}</span>
+        <label className="flex items-center justify-between gap-3 rounded-xl border border-border/70 px-3 py-2.5 cursor-pointer">
+          <span className="text-sm text-foreground">{t('bundlePurgeData')}</span>
+          <Switch checked={purgeData} onCheckedChange={setPurgeData} />
         </label>
       </Dialog>
     </div>

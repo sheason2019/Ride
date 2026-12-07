@@ -3,7 +3,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, Plus, Search, Sparkles, User, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Button, Chip, IconButton, ProgressRing, TextField, useToast } from '@ride/ui';
+import { Badge, Button, IconButton, ProgressRing, TextField, useToast } from '@ride/ui';
 import {
   isTauriEnvironment,
   mediaAssetUrl,
@@ -99,10 +99,7 @@ export function ChatScreen({
   );
 
   const agentActionModules = useMemo(
-    () =>
-      uiModules.filter((m) =>
-        m.ui.routes.some((r) => r.placement === 'agent_action'),
-      ),
+    () => uiModules.filter((m) => m.ui.routes.some((r) => r.placement === 'agent_action')),
     [uiModules],
   );
 
@@ -442,210 +439,157 @@ export function ChatScreen({
           void handleAttachFiles(e.dataTransfer.files);
         }
       }}
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        flex: 1,
-        minHeight: 0,
-        position: 'relative',
-      }}
+      className="relative flex min-h-0 flex-1 flex-col"
     >
       {screenDragging && (
         <div
           data-testid="chat-drop-overlay"
-          style={{
-            position: 'absolute',
-            inset: 0,
-            zIndex: 30,
-            pointerEvents: 'none',
-            border: '2px dashed var(--md-sys-color-primary)',
-            borderRadius: '16px',
-            background: 'rgb(37 99 235 / 0.08)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            fontWeight: 500,
-            color: 'var(--md-sys-color-primary)',
-          }}
+          className="glass-surface pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-primary text-sm font-medium text-primary"
         >
           {t('dropFilesHere')}
         </div>
       )}
-      {/* Top Chat Header */}
-      <div
-        style={{
-          maxWidth: '760px',
-          width: '100%',
-          marginInline: 'auto',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '8px',
-          paddingBottom: '10px',
-          flexShrink: 0,
-          flexWrap: 'wrap',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-          <span
-            data-testid="chat-header-title"
-            style={{
-              fontSize: 'var(--md-sys-typescale-title-medium-size)',
-              fontWeight: 500,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {selectedAgent ? selectedAgent.name : t('newAgent')}
-          </span>
-          {selectedAgent?.context_label && (
-            <Chip variant="assist">{selectedAgent.context_label}</Chip>
-          )}
-          {liveState.busy && <ProgressRing size={16} />}
-        </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-          {selectedAgentId &&
-            agentActionModules.map((mod) => {
-              const route = mod.ui.routes.find((r) => r.placement === 'agent_action');
-              return (
-                <Button
-                  key={`${mod.bundle}/${mod.module}`}
-                  variant="tonal"
-                  size="xs"
-                  data-testid={`agent-action-${mod.module}`}
-                  onClick={() =>
-                    setActiveActionMod((prev) =>
-                      prev?.module === mod.module ? null : mod,
-                    )
-                  }
-                >
-                  <User size={15} />
-                  <span>{route?.title ?? mod.module}</span>
-                </Button>
-              );
-            })}
-          <IconButton
-            label="Find"
-            data-testid="chat-find-btn"
-            onClick={() => setFindOpen((o) => !o)}
-          >
-            <Search size={18} />
-          </IconButton>
-          {selectedAgentId && (
-            <Button
-              variant="text"
-              size="xs"
-              data-testid="new-chat-btn"
-              onClick={() => void onSelectAgent(null)}
+      {/* Floating Glass Chat Header */}
+      <div className="px-4 pt-2 pb-1 shrink-0">
+        <div className="glass-surface mx-auto flex w-full max-w-[760px] flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <span
+              data-testid="chat-header-title"
+              className="truncate text-sm font-semibold text-foreground"
             >
-              <Plus size={16} />
-              <span>{t('newAgent')}</span>
-            </Button>
-          )}
+              {selectedAgent ? selectedAgent.name : t('newAgent')}
+            </span>
+            {selectedAgent?.context_label && (
+              <Badge variant="glass">{selectedAgent.context_label}</Badge>
+            )}
+            {liveState.busy && <ProgressRing size={15} />}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {selectedAgentId &&
+              agentActionModules.map((mod) => {
+                const route = mod.ui.routes.find((r) => r.placement === 'agent_action');
+                return (
+                  <Button
+                    key={`${mod.bundle}/${mod.module}`}
+                    variant="tonal"
+                    size="xs"
+                    data-testid={`agent-action-${mod.module}`}
+                    onClick={() =>
+                      setActiveActionMod((prev) => (prev?.module === mod.module ? null : mod))
+                    }
+                  >
+                    <User size={14} />
+                    <span>{route?.title ?? mod.module}</span>
+                  </Button>
+                );
+              })}
+            <IconButton
+              label="Find"
+              data-testid="chat-find-btn"
+              onClick={() => setFindOpen((o) => !o)}
+              className="size-8 rounded-xl"
+            >
+              <Search size={16} />
+            </IconButton>
+            {selectedAgentId && (
+              <Button
+                variant="ghost"
+                size="xs"
+                data-testid="new-chat-btn"
+                onClick={() => void onSelectAgent(null)}
+              >
+                <Plus size={15} />
+                <span>{t('newAgent')}</span>
+              </Button>
+            )}
+          </div>
         </div>
       </div>
 
       {/* In-page find bar */}
       {findOpen && (
-        <div
-          data-testid="chat-find-bar"
-          style={{
-            maxWidth: '760px',
-            width: '100%',
-            marginInline: 'auto',
-            marginBottom: '8px',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            background: 'var(--md-sys-color-surface-container)',
-            borderRadius: '12px',
-            padding: '6px 10px',
-            flexShrink: 0,
-          }}
-        >
-          <TextField
-            ref={findInputRef}
-            value={findQuery}
-            onChange={(e) => {
-              setFindQuery(e.target.value);
-              setActiveMatchCursor(0);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && matchedIndices.length > 0) {
-                e.preventDefault();
-                setActiveMatchCursor((c) => c + 1);
-              }
-            }}
-            placeholder="Find in conversation..."
-            aria-label="Find in conversation"
-            style={{ flex: 1 }}
-          />
-          {findQuery && (
-            <span style={{ fontSize: '12px', color: 'var(--md-sys-color-on-surface-variant)' }}>
-              {matchedIndices.length === 0
-                ? '0'
-                : `${(activeMatchCursor % matchedIndices.length) + 1}/${matchedIndices.length}`}
-            </span>
-          )}
-          <Button
-            variant="text"
-            size="xs"
-            disabled={matchedIndices.length === 0}
-            onClick={() => setActiveMatchCursor((c) => c + 1)}
+        <div className="px-4 pt-1 shrink-0">
+          <div
+            data-testid="chat-find-bar"
+            className="glass-elevated mx-auto flex w-full max-w-[760px] items-center gap-2 rounded-2xl px-3 py-1.5"
           >
-            {t('next')}
-          </Button>
-          <IconButton
-            label={t('close')}
-            onClick={() => {
-              setFindOpen(false);
-              setFindQuery('');
-            }}
-          >
-            <X size={16} />
-          </IconButton>
+            <TextField
+              ref={findInputRef}
+              value={findQuery}
+              onChange={(e) => {
+                setFindQuery(e.target.value);
+                setActiveMatchCursor(0);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && matchedIndices.length > 0) {
+                  e.preventDefault();
+                  setActiveMatchCursor((c) => c + 1);
+                }
+              }}
+              placeholder="Find in conversation..."
+              aria-label="Find in conversation"
+              containerClassName="flex-1"
+            />
+            {findQuery && (
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {matchedIndices.length === 0
+                  ? '0'
+                  : `${(activeMatchCursor % matchedIndices.length) + 1}/${matchedIndices.length}`}
+              </span>
+            )}
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={matchedIndices.length === 0}
+              onClick={() => setActiveMatchCursor((c) => c + 1)}
+            >
+              {t('next')}
+            </Button>
+            <IconButton
+              label={t('close')}
+              onClick={() => {
+                setFindOpen(false);
+                setFindQuery('');
+              }}
+              className="size-7 rounded-lg"
+            >
+              <X size={15} />
+            </IconButton>
+          </div>
         </div>
       )}
 
       {/* Agent Action Microfrontend Panel (e.g., Persona) */}
       {activeActionMod && selectedAgentId && (
-        <div
-          data-testid={`agent-action-panel-${activeActionMod.module}`}
-          style={{
-            maxWidth: '760px',
-            width: '100%',
-            marginInline: 'auto',
-            marginBottom: '12px',
-            background: 'var(--md-sys-color-surface-container)',
-            borderRadius: '16px',
-            padding: '14px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '10px',
-            maxHeight: '420px',
-            overflow: 'auto',
-            flexShrink: 0,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontWeight: 500 }}>
-              {activeActionMod.ui.routes.find((r) => r.placement === 'agent_action')?.title ??
-                activeActionMod.module}
-            </span>
-            <IconButton label={t('close')} onClick={() => setActiveActionMod(null)}>
-              <X size={16} />
-            </IconButton>
+        <div className="px-4 pt-1 shrink-0">
+          <div
+            data-testid={`agent-action-panel-${activeActionMod.module}`}
+            className="glass-surface mx-auto flex max-h-[420px] w-full max-w-[760px] flex-col gap-2.5 overflow-auto rounded-2xl p-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold">
+                {activeActionMod.ui.routes.find((r) => r.placement === 'agent_action')?.title ??
+                  activeActionMod.module}
+              </span>
+              <IconButton
+                label={t('close')}
+                onClick={() => setActiveActionMod(null)}
+                className="size-7 rounded-lg"
+              >
+                <X size={15} />
+              </IconButton>
+            </div>
+            <ModuleMountView
+              mod={activeActionMod}
+              sdk={createSdkForModule(activeActionMod.module)}
+              context={moduleContext}
+              themeSnapshot={themeSnapshot}
+              isCompact={isCompact}
+              loadL1Module={loadL1Module}
+            />
           </div>
-          <ModuleMountView
-            mod={activeActionMod}
-            sdk={createSdkForModule(activeActionMod.module)}
-            context={moduleContext}
-            themeSnapshot={themeSnapshot}
-            isCompact={isCompact}
-            loadL1Module={loadL1Module}
-          />
         </div>
       )}
 
@@ -660,48 +604,22 @@ export function ChatScreen({
           atEndRef.current = isAtEnd;
           setShowScrollBottom(!isAtEnd && rowCount > 0);
         }}
-        style={{
-          flex: 1,
-          minHeight: 0,
-          overflowY: 'auto',
-          position: 'relative',
-          paddingBottom: '12px',
-        }}
+        className="relative min-h-0 flex-1 overflow-y-auto px-4 py-3"
       >
         {!selectedAgentId && rowCount === 0 && (
           <div
             data-testid="new-chat-empty-state"
-            style={{
-              maxWidth: '760px',
-              marginInline: 'auto',
-              paddingBlock: '48px',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              textAlign: 'center',
-              gap: '12px',
-            }}
+            className="mx-auto flex max-w-[760px] flex-col items-center gap-3 py-16 text-center"
           >
-            <div
-              style={{
-                width: '48px',
-                height: '48px',
-                borderRadius: '16px',
-                background: 'var(--md-sys-color-secondary-container)',
-                color: 'var(--md-sys-color-on-secondary-container)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <Sparkles size={22} />
+            <div className="glass-surface flex size-14 items-center justify-center rounded-2xl text-primary">
+              <Sparkles size={24} />
             </div>
-            <div style={{ fontSize: 'var(--md-sys-typescale-headline-small-size)', fontWeight: 500 }}>
+            <h2 className="m-0 text-xl font-semibold tracking-tight text-foreground">
               {t('newAgent')}
-            </div>
-            <div style={{ color: 'var(--md-sys-color-on-surface-variant)', maxWidth: '460px' }}>
+            </h2>
+            <p className="m-0 max-w-md text-sm leading-relaxed text-muted-foreground">
               {models.length === 0 ? t('noModelsHint') : t('newAgentBlurb')}
-            </div>
+            </p>
             {models.length === 0 && (
               <Button variant="tonal" onClick={onOpenSettings}>
                 {t('configureModels')}
@@ -747,15 +665,7 @@ export function ChatScreen({
                       onPreviewImage={onPreviewImage}
                     />
                   ) : (
-                    <div
-                      style={{
-                        maxWidth: '760px',
-                        marginInline: 'auto',
-                        paddingBlock: '14px',
-                        color: 'var(--md-sys-color-on-surface-variant)',
-                        fontSize: '12px',
-                      }}
-                    >
+                    <div className="mx-auto max-w-[760px] py-3.5 text-xs text-muted-foreground">
                       {t('loadingConversation')}
                     </div>
                   )}
@@ -766,82 +676,73 @@ export function ChatScreen({
         )}
       </div>
 
-      {showScrollBottom && (
-        <div style={{ position: 'absolute', right: '24px', bottom: '128px', zIndex: 10 }}>
-          <IconButton
-            label="Scroll to bottom"
-            variant="tonal"
-            data-testid="scroll-bottom-btn"
-            onClick={() => {
-              atEndRef.current = true;
-              setShowScrollBottom(false);
-              if (rowCount > 0) {
-                virtualizer.scrollToIndex(rowCount - 1, { align: 'end' });
-              }
-            }}
+      {/* Bottom area: Inbox + Scroll-to-bottom anchor + Floating Glass Composer */}
+      <div className="relative px-4 pt-1 pb-3 shrink-0">
+        {showScrollBottom && (
+          <div className="mx-auto flex w-full max-w-[760px] justify-end pb-2">
+            <IconButton
+              label="Scroll to bottom"
+              variant="glass"
+              data-testid="scroll-bottom-btn"
+              onClick={() => {
+                atEndRef.current = true;
+                setShowScrollBottom(false);
+                if (rowCount > 0) {
+                  virtualizer.scrollToIndex(rowCount - 1, { align: 'end' });
+                }
+              }}
+              className="size-9 rounded-full"
+            >
+              <ArrowDown size={17} />
+            </IconButton>
+          </div>
+        )}
+
+        {liveState.inbox.length > 0 && (
+          <div
+            data-testid="inbox-banner"
+            className="glass-subtle mx-auto mb-1.5 flex w-full max-w-[760px] items-center justify-between rounded-xl px-3.5 py-1.5 text-xs text-muted-foreground"
           >
-            <ArrowDown size={18} />
-          </IconButton>
-        </div>
-      )}
+            <span>{t('inboxTitle', { count: liveState.inbox.length })}</span>
+            <span>{t('inboxHint')}</span>
+          </div>
+        )}
 
-      {/* Inbox queue indicator */}
-      {liveState.inbox.length > 0 && (
-        <div
-          data-testid="inbox-banner"
-          style={{
-            maxWidth: '760px',
-            width: '100%',
-            marginInline: 'auto',
-            marginBottom: '6px',
-            padding: '6px 14px',
-            borderRadius: '12px',
-            background: 'var(--md-sys-color-surface-container)',
-            fontSize: '12px',
-            color: 'var(--md-sys-color-on-surface-variant)',
-            display: 'flex',
-            justifyContent: 'space-between',
+        <Composer
+          agentId={selectedAgentId}
+          value={composerText}
+          onChange={setComposerText}
+          attachments={attachments}
+          onAttachFiles={handleAttachFiles}
+          onRemoveAttachment={(id) =>
+            setAttachments((prev) => prev.filter((item) => item.id !== id))
+          }
+          onPreviewImage={onPreviewImage}
+          onSend={handleSend}
+          onInterrupt={async () => {
+            await bridge.interrupt?.();
           }}
-        >
-          <span>{t('inboxTitle', { count: liveState.inbox.length })}</span>
-          <span>{t('inboxHint')}</span>
-        </div>
-      )}
-
-      <Composer
-        agentId={selectedAgentId}
-        value={composerText}
-        onChange={setComposerText}
-        attachments={attachments}
-        onAttachFiles={handleAttachFiles}
-        onRemoveAttachment={(id) =>
-          setAttachments((prev) => prev.filter((item) => item.id !== id))
-        }
-        onPreviewImage={onPreviewImage}
-        onSend={handleSend}
-        onInterrupt={async () => {
-          await bridge.interrupt?.();
-        }}
-        onWithdraw={handleWithdraw}
-        onRunSlash={async (line) => {
-          if (selectedAgentId) await bridge.runSlash?.(selectedAgentId, line);
-        }}
-        onResolveSlash={bridge.resolveSlash}
-        busy={liveState.busy}
-        models={models}
-        selectedModel={effectiveModel}
-        selectedEffort={effectiveEffort}
-        onSelectModel={(model) => {
-          setDraftModel(model);
-          if (selectedAgentId) void bridge.setModel?.(model);
-        }}
-        onSelectEffort={(effort) => {
-          setDraftEffort(effort);
-          if (selectedAgentId) void bridge.setEffort?.(effort);
-        }}
-        commands={commands}
-        uploading={uploading}
-      />
+          onWithdraw={handleWithdraw}
+          onRunSlash={async (line) => {
+            if (selectedAgentId) await bridge.runSlash?.(selectedAgentId, line);
+          }}
+          onResolveSlash={bridge.resolveSlash}
+          busy={liveState.busy}
+          models={models}
+          selectedModel={effectiveModel}
+          selectedEffort={effectiveEffort}
+          onSelectModel={(model) => {
+            setDraftModel(model);
+            if (selectedAgentId) void bridge.setModel?.(model);
+          }}
+          onSelectEffort={(effort) => {
+            setDraftEffort(effort);
+            if (selectedAgentId) void bridge.setEffort?.(effort);
+          }}
+          commands={commands}
+          uploading={uploading}
+        />
+      </div>
     </div>
   );
 }
