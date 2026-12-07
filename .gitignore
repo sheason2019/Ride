@@ -15,6 +15,9 @@ graphify-out/
 
 # Android build output: the APK is delivered, not committed.
 crates/ride-flutter/android/build/
+crates/ride-tauri/ui/**/node_modules/
+crates/ride-tauri/ui/**/dist/
+crates/ride-tauri/gen/
 *.log
 
 # The lifecycle fixture is an independent crate too: its build output stays out.

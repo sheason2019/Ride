@@ -1,0 +1,16 @@
+{
+  "name": "ride-tauri-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "tokens:generate": "pnpm --filter @ride/tokens generate",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @ride/shell test",
+    "build": "pnpm --filter @ride/shell build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
+    "typescript": "^5.8.0"
+  }
+}
