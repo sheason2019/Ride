@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
@@ -611,26 +611,29 @@ describe('Chat, Workspace & Settings core modules', () => {
       const countAfterSettled = row0MeasureCount;
 
       // Re-rendering without invalidating row 0 must reuse cached Measure-Once height
-      rerender(
-        <ToastProvider>
-          <ChatScreen
-            bridge={bridge}
-            agents={sampleAgents}
-            models={sampleModels}
-            commands={sampleCommands}
-            selectedAgentId="agent-1"
-            liveState={live}
-            conversationTick={{ seq: 1, step: { kind: 'whole' } }}
-            uiModules={[]}
-            themeSnapshot={{ mode: 'light', tokens: {} }}
-            isCompact={false}
-            onSelectAgent={vi.fn().mockResolvedValue(undefined)}
-            onOpenSettings={vi.fn()}
-            createSdkForModule={dummySdk}
-            moduleContext={dummyContext}
-          />
-        </ToastProvider>,
-      );
+      await act(async () => {
+        rerender(
+          <ToastProvider>
+            <ChatScreen
+              bridge={bridge}
+              agents={sampleAgents}
+              models={sampleModels}
+              commands={sampleCommands}
+              selectedAgentId="agent-1"
+              liveState={live}
+              conversationTick={{ seq: 1, step: { kind: 'whole' } }}
+              uiModules={[]}
+              themeSnapshot={{ mode: 'light', tokens: {} }}
+              isCompact={false}
+              onSelectAgent={vi.fn().mockResolvedValue(undefined)}
+              onOpenSettings={vi.fn()}
+              createSdkForModule={dummySdk}
+              moduleContext={dummyContext}
+            />
+          </ToastProvider>,
+        );
+        await Promise.resolve();
+      });
       expect(row0MeasureCount).toBe(countAfterSettled);
     } finally {
       HTMLElement.prototype.getBoundingClientRect = origGetRect;
