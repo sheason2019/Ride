@@ -1,0 +1,31 @@
+[package]
+name = "ride-tauri"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Tauri 2 multi-platform host shell for Ride."
+
+[lib]
+name = "ride_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+ride-kernel = { path = "../ride-kernel" }
+ride-client = { path = "../ride-client" }
+chrono = { workspace = true }
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+url = "2"
+uuid = { version = "1", features = ["serde"] }
+
+[lints]
+workspace = true

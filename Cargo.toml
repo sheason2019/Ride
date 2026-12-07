@@ -16,6 +16,7 @@ members = [
     "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-flutter/rust",
+    "crates/ride-tauri",
 ]
 resolver = "2"
 # The ride-std modules are wasm-only components built for wasm32-wasip2 and
@@ -26,6 +27,7 @@ default-members = [
     "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-flutter/rust",
+    "crates/ride-tauri",
 ]
 
 [workspace.package]

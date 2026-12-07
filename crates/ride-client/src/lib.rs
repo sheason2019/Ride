@@ -411,6 +411,10 @@ impl Client {
         &self.inner.bus
     }
 
+    pub fn paths(&self) -> &RidePaths {
+        &self.inner.paths
+    }
+
     fn sandbox_dir(&self) -> &Path {
         &self.inner.sandbox_dir
     }

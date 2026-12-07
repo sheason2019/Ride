@@ -1,0 +1,163 @@
+pub mod boot;
+pub mod bundles;
+pub mod config;
+pub mod daemon;
+pub mod ext;
+pub mod media;
+pub mod session;
+
+use std::sync::{Mutex, RwLock};
+
+use ride_client::{BundleSyncState, Client};
+use serde::Serialize;
+use tokio::sync::watch;
+
+use crate::error::Failure;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BootStatus {
+    pub ready: bool,
+    pub engine_ready: bool,
+    pub url: String,
+    pub selected: Option<String>,
+    pub bundle_sync: BundleSyncState,
+}
+
+#[derive(Default)]
+pub struct HostState {
+    client: RwLock<Option<Client>>,
+    selected: Mutex<Option<String>>,
+    sub_selected: Mutex<Option<String>>,
+    stream_stop: Mutex<Option<watch::Sender<bool>>>,
+    stream_handles: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
+}
+
+impl HostState {
+    pub fn client(&self) -> Result<Client, Failure> {
+        self.client
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| Failure {
+                code: "client_uninitialized".into(),
+                message: "daemon client is not connected".into(),
+                status: None,
+                detail: None,
+            })
+    }
+
+    pub fn optional_client(&self) -> Option<Client> {
+        self.client
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn replace_client(&self, next: Client) {
+        self.stop_event_stream();
+        *self.selected.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.sub_selected.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.client.write().unwrap_or_else(|e| e.into_inner()) = Some(next);
+    }
+
+    pub fn boot_status_snapshot(&self) -> BootStatus {
+        let Some(client) = self.optional_client() else {
+            return BootStatus {
+                ready: false,
+                engine_ready: false,
+                url: String::new(),
+                selected: None,
+                bundle_sync: BundleSyncState::Connecting,
+            };
+        };
+        let bundle_sync = client.sync_state().borrow().clone();
+        BootStatus {
+            ready: true,
+            engine_ready: client.engine_ready(),
+            url: client.url().to_string(),
+            selected: self.selected_id(),
+            bundle_sync,
+        }
+    }
+
+    pub fn set_selected(&self, id: Option<String>, sub_agent: bool) {
+        *self.selected.lock().unwrap_or_else(|e| e.into_inner()) = id.clone();
+        *self.sub_selected.lock().unwrap_or_else(|e| e.into_inner()) =
+            if sub_agent { id } else { None };
+    }
+
+    pub fn selected_id(&self) -> Option<String> {
+        let id = self
+            .selected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
+        let Some(client) = self.optional_client() else {
+            return Some(id);
+        };
+        let agents = client.agent_list();
+        let held = agents.borrow();
+        let in_agents = held
+            .as_ref()
+            .is_some_and(|list| list.iter().any(|info| info.id == id));
+        if in_agents {
+            return Some(id);
+        }
+        let sub = self
+            .sub_selected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if sub.as_deref() == Some(id.as_str()) {
+            return Some(id);
+        }
+        if held.is_some() {
+            return None;
+        }
+        Some(id)
+    }
+
+    pub fn require_selected(&self) -> Result<String, Failure> {
+        self.selected_id()
+            .ok_or_else(|| Failure::invalid("no agent selected"))
+    }
+
+    pub fn stop_event_stream(&self) {
+        if let Some(stop) = self
+            .stream_stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = stop.send(true);
+        }
+        let handles = std::mem::take(
+            &mut *self
+                .stream_handles
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        for handle in handles {
+            handle.abort();
+        }
+    }
+
+    pub fn set_event_stream(
+        &self,
+        stop: watch::Sender<bool>,
+        handles: Vec<tauri::async_runtime::JoinHandle<()>>,
+    ) {
+        self.stop_event_stream();
+        *self.stream_stop.lock().unwrap_or_else(|e| e.into_inner()) = Some(stop);
+        *self
+            .stream_handles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = handles;
+    }
+
+    pub fn reconnect_if_ready(&self) {
+        if let Some(client) = self.optional_client() {
+            client.reconnect();
+        }
+    }
+}
