@@ -1,0 +1,157 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Streamdown } from 'streamdown';
+import type { CodeHighlighterPlugin } from '@streamdown/code';
+import type { DiagramPlugin } from '@streamdown/mermaid';
+import type { MathPlugin } from '@streamdown/math';
+import { mediaAssetUrl } from '@ride/sdk';
+
+let cachedCodePlugin: CodeHighlighterPlugin | null = null;
+let codePluginPromise: Promise<CodeHighlighterPlugin> | null = null;
+
+function loadCodePlugin(): Promise<CodeHighlighterPlugin> {
+  if (cachedCodePlugin) return Promise.resolve(cachedCodePlugin);
+  if (!codePluginPromise) {
+    codePluginPromise = import('@streamdown/code').then((mod) => {
+      cachedCodePlugin = mod.createCodePlugin({ themes: ['github-light', 'github-dark'] });
+      return cachedCodePlugin;
+    });
+  }
+  return codePluginPromise;
+}
+
+export function useRafThrottledValue(value: string, active: boolean): string {
+  const [throttled, setThrottled] = useState(value);
+  const latestRef = useRef(value);
+  const rafRef = useRef<number | null>(null);
+  latestRef.current = value;
+
+  useEffect(() => {
+    if (!active) {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      setThrottled(value);
+      return;
+    }
+    if (rafRef.current === null) {
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null;
+        setThrottled(latestRef.current);
+      });
+    }
+  }, [value, active]);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+      }
+    };
+  }, []);
+
+  return active ? throttled : value;
+}
+
+export interface MarkdownBodyProps {
+  text: string;
+  streaming?: boolean;
+  agentId?: string | null;
+  muted?: boolean;
+}
+
+export function MarkdownBody({
+  text,
+  streaming = false,
+  agentId = null,
+  muted = false,
+}: MarkdownBodyProps) {
+  const displayText = useRafThrottledValue(text, streaming);
+  const [codePlugin, setCodePlugin] = useState<CodeHighlighterPlugin | null>(() => cachedCodePlugin);
+  const [mermaidPlugin, setMermaidPlugin] = useState<DiagramPlugin | null>(null);
+  const [mathPlugin, setMathPlugin] = useState<MathPlugin | null>(null);
+
+  const needsCode = useMemo(() => /```/.test(displayText), [displayText]);
+  const needsMermaid = useMemo(() => /```\s*mermaid/i.test(displayText), [displayText]);
+  const needsMath = useMemo(
+    () => /\$\$[\s\S]*?\$\$|\$[^$\n]+\$/.test(displayText),
+    [displayText],
+  );
+
+  useEffect(() => {
+    if (!needsCode || codePlugin) return;
+    let alive = true;
+    void loadCodePlugin().then((plugin) => {
+      if (alive) setCodePlugin(plugin);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [needsCode, codePlugin]);
+
+  useEffect(() => {
+    if (!needsMermaid || mermaidPlugin) return;
+    let alive = true;
+    void import('@streamdown/mermaid').then((mod) => {
+      if (alive) setMermaidPlugin(mod.mermaid);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [needsMermaid, mermaidPlugin]);
+
+  useEffect(() => {
+    if (!needsMath || mathPlugin) return;
+    let alive = true;
+    void import('@streamdown/math').then((mod) => {
+      if (alive) setMathPlugin(mod.math);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [needsMath, mathPlugin]);
+
+  const plugins = useMemo(() => {
+    const map: { code?: CodeHighlighterPlugin; mermaid?: DiagramPlugin; math?: MathPlugin } = {};
+    if (codePlugin) map.code = codePlugin;
+    if (mermaidPlugin) map.mermaid = mermaidPlugin;
+    if (mathPlugin) map.math = mathPlugin;
+    return map;
+  }, [codePlugin, mermaidPlugin, mathPlugin]);
+
+  const urlTransform = useMemo(
+    () => (url: string) => {
+      if (url.startsWith('asset:') && agentId) {
+        return mediaAssetUrl(agentId, url);
+      }
+      return url;
+    },
+    [agentId],
+  );
+
+  return (
+    <div
+      className="ride-markdown-prose"
+      style={{
+        fontSize: muted
+          ? 'var(--md-sys-typescale-body-medium-size)'
+          : 'var(--md-sys-typescale-body-large-size)',
+        lineHeight: 1.5,
+        color: muted ? 'var(--md-sys-color-on-surface-variant)' : 'var(--md-sys-color-on-surface)',
+        userSelect: 'text',
+        wordBreak: 'break-word',
+      }}
+    >
+      <Streamdown
+        mode={streaming ? 'streaming' : 'static'}
+        isAnimating={streaming}
+        shikiTheme={['github-light', 'github-dark']}
+        plugins={plugins}
+        urlTransform={urlTransform}
+        controls={{ code: true, table: true, mermaid: true }}
+      >
+        {displayText}
+      </Streamdown>
+    </div>
+  );
+}

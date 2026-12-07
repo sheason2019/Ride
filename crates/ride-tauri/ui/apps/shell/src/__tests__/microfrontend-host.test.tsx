@@ -1,0 +1,325 @@
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import {
+  attachSandboxChannel,
+  createSandboxClientSdk,
+  SandboxLruPool,
+  type RideModuleContext,
+  type RideModuleSdk,
+  type RideThemeSnapshot,
+  type SyncedUiModule,
+} from '@ride/sdk';
+import { ToastProvider } from '@ride/ui';
+import { L1ModuleHost } from '../microfrontends/L1ModuleHost';
+import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore JS microfrontend entry verified directly in Vitest
+import * as personaEntry from '../../../../../../ride-std/ride-std-persona/ui/entry.js';
+
+function makeTheme(mode: 'light' | 'dark' = 'light'): RideThemeSnapshot {
+  return {
+    mode,
+    tokens: {
+      '--md-sys-color-primary': mode === 'dark' ? '#d0bcff' : '#6750a4',
+      '--md-sys-color-surface': mode === 'dark' ? '#141218' : '#fef7ff',
+    },
+  };
+}
+
+function makeMockSdk(overrides: Partial<RideModuleSdk> = {}): RideModuleSdk {
+  const ctx: RideModuleContext = {
+    agentId: 'agent-1',
+    daemonUrl: 'http://127.0.0.1:17433',
+    engineReady: true,
+  };
+  return {
+    ext: {
+      http: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: {} }),
+    },
+    context: {
+      get: vi.fn().mockResolvedValue(ctx),
+      subscribe: vi.fn().mockImplementation((cb) => {
+        cb(ctx);
+        return () => {};
+      }),
+    },
+    theme: {
+      getSnapshot: () => makeTheme('light'),
+      onChange: () => () => {},
+    },
+    navigation: {
+      getSubPath: () => '/',
+      pushSubPath: vi.fn(),
+      navigateApp: vi.fn().mockResolvedValue(undefined),
+      goBack: vi.fn().mockResolvedValue(undefined),
+    },
+    ui: {
+      toast: vi.fn(),
+      copyText: vi.fn().mockResolvedValue(undefined),
+      openUrl: vi.fn().mockResolvedValue(undefined),
+      pickFiles: vi.fn().mockResolvedValue([]),
+    },
+    layout: {
+      getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+      getPlatform: () => 'macos',
+      getLocale: () => 'en',
+    },
+    ...overrides,
+  };
+}
+
+function makeSandboxMod(
+  module: string,
+  capabilities: string[],
+  devUrl: string | null = null,
+): SyncedUiModule {
+  return {
+    bundle: 'third-party',
+    module,
+    version: '0.1.0',
+    ui: {
+      trust: 'sandboxed',
+      mode: 'iframe',
+      assets: 'ui',
+      entry: 'ui/index.html',
+      capabilities,
+      routes: [{ path: `/${module}`, title: module, placement: 'sidebar', icon: null }],
+      dev_url: devUrl,
+    },
+    ui_sha256: `sha-${module}`,
+    cache_dir: null,
+  };
+}
+
+describe('Microfrontend L1/L2 Loader & @ride/sdk Sandbox Gateway', () => {
+  it('enforces capability allowlist over MessageChannel and rejects unauthorized RPCs', async () => {
+    let transferredPort: MessagePort | null = null;
+    const fakeIframe = {
+      contentWindow: {
+        postMessage: vi.fn((data: unknown, _targetOrigin: string, transfer?: Transferable[]) => {
+          transferredPort = (transfer?.[0] as MessagePort) ?? null;
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              data,
+              ports: transferredPort ? [transferredPort] : [],
+            }),
+          );
+        }),
+      },
+    } as unknown as HTMLIFrameElement;
+
+    const onRequest = vi.fn().mockResolvedValue({ status: 200, body: { ok: true } });
+    const sdkPromise = createSandboxClientSdk();
+
+    const channel = attachSandboxChannel({
+      iframe: fakeIframe,
+      bundle: 'demo',
+      module: 'notes',
+      capabilities: ['agent.read', 'ext_http:notes'],
+      themeSnapshot: makeTheme('light'),
+      context: { agentId: 'agent-1', daemonUrl: 'http://127.0.0.1:17433', engineReady: true },
+      platform: 'macos',
+      locale: 'en',
+      onRequest,
+    });
+
+    const clientSdk = await sdkPromise;
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+    expect(document.documentElement.style.getPropertyValue('--md-sys-color-primary')).toBe('#6750a4');
+
+    // Allowed capability succeeds
+    const allowedReply = await clientSdk.ext.http({
+      module: 'notes',
+      method: 'GET',
+      path: '/list',
+    });
+    expect(allowedReply).toEqual({ status: 200, body: { ok: true } });
+    expect(onRequest).toHaveBeenCalledTimes(1);
+
+    // Unauthorized ext_http target is blocked by gateway with clear error
+    await expect(
+      clientSdk.ext.http({ module: 'machines', method: 'GET', path: '/machines' }),
+    ).rejects.toThrow(/capability denied \(ext_http:machines\)/);
+
+    // Unauthorized clipboard capability is blocked before reaching host handler
+    await expect(clientSdk.ui.copyText('secret')).rejects.toThrow(
+      /capability denied \(ui\.clipboard\)/,
+    );
+    expect(onRequest).toHaveBeenCalledTimes(1);
+
+    // Theme updates pushed over channel update CSS variables immediately
+    const themeSpy = vi.fn();
+    clientSdk.theme.onChange(themeSpy);
+    channel.pushTheme(makeTheme('dark'));
+    await waitFor(() => {
+      expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+      expect(document.documentElement.style.getPropertyValue('--md-sys-color-primary')).toBe('#d0bcff');
+    });
+    expect(themeSpy).toHaveBeenCalledWith(makeTheme('dark'));
+
+    channel.dispose();
+  });
+
+  it('evicts least-recently-used entries in SandboxLruPool and preserves subPath', () => {
+    const evictedKeys: string[] = [];
+    const pool = new SandboxLruPool<string>(2, (entry) => evictedKeys.push(entry.key));
+
+    pool.put('a/one', 'slot-1', '/tab-a');
+    pool.put('b/two', 'slot-2', '/tab-b');
+    expect(pool.get('a/one')?.subPath).toBe('/tab-a');
+
+    pool.put('c/three', 'slot-3', '/tab-c');
+    expect(evictedKeys).toEqual(['b/two']);
+    expect(pool.keys()).toEqual(['a/one', 'c/three']);
+
+    pool.setMaxSize(1);
+    expect(evictedKeys).toEqual(['b/two', 'a/one']);
+    expect(pool.keys()).toEqual(['c/three']);
+  });
+
+  it('mounts L2SandboxHost iframe with sandbox="allow-scripts" (never allow-same-origin) and enforces compact LRU=2', async () => {
+    const sdk = makeMockSdk();
+    const ctx: RideModuleContext = {
+      agentId: 'a1',
+      daemonUrl: 'http://127.0.0.1:17433',
+      engineReady: true,
+    };
+    const modA = makeSandboxMod('mod-a', ['agent.read']);
+    const modB = makeSandboxMod('mod-b', ['agent.read']);
+    const modC = makeSandboxMod('mod-c', ['agent.read']);
+
+    const { rerender } = render(
+      <L2SandboxHost
+        mod={modA}
+        sdk={sdk}
+        context={ctx}
+        themeSnapshot={makeTheme('light')}
+        isCompact={true}
+      />,
+    );
+
+    const frameA = screen.getByTestId('l2-sandbox-iframe-mod-a') as HTMLIFrameElement;
+    expect(frameA.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(frameA.getAttribute('sandbox')).not.toContain('allow-same-origin');
+    fireEvent.load(frameA);
+
+    rerender(
+      <L2SandboxHost
+        mod={modB}
+        sdk={sdk}
+        context={ctx}
+        themeSnapshot={makeTheme('light')}
+        isCompact={true}
+      />,
+    );
+    expect(screen.getByTestId('l2-sandbox-iframe-mod-a')).toBeInTheDocument();
+    expect(screen.getByTestId('l2-sandbox-iframe-mod-b')).toBeInTheDocument();
+
+    rerender(
+      <L2SandboxHost
+        mod={modC}
+        sdk={sdk}
+        context={ctx}
+        themeSnapshot={makeTheme('light')}
+        isCompact={true}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId('l2-sandbox-iframe-mod-a')).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId('l2-sandbox-iframe-mod-b')).toBeInTheDocument();
+    expect(screen.getByTestId('l2-sandbox-iframe-mod-c')).toBeInTheDocument();
+  });
+
+  it('mounts real ride-std-persona UI via L1ModuleHost and reads/updates /agents/:id/self', async () => {
+    const user = userEvent.setup();
+    let stored = {
+      agent_id: 'agent-1',
+      name: 'Iris',
+      description: 'Systems Architect',
+      avatar: 'asset:avatars/iris.png',
+      persona: { text: 'Initial persona', updated_at: '2026-12-07T00:00:00Z' },
+    };
+
+    const toast = vi.fn();
+    const http = vi.fn().mockImplementation(async (opts: { method: string; path: string; body?: Record<string, unknown> }) => {
+      if (opts.method === 'GET' && opts.path === '/agents/agent-1/self') {
+        return { status: 200, headers: {}, body: stored };
+      }
+      if (opts.method === 'PUT' && opts.path === '/agents/agent-1/self') {
+        stored = {
+          ...stored,
+          name: String(opts.body?.name ?? stored.name),
+          description: String(opts.body?.description ?? stored.description),
+          persona: { text: String(opts.body?.text ?? ''), updated_at: '2026-12-07T01:00:00Z' },
+        };
+        return { status: 200, headers: {}, body: stored };
+      }
+      return { status: 404, headers: {}, body: { error: 'not found' } };
+    });
+
+    const sdk = makeMockSdk({
+      ext: { http },
+      ui: {
+        toast,
+        copyText: vi.fn(),
+        openUrl: vi.fn(),
+        pickFiles: vi.fn(),
+      },
+    });
+
+    const personaMod: SyncedUiModule = {
+      bundle: 'ride-std-persona',
+      module: 'ride-std-persona',
+      version: '0.1.0',
+      ui: {
+        trust: 'trusted',
+        mode: 'esm',
+        assets: 'ui',
+        entry: 'ui/entry.js',
+        capabilities: ['agent.read', 'ext_http:persona', 'ui.toast'],
+        routes: [{ path: '/persona', title: 'Persona', placement: 'agent_action', icon: 'user' }],
+        dev_url: null,
+      },
+      ui_sha256: 'abc',
+      cache_dir: null,
+    };
+
+    render(
+      <ToastProvider>
+        <L1ModuleHost
+          mod={personaMod}
+          sdk={sdk}
+          loadModule={async () => personaEntry}
+        />
+      </ToastProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('persona-name')).toHaveTextContent('Iris');
+      expect(screen.getByTestId('persona-text')).toHaveTextContent('Initial persona');
+    });
+
+    const img = screen.getByAltText('Iris') as HTMLImageElement;
+    expect(img.getAttribute('src')).toBe('ride-media://agent-1/avatars/iris.png');
+
+    await user.click(screen.getByTestId('persona-edit-btn'));
+    const textArea = screen.getByTestId('persona-edit-form').querySelector('textarea[name="text"]') as HTMLTextAreaElement;
+    await user.clear(textArea);
+    await user.type(textArea, 'Updated sharp persona');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('persona-text')).toHaveTextContent('Updated sharp persona');
+    });
+    expect(toast).toHaveBeenCalledWith('Persona updated', 'success');
+    expect(http).toHaveBeenCalledWith(
+      expect.objectContaining({
+        module: 'persona',
+        method: 'PUT',
+        path: '/agents/agent-1/self',
+      }),
+    );
+  });
+});

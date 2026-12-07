@@ -6,12 +6,14 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Puzzle,
   Server,
   Settings,
   Sun,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { IconButton, Segmented } from '@ride/ui';
+import type { SyncedUiModule } from '@ride/sdk';
 import type { ThemePreference } from '@ride/tokens';
 import type { LocalePreference } from '../i18n';
 import type { NavDestination } from '../state/useHostShell';
@@ -29,6 +31,7 @@ export interface ResponsiveScaffoldProps {
   onChangeLocale: (locale: LocalePreference) => void;
   daemonLabel: string;
   onOpenDaemonManager: () => void;
+  uiModules?: SyncedUiModule[];
   children: ReactNode;
 }
 
@@ -44,6 +47,7 @@ export function ResponsiveScaffold({
   onChangeLocale,
   daemonLabel,
   onOpenDaemonManager,
+  uiModules = [],
   children,
 }: ResponsiveScaffoldProps) {
   const { t } = useTranslation();
@@ -63,9 +67,20 @@ export function ResponsiveScaffold({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [canExpandRail, onToggleSidebar]);
 
+  const sidebarModuleRoutes = uiModules.flatMap((m) =>
+    m.ui.routes
+      .filter((r) => r.placement === 'sidebar')
+      .map((r) => ({
+        id: `mod:${m.bundle}/${m.module}` as NavDestination,
+        label: r.title,
+        icon: <Puzzle size={20} strokeWidth={1.75} />,
+      })),
+  );
+
   const navItems: Array<{ id: NavDestination; label: string; icon: ReactNode }> = [
     { id: 'chat', label: t('navChat'), icon: <MessageSquare size={20} strokeWidth={1.75} /> },
     { id: 'workspace', label: t('navWorkspace'), icon: <LayoutGrid size={20} strokeWidth={1.75} /> },
+    ...sidebarModuleRoutes,
     { id: 'settings', label: t('navSettings'), icon: <Settings size={20} strokeWidth={1.75} /> },
   ];
 

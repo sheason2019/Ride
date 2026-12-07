@@ -3,17 +3,26 @@ import type {
   AgentView,
   BundleSyncState,
   BundleView,
+  ConversationMove,
   DaemonEntry,
   HostEventFrame,
   HostFailure,
+  LiveState,
   ModelView,
+  SlashCommand,
+  SyncedUiModule,
 } from '@ride/sdk';
 import type { ThemePreference } from '@ride/tokens';
 import i18n, { resolveLocale, type LocalePreference } from '../i18n';
 import { asHostFailure, getDefaultHostBridge, type HostBridge } from './hostBridge';
 
 export type HostPhase = 'boot' | 'sync' | 'bootstrap' | 'ready';
-export type NavDestination = 'chat' | 'workspace' | 'settings';
+export type NavDestination = 'chat' | 'workspace' | 'settings' | `mod:${string}`;
+
+export interface ConversationTick {
+  seq: number;
+  step: ConversationMove;
+}
 
 export interface HostShellState {
   phase: HostPhase;
@@ -23,8 +32,13 @@ export interface HostShellState {
   remoteUrl: string;
   daemons: DaemonEntry[];
   bundles: BundleView[];
+  uiModules: SyncedUiModule[];
   agents: AgentView[];
   models: ModelView[];
+  commands: SlashCommand[];
+  selectedAgentId: string | null;
+  liveState: LiveState;
+  conversationTick: ConversationTick;
   bundleSync: BundleSyncState;
   error: HostFailure | null;
   theme: ThemePreference;
@@ -33,6 +47,14 @@ export interface HostShellState {
   activeNav: NavDestination;
   daemonDialogOpen: boolean;
 }
+
+const EMPTY_LIVE_STATE: LiveState = {
+  inbox: [],
+  busy: false,
+  state_label: null,
+  started: false,
+  row_count: 0,
+};
 
 export function derivePhase(
   ready: boolean,
@@ -63,8 +85,16 @@ export function useHostShell(customBridge?: HostBridge) {
   const [remoteUrl, setRemoteUrl] = useState('');
   const [daemons, setDaemons] = useState<DaemonEntry[]>([]);
   const [bundles, setBundles] = useState<BundleView[]>([]);
+  const [uiModules, setUiModules] = useState<SyncedUiModule[]>([]);
   const [agents, setAgents] = useState<AgentView[]>([]);
   const [models, setModels] = useState<ModelView[]>([]);
+  const [commands, setCommands] = useState<SlashCommand[]>([]);
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const [liveState, setLiveState] = useState<LiveState>(EMPTY_LIVE_STATE);
+  const [conversationTick, setConversationTick] = useState<ConversationTick>({
+    seq: 0,
+    step: { kind: 'whole' },
+  });
   const [bundleSync, setBundleSync] = useState<BundleSyncState>({ phase: 'connecting' });
   const [error, setError] = useState<HostFailure | null>(null);
   const [theme, setThemeState] = useState<ThemePreference>('system');
@@ -81,14 +111,24 @@ export function useHostShell(customBridge?: HostBridge) {
       case 'models':
         setModels(frame.data ?? []);
         break;
+      case 'commands':
+        setCommands(frame.data ?? []);
+        break;
       case 'bundles':
         setBundles(frame.data ?? []);
+        break;
+      case 'ui_modules':
+        setUiModules(frame.data ?? []);
         break;
       case 'bundle_sync':
         setBundleSync(frame.data);
         break;
       case 'engine_ready':
         setEngineReady(frame.data);
+        break;
+      case 'conversation_step':
+        setLiveState(frame.live);
+        setConversationTick((prev) => ({ seq: prev.seq + 1, step: frame.step }));
         break;
       case 'error':
         setError(frame.error);
@@ -97,6 +137,17 @@ export function useHostShell(customBridge?: HostBridge) {
         break;
     }
   }, []);
+
+  const syncInitialSession = useCallback(async () => {
+    const [sel, live, uiMods] = await Promise.all([
+      bridge.selected?.().catch(() => null) ?? Promise.resolve(null),
+      bridge.liveState?.().catch(() => EMPTY_LIVE_STATE) ?? Promise.resolve(EMPTY_LIVE_STATE),
+      bridge.uiModulesList?.().catch(() => []) ?? Promise.resolve([]),
+    ]);
+    if (sel !== undefined) setSelectedAgentId(sel);
+    if (live) setLiveState(live);
+    if (uiMods.length > 0) setUiModules(uiMods);
+  }, [bridge]);
 
   const boot = useCallback(async () => {
     setError(null);
@@ -121,19 +172,39 @@ export function useHostShell(customBridge?: HostBridge) {
       setReady(status.ready);
       setEngineReady(status.engine_ready);
       setUrl(status.url);
+      setSelectedAgentId(status.selected);
       setBundleSync(status.bundle_sync);
       await bridge.subscribeHostEvents(handleEvent);
       const list = await bridge.bundlesList().catch(() => []);
       setBundles(list);
+      await syncInitialSession();
     } catch (err) {
       setError(asHostFailure(err));
       setReady(false);
     }
-  }, [bridge, handleEvent]);
+  }, [bridge, handleEvent, syncInitialSession]);
 
   useEffect(() => {
     void boot();
   }, [boot]);
+
+  const selectAgent = useCallback(
+    async (agentId: string | null) => {
+      if (agentId === null) {
+        await bridge.unselect?.();
+        setSelectedAgentId(null);
+        setLiveState(EMPTY_LIVE_STATE);
+        setConversationTick((prev) => ({ seq: prev.seq + 1, step: { kind: 'whole' } }));
+        return;
+      }
+      await bridge.select?.(agentId);
+      setSelectedAgentId(agentId);
+      const live = await bridge.liveState?.().catch(() => EMPTY_LIVE_STATE);
+      if (live) setLiveState(live);
+      setConversationTick((prev) => ({ seq: prev.seq + 1, step: { kind: 'whole' } }));
+    },
+    [bridge],
+  );
 
   const setTheme = useCallback(
     async (next: ThemePreference) => {
@@ -170,17 +241,19 @@ export function useHostShell(customBridge?: HostBridge) {
         setReady(status.ready);
         setEngineReady(status.engine_ready);
         setUrl(status.url);
+        setSelectedAgentId(status.selected);
         setBundleSync(status.bundle_sync);
         setError(null);
         await bridge.subscribeHostEvents(handleEvent);
         const list = await bridge.bundlesList().catch(() => []);
         setBundles(list);
+        await syncInitialSession();
         return null;
       } catch (err) {
         return asHostFailure(err);
       }
     },
-    [bridge, handleEvent],
+    [bridge, handleEvent, syncInitialSession],
   );
 
   const forgetDaemon = useCallback(
@@ -192,8 +265,12 @@ export function useHostShell(customBridge?: HostBridge) {
   );
 
   const refreshBundles = useCallback(async () => {
-    const list = await bridge.bundlesList();
+    const [list, mods] = await Promise.all([
+      bridge.bundlesList(),
+      bridge.uiModulesList?.().catch(() => []) ?? Promise.resolve([]),
+    ]);
     setBundles(list);
+    setUiModules(mods);
   }, [bridge]);
 
   const phase = derivePhase(ready, engineReady, bundleSync);
@@ -207,8 +284,13 @@ export function useHostShell(customBridge?: HostBridge) {
     remoteUrl,
     daemons,
     bundles,
+    uiModules,
     agents,
     models,
+    commands,
+    selectedAgentId,
+    liveState,
+    conversationTick,
     bundleSync,
     error,
     theme,
@@ -218,6 +300,8 @@ export function useHostShell(customBridge?: HostBridge) {
     daemonDialogOpen,
     setActiveNav,
     setDaemonDialogOpen,
+    setSelectedAgentId,
+    selectAgent,
     boot,
     setTheme,
     setLocale,
