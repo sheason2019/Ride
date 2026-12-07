@@ -1,18 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, Plus, Search, Sparkles, User, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button, Chip, IconButton, ProgressRing, TextField, useToast } from '@ride/ui';
-import type {
-  AgentView,
-  LiveState,
-  ModelView,
-  PromptView,
-  RideModuleContext,
-  RideModuleSdk,
-  RideThemeSnapshot,
-  SlashCommand,
-  SyncedUiModule,
+import {
+  isTauriEnvironment,
+  mediaAssetUrl,
+  type AgentView,
+  type LiveState,
+  type ModelView,
+  type PromptView,
+  type RideModuleContext,
+  type RideModuleSdk,
+  type RideThemeSnapshot,
+  type SlashCommand,
+  type SyncedUiModule,
 } from '@ride/sdk';
 import type { HostBridge } from '../../state/hostBridge';
 import type { ConversationTick } from '../../state/useHostShell';
@@ -33,6 +36,8 @@ export interface ChatScreenProps {
   isCompact: boolean;
   onSelectAgent: (agentId: string | null) => Promise<void>;
   onOpenSettings: () => void;
+  onPreviewImage?: (src: string, alt?: string) => void;
+  overlayBlocked?: boolean;
   createSdkForModule: (moduleId: string) => RideModuleSdk;
   moduleContext: RideModuleContext;
   loadL1Module?: (url: string) => Promise<LoadedEsmModule>;
@@ -53,6 +58,8 @@ export function ChatScreen({
   isCompact,
   onSelectAgent,
   onOpenSettings,
+  onPreviewImage,
+  overlayBlocked = false,
   createSdkForModule,
   moduleContext,
   loadL1Module,
@@ -80,6 +87,8 @@ export function ChatScreen({
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [activeMatchCursor, setActiveMatchCursor] = useState(0);
+  const findInputRef = useRef<HTMLInputElement>(null);
+  const [screenDragging, setScreenDragging] = useState(false);
 
   // Active agent_action microfrontend drawer (e.g. Persona)
   const [activeActionMod, setActiveActionMod] = useState<SyncedUiModule | null>(null);
@@ -214,17 +223,36 @@ export function ChatScreen({
     return () => cancelAnimationFrame(id);
   }, [rowCount, conversationTick.seq, virtualizer]);
 
-  // Ctrl/Cmd + F in-page find shortcut
+  // Ctrl/Cmd + F in-page find shortcut + Esc layered close/interrupt
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setFindOpen(true);
+        requestAnimationFrame(() => findInputRef.current?.focus());
+        return;
+      }
+      if (e.key === 'Escape' && !overlayBlocked && !e.defaultPrevented) {
+        if (findOpen) {
+          e.preventDefault();
+          setFindOpen(false);
+          setFindQuery('');
+          return;
+        }
+        if (activeActionMod) {
+          e.preventDefault();
+          setActiveActionMod(null);
+          return;
+        }
+        if (liveState.busy) {
+          e.preventDefault();
+          void bridge.interrupt?.();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [overlayBlocked, findOpen, activeActionMod, liveState.busy, bridge]);
 
   const matchedIndices = useMemo(() => {
     const q = findQuery.trim();
@@ -275,6 +303,59 @@ export function ChatScreen({
     measuredHeightsRef.current.clear();
     setOpenActivity((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
+
+  const handleAttachPaths = useCallback(
+    async (paths: string[]) => {
+      if (paths.length === 0 || !bridge.uploadMediaPath) return;
+      setUploading(true);
+      try {
+        const scope = selectedAgentId ?? 'draft';
+        for (const p of paths) {
+          const handle = await bridge.uploadMediaPath(scope, p);
+          if (handle) {
+            const label = p.split(/[/\\]/).pop() || 'attachment';
+            setAttachments((prev) => [
+              ...prev,
+              {
+                id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+                handle,
+                previewUrl: mediaAssetUrl(scope, handle),
+                label,
+              },
+            ]);
+          }
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), 'error');
+      } finally {
+        setUploading(false);
+      }
+    },
+    [bridge, selectedAgentId, showToast],
+  );
+
+  useEffect(() => {
+    if (!isTauriEnvironment()) return;
+    let unlisten: (() => void) | undefined;
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        if (event.payload.type === 'enter' || event.payload.type === 'over') {
+          setScreenDragging(true);
+        } else if (event.payload.type === 'leave') {
+          setScreenDragging(false);
+        } else if (event.payload.type === 'drop') {
+          setScreenDragging(false);
+          void handleAttachPaths(event.payload.paths);
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, [handleAttachPaths]);
 
   const handleAttachFiles = async (files: FileList | File[]) => {
     const list = Array.from(files);
@@ -347,6 +428,20 @@ export function ChatScreen({
   return (
     <div
       data-testid="chat-screen"
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault();
+          setScreenDragging(true);
+        }
+      }}
+      onDragLeave={() => setScreenDragging(false)}
+      onDrop={(e) => {
+        setScreenDragging(false);
+        if (e.dataTransfer?.files?.length) {
+          e.preventDefault();
+          void handleAttachFiles(e.dataTransfer.files);
+        }
+      }}
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -355,6 +450,27 @@ export function ChatScreen({
         position: 'relative',
       }}
     >
+      {screenDragging && (
+        <div
+          data-testid="chat-drop-overlay"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            zIndex: 30,
+            pointerEvents: 'none',
+            border: '2px dashed var(--md-sys-color-primary)',
+            borderRadius: '16px',
+            background: 'rgb(37 99 235 / 0.08)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontWeight: 500,
+            color: 'var(--md-sys-color-primary)',
+          }}
+        >
+          {t('dropFilesHere')}
+        </div>
+      )}
       {/* Top Chat Header */}
       <div
         style={{
@@ -450,10 +566,17 @@ export function ChatScreen({
           }}
         >
           <TextField
+            ref={findInputRef}
             value={findQuery}
             onChange={(e) => {
               setFindQuery(e.target.value);
               setActiveMatchCursor(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && matchedIndices.length > 0) {
+                e.preventDefault();
+                setActiveMatchCursor((c) => c + 1);
+              }
             }}
             placeholder="Find in conversation..."
             aria-label="Find in conversation"
@@ -621,6 +744,7 @@ export function ChatScreen({
                       onToggleActivity={handleToggleActivity}
                       findQuery={findQuery}
                       isActiveMatch={isActiveMatch}
+                      onPreviewImage={onPreviewImage}
                     />
                   ) : (
                     <div
@@ -693,6 +817,7 @@ export function ChatScreen({
         onRemoveAttachment={(id) =>
           setAttachments((prev) => prev.filter((item) => item.id !== id))
         }
+        onPreviewImage={onPreviewImage}
         onSend={handleSend}
         onInterrupt={async () => {
           await bridge.interrupt?.();

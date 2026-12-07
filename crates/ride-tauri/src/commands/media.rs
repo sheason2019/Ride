@@ -1,8 +1,13 @@
+use std::path::Path;
+
 use tauri::State;
 
 use crate::error::Failure;
+use crate::protocol::media_proxy::MediaProxyInfo;
 
 use super::HostState;
+
+const MAX_UPLOAD_BYTES: u64 = 64 * 1024 * 1024;
 
 #[tauri::command]
 pub async fn upload_media_bytes(
@@ -15,6 +20,42 @@ pub async fn upload_media_bytes(
         .upload_media_bytes(&scope, bytes)
         .await
         .map_err(Failure::from)
+}
+
+#[tauri::command]
+pub async fn upload_media_path(
+    state: State<'_, HostState>,
+    scope: String,
+    path: String,
+) -> Result<String, Failure> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(Failure::invalid("file path is empty"));
+    }
+    let meta = tokio::fs::metadata(Path::new(trimmed))
+        .await
+        .map_err(|err| Failure::invalid(format!("cannot read `{trimmed}`: {err}")))?;
+    if !meta.is_file() {
+        return Err(Failure::invalid(format!(
+            "`{trimmed}` is not a regular file"
+        )));
+    }
+    if meta.len() > MAX_UPLOAD_BYTES {
+        return Err(Failure::invalid("dropped file exceeds 64 MiB limit"));
+    }
+    let bytes = tokio::fs::read(trimmed)
+        .await
+        .map_err(|err| Failure::internal(format!("failed to read `{trimmed}`: {err}")))?;
+    state
+        .client()?
+        .upload_media_bytes(&scope, bytes)
+        .await
+        .map_err(Failure::from)
+}
+
+#[tauri::command]
+pub fn media_stream_info(state: State<'_, HostState>) -> Option<MediaProxyInfo> {
+    state.media_proxy_info()
 }
 
 #[tauri::command]

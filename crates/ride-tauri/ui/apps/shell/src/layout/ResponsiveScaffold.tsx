@@ -1,7 +1,10 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import {
+  Copy,
   LayoutGrid,
   MessageSquare,
+  Minus,
   Monitor,
   Moon,
   PanelLeftClose,
@@ -9,11 +12,18 @@ import {
   Puzzle,
   Server,
   Settings,
+  Square,
   Sun,
+  X,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { IconButton, Segmented } from '@ride/ui';
-import type { SyncedUiModule } from '@ride/sdk';
+import {
+  detectPlatform,
+  hostApi,
+  isTauriEnvironment,
+  type SyncedUiModule,
+} from '@ride/sdk';
 import type { ThemePreference } from '@ride/tokens';
 import type { LocalePreference } from '../i18n';
 import type { NavDestination } from '../state/useHostShell';
@@ -54,6 +64,38 @@ export function ResponsiveScaffold({
   const isCompact = breakpoint === 'compact';
   const canExpandRail = isExpandedClass(breakpoint);
   const railExpanded = canExpandRail && sidebarExpanded;
+  const platform = detectPlatform();
+  const inTauri = isTauriEnvironment();
+  const isDesktopTauri = inTauri && platform !== 'ios' && platform !== 'android';
+  const isMacOverlay = isDesktopTauri && platform === 'macos';
+  const isCustomChrome = isDesktopTauri && (platform === 'windows' || platform === 'linux');
+
+  const [windowState, setWindowState] = useState<{ fullscreen: boolean; maximized: boolean }>({
+    fullscreen: false,
+    maximized: false,
+  });
+
+  useEffect(() => {
+    if (!isDesktopTauri) return;
+    let unlisten: (() => void) | undefined;
+    void hostApi
+      .windowAction('is_fullscreen')
+      .then((fullscreen) => setWindowState((prev) => ({ ...prev, fullscreen })))
+      .catch(() => {});
+    void listen<{ fullscreen: boolean; maximized: boolean }>('ride://window-state', (ev) => {
+      if (ev.payload) {
+        setWindowState({
+          fullscreen: Boolean(ev.payload.fullscreen),
+          maximized: Boolean(ev.payload.maximized),
+        });
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [isDesktopTauri]);
 
   useEffect(() => {
     if (!canExpandRail) return;
@@ -87,33 +129,111 @@ export function ResponsiveScaffold({
   return (
     <div
       data-breakpoint={breakpoint}
+      data-fullscreen={windowState.fullscreen ? 'true' : 'false'}
       style={{
         display: 'flex',
-        flexDirection: isCompact ? 'column' : 'row',
+        flexDirection: 'column',
         height: '100%',
         width: '100%',
         background: 'var(--md-sys-color-surface)',
         color: 'var(--md-sys-color-on-surface)',
       }}
     >
-      {!isCompact && (
-        <aside
-          aria-label="Primary navigation"
-          data-testid="navigation-rail"
-          data-expanded={railExpanded ? 'true' : 'false'}
+      {isCustomChrome && (
+        <header
+          data-testid="desktop-titlebar"
+          data-tauri-drag-region
           style={{
-            width: railExpanded ? '240px' : '88px',
+            height: '32px',
             flexShrink: 0,
             display: 'flex',
-            flexDirection: 'column',
+            alignItems: 'center',
             justifyContent: 'space-between',
-            paddingBlock: 'calc(16px + var(--inset-top, 0px)) 16px',
-            paddingInline: '12px',
+            paddingInline: '12px 6px',
             background: 'var(--md-sys-color-surface-container-low)',
-            transition:
-              'width var(--md-sys-motion-spring-default-spatial-duration) var(--md-sys-motion-spring-default-spatial)',
+            borderBottom: '1px solid var(--md-sys-color-outline-variant)',
+            userSelect: 'none',
           }}
         >
+          <span
+            data-tauri-drag-region
+            style={{ fontSize: '12px', fontWeight: 500, color: 'var(--md-sys-color-on-surface-variant)' }}
+          >
+            Ride
+          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
+            <IconButton
+              label={t('minimizeWindow')}
+              data-testid="window-minimize-btn"
+              onClick={() => void hostApi.windowAction('minimize')}
+              style={{ width: '28px', height: '28px', minWidth: '28px', minHeight: '28px' }}
+            >
+              <Minus size={14} />
+            </IconButton>
+            <IconButton
+              label={t('maximizeWindow')}
+              data-testid="window-maximize-btn"
+              onClick={() => void hostApi.windowAction('toggle_maximize')}
+              style={{ width: '28px', height: '28px', minWidth: '28px', minHeight: '28px' }}
+            >
+              {windowState.maximized ? <Copy size={12} /> : <Square size={12} />}
+            </IconButton>
+            <IconButton
+              label={t('closeWindow')}
+              data-testid="window-close-btn"
+              onClick={() => void hostApi.windowAction('close')}
+              style={{ width: '28px', height: '28px', minWidth: '28px', minHeight: '28px' }}
+            >
+              <X size={14} />
+            </IconButton>
+          </div>
+        </header>
+      )}
+
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: isCompact ? 'column' : 'row',
+          flex: 1,
+          minHeight: 0,
+          width: '100%',
+        }}
+      >
+        {!isCompact && (
+          <aside
+            aria-label="Primary navigation"
+            data-testid="navigation-rail"
+            data-expanded={railExpanded ? 'true' : 'false'}
+            style={{
+              width: railExpanded ? '240px' : '88px',
+              flexShrink: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              paddingBlock:
+                isMacOverlay && !windowState.fullscreen
+                  ? '38px 16px'
+                  : 'calc(16px + var(--inset-top, 0px)) 16px',
+              paddingInline: '12px',
+              background: 'var(--md-sys-color-surface-container-low)',
+              transition:
+                'width var(--md-sys-motion-spring-default-spatial-duration) var(--md-sys-motion-spring-default-spatial)',
+            }}
+          >
+            {isMacOverlay && !windowState.fullscreen && (
+              <div
+                data-tauri-drag-region
+                data-testid="macos-traffic-light-spacer"
+                style={{
+                  position: 'fixed',
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: '28px',
+                  zIndex: 10,
+                }}
+              />
+            )}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div
               style={{
@@ -266,8 +386,14 @@ export function ResponsiveScaffold({
           flexDirection: 'column',
           overflow: 'auto',
           padding: isCompact ? '16px' : '24px',
-          paddingTop: isCompact ? 'calc(16px + var(--inset-top, 0px))' : 'calc(24px + var(--inset-top, 0px))',
-          paddingBottom: isCompact ? '16px' : 'calc(24px + var(--inset-bottom, 0px))',
+          paddingTop: isCompact
+            ? 'calc(16px + var(--inset-top, 0px))'
+            : isMacOverlay && !windowState.fullscreen
+              ? '32px'
+              : 'calc(24px + var(--inset-top, 0px))',
+          paddingBottom: isCompact
+            ? 'calc(16px + var(--keyboard-height, 0px))'
+            : 'calc(24px + var(--inset-bottom, 0px) + var(--keyboard-height, 0px))',
         }}
       >
         {isCompact && (
@@ -371,6 +497,7 @@ export function ResponsiveScaffold({
           })}
         </nav>
       )}
+      </div>
     </div>
   );
 }

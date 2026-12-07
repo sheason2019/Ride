@@ -387,5 +387,15 @@
   "engineReadyTitle": "Ride host ready",
   "engineReadySubtitle": "Connected to {{url}} with {{modules}} modules active.",
   "expandSidebar": "Expand navigation",
-  "collapseSidebar": "Collapse navigation"
+  "collapseSidebar": "Collapse navigation",
+  "commandPaletteTitle": "Command palette",
+  "commandPalettePlaceholder": "Switch agent, navigate, or run action…",
+  "noCommandMatches": "No matching commands",
+  "zoomIn": "Zoom in",
+  "zoomOut": "Zoom out",
+  "resetZoom": "Reset zoom",
+  "minimizeWindow": "Minimize",
+  "maximizeWindow": "Maximize",
+  "closeWindow": "Close",
+  "dropFilesHere": "Drop images to attach"
 }

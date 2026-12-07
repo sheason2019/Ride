@@ -18,11 +18,13 @@
         "height": 820,
         "minWidth": 360,
         "minHeight": 540,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
         "useHttpsScheme": true
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' ride-mod: https://ride-mod.localhost; style-src 'self' 'unsafe-inline' ride-mod: https://ride-mod.localhost; img-src 'self' ride-media: https://ride-media.localhost ride-mod: https://ride-mod.localhost data: blob:; media-src 'self' ride-media: https://ride-media.localhost blob:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; frame-src 'self' ride-mod: https://ride-mod.localhost"
+      "csp": "default-src 'self'; script-src 'self' ride-mod: https://ride-mod.localhost; style-src 'self' 'unsafe-inline' ride-mod: https://ride-mod.localhost; img-src 'self' ride-media: https://ride-media.localhost ride-mod: https://ride-mod.localhost http://127.0.0.1:* data: blob:; media-src 'self' ride-media: https://ride-media.localhost http://127.0.0.1:* blob:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; frame-src 'self' ride-mod: https://ride-mod.localhost"
     }
   },
   "bundle": {

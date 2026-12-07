@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+  type KeyboardEvent,
+} from 'react';
 import { ArrowUp, Cpu, ImagePlus, Square, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Chip, IconButton, PopupMenu } from '@ride/ui';
@@ -18,6 +26,7 @@ export interface ComposerProps {
   attachments: ComposerAttachment[];
   onAttachFiles: (files: FileList | File[]) => Promise<void>;
   onRemoveAttachment: (id: string) => void;
+  onPreviewImage?: (src: string, alt?: string) => void;
   onSend: () => Promise<void>;
   onInterrupt: () => Promise<void>;
   onWithdraw: () => Promise<void>;
@@ -41,6 +50,7 @@ export function Composer({
   attachments,
   onAttachFiles,
   onRemoveAttachment,
+  onPreviewImage,
   onSend,
   onInterrupt,
   onWithdraw,
@@ -60,6 +70,7 @@ export function Composer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [slashIndex, setSlashIndex] = useState(0);
+  const [dragging, setDragging] = useState(false);
 
   const slashPrefix = useMemo(() => {
     if (!agentId) return null;
@@ -95,7 +106,35 @@ export function Composer({
         }
       }
     }
+    if (files.length === 0 && e.clipboardData?.files?.length) {
+      for (const f of Array.from(e.clipboardData.files)) {
+        if (!f.type || f.type.startsWith('image/')) {
+          files.push(f);
+        }
+      }
+    }
     if (files.length > 0) {
+      e.preventDefault();
+      void onAttachFiles(files);
+    }
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (e.dataTransfer?.types?.includes('Files')) {
+      e.preventDefault();
+      setDragging(true);
+    }
+  };
+
+  const handleDragLeave = () => {
+    setDragging(false);
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    setDragging(false);
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 0) {
+      e.preventDefault();
       void onAttachFiles(files);
     }
   };
@@ -238,6 +277,10 @@ export function Composer({
 
       <div
         data-testid="composer-box"
+        data-dragging={dragging ? 'true' : 'false'}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
         style={{
           background: 'var(--md-sys-color-surface-container-high)',
           borderRadius: '28px',
@@ -245,28 +288,39 @@ export function Composer({
           display: 'flex',
           flexDirection: 'column',
           gap: '8px',
+          outline: dragging ? '2px dashed var(--md-sys-color-primary)' : 'none',
+          outlineOffset: '2px',
         }}
       >
         {attachments.length > 0 && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-            {attachments.map((att) => (
-              <div
-                key={att.id}
-                data-testid={`attachment-chip-${att.id}`}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '4px 8px 4px 4px',
-                  borderRadius: '12px',
-                  background: 'var(--md-sys-color-surface-container)',
-                }}
-              >
-                <img
-                  src={agentId ? mediaAssetUrl(agentId, att.handle) : att.previewUrl}
-                  alt={att.label}
-                  style={{ width: '28px', height: '28px', borderRadius: '8px', objectFit: 'cover' }}
-                />
+            {attachments.map((att) => {
+              const src = agentId ? mediaAssetUrl(agentId, att.handle) : att.previewUrl;
+              return (
+                <div
+                  key={att.id}
+                  data-testid={`attachment-chip-${att.id}`}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '4px 8px 4px 4px',
+                    borderRadius: '12px',
+                    background: 'var(--md-sys-color-surface-container)',
+                  }}
+                >
+                  <img
+                    src={src}
+                    alt={att.label}
+                    onClick={() => onPreviewImage?.(src, att.label)}
+                    style={{
+                      width: '28px',
+                      height: '28px',
+                      borderRadius: '8px',
+                      objectFit: 'cover',
+                      cursor: onPreviewImage ? 'zoom-in' : 'default',
+                    }}
+                  />
                 <span style={{ fontSize: '12px', maxWidth: '140px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {att.label}
                 </span>
@@ -278,7 +332,8 @@ export function Composer({
                   <X size={14} />
                 </IconButton>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
 

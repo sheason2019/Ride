@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type {
-  AgentView,
-  BundleSyncState,
-  BundleView,
-  ConversationMove,
-  DaemonEntry,
-  HostEventFrame,
-  HostFailure,
-  LiveState,
-  ModelView,
-  SlashCommand,
-  SyncedUiModule,
+import {
+  detectPlatform,
+  hostApi,
+  isTauriEnvironment,
+  setMediaStreamProxy,
+  type AgentView,
+  type BundleSyncState,
+  type BundleView,
+  type ConversationMove,
+  type DaemonEntry,
+  type HostEventFrame,
+  type HostFailure,
+  type LiveState,
+  type ModelView,
+  type SlashCommand,
+  type SyncedUiModule,
 } from '@ride/sdk';
 import type { ThemePreference } from '@ride/tokens';
 import i18n, { resolveLocale, type LocalePreference } from '../i18n';
@@ -153,6 +157,21 @@ export function useHostShell(customBridge?: HostBridge) {
     setError(null);
     setReady(false);
     try {
+      if (isTauriEnvironment()) {
+        const win = window as unknown as {
+          __RIDE_ANDROID_MACHINE_ID__?: string;
+          RideAndroidBridge?: { machineId?: () => string };
+        };
+        const androidMachineId =
+          win.RideAndroidBridge?.machineId?.() ?? win.__RIDE_ANDROID_MACHINE_ID__;
+        if (androidMachineId) {
+          void hostApi.declareMachine(androidMachineId).catch(() => {});
+        }
+      }
+      if (detectPlatform() === 'linux' && bridge.mediaStreamInfo) {
+        const proxyInfo = await bridge.mediaStreamInfo().catch(() => null);
+        setMediaStreamProxy(proxyInfo);
+      }
       const prefs = await bridge.prefsLoad();
       const themePref: ThemePreference =
         prefs.theme === 'light' || prefs.theme === 'dark' ? prefs.theme : 'system';

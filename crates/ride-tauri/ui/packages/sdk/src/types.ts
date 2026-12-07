@@ -31,6 +31,11 @@ export interface BootStatus {
   bundle_sync: BundleSyncState;
 }
 
+export interface MediaProxyInfo {
+  base_url: string;
+  token: string;
+}
+
 export interface SystemInsets {
   top: number;
   right: number;

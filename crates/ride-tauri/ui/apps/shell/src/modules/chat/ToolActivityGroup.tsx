@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { ProgressRing } from '@ride/ui';
-import type { ThinkingChatPart, ToolChatPart } from '@ride/sdk';
+import { mediaAssetUrl, type ThinkingChatPart, type ToolChatPart } from '@ride/sdk';
 import { MarkdownBody } from './MarkdownBody';
 
 export type ActivityItem =
@@ -31,6 +31,7 @@ export interface ToolActivityGroupProps {
   items: ActivityItem[];
   openState: Record<string, boolean>;
   onToggle: (key: string) => void;
+  onPreviewImage?: (src: string, alt?: string) => void;
 }
 
 export function formatElapsedMs(ms: number): string {
@@ -182,6 +183,7 @@ export function ToolActivityGroup({
   items,
   openState,
   onToggle,
+  onPreviewImage,
 }: ToolActivityGroupProps) {
   const { t } = useTranslation();
 
@@ -242,6 +244,7 @@ export function ToolActivityGroup({
                     streaming={!item.part.ended}
                     agentId={agentId}
                     muted
+                    onPreviewImage={onPreviewImage}
                   />
                 </div>
               )}
@@ -361,6 +364,28 @@ export function ToolActivityGroup({
               >
                 {tool.arguments && (
                   <DetailBlock label={t('toolArguments')} text={tool.arguments} />
+                )}
+                {tool.media.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                    {tool.media.map((handle, mIdx) => {
+                      const src = agentId ? mediaAssetUrl(agentId, handle) : handle;
+                      return (
+                        <img
+                          key={`${handle}-${mIdx}`}
+                          src={src}
+                          alt={handle}
+                          onClick={() => onPreviewImage?.(src, handle)}
+                          style={{
+                            width: '72px',
+                            height: '72px',
+                            borderRadius: '8px',
+                            objectFit: 'cover',
+                            cursor: onPreviewImage ? 'zoom-in' : 'default',
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
                 )}
                 {tool.output && <DetailBlock label={t('toolOutput')} text={tool.output} />}
                 {tool.stderr && <DetailBlock label={t('toolStderr')} text={tool.stderr} error />}

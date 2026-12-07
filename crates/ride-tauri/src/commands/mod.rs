@@ -13,6 +13,7 @@ use serde::Serialize;
 use tokio::sync::watch;
 
 use crate::error::Failure;
+use crate::protocol::media_proxy::{MediaProxyInfo, MediaProxyServer};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BootStatus {
@@ -30,6 +31,8 @@ pub struct HostState {
     sub_selected: Mutex<Option<String>>,
     stream_stop: Mutex<Option<watch::Sender<bool>>>,
     stream_handles: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
+    media_proxy: Mutex<Option<MediaProxyServer>>,
+    last_window_state: Mutex<Option<(bool, bool)>>,
 }
 
 impl HostState {
@@ -158,6 +161,41 @@ impl HostState {
     pub fn reconnect_if_ready(&self) {
         if let Some(client) = self.optional_client() {
             client.reconnect();
+        }
+    }
+
+    pub fn flush_on_suspend(&self) {
+        if let Some(client) = self.optional_client() {
+            tauri::async_runtime::block_on(async {
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(800), client.flush())
+                    .await;
+            });
+        }
+    }
+
+    pub fn set_media_proxy(&self, server: MediaProxyServer) {
+        *self.media_proxy.lock().unwrap_or_else(|e| e.into_inner()) = Some(server);
+    }
+
+    pub fn media_proxy_info(&self) -> Option<MediaProxyInfo> {
+        self.media_proxy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|server| server.info.clone())
+    }
+
+    pub fn record_window_state(&self, fullscreen: bool, maximized: bool) -> bool {
+        let mut guard = self
+            .last_window_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let next = Some((fullscreen, maximized));
+        if *guard == next {
+            false
+        } else {
+            *guard = next;
+            true
         }
     }
 }

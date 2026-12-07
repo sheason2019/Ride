@@ -12,6 +12,7 @@ export interface ChatRowProps {
   onToggleActivity: (key: string) => void;
   findQuery?: string;
   isActiveMatch?: boolean;
+  onPreviewImage?: (src: string, alt?: string) => void;
 }
 
 type RenderSegment =
@@ -68,6 +69,7 @@ export function ChatRow({
   onToggleActivity,
   findQuery = '',
   isActiveMatch = false,
+  onPreviewImage,
 }: ChatRowProps) {
   const { t } = useTranslation();
   const isUser = row.role === 'User';
@@ -103,19 +105,24 @@ export function ChatRow({
       >
         {row.images.length > 0 && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'flex-end' }}>
-            {row.images.map((img, idx) => (
-              <img
-                key={`${img.url}-${idx}`}
-                src={agentId ? mediaAssetUrl(agentId, img.url) : img.url}
-                alt=""
-                style={{
-                  maxWidth: '240px',
-                  maxHeight: '180px',
-                  borderRadius: '12px',
-                  objectFit: 'cover',
-                }}
-              />
-            ))}
+            {row.images.map((img, idx) => {
+              const src = agentId ? mediaAssetUrl(agentId, img.url) : img.url;
+              return (
+                <img
+                  key={`${img.url}-${idx}`}
+                  src={src}
+                  alt=""
+                  onClick={() => onPreviewImage?.(src, '')}
+                  style={{
+                    maxWidth: '240px',
+                    maxHeight: '180px',
+                    borderRadius: '12px',
+                    objectFit: 'cover',
+                    cursor: onPreviewImage ? 'zoom-in' : 'default',
+                  }}
+                />
+              );
+            })}
           </div>
         )}
         <div
@@ -185,6 +192,7 @@ export function ChatRow({
               items={seg.items}
               openState={openState}
               onToggle={onToggleActivity}
+              onPreviewImage={onPreviewImage}
             />
           );
         }
@@ -197,6 +205,7 @@ export function ChatRow({
               text={part.Content.text}
               streaming={isStreaming}
               agentId={agentId}
+              onPreviewImage={onPreviewImage}
             />
           );
         }

@@ -9,6 +9,7 @@ import type {
   HostEventFrame,
   HostFailure,
   LiveState,
+  MediaProxyInfo,
   ModelView,
   PrefsSnapshot,
   PromptView,
@@ -63,6 +64,8 @@ export interface HostBridge {
 
   // Media
   uploadMediaBytes?(scope: string, bytes: Uint8Array): Promise<string>;
+  uploadMediaPath?(scope: string, path: string): Promise<string>;
+  mediaStreamInfo?(): Promise<MediaProxyInfo | null>;
 
   // Config & Extensions
   meta?(): Promise<{ efforts: string[]; api_types: string[]; default_api_type: string }>;
@@ -234,6 +237,12 @@ export function createBrowserFallbackBridge(): HostBridge {
     async uploadMediaBytes(_scope, _bytes) {
       return 'asset:uploads/sample.png';
     },
+    async uploadMediaPath(_scope, _path) {
+      return 'asset:uploads/sample.png';
+    },
+    async mediaStreamInfo() {
+      return null;
+    },
     async meta() {
       return {
         efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
@@ -314,6 +323,8 @@ export function createTauriBridge(): HostBridge {
     setModel: (model) => hostApi.setModel(model),
     setEffort: (effort) => hostApi.setEffort(effort),
     uploadMediaBytes: (scope, bytes) => hostApi.uploadMediaBytes(scope, bytes),
+    uploadMediaPath: (scope, path) => hostApi.uploadMediaPath(scope, path),
+    mediaStreamInfo: () => hostApi.mediaStreamInfo(),
     meta: () => hostApi.meta(),
     getConfig: () => hostApi.getConfig(),
     saveConfig: (patch) => hostApi.saveConfig(patch),

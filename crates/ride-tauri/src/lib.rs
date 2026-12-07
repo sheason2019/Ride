@@ -8,10 +8,29 @@ use commands::HostState;
 use protocol::media_scheme::handle_media_request;
 use protocol::mod_scheme::handle_mod_request_with_modules;
 use ride_kernel::RidePaths;
-use tauri::{Manager, RunEvent};
+#[cfg(desktop)]
+use tauri::Emitter;
+use tauri::{Manager, RunEvent, WindowEvent};
 
-#[cfg(any(mobile, target_os = "android"))]
-use tauri::WindowEvent;
+#[cfg(target_os = "linux")]
+fn start_linux_media_proxy(app_handle: tauri::AppHandle) {
+    let resolver: protocol::media_proxy::MediaResolver =
+        std::sync::Arc::new(move |scope: String, rel: String| {
+            let handle = app_handle.clone();
+            Box::pin(async move {
+                let client = handle
+                    .try_state::<HostState>()
+                    .and_then(|state| state.optional_client())?;
+                let path = client.media_path(&scope, &rel).await.ok()?;
+                path.is_file().then_some(path)
+            })
+        });
+    if let Some(state) = app_handle.try_state::<HostState>()
+        && let Ok(server) = protocol::media_proxy::start_media_proxy(resolver)
+    {
+        state.set_media_proxy(server);
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -19,6 +38,16 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(HostState::default())
+        .setup(|app| {
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_decorations(false);
+            }
+            #[cfg(target_os = "linux")]
+            start_linux_media_proxy(app.handle().clone());
+            let _ = app;
+            Ok(())
+        })
         .register_asynchronous_uri_scheme_protocol("ride-mod", |ctx, request, responder| {
             let client = ctx
                 .app_handle()
@@ -106,6 +135,8 @@ pub fn run() {
             commands::config::import_settings,
             commands::ext::ext_http,
             commands::media::upload_media_bytes,
+            commands::media::upload_media_path,
+            commands::media::media_stream_info,
             commands::media::media_size,
             commands::media::media_path,
             commands::media::media_ok,
@@ -115,45 +146,83 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Ride Tauri application");
 
-    app.run(|app_handle, event| {
-        #[cfg(target_os = "android")]
-        if let RunEvent::ActivityRequested { activity_id, .. } = &event {
-            if app_handle.get_webview_window("main").is_none() {
-                let _ = tauri::WebviewWindowBuilder::new(
-                    app_handle,
-                    "main",
-                    tauri::WebviewUrl::App("index.html".into()),
-                )
-                .activity_id(*activity_id)
-                .use_https_scheme(true)
-                .build();
-            }
-            return;
-        }
+    app.run(handle_run_event);
+}
 
-        #[cfg(mobile)]
-        if let RunEvent::WindowEvent {
-            event: WindowEvent::Suspended | WindowEvent::Resumed,
-            ..
-        } = &event
-        {
-            if matches!(
-                event,
+fn handle_run_event(app_handle: &tauri::AppHandle, event: RunEvent) {
+    #[cfg(target_os = "android")]
+    if let RunEvent::ActivityRequested { activity_id, .. } = &event {
+        if app_handle.get_webview_window("main").is_none() {
+            let _ = tauri::WebviewWindowBuilder::new(
+                app_handle,
+                "main",
+                tauri::WebviewUrl::App("index.html".into()),
+            )
+            .activity_id(*activity_id)
+            .use_https_scheme(true)
+            .build();
+        }
+        return;
+    }
+
+    #[cfg(desktop)]
+    if let RunEvent::WindowEvent {
+        label,
+        event: WindowEvent::Resized(_),
+        ..
+    } = &event
+        && label == "main"
+        && let Some(window) = app_handle.get_webview_window("main")
+        && let (Ok(fullscreen), Ok(maximized)) = (window.is_fullscreen(), window.is_maximized())
+        && let Some(state) = app_handle.try_state::<HostState>()
+        && state.record_window_state(fullscreen, maximized)
+    {
+        let _ = app_handle.emit(
+            "ride://window-state",
+            serde_json::json!({
+                "fullscreen": fullscreen,
+                "maximized": maximized,
+            }),
+        );
+    }
+
+    #[cfg(desktop)]
+    if let RunEvent::WindowEvent {
+        label,
+        event: WindowEvent::CloseRequested { .. },
+        ..
+    } = &event
+        && label == "main"
+        && let Some(state) = app_handle.try_state::<HostState>()
+    {
+        state.flush_on_suspend();
+    }
+
+    #[cfg(mobile)]
+    if let RunEvent::WindowEvent {
+        event: WindowEvent::Suspended | WindowEvent::Resumed,
+        ..
+    } = &event
+    {
+        if let Some(state) = app_handle.try_state::<HostState>() {
+            match event {
+                RunEvent::WindowEvent {
+                    event: WindowEvent::Suspended,
+                    ..
+                } => state.flush_on_suspend(),
                 RunEvent::WindowEvent {
                     event: WindowEvent::Resumed,
                     ..
-                }
-            ) && let Some(state) = app_handle.try_state::<HostState>()
-            {
-                state.reconnect_if_ready();
+                } => state.reconnect_if_ready(),
+                _ => {}
             }
-            return;
         }
+        return;
+    }
 
-        if let RunEvent::Resumed = &event
-            && let Some(state) = app_handle.try_state::<HostState>()
-        {
-            state.reconnect_if_ready();
-        }
-    });
+    if let RunEvent::Resumed = &event
+        && let Some(state) = app_handle.try_state::<HostState>()
+    {
+        state.reconnect_if_ready();
+    }
 }

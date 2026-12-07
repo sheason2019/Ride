@@ -8,6 +8,7 @@ import type {
   ExtHttpReply,
   HostEventFrame,
   LiveState,
+  MediaProxyInfo,
   ModelView,
   PickedFileMeta,
   PlatformName,
@@ -38,6 +39,16 @@ function useHttpsCustomScheme(platform: PlatformName = detectPlatform()): boolea
   return platform === 'windows' || platform === 'android';
 }
 
+let activeMediaProxy: MediaProxyInfo | null = null;
+
+export function setMediaStreamProxy(info: MediaProxyInfo | null): void {
+  activeMediaProxy = info;
+}
+
+export function getMediaStreamProxy(): MediaProxyInfo | null {
+  return activeMediaProxy;
+}
+
 export function mediaAssetUrl(
   scope: string,
   handleOrUrl: string,
@@ -55,6 +66,10 @@ export function mediaAssetUrl(
   const cleanRel = handleOrUrl.startsWith('asset:')
     ? handleOrUrl.slice('asset:'.length).replace(/^\/+/, '')
     : handleOrUrl.replace(/^\/+/, '');
+  if (platform === 'linux' && activeMediaProxy) {
+    const base = activeMediaProxy.base_url.replace(/\/+$/, '');
+    return `${base}/${encodeURIComponent(scope)}/${cleanRel}?token=${encodeURIComponent(activeMediaProxy.token)}`;
+  }
   if (useHttpsCustomScheme(platform)) {
     return `https://ride-media.localhost/${encodeURIComponent(scope)}/${cleanRel}`;
   }
@@ -216,6 +231,9 @@ export const hostApi = {
 
   uploadMediaBytes: (scope: string, bytes: Uint8Array) =>
     invoke<string>('upload_media_bytes', { scope, bytes: Array.from(bytes) }),
+  uploadMediaPath: (scope: string, path: string) =>
+    invoke<string>('upload_media_path', { scope, path }),
+  mediaStreamInfo: () => invoke<MediaProxyInfo | null>('media_stream_info'),
   mediaSize: (scope: string, path: string) =>
     invoke<[number, number] | null>('media_size', { scope, path }),
   mediaPath: (scope: string, path: string) =>

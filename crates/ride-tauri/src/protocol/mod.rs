@@ -1,3 +1,4 @@
+pub mod media_proxy;
 pub mod media_scheme;
 pub mod mod_scheme;
 

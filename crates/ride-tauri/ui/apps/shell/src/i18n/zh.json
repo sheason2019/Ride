@@ -385,5 +385,15 @@
   "engineReadyTitle": "Ride 宿主已就绪",
   "engineReadySubtitle": "已连接 {{url}}，共 {{modules}} 个模块运行中。",
   "expandSidebar": "展开导航栏",
-  "collapseSidebar": "收起导航栏"
+  "collapseSidebar": "收起导航栏",
+  "commandPaletteTitle": "命令面板",
+  "commandPalettePlaceholder": "切换 Agent、跳转页面或执行操作…",
+  "noCommandMatches": "没有匹配的命令",
+  "zoomIn": "放大",
+  "zoomOut": "缩小",
+  "resetZoom": "重置缩放",
+  "minimizeWindow": "最小化",
+  "maximizeWindow": "最大化",
+  "closeWindow": "关闭",
+  "dropFilesHere": "松开以添加图片附件"
 }

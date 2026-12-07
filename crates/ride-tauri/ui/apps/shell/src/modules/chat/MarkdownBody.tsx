@@ -58,6 +58,7 @@ export interface MarkdownBodyProps {
   streaming?: boolean;
   agentId?: string | null;
   muted?: boolean;
+  onPreviewImage?: (src: string, alt?: string) => void;
 }
 
 export function MarkdownBody({
@@ -65,6 +66,7 @@ export function MarkdownBody({
   streaming = false,
   agentId = null,
   muted = false,
+  onPreviewImage,
 }: MarkdownBodyProps) {
   const displayText = useRafThrottledValue(text, streaming);
   const [codePlugin, setCodePlugin] = useState<CodeHighlighterPlugin | null>(() => cachedCodePlugin);
@@ -132,6 +134,14 @@ export function MarkdownBody({
   return (
     <div
       className="ride-markdown-prose"
+      onClick={(e) => {
+        if (!onPreviewImage) return;
+        const target = e.target as HTMLElement | null;
+        if (target && target.tagName === 'IMG') {
+          const img = target as HTMLImageElement;
+          onPreviewImage(img.src, img.alt);
+        }
+      }}
       style={{
         fontSize: muted
           ? 'var(--md-sys-typescale-body-medium-size)'
