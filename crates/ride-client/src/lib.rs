@@ -4,7 +4,7 @@
 pub mod bindings;
 mod error;
 mod sync;
-pub use sync::BundleSyncState;
+pub use sync::{BundleSyncState, SyncedUiModule};
 
 pub mod view {
     pub use super::bindings::exports::ride::std_client::view::*;
@@ -136,6 +136,8 @@ pub(crate) struct ClientInner {
     pub(crate) sandbox_dir: PathBuf,
     pub(crate) engine_ready: watch::Sender<bool>,
     pub(crate) sync_state: watch::Sender<BundleSyncState>,
+    pub(crate) ui_modules: watch::Receiver<Vec<SyncedUiModule>>,
+    pub(crate) ui_modules_tx: watch::Sender<Vec<SyncedUiModule>>,
     pub(crate) sync_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) mounted_hashes: Arc<Mutex<HashMap<String, String>>>,
     pub(crate) agents: watch::Receiver<Option<Vec<view::AgentView>>>,
@@ -288,9 +290,14 @@ impl Client {
             .expect("client orchestrator boots");
             (orchestrator, raw_url, false, BundleSyncState::Connecting)
         };
+        let initial_ui_modules = override_dir
+            .as_deref()
+            .map(sync::ui_modules_from_override_dir)
+            .unwrap_or_default();
         let bus = orchestrator.bus();
         let (engine_ready, _) = watch::channel(ready);
         let (sync_state, _) = watch::channel(initial_sync);
+        let (ui_modules_tx, ui_modules) = watch::channel(initial_ui_modules);
         let (agents_tx, agents) = watch::channel(None);
         let (models_tx, models) = watch::channel(None);
         let (commands_tx, commands) = watch::channel(Vec::new());
@@ -324,6 +331,8 @@ impl Client {
             sandbox_dir,
             engine_ready,
             sync_state,
+            ui_modules,
+            ui_modules_tx,
             sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             mounted_hashes: Arc::new(Mutex::new(HashMap::new())),
             agents,
@@ -1101,5 +1110,126 @@ mod tests {
         drop(hosted);
         let _ = std::fs::remove_dir_all(&daemon_home);
         let _ = std::fs::remove_dir_all(&client_home);
+    }
+
+    #[test]
+    fn write_cached_ui_verifies_sha_unpacks_and_blocks_traversal() {
+        use std::io::Write;
+        let tmp = std::env::temp_dir().join(format!("ride-ui-cache-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        writer.start_file("entry.js", opts).unwrap();
+        writer.write_all(b"export const ok = true;").unwrap();
+        let good_zip = writer.finish().unwrap().into_inner();
+        let good_sha = ride_kernel::bundle::sha256_hex(&good_zip);
+
+        let dir = sync::write_cached_ui(&tmp, &good_sha, &good_zip).expect("valid ui cache");
+        assert!(dir.join("entry.js").is_file());
+        assert!(sync::has_cached_ui(&tmp, &good_sha));
+        assert!(sync::write_cached_ui(&tmp, &"0".repeat(64), &good_zip).is_err());
+
+        let mut evil = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        evil.start_file("../escape.js", opts).unwrap();
+        evil.write_all(b"bad").unwrap();
+        let evil_zip = evil.finish().unwrap().into_inner();
+        let evil_sha = ride_kernel::bundle::sha256_hex(&evil_zip);
+        assert!(sync::write_cached_ui(&tmp, &evil_sha, &evil_zip).is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn thin_client_syncs_ui_blob_from_daemon_into_client_cache() {
+        if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
+            return;
+        }
+        let stamp = format!(
+            "{}-{}",
+            std::process::id(),
+            ride_kernel::bundle::sha256_hex(b"pull-ui-blob")
+        );
+        let daemon_home = std::env::temp_dir().join(format!("ride-daemon-ui-{stamp}"));
+        let client_home = std::env::temp_dir().join(format!("ride-client-ui-{stamp}"));
+        let seed_src = std::env::temp_dir().join(format!("ride-seed-ui-{stamp}"));
+        let _ = std::fs::remove_dir_all(&daemon_home);
+        let _ = std::fs::remove_dir_all(&client_home);
+        let _ = std::fs::remove_dir_all(&seed_src);
+        std::fs::create_dir_all(&daemon_home).unwrap();
+        std::fs::create_dir_all(&client_home).unwrap();
+        std::fs::create_dir_all(seed_src.join("ui")).unwrap();
+
+        std::fs::write(
+            seed_src.join("bundle.json"),
+            serde_json::json!({
+                "name": "ui-only-bundle",
+                "version": "0.1.0",
+                "protocol": "0.1.0",
+                "modules": [{
+                    "name": "ui-only-mod",
+                    "version": "0.1.0",
+                    "target": "kernel",
+                    "phase": "extension",
+                    "ui": {
+                        "trust": "trusted",
+                        "mode": "esm",
+                        "assets": "ui",
+                        "entry": "ui/entry.js",
+                        "capabilities": ["agent.read"],
+                        "routes": [{
+                            "path": "/demo",
+                            "title": "Demo",
+                            "placement": "sidebar"
+                        }]
+                    }
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(seed_src.join("ui/entry.js"), b"export function mount() {}").unwrap();
+
+        let daemon_paths = RidePaths::new(&daemon_home);
+        let client_paths = RidePaths::new(&client_home);
+        ride_kernel::bundle::seed_bundle_from_dir(&daemon_paths, &seed_src)
+            .expect("seed ui bundle");
+
+        let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
+        let hosted = ride_kernel::host::serve_wasm_daemon(
+            None,
+            Some(&cfg),
+            std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+        )
+        .await
+        .expect("daemon starts");
+        std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
+
+        let client = Client::with_files(
+            client_paths.clone(),
+            format!("http://127.0.0.1:{}", hosted.port),
+        );
+        let ready = client.sync_bundles().await.expect("sync returns ok");
+        assert!(
+            !ready,
+            "no ride-std-client mounted so engine_ready is false"
+        );
+        let ui_modules = client.current_ui_modules();
+        assert_eq!(ui_modules.len(), 1);
+        assert_eq!(ui_modules[0].bundle, "ui-only-bundle");
+        assert_eq!(ui_modules[0].module, "ui-only-mod");
+        let cache_dir = ui_modules[0]
+            .cache_dir
+            .as_ref()
+            .expect("ui cached on client");
+        assert!(cache_dir.starts_with(client_paths.client_ui_cache()));
+        assert!(cache_dir.join("entry.js").is_file());
+
+        drop(client);
+        drop(hosted);
+        let _ = std::fs::remove_dir_all(&daemon_home);
+        let _ = std::fs::remove_dir_all(&client_home);
+        let _ = std::fs::remove_dir_all(&seed_src);
     }
 }

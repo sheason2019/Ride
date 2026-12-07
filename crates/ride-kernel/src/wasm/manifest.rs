@@ -55,6 +55,90 @@ impl BundlePermissions {
     }
 }
 
+/// Trust tier for a module's optional microfrontend UI.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModuleUiTrust {
+    #[serde(alias = "builtin")]
+    Trusted,
+    #[default]
+    Sandboxed,
+}
+
+/// Runtime mounting mode for a module's optional microfrontend UI.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModuleUiMode {
+    Esm,
+    #[default]
+    Iframe,
+}
+
+/// Shell navigation placement for a module's UI route.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModuleUiPlacement {
+    Sidebar,
+    #[default]
+    AgentAction,
+    SettingsTab,
+    Hidden,
+}
+
+/// One route registered by a module's UI manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleUiRoute {
+    pub path: String,
+    pub title: String,
+    #[serde(default)]
+    pub placement: ModuleUiPlacement,
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
+fn default_ui_assets() -> String {
+    "ui/".to_string()
+}
+
+/// Optional microfrontend UI metadata attached to a [`ModuleManifest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleUiManifest {
+    #[serde(default)]
+    pub trust: ModuleUiTrust,
+    #[serde(default)]
+    pub mode: ModuleUiMode,
+    #[serde(default = "default_ui_assets")]
+    pub assets: String,
+    pub entry: String,
+    #[serde(default)]
+    pub routes: Vec<ModuleUiRoute>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default, alias = "devUrl")]
+    pub dev_url: Option<String>,
+}
+
+impl ModuleUiManifest {
+    pub fn normalized_assets(&self) -> String {
+        self.assets.trim().trim_end_matches('/').to_string()
+    }
+
+    pub fn normalized_entry(&self) -> String {
+        self.entry.trim().replace('\\', "/")
+    }
+
+    /// Entry path relative to `assets`, used by `ride-mod://<bundle>/<module>/<rel>`.
+    pub fn entry_rel_to_assets(&self) -> String {
+        let entry = self.normalized_entry();
+        let assets = self.normalized_assets();
+        if let Some(rest) = entry.strip_prefix(&format!("{assets}/")) {
+            rest.to_string()
+        } else {
+            entry
+        }
+    }
+}
+
 /// Declarative manifest of one module, loaded from `bundle.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModuleManifest {
@@ -83,6 +167,9 @@ pub struct ModuleManifest {
     /// Omitting it inherits the bundle's approved permissions.
     #[serde(default)]
     pub permissions: Option<BundlePermissions>,
+    /// Optional microfrontend UI metadata; omitted for headless/backend-only modules.
+    #[serde(default)]
+    pub ui: Option<ModuleUiManifest>,
 }
 
 impl ModuleManifest {
@@ -97,6 +184,7 @@ impl ModuleManifest {
             accepts: Vec::new(),
             listens: Vec::new(),
             permissions: None,
+            ui: None,
         }
     }
 
@@ -163,6 +251,7 @@ impl BundleManifest {
         for module in &manifest.modules {
             validate_module_patterns(module)?;
             validate_module_permissions(&manifest.permissions, module)?;
+            validate_module_ui(module)?;
         }
         Ok(manifest)
     }
@@ -215,6 +304,62 @@ pub(crate) fn validate_module_patterns(module: &ModuleManifest) -> Result<(), St
             return Err(format!(
                 "module `{}` has an invalid WIT interface `{iface}`",
                 module.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn is_safe_manifest_rel(raw: &str) -> bool {
+    let trimmed = raw.trim().replace('\\', "/");
+    let trimmed = trimmed.trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.contains('\0') {
+        return false;
+    }
+    trimmed
+        .split('/')
+        .all(|part| !part.is_empty() && part != "." && part != ".." && !part.contains(':'))
+}
+
+fn validate_module_ui(module: &ModuleManifest) -> Result<(), String> {
+    let Some(ui) = &module.ui else {
+        return Ok(());
+    };
+    let assets = ui.normalized_assets();
+    let entry = ui.normalized_entry();
+    if !is_safe_manifest_rel(&assets) {
+        return Err(format!(
+            "module `{}` has an unsafe ui.assets path `{}`",
+            module.name, ui.assets
+        ));
+    }
+    if !is_safe_manifest_rel(&entry) {
+        return Err(format!(
+            "module `{}` has an unsafe ui.entry path `{}`",
+            module.name, ui.entry
+        ));
+    }
+    if entry != assets && !entry.starts_with(&format!("{assets}/")) {
+        return Err(format!(
+            "module `{}` ui.entry `{}` must stay inside ui.assets `{}`",
+            module.name, ui.entry, ui.assets
+        ));
+    }
+    let valid_ext = match ui.mode {
+        ModuleUiMode::Esm => entry.ends_with(".js") || entry.ends_with(".mjs"),
+        ModuleUiMode::Iframe => entry.ends_with(".html") || entry.ends_with(".htm"),
+    };
+    if !valid_ext {
+        return Err(format!(
+            "module `{}` ui.entry `{}` does not match ui.mode `{:?}`",
+            module.name, ui.entry, ui.mode
+        ));
+    }
+    for route in &ui.routes {
+        if !route.path.starts_with('/') || route.title.trim().is_empty() {
+            return Err(format!(
+                "module `{}` has an invalid ui route `{}`",
+                module.name, route.path
             ));
         }
     }

@@ -1,5 +1,8 @@
-use ride_client::BundleSyncState;
-use ride_kernel::bundle::{BundleReport, BundleView};
+use std::collections::HashSet;
+
+use ride_client::{BundleSyncState, SyncedUiModule};
+use ride_kernel::bundle::{BundleDirs, BundleReport, BundleState, BundleView};
+use ride_kernel::wasm::BundleManifest;
 use serde_json::{Value, json};
 use tauri::State;
 use tauri::ipc::Channel;
@@ -135,4 +138,66 @@ pub async fn bundle_version(state: State<'_, HostState>) -> Result<Value, Failur
         "client": ride_kernel::BUILD_INFO,
         "daemon": daemon,
     }))
+}
+
+#[tauri::command]
+pub async fn ui_modules_list(state: State<'_, HostState>) -> Result<Vec<SyncedUiModule>, Failure> {
+    let client = state.client()?;
+    let mut merged = sanitize_ui_modules(client.current_ui_modules());
+    let mut seen: HashSet<(String, String)> = merged
+        .iter()
+        .map(|item| (item.bundle.clone(), item.module.clone()))
+        .collect();
+    if let Ok(entries) = std::fs::read_dir(client.paths().root().join("bundles")) {
+        for entry in entries.flatten() {
+            let bundle_dir = entry.path();
+            if !bundle_dir.is_dir() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let dirs = BundleDirs::new(client.paths(), &name);
+            let Ok(Some(bundle_state)) = BundleState::load(&dirs.state()) else {
+                continue;
+            };
+            if !bundle_state.enabled {
+                continue;
+            }
+            let Ok(raw) = std::fs::read_to_string(dirs.code().join("bundle.json")) else {
+                continue;
+            };
+            let Ok(manifest) = BundleManifest::parse(&raw) else {
+                continue;
+            };
+            for module in manifest.modules {
+                let Some(mut ui) = module.ui else { continue };
+                if !seen.insert((manifest.name.clone(), module.name.clone())) {
+                    continue;
+                }
+                if !cfg!(debug_assertions) {
+                    ui.dev_url = None;
+                }
+                let assets_dir = dirs.code().join(ui.normalized_assets());
+                merged.push(SyncedUiModule {
+                    bundle: manifest.name.clone(),
+                    version: manifest.version.clone(),
+                    module: module.name,
+                    ui,
+                    ui_sha256: None,
+                    cache_dir: assets_dir.is_dir().then_some(assets_dir),
+                });
+            }
+        }
+    }
+    Ok(merged)
+}
+
+pub(crate) fn sanitize_ui_modules(mut modules: Vec<SyncedUiModule>) -> Vec<SyncedUiModule> {
+    if !cfg!(debug_assertions) {
+        for item in &mut modules {
+            item.ui.dev_url = None;
+        }
+    }
+    modules
 }

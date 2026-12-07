@@ -22,7 +22,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' ride-media: https://ride-media.localhost data: blob:; media-src 'self' ride-media: https://ride-media.localhost blob:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; frame-src 'self' ride-mod: https://ride-mod.localhost"
+      "csp": "default-src 'self'; script-src 'self' ride-mod: https://ride-mod.localhost; style-src 'self' 'unsafe-inline' ride-mod: https://ride-mod.localhost; img-src 'self' ride-media: https://ride-media.localhost ride-mod: https://ride-mod.localhost data: blob:; media-src 'self' ride-media: https://ride-media.localhost blob:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; frame-src 'self' ride-mod: https://ride-mod.localhost"
     }
   },
   "bundle": {

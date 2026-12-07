@@ -242,6 +242,10 @@ impl RidePaths {
         self.root.join("client-cache").join("blobs")
     }
 
+    pub fn client_ui_cache(&self) -> PathBuf {
+        self.root.join("client-cache").join("ui")
+    }
+
     /// The private data directory a bundle's modules share (`/bundle`).
     pub fn bundle_sandbox(&self, bundle_name: &str) -> PathBuf {
         let name: String = bundle_name

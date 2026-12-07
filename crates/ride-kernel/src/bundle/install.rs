@@ -848,14 +848,26 @@ fn check_artifact(manifest: &BundleManifest, unpacked: &Unpacked) -> Result<(), 
         ));
     }
     for module in &manifest.modules {
-        let Some(wasm) = module.wasm.as_deref() else {
-            continue;
-        };
-        if !unpacked.files.contains_key(wasm) {
-            return Err(format!(
-                "bundle `{}` names `{wasm}` for module `{}`, which the zip does not carry",
-                manifest.name, module.name
-            ));
+        if let Some(wasm) = module.wasm.as_deref() {
+            archive::safe_relative(wasm)?;
+            if !unpacked.files.contains_key(wasm) {
+                return Err(format!(
+                    "bundle `{}` names `{wasm}` for module `{}`, which the zip does not carry",
+                    manifest.name, module.name
+                ));
+            }
+        }
+        if let Some(ui) = module.ui.as_ref() {
+            let entry = ui.normalized_entry();
+            let assets = ui.normalized_assets();
+            archive::safe_relative(&assets)?;
+            archive::safe_relative(&entry)?;
+            if !unpacked.files.contains_key(&entry) {
+                return Err(format!(
+                    "bundle `{}` names ui.entry `{entry}` for module `{}`, which the zip does not carry",
+                    manifest.name, module.name
+                ));
+            }
         }
     }
     Ok(())

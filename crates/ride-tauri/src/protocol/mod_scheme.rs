@@ -1,12 +1,14 @@
 use std::path::{Path, PathBuf};
 
+use ride_client::SyncedUiModule;
 use ride_kernel::RidePaths;
 use ride_kernel::bundle::BundleDirs;
+use ride_kernel::wasm::BundleManifest;
 use tauri::http::{Request, Response};
 
 use super::{
-    allowed_origin, parse_scheme_target, resolve_confined_file, serve_file_with_range,
-    status_response,
+    allowed_origin, is_safe_segment, parse_scheme_target, resolve_confined_file,
+    serve_file_with_range, status_response,
 };
 
 const L2_HTML_CSP: &str = "default-src 'self' ride-mod: https://ride-mod.localhost; \
@@ -16,25 +18,135 @@ const L2_HTML_CSP: &str = "default-src 'self' ride-mod: https://ride-mod.localho
     connect-src 'none'; frame-ancestors 'self' tauri://localhost https://tauri.localhost";
 
 pub fn resolve_bundle_ui_root(paths: &RidePaths, bundle_name: &str) -> PathBuf {
-    let installed = BundleDirs::new(paths, bundle_name).code().join("ui");
+    let code_dir = BundleDirs::new(paths, bundle_name).code();
+    let installed = code_dir.join("ui");
     if installed.is_dir() {
         return installed;
     }
+    if let Some(dir) = manifest_ui_root(&code_dir, None) {
+        return dir;
+    }
     if let Some(override_dir) = std::env::var_os("RIDE_BUNDLE_DIR") {
-        let candidate = PathBuf::from(override_dir).join("ui").join(bundle_name);
+        let base = PathBuf::from(override_dir);
+        let candidate = base.join("ui").join(bundle_name);
         if candidate.is_dir() {
             return candidate;
+        }
+        if let Some(dir) = manifest_ui_root(&base, Some(bundle_name)) {
+            return dir;
         }
     }
     installed
 }
 
+fn manifest_ui_root(dir: &Path, expected_bundle: Option<&str>) -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(dir.join("bundle.json")).ok()?;
+    let manifest = BundleManifest::parse(&raw).ok()?;
+    if let Some(name) = expected_bundle
+        && manifest.name != name
+    {
+        return None;
+    }
+    let canon_root = dir.canonicalize().ok()?;
+    for module in manifest.modules {
+        let Some(ui) = module.ui else { continue };
+        let assets = dir.join(ui.normalized_assets());
+        if let Ok(canon_assets) = assets.canonicalize()
+            && canon_assets.starts_with(&canon_root)
+            && canon_assets.is_dir()
+        {
+            return Some(canon_assets);
+        }
+    }
+    None
+}
+
+fn resolve_module_ui_root(
+    paths: &RidePaths,
+    ui_modules: &[SyncedUiModule],
+    bundle_name: &str,
+    module_name: &str,
+) -> Option<PathBuf> {
+    if let Some(entry) = ui_modules
+        .iter()
+        .find(|m| m.bundle == bundle_name && m.module == module_name)
+    {
+        if let Some(dir) = entry.cache_dir.as_ref()
+            && dir.is_dir()
+        {
+            return Some(dir.clone());
+        }
+        if let Some(sha) = entry.ui_sha256.as_deref()
+            && ride_kernel::bundle::is_valid_sha256_hex(sha)
+        {
+            let cached = paths.client_ui_cache().join(sha);
+            if cached.join(".ui-ready").is_file() {
+                return Some(cached);
+            }
+        }
+    }
+    let code_dir = BundleDirs::new(paths, bundle_name).code();
+    if let Some(dir) = module_assets_from_manifest(&code_dir, bundle_name, module_name) {
+        return Some(dir);
+    }
+    if let Some(override_dir) = std::env::var_os("RIDE_BUNDLE_DIR") {
+        let base = PathBuf::from(override_dir);
+        if let Some(dir) = module_assets_from_manifest(&base, bundle_name, module_name) {
+            return Some(dir);
+        }
+        let nested = base.join("ui").join(bundle_name).join(module_name);
+        if nested.is_dir() {
+            return Some(nested);
+        }
+    }
+    None
+}
+
+fn module_assets_from_manifest(
+    dir: &Path,
+    bundle_name: &str,
+    module_name: &str,
+) -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(dir.join("bundle.json")).ok()?;
+    let manifest = BundleManifest::parse(&raw).ok()?;
+    if manifest.name != bundle_name {
+        return None;
+    }
+    let canon_root = dir.canonicalize().ok()?;
+    let module = manifest
+        .modules
+        .into_iter()
+        .find(|m| m.name == module_name)?;
+    let ui = module.ui?;
+    let candidate = dir.join(ui.normalized_assets());
+    let canon_assets = candidate.canonicalize().ok()?;
+    if canon_assets.starts_with(&canon_root) && canon_assets.is_dir() {
+        Some(canon_assets)
+    } else {
+        None
+    }
+}
+
 pub fn handle_mod_request(paths: &RidePaths, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    handle_mod_request_with_modules(paths, &[], request)
+}
+
+pub fn handle_mod_request_with_modules(
+    paths: &RidePaths,
+    ui_modules: &[SyncedUiModule],
+    request: &Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
     let origin = allowed_origin(request.headers());
     let target = match parse_scheme_target(&request.uri().to_string(), "ride-mod") {
         Ok(target) => target,
         Err(status) => return status_response(status, origin),
     };
+    if let Some((module_seg, rest)) = target.rel_path.split_once('/')
+        && is_safe_segment(module_seg)
+        && let Some(root) = resolve_module_ui_root(paths, ui_modules, &target.scope, module_seg)
+    {
+        return serve_mod_from_root(&root, rest, request);
+    }
     let root = resolve_bundle_ui_root(paths, &target.scope);
     serve_mod_from_root(&root, &target.rel_path, request)
 }
@@ -158,6 +270,58 @@ mod tests {
             .unwrap();
         let res = handle_mod_request(&paths, &req);
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn mod_scheme_resolves_synced_client_cache_and_module_subpath() {
+        use ride_kernel::wasm::{ModuleUiManifest, ModuleUiMode, ModuleUiTrust};
+
+        let home = temp_bundle_root();
+        let paths = RidePaths::new(&home);
+        let sha = "a".repeat(64);
+        let cache_dir = paths.client_ui_cache().join(&sha);
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::write(cache_dir.join(".ui-ready"), b"1").unwrap();
+        std::fs::write(
+            cache_dir.join("entry.js"),
+            "export function mount() { return 'cached'; }",
+        )
+        .unwrap();
+
+        let synced = vec![SyncedUiModule {
+            bundle: "persona-bundle".into(),
+            version: "0.1.0".into(),
+            module: "ride-std-persona".into(),
+            ui: ModuleUiManifest {
+                trust: ModuleUiTrust::Trusted,
+                mode: ModuleUiMode::Esm,
+                assets: "ui".into(),
+                entry: "ui/entry.js".into(),
+                routes: Vec::new(),
+                capabilities: Vec::new(),
+                dev_url: None,
+            },
+            ui_sha256: Some(sha),
+            cache_dir: Some(cache_dir),
+        }];
+
+        let req = Request::builder()
+            .uri("ride-mod://persona-bundle/ride-std-persona/entry.js")
+            .header("Origin", "tauri://localhost")
+            .body(Vec::new())
+            .unwrap();
+        let res = handle_mod_request_with_modules(&paths, &synced, &req);
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(String::from_utf8_lossy(res.body()).contains("cached"));
+
+        let bad_req = Request::builder()
+            .uri("ride-mod://persona-bundle/ride-std-persona/../../secret.txt")
+            .body(Vec::new())
+            .unwrap();
+        let bad_res = handle_mod_request_with_modules(&paths, &synced, &bad_req);
+        assert_eq!(bad_res.status(), StatusCode::FORBIDDEN);
 
         let _ = std::fs::remove_dir_all(&home);
     }

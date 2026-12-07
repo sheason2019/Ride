@@ -209,6 +209,16 @@ pub fn spawn_host_event_stream(
         |state| serde_json::to_value(state).unwrap_or(Value::Null),
     ));
     handles.push(spawn_watch_forwarder(
+        client.ui_modules(),
+        "ui_modules",
+        frame_tx.clone(),
+        stopped.clone(),
+        |modules| {
+            let sanitized = crate::commands::bundles::sanitize_ui_modules(modules.clone());
+            serde_json::to_value(sanitized).unwrap_or(Value::Null)
+        },
+    ));
+    handles.push(spawn_watch_forwarder(
         client.engine_ready_stream(),
         "engine_ready",
         frame_tx.clone(),
@@ -475,5 +485,66 @@ mod tests {
         let parsed: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(parsed["type"], "stream_end");
         assert_eq!(parsed["reason"], "completed");
+    }
+
+    #[test]
+    fn prompt_view_and_chat_part_json_contract_matches_frontend() {
+        use ride_client::view::{
+            ChatPart, ImageAttachment, NoticePart, PromptRole, PromptStatus, PromptView,
+            SenderView, ToolDisplayStyle, ToolPart, ToolStatus,
+        };
+
+        let view = PromptView {
+            id: "row-1".into(),
+            role: PromptRole::Assistant,
+            status: PromptStatus::Streaming,
+            sender: Some(SenderView {
+                label: "Agent".into(),
+                sent_at: Some("2026-12-07T15:00:00Z".into()),
+            }),
+            images: vec![ImageAttachment {
+                url: "asset:img.png".into(),
+                width: Some(120),
+                height: Some(80),
+            }],
+            parts: vec![
+                ChatPart::Thinking(ride_client::view::ThinkingPart {
+                    text: "analyzing".into(),
+                    started_at: Some("2026-12-07T15:00:00Z".into()),
+                    ended_at: None,
+                    ended: false,
+                }),
+                ChatPart::Tool(ToolPart {
+                    call_id: "call-1".into(),
+                    name: "read_file".into(),
+                    verb: Some("Read".into()),
+                    summary: Some("Cargo.toml".into()),
+                    location: Some("Cargo.toml:1".into()),
+                    display_style: ToolDisplayStyle::Path,
+                    tail_preview: false,
+                    arguments: Some("{}".into()),
+                    media: Vec::new(),
+                    output: Some("ok".into()),
+                    stderr: None,
+                    exit_code: Some(0),
+                    status: ToolStatus::Succeeded,
+                    started_at: Some("2026-12-07T15:00:01Z".into()),
+                    elapsed_ms: Some(15),
+                }),
+                ChatPart::Content(ride_client::view::ContentPart {
+                    text: "hello".into(),
+                    image_sizes: Vec::new(),
+                }),
+                ChatPart::Notice(NoticePart::Interrupted),
+            ],
+        };
+        let encoded = serde_json::to_value(&view).unwrap();
+        assert_eq!(encoded["role"], "Assistant");
+        assert_eq!(encoded["status"], "Streaming");
+        assert_eq!(encoded["parts"][0]["Thinking"]["ended"], false);
+        assert_eq!(encoded["parts"][1]["Tool"]["status"], "Succeeded");
+        assert_eq!(encoded["parts"][1]["Tool"]["display_style"], "Path");
+        assert_eq!(encoded["parts"][2]["Content"]["text"], "hello");
+        assert_eq!(encoded["parts"][3]["Notice"], "Interrupted");
     }
 }

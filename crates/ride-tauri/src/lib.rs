@@ -6,7 +6,7 @@ pub mod protocol;
 
 use commands::HostState;
 use protocol::media_scheme::handle_media_request;
-use protocol::mod_scheme::handle_mod_request;
+use protocol::mod_scheme::handle_mod_request_with_modules;
 use ride_kernel::RidePaths;
 use tauri::{Manager, RunEvent};
 
@@ -20,14 +20,19 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(HostState::default())
         .register_asynchronous_uri_scheme_protocol("ride-mod", |ctx, request, responder| {
-            let paths = ctx
+            let client = ctx
                 .app_handle()
                 .try_state::<HostState>()
-                .and_then(|state| state.optional_client())
-                .map(|client| client.paths().clone())
-                .unwrap_or_else(RidePaths::default);
+                .and_then(|state| state.optional_client());
+            let (paths, ui_modules) = client
+                .map(|c| (c.paths().clone(), c.current_ui_modules()))
+                .unwrap_or_else(|| (RidePaths::default(), Vec::new()));
             tauri::async_runtime::spawn_blocking(move || {
-                responder.respond(handle_mod_request(&paths, &request));
+                responder.respond(handle_mod_request_with_modules(
+                    &paths,
+                    &ui_modules,
+                    &request,
+                ));
             });
         })
         .register_asynchronous_uri_scheme_protocol("ride-media", |ctx, request, responder| {
@@ -68,6 +73,7 @@ pub fn run() {
             commands::bundles::bundle_set_enabled,
             commands::bundles::bundle_remove,
             commands::bundles::bundle_version,
+            commands::bundles::ui_modules_list,
             commands::session::subscribe_host_events,
             commands::session::select,
             commands::session::unselect,

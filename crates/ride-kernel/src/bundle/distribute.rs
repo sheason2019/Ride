@@ -1,9 +1,12 @@
 //! Client-target bundle manifest generation, content-addressed blob lookup,
 //! and guest preparation for thin clients pulling modules from the daemon.
 
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashSet};
+use std::io::{Cursor, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use zip::write::SimpleFileOptions;
 
 use super::archive;
 use super::install::ModuleLoader;
@@ -52,18 +55,43 @@ impl ModuleLoader {
 
     pub fn client_manifest(&self) -> Result<ClientBundleManifest, String> {
         let mut modules = Vec::new();
+        let mut ui_cache: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
         for (manifest, code_dir, bundle_approved) in self.collect_client_sources()? {
             for module in manifest
                 .modules
                 .iter()
-                .filter(|m| m.target == ModuleTarget::Client)
+                .filter(|m| m.target == ModuleTarget::Client || m.ui.is_some())
             {
-                let Some(wasm) = module.wasm.as_deref() else {
-                    continue;
+                let (sha256, size) = if module.target == ModuleTarget::Client {
+                    let Some(wasm) = module.wasm.as_deref() else {
+                        continue;
+                    };
+                    let path = code_dir.join(wasm);
+                    let bytes =
+                        std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+                    (sha256_hex(&bytes), bytes.len() as u64)
+                } else {
+                    (String::new(), 0)
                 };
-                let path = code_dir.join(wasm);
-                let bytes =
-                    std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+                let (ui_sha256, ui_size, ui_routes) = if let Some(ui) = module.ui.as_ref() {
+                    let assets_rel = archive::safe_relative(&ui.normalized_assets())?;
+                    let assets_dir = code_dir.join(&assets_rel);
+                    let blob = match ui_cache.get(&assets_dir) {
+                        Some(cached) => cached.clone(),
+                        None => {
+                            let packed = pack_ui_blob(&code_dir, &assets_dir)?;
+                            ui_cache.insert(assets_dir, packed.clone());
+                            packed
+                        }
+                    };
+                    (
+                        Some(sha256_hex(&blob)),
+                        Some(blob.len() as u64),
+                        ui.routes.clone(),
+                    )
+                } else {
+                    (None, None, Vec::new())
+                };
                 let approved = manifest
                     .module_permissions(module, &bundle_approved)
                     .dangerous;
@@ -72,8 +100,11 @@ impl ModuleLoader {
                     version: manifest.version.clone(),
                     manifest: module.clone(),
                     approved,
-                    sha256: sha256_hex(&bytes),
-                    size: bytes.len() as u64,
+                    sha256,
+                    size,
+                    ui_sha256,
+                    ui_size,
+                    ui_routes,
                 });
             }
         }
@@ -89,19 +120,29 @@ impl ModuleLoader {
             for module in manifest
                 .modules
                 .iter()
-                .filter(|m| m.target == ModuleTarget::Client)
+                .filter(|m| m.target == ModuleTarget::Client || m.ui.is_some())
             {
-                let Some(wasm) = module.wasm.as_deref() else {
-                    continue;
-                };
-                let path = code_dir.join(wasm);
-                if !seen.insert(path.clone()) {
-                    continue;
+                if module.target == ModuleTarget::Client
+                    && let Some(wasm) = module.wasm.as_deref()
+                {
+                    let path = code_dir.join(wasm);
+                    if seen.insert(path.clone()) {
+                        let bytes = std::fs::read(&path)
+                            .map_err(|err| format!("{}: {err}", path.display()))?;
+                        if sha256_hex(&bytes) == sha256 {
+                            return Ok(Some(bytes));
+                        }
+                    }
                 }
-                let bytes =
-                    std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-                if sha256_hex(&bytes) == sha256 {
-                    return Ok(Some(bytes));
+                if let Some(ui) = module.ui.as_ref() {
+                    let assets_rel = archive::safe_relative(&ui.normalized_assets())?;
+                    let assets_dir = code_dir.join(&assets_rel);
+                    if seen.insert(assets_dir.clone()) {
+                        let blob = pack_ui_blob(&code_dir, &assets_dir)?;
+                        if sha256_hex(&blob) == sha256 {
+                            return Ok(Some(blob));
+                        }
+                    }
                 }
             }
         }
@@ -126,4 +167,89 @@ impl ModuleLoader {
             bytes,
         )?))
     }
+}
+
+fn pack_ui_blob(code_dir: &Path, assets_dir: &Path) -> Result<Vec<u8>, String> {
+    let canon_root = code_dir
+        .canonicalize()
+        .map_err(|err| format!("{}: {err}", code_dir.display()))?;
+    let dir_meta = std::fs::symlink_metadata(assets_dir)
+        .map_err(|err| format!("{}: {err}", assets_dir.display()))?;
+    if dir_meta.file_type().is_symlink() {
+        return Err(format!(
+            "symlink `{}` is not permitted in ui",
+            assets_dir.display()
+        ));
+    }
+    let canon_assets = assets_dir
+        .canonicalize()
+        .map_err(|err| format!("{}: {err}", assets_dir.display()))?;
+    if !canon_assets.starts_with(&canon_root) || !canon_assets.is_dir() {
+        return Err(format!(
+            "ui assets `{}` escape bundle root",
+            assets_dir.display()
+        ));
+    }
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    collect_ui_files(&canon_assets, &canon_assets, &mut files)?;
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .last_modified_time(
+            zip::DateTime::from_date_and_time(1980, 1, 1, 0, 0, 0).expect("valid zip epoch"),
+        );
+    for (rel, bytes) in files {
+        writer
+            .start_file(rel, opts)
+            .map_err(|err| format!("zip write error: {err}"))?;
+        writer
+            .write_all(&bytes)
+            .map_err(|err| format!("zip write error: {err}"))?;
+    }
+    Ok(writer
+        .finish()
+        .map_err(|err| format!("zip finish error: {err}"))?
+        .into_inner())
+}
+
+fn collect_ui_files(
+    canon_root: &Path,
+    dir: &Path,
+    out: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    let entries = std::fs::read_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let path = entry.path();
+        let meta =
+            std::fs::symlink_metadata(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "symlink `{}` is not permitted in ui",
+                path.display()
+            ));
+        }
+        let canon = path
+            .canonicalize()
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        if !canon.starts_with(canon_root) {
+            return Err(format!("ui file `{}` escapes ui root", path.display()));
+        }
+        if meta.is_dir() {
+            collect_ui_files(canon_root, &path, out)?;
+        } else if meta.is_file() {
+            let rel = canon
+                .strip_prefix(canon_root)
+                .map_err(|err| err.to_string())?;
+            let rel_str = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            archive::safe_relative(&rel_str)?;
+            let bytes = std::fs::read(&canon).map_err(|err| err.to_string())?;
+            out.insert(rel_str, bytes);
+        }
+    }
+    Ok(())
 }

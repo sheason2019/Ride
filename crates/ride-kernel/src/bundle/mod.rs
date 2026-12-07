@@ -37,7 +37,7 @@ mod install;
 mod remote;
 mod state;
 
-pub use archive::{MAX_BUNDLE_ARTIFACT_BYTES, MAX_BUNDLE_ENTRIES};
+pub use archive::{MAX_BUNDLE_ARTIFACT_BYTES, MAX_BUNDLE_ENTRIES, safe_relative};
 pub use channel::{BUNDLES_CHANNEL, ClientBundleModule, KernelBundleModule};
 pub use install::{BundleReport, ModuleLoader};
 pub use remote::is_remote_spec;
@@ -50,8 +50,16 @@ pub struct ClientBundleModuleEntry {
     pub manifest: crate::wasm::ModuleManifest,
     #[serde(default)]
     pub approved: Vec<DangerousPermission>,
+    #[serde(default)]
     pub sha256: String,
+    #[serde(default)]
     pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ui_routes: Vec<crate::wasm::ModuleUiRoute>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -153,8 +161,7 @@ pub fn describe_permission(permission: DangerousPermission) -> &'static str {
 pub fn seed_bundle_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> Result<(), String> {
     let raw = std::fs::read_to_string(source_dir.join("bundle.json"))
         .map_err(|err| format!("{}: {err}", source_dir.join("bundle.json").display()))?;
-    let manifest: BundleManifest =
-        serde_json::from_str(&raw).map_err(|err| format!("bundle.json: {err}"))?;
+    let manifest = BundleManifest::parse(&raw).map_err(|err| format!("bundle.json: {err}"))?;
     valid_bundle_name(&manifest.name)?;
     let dirs = install_dirs(paths, &manifest.name);
     // If the same version is already installed, leave it alone.
@@ -164,24 +171,135 @@ pub fn seed_bundle_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> 
     {
         return Ok(());
     }
+    let canon_source = source_dir
+        .canonicalize()
+        .map_err(|err| format!("{}: {err}", source_dir.display()))?;
+    let staging = BundleDirs::staging_root(paths).join(format!(".seed-{}", manifest.name));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging).map_err(|err| err.to_string())?;
+    let copy_result = (|| -> Result<(), String> {
+        std::fs::copy(source_dir.join("bundle.json"), staging.join("bundle.json"))
+            .map_err(|err| err.to_string())?;
+        let mut copied = std::collections::HashSet::new();
+        for wasm in manifest.modules.iter().filter_map(|m| m.wasm.as_deref()) {
+            let rel = archive::safe_relative(wasm)?;
+            if copied.insert(rel.clone()) {
+                let src = confined_source_file(&canon_source, source_dir, &rel)?;
+                let dst = staging.join(&rel);
+                if let Some(parent) = dst.parent() {
+                    std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+                }
+                std::fs::copy(&src, &dst).map_err(|err| err.to_string())?;
+            }
+        }
+        let mut copied_ui_dirs = std::collections::HashSet::new();
+        for ui in manifest.modules.iter().filter_map(|m| m.ui.as_ref()) {
+            let entry_rel = archive::safe_relative(&ui.normalized_entry())?;
+            let _ = confined_source_file(&canon_source, source_dir, &entry_rel)?;
+            let assets_rel = archive::safe_relative(&ui.normalized_assets())?;
+            if copied_ui_dirs.insert(assets_rel.clone()) {
+                copy_confined_dir(
+                    &canon_source,
+                    &source_dir.join(&assets_rel),
+                    &staging.join(&assets_rel),
+                )?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(err) = copy_result {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(err);
+    }
     let code = dirs.join("code");
     if code.exists() {
         std::fs::remove_dir_all(&code).map_err(|err| err.to_string())?;
     }
-    std::fs::create_dir_all(&code).map_err(|err| err.to_string())?;
-    std::fs::copy(source_dir.join("bundle.json"), code.join("bundle.json"))
-        .map_err(|err| err.to_string())?;
-    // Copy the wasm files the manifest names — nothing else.
-    let mut copied = std::collections::HashSet::new();
-    for wasm in manifest.modules.iter().filter_map(|m| m.wasm.as_deref()) {
-        if copied.insert(wasm) {
-            std::fs::copy(source_dir.join(wasm), code.join(wasm)).map_err(|err| err.to_string())?;
-        }
+    if let Some(parent) = code.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
+    std::fs::rename(&staging, &code).map_err(|err| err.to_string())?;
     let mut state = BundleState::new(manifest.name.clone(), manifest.version.clone());
     state.enabled = true;
     state.approved = manifest.permissions.dangerous.clone();
     state.save(&dirs.join("state.json"))
+}
+
+fn confined_source_file(
+    canon_root: &std::path::Path,
+    source_root: &std::path::Path,
+    rel: &std::path::Path,
+) -> Result<PathBuf, String> {
+    let candidate = source_root.join(rel);
+    let meta = std::fs::symlink_metadata(&candidate)
+        .map_err(|err| format!("{}: {err}", candidate.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "symlink `{}` is not permitted in bundle",
+            candidate.display()
+        ));
+    }
+    let canon = candidate
+        .canonicalize()
+        .map_err(|err| format!("{}: {err}", candidate.display()))?;
+    if !canon.starts_with(canon_root) || !canon.is_file() {
+        return Err(format!(
+            "path `{}` escapes bundle root",
+            candidate.display()
+        ));
+    }
+    Ok(canon)
+}
+
+pub(crate) fn copy_confined_dir(
+    canon_root: &std::path::Path,
+    src_dir: &std::path::Path,
+    dst_dir: &std::path::Path,
+) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(src_dir)
+        .map_err(|err| format!("{}: {err}", src_dir.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "symlink `{}` is not permitted in bundle",
+            src_dir.display()
+        ));
+    }
+    let canon_dir = src_dir
+        .canonicalize()
+        .map_err(|err| format!("{}: {err}", src_dir.display()))?;
+    if !canon_dir.starts_with(canon_root) || !canon_dir.is_dir() {
+        return Err(format!(
+            "ui assets `{}` escape bundle root",
+            src_dir.display()
+        ));
+    }
+    std::fs::create_dir_all(dst_dir).map_err(|err| err.to_string())?;
+    let entries =
+        std::fs::read_dir(src_dir).map_err(|err| format!("{}: {err}", src_dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let file_name = entry.file_name();
+        let name_str = file_name
+            .to_str()
+            .ok_or_else(|| "non-utf8 entry name in bundle ui".to_string())?;
+        archive::safe_relative(name_str)?;
+        let src_path = entry.path();
+        let dst_path = dst_dir.join(name_str);
+        let entry_meta = std::fs::symlink_metadata(&src_path)
+            .map_err(|err| format!("{}: {err}", src_path.display()))?;
+        if entry_meta.file_type().is_symlink() {
+            return Err(format!(
+                "symlink `{}` is not permitted in bundle ui",
+                src_path.display()
+            ));
+        }
+        if entry_meta.is_dir() {
+            copy_confined_dir(canon_root, &src_path, &dst_path)?;
+        } else if entry_meta.is_file() {
+            std::fs::copy(&src_path, &dst_path).map_err(|err| err.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 fn install_dirs(paths: &RidePaths, name: &str) -> std::path::PathBuf {

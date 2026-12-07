@@ -127,15 +127,22 @@ async fn handle_bundle_blob(
         return (StatusCode::NOT_FOUND, "no bundle loader on this daemon").into_response();
     };
     match loader.client_blob(&sha256) {
-        Ok(Some(bytes)) => (
-            StatusCode::OK,
-            [
-                ("content-type", "application/wasm"),
-                ("cache-control", "public, max-age=31536000, immutable"),
-            ],
-            bytes,
-        )
-            .into_response(),
+        Ok(Some(bytes)) => {
+            let content_type = if bytes.starts_with(b"PK") {
+                "application/zip"
+            } else {
+                "application/wasm"
+            };
+            (
+                StatusCode::OK,
+                [
+                    ("content-type", content_type),
+                    ("cache-control", "public, max-age=31536000, immutable"),
+                ],
+                bytes,
+            )
+                .into_response()
+        }
         Ok(None) => (StatusCode::NOT_FOUND, "blob not found").into_response(),
         Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
     }
