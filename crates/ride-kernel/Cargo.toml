@@ -36,6 +36,9 @@ wasmtime-wasi-http = { version = "51", default-features = false, features = ["p3
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+wasmtime = { version = "51", default-features = false, features = ["pulley"] }
+
 [dev-dependencies]
 tempfile = "3"
 

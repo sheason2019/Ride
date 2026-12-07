@@ -543,18 +543,37 @@ impl Client {
         bindings::delete_agent(self.bus(), id.to_string()).await
     }
 
-    pub async fn agent_self(&self, id: &str) -> Result<String, ClientError> {
-        let reply = bindings::ext_http(
+    pub async fn ext_http(
+        &self,
+        module: &str,
+        method: &str,
+        path: &str,
+        query: Vec<(String, String)>,
+        body: Vec<u8>,
+    ) -> Result<view::ExtHttpReply, ClientError> {
+        bindings::ext_http(
             self.bus(),
             view::ExtHttpCall {
-                module: "persona".into(),
-                method: "GET".into(),
-                path: format!("/agents/{id}/self"),
-                query: Vec::new(),
-                body: Vec::new(),
+                module: module.to_string(),
+                method: method.to_string(),
+                path: path.to_string(),
+                query,
+                body,
             },
         )
-        .await?;
+        .await
+    }
+
+    pub async fn agent_self(&self, id: &str) -> Result<String, ClientError> {
+        let reply = self
+            .ext_http(
+                "persona",
+                "GET",
+                &format!("/agents/{id}/self"),
+                Vec::new(),
+                Vec::new(),
+            )
+            .await?;
         if !(200..300).contains(&reply.status) {
             return Err(ClientError::Api(view::ApiError {
                 status: reply.status,
