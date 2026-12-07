@@ -17,6 +17,13 @@ if (typeof window !== 'undefined' && !window.matchMedia) {
   });
 }
 
+if (typeof window !== 'undefined' && !window.PointerEvent) {
+  Object.defineProperty(window, 'PointerEvent', {
+    writable: true,
+    value: window.MouseEvent,
+  });
+}
+
 if (typeof globalThis.ResizeObserver === 'undefined') {
   globalThis.ResizeObserver = class ResizeObserver {
     observe() {}
@@ -25,6 +32,13 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
   };
 }
 
-if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
-  Element.prototype.scrollIntoView = function scrollIntoView() {};
+if (typeof Element !== 'undefined') {
+  if (!Element.prototype.scrollIntoView) {
+    Element.prototype.scrollIntoView = function scrollIntoView() {};
+  }
+  if (!Element.prototype.getAnimations) {
+    Element.prototype.getAnimations = function getAnimations() {
+      return [];
+    };
+  }
 }
