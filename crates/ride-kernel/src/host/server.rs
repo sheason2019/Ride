@@ -140,6 +140,10 @@ pub fn boot_wasm_orchestrator(
         crate::bundle::LoaderContext::new(wasm.clone(), paths.clone(), ModuleTarget::Kernel),
     ));
     let orchestrator = Orchestrator::new().with_loader(loader.clone());
+    // The hub exists before any module does: a daemon booted on an empty home
+    // with zero installed bundles still has to accept WebSocket links so a
+    // client can install its first bundle over `kernel::bundles`.
+    orchestrator.init_connections(None, None);
     let mut overridden = Vec::new();
     if let Some(dir) = engine_dir {
         // A development override is one more bundle; installed bundles still
@@ -186,4 +190,50 @@ pub async fn boot_client_orchestrator(
         connections.spawn_remote(orchestrator.bus(), url);
     }
     Ok(orchestrator)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn empty_daemon_accepts_bundle_channel_link() {
+        let dir = std::env::temp_dir().join(format!(
+            "ride-empty-daemon-link-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp home");
+        let paths = RidePaths::new(&dir);
+        let server =
+            serve_daemon_with_auth(SocketAddr::from(([127, 0, 0, 1], 0)), &paths, None, None)
+                .await
+                .expect("empty daemon starts");
+        assert!(
+            server.orchestrator.connections().is_some(),
+            "daemon connection hub must be open even with zero bundles installed"
+        );
+        let client = boot_client_orchestrator(
+            &paths,
+            ClientCredential::key(&paths).expect("key"),
+            true,
+            Some(format!("http://127.0.0.1:{}", server.port)),
+            None,
+        )
+        .await
+        .expect("client boots");
+        let bundles = client
+            .bundle_channel()
+            .expect("bundle channel")
+            .list()
+            .await
+            .expect("bundle list over empty daemon link");
+        assert!(bundles.is_empty());
+        if let Some(connections) = client.connections() {
+            connections.shutdown();
+        }
+        drop(client);
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

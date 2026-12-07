@@ -546,9 +546,13 @@ impl BundleChannel {
             Ok(Err(_)) => Err(KernelError::Unavailable(
                 "the bundle channel closed".to_string(),
             )),
-            Err(_) => Err(KernelError::Unavailable(
-                "the daemon link is not open yet".to_string(),
-            )),
+            Err(_) => Err(self
+                .bus
+                .connections()
+                .and_then(|hub| hub.last_error())
+                .unwrap_or_else(|| {
+                    KernelError::Unavailable("the daemon link is not open yet".to_string())
+                })),
         }
     }
 }
