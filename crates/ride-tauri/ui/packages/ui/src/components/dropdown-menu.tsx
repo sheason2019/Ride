@@ -1,0 +1,74 @@
+import { Menu as BaseMenu } from '@base-ui/react/menu';
+import { cn } from '../lib/utils';
+
+export const DropdownMenu = BaseMenu.Root;
+export const DropdownMenuTrigger = BaseMenu.Trigger;
+export const DropdownMenuGroup = BaseMenu.Group;
+
+export function DropdownMenuContent({
+  className,
+  align = 'end',
+  side = 'bottom',
+  sideOffset = 6,
+  children,
+  ...props
+}: BaseMenu.Popup.Props & {
+  align?: 'start' | 'center' | 'end';
+  side?: 'top' | 'bottom' | 'left' | 'right';
+  sideOffset?: number;
+}) {
+  return (
+    <BaseMenu.Portal>
+      <BaseMenu.Positioner align={align} side={side} sideOffset={sideOffset} className="z-60">
+        <BaseMenu.Popup
+          data-slot="dropdown-menu-content"
+          className={cn(
+            'glass-elevated z-60 min-w-44 max-w-80 overflow-hidden rounded-2xl p-1.5 text-popover-foreground outline-none data-[open]:animate-in data-[closed]:animate-out data-[closed]:fade-out-0 data-[open]:fade-in-0 data-[closed]:zoom-out-95 data-[open]:zoom-in-95',
+            className,
+          )}
+          {...props}
+        >
+          {children}
+        </BaseMenu.Popup>
+      </BaseMenu.Positioner>
+    </BaseMenu.Portal>
+  );
+}
+
+export function DropdownMenuItem({
+  className,
+  variant = 'default',
+  ...props
+}: BaseMenu.Item.Props & { variant?: 'default' | 'destructive' }) {
+  return (
+    <BaseMenu.Item
+      data-slot="dropdown-menu-item"
+      data-variant={variant}
+      className={cn(
+        "relative flex cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-sm outline-none select-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-45 data-[variant=destructive]:text-destructive data-[variant=destructive]:data-[highlighted]:bg-destructive/12 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+export function DropdownMenuLabel({ className, ...props }: BaseMenu.GroupLabel.Props) {
+  return (
+    <BaseMenu.GroupLabel
+      data-slot="dropdown-menu-label"
+      className={cn('px-2.5 py-1.5 text-xs font-medium text-muted-foreground', className)}
+      {...props}
+    />
+  );
+}
+
+export function DropdownMenuSeparator({ className, ...props }: BaseMenu.Separator.Props) {
+  return (
+    <BaseMenu.Separator
+      data-slot="dropdown-menu-separator"
+      className={cn('my-1 h-px bg-border', className)}
+      {...props}
+    />
+  );
+}

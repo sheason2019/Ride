@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { IconButton } from './IconButton';
+import { Toaster } from './sonner';
 
 export type ToastSeverity = 'info' | 'success' | 'warning' | 'error';
 
@@ -13,7 +14,11 @@ export interface ToastItem {
 }
 
 interface ToastContextValue {
-  showToast: (message: string, severity?: ToastSeverity, action?: { label: string; onClick: () => void }) => void;
+  showToast: (
+    message: string,
+    severity?: ToastSeverity,
+    action?: { label: string; onClick: () => void },
+  ) => void;
 }
 
 const ToastContext = createContext<ToastContextValue>({
@@ -30,7 +35,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const showToast = useCallback(
-    (message: string, severity: ToastSeverity = 'info', action?: { label: string; onClick: () => void }) => {
+    (
+      message: string,
+      severity: ToastSeverity = 'info',
+      action?: { label: string; onClick: () => void },
+    ) => {
       const id = nextToastId++;
       setToasts((prev) => [
         ...prev.slice(-2),
@@ -44,20 +53,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={{ showToast }}>
       {children}
+      <Toaster />
       <div
         aria-live="polite"
-        style={{
-          position: 'fixed',
-          bottom: 'calc(16px + var(--inset-bottom, 0px))',
-          left: '50%',
-          transform: 'translateX(-50%)',
-          zIndex: 70,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '8px',
-          width: 'min(520px, calc(100vw - 32px))',
-          pointerEvents: 'none',
-        }}
+        className="pointer-events-none fixed bottom-[calc(1rem+var(--inset-bottom,0px))] left-1/2 z-70 flex w-[min(520px,calc(100vw-2rem))] -translate-x-1/2 flex-col gap-2"
       >
         {toasts.map((item) => (
           <Snackbar key={item.id} item={item} onDismiss={() => dismiss(item.id)} />
@@ -72,10 +71,22 @@ export function useToast() {
 }
 
 export function Snackbar({ item, onDismiss }: { item: ToastItem; onDismiss: () => void }) {
+  const severityAccent =
+    item.severity === 'error'
+      ? 'border-destructive/40'
+      : item.severity === 'warning'
+        ? 'border-amber-500/35'
+        : item.severity === 'success'
+          ? 'border-emerald-500/35'
+          : '';
+
   return (
-    <div role="status" className="m3-snackbar" style={{ pointerEvents: 'auto' }}>
-      <span style={{ flex: 1 }}>{item.message}</span>
-      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+    <div
+      role="status"
+      className={`glass-elevated pointer-events-auto flex min-h-11 max-w-[520px] items-center justify-between gap-3 rounded-2xl px-4 py-2 text-sm text-foreground ${severityAccent}`}
+    >
+      <span className="flex-1">{item.message}</span>
+      <div className="inline-flex items-center gap-1">
         {item.actionLabel && item.onAction && (
           <button
             type="button"
@@ -83,20 +94,13 @@ export function Snackbar({ item, onDismiss }: { item: ToastItem; onDismiss: () =
               item.onAction?.();
               onDismiss();
             }}
-            className="m3-btn m3-interactive"
-            data-variant="text"
-            data-size="xs"
-            style={{ color: 'var(--md-sys-color-inverse-primary)' }}
+            className="rounded-lg px-2 py-1 text-xs font-medium text-primary hover:bg-primary/10 cursor-pointer"
           >
             {item.actionLabel}
           </button>
         )}
-        <IconButton
-          label="Dismiss"
-          onClick={onDismiss}
-          style={{ color: 'var(--md-sys-color-inverse-on-surface)' }}
-        >
-          <X size={16} />
+        <IconButton label="Dismiss" onClick={onDismiss} className="size-7">
+          <X size={15} />
         </IconButton>
       </div>
     </div>

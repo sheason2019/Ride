@@ -1,5 +1,10 @@
 import type { ReactElement, ReactNode } from 'react';
-import { Menu } from '@base-ui/react/menu';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from './dropdown-menu';
 
 export interface PopupMenuItem {
   id: string;
@@ -19,29 +24,21 @@ export interface PopupMenuProps {
 
 export function PopupMenu({ trigger, items, align = 'end', side = 'bottom' }: PopupMenuProps) {
   return (
-    <Menu.Root>
-      <Menu.Trigger render={trigger} />
-      <Menu.Portal>
-        <Menu.Positioner side={side} align={align} sideOffset={6}>
-          <Menu.Popup className="m3-menu-popup">
-            {items.map((item) => (
-              <Menu.Item
-                key={item.id}
-                disabled={item.disabled}
-                onClick={item.onSelect}
-                className="m3-menu-item"
-                style={{
-                  color: item.danger ? 'var(--md-sys-color-error)' : undefined,
-                  opacity: item.disabled ? 0.38 : undefined,
-                }}
-              >
-                {item.icon && <span aria-hidden="true" style={{ display: 'inline-flex' }}>{item.icon}</span>}
-                <span>{item.label}</span>
-              </Menu.Item>
-            ))}
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
+    <DropdownMenu>
+      <DropdownMenuTrigger render={trigger} />
+      <DropdownMenuContent side={side} align={align}>
+        {items.map((item) => (
+          <DropdownMenuItem
+            key={item.id}
+            disabled={item.disabled}
+            variant={item.danger ? 'destructive' : 'default'}
+            onClick={item.onSelect}
+          >
+            {item.icon && <span aria-hidden="true" className="inline-flex">{item.icon}</span>}
+            <span>{item.label}</span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

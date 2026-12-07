@@ -1,5 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { Check, X } from 'lucide-react';
+import { cn } from '../lib/utils';
 
 export type ChipVariant = 'assist' | 'filter' | 'input' | 'suggestion';
 
@@ -17,27 +18,34 @@ export function Chip({
   leadingIcon,
   onRemove,
   removeLabel = 'Remove',
-  className = '',
+  className,
   children,
   ...props
 }: ChipProps) {
   return (
     <button
       type="button"
+      data-slot="chip"
       data-variant={variant}
       data-selected={selected ? 'true' : 'false'}
       aria-pressed={variant === 'filter' ? selected : undefined}
-      className={`m3-chip m3-interactive m3-hit-48 ${className}`.trim()}
+      className={cn(
+        'inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-xs font-medium whitespace-nowrap transition-all duration-150 outline-none select-none cursor-pointer focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-45',
+        selected
+          ? 'border-primary/30 bg-primary/14 text-primary dark:bg-primary/22'
+          : 'glass-subtle text-muted-foreground hover:text-foreground',
+        className,
+      )}
       {...props}
     >
       {selected && variant === 'filter' ? (
-        <Check size={16} strokeWidth={2} aria-hidden="true" style={{ position: 'relative', zIndex: 1 }} />
+        <Check size={13} strokeWidth={2} aria-hidden="true" />
       ) : leadingIcon ? (
-        <span aria-hidden="true" style={{ position: 'relative', zIndex: 1, display: 'inline-flex' }}>
+        <span aria-hidden="true" className="inline-flex">
           {leadingIcon}
         </span>
       ) : null}
-      <span style={{ position: 'relative', zIndex: 1 }}>{children}</span>
+      <span className="inline-flex items-center gap-1">{children}</span>
       {onRemove && (
         <span
           role="button"
@@ -54,9 +62,9 @@ export function Chip({
               onRemove();
             }
           }}
-          style={{ position: 'relative', zIndex: 1, display: 'inline-flex', alignItems: 'center' }}
+          className="inline-flex items-center rounded-full p-0.5 hover:bg-foreground/10"
         >
-          <X size={14} strokeWidth={2} aria-hidden="true" />
+          <X size={12} strokeWidth={2} aria-hidden="true" />
         </span>
       )}
     </button>

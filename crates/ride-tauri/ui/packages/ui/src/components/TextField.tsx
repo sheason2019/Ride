@@ -1,5 +1,6 @@
 import { forwardRef, type InputHTMLAttributes, type ReactNode } from 'react';
 import { Field } from '@base-ui/react/field';
+import { cn } from '../lib/utils';
 
 export interface TextFieldProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 'size'> {
   label?: string;
@@ -17,8 +18,8 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
     errorText,
     leadingIcon,
     trailingIcon,
-    containerClassName = '',
-    className = '',
+    containerClassName,
+    className,
     id,
     ...props
   },
@@ -26,11 +27,19 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
 ) {
   const invalid = Boolean(errorText);
   return (
-    <Field.Root invalid={invalid} className={`m3-field ${containerClassName}`.trim()}>
-      {label && <Field.Label className="m3-field-label">{label}</Field.Label>}
-      <div className="m3-textfield-box" data-invalid={invalid ? 'true' : 'false'}>
+    <Field.Root invalid={invalid} className={cn('flex flex-col gap-1.5', containerClassName)}>
+      {label && (
+        <Field.Label className="text-xs font-medium text-foreground/85">{label}</Field.Label>
+      )}
+      <div
+        data-invalid={invalid ? 'true' : 'false'}
+        className={cn(
+          'flex h-10 items-center gap-2 rounded-xl border border-input bg-background/60 dark:bg-input/30 px-3 transition-[color,box-shadow,border-color] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/40',
+          invalid && 'border-destructive focus-within:border-destructive focus-within:ring-destructive/25',
+        )}
+      >
         {leadingIcon && (
-          <span aria-hidden="true" style={{ display: 'inline-flex', color: 'var(--md-sys-color-on-surface-variant)' }}>
+          <span aria-hidden="true" className="inline-flex text-muted-foreground">
             {leadingIcon}
           </span>
         )}
@@ -38,19 +47,20 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
           ref={ref}
           id={id}
           aria-invalid={invalid || undefined}
-          className={`m3-textfield-input ${className}`.trim()}
+          className={cn(
+            'w-full min-w-0 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50',
+            className,
+          )}
           {...props}
         />
-        {trailingIcon && (
-          <span style={{ display: 'inline-flex', alignItems: 'center' }}>{trailingIcon}</span>
-        )}
+        {trailingIcon && <span className="inline-flex items-center">{trailingIcon}</span>}
       </div>
       {errorText ? (
-        <Field.Error match={true} className="m3-field-support" data-invalid="true">
+        <Field.Error match={true} data-invalid="true" className="text-xs text-destructive">
           {errorText}
         </Field.Error>
       ) : supportingText ? (
-        <Field.Description className="m3-field-support">{supportingText}</Field.Description>
+        <Field.Description className="text-xs text-muted-foreground">{supportingText}</Field.Description>
       ) : null}
     </Field.Root>
   );

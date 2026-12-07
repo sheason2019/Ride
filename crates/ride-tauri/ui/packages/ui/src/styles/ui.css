@@ -1,0 +1,41 @@
+/* Ride @ride/ui — Minimal animation & component utilities (styles live in Tailwind v4 classes) */
+
+@keyframes ride-indeterminate {
+  0% {
+    transform: translateX(-100%);
+    width: 40%;
+  }
+  50% {
+    transform: translateX(60%);
+    width: 60%;
+  }
+  100% {
+    transform: translateX(260%);
+    width: 40%;
+  }
+}
+
+.ride-progress-indeterminate {
+  width: 40%;
+  animation: ride-indeterminate 1.4s infinite ease-in-out;
+}
+
+@keyframes ride-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ride-spinner {
+  animation: ride-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ride-progress-indeterminate {
+    animation: none;
+    width: 60%;
+  }
+  .ride-spinner {
+    animation-duration: 2.5s;
+  }
+}

@@ -1,12 +1,9 @@
 import type { HTMLAttributes, ReactNode } from 'react';
+import { cn } from '../lib/utils';
 
-export function List({
-  className = '',
-  children,
-  ...props
-}: HTMLAttributes<HTMLUListElement>) {
+export function List({ className, children, ...props }: HTMLAttributes<HTMLUListElement>) {
   return (
-    <ul className={`m3-list ${className}`.trim()} {...props}>
+    <ul data-slot="list" className={cn('m-0 flex list-none flex-col gap-1 p-0', className)} {...props}>
       {children}
     </ul>
   );
@@ -32,7 +29,8 @@ export function ListItem({
   selected = false,
   onPress,
   disabled = false,
-  className = '',
+  className,
+  style,
   ...props
 }: ListItemProps) {
   const interactive = Boolean(onPress) && !disabled;
@@ -55,53 +53,30 @@ export function ListItem({
             }
           : undefined
       }
-      className={`m3-list-item ${interactive ? 'm3-interactive' : ''} ${className}`.trim()}
-      style={{
-        cursor: interactive ? 'pointer' : undefined,
-        opacity: disabled ? 0.38 : undefined,
-      }}
+      className={cn(
+        'flex items-center gap-3 rounded-xl px-3 py-2 text-foreground transition-colors outline-none',
+        lines === 1 && 'min-h-11',
+        lines === 2 && 'min-h-14',
+        lines === 3 && 'min-h-16',
+        interactive && 'cursor-pointer hover:bg-accent/65 focus-visible:ring-[3px] focus-visible:ring-ring/40',
+        selected && 'bg-primary/12 text-foreground dark:bg-primary/20',
+        disabled && 'pointer-events-none opacity-40',
+        className,
+      )}
+      style={style}
       {...props}
     >
-      {leading && (
-        <span style={{ display: 'inline-flex', alignItems: 'center', position: 'relative', zIndex: 1 }}>
-          {leading}
-        </span>
-      )}
-      <div style={{ flex: 1, minWidth: 0, position: 'relative', zIndex: 1 }}>
-        <div
-          style={{
-            fontSize: 'var(--md-sys-typescale-body-large-size)',
-            lineHeight: 1.4,
-            fontWeight: selected ? 500 : 400,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
-        >
+      {leading && <span className="inline-flex shrink-0 items-center">{leading}</span>}
+      <div className="min-w-0 flex-1">
+        <div className={cn('truncate text-sm', selected ? 'font-medium' : 'font-normal')}>
           {title}
         </div>
         {supporting && (
-          <div
-            style={{
-              fontSize: 'var(--md-sys-typescale-body-medium-size)',
-              lineHeight: 1.4,
-              color: selected
-                ? 'var(--md-sys-color-on-secondary-container)'
-                : 'var(--md-sys-color-on-surface-variant)',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {supporting}
-          </div>
+          <div className="truncate text-xs text-muted-foreground">{supporting}</div>
         )}
       </div>
       {trailing && (
-        <div
-          style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', position: 'relative', zIndex: 1 }}
-          onClick={(e) => e.stopPropagation()}
-        >
+        <div className="inline-flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
           {trailing}
         </div>
       )}
@@ -110,5 +85,5 @@ export function ListItem({
 }
 
 export function ListDivider() {
-  return <li role="separator" className="m3-list-divider" />;
+  return <li role="separator" className="my-1 h-px bg-border" />;
 }
