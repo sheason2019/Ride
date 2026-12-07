@@ -72,5 +72,9 @@ pub(crate) async fn handle(request: ClientRequest) -> Result<ClientReply, Failur
             replica::forget(&agent_id);
             Ok(ClientReply::Done)
         }
+        ClientRequest::Flush => {
+            replica::flush_all().await;
+            Ok(ClientReply::Done)
+        }
     }
 }

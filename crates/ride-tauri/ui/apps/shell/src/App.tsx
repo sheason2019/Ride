@@ -8,6 +8,8 @@ import {
   type RideModuleSdk,
   type RideThemeSnapshot,
 } from '@ride/sdk';
+import { CommandPalette } from './components/CommandPalette';
+import { ImageLightbox, type LightboxImage } from './components/ImageLightbox';
 import { ResponsiveScaffold } from './layout/ResponsiveScaffold';
 import { ModuleMountView, type LoadedEsmModule } from './microfrontends/ModuleMountView';
 import { ChatScreen } from './modules/chat/ChatScreen';
@@ -21,6 +23,7 @@ import type { HostBridge } from './state/hostBridge';
 import { useBreakpoint } from './state/useBreakpoint';
 import { useHostShell } from './state/useHostShell';
 import { useTheme } from './state/useTheme';
+import { useViewportInsets } from './state/useViewportInsets';
 
 function ShellInner({
   bridge,
@@ -34,7 +37,49 @@ function ShellInner({
   const shell = useHostShell(bridge);
   const breakpoint = useBreakpoint();
   const themeState = useTheme(shell.theme);
+  const insets = useViewportInsets();
+  const insetsRef = useRef(insets);
+  insetsRef.current = insets;
   const [forceBootstrap, setForceBootstrap] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    const win = window as unknown as { __RIDE_HANDLE_BACK__?: () => boolean };
+    win.__RIDE_HANDLE_BACK__ = () => {
+      if (lightboxImage) {
+        setLightboxImage(null);
+        return true;
+      }
+      if (commandPaletteOpen) {
+        setCommandPaletteOpen(false);
+        return true;
+      }
+      if (shell.daemonDialogOpen) {
+        shell.setDaemonDialogOpen(false);
+        return true;
+      }
+      if (shell.activeNav !== 'chat') {
+        shell.setActiveNav('chat');
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete win.__RIDE_HANDLE_BACK__;
+    };
+  }, [lightboxImage, commandPaletteOpen, shell]);
 
   const themeSnapshot: RideThemeSnapshot = useMemo(
     () => ({ mode: themeState.resolved, tokens: themeState.tokens }),
@@ -88,7 +133,16 @@ function ShellInner({
             shell.setActiveNav('settings');
           }
         },
+        goBack: async () => {
+          shell.setActiveNav('chat');
+        },
         toast: (msg, sev) => showToast(msg, sev),
+        getSafeAreaInsets: () => ({
+          top: insetsRef.current.top,
+          right: insetsRef.current.right,
+          bottom: insetsRef.current.bottom,
+          left: insetsRef.current.left,
+        }),
         platform: detectPlatform(),
         locale: i18n.language,
       }),
@@ -170,6 +224,10 @@ function ShellInner({
                 isCompact={breakpoint === 'compact'}
                 onSelectAgent={shell.selectAgent}
                 onOpenSettings={() => shell.setActiveNav('settings')}
+                onPreviewImage={(src, alt) => setLightboxImage({ src, alt })}
+                overlayBlocked={Boolean(
+                  lightboxImage || commandPaletteOpen || shell.daemonDialogOpen,
+                )}
                 createSdkForModule={createSdkForModule}
                 moduleContext={moduleContext}
                 loadL1Module={loadL1Module}
@@ -240,6 +298,22 @@ function ShellInner({
         daemons={shell.daemons}
         onSwitch={shell.switchDaemon}
         onForget={shell.forgetDaemon}
+      />
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        onOpenChange={setCommandPaletteOpen}
+        agents={shell.agents}
+        uiModules={shell.uiModules}
+        onSelectAgent={shell.selectAgent}
+        onSelectNav={shell.setActiveNav}
+        onChangeTheme={(theme) => void shell.setTheme(theme)}
+        onOpenDaemonManager={() => shell.setDaemonDialogOpen(true)}
+      />
+
+      <ImageLightbox
+        image={lightboxImage}
+        onClose={() => setLightboxImage(null)}
       />
     </>
   );

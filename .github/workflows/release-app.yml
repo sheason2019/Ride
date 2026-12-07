@@ -57,74 +57,16 @@ jobs:
             -p ride-std-sources \
             -p ride-std-time
 
-      - name: Package ride-std zip and ride-release.json
+      - name: Package ride-std zip (wasm + module UIs) and ride-release.json
         env:
           RELEASE_TAG: ${{ needs.meta.outputs.tag }}
           RIDE_BUILD_TIME: ${{ needs.meta.outputs.build_time }}
           RIDE_GIT_SHA: ${{ needs.meta.outputs.git_sha }}
         run: |
-          python3 - <<'PY'
-          import hashlib
-          import json
-          import os
-          import zipfile
-          from pathlib import Path
-
-          tag = os.environ["RELEASE_TAG"]
-          built_at = os.environ["RIDE_BUILD_TIME"]
-          git_sha = os.environ["RIDE_GIT_SHA"]
-          manifest_path = Path("crates/ride-std/bundle.json")
-          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-          name = manifest["name"]
-          version = manifest["version"]
-          protocol = manifest["protocol"]
-          permissions = manifest.get("permissions", {"dangerous": []})
-
-          wasm_dir = Path("target/wasm32-wasip2/release")
-          dist_dir = Path("dist")
-          dist_dir.mkdir(parents=True, exist_ok=True)
-          asset_name = f"{name}-{version}.zip"
-          zip_path = dist_dir / asset_name
-
-          seen = set()
-          wasm_files = []
-          for mod in manifest.get("modules", []):
-              wasm = mod.get("wasm")
-              if wasm and wasm not in seen:
-                  seen.add(wasm)
-                  wasm_files.append(wasm)
-
-          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-              zf.write(manifest_path, "bundle.json")
-              for wasm in wasm_files:
-                  src = wasm_dir / wasm
-                  if not src.is_file():
-                      raise FileNotFoundError(f"missing compiled wasm artifact: {src}")
-                  zf.write(src, wasm)
-
-          raw_zip = zip_path.read_bytes()
-          release_manifest = {
-              "format": 1,
-              "tag": tag,
-              "built_at": built_at,
-              "git_sha": git_sha,
-              "bundles": [
-                  {
-                      "name": name,
-                      "version": version,
-                      "protocol": protocol,
-                      "asset": asset_name,
-                      "sha256": hashlib.sha256(raw_zip).hexdigest(),
-                      "size": len(raw_zip),
-                      "permissions": permissions,
-                  }
-              ],
-          }
-          (dist_dir / "ride-release.json").write_text(
-              json.dumps(release_manifest, indent=2) + "\n",
-              encoding="utf-8",
-          )
-          PY
+          python3 scripts/package-ride-std.py \
+            --tag "$RELEASE_TAG" \
+            --git-sha "$RIDE_GIT_SHA" \
+            --built-at "$RIDE_BUILD_TIME"
 
       - name: Upload ride-std artifact
         uses: actions/upload-artifact@v4
@@ -192,8 +134,168 @@ jobs:
           name: cli-${{ matrix.suffix }}
           path: dist/*
 
+  tauri-desktop:
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            suffix: linux-x86_64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            suffix: macos-arm64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            suffix: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux WebKitGTK dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            pkg-config
+
+      - name: Setup pnpm and Node.js
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: crates/ride-tauri/ui/pnpm-lock.yaml
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install frontend dependencies & verify UI
+        run: |
+          pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
+          pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck
+          pnpm --dir crates/ride-tauri/ui --filter @ride/shell test
+
+      - name: Build Tauri desktop bundle
+        working-directory: crates/ride-tauri
+        env:
+          RIDE_BUILD_TIME: ${{ needs.meta.outputs.build_time }}
+          RIDE_GIT_SHA: ${{ needs.meta.outputs.git_sha }}
+        run: pnpm --dir ui exec tauri build --target ${{ matrix.target }}
+
+      - name: Collect desktop installers
+        shell: bash
+        run: |
+          mkdir -p dist
+          find target/${{ matrix.target }}/release/bundle -type f \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.msi' -o -name '*.exe' \) -exec cp {} dist/ \;
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.suffix }}
+          path: dist/*
+
+  tauri-android:
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17 and Android SDK/NDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK 27.3.13750724
+        run: sdkmanager "ndk;27.3.13750724" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Setup pnpm and Node.js
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: crates/ride-tauri/ui/pnpm-lock.yaml
+
+      - name: Install Rust Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Build frontend
+        run: |
+          pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
+          pnpm --dir crates/ride-tauri/ui --filter @ride/shell build
+
+      - name: Build Android APK
+        working-directory: crates/ride-tauri
+        env:
+          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
+        run: pnpm --dir ui exec tauri android build --apk
+
+      - name: Collect Android APK
+        run: |
+          mkdir -p dist
+          find crates/ride-tauri/gen/android/app/build/outputs/apk -name '*.apk' -exec cp {} dist/ \;
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: dist/*
+
+  tauri-ios:
+    needs: meta
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm and Node.js
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: crates/ride-tauri/ui/pnpm-lock.yaml
+
+      - name: Install Rust iOS targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - name: Build frontend and verify iOS compilation
+        run: |
+          pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
+          pnpm --dir crates/ride-tauri/ui --filter @ride/shell build
+          cargo check -p ride-tauri --target aarch64-apple-ios-sim
+          cargo check -p ride-tauri --target aarch64-apple-ios
+
   publish:
-    needs: [meta, ride-std, cli]
+    needs: [meta, ride-std, cli, tauri-desktop, tauri-android, tauri-ios]
     runs-on: ubuntu-latest
     steps:
       - name: Download release artifacts

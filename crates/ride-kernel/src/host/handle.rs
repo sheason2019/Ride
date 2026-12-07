@@ -21,6 +21,8 @@ struct Holder {
     url: Option<String>,
 }
 
+static EMBEDDED_ORCH: std::sync::Mutex<Option<Orchestrator>> = std::sync::Mutex::new(None);
+
 /// Native daemon process claim and Wasm server host.
 pub struct Daemon {
     /// Server handle is declared BEFORE `_claim` so dropping `Daemon` aborts the
@@ -79,6 +81,13 @@ impl Daemon {
         &self.server.orchestrator
     }
 
+    pub fn embedded_orchestrator() -> Option<Orchestrator> {
+        EMBEDDED_ORCH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     pub fn running_url(paths: &RidePaths) -> Option<String> {
         if is_file_locked(&paths.daemon_lock()) {
             Self::read_holder(&paths.daemon_holder())?.url
@@ -132,6 +141,8 @@ impl Daemon {
         match started {
             Ok(daemon) => {
                 let url = local_url(daemon.port);
+                *EMBEDDED_ORCH.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(daemon.orchestrator().clone());
                 std::mem::forget(daemon);
                 Ok(url)
             }

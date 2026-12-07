@@ -35,7 +35,9 @@ export function L2SandboxHost({
   isCompact,
   subPath = '/',
 }: L2SandboxHostProps) {
-  const maxPool = isCompact ? 2 : 5;
+  const platform = sdk.layout.getPlatform();
+  const isMobile = platform === 'ios' || platform === 'android';
+  const maxPool = isMobile ? 1 : isCompact ? 2 : 5;
   const poolRef = useRef<SandboxLruPool<SandboxSlot> | null>(null);
   if (!poolRef.current) {
     poolRef.current = new SandboxLruPool<SandboxSlot>(maxPool, (evicted) => {

@@ -1,5 +1,5 @@
 //! Shared native host handle on the engine (`ride:std-client` bound in
-//! [`bindings`]) for both `ride-ratatui` and `ride-flutter`.
+//! [`bindings`]) for both `ride-ratatui` and `ride-tauri`.
 
 pub mod bindings;
 mod error;
@@ -462,6 +462,27 @@ impl Client {
     pub fn reconnect(&self) {
         if let Some(connections) = self.inner.orchestrator.connections() {
             connections.reconnect();
+        }
+    }
+
+    pub async fn flush(&self) {
+        let _ = self
+            .bus()
+            .deliver(
+                "ride-std::persist::client",
+                "local",
+                "\"Flush\"".to_string(),
+            )
+            .await;
+        if let Some(orch) = Daemon::embedded_orchestrator() {
+            let _ = orch
+                .bus()
+                .deliver(
+                    "ride-std::persist::server",
+                    "local",
+                    "\"Flush\"".to_string(),
+                )
+                .await;
         }
     }
 
@@ -1105,6 +1126,22 @@ mod tests {
         let meta = client.meta();
         assert!(!meta.default_api_type.is_empty());
         assert!(!meta.efforts.is_empty());
+
+        if release_dir.join("ui/persona/entry.js").is_file() {
+            let ui_mods = client.current_ui_modules();
+            let persona = ui_mods
+                .iter()
+                .find(|m| m.module == "ride-std-persona")
+                .expect("ride-std-persona UI module synced from ride-std bundle");
+            let cache_dir = persona
+                .cache_dir
+                .as_ref()
+                .expect("persona UI unpacked to client cache");
+            assert!(cache_dir.join("entry.js").is_file());
+        }
+
+        client.flush().await;
+        client.reconnect();
 
         drop(client);
         drop(hosted);

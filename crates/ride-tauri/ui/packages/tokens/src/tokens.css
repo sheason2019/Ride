@@ -198,6 +198,10 @@
   --inset-right: env(safe-area-inset-right, 0px);
   --inset-bottom: env(safe-area-inset-bottom, 0px);
   --inset-left: env(safe-area-inset-left, 0px);
+  --safe-area-top: var(--inset-top);
+  --safe-area-right: var(--inset-right);
+  --safe-area-bottom: var(--inset-bottom);
+  --safe-area-left: var(--inset-left);
   --keyboard-height: 0px;
 }
 

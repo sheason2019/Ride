@@ -290,7 +290,26 @@
         "ride-std::ext::tool-catalog",
         "ride-std::ext::tool-execute",
         "ride-std::ext::http"
-      ]
+      ],
+      "ui": {
+        "trust": "trusted",
+        "mode": "esm",
+        "assets": "ui/persona",
+        "entry": "ui/persona/entry.js",
+        "capabilities": [
+          "agent.read",
+          "ext_http:persona",
+          "ui.toast"
+        ],
+        "routes": [
+          {
+            "path": "/persona",
+            "title": "Persona",
+            "placement": "agent_action",
+            "icon": "user"
+          }
+        ]
+      }
     },
     {
       "name": "ride-std-sources",

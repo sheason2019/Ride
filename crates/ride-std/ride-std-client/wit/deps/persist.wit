@@ -87,6 +87,7 @@ interface types {
         search(search-read),
         snapshot-file(string),
         import-snapshot(import-snapshot-request),
+        flush,
     }
 
     variant server-reply {
@@ -111,6 +112,7 @@ interface types {
         rows(rows-request),
         snapshot(string),
         forget(string),
+        flush,
     }
 
     record rows-reply {

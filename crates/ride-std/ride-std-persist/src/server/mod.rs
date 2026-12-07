@@ -109,6 +109,10 @@ pub(crate) async fn handle(request: ServerRequest) -> Result<ServerReply, Failur
                 .map_err(|err| Failure::new("corrupt", err))?;
             Ok(ServerReply::Done)
         }
+        ServerRequest::Flush => {
+            flush_all().await;
+            Ok(ServerReply::Done)
+        }
     }
 }
 
