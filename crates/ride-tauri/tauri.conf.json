@@ -4,9 +4,15 @@
   "version": "0.1.0",
   "identifier": "com.ride.app",
   "build": {
-    "beforeDevCommand": "pnpm --dir ui --filter @ride/shell dev",
+    "beforeDevCommand": {
+      "script": "pnpm --filter @ride/shell dev",
+      "cwd": "ui"
+    },
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm --dir ui --filter @ride/shell build",
+    "beforeBuildCommand": {
+      "script": "pnpm --filter @ride/shell build",
+      "cwd": "ui"
+    },
     "frontendDist": "ui/apps/shell/dist"
   },
   "app": {
