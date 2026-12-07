@@ -25,6 +25,20 @@ pub(crate) fn http_client() -> &'static reqwest::Client {
     })
 }
 
+pub(crate) fn http_client_for(url: &str) -> &'static reqwest::Client {
+    if crate::host::is_loopback(url) {
+        static NO_PROXY: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        return NO_PROXY.get_or_init(|| {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .expect("no-proxy reqwest client")
+        });
+    }
+    http_client()
+}
+
 impl ClientSocket {
     pub fn new() -> Self {
         Self
@@ -38,7 +52,7 @@ impl ClientSocket {
         body: Option<Vec<u8>>,
     ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
         let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
-        let mut req = http_client().request(method, url);
+        let mut req = http_client_for(url).request(method, url);
         for (k, v) in headers {
             req = req.header(k, v);
         }

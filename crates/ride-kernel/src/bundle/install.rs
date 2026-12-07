@@ -58,6 +58,7 @@ pub struct BundleReport {
 pub struct ModuleLoader {
     context: LoaderContext,
     lock: tokio::sync::Mutex<()>,
+    pub(super) override_dirs: std::sync::Mutex<Vec<(String, std::path::PathBuf)>>,
 }
 
 impl ModuleLoader {
@@ -65,6 +66,7 @@ impl ModuleLoader {
         Self {
             context,
             lock: tokio::sync::Mutex::new(()),
+            override_dirs: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -145,6 +147,9 @@ impl ModuleLoader {
         for module in ordered {
             bus.mount_local(crate::wasm::Placement::Fresh, module)?;
         }
+        let mut overrides = self.override_dirs.lock().unwrap_or_else(|e| e.into_inner());
+        overrides.retain(|(name, _)| name != &manifest.name);
+        overrides.push((manifest.name.clone(), dir.to_path_buf()));
         // The bundle name — the one `mount_installed` matches against
         // `state.name` — so the caller can skip this bundle on the disk path.
         Ok(manifest.name)
@@ -517,28 +522,6 @@ impl ModuleLoader {
         }
     }
 
-    /// Mount any installed, enabled, and fully approved bundle modules for this
-    /// loader's target that are not yet mounted on `bus`, running each new
-    /// module's `init` hook once via [`Bus::mount`].
-    pub async fn sync_installed(&self, bus: &crate::wasm::Bus) -> Result<(), String> {
-        let _serialized = self.lock.lock().await;
-        for state in self.list()? {
-            match self.mountable_modules(&state) {
-                Ok(modules) => {
-                    for module in modules {
-                        if bus.mounted_order(&module.manifest().name).is_none() {
-                            bus.mount(Placement::Fresh, module).await?;
-                        }
-                    }
-                }
-                Err(err) => {
-                    eprintln!("bundle `{}` did not mount: {err}", state.name);
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Compile every module of `manifest` that belongs on this target, reading
     /// its wasm out of `dirs.code()`. What the instance may do is `approved`,
     /// never the manifest's declaration: an upgrade that added a permission must
@@ -671,7 +654,7 @@ impl ModuleLoader {
         Ok(states)
     }
 
-    fn installed_manifest(&self, dirs: &BundleDirs) -> Result<BundleManifest, String> {
+    pub(super) fn installed_manifest(&self, dirs: &BundleDirs) -> Result<BundleManifest, String> {
         let path = dirs.code().join(archive::MANIFEST);
         let raw =
             std::fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;

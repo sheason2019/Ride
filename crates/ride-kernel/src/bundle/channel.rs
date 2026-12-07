@@ -25,8 +25,9 @@ use tokio::sync::{oneshot, watch};
 use crate::bundle::{BundleReport, BundleView, MAX_BUNDLE_ARTIFACT_BYTES, parse_permission};
 use crate::hub::ConnectionHub;
 use crate::wasm::{
-    Bus, BusModule, CHAIN_PEER, CHAIN_REQUEST, DangerousPermission, KernelError, LINK_GONE_CHANNEL,
-    LINK_UP_CHANNEL, ListenerInvocation, ModuleManifest, ModulePhase, ModuleTarget,
+    Bus, BusModule, CHAIN_PEER, CHAIN_REQUEST, DangerousPermission, KernelError,
+    LINK_ERROR_CHANNEL, LINK_GONE_CHANNEL, LINK_UP_CHANNEL, ListenerInvocation, ModuleManifest,
+    ModulePhase, ModuleTarget,
 };
 
 /// The channel both ends listen on. One name, one protocol: no HTTP endpoint
@@ -58,6 +59,7 @@ pub enum BundleOp {
     List,
     /// The protocol version, what is mounted, and every installed bundle.
     Version,
+    ClientManifest,
     Install {
         zip_base64: String,
         #[serde(default)]
@@ -92,7 +94,7 @@ impl BundleOp {
     /// Whether running it changes what is on disk or on the table, which is
     /// what decides if every client hears a `Changed` afterwards.
     fn mutates(&self) -> bool {
-        !matches!(self, Self::List | Self::Version)
+        !matches!(self, Self::List | Self::Version | Self::ClientManifest)
     }
 }
 
@@ -186,6 +188,7 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
             "mounted": bus.mounted_modules(),
             "bundles": loader.list_views()?,
         })),
+        BundleOp::ClientManifest => Ok(json!(loader.client_manifest()?)),
         BundleOp::Install {
             zip_base64,
             approve,
@@ -282,16 +285,19 @@ pub(crate) struct BundleChannelState {
     pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, KernelError>>>>,
     bundles: watch::Sender<Option<Vec<BundleView>>>,
     linked: watch::Sender<bool>,
+    link_error: watch::Sender<Option<String>>,
 }
 
 impl BundleChannelState {
     pub(crate) fn new() -> Self {
         let (bundles, _) = watch::channel(None);
         let (linked, _) = watch::channel(false);
+        let (link_error, _) = watch::channel(None);
         Self {
             pending: Mutex::new(HashMap::new()),
             bundles,
             linked,
+            link_error,
         }
     }
 }
@@ -317,6 +323,7 @@ impl BusModule for ClientBundleModule {
             .with_listen(BUNDLES_CHANNEL)
             .with_listen(LINK_UP_CHANNEL)
             .with_listen(LINK_GONE_CHANNEL)
+            .with_listen(LINK_ERROR_CHANNEL)
     }
 
     fn invoke_listener(
@@ -329,12 +336,30 @@ impl BusModule for ClientBundleModule {
         Box::pin(async move {
             match invocation.channel.as_str() {
                 LINK_UP_CHANNEL => {
+                    state.link_error.send_replace(None);
                     state.linked.send_replace(true);
                     // The ask runs off this chain: waiting for its reply here
                     // would hold the very loop that delivers the reply.
                     crate::wasm::wasm_executor().spawn(async move {
                         let _ = BundleChannel { bus, state }.list().await;
                     });
+                }
+                LINK_ERROR_CHANNEL => {
+                    let msg = bus
+                        .chain_value(invocation.chain_id, CHAIN_REQUEST)
+                        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                        .and_then(|val| {
+                            val["failure"]["message"]
+                                .as_str()
+                                .map(str::to_string)
+                                .or_else(|| val["message"].as_str().map(str::to_string))
+                        })
+                        .or_else(|| {
+                            bus.connections()
+                                .and_then(|hub| hub.last_error())
+                                .map(|err| err.reason())
+                        });
+                    state.link_error.send_replace(msg);
                 }
                 LINK_GONE_CHANNEL => {
                     state.linked.send_replace(false);
@@ -409,6 +434,21 @@ impl BundleChannel {
     /// The latest listing, pushed whenever the daemon broadcasts a change.
     pub fn watch(&self) -> watch::Receiver<Option<Vec<BundleView>>> {
         self.state.bundles.subscribe()
+    }
+
+    pub fn linked_watch(&self) -> watch::Receiver<bool> {
+        self.state.linked.subscribe()
+    }
+
+    pub fn link_error_watch(&self) -> watch::Receiver<Option<String>> {
+        self.state.link_error.subscribe()
+    }
+
+    pub async fn client_manifest(
+        &self,
+    ) -> Result<crate::bundle::ClientBundleManifest, KernelError> {
+        let value = self.rpc(BundleOp::ClientManifest).await?;
+        serde_json::from_value(value).map_err(|err| KernelError::internal(err.to_string()))
     }
 
     pub async fn list(&self) -> Result<Vec<BundleView>, KernelError> {

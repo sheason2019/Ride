@@ -164,6 +164,37 @@ pub async fn boot_client_orchestrator(
     remote_url: Option<String>,
     engine_dir: Option<&std::path::Path>,
 ) -> Result<Orchestrator, String> {
+    boot_client_orchestrator_inner(
+        paths,
+        credential,
+        allow_takeover,
+        remote_url,
+        engine_dir,
+        true,
+    )
+    .await
+}
+
+/// Boots a thin `ModuleTarget::Client` [`Orchestrator`] with only the native
+/// kernel bridge and connection hub, ready to pull and mount bundles from its
+/// daemon after linking.
+pub async fn boot_thin_client_orchestrator(
+    paths: &RidePaths,
+    credential: ClientCredential,
+    allow_takeover: bool,
+    remote_url: Option<String>,
+) -> Result<Orchestrator, String> {
+    boot_client_orchestrator_inner(paths, credential, allow_takeover, remote_url, None, false).await
+}
+
+async fn boot_client_orchestrator_inner(
+    paths: &RidePaths,
+    credential: ClientCredential,
+    allow_takeover: bool,
+    remote_url: Option<String>,
+    engine_dir: Option<&std::path::Path>,
+    mount_installed: bool,
+) -> Result<Orchestrator, String> {
     let wasm = global_wasm_runtime()?;
     let loader = Arc::new(crate::bundle::ModuleLoader::new(
         crate::bundle::LoaderContext::new(wasm.clone(), paths.clone(), ModuleTarget::Client)
@@ -178,7 +209,9 @@ pub async fn boot_client_orchestrator(
     if let Some(dir) = engine_dir {
         overridden.extend(loader.mount_override_dir(&orchestrator, dir)?);
     }
-    loader.mount_installed(&orchestrator, &overridden)?;
+    if mount_installed {
+        loader.mount_installed(&orchestrator, &overridden)?;
+    }
     // A cold boot runs every module's `init` here, before anyone calls into a
     // slice. The one remote dial belongs here too — not in each instantiation.
     orchestrator
@@ -229,6 +262,106 @@ mod tests {
             .await
             .expect("bundle list over empty daemon link");
         assert!(bundles.is_empty());
+        if let Some(connections) = client.connections() {
+            connections.shutdown();
+        }
+        drop(client);
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn daemon_serves_client_manifest_and_authenticated_blobs() {
+        let dir = std::env::temp_dir().join(format!(
+            "ride-client-dist-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp home");
+        let paths = RidePaths::new(&dir);
+        let dirs = crate::bundle::BundleDirs::new(&paths, "demo-ui");
+        std::fs::create_dir_all(dirs.code()).expect("bundle code dir");
+
+        let wasm_bytes = b"\x00asm\x01\x00\x00\x00demo-client-blob".to_vec();
+        let expected_sha = crate::bundle::sha256_hex(&wasm_bytes);
+        std::fs::write(dirs.code().join("demo_ui.wasm"), &wasm_bytes).expect("wasm write");
+        let manifest = serde_json::json!({
+            "name": "demo-ui",
+            "version": "0.1.0",
+            "protocol": "0.1.0",
+            "permissions": { "dangerous": [] },
+            "modules": [{
+                "name": "demo-ui-client",
+                "version": "0.1.0",
+                "target": "client",
+                "phase": "extension",
+                "wasm": "demo_ui.wasm",
+                "emits": [],
+                "accepts": [],
+                "listens": [],
+            }]
+        });
+        std::fs::write(dirs.code().join("bundle.json"), manifest.to_string())
+            .expect("manifest write");
+        let mut state = crate::bundle::BundleState::new("demo-ui", "0.1.0");
+        state.enabled = true;
+        state.save(&dirs.state()).expect("state save");
+
+        let server =
+            serve_daemon_with_auth(SocketAddr::from(([127, 0, 0, 1], 0)), &paths, None, None)
+                .await
+                .expect("daemon starts");
+        let base_url = format!("http://127.0.0.1:{}", server.port);
+        let cred = ClientCredential::key(&paths).expect("key");
+        let client =
+            boot_thin_client_orchestrator(&paths, cred.clone(), true, Some(base_url.clone()))
+                .await
+                .expect("thin client boots");
+
+        let client_manifest = client
+            .bundle_channel()
+            .expect("bundle channel")
+            .client_manifest()
+            .await
+            .expect("client manifest over daemon link");
+        assert_eq!(client_manifest.modules.len(), 1);
+        let entry = &client_manifest.modules[0];
+        assert_eq!(entry.bundle, "demo-ui");
+        assert_eq!(entry.manifest.name, "demo-ui-client");
+        assert_eq!(entry.sha256, expected_sha);
+        assert_eq!(entry.size, wasm_bytes.len() as u64);
+
+        let fetched = crate::http_client::fetch_bundle_blob(&base_url, &cred, &expected_sha)
+            .await
+            .expect("authenticated blob fetch");
+        assert_eq!(fetched, wasm_bytes);
+
+        let http = crate::socket::http_client_for(&base_url);
+        let unauth = http
+            .get(format!("{base_url}/api/bundles/blobs/{expected_sha}"))
+            .send()
+            .await
+            .expect("unauth request");
+        assert_eq!(unauth.status(), 401);
+
+        let token = cred.token().expect("token");
+        let unknown_sha = "0".repeat(64);
+        let missing = http
+            .get(format!("{base_url}/api/bundles/blobs/{unknown_sha}"))
+            .header("cookie", format!("{}={token}", crate::auth::SESSION_COOKIE))
+            .send()
+            .await
+            .expect("missing request");
+        assert_eq!(missing.status(), 404);
+
+        let bad_sha = http
+            .get(format!("{base_url}/api/bundles/blobs/not-a-sha"))
+            .header("cookie", format!("{}={token}", crate::auth::SESSION_COOKIE))
+            .send()
+            .await
+            .expect("bad sha request");
+        assert_eq!(bad_sha.status(), 400);
+
         if let Some(connections) = client.connections() {
             connections.shutdown();
         }

@@ -3,6 +3,8 @@
 
 pub mod bindings;
 mod error;
+mod sync;
+pub use sync::BundleSyncState;
 
 pub mod view {
     pub use super::bindings::exports::ride::std_client::view::*;
@@ -57,10 +59,14 @@ use futures::stream::{BoxStream, StreamExt};
 use ride_kernel::auth::ClientCredential;
 use ride_kernel::bundle::channel::BundleChannel;
 use ride_kernel::bundle::{BundleReport, BundleView};
-use ride_kernel::host::{DEFAULT_PORT, Daemon, RidePaths, boot_client_orchestrator, local_url};
+use ride_kernel::host::{
+    DEFAULT_PORT, Daemon, RidePaths, boot_client_orchestrator, boot_thin_client_orchestrator,
+    local_url,
+};
 use ride_kernel::wasm::wasm_executor;
 use ride_kernel::{Bus, Orchestrator};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::{mpsc, watch};
@@ -120,30 +126,36 @@ impl BootMode {
     }
 }
 
-struct ClientInner {
-    url: String,
-    local_home: bool,
-    orchestrator: Orchestrator,
-    bus: Bus,
-    sandbox_dir: PathBuf,
-    engine_ready: watch::Sender<bool>,
-    agents: watch::Receiver<Option<Vec<view::AgentView>>>,
-    models: watch::Receiver<Option<Vec<view::ModelView>>>,
-    commands: watch::Receiver<Vec<view::SlashCommand>>,
-    errors: watch::Receiver<Option<ClientError>>,
-    conversation: watch::Receiver<Option<ConversationSnapshot>>,
-    agents_tx: watch::Sender<Option<Vec<view::AgentView>>>,
-    models_tx: watch::Sender<Option<Vec<view::ModelView>>>,
-    commands_tx: watch::Sender<Vec<view::SlashCommand>>,
-    errors_tx: watch::Sender<Option<ClientError>>,
-    conversation_tx: watch::Sender<Option<ConversationSnapshot>>,
-    moves_tx: mpsc::UnboundedSender<ConversationMove>,
-    selection: watch::Sender<Option<Option<String>>>,
-    moves: Mutex<Option<mpsc::UnboundedReceiver<ConversationMove>>>,
-    watch_abort: Mutex<Option<AbortGuard>>,
+pub(crate) struct ClientInner {
+    pub(crate) url: String,
+    pub(crate) paths: RidePaths,
+    pub(crate) credential: ClientCredential,
+    pub(crate) override_mode: bool,
+    pub(crate) orchestrator: Orchestrator,
+    pub(crate) bus: Bus,
+    pub(crate) sandbox_dir: PathBuf,
+    pub(crate) engine_ready: watch::Sender<bool>,
+    pub(crate) sync_state: watch::Sender<BundleSyncState>,
+    pub(crate) sync_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) mounted_hashes: Arc<Mutex<HashMap<String, String>>>,
+    pub(crate) agents: watch::Receiver<Option<Vec<view::AgentView>>>,
+    pub(crate) models: watch::Receiver<Option<Vec<view::ModelView>>>,
+    pub(crate) commands: watch::Receiver<Vec<view::SlashCommand>>,
+    pub(crate) errors: watch::Receiver<Option<ClientError>>,
+    pub(crate) conversation: watch::Receiver<Option<ConversationSnapshot>>,
+    pub(crate) agents_tx: watch::Sender<Option<Vec<view::AgentView>>>,
+    pub(crate) models_tx: watch::Sender<Option<Vec<view::ModelView>>>,
+    pub(crate) commands_tx: watch::Sender<Vec<view::SlashCommand>>,
+    pub(crate) errors_tx: watch::Sender<Option<ClientError>>,
+    pub(crate) conversation_tx: watch::Sender<Option<ConversationSnapshot>>,
+    pub(crate) moves_tx: mpsc::UnboundedSender<ConversationMove>,
+    pub(crate) selection: watch::Sender<Option<Option<String>>>,
+    pub(crate) moves: Mutex<Option<mpsc::UnboundedReceiver<ConversationMove>>>,
+    pub(crate) watch_abort: Mutex<Option<AbortGuard>>,
+    pub(crate) sync_abort: Mutex<Option<AbortGuard>>,
 }
 
-struct AbortGuard(tokio::task::AbortHandle);
+pub(crate) struct AbortGuard(tokio::task::AbortHandle);
 
 impl Drop for AbortGuard {
     fn drop(&mut self) {
@@ -171,15 +183,24 @@ fn tell(
     let _ = conversation.send(step.snapshot);
 }
 
-fn spawn_watch_loop(
-    watch_bus: Bus,
-    agents_tx: watch::Sender<Option<Vec<view::AgentView>>>,
-    models_tx: watch::Sender<Option<Vec<view::ModelView>>>,
-    commands_tx: watch::Sender<Vec<view::SlashCommand>>,
-    errors_tx: watch::Sender<Option<ClientError>>,
-    watch_conversation: watch::Sender<Option<ConversationSnapshot>>,
-    watch_moves: mpsc::UnboundedSender<ConversationMove>,
-) -> AbortGuard {
+pub(crate) struct WatchSinks {
+    pub(crate) agents_tx: watch::Sender<Option<Vec<view::AgentView>>>,
+    pub(crate) models_tx: watch::Sender<Option<Vec<view::ModelView>>>,
+    pub(crate) commands_tx: watch::Sender<Vec<view::SlashCommand>>,
+    pub(crate) errors_tx: watch::Sender<Option<ClientError>>,
+    pub(crate) conversation_tx: watch::Sender<Option<ConversationSnapshot>>,
+    pub(crate) moves_tx: mpsc::UnboundedSender<ConversationMove>,
+}
+
+pub(crate) fn spawn_watch_loop(watch_bus: Bus, sinks: WatchSinks) -> AbortGuard {
+    let WatchSinks {
+        agents_tx,
+        models_tx,
+        commands_tx,
+        errors_tx,
+        conversation_tx: watch_conversation,
+        moves_tx: watch_moves,
+    } = sinks;
     let abort = wasm_executor()
         .spawn(async move {
             let Ok(mut stream) = bindings::watch(&watch_bus).await else {
@@ -218,30 +239,58 @@ fn spawn_watch_loop(
 
 #[derive(Clone)]
 pub struct Client {
-    inner: Arc<ClientInner>,
+    pub(crate) inner: Arc<ClientInner>,
 }
 
 impl Client {
     fn boot(mode: BootMode) -> Self {
-        let (paths, url, credential, takeover, endpoint) = mode.parts();
-        let orchestrator = block_on_here(boot_client_orchestrator(
-            &paths,
-            credential,
-            takeover,
-            Some(endpoint.to_string()),
-            // The engine is the bundle the environment names, else one
-            // installed under the home; nothing here guesses a build tree.
-            std::env::var_os("RIDE_BUNDLE_DIR")
-                .map(PathBuf::from)
-                .as_deref(),
-        ))
-        .expect("client orchestrator boots");
-        let bus = orchestrator.bus();
-        let (url, ready) = match block_on_here(bindings::init(&bus, url.clone())) {
-            Ok(resolved) => (resolved, true),
-            Err(_) => (url, false),
+        let (paths, raw_url, credential, takeover, endpoint) = mode.parts();
+        let override_dir = std::env::var_os("RIDE_BUNDLE_DIR").map(PathBuf::from);
+        let override_mode = override_dir.is_some();
+        let (orchestrator, url, ready, initial_sync) = if let Some(dir) = override_dir.as_deref() {
+            let orchestrator = block_on_here(boot_client_orchestrator(
+                &paths,
+                credential.clone(),
+                takeover,
+                Some(endpoint.to_string()),
+                Some(dir),
+            ))
+            .expect("client orchestrator boots");
+            let bus = orchestrator.bus();
+            let count = bus.mounted_modules().len();
+            match block_on_here(bindings::init(&bus, raw_url.clone())) {
+                Ok(resolved) => (
+                    orchestrator,
+                    resolved,
+                    true,
+                    BundleSyncState::Ready {
+                        has_engine: true,
+                        module_count: count,
+                    },
+                ),
+                Err(_) => (
+                    orchestrator,
+                    raw_url,
+                    false,
+                    BundleSyncState::Ready {
+                        has_engine: false,
+                        module_count: count,
+                    },
+                ),
+            }
+        } else {
+            let orchestrator = block_on_here(boot_thin_client_orchestrator(
+                &paths,
+                credential.clone(),
+                takeover,
+                Some(endpoint.to_string()),
+            ))
+            .expect("client orchestrator boots");
+            (orchestrator, raw_url, false, BundleSyncState::Connecting)
         };
+        let bus = orchestrator.bus();
         let (engine_ready, _) = watch::channel(ready);
+        let (sync_state, _) = watch::channel(initial_sync);
         let (agents_tx, agents) = watch::channel(None);
         let (models_tx, models) = watch::channel(None);
         let (commands_tx, commands) = watch::channel(Vec::new());
@@ -252,12 +301,14 @@ impl Client {
         let guard = ready.then(|| {
             spawn_watch_loop(
                 bus.clone(),
-                agents_tx.clone(),
-                models_tx.clone(),
-                commands_tx.clone(),
-                errors_tx.clone(),
-                conversation_tx.clone(),
-                moves_tx.clone(),
+                WatchSinks {
+                    agents_tx: agents_tx.clone(),
+                    models_tx: models_tx.clone(),
+                    commands_tx: commands_tx.clone(),
+                    errors_tx: errors_tx.clone(),
+                    conversation_tx: conversation_tx.clone(),
+                    moves_tx: moves_tx.clone(),
+                },
             )
         });
         let sandbox_dir = orchestrator
@@ -265,11 +316,16 @@ impl Client {
             .unwrap_or_else(|| paths.bundle_sandbox("ride-std"));
         let inner = Arc::new(ClientInner {
             url,
-            local_home: takeover,
+            paths,
+            credential,
+            override_mode,
             orchestrator,
             bus,
             sandbox_dir,
             engine_ready,
+            sync_state,
+            sync_lock: Arc::new(tokio::sync::Mutex::new(())),
+            mounted_hashes: Arc::new(Mutex::new(HashMap::new())),
             agents,
             models,
             commands,
@@ -284,8 +340,13 @@ impl Client {
             selection: selection_tx,
             moves: Mutex::new(Some(moves_rx)),
             watch_abort: Mutex::new(guard),
+            sync_abort: Mutex::new(None),
         });
         let weak = Arc::downgrade(&inner);
+        if !override_mode {
+            let sync_guard = sync::spawn_sync_loop(weak.clone());
+            *inner.sync_abort.lock().unwrap_or_else(|e| e.into_inner()) = Some(sync_guard);
+        }
         let mut selection = selection_rx;
         drop(wasm_executor().spawn(async move {
             while selection.changed().await.is_ok() {
@@ -342,49 +403,11 @@ impl Client {
         self.inner.engine_ready.subscribe()
     }
 
-    pub async fn reload_engine(&self) -> Result<bool, ClientError> {
-        if self.engine_ready() {
-            return Ok(true);
-        }
-        if let Some(loader) = self.bus().loader() {
-            loader
-                .sync_installed(self.bus())
-                .await
-                .map_err(ClientError::Transport)?;
-        }
-        match bindings::init(self.bus(), self.inner.url.clone()).await {
-            Ok(_) => {
-                {
-                    let mut guard = self
-                        .inner
-                        .watch_abort
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    if guard.is_none() {
-                        *guard = Some(spawn_watch_loop(
-                            self.bus().clone(),
-                            self.inner.agents_tx.clone(),
-                            self.inner.models_tx.clone(),
-                            self.inner.commands_tx.clone(),
-                            self.inner.errors_tx.clone(),
-                            self.inner.conversation_tx.clone(),
-                            self.inner.moves_tx.clone(),
-                        ));
-                    }
-                }
-                self.reconnect();
-                let _ = self.inner.engine_ready.send(true);
-                Ok(true)
-            }
-            Err(_) => Ok(false),
-        }
-    }
-
     fn orchestrator(&self) -> &Orchestrator {
         &self.inner.orchestrator
     }
 
-    fn bus(&self) -> &Bus {
+    pub(crate) fn bus(&self) -> &Bus {
         &self.inner.bus
     }
 
@@ -656,7 +679,7 @@ impl Client {
         )
     }
 
-    fn bundle_channel(&self) -> BundleChannel {
+    pub(crate) fn bundle_channel(&self) -> BundleChannel {
         self.orchestrator()
             .bundle_channel()
             .expect("a client orchestrator carries the bundle channel")
@@ -687,19 +710,11 @@ impl Client {
     ) -> Result<BundleReport, ClientError> {
         let report = self
             .bundle_channel()
-            .install(zip.clone(), approve)
+            .install(zip, approve)
             .await
             .map_err(ClientError::from)?;
-        if !self.engine_ready() {
-            if !self.inner.local_home
-                && let Some(loader) = self.bus().loader()
-            {
-                let parsed = parse_approvals(approve);
-                let _ = loader.install(self.bus(), &zip, &parsed).await;
-            }
-            if report.enabled {
-                let _ = self.reload_engine().await;
-            }
+        if !self.inner.override_mode && report.enabled {
+            let _ = self.sync_bundles().await;
         }
         Ok(report)
     }
@@ -714,16 +729,8 @@ impl Client {
             .install_url(spec, approve)
             .await
             .map_err(ClientError::from)?;
-        if !self.engine_ready() {
-            if !self.inner.local_home
-                && let Some(loader) = self.bus().loader()
-            {
-                let parsed = parse_approvals(approve);
-                let _ = loader.install_remote(self.bus(), spec, &parsed).await;
-            }
-            if report.enabled {
-                let _ = self.reload_engine().await;
-            }
+        if !self.inner.override_mode && report.enabled {
+            let _ = self.sync_bundles().await;
         }
         Ok(report)
     }
@@ -738,14 +745,8 @@ impl Client {
             .upgrade(name, approve)
             .await
             .map_err(ClientError::from)?;
-        if !self.engine_ready() && report.enabled {
-            if !self.inner.local_home
-                && let Some(loader) = self.bus().loader()
-            {
-                let parsed = parse_approvals(approve);
-                let _ = loader.upgrade(self.bus(), name, &parsed).await;
-            }
-            let _ = self.reload_engine().await;
+        if !self.inner.override_mode && report.enabled {
+            let _ = self.sync_bundles().await;
         }
         Ok(report)
     }
@@ -761,23 +762,22 @@ impl Client {
             .set_enabled(name, enabled, approve)
             .await
             .map_err(ClientError::from)?;
-        if enabled && report.enabled && !self.engine_ready() {
-            if !self.inner.local_home
-                && let Some(loader) = self.bus().loader()
-            {
-                let parsed = parse_approvals(approve);
-                let _ = loader.set_enabled(self.bus(), name, true, &parsed).await;
-            }
-            let _ = self.reload_engine().await;
+        if !self.inner.override_mode {
+            let _ = self.sync_bundles().await;
         }
         Ok(report)
     }
 
     pub async fn bundles_remove(&self, name: &str, purge: bool) -> Result<Value, ClientError> {
-        self.bundle_channel()
+        let value = self
+            .bundle_channel()
             .remove(name, purge)
             .await
-            .map_err(ClientError::from)
+            .map_err(ClientError::from)?;
+        if !self.inner.override_mode {
+            let _ = self.sync_bundles().await;
+        }
+        Ok(value)
     }
 
     /// Whether `path` is a media path a screen may draw, by the engine's
@@ -899,13 +899,6 @@ impl Client {
     }
 }
 
-fn parse_approvals(names: &[String]) -> Vec<ride_kernel::DangerousPermission> {
-    names
-        .iter()
-        .filter_map(|name| ride_kernel::bundle::parse_permission(name).ok())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -921,6 +914,69 @@ mod tests {
             assert!(!client.engine_ready());
         }
         drop(client);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blob_cache_verifies_sha256_and_evicts_corrupt_entries() {
+        let dir = std::env::temp_dir().join(format!(
+            "ride-blob-cache-{}-{}",
+            std::process::id(),
+            ride_kernel::bundle::sha256_hex(b"seed")
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let payload = b"wasm-module-bytes";
+        let digest = ride_kernel::bundle::sha256_hex(payload);
+
+        sync::write_cached_blob(&dir, &digest, payload).expect("write valid blob");
+        assert_eq!(
+            sync::read_cached_blob(&dir, &digest).as_deref(),
+            Some(&payload[..])
+        );
+
+        let path = sync::blob_path(&dir, &digest).expect("valid digest path");
+        std::fs::write(&path, b"corrupted").expect("corrupt blob");
+        assert_eq!(sync::read_cached_blob(&dir, &digest), None);
+        assert!(!path.exists(), "corrupt blob must be evicted from cache");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn thin_client_syncs_empty_daemon_without_blocking() {
+        if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("ride-client-empty-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp home");
+        let cfg = serde_json::json!({ "home": dir.display().to_string() }).to_string();
+        let hosted = ride_kernel::host::serve_wasm_daemon(
+            None,
+            Some(&cfg),
+            std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+        )
+        .await
+        .expect("empty daemon starts");
+        let client = Client::with_files(
+            RidePaths::new(&dir),
+            format!("http://127.0.0.1:{}", hosted.port),
+        );
+        let ready = client
+            .sync_bundles()
+            .await
+            .expect("sync against empty daemon");
+        assert!(!ready);
+        assert!(!client.engine_ready());
+        assert_eq!(
+            *client.sync_state().borrow(),
+            BundleSyncState::Ready {
+                has_engine: false,
+                module_count: 0,
+            }
+        );
+        drop(client);
+        drop(hosted);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

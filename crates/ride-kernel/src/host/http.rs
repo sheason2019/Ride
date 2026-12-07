@@ -54,6 +54,10 @@ pub async fn serve_orchestrator_http(
             axum::routing::post(handle_auth_challenge),
         )
         .route("/api/auth/token", axum::routing::post(handle_auth_token))
+        .route(
+            "/api/bundles/blobs/{sha256}",
+            axum::routing::get(handle_bundle_blob),
+        )
         .fallback(handle_bus_request)
         .with_state(state);
     let app = app.layer(axum::middleware::from_fn(
@@ -104,6 +108,37 @@ async fn handle_auth_challenge(State(state): State<ServerState>) -> Response {
 
 async fn handle_auth_token(State(state): State<ServerState>, body: axum::body::Bytes) -> Response {
     auth_reply_response(state.auth.handle_token(&body))
+}
+
+async fn handle_bundle_blob(
+    State(state): State<ServerState>,
+    axum::extract::Path(sha256): axum::extract::Path<String>,
+    req_headers: HeaderMap,
+) -> Response {
+    let headers = crate::auth::headers_from_map(&req_headers);
+    if let Err((status, reason)) = state.auth.authorize("GET", &headers) {
+        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::UNAUTHORIZED);
+        return (status, reason).into_response();
+    }
+    if !crate::bundle::is_valid_sha256_hex(&sha256) {
+        return (StatusCode::BAD_REQUEST, "invalid sha256 digest").into_response();
+    }
+    let Some(loader) = state.orchestrator.bus().loader() else {
+        return (StatusCode::NOT_FOUND, "no bundle loader on this daemon").into_response();
+    };
+    match loader.client_blob(&sha256) {
+        Ok(Some(bytes)) => (
+            StatusCode::OK,
+            [
+                ("content-type", "application/wasm"),
+                ("cache-control", "public, max-age=31536000, immutable"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "blob not found").into_response(),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
+    }
 }
 
 fn auth_reply_response(reply: AuthReply) -> Response {

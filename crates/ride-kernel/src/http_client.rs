@@ -13,7 +13,7 @@ use crate::auth::{ClientCredential, SESSION_COOKIE, Stretch, proof};
 use crate::bundle::channel::{BUNDLES_CHANNEL, BundleMessage, BundleOp, BundleRequest};
 use crate::bundle::{BundleReport, BundleView, valid_bundle_name};
 use crate::hub::ConnectionHub;
-use crate::socket::{ClientSocket, http_client};
+use crate::socket::ClientSocket;
 use crate::wasm::KernelError;
 use futures::StreamExt;
 use serde::Deserialize;
@@ -219,6 +219,50 @@ impl KernelHttpClient {
 
 /// Probe a daemon before any client exists, including the cold-start path that
 /// has no engine installed yet: one version report over the socket.
+pub async fn fetch_bundle_blob(
+    url: &str,
+    credential: &ClientCredential,
+    sha256: &str,
+) -> Result<Vec<u8>, KernelError> {
+    if !crate::bundle::is_valid_sha256_hex(sha256) {
+        return Err(KernelError::invalid("invalid sha256 digest"));
+    }
+    let token = credential
+        .token()
+        .map_err(|err| KernelError::Unauthorized(err.to_string()))?;
+    let base = url.trim_end_matches('/');
+    let resp = crate::socket::http_client_for(url)
+        .get(format!("{base}/api/bundles/blobs/{sha256}"))
+        .header("cookie", format!("{SESSION_COOKIE}={token}"))
+        .send()
+        .await
+        .map_err(|err| KernelError::Transport(err.to_string()))?;
+    let status = resp.status().as_u16();
+    match status {
+        200 => {
+            let bytes = resp
+                .bytes()
+                .await
+                .map_err(|err| KernelError::Transport(err.to_string()))?
+                .to_vec();
+            if crate::bundle::sha256_hex(&bytes) != sha256 {
+                return Err(KernelError::Internal(format!(
+                    "bundle blob {sha256} failed sha256 verification"
+                )));
+            }
+            Ok(bytes)
+        }
+        401 | 403 => Err(KernelError::Unauthorized(
+            resp.text().await.unwrap_or_default(),
+        )),
+        404 => Err(KernelError::not_found(format!("bundle blob {sha256}"))),
+        _ => Err(KernelError::Http {
+            status,
+            message: resp.text().await.unwrap_or_default(),
+        }),
+    }
+}
+
 pub async fn probe(url: &str, token: Option<&str>) -> Result<(), KernelError> {
     let paths = crate::host::RidePaths::default();
     let mut target = url.trim_end_matches('/').to_string();
@@ -261,7 +305,7 @@ pub async fn login(url: &str, secret: &str) -> Result<String, KernelError> {
         token: String,
     }
     let base = url.trim_end_matches('/');
-    let client = http_client();
+    let client = crate::socket::http_client_for(url);
     let challenge: Challenge = client
         .post(format!("{base}/api/auth/challenge"))
         .json(&json!({}))

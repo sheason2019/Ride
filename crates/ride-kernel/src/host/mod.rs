@@ -33,7 +33,8 @@ pub use handle::Daemon;
 pub use process::spawn_process;
 pub(crate) use server::serve_daemon_with_auth;
 pub use server::{
-    HostedWasmServer, boot_client_orchestrator, boot_wasm_orchestrator, serve_wasm_daemon,
+    HostedWasmServer, boot_client_orchestrator, boot_thin_client_orchestrator,
+    boot_wasm_orchestrator, serve_wasm_daemon,
 };
 
 static DECLARED_MACHINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -235,6 +236,10 @@ impl RidePaths {
 
     pub fn jwt_key(&self) -> PathBuf {
         self.root.join("jwt-key")
+    }
+
+    pub fn client_blob_cache(&self) -> PathBuf {
+        self.root.join("client-cache").join("blobs")
     }
 
     /// The private data directory a bundle's modules share (`/bundle`).

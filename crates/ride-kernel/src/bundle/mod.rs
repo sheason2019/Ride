@@ -32,6 +32,7 @@ use crate::wasm::{
 
 mod archive;
 pub mod channel;
+mod distribute;
 mod install;
 mod remote;
 mod state;
@@ -41,6 +42,37 @@ pub use channel::{BUNDLES_CHANNEL, ClientBundleModule, KernelBundleModule};
 pub use install::{BundleReport, ModuleLoader};
 pub use remote::is_remote_spec;
 pub use state::{BundleSource, BundleState};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClientBundleModuleEntry {
+    pub bundle: String,
+    pub version: String,
+    pub manifest: crate::wasm::ModuleManifest,
+    #[serde(default)]
+    pub approved: Vec<DangerousPermission>,
+    pub sha256: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClientBundleManifest {
+    pub modules: Vec<ClientBundleModuleEntry>,
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+pub fn is_valid_sha256_hex(raw: &str) -> bool {
+    raw.len() == 64 && raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 
 /// One installed bundle as every client reads it: the record on disk
 /// (`enabled`, `approved`, `order`, `source`, `installed_at`) joined with the
