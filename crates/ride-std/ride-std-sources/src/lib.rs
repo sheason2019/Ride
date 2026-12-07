@@ -54,9 +54,13 @@ impl exports::ride::kernel::ride_network_guest::Guest for SourcesComponent {
 
 impl exports::ride::kernel::ride_module_guest::Guest for SourcesComponent {
     async fn init() -> Result<(), String> {
-        match config::try_load().await? {
-            Some(sources) => supervisor::reconcile(sources),
-            None => supervisor::defer_reconcile(),
+        match config::try_load().await {
+            Ok(Some(sources)) => supervisor::reconcile(sources),
+            Ok(None) => supervisor::defer_reconcile(),
+            Err(err) => {
+                eprintln!("sources: init config load failed, deferring reconcile: {err}");
+                supervisor::defer_reconcile();
+            }
         }
         Ok(())
     }

@@ -154,19 +154,22 @@ pub(crate) fn reconcile(sources: BTreeMap<String, SourceConfig>) {
 
 pub(crate) fn defer_reconcile() {
     let handle = spawn_local(async move {
+        let mut last_err = None;
         for _ in 0..20 {
             sleep(Duration::from_millis(50)).await;
             match crate::config::try_load().await {
                 Ok(Some(sources)) => {
                     reconcile(sources);
-                    break;
+                    return;
                 }
                 Ok(None) => continue,
                 Err(err) => {
-                    eprintln!("sources: deferred config load failed: {err}");
-                    break;
+                    last_err = Some(err);
                 }
             }
+        }
+        if let Some(err) = last_err {
+            eprintln!("sources: deferred config load failed: {err}");
         }
     });
     if let Some(mut previous) = BOOT
