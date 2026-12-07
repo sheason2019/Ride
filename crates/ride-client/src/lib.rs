@@ -403,7 +403,7 @@ impl Client {
         self.inner.engine_ready.subscribe()
     }
 
-    fn orchestrator(&self) -> &Orchestrator {
+    pub(crate) fn orchestrator(&self) -> &Orchestrator {
         &self.inner.orchestrator
     }
 
@@ -974,6 +974,54 @@ mod tests {
                 has_engine: false,
                 module_count: 0,
             }
+        );
+        drop(client);
+        drop(hosted);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn thin_client_reports_sync_error_when_daemon_rejects_auth() {
+        if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "ride-client-auth-err-{}-{}",
+            std::process::id(),
+            ride_kernel::bundle::sha256_hex(b"seed")
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp home");
+        let cfg = serde_json::json!({ "home": dir.display().to_string() }).to_string();
+        let hosted = ride_kernel::host::serve_wasm_daemon(
+            None,
+            Some(&cfg),
+            std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+        )
+        .await
+        .expect("empty daemon starts");
+        let client =
+            Client::with_token(format!("http://127.0.0.1:{}", hosted.port), "invalid-token");
+        let mut watch = client.sync_state();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut observed = watch.borrow().clone();
+        while !matches!(observed, BundleSyncState::Error { .. }) {
+            let now = tokio::time::Instant::now();
+            assert!(now < deadline, "timed out in sync state {observed:?}");
+            let remaining = deadline - now;
+            if tokio::time::timeout(remaining, watch.changed())
+                .await
+                .is_ok()
+            {
+                observed = watch.borrow_and_update().clone();
+            }
+        }
+        let BundleSyncState::Error { message } = observed else {
+            unreachable!();
+        };
+        assert!(
+            message.contains("401"),
+            "expected HTTP 401 in sync error, got `{message}`"
         );
         drop(client);
         drop(hosted);

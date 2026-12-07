@@ -597,10 +597,13 @@ impl ConnectionHub {
                         // does not die here: the same loop is standing by
                         // when a reconnect or a fresh credential knocks.
                         let refused = matches!(err.status(), Some(401 | 403));
+                        let frame = crate::transport::link_error_frame(&err);
                         hub.state
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .last_error = Some(err);
+                        bus.broadcast(crate::wasm::LINK_ERROR_CHANNEL, &hub.uid, frame)
+                            .await;
                         if refused {
                             wake.notified().await;
                             backoff = INITIAL_BACKOFF;

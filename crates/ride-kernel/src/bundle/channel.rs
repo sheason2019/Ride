@@ -349,15 +349,23 @@ impl BusModule for ClientBundleModule {
                         .chain_value(invocation.chain_id, CHAIN_REQUEST)
                         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
                         .and_then(|val| {
-                            val["failure"]["message"]
+                            let status = val["failure"]["status"].as_u64();
+                            let text = val["failure"]["message"]
                                 .as_str()
-                                .map(str::to_string)
-                                .or_else(|| val["message"].as_str().map(str::to_string))
+                                .or_else(|| val["message"].as_str())
+                                .unwrap_or_default()
+                                .trim();
+                            match (status, text.is_empty()) {
+                                (Some(code), false) => Some(format!("HTTP {code}: {text}")),
+                                (Some(code), true) => Some(format!("HTTP {code}")),
+                                (None, false) => Some(text.to_string()),
+                                (None, true) => None,
+                            }
                         })
                         .or_else(|| {
                             bus.connections()
                                 .and_then(|hub| hub.last_error())
-                                .map(|err| err.reason())
+                                .map(|err| err.to_string())
                         });
                     state.link_error.send_replace(msg);
                 }

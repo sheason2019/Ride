@@ -92,7 +92,13 @@ pub(crate) fn spawn_sync_loop(weak: Weak<ClientInner>) -> AbortGuard {
             let mut bundles = client.bundle_channel().watch();
             if *linked.borrow() {
                 let _ = client.sync_bundles().await;
-            } else if let Some(message) = link_error.borrow().clone() {
+            } else if let Some(message) = link_error.borrow().clone().or_else(|| {
+                client
+                    .orchestrator()
+                    .connections()
+                    .and_then(|hub| hub.last_error())
+                    .map(|err| err.to_string())
+            }) {
                 let _ = client
                     .inner
                     .sync_state
@@ -157,6 +163,9 @@ impl Client {
             return Ok(self.engine_ready());
         }
         let _guard = self.inner.sync_lock.lock().await;
+        if !*self.bundle_channel().linked_watch().borrow() {
+            self.reconnect();
+        }
         let _ = self
             .inner
             .sync_state

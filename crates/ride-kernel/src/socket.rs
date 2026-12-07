@@ -108,6 +108,7 @@ impl ClientSocket {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
         use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let mut request = ws_url
             .into_client_request()
             .map_err(|e| (None, format!("socket: {e}")))?;

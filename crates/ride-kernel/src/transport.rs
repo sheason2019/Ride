@@ -68,7 +68,7 @@ impl BusModule for SocketTransport {
 /// The frame a refused link sends: a `SyncFrame::Error` with the stable code,
 /// message and HTTP status. The client reads `status` to tell a permanent
 /// auth refusal from a broken link, so this shape is a wire contract.
-fn link_error_frame(err: &KernelError) -> String {
+pub(crate) fn link_error_frame(err: &KernelError) -> String {
     serde_json::json!({
         "type": "error",
         "failure": {
