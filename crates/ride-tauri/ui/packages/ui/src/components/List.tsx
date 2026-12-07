@@ -63,7 +63,7 @@ export function ListItem({
       {...props}
     >
       {leading && (
-        <span aria-hidden="true" style={{ display: 'inline-flex', alignItems: 'center', position: 'relative', zIndex: 1 }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', position: 'relative', zIndex: 1 }}>
           {leading}
         </span>
       )}

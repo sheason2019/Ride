@@ -89,6 +89,36 @@ export interface BundleReport {
   warnings?: string[];
 }
 
+export type ModuleUiTrust = 'trusted' | 'sandboxed';
+export type ModuleUiMode = 'esm' | 'iframe';
+export type ModuleUiPlacement = 'sidebar' | 'agent_action' | 'settings_tab' | 'hidden';
+
+export interface ModuleUiRoute {
+  path: string;
+  title: string;
+  placement: ModuleUiPlacement;
+  icon?: string | null;
+}
+
+export interface ModuleUiManifest {
+  trust: ModuleUiTrust;
+  mode: ModuleUiMode;
+  assets: string;
+  entry: string;
+  routes: ModuleUiRoute[];
+  capabilities: string[];
+  dev_url?: string | null;
+}
+
+export interface SyncedUiModule {
+  bundle: string;
+  version: string;
+  module: string;
+  ui: ModuleUiManifest;
+  ui_sha256?: string | null;
+  cache_dir?: string | null;
+}
+
 export interface AgentView {
   id: string;
   name: string;
@@ -142,12 +172,84 @@ export interface LiveState {
   row_count: number;
 }
 
+export type PromptRole = 'User' | 'Assistant' | 'Report' | 'Compaction' | 'Notice' | 'Other';
+export type PromptStatus = 'Streaming' | 'Complete' | 'Interrupted';
+export type ToolStatus = 'Running' | 'Succeeded' | 'Failed' | 'TimedOut' | 'Unfinished';
+export type ToolDisplayStyle = 'Code' | 'Path' | 'Prose';
+
+export interface ContentChatPart {
+  Content: {
+    text: string;
+    image_sizes: Array<{ path: string; width: number; height: number }>;
+  };
+}
+
+export interface ThinkingChatPart {
+  Thinking: {
+    text: string;
+    started_at?: string | null;
+    ended_at?: string | null;
+    ended: boolean;
+  };
+}
+
+export interface ToolChatPart {
+  Tool: {
+    call_id: string;
+    name: string;
+    verb?: string | null;
+    summary?: string | null;
+    location?: string | null;
+    display_style: ToolDisplayStyle;
+    tail_preview: boolean;
+    arguments?: string | null;
+    media: string[];
+    output?: string | null;
+    stderr?: string | null;
+    exit_code?: number | null;
+    status: ToolStatus;
+    started_at?: string | null;
+    elapsed_ms?: number | null;
+  };
+}
+
+export interface VideoChatPart {
+  Video: {
+    url: string;
+    alt: string;
+    width?: number | null;
+    height?: number | null;
+    size?: number | null;
+  };
+}
+
+export interface FileChatPart {
+  File: {
+    url: string;
+    name: string;
+    size?: number | null;
+  };
+}
+
+export interface NoticeChatPart {
+  Notice: 'Interrupted' | { Failed: string };
+}
+
+export type ChatPart =
+  | ContentChatPart
+  | ThinkingChatPart
+  | ToolChatPart
+  | VideoChatPart
+  | FileChatPart
+  | NoticeChatPart;
+
 export interface PromptView {
   id: string;
-  role: string;
+  role: PromptRole;
+  status: PromptStatus;
   sender?: { label: string; sent_at?: string | null } | null;
   images: Array<{ url: string; width?: number | null; height?: number | null }>;
-  parts: unknown[];
+  parts: ChatPart[];
 }
 
 export type HostEventFrame =
@@ -156,6 +258,7 @@ export type HostEventFrame =
   | { type: 'commands'; data: SlashCommand[] }
   | { type: 'bundles'; data: BundleView[] | null }
   | { type: 'bundle_sync'; data: BundleSyncState }
+  | { type: 'ui_modules'; data: SyncedUiModule[] }
   | { type: 'engine_ready'; data: boolean }
   | { type: 'conversation_step'; step: ConversationMove; live: LiveState }
   | { type: 'error'; error: HostFailure }
@@ -188,6 +291,7 @@ export type PlatformName = 'macos' | 'windows' | 'linux' | 'ios' | 'android';
 export interface RideModuleSdk {
   ext: {
     http<Res = unknown>(opts: {
+      module?: string;
       method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
       path: string;
       query?: Record<string, string>;
@@ -219,4 +323,52 @@ export interface RideModuleSdk {
     getPlatform(): PlatformName;
     getLocale(): string;
   };
+}
+
+export interface PersonaState {
+  text: string;
+  updated_at: string;
+}
+
+export interface AgentSelf {
+  agent_id: string;
+  name: string;
+  description?: string | null;
+  avatar?: string | null;
+  persona?: PersonaState | null;
+}
+
+export interface MachineEntry {
+  id: string;
+  name?: string | null;
+  host?: string | null;
+  os?: string | null;
+  arch?: string | null;
+  status?: string | null;
+  online?: boolean;
+  last_seen?: string | null;
+}
+
+export interface ConfigModelSpec {
+  id?: string;
+  context_length?: number;
+  max_output_tokens?: number;
+  input?: string[];
+  effort?: string[];
+}
+
+export interface ConfigProviderSpec {
+  apiType?: string;
+  authHeader?: string;
+  base_url?: string;
+  api_key?: string;
+  models?: Record<string, ConfigModelSpec>;
+}
+
+export interface ConfigDocument {
+  model?: string;
+  effort?: string;
+  providers?: Record<string, ConfigProviderSpec>;
+  extensions?: Record<string, unknown>;
+  [key: string]: unknown;
 }

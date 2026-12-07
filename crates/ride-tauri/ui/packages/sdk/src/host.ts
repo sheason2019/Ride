@@ -9,12 +9,14 @@ import type {
   HostEventFrame,
   LiveState,
   ModelView,
+  PickedFileMeta,
   PlatformName,
   PrefsSnapshot,
   PromptView,
   RideModuleContext,
   RideModuleSdk,
   RideThemeSnapshot,
+  SyncedUiModule,
   SystemInsets,
 } from './types';
 
@@ -22,9 +24,72 @@ export function isTauriEnvironment(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+export function detectPlatform(): PlatformName {
+  if (typeof navigator === 'undefined') return 'macos';
+  const ua = navigator.userAgent.toLowerCase();
+  if (ua.includes('android')) return 'android';
+  if (ua.includes('iphone') || ua.includes('ipad') || ua.includes('ipod')) return 'ios';
+  if (ua.includes('windows')) return 'windows';
+  if (ua.includes('linux')) return 'linux';
+  return 'macos';
+}
+
+function useHttpsCustomScheme(platform: PlatformName = detectPlatform()): boolean {
+  return platform === 'windows' || platform === 'android';
+}
+
+export function mediaAssetUrl(
+  scope: string,
+  handleOrUrl: string,
+  platform: PlatformName = detectPlatform(),
+): string {
+  if (
+    handleOrUrl.startsWith('data:') ||
+    handleOrUrl.startsWith('http://') ||
+    handleOrUrl.startsWith('https://') ||
+    handleOrUrl.startsWith('blob:') ||
+    handleOrUrl.startsWith('ride-media://')
+  ) {
+    return handleOrUrl;
+  }
+  const cleanRel = handleOrUrl.startsWith('asset:')
+    ? handleOrUrl.slice('asset:'.length).replace(/^\/+/, '')
+    : handleOrUrl.replace(/^\/+/, '');
+  if (useHttpsCustomScheme(platform)) {
+    return `https://ride-media.localhost/${encodeURIComponent(scope)}/${cleanRel}`;
+  }
+  return `ride-media://${encodeURIComponent(scope)}/${cleanRel}`;
+}
+
+export function modAssetUrl(
+  bundle: string,
+  moduleName: string,
+  entryRelPath: string,
+  platform: PlatformName = detectPlatform(),
+): string {
+  const cleanRel = entryRelPath.replace(/^\/+/, '');
+  const b = encodeURIComponent(bundle);
+  const m = encodeURIComponent(moduleName);
+  if (useHttpsCustomScheme(platform)) {
+    return `https://ride-mod.localhost/${b}/${m}/${cleanRel}`;
+  }
+  return `ride-mod://${b}/${m}/${cleanRel}`;
+}
+
+export function entryRelToAssets(assets: string, entry: string): string {
+  const normAssets = assets.replace(/^\/+|\/+$/g, '');
+  const normEntry = entry.replace(/^\/+/, '');
+  if (normAssets && normEntry.startsWith(`${normAssets}/`)) {
+    return normEntry.slice(normAssets.length + 1);
+  }
+  return normEntry;
+}
+
 const decoder = new TextDecoder();
 
-export function decodeHostEventPayload(payload: ArrayBuffer | Uint8Array | string | HostEventFrame): HostEventFrame {
+export function decodeHostEventPayload(
+  payload: ArrayBuffer | Uint8Array | string | HostEventFrame,
+): HostEventFrame {
   if (typeof payload === 'string') {
     return JSON.parse(payload) as HostEventFrame;
   }
@@ -44,8 +109,9 @@ export const hostApi = {
   declareMachine: (identifier: string) => invoke<void>('declare_machine', { identifier }),
   prefsLoad: () => invoke<PrefsSnapshot>('prefs_load'),
   prefsSave: (name: string, value: string) => invoke<void>('prefs_save', { name, value }),
-  windowAction: (action: 'minimize' | 'toggle_maximize' | 'close' | 'toggle_fullscreen' | 'is_fullscreen') =>
-    invoke<boolean>('window_action', { action }),
+  windowAction: (
+    action: 'minimize' | 'toggle_maximize' | 'close' | 'toggle_fullscreen' | 'is_fullscreen',
+  ) => invoke<boolean>('window_action', { action }),
   getSystemInsets: () => invoke<SystemInsets>('get_system_insets'),
 
   daemonList: () => invoke<PrefsSnapshot['daemons']>('daemon_list'),
@@ -72,6 +138,7 @@ export const hostApi = {
     return invoke<boolean>('sync_bundles', { onProgress: channel });
   },
   bundlesList: () => invoke<BundleView[]>('bundles_list'),
+  uiModulesList: () => invoke<SyncedUiModule[]>('ui_modules_list'),
   bundleInstallBytes: (bytes: Uint8Array, approve: string[] = []) =>
     invoke<BundleReport>('bundle_install_bytes', { bytes: Array.from(bytes), approve }),
   bundleInstallPath: (path: string, approve: string[] = []) =>
@@ -115,14 +182,21 @@ export const hostApi = {
   resolveSlash: (line: string, selected: number) =>
     invoke<string | null>('resolve_slash', { line, selected }),
 
-  startAgent: (name: string, model: string | null, effort: string | null, text: string, mediaHandles: string[] = []) =>
-    invoke<AgentView>('start_agent', { name, model, effort, text, mediaHandles }),
+  startAgent: (
+    name: string,
+    model: string | null,
+    effort: string | null,
+    text: string,
+    mediaHandles: string[] = [],
+  ) => invoke<AgentView>('start_agent', { name, model, effort, text, mediaHandles }),
   createAgent: (name: string, model: string | null, effort: string | null) =>
     invoke<AgentView>('create_agent', { name, model, effort }),
   getAgent: (id: string) => invoke<AgentView>('get_agent', { id }),
   deleteAgent: (id: string) => invoke<string[]>('delete_agent', { id }),
   setModel: (model: string) => invoke<void>('set_model', { model }),
   setEffort: (effort: string | null) => invoke<void>('set_effort', { effort }),
+  exportAgent: (id: string, path: string) => invoke<void>('export_agent', { id, path }),
+  importBundle: (path: string) => invoke<unknown>('import_bundle', { path }),
 
   meta: () => invoke<{ efforts: string[]; api_types: string[]; default_api_type: string }>('meta'),
   getConfig: () => invoke<unknown>('get_config'),
@@ -138,8 +212,7 @@ export const hostApi = {
     path: string,
     query: Record<string, string> = {},
     body?: unknown,
-  ) =>
-    invoke<ExtHttpReply<Res>>('ext_http', { module, method, path, query, body }),
+  ) => invoke<ExtHttpReply<Res>>('ext_http', { module, method, path, query, body }),
 
   uploadMediaBytes: (scope: string, bytes: Uint8Array) =>
     invoke<string>('upload_media_bytes', { scope, bytes: Array.from(bytes) }),
@@ -150,22 +223,50 @@ export const hostApi = {
   mediaOk: (path: string) => invoke<boolean>('media_ok', { path }),
 };
 
+export interface RideSharedRuntime {
+  React: unknown;
+  ReactDOM: unknown;
+  jsxRuntime: unknown;
+  ui: unknown;
+  tokens: unknown;
+}
+
+export function registerSharedRuntime(shared: RideSharedRuntime): void {
+  (globalThis as Record<string, unknown>).__RIDE_SHARED__ = shared;
+}
+
+export function getSharedRuntime(): RideSharedRuntime | undefined {
+  return (globalThis as Record<string, unknown>).__RIDE_SHARED__ as RideSharedRuntime | undefined;
+}
+
 export function createHostModuleSdk(opts: {
   moduleId: string;
+  extHttp?: <Res = unknown>(
+    module: string,
+    method: string,
+    path: string,
+    query?: Record<string, string>,
+    body?: unknown,
+  ) => Promise<ExtHttpReply<Res>>;
   getContext: () => Promise<RideModuleContext>;
   subscribeContext: (cb: (ctx: RideModuleContext) => void) => () => void;
   getThemeSnapshot: () => RideThemeSnapshot;
   onThemeChange: (cb: (snapshot: RideThemeSnapshot) => void) => () => void;
   navigateApp: (route: string) => Promise<void>;
+  goBack?: () => Promise<void>;
   toast: (message: string, severity?: 'info' | 'success' | 'warning' | 'error') => void;
+  openUrl?: (url: string) => Promise<void>;
+  pickFiles?: (opts?: { multiple?: boolean; accept?: string[] }) => Promise<PickedFileMeta[]>;
+  getSafeAreaInsets?: () => { top: number; right: number; bottom: number; left: number };
   platform: PlatformName;
   locale: string;
 }): RideModuleSdk {
   let subPath = '/';
+  const doExtHttp = opts.extHttp ?? hostApi.extHttp;
   return {
     ext: {
       http: (req) =>
-        hostApi.extHttp(opts.moduleId, req.method, req.path, req.query ?? {}, req.body),
+        doExtHttp(req.module ?? opts.moduleId, req.method, req.path, req.query ?? {}, req.body),
     },
     context: {
       get: opts.getContext,
@@ -181,9 +282,11 @@ export function createHostModuleSdk(opts: {
         subPath = next;
       },
       navigateApp: opts.navigateApp,
-      goBack: async () => {
-        if (typeof window !== 'undefined') window.history.back();
-      },
+      goBack:
+        opts.goBack ??
+        (async () => {
+          if (typeof window !== 'undefined') window.history.back();
+        }),
     },
     ui: {
       toast: opts.toast,
@@ -192,13 +295,16 @@ export function createHostModuleSdk(opts: {
           await navigator.clipboard.writeText(text);
         }
       },
-      openUrl: async (url) => {
-        if (typeof window !== 'undefined') window.open(url, '_blank', 'noopener,noreferrer');
-      },
-      pickFiles: async () => [],
+      openUrl:
+        opts.openUrl ??
+        (async (url) => {
+          if (typeof window !== 'undefined') window.open(url, '_blank', 'noopener,noreferrer');
+        }),
+      pickFiles: opts.pickFiles ?? (async () => []),
     },
     layout: {
-      getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+      getSafeAreaInsets:
+        opts.getSafeAreaInsets ?? (() => ({ top: 0, right: 0, bottom: 0, left: 0 })),
       getPlatform: () => opts.platform,
       getLocale: () => opts.locale,
     },
