@@ -1,0 +1,52 @@
+{
+  "name": "ride-std-persona",
+  "version": "0.1.0",
+  "protocol": "0.1.0",
+  "permissions": {
+    "dangerous": []
+  },
+  "modules": [
+    {
+      "name": "ride-std-persona",
+      "version": "0.1.0",
+      "target": "kernel",
+      "wasm": "ride_std_persona.wasm",
+      "phase": "extension",
+      "permissions": {
+        "dangerous": []
+      },
+      "emits": [
+        "ride:kernel/ride-network-host@0.1.0"
+      ],
+      "accepts": [
+        "ride:kernel/ride-network-guest@0.1.0",
+        "ride:kernel/ride-module-guest@0.1.0"
+      ],
+      "listens": [
+        "ride-std::ext::instruction",
+        "ride-std::ext::tool-catalog",
+        "ride-std::ext::tool-execute",
+        "ride-std::ext::http"
+      ],
+      "ui": {
+        "trust": "trusted",
+        "mode": "esm",
+        "assets": "ui",
+        "entry": "ui/entry.js",
+        "capabilities": [
+          "agent.read",
+          "ext_http:persona",
+          "ui.toast"
+        ],
+        "routes": [
+          {
+            "path": "/persona",
+            "title": "Persona",
+            "placement": "agent_action",
+            "icon": "user"
+          }
+        ]
+      }
+    }
+  ]
+}

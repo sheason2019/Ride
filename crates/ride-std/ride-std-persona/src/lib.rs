@@ -439,11 +439,64 @@ async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
     Ok(())
 }
 
+#[derive(Debug, Deserialize)]
+struct UpdateSelfBody {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    avatar_data_url: Option<String>,
+}
+
+async fn update_agent_self(agent_id: &str, body: UpdateSelfBody) -> Result<AgentSelf, String> {
+    let name = given(body.name);
+    let description = body.description.map(|raw| {
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() {
+            FieldPatch::Clear
+        } else {
+            FieldPatch::Set(trimmed)
+        }
+    });
+    let avatar_data_url = given(body.avatar_data_url);
+    let has_profile = name.is_some() || description.is_some() || avatar_data_url.is_some();
+    let view = if has_profile {
+        call_agent(&ApiRequest::Put(PutRequest {
+            id: agent_id.to_string(),
+            name,
+            model: None,
+            effort: None,
+            description,
+            avatar: None,
+            avatar_data_url,
+            media_owner: None,
+            subagent: None,
+        }))
+        .await?
+    } else {
+        call_agent(&ApiRequest::Get(GetRequest {
+            id: agent_id.to_string(),
+            open: false,
+        }))
+        .await?
+    };
+    let persona = match body.text {
+        Some(text) => Some(set_persona(agent_id, &text).await?),
+        None => persona_of(agent_id).await,
+    };
+    Ok(agent_self_from(view, persona))
+}
+
 async fn http(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
     let raw = ctx.get_value("request").unwrap_or_default();
     let request: ExtHttpRequest = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    let is_get = request.method.eq_ignore_ascii_case("GET");
+    let is_put = request.method.eq_ignore_ascii_case("PUT");
     if request.module != "persona"
-        || !request.method.eq_ignore_ascii_case("GET")
+        || (!is_get && !is_put)
         || !request.path.starts_with("/agents/")
         || !request.path.ends_with("/self")
     {
@@ -451,8 +504,20 @@ async fn http(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(
         return ctx.next().await;
     }
     let id = request.path[8..request.path.len() - 5].trim_matches('/');
-    let answer = agent_self(id).await;
-    let status = if answer.is_ok() { 200 } else { 404 };
+    let (status, answer) = if is_get {
+        match agent_self(id).await {
+            Ok(current) => (200, Ok(current)),
+            Err(err) => (404, Err(err)),
+        }
+    } else {
+        match serde_json::from_slice::<UpdateSelfBody>(&request.body) {
+            Err(err) => (400, Err(format!("invalid persona update body: {err}"))),
+            Ok(parsed) => match update_agent_self(id, parsed).await {
+                Ok(updated) => (200, Ok(updated)),
+                Err(err) => (400, Err(err)),
+            },
+        }
+    };
     let body = match answer {
         Ok(current) => serde_json::to_vec(&current).map_err(|err| err.to_string())?,
         Err(err) => serde_json::to_vec(&serde_json::json!({ "error": err }))
