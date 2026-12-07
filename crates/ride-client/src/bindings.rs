@@ -15,26 +15,36 @@ pub use self::exports::ride::std_client::view::*;
 
 const API: &str = "ride:std-client/api@0.1.0";
 const SESSION: &str = "ride:std-client/session@0.1.0";
+fn abi_mismatch(iface: &str, err: impl std::fmt::Display) -> KernelError {
+    KernelError::Internal(format!(
+        "client bundle ABI mismatch for `{iface}` (update the daemon's ride-std bundle): {err}"
+    ))
+}
+
 fn api_guest(
     acc: &Accessor<HostState>,
     instance: &Instance,
-) -> Option<exports::ride::std_client::api::Guest> {
+) -> Result<exports::ride::std_client::api::Guest, KernelError> {
     acc.with(|mut access| {
         let pre = instance.instance_pre(&access);
-        exports::ride::std_client::api::GuestIndices::new(&pre)
-            .ok()
-            .and_then(|indices| indices.load(&mut access, instance).ok())
+        let indices = exports::ride::std_client::api::GuestIndices::new(&pre)
+            .map_err(|err| abi_mismatch(API, err))?;
+        indices
+            .load(&mut access, instance)
+            .map_err(|err| abi_mismatch(API, err))
     })
 }
 fn session_guest(
     acc: &Accessor<HostState>,
     instance: &Instance,
-) -> Option<exports::ride::std_client::session::Guest> {
+) -> Result<exports::ride::std_client::session::Guest, KernelError> {
     acc.with(|mut access| {
         let pre = instance.instance_pre(&access);
-        exports::ride::std_client::session::GuestIndices::new(&pre)
-            .ok()
-            .and_then(|indices| indices.load(&mut access, instance).ok())
+        let indices = exports::ride::std_client::session::GuestIndices::new(&pre)
+            .map_err(|err| abi_mismatch(SESSION, err))?;
+        indices
+            .load(&mut access, instance)
+            .map_err(|err| abi_mismatch(SESSION, err))
     })
 }
 fn call_typed<T>(result: wasmtime::Result<Result<T, ClientError>>) -> Result<T, ClientError> {
@@ -55,8 +65,7 @@ macro_rules! typed_call {
                 $iface,
                 Box::new(move |acc, instance| {
                     Box::pin(async move {
-                        let g = $load(acc, instance)
-                            .ok_or_else(|| KernelError::not_found($iface))?;
+                        let g = $load(acc, instance)?;
                         let result = call_typed(g.$method(acc, $($arg),*).await);
                         Ok(Box::new(result) as Box<dyn Any + Send>)
                     })
@@ -94,11 +103,11 @@ pub fn watch(bus: &Bus) -> Fut<BoxStream<'static, Result<WatchEvent, ClientError
                             BoxStream<'static, Result<WatchEvent, ClientError>>,
                             ClientError,
                         > = match session_guest(acc, instance) {
-                            Some(guest) => match call_typed(guest.call_watch(acc).await) {
+                            Ok(guest) => match call_typed(guest.call_watch(acc).await) {
                                 Ok(reader) => pipe_stream(acc, reader).map_err(ClientError::from),
                                 Err(err) => Err(err),
                             },
-                            None => Err(ClientError::from(KernelError::not_found(SESSION))),
+                            Err(err) => Err(ClientError::from(err)),
                         };
                         Ok(Box::new(result) as Box<dyn Any + Send>)
                     })
@@ -118,7 +127,7 @@ pub fn watch_row(bus: &Bus, agent_id: String, index: u64) -> Fut<BoxStream<'stat
                     Box::pin(async move {
                         let result: Result<BoxStream<'static, ()>, ClientError> =
                             match session_guest(acc, instance) {
-                                Some(guest) => {
+                                Ok(guest) => {
                                     match call_typed(
                                         guest.call_watch_row(acc, agent_id, index).await,
                                     ) {
@@ -129,7 +138,7 @@ pub fn watch_row(bus: &Bus, agent_id: String, index: u64) -> Fut<BoxStream<'stat
                                         Err(err) => Err(err),
                                     }
                                 }
-                                None => Err(ClientError::from(KernelError::not_found(SESSION))),
+                                Err(err) => Err(ClientError::from(err)),
                             };
                         Ok(Box::new(result) as Box<dyn Any + Send>)
                     })

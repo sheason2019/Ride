@@ -153,6 +153,15 @@ pub(crate) fn spawn_sync_loop(weak: Weak<ClientInner>) -> AbortGuard {
     AbortGuard(abort)
 }
 
+fn error_message(err: &ClientError) -> String {
+    let msg = err.message();
+    if msg.trim().is_empty() {
+        format!("{err:?}")
+    } else {
+        msg
+    }
+}
+
 impl Client {
     pub fn sync_state(&self) -> watch::Receiver<BundleSyncState> {
         self.inner.sync_state.subscribe()
@@ -169,13 +178,13 @@ impl Client {
         let _ = self
             .inner
             .sync_state
-            .send(BundleSyncState::FetchingManifest);
+            .send_replace(BundleSyncState::FetchingManifest);
         let manifest = match self.bundle_channel().client_manifest().await {
             Ok(manifest) => manifest,
             Err(err) => {
                 let err = ClientError::from(err);
                 let _ = self.inner.sync_state.send_replace(BundleSyncState::Error {
-                    message: err.to_string(),
+                    message: error_message(&err),
                 });
                 return Err(err);
             }
@@ -186,7 +195,7 @@ impl Client {
             .await
         {
             let _ = self.inner.sync_state.send_replace(BundleSyncState::Error {
-                message: err.to_string(),
+                message: error_message(&err),
             });
             return Err(err);
         }
@@ -197,7 +206,7 @@ impl Client {
             Ok(flags) => flags,
             Err(err) => {
                 let _ = self.inner.sync_state.send_replace(BundleSyncState::Error {
-                    message: err.to_string(),
+                    message: error_message(&err),
                 });
                 return Err(err);
             }
@@ -223,7 +232,7 @@ impl Client {
             if let Err(err) = bindings::init(self.bus(), self.inner.url.clone()).await {
                 let _ = self.inner.engine_ready.send_replace(false);
                 let _ = self.inner.sync_state.send_replace(BundleSyncState::Error {
-                    message: err.to_string(),
+                    message: error_message(&err),
                 });
                 return Err(err);
             }
