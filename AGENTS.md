@@ -26,7 +26,7 @@
 2. **追通道（How does it travel?）**：它走的是 `Conversation` 文档、`agent-events` WebSocket 还是内存 Channel？
 3. **追消费（Who reads/subscribes?）**：谁订阅了这个变化？
    - **警惕自激/重放风暴**：不要把状态回写动作再触发成新的 `AgentEvent` 广播，否则订阅端会无限循环。
-4. **追上下游展示（How is it viewed?）**：`crates/ride-std/ride-std-client/src/view/row.rs` 的 `row` 是如何把记录转换成 `PromptView` / `ChatPart` 的？TUI（`ride-ratatui`）和 GUI（`ride-flutter`）是否都只经各自的引擎客户端（`engine::view`）读这些类型？
+4. **追上下游展示（How is it viewed?）**：`crates/ride-std/ride-std-client/src/view/row.rs` 的 `row` 是如何把记录转换成 `PromptView` / `ChatPart` 的？TUI（`ride-ratatui`）和 GUI（`ride-tauri`）是否都只经各自的引擎客户端（`ride-client`）读这些类型？
 
 ### Step 3：减法优先编码（Subtraction Over Addition）
 写代码前先问自己：**“能不能通过删除冗余代码、合并状态、复用现有函数解决这个问题？”**
@@ -42,22 +42,22 @@
 - **随修随交（Commit in worktree）**：在 `.worktrees/<task>` 分支上，解决一个问题就提交一个原子 commit，不要攒成大杂烩。
 - **Commit Message 规范**：使用**全小写、英文祈使句**，一句话说明用户可见的变化或代码简化的事实（例如：`fold waiting state into conversation doc`、`lazily decode and render chat rows by viewport index`）。
 - **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，它跑的不是「能不能编译」，而是「这份代码配不配 commit」：
-  1. `cargo clippy --tests -- -D warnings`（native crates）
-  2. 十个 wasm crate 各 `cargo clippy -p <crate> --target wasm32-wasip2 --tests -- -D warnings`
-     （`ride-std-agent` / `ride-std-provider` / `ride-std-workspace` / `ride-std-dispatch` / `ride-std-client` / `ride-std-persist` / `ride-std-subagents` / `ride-std-persona` / `ride-std-sources` 等）
-  3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 `crates/ride-std/ride-std-*/src`）
+  1. `cargo clippy --tests -- -D warnings`（native crates，含 `ride-tauri`）
+  2. 十一个 wasm crate 各 `cargo clippy -p <crate> --target wasm32-wasip2 --tests -- -D warnings`
+     （`ride-std-agent` / `ride-std-instructions` / `ride-std-provider` / `ride-std-workspace` / `ride-std-client` / `ride-std-dispatch` / `ride-std-persist` / `ride-std-subagents` / `ride-std-persona` / `ride-std-sources` / `ride-std-time`）
+  3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust 与 `crates/ride-tauri/ui` TypeScript/TSX）
   4. 文件生产行数 ≤ 1000（超标存量文件冻结，只准缩）
   5. 每个 `wit/deps/*.wit` 与其唯一源逐字节相同（各模块只 vendor 自己需要的契约，拷贝不许漂移）
-  6. `flutter analyze --fatal-infos --fatal-warnings`
+  6. 前端 TypeScript 类型检查与 Vitest 测试（`pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck && test`）
 
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
   只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。门禁在本仓库实测过**零误拦**（干净树 exit 0，热缓存约 5 秒），所以「它挡了我」不是跳过它的理由，是修代码的理由。
 - **内核不含引擎，bundle 全走磁盘**：仓库里没有 `build.rs`，`ride-kernel` 零内嵌 wasm；它启动时从
-  `<home>/bundles/<name>/code/` 扫描并挂载已启用的 bundle。构建 10 个 `ride-std` wasm 用
-  `cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist -p ride-std-subagents -p ride-std-persona -p ride-std-sources --target wasm32-wasip2`，
-  开发和集成测试用 `RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release` 指向那个输出目录（先把 `crates/ride-std/bundle.json` 拷进去，见 `BUILD.md` §1）；
+  `<home>/bundles/<name>/code/` 扫描并挂载已启用的 bundle。构建 11 个 `ride-std` wasm 用
+  `cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time --target wasm32-wasip2`，并运行 `python3 scripts/package-ride-std.py --stage-only` 同步 `bundle.json` 与扩展模块 UI；
+  开发和集成测试用 `RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release` 指向那个输出目录（见 `BUILD.md` §1）；
   没有这个变量时只加载 home 里安装的 bundle，不回退到 `target/`。
-  发布时先把 `bundle.json` + 10 个 wasm 安装到目标 home 的 `bundles/ride-std/`，再构建原生程序。
+  发布时先把 `bundle.json` + 11 个 wasm + `ui/` 安装到目标 home 的 `bundles/ride-std/`，再构建原生程序。
 - **铁律：严禁擅自合入 `main`！**
   - 完成编码与编译检查后，**只允许把 commit 留在 `.worktrees/<task>` 的 `<task>` 分支上**，然后向用户汇报分支名、commit 哈希和修改摘要，**停下来等待用户 Review**。
   - **绝对禁止**在未收到用户本轮明确指示（如“可以合入 main 了”）的情况下自行移动 `main` 分支！
@@ -90,16 +90,13 @@
 - 要在任何平台上打出一个能跑的二进制或手机包，**先读仓库根目录的 `BUILD.md`**：三段构建顺序（wasm → host → 平台产物）、各平台命令、产物自检都在那里。它不是 `cargo build` 的替代品，是「为什么这么建、怎么证明建对了」的唯一权威说法。
 
 ### 2. 生成文件绝不手改 (Generated files are generated)
-`crates/ride-flutter` 下有两类生成文件，虽然提交在仓库中，但**严禁手动编辑**：
+`crates/ride-tauri` 下的构建产物与部分平台生成目录不手改，由工具链或脚本管理：
 
-| 生成产物 | 唯一源文件 | 生成命令（在 `crates/ride-flutter` 下运行） |
+| 生成产物 | 唯一源文件 | 生成/构建方式 |
 | --- | --- | --- |
-| Rust/Dart 桥接绑定：`rust/src/frb_generated.rs`、`lib/src/rust/` | `crates/ride-flutter/rust/src/api.rs` | `flutter_rust_bridge_codegen generate` |
-| 多语言翻译：`lib/l10n/generated/` | `crates/ride-flutter/lib/l10n/*.arb` | `flutter gen-l10n` |
-
-- 手改生成文件会导致 `funcId` 编号或内容哈希与生成器脱节。
-- **规则**：只改源文件，然后运行上述命令，把生成器写出的改动一并提交。如果只跑生成器就产生了 diff，无条件接受生成器的输出。
-- 在服务器上运行桥接生成器需确保 `flutter` 在 `PATH` 中：`PATH=/home/dev/flutter/bin:$PATH`。
+| Android JNI `.so` / Gradle 构建缓存 / `gen/schemas/` | `crates/ride-tauri/src/`、`tauri.conf.json`、`crates/ride-tauri/gen/android/` | `tauri android build` / `cargo check` 自动生成（`gen/schemas/` 与构建缓存已忽略） |
+| 前端静态包 `crates/ride-tauri/ui/apps/shell/dist/` | `crates/ride-tauri/ui/` | `pnpm --dir crates/ride-tauri/ui --filter @ride/shell build`（不提交到 git） |
+| `crates/ride-tauri/gen/android/` 源码骨架（`MainActivity.kt` 等） | 同目录源码 | 直接维护源码，构建产物与 `.so` 已在 `.gitignore` 中忽略 |
 
 ### 3. 单一事实源与单一通信通道 (One truth, one channel)
 - **会话的所有状态都保存在唯一的一个 `Conversation` 文档中，持久化为唯一的 `snapshot.json` 文件，由服务端单写者通过 `AgentEvent` 投影维护，并通过唯一的一条双工 WebSocket（`/api/agents/{id}/events`）以 `Snapshot` / `Patch` / `Event` 增量同步给客户端副本**：
@@ -109,7 +106,7 @@
   - WebSocket 底层已内置 10 秒心跳（`PING_EVERY`）与 30 秒超时断连（`QUIET_AFTER`）以及自动重连退避。
   - **严禁**添加 HTTP `/ping` 路由、手动 `last_seen` 定时清扫协程（sweeper）或 SSE（`eventsource-stream`）流。
 - **视图语义统一在 wasm 侧 `crates/ride-std/ride-std-client/src/view/row.rs` 计算**：
-  - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_client::view::row::row` 决定，结果以 WIT 记录经各 shell 自己的引擎客户端（`engine::view`）交给两端。TUI（`ride-ratatui`）和 GUI（`ride-flutter`）只负责把 `PromptView` 画出来，**严禁在客户端各自解析工具 JSON 参数去猜视图状态**。
+  - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_client::view::row::row` 决定，结果以 WIT 记录经各 shell 自己的引擎客户端（`ride-client`）交给两端。TUI（`ride-ratatui`）和 GUI（`ride-tauri`）只负责把 `PromptView` 画出来，**严禁在客户端各自解析工具 JSON 参数去猜视图状态**。
 
 ---
 
@@ -138,7 +135,7 @@
 2. **[零死代码检查]**：我的改动是否让原有的某些函数、参数、枚举变体或字段变成了无用代码？我是否已经把它们彻底删掉了（且没有使用 `#[allow(dead_code)]`）？
 3. **[单一机制检查]**：我是否复用了现有的 `Conversation`（`snapshot.json`）和 `agent-events` WebSocket 通道，而没有发明新的旁路状态、新的 Channel 或重复的包装函数？
 4. **[复杂度检查]**：我改动的代码如果运行在每帧绘制或每个流式 token 到达的路径上，它的复杂度是否为 $O(1)$ 或 $O(\text{viewport})$（绝无 `0..total` 全量遍历或全量深拷贝）？
-5. **[编译与 lint 门禁检查]**：我是否在 worktree 中运行了 `cargo fmt && cargo check --tests && cargo clippy --tests`，且输出为 **0 errors, 0 warnings**？`.githooks/pre-commit` 会替我再确认一遍（含 ride-std 的 wasm 目标、重复代码、文件行数、Dart），过不了就说明有东西该修。
+5. **[编译与 lint 门禁检查]**：我是否在 worktree 中运行了 `cargo fmt && cargo check --tests && cargo clippy --tests`，且输出为 **0 errors, 0 warnings**？`.githooks/pre-commit` 会替我再确认一遍（含 ride-std 的 wasm 目标、重复代码、文件行数、TypeScript/Vitest 前端门禁），过不了就说明有东西该修。
 
 ### 反劣化规则从哪来
 

@@ -53,7 +53,7 @@ impl ModelSelector {
 
 ## 聊天列表（`chat::HistoryList`）的性能铁律
 
-`HistoryList` 与 Flutter 端一样，使用**按 `index` 视口按需加载 + 有状态槽位（`PlaceSlot`）**：
+`HistoryList` 与 GUI（`ride-tauri`）一样，使用**按 `index` 视口按需加载 + 有状态槽位（`PlaceSlot`）**：
 
 1. **严禁全量遍历 `0..total`**：
    - 会话可能有数千条记录。`rebuild_viewport` 只能从末尾（贴底跟随模式）或当前滚动锚点 `anchor_row` 出发，按 `index` 按需解码和渲染填满当前视口高度（`viewport_height`）所需的行。未进入视口的早期 `index` 保持 `None`，绝不提前从 Loro 解码或跑 Markdown。

@@ -2,7 +2,7 @@
 
 这份文档回答三件事：**门禁拦什么、为什么拦这些、它从哪里来**。
 改规则的人（含 agent）先读这里，再改 `Cargo.toml` / `clippy.toml` /
-`.githooks/pre-commit` / `crates/ride-flutter/analysis_options.yaml`。
+`.githooks/pre-commit` / `crates/ride-tauri/ui/apps/shell/tsconfig.json`。
 
 ## 一句话
 
@@ -17,10 +17,10 @@
 |---|---|---|---|
 | 1 | Rust 存量与新增的一切 clippy 违规 | `cargo clippy --tests -- -D warnings` | 打印违规行，拒 commit |
 | 2 | 同上，但目标是 wasm 的十一个模块 | 每个 `cargo clippy -p <crate> --target wasm32-wasip2 --tests -- -D warnings` | 同上 |
-| 3 | 新增的**逐字重复代码**（Rust + Dart） | `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0` | 打印新 clone 的位置，拒 commit |
-| 4 | 超过 1000 生产行的文件 | pre-commit 内的行数检查 + 冻结清单 | 列出超限文件与上限，拒 commit |
+| 3 | 新增的**逐字重复代码**（Rust + TypeScript/TSX） | `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0` | 打印新 clone 的位置，拒 commit |
+| 4 | 超过 1000 生产行的文件（`.rs` / `.ts` / `.tsx`） | pre-commit 内的行数检查 + 冻结清单 | 列出超限文件与上限，拒 commit |
 | 5 | 漂移的 `wit/deps/*.wit` 拷贝 | pre-commit 内对每个拷贝 `cmp` 它的唯一源 | 列出漂移的拷贝与源，拒 commit |
-| 6 | Dart 的 lint | `flutter analyze --fatal-infos --fatal-warnings` | 打印诊断，拒 commit |
+| 6 | 前端 TypeScript 类型与单测 | `pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck && test` | 打印错误，拒 commit |
 
 第 2 道覆盖的是**十一个** wasm crate，不是一个：`ride-std-agent`、
 `ride-std-instructions`、`ride-std-provider`、`ride-std-workspace`、`ride-std-client`、
@@ -53,7 +53,7 @@
 - 契约与 world 分文件，是为了消费方 vendor 契约时不被 owner 的 world 拖进
   自己不用的 wasi：instructions 与扩展模块需要 `workspace.wit` 的 `ext`
   接口，不需要 workspace 自己 world 里的 `wasi:clocks`。
-- host shell（ratatui / flutter）不是 bundle，不拷贝：`path` 指向 client 自己
+- host shell（`ride-ratatui` / `ride-tauri`）不是 bundle，不拷贝：`ride-client` 的 `path` 指向 client 自己
   的 `wit/` 目录，加载的是 client 声明的依赖，一个不多一个不少。
 - 所有 `crates/ride-std/ride-std-*` 都是独立 wasm `cdylib` 模块，不再保留任何
   跨模块共享的原生 rlib（原 `ride-std-core`、`ride-std-conversation` 均已删除）。
@@ -73,8 +73,8 @@
 ## 重复代码扫描覆盖哪些目录（第 3 道）
 
 `crates/ride-kernel/src`、`crates/ride-client/src`、十一个 wasm crate 的 `src`（含 `ride-std-dispatch`、`ride-std-subagents`、`ride-std-persona`、`ride-std-sources`、`ride-std-time`），加上 `crates/ride-ratatui/src`、
-`crates/ride-cli/src`、`crates/ride-flutter/{lib,rust/src}`。
-`ride-std-core` 与 `ride-std-conversation` 均已删除，不再扫描。
+`crates/ride-cli/src`、`crates/ride-tauri/src`、`crates/ride-tauri/ui/{apps/shell,packages/sdk,packages/ui}/src`。
+`ride-std-core`、`ride-std-conversation` 与已下线的 `crates/ride-flutter` 均已删除，不再扫描。
 
 历史上把共享 rlib 补进扫描范围时抓到过一处真实重复，说明「只扫 wasm crate 的 src」在存在共享 rlib 时是漏的：
 
@@ -140,19 +140,9 @@ excessive-nesting-threshold = 8     # 不设这个值 excessive_nesting 根本�
 
 ### 生成文件豁免
 
-`crates/ride-flutter/rust/src/frb_generated.rs` 由 `flutter_rust_bridge`
-生成，手改会被下次生成覆盖。它自己的 `#![allow(..)]` 列表是生成器的，
-所以「每个 allow 都要理由」「每个 unsafe 都要 SAFETY」这两条对它不适用。
-豁免写在**手写的** `lib.rs` 上（不在生成文件里，因为会丢）：
-
-```rust
-#[allow(clippy::undocumented_unsafe_blocks, clippy::allow_attributes_without_reason,
-        reason = "flutter_rust_bridge generates this file; regenerating overwrites edits")]
-mod frb_generated;
-```
-
 `std_bindings.rs` / `wit_bindgen::generate!` 的产物由宏展开在 `OUT_DIR`，
-源码里没有可 lint 的展开体，不需要额外豁免。
+源码里没有可 lint 的展开体，不需要额外豁免。`crates/ride-tauri/gen/schemas/`
+与前端 `dist/` 不入版本库，由 `.gitignore` 忽略。
 
 ## 重复代码：为什么是 jscpd + baseline，不是自己写
 
@@ -160,7 +150,7 @@ mod frb_generated;
 - `cargo-duplicates`：查**依赖**重复，不是代码重复。排除。
 - `rust-code-analysis`（Mozilla）：给复杂度指标，无跨文件重复检测。排除。
 - `pmd-cpd`：不支持 Rust/Dart。排除。
-- **`jscpd`**：token-based、原生支持 rust + dart、单遍全树 **0.15 秒**。选它。
+- **`jscpd`**：token-based、原生支持 rust + typescript + tsx、单遍全树 **~0.1 秒**。选它。
 
 ### baseline 而不是「重复率上限」
 
@@ -218,17 +208,17 @@ EOF」这个前提已经不成立，结论却仍然成立，因为前提本身�
 - 修掉一处重复后，规范做法是**降低**基线（重跑 `--update-baseline`，count 变少）
   或什么都不做——旧指纹留着不会误报，只是账上有条死记录。
 
-**引擎客户端已收拢到共享 crate。** 原先 `crates/ride-ratatui/src/engine/` 和 `crates/ride-flutter/rust/src/engine/` 的重复客户端宿主绑定已提取到 `crates/ride-client`，两壳直接 `pub use ride_client as engine;`。
+**引擎客户端已收拢到共享 crate。** 原先在各端各自复制的客户端宿主绑定已提取到 `crates/ride-client`，TUI（`ride-ratatui`）与 GUI（`ride-tauri`）均直接依赖 `ride_client`。
 
 **独立 wasm 模块之间的协议边界有两份（`workspace` ↔ `persist` ↔ `client` / `agent`）。** 共用的 `ride-std-conversation` rlib 取消之后，每个 `ride-std-*` crate 都是零内部 Rust 依赖的独立 wasm 模块：`ride-std-persist` 持有 Loro 文档与 schema，`ride-std-workspace`（`src/doc/`）持有服务端会话读写与状态机，`ride-std-client`（`src/protocol/`）只保留客户端请求/回复镜像与 wire 类型，`ride-std-agent`（`src/types_ext.rs`）只保留 turn 所需的最小 WIT 辅助。它们通过同一份 Loro 文档 schema、同一套 RPC/HTTP wire DTO 与同一份 `ride:std-provider/types` WIT 记录协作，天然存在协议/wire 边界拼写重复（`PromptRecord` / `Record` 字段、`Status` / `InboxEntry`、`config` / `time_at` 文档读取、`RideConfig` / `Provider` / `Model`、`Effort` / `ApiType` 名称映射、RPC/Frame wire 编解码）。这是取消共享 rlib 后的有意重复，已接受进基线；`ride-std-client/src/client/` 内部自己的重复**不**接受，必须复用一个函数。
 
-`ride-std-persist` 抽出时，`.jscpd-baseline.json` 一并刷新：`ride-std-client` 的 `PromptRecord`、`InboxEntry`、`Prompt` / `Notice` / `Compaction` 与 `Status` 的 serde 形状，现在与 `ride-std-persist/src/types.rs` 的 `Record` / `InboxEntry` / `Prompt` / `Status` 逐字相同——镜像一份 JSON 契约是跨 wasm 模块边界的必然代价，不是可以在 crate 内复用的东西。同一次刷新删掉了 `ride-std-client/src/client/doc.rs`、`replica.rs` 删除后留下的 5 个过期指纹，新增 11 个（`protocol/persist.rs` ↔ `types.rs`、`client/media.rs` ↔ `doc/media.rs` 等镜像对），指纹数 32 → 38。**同一次核对已确认 `crates/ride-std/ride-std-client/src` 单独跑 jscpd 是 0 clone**：client 内部的重复没有一条进基线。
+移除 `crates/ride-flutter` 并切到 `rust,typescript,tsx` 扫描时，`.jscpd-baseline.json` 同步移除了 21 条已废弃条目，同时收齐了 `main` 上既有独立 wasm 模块与 `ride-client` 测试夹具的 8 条边界指纹（`crates/ride-tauri` 自身 Rust 与 TypeScript/TSX 均保持 **0 clone**）。
 
 刷新命令（目录清单必须与 `.githooks/pre-commit` 里的一致，否则基线与门禁各说各话）：
 
 ```sh
-jscpd --min-tokens 100 --format rust,dart \
-  --ignore '**/frb_generated.rs,**/l10n/generated/**,**/lib/src/rust/**,**/build/**,**/.dart_tool/**,**/ephemeral/**,**/rust_builder/**' \
+jscpd --min-tokens 100 --format rust,typescript,tsx \
+  --ignore '**/__tests__/**,**/dist/**,**/node_modules/**,**/target/**,**/gen/**' \
   --baseline .jscpd-baseline.json --update-baseline \
   crates/ride-kernel/src crates/ride-client/src \
   crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
@@ -237,8 +227,10 @@ jscpd --min-tokens 100 --format rust,dart \
   crates/ride-std/ride-std-client/src crates/ride-std/ride-std-persist/src \
   crates/ride-std/ride-std-subagents/src crates/ride-std/ride-std-persona/src \
   crates/ride-std/ride-std-sources/src crates/ride-std/ride-std-time/src \
-  crates/ride-ratatui/src crates/ride-cli/src crates/ride-flutter/lib \
-  crates/ride-flutter/rust/src
+  crates/ride-ratatui/src crates/ride-cli/src crates/ride-tauri/src \
+  crates/ride-tauri/ui/apps/shell/src \
+  crates/ride-tauri/ui/packages/sdk/src \
+  crates/ride-tauri/ui/packages/ui/src
 ```
 
 参数 `--min-tokens 100` 的由来：低于 100 token 的「重复」大量是
@@ -247,15 +239,15 @@ jscpd --min-tokens 100 --format rust,dart \
 
 ## 大文件：阈值与存量处理
 
-**阈值 = 1000 生产行/文件**（Rust 与 Dart 同）。
+**阈值 = 1000 生产行/文件**（Rust 与 TypeScript/TSX 同）。
 
 关键：**只算生产行**。一个 Rust 文件的生产行截至第一个 `#[cfg(test)]`
-（那行之前的一行不算）；Dart 的测试本来就在 `test/` 目录，天然分开。
+（那行之前的一行不算）；前端的测试放在 `__tests__/` 目录，天然分开。
 **测试写得多是资产，不是毒害**——按总行数设限会把「测试写得好」误判成
 「文件太大」，与这个门禁的目的相反。`wasm.rs` 4232 总行里有 1039 行是测试，
 按总行数会误伤。
 
-超标文件（当前 3 个）进 `.githooks/pre-commit` 的 `frozen` 清单，冻结在
+超标文件（当前 1 个）进 `.githooks/pre-commit` 的 `frozen` 清单，冻结在
 **当前**生产行数 + `slack=25`：可以缩、可以做小改动，但**一个功能不许落进来**。
 清单一目了然，也是**待拆分债务台账**：拆开一个就把它的数字降下来，
 拆到 1000 以下就删掉这一行。
@@ -270,8 +262,6 @@ jscpd --min-tokens 100 --format rust,dart \
 | 文件 | 生产行数 | 说明 |
 |---|---|---|
 | `crates/ride-ratatui/src/app.rs` | 1341 | TUI 事件循环与状态机 |
-| `crates/ride-flutter/rust/src/api.rs` | 1145 | FFI 桥接的全部导出（接口面，拆分会打散 funcId）；e18b4dbf 重新生成绑定后账本据实更新，不是放松 |
-| `crates/ride-flutter/lib/settings/settings_page.dart` | 1025 | 设置页 |
 
 其余全部 ≤ 1000。新文件一落地超 1000 直接拦。
 `crates/ride-std/ride-std-workspace/src/doc/conversation/` 与 `crates/ride-std/ride-std-client/src/client/doc.rs` 均 <1000，不在名单里。
@@ -279,30 +269,12 @@ jscpd --min-tokens 100 --format rust,dart \
 `slack=25` 的理由：真实的小改动（补一段 SAFETY 注释、修一行逻辑）会让行数
 动几下，零容忍会把正当提交也拦下；25 行足够小改，不足以塞进一个功能或一层抽象。
 
-## Dart：启用了哪些规则
+## 前端 TypeScript 与 Vitest 门禁（第 6 道）
 
-`crates/ride-flutter/analysis_options.yaml`，基础是 `flutter_lints`。在它之上
-按**实测**挑的规则（每条都先在树上跑，把引发的 issue 修干净才留下）：
-
-- 结构：`always_declare_return_types`、`directives_ordering`、
-  `prefer_const_*`、`prefer_final_*`、`prefer_single_quotes`、
-  `sort_constructors_first`、`use_super_parameters`、`type_annotate_public_apis`、
-  `require_trailing_commas`
-- 资源生命周期：`cancel_subscriptions`、`close_sinks`、`unawaited_futures`
-- 静态可见的正确性陷阱：`avoid_empty_else`、`avoid_shadowing_type_parameters`、
-  `test_types_in_equals`、`throw_in_finally`、`collection_methods_unrelated_type`、
-  `literal_only_boolean_expressions`、`no_adjacent_strings_in_list`、
-  `unnecessary_statements`、`only_throw_errors`
-- 难读/难复用的形状：`avoid_dynamic_calls`、`avoid_positional_boolean_parameters`、
-  `avoid_redundant_argument_values`、`unnecessary_lambdas`、
-  `unnecessary_parenthesis`、`prefer_int_literals`、`avoid_print`
-
-`avoid_positional_boolean_parameters` 特别值得一提：`setChatAtEnd(true)` 这种
-调用点读不出含义，规则强制改成 `setChatAtEnd(atEnd: true)`。
-
-Dart 没有与 Rust `too_many_lines` 对等的成熟 lint（`cyclomatic_complexity`
-在当前 SDK 已不识别，实测报 `undefined_lint`），所以 Dart 侧的「大」由第 4 道
-门禁的文件行数兜底，函数级不做要求。
+`crates/ride-tauri/ui` 下所有 workspace 包均启用 TypeScript 严格模式（`strict: true`），
+由 `pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck` 校验跨包类型契约，
+再运行 `pnpm --dir crates/ride-tauri/ui --filter @ride/shell test`（Vitest + Testing Library）
+验证壳层布局、虚拟列表、Microfrontend SDK 能力网关与移动端适配逻辑。
 
 ## 存量：从 54 处到 0
 
@@ -451,17 +423,17 @@ for c in ride-std-agent ride-std-instructions ride-std-provider ride-std-workspa
          ride-std-persona ride-std-sources ride-std-time; do
   cargo clippy -p "$c" --target wasm32-wasip2 --tests -- -D warnings
 done
-jscpd --min-tokens 100 --format rust,dart --baseline .jscpd-baseline.json \
-      --fail-on-new-clones 0 crates/ride-kernel/src crates/ride-std/ride-std-*/src crates/ride-ratatui/src crates/ride-cli/src crates/ride-flutter/lib crates/ride-flutter/rust/src
-(cd crates/ride-flutter && flutter analyze --fatal-infos --fatal-warnings)
+jscpd --min-tokens 100 --format rust,typescript,tsx --baseline .jscpd-baseline.json \
+      --fail-on-new-clones 0 crates/ride-kernel/src crates/ride-client/src crates/ride-std/ride-std-*/src crates/ride-ratatui/src crates/ride-cli/src crates/ride-tauri/src crates/ride-tauri/ui/apps/shell/src crates/ride-tauri/ui/packages/sdk/src crates/ride-tauri/ui/packages/ui/src
+pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck
+pnpm --dir crates/ride-tauri/ui --filter @ride/shell test
 
 # 格式化（门禁不查，但提交前顺手跑）
 cargo fmt
 ```
 
 依赖：`cargo`（clippy 随 rustup 安装）、`jscpd`（`npm install -g jscpd`，
-缺失时该道跳过并提示，其余照常）、`flutter`（默认 `$HOME/flutter/bin/flutter`，
-可用 `FLUTTER_BIN` 覆盖）。
+缺失时该道跳过并提示，其余照常）、`pnpm` + Node.js（运行 `crates/ride-tauri/ui` 的 `typecheck` 与 `test`）。
 
 `ride-kernel` 没有 `build.rs`（仓库里哪个 crate 都没有），运行时零内嵌 wasm：它从 `<home>/bundles/<name>/code/`
 扫描并挂载已启用的 bundle，所以 `cargo check -p ride-kernel --tests` 不依赖任何 wasm
