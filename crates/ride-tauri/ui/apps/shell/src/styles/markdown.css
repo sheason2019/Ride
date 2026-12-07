@@ -1,0 +1,200 @@
+/* Ride Markdown Prose & Streamdown/Shiki/KaTeX Styling */
+.ride-markdown-prose {
+  font-size: var(--md-sys-typescale-body-large-size);
+  line-height: 1.5;
+  letter-spacing: 0;
+  color: var(--foreground);
+  user-select: text;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.ride-markdown-prose > :first-child {
+  margin-top: 0;
+}
+.ride-markdown-prose > :last-child {
+  margin-bottom: 0;
+}
+
+.ride-markdown-prose p {
+  margin-block: 0.75em;
+}
+
+/* Headings (strict 500/700 weights, never 600) */
+.ride-markdown-prose h1,
+.ride-markdown-prose h2,
+.ride-markdown-prose h3,
+.ride-markdown-prose h4 {
+  color: var(--foreground);
+  font-weight: 700;
+  letter-spacing: 0;
+  line-height: 1.35;
+  margin-top: 1.35em;
+  margin-bottom: 0.55em;
+}
+.ride-markdown-prose h1 { font-size: 1.375rem; }
+.ride-markdown-prose h2 {
+  font-size: 1.1875rem;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--border);
+}
+.ride-markdown-prose h3 { font-size: 1.0625rem; font-weight: 500; }
+.ride-markdown-prose h4 { font-size: 1rem; font-weight: 500; }
+
+/* Lists (restore markers and indentation cleared by Tailwind Preflight) */
+.ride-markdown-prose ul,
+.ride-markdown-prose ol {
+  margin-block: 0.65em;
+  padding-inline-start: 1.5em;
+}
+.ride-markdown-prose ul {
+  list-style-type: disc;
+}
+.ride-markdown-prose ol {
+  list-style-type: decimal;
+}
+.ride-markdown-prose ul ul {
+  list-style-type: circle;
+  margin-block: 0.25em;
+}
+.ride-markdown-prose li {
+  margin-block: 0.3em;
+}
+.ride-markdown-prose li::marker {
+  color: var(--muted-foreground);
+}
+.ride-markdown-prose input[type="checkbox"] {
+  accent-color: var(--primary);
+  margin-inline-end: 0.45em;
+  vertical-align: middle;
+}
+
+/* Blockquote */
+.ride-markdown-prose blockquote {
+  margin-block: 0.9em;
+  margin-inline: 0;
+  padding: 0.5rem 0.9rem;
+  border-inline-start: 3px solid var(--primary);
+  border-radius: 0 10px 10px 0;
+  background-color: var(--muted);
+  color: var(--muted-foreground);
+}
+.ride-markdown-prose blockquote p {
+  margin-block: 0.35em;
+}
+
+/* Tables */
+.ride-markdown-prose table {
+  width: 100%;
+  margin-block: 1em;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  display: block;
+  overflow-x: auto;
+}
+.ride-markdown-prose thead {
+  background-color: var(--muted);
+}
+.ride-markdown-prose th {
+  font-weight: 500;
+  text-align: left;
+  color: var(--foreground);
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+.ride-markdown-prose td {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+.ride-markdown-prose tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* Horizontal rules & links */
+.ride-markdown-prose hr {
+  margin-block: 1.25em;
+  border: none;
+  border-top: 1px solid var(--border);
+}
+.ride-markdown-prose a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: rgb(37 99 235 / 0.35);
+}
+.ride-markdown-prose a:hover {
+  text-decoration-color: var(--primary);
+}
+
+/* Inline code */
+.ride-markdown-prose :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  padding: 0.14em 0.42em;
+  border-radius: 6px;
+  background-color: var(--muted);
+  border: 1px solid var(--border);
+  color: var(--foreground);
+}
+
+/* Streamdown / Shiki code blocks (high-contrast translucent surface, zero backdrop-filter) */
+.ride-markdown-prose [data-streamdown="code-block"] {
+  margin-block: 0.9em;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background-color: var(--ride-code-bg);
+  overflow: hidden;
+}
+.ride-markdown-prose [data-streamdown="code-block-header"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.4rem 0.75rem;
+  font-size: 0.75rem;
+  font-family: var(--font-mono);
+  color: var(--muted-foreground);
+  border-bottom: 1px solid var(--border);
+  background-color: rgb(148 163 184 / 0.08);
+}
+.ride-markdown-prose [data-streamdown="code-block-header"] button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  height: 26px;
+  padding-inline: 0.5rem;
+  border-radius: 7px;
+  color: var(--muted-foreground);
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.ride-markdown-prose [data-streamdown="code-block-header"] button:hover {
+  background-color: var(--accent);
+  color: var(--foreground);
+}
+.ride-markdown-prose pre {
+  margin: 0;
+  padding: 0.85rem 1rem;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.84375rem;
+  line-height: 1.55;
+}
+.ride-markdown-prose pre code {
+  font-family: inherit;
+  background: transparent;
+  padding: 0;
+  border: none;
+}
+
+/* KaTeX math overflow protection */
+.ride-markdown-prose .katex-display {
+  margin-block: 0.9em;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-block: 0.25rem;
+}

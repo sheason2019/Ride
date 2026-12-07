@@ -1,0 +1,84 @@
+/* Ride Glassmorphism Canvas, Fallbacks, Accessibility & L1 Microfrontend Scope */
+
+.ride-ambient-canvas {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: var(--background);
+  background-image:
+    radial-gradient(62% 54% at 14% 8%, var(--ride-ambient-glow-1), transparent 72%),
+    radial-gradient(56% 48% at 88% 92%, var(--ride-ambient-glow-2), transparent 74%);
+}
+
+/* Fallback for webviews without backdrop-filter support */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass-subtle,
+  .glass-surface,
+  .glass-elevated {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background-color: var(--glass-fallback-bg);
+  }
+}
+
+/* Respect macOS / iOS Reduce Transparency */
+@media (prefers-reduced-transparency: reduce) {
+  .glass-subtle,
+  .glass-surface,
+  .glass-elevated {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background-color: var(--glass-fallback-bg);
+    border-color: var(--border);
+  }
+}
+
+/* Respect Reduce Motion */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  [data-sd-animate] {
+    animation: none !important;
+  }
+}
+
+/* Unified styling scope for L1 modules (e.g. ride-std-persona/ui/entry.js) */
+.ride-l1-module-host {
+  user-select: text;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+}
+
+.ride-l1-module-host input,
+.ride-l1-module-host textarea {
+  border-radius: 10px !important;
+  border: 1px solid var(--border) !important;
+  background: var(--input) !important;
+  color: var(--foreground) !important;
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.ride-l1-module-host input:focus,
+.ride-l1-module-host textarea:focus {
+  outline: none;
+  border-color: var(--primary) !important;
+  box-shadow: 0 0 0 3px var(--ring);
+}
+
+.ride-l1-module-host button {
+  font-family: var(--font-sans);
+  transition: opacity 150ms ease, background-color 150ms ease, transform 120ms ease;
+}
+
+.ride-l1-module-host button:active:not(:disabled) {
+  transform: scale(0.98);
+}

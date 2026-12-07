@@ -1,79 +1,60 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
 @import "./tokens.css";
+@import "./glass.css";
+
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
 
 @theme inline {
-  --color-primary: var(--md-sys-color-primary);
-  --color-on-primary: var(--md-sys-color-on-primary);
-  --color-primary-container: var(--md-sys-color-primary-container);
-  --color-on-primary-container: var(--md-sys-color-on-primary-container);
+  --font-sans: var(--font-sans);
+  --font-display: var(--md-ref-typeface-brand);
+  --font-mono: var(--font-mono);
 
-  --color-secondary: var(--md-sys-color-secondary);
-  --color-on-secondary: var(--md-sys-color-on-secondary);
-  --color-secondary-container: var(--md-sys-color-secondary-container);
-  --color-on-secondary-container: var(--md-sys-color-on-secondary-container);
+  /* shadcn/ui & streamdown semantic color tokens */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
 
-  --color-tertiary: var(--md-sys-color-tertiary);
-  --color-on-tertiary: var(--md-sys-color-on-tertiary);
-  --color-tertiary-container: var(--md-sys-color-tertiary-container);
-  --color-on-tertiary-container: var(--md-sys-color-on-tertiary-container);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
 
-  --color-error: var(--md-sys-color-error);
-  --color-on-error: var(--md-sys-color-on-error);
-  --color-error-container: var(--md-sys-color-error-container);
-  --color-on-error-container: var(--md-sys-color-on-error-container);
-
+  /* Ride extended semantic & M3 compatibility colors */
+  --color-success: var(--ride-semantic-success);
+  --color-warning: var(--ride-semantic-warning);
+  --color-info: var(--ride-semantic-info);
   --color-surface: var(--md-sys-color-surface);
-  --color-surface-dim: var(--md-sys-color-surface-dim);
-  --color-surface-bright: var(--md-sys-color-surface-bright);
   --color-on-surface: var(--md-sys-color-on-surface);
   --color-on-surface-variant: var(--md-sys-color-on-surface-variant);
-  --color-surface-container-lowest: var(--md-sys-color-surface-container-lowest);
-  --color-surface-container-low: var(--md-sys-color-surface-container-low);
-  --color-surface-container: var(--md-sys-color-surface-container);
-  --color-surface-container-high: var(--md-sys-color-surface-container-high);
-  --color-surface-container-highest: var(--md-sys-color-surface-container-highest);
-
   --color-outline: var(--md-sys-color-outline);
   --color-outline-variant: var(--md-sys-color-outline-variant);
-  --color-inverse-surface: var(--md-sys-color-inverse-surface);
-  --color-inverse-on-surface: var(--md-sys-color-inverse-on-surface);
-  --color-inverse-primary: var(--md-sys-color-inverse-primary);
-  --color-scrim: var(--md-sys-color-scrim);
 
-  --color-success: var(--ride-semantic-success);
-  --color-on-success: var(--ride-semantic-on-success);
-  --color-success-container: var(--ride-semantic-success-container);
-  --color-on-success-container: var(--ride-semantic-on-success-container);
-
-  --color-warning: var(--ride-semantic-warning);
-  --color-on-warning: var(--ride-semantic-on-warning);
-  --color-warning-container: var(--ride-semantic-warning-container);
-  --color-on-warning-container: var(--ride-semantic-on-warning-container);
-
-  --color-info: var(--ride-semantic-info);
-  --color-on-info: var(--ride-semantic-on-info);
-  --color-info-container: var(--ride-semantic-info-container);
-  --color-on-info-container: var(--ride-semantic-on-info-container);
-
-  --radius-none: var(--md-sys-shape-corner-none);
-  --radius-xs: var(--md-sys-shape-corner-extra-small);
-  --radius-sm: var(--md-sys-shape-corner-small);
-  --radius-md: var(--md-sys-shape-corner-medium);
-  --radius-lg: var(--md-sys-shape-corner-large);
-  --radius-lg-inc: var(--md-sys-shape-corner-large-increased);
-  --radius-xl: var(--md-sys-shape-corner-extra-large);
-  --radius-xl-inc: var(--md-sys-shape-corner-extra-large-increased);
-  --radius-2xl: var(--md-sys-shape-corner-extra-extra-large);
-  --radius-full: var(--md-sys-shape-corner-full);
-
-  --shadow-level0: var(--md-sys-elevation-level0);
-  --shadow-level1: var(--md-sys-elevation-level1);
-  --shadow-level2: var(--md-sys-elevation-level2);
-  --shadow-level3: var(--md-sys-elevation-level3);
-  --shadow-level4: var(--md-sys-elevation-level4);
-  --shadow-level5: var(--md-sys-elevation-level5);
-
-  --font-sans: var(--md-ref-typeface-plain);
-  --font-display: var(--md-ref-typeface-brand);
-  --font-mono: var(--md-ref-typeface-mono);
+  /* Radius scale derived from --radius: 0.75rem */
+  --radius-sm: calc(var(--radius) * 0.667);
+  --radius-md: calc(var(--radius) * 0.833);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.333);
+  --radius-2xl: calc(var(--radius) * 2);
 }

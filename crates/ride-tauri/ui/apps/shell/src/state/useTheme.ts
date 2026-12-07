@@ -13,9 +13,20 @@ export function resolveThemeMode(pref: ThemePreference): ResolvedThemeMode {
   return 'light';
 }
 
-export function applyThemeAttribute(pref: ThemePreference) {
+export function applyThemeAttribute(
+  pref: ThemePreference,
+  resolved: ResolvedThemeMode = resolveThemeMode(pref),
+) {
   if (typeof document !== 'undefined') {
     document.documentElement.setAttribute('data-theme', pref);
+    document.documentElement.classList.toggle('dark', resolved === 'dark');
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('ride.theme', pref);
+    }
+  } catch {
+    // ignore storage errors in restricted contexts
   }
 }
 
@@ -23,13 +34,18 @@ export function useTheme(preference: ThemePreference) {
   const [resolved, setResolved] = useState<ResolvedThemeMode>(() => resolveThemeMode(preference));
 
   useEffect(() => {
-    applyThemeAttribute(preference);
-    setResolved(resolveThemeMode(preference));
+    const nextResolved = resolveThemeMode(preference);
+    applyThemeAttribute(preference, nextResolved);
+    setResolved(nextResolved);
     if (preference !== 'system' || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
       return;
     }
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const onChange = () => setResolved(mq.matches ? 'dark' : 'light');
+    const onChange = () => {
+      const next = mq.matches ? 'dark' : 'light';
+      applyThemeAttribute('system', next);
+      setResolved(next);
+    };
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, [preference]);

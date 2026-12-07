@@ -123,6 +123,7 @@ export function L1ModuleHost({ mod, sdk, subPath, loadModule }: L1ModuleHostProp
       <div
         ref={containerRef}
         data-testid={`l1-module-root-${mod.module}`}
+        className="ride-l1-module-host"
         style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}
       />
     </div>

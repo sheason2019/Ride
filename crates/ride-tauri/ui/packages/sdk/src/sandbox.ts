@@ -158,6 +158,7 @@ export function applyThemeTokenSnapshot(snapshot: RideThemeSnapshot, root?: HTML
   const target = root ?? (typeof document !== 'undefined' ? document.documentElement : null);
   if (!target) return;
   target.setAttribute('data-theme', snapshot.mode);
+  target.classList.toggle('dark', snapshot.mode === 'dark');
   for (const [name, value] of Object.entries(snapshot.tokens)) {
     target.style.setProperty(name, value);
   }
