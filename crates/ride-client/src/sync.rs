@@ -12,7 +12,7 @@ use ride_kernel::bundle::{
     safe_relative, sha256_hex,
 };
 use ride_kernel::host::RidePaths;
-use ride_kernel::wasm::{ModuleTarget, ModuleUiManifest, wasm_executor};
+use ride_kernel::wasm::{ModuleTarget, ModuleTuiManifest, ModuleUiManifest, wasm_executor};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use zip::ZipArchive;
@@ -32,6 +32,18 @@ pub struct SyncedUiModule {
     pub ui_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncedTuiModule {
+    pub bundle: String,
+    pub version: String,
+    pub module: String,
+    pub tui: ModuleTuiManifest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tui_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wasm_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -331,6 +343,14 @@ impl Client {
         self.inner.ui_modules.borrow().clone()
     }
 
+    pub fn tui_modules(&self) -> watch::Receiver<Vec<SyncedTuiModule>> {
+        self.inner.tui_modules.clone()
+    }
+
+    pub fn current_tui_modules(&self) -> Vec<SyncedTuiModule> {
+        self.inner.tui_modules.borrow().clone()
+    }
+
     pub fn client_modules(&self) -> watch::Receiver<Vec<SyncedClientModule>> {
         self.inner.client_modules.clone()
     }
@@ -386,10 +406,12 @@ impl Client {
             }
         };
         let synced_ui = collect_synced_ui_modules(&ui_cache_dir, &manifest.modules);
+        let synced_tui = collect_synced_tui_modules(&cache_dir, &manifest.modules);
         let client_module_count = synced_clients.len();
         let ui_module_count = synced_ui.len();
         let _ = self.inner.client_modules_tx.send(synced_clients);
         let _ = self.inner.ui_modules_tx.send(synced_ui);
+        let _ = self.inner.tui_modules_tx.send(synced_tui);
         if any_changed {
             self.reconnect();
         }
@@ -445,6 +467,17 @@ impl Client {
                     ui_sha.to_string(),
                     format!("{} (ui)", entry.manifest.name),
                     entry.ui_size.unwrap_or(0),
+                ));
+            }
+            if let Some(tui_sha) = entry.tui_sha256.as_deref()
+                && seen.insert(tui_sha.to_string())
+                && read_cached_blob(cache_dir, tui_sha).is_none()
+            {
+                missing.push((
+                    BlobKind::Wasm,
+                    tui_sha.to_string(),
+                    format!("{} (tui)", entry.manifest.name),
+                    entry.tui_size.unwrap_or(0),
                 ));
             }
         }
@@ -633,19 +666,50 @@ fn collect_synced_ui_modules(
     out
 }
 
+fn collect_synced_tui_modules(
+    blob_cache_root: &Path,
+    modules: &[ClientBundleModuleEntry],
+) -> Vec<SyncedTuiModule> {
+    let mut out = Vec::new();
+    for entry in modules {
+        let Some(tui) = entry.manifest.tui.as_ref() else {
+            continue;
+        };
+        let wasm_path = entry
+            .tui_sha256
+            .as_deref()
+            .and_then(|sha| blob_path(blob_cache_root, sha))
+            .filter(|path| path.is_file());
+        out.push(SyncedTuiModule {
+            bundle: entry.bundle.clone(),
+            version: entry.version.clone(),
+            module: entry.manifest.name.clone(),
+            tui: tui.clone(),
+            tui_sha256: entry.tui_sha256.clone(),
+            wasm_path,
+        });
+    }
+    out
+}
+
 pub(crate) fn modules_from_override_dir(
     dir: &Path,
     paths: &RidePaths,
     bus: &ride_kernel::Bus,
-) -> (Vec<SyncedClientModule>, Vec<SyncedUiModule>) {
+) -> (
+    Vec<SyncedClientModule>,
+    Vec<SyncedUiModule>,
+    Vec<SyncedTuiModule>,
+) {
     let Ok(raw) = std::fs::read_to_string(dir.join("bundle.json")) else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new());
     };
     let Ok(manifest) = ride_kernel::wasm::BundleManifest::parse(&raw) else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new());
     };
     let mut clients = Vec::new();
     let mut uis = Vec::new();
+    let mut tuis = Vec::new();
     for module in manifest.modules {
         let mut capabilities = module.capabilities.clone();
         if let Some(ui) = module.ui.as_ref() {
@@ -675,12 +739,29 @@ pub(crate) fn modules_from_override_dir(
             uis.push(SyncedUiModule {
                 bundle: manifest.name.clone(),
                 version: manifest.version.clone(),
-                module: module.name,
+                module: module.name.clone(),
                 ui,
                 ui_sha256: None,
                 cache_dir: assets_dir.is_dir().then_some(assets_dir),
             });
         }
+        if let Some(tui) = module.tui {
+            let wasm_file = dir.join(tui.normalized_wasm());
+            let (tui_sha256, wasm_path) = if wasm_file.is_file() {
+                let sha = std::fs::read(&wasm_file).ok().map(|b| sha256_hex(&b));
+                (sha, Some(wasm_file))
+            } else {
+                (None, None)
+            };
+            tuis.push(SyncedTuiModule {
+                bundle: manifest.name.clone(),
+                version: manifest.version.clone(),
+                module: module.name,
+                tui,
+                tui_sha256,
+                wasm_path,
+            });
+        }
     }
-    (clients, uis)
+    (clients, uis, tuis)
 }

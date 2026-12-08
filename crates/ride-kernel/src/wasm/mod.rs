@@ -144,8 +144,9 @@ pub use bus::{Bus, Orchestrator, Placement};
 pub(crate) use manifest::validate_module_patterns;
 pub use manifest::{
     BundleContext, BundleManifest, BundlePermissions, DangerousPermission, ModuleManifest,
-    ModulePhase, ModuleTarget, ModuleUiManifest, ModuleUiMode, ModuleUiPlacement, ModuleUiRoute,
-    ModuleUiSlot, ModuleUiTrust, wit_interface_matches,
+    ModulePhase, ModuleTarget, ModuleTuiCommand, ModuleTuiManifest, ModuleTuiPresentation,
+    ModuleTuiRoute, ModuleUiManifest, ModuleUiMode, ModuleUiPlacement, ModuleUiRoute, ModuleUiSlot,
+    ModuleUiTrust, wit_interface_matches,
 };
 pub(crate) use network::NetworkHub;
 pub use network::{

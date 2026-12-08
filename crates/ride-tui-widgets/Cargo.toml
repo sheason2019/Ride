@@ -1,0 +1,15 @@
+[package]
+name = "ride-tui-widgets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Shared pure-Rust Ratatui widgets, markdown renderer, editor, and text utilities for native hosts and wasm32-wasip2."
+
+[dependencies]
+pulldown-cmark = { version = "0.13", default-features = false }
+ratatui = { version = "0.30", default-features = false, features = ["std", "layout-cache"] }
+unicode-width = "0.2"
+
+[lints]
+workspace = true

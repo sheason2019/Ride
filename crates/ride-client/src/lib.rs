@@ -3,6 +3,7 @@
 //! client WASM sandboxes, and scoped inter-module HTTP/RPC/stream dispatch.
 
 mod runtime;
+pub mod storage;
 mod sync;
 
 pub use ride_kernel::KernelError;
@@ -13,8 +14,9 @@ pub use ride_kernel::module_channel::{
 };
 pub use runtime::{
     CLIENT_FLUSH_CHANNEL, ClientModuleRuntime, MountedClientModule, authorize_module_call,
+    authorize_module_call_with_tui,
 };
-pub use sync::{BundleSyncState, SyncedClientModule, SyncedUiModule};
+pub use sync::{BundleSyncState, SyncedClientModule, SyncedTuiModule, SyncedUiModule};
 
 use ride_kernel::auth::ClientCredential;
 use ride_kernel::bundle::channel::BundleChannel;
@@ -96,6 +98,8 @@ pub(crate) struct ClientInner {
     pub(crate) client_modules_tx: watch::Sender<Vec<SyncedClientModule>>,
     pub(crate) ui_modules: watch::Receiver<Vec<SyncedUiModule>>,
     pub(crate) ui_modules_tx: watch::Sender<Vec<SyncedUiModule>>,
+    pub(crate) tui_modules: watch::Receiver<Vec<SyncedTuiModule>>,
+    pub(crate) tui_modules_tx: watch::Sender<Vec<SyncedTuiModule>>,
     pub(crate) sync_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) _sync_abort: Option<AbortGuard>,
 }
@@ -145,15 +149,16 @@ impl Client {
             .expect("client orchestrator boots")
         };
         let bus = orchestrator.bus();
-        let (initial_clients, initial_uis, initial_conn, initial_sync) =
+        let (initial_clients, initial_uis, initial_tuis, initial_conn, initial_sync) =
             if let Some(dir) = override_dir.as_deref() {
-                let (clients, uis) = sync::modules_from_override_dir(dir, &paths, &bus);
+                let (clients, uis, tuis) = sync::modules_from_override_dir(dir, &paths, &bus);
                 let client_count = clients.len();
                 let ui_count = uis.len();
                 let module_count = bus.mounted_modules().len().max(client_count);
                 (
                     clients,
                     uis,
+                    tuis,
                     ConnectionState::Connected {
                         module_count,
                         client_module_count: client_count,
@@ -169,6 +174,7 @@ impl Client {
                 (
                     Vec::new(),
                     Vec::new(),
+                    Vec::new(),
                     ConnectionState::Connecting,
                     BundleSyncState::Connecting,
                 )
@@ -177,6 +183,7 @@ impl Client {
         let (sync_state, _) = watch::channel(initial_sync);
         let (client_modules_tx, client_modules) = watch::channel(initial_clients);
         let (ui_modules_tx, ui_modules) = watch::channel(initial_uis);
+        let (tui_modules_tx, tui_modules) = watch::channel(initial_tuis);
         let inner = Arc::new_cyclic(|weak| {
             let sync_abort = (!override_mode).then(|| sync::spawn_sync_loop(weak.clone()));
             ClientInner {
@@ -193,6 +200,8 @@ impl Client {
                 client_modules_tx,
                 ui_modules,
                 ui_modules_tx,
+                tui_modules,
+                tui_modules_tx,
                 sync_lock: Arc::new(tokio::sync::Mutex::new(())),
                 _sync_abort: sync_abort,
             }
@@ -298,11 +307,12 @@ impl Client {
         target: &ModuleAddress,
         request: ScopedHttpRequest,
     ) -> Result<ScopedHttpReply, KernelError> {
-        authorize_module_call(
+        authorize_module_call_with_tui(
             caller,
             target,
             "ext_http",
             &self.current_ui_modules(),
+            &self.current_tui_modules(),
             &self.current_client_modules(),
         )?;
         self.module_dispatch_channel()
@@ -318,11 +328,12 @@ impl Client {
         channel: &str,
         request: Value,
     ) -> Result<Value, KernelError> {
-        authorize_module_call(
+        authorize_module_call_with_tui(
             caller,
             target,
             "module_rpc",
             &self.current_ui_modules(),
+            &self.current_tui_modules(),
             &self.current_client_modules(),
         )?;
         self.module_dispatch_channel()
@@ -339,11 +350,12 @@ impl Client {
         channel: &str,
         filter: Option<Value>,
     ) -> Result<ModuleStreamSubscription, KernelError> {
-        authorize_module_call(
+        authorize_module_call_with_tui(
             caller,
             target,
             "module_stream",
             &self.current_ui_modules(),
+            &self.current_tui_modules(),
             &self.current_client_modules(),
         )?;
         self.module_dispatch_channel()
@@ -981,6 +993,90 @@ mod tests {
         assert_eq!(event.channel, "updates");
         assert_eq!(event.payload["identity"], "daemon-notes-id");
         sub.unsubscribe().await;
+
+        drop(client);
+        drop(env);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn thin_client_syncs_tui_wasm_from_daemon_into_blob_cache() {
+        if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
+            return;
+        }
+        let tui_wasm = b"\x00asm\x01\x00\x00\x00tui-view-blob";
+        let expected_sha = ride_kernel::bundle::sha256_hex(tui_wasm);
+        let env = seed_and_serve_bundle(
+            "tui-sync",
+            serde_json::json!({
+                "name": "tui-only-bundle",
+                "version": "0.1.0",
+                "protocol": "0.1.0",
+                "modules": [{
+                    "name": "tui-view-mod",
+                    "version": "0.1.0",
+                    "target": "kernel",
+                    "phase": "extension",
+                    "tui": {
+                        "wasm": "tui/view.wasm",
+                        "routes": [{
+                            "path": "/view",
+                            "label": "View",
+                            "is_default": true
+                        }],
+                        "commands": [{
+                            "id": "view.open",
+                            "label": "Open View",
+                            "route_path": "/view"
+                        }],
+                        "shared_context_topics": ["demo.topic"],
+                        "capabilities": ["storage:self"]
+                    }
+                }]
+            }),
+            &[("tui/view.wasm", tui_wasm)],
+            &[],
+        )
+        .await;
+
+        let client = Client::with_files(
+            env.client_paths.clone(),
+            format!("http://127.0.0.1:{}", env.hosted.port),
+        );
+        let mut rx = client.tui_modules();
+        let sync_state = client.sync_bundles().await.expect("sync returns ok");
+        assert_eq!(
+            sync_state,
+            BundleSyncState::Ready {
+                module_count: 1,
+                client_module_count: 0,
+                ui_module_count: 0,
+            }
+        );
+
+        let tuis = rx.borrow_and_update().clone();
+        assert_eq!(tuis.len(), 1);
+        assert_eq!(tuis[0].bundle, "tui-only-bundle");
+        assert_eq!(tuis[0].module, "tui-view-mod");
+        assert_eq!(tuis[0].tui_sha256.as_deref(), Some(expected_sha.as_str()));
+        let expected_blob = env
+            .client_paths
+            .client_blob_cache()
+            .join(format!("{expected_sha}.wasm"));
+        assert_eq!(tuis[0].wasm_path.as_ref(), Some(&expected_blob));
+        assert_eq!(std::fs::read(&expected_blob).unwrap(), tui_wasm);
+
+        // Also verify override dir helper resolves local tui.wasm cleanly.
+        let (_, _, override_tuis) =
+            sync::modules_from_override_dir(&env.seed_src, &env.client_paths, client.bus());
+        assert_eq!(override_tuis.len(), 1);
+        assert_eq!(
+            override_tuis[0].tui_sha256.as_deref(),
+            Some(expected_sha.as_str())
+        );
+        assert_eq!(
+            override_tuis[0].wasm_path,
+            Some(env.seed_src.join("tui/view.wasm"))
+        );
 
         drop(client);
         drop(env);

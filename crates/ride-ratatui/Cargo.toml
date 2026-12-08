@@ -8,8 +8,8 @@ license.workspace = true
 [dependencies]
 ride-kernel = { path = "../ride-kernel" }
 ride-std-client-adapter = { path = "../ride-std-client-adapter" }
+ride-tui-widgets = { path = "../ride-tui-widgets" }
 async-stream = "0.3"
-pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

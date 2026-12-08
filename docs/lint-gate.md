@@ -16,18 +16,17 @@
 | # | 拦什么 | 用什么 | 失败时 |
 |---|---|---|---|
 | 1 | Rust 存量与新增的一切 clippy 违规 | `cargo clippy --tests -- -D warnings` | 打印违规行，拒 commit |
-| 2 | 同上，但目标是 wasm 的十一个模块 | 每个 `cargo clippy -p <crate> --target wasm32-wasip2 --tests -- -D warnings` | 同上 |
+| 2 | 同上，但目标是 wasm 的十一个 `ride-std` 模块与 `ride-tui-widgets` / `ride-tui-sdk` | 每个 `cargo clippy -p <crate> --target wasm32-wasip2 --tests -- -D warnings` | 同上 |
 | 3 | 新增的**逐字重复代码**（Rust + TypeScript/TSX） | `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0` | 打印新 clone 的位置，拒 commit |
 | 4 | 超过 1000 生产行的文件（`.rs` / `.ts` / `.tsx`） | pre-commit 内的行数检查 + 冻结清单 | 列出超限文件与上限，拒 commit |
 | 5 | 漂移的 `wit/deps/*.wit` 拷贝 | pre-commit 内对每个拷贝 `cmp` 它的唯一源 | 列出漂移的拷贝与源，拒 commit |
 | 6 | 前端 TypeScript 类型与单测 | `pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck && test` | 打印错误，拒 commit |
 
-第 2 道覆盖的是**十一个** wasm crate，不是一个：`ride-std-agent`、
+第 2 道覆盖**十三个**目标 `wasm32-wasip2` 的 crate：十一个 `ride-std` 模块（`ride-std-agent`、
 `ride-std-instructions`、`ride-std-provider`、`ride-std-workspace`、`ride-std-client`、
-`ride-std-dispatch`、`ride-std-persist`、`ride-std-subagents`、`ride-std-persona`、`ride-std-sources`、`ride-std-time`。
-全部十一个 crate 均由 `crates/ride-std/bundle.json` 声明为十三个模块（派发与持久化的 server 与 client 各自是两个独立模块，共用一个 wasm）。
-它们都被 `default-members` 排除（只对 wasm32-wasip2 编译），所以 workspace 级的
-`cargo clippy` 看不到它们。
+`ride-std-dispatch`、`ride-std-persist`、`ride-std-subagents`、`ride-std-persona`、`ride-std-sources`、`ride-std-time`），加上共享无 TTY TUI 组件库 `ride-tui-widgets` 与 WASM TUI Guest SDK `ride-tui-sdk`。
+全部十一个 `ride-std` crate 均由 `crates/ride-std/bundle.json` 声明为十三个模块（派发与持久化的 server 与 client 各自是两个独立模块，共用一个 wasm）。
+`ride-std-*` 被 `default-members` 排除（只对 `wasm32-wasip2` 编译），而 `ride-tui-widgets` 与 `ride-tui-sdk` 同时参与 native（`default-members`）与 `wasm32-wasip2` 检查，确保纯逻辑与 `wit_guest` wasm 导出双目标均无警告。
 
 只读文档、脚本的提交可以 `git commit --no-verify`。代码改动不许跳过。
 
@@ -47,7 +46,7 @@
   `path: "wit"` 一个条目，依赖清单就是这个目录本身。
 - 契约的源在 owner 自己的 `wit/`：`kernel.wit` 在 `ride-kernel`，
   `provider.wit` / `agent.wit` / `persist.wit` / `workspace.wit` / `client.wit` 各在
-  `ride-std-<name>`。WASI 0.3 两份的源在 `ride-std-provider/wit/deps/`——
+  `ride-std-<name>`，`tui-view.wit` 在 `crates/ride-tui-sdk/wit/tui-view.wit`。WASI 0.3 两份的源在 `ride-std-provider/wit/deps/`——
   它按需保留 `clocks.wit` 与 `http.wit`（已裁去未用的 `service`/`middleware` world
   及 `cli`/`filesystem`/`random`/`sockets`），其余需要时钟的模块只保留 `clocks.wit`。
 - 契约与 world 分文件，是为了消费方 vendor 契约时不被 owner 的 world 拖进
@@ -72,7 +71,7 @@
 
 ## 重复代码扫描覆盖哪些目录（第 3 道）
 
-`crates/ride-kernel/src`、`crates/ride-client/src`、十一个 wasm crate 的 `src`（含 `ride-std-dispatch`、`ride-std-subagents`、`ride-std-persona`、`ride-std-sources`、`ride-std-time`），加上 `crates/ride-ratatui/src`、
+`crates/ride-kernel/src`、`crates/ride-client/src`、十一个 wasm crate 的 `src`（含 `ride-std-dispatch`、`ride-std-subagents`、`ride-std-persona`、`ride-std-sources`、`ride-std-time`），加上 `crates/ride-tui-widgets/src`、`crates/ride-tui-sdk/src`、`crates/ride-ratatui/src`、
 `crates/ride-cli/src`、`crates/ride-tauri/src`、`crates/ride-tauri/ui/{apps/shell,packages/sdk,packages/ui}/src`。
 `ride-std-core`、`ride-std-conversation` 与已下线的 `crates/ride-flutter` 均已删除，不再扫描。
 
@@ -227,6 +226,7 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
   crates/ride-std/ride-std-client/src crates/ride-std/ride-std-persist/src \
   crates/ride-std/ride-std-subagents/src crates/ride-std/ride-std-persona/src \
   crates/ride-std/ride-std-sources/src crates/ride-std/ride-std-time/src \
+  crates/ride-tui-widgets/src crates/ride-tui-sdk/src \
   crates/ride-ratatui/src crates/ride-cli/src crates/ride-tauri/src \
   crates/ride-tauri/ui/apps/shell/src \
   crates/ride-tauri/ui/packages/sdk/src \
@@ -317,7 +317,7 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
 | `ride-ratatui/src/app.rs`（`run_terminal`） | `too_many_lines` | **DEBT**：一个循环串八个唤醒源 |
 | `ride-ratatui/src/chat/history_list.rs` | `too_many_lines` | **DEBT**：尾部/锚点/滚动三步共享槽位状态 |
 | `ride-ratatui/src/composer/mod.rs` | `too_many_lines` | **DEBT**：键位表，绑定有多少条就有多长 |
-| `ride-ratatui/src/markdown/renderer.rs` | `too_many_lines` | **DEBT**：markdown 事件表 |
+| `ride-tui-widgets/src/markdown/renderer.rs` | `too_many_lines` | **DEBT**：markdown 事件表 |
 | `ride-kernel/tests/*.rs`（×3） | `too_many_lines` | 端到端场景，每一步就是测试本身 |
 
 拆分把 `ride-std/src/platform/rt.rs` 一条变成了三份（machine、workspace、
@@ -420,11 +420,12 @@ sh .githooks/pre-commit
 cargo clippy --tests -- -D warnings
 for c in ride-std-agent ride-std-instructions ride-std-provider ride-std-workspace \
          ride-std-dispatch ride-std-client ride-std-persist ride-std-subagents \
-         ride-std-persona ride-std-sources ride-std-time; do
+         ride-std-persona ride-std-sources ride-std-time \
+         ride-tui-widgets ride-tui-sdk; do
   cargo clippy -p "$c" --target wasm32-wasip2 --tests -- -D warnings
 done
 jscpd --min-tokens 100 --format rust,typescript,tsx --baseline .jscpd-baseline.json \
-      --fail-on-new-clones 0 crates/ride-kernel/src crates/ride-client/src crates/ride-std/ride-std-*/src crates/ride-ratatui/src crates/ride-cli/src crates/ride-tauri/src crates/ride-tauri/ui/apps/shell/src crates/ride-tauri/ui/packages/sdk/src crates/ride-tauri/ui/packages/ui/src
+      --fail-on-new-clones 0 crates/ride-kernel/src crates/ride-client/src crates/ride-std/ride-std-*/src crates/ride-tui-widgets/src crates/ride-tui-sdk/src crates/ride-ratatui/src crates/ride-cli/src crates/ride-tauri/src crates/ride-tauri/ui/apps/shell/src crates/ride-tauri/ui/packages/sdk/src crates/ride-tauri/ui/packages/ui/src
 pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck
 pnpm --dir crates/ride-tauri/ui --filter @ride/shell test
 

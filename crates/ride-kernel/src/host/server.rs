@@ -270,21 +270,73 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
-    async fn daemon_serves_client_manifest_and_authenticated_blobs() {
+    struct BundleDistHarness {
+        dir: std::path::PathBuf,
+        base_url: String,
+        cred: ClientCredential,
+        client: Orchestrator,
+        _server: HostedWasmServer,
+    }
+
+    impl Drop for BundleDistHarness {
+        fn drop(&mut self) {
+            if let Some(connections) = self.client.connections() {
+                connections.shutdown();
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    async fn start_bundle_dist_harness(
+        bundle_name: &str,
+        manifest: serde_json::Value,
+        files: &[(&str, &[u8])],
+    ) -> BundleDistHarness {
         let dir = std::env::temp_dir().join(format!(
-            "ride-client-dist-{}-{}",
+            "ride-{bundle_name}-dist-{}-{}",
             std::process::id(),
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&dir).expect("temp home");
         let paths = RidePaths::new(&dir);
-        let dirs = crate::bundle::BundleDirs::new(&paths, "demo-ui");
+        let dirs = crate::bundle::BundleDirs::new(&paths, bundle_name);
         std::fs::create_dir_all(dirs.code()).expect("bundle code dir");
+        for (rel, bytes) in files {
+            let dst = dirs.code().join(rel);
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent).expect("parent dir");
+            }
+            std::fs::write(dst, bytes).expect("file write");
+        }
+        std::fs::write(dirs.code().join("bundle.json"), manifest.to_string())
+            .expect("manifest write");
+        let mut state = crate::bundle::BundleState::new(bundle_name, "0.1.0");
+        state.enabled = true;
+        state.save(&dirs.state()).expect("state save");
 
+        let server =
+            serve_daemon_with_auth(SocketAddr::from(([127, 0, 0, 1], 0)), &paths, None, None)
+                .await
+                .expect("daemon starts");
+        let base_url = format!("http://127.0.0.1:{}", server.port);
+        let cred = ClientCredential::key(&paths).expect("key");
+        let client =
+            boot_thin_client_orchestrator(&paths, cred.clone(), true, Some(base_url.clone()))
+                .await
+                .expect("thin client boots");
+        BundleDistHarness {
+            dir,
+            base_url,
+            cred,
+            client,
+            _server: server,
+        }
+    }
+
+    #[tokio::test]
+    async fn daemon_serves_client_manifest_and_authenticated_blobs() {
         let wasm_bytes = b"\x00asm\x01\x00\x00\x00demo-client-blob".to_vec();
         let expected_sha = crate::bundle::sha256_hex(&wasm_bytes);
-        std::fs::write(dirs.code().join("demo_ui.wasm"), &wasm_bytes).expect("wasm write");
         let manifest = serde_json::json!({
             "name": "demo-ui",
             "version": "0.1.0",
@@ -301,24 +353,11 @@ mod tests {
                 "listens": [],
             }]
         });
-        std::fs::write(dirs.code().join("bundle.json"), manifest.to_string())
-            .expect("manifest write");
-        let mut state = crate::bundle::BundleState::new("demo-ui", "0.1.0");
-        state.enabled = true;
-        state.save(&dirs.state()).expect("state save");
+        let h =
+            start_bundle_dist_harness("demo-ui", manifest, &[("demo_ui.wasm", &wasm_bytes)]).await;
 
-        let server =
-            serve_daemon_with_auth(SocketAddr::from(([127, 0, 0, 1], 0)), &paths, None, None)
-                .await
-                .expect("daemon starts");
-        let base_url = format!("http://127.0.0.1:{}", server.port);
-        let cred = ClientCredential::key(&paths).expect("key");
-        let client =
-            boot_thin_client_orchestrator(&paths, cred.clone(), true, Some(base_url.clone()))
-                .await
-                .expect("thin client boots");
-
-        let client_manifest = client
+        let client_manifest = h
+            .client
             .bundle_channel()
             .expect("bundle channel")
             .client_manifest()
@@ -331,23 +370,23 @@ mod tests {
         assert_eq!(entry.sha256, expected_sha);
         assert_eq!(entry.size, wasm_bytes.len() as u64);
 
-        let fetched = crate::http_client::fetch_bundle_blob(&base_url, &cred, &expected_sha)
+        let fetched = crate::http_client::fetch_bundle_blob(&h.base_url, &h.cred, &expected_sha)
             .await
             .expect("authenticated blob fetch");
         assert_eq!(fetched, wasm_bytes);
 
-        let http = crate::socket::http_client_for(&base_url);
+        let http = crate::socket::http_client_for(&h.base_url);
         let unauth = http
-            .get(format!("{base_url}/api/bundles/blobs/{expected_sha}"))
+            .get(format!("{}/api/bundles/blobs/{expected_sha}", h.base_url))
             .send()
             .await
             .expect("unauth request");
         assert_eq!(unauth.status(), 401);
 
-        let token = cred.token().expect("token");
+        let token = h.cred.token().expect("token");
         let unknown_sha = "0".repeat(64);
         let missing = http
-            .get(format!("{base_url}/api/bundles/blobs/{unknown_sha}"))
+            .get(format!("{}/api/bundles/blobs/{unknown_sha}", h.base_url))
             .header("cookie", format!("{}={token}", crate::auth::SESSION_COOKIE))
             .send()
             .await
@@ -355,18 +394,55 @@ mod tests {
         assert_eq!(missing.status(), 404);
 
         let bad_sha = http
-            .get(format!("{base_url}/api/bundles/blobs/not-a-sha"))
+            .get(format!("{}/api/bundles/blobs/not-a-sha", h.base_url))
             .header("cookie", format!("{}={token}", crate::auth::SESSION_COOKIE))
             .send()
             .await
             .expect("bad sha request");
         assert_eq!(bad_sha.status(), 400);
+    }
 
-        if let Some(connections) = client.connections() {
-            connections.shutdown();
-        }
-        drop(client);
-        drop(server);
-        let _ = std::fs::remove_dir_all(&dir);
+    #[tokio::test]
+    async fn daemon_serves_tui_wasm_blobs_over_http_endpoint() {
+        let tui_bytes = b"\x00asm\x01\x00\x00\x00demo-tui-http".to_vec();
+        let expected_sha = crate::bundle::sha256_hex(&tui_bytes);
+        let manifest = serde_json::json!({
+            "name": "demo-tui-http",
+            "version": "0.1.0",
+            "protocol": "0.1.0",
+            "modules": [{
+                "name": "tui-view-mod",
+                "version": "0.1.0",
+                "target": "kernel",
+                "phase": "extension",
+                "tui": {
+                    "wasm": "tui/view.wasm",
+                    "routes": [{ "path": "/main", "label": "Main", "is_default": true }],
+                    "commands": [{ "id": "main.open", "label": "Main", "route_path": "/main" }],
+                    "shared_context_topics": ["topic.a"],
+                    "capabilities": ["storage:self"]
+                }
+            }]
+        });
+        let h =
+            start_bundle_dist_harness("demo-tui-http", manifest, &[("tui/view.wasm", &tui_bytes)])
+                .await;
+
+        let client_manifest = h
+            .client
+            .bundle_channel()
+            .expect("bundle channel")
+            .client_manifest()
+            .await
+            .expect("client manifest");
+        assert_eq!(client_manifest.modules.len(), 1);
+        let entry = &client_manifest.modules[0];
+        assert_eq!(entry.tui_sha256.as_deref(), Some(expected_sha.as_str()));
+        assert_eq!(entry.tui_size, Some(tui_bytes.len() as u64));
+
+        let fetched = crate::http_client::fetch_bundle_blob(&h.base_url, &h.cred, &expected_sha)
+            .await
+            .expect("tui blob fetch over /api/bundles/blobs/{sha256}");
+        assert_eq!(fetched, tui_bytes);
     }
 }

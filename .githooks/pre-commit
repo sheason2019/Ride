@@ -10,9 +10,9 @@
 # The six gates, and what each one is for:
 #
 #   1. `cargo clippy --tests -- -D warnings` on the native crates (`ride-kernel`,
-#      `ride-client`, `ride-ratatui`, `ride-cli`, `ride-tauri`).
-#   2. The same on every wasm crate of `ride-std` (excluded from
-#      `default-members` because they compile for `wasm32-wasip2`).
+#      `ride-client`, `ride-tui-widgets`, `ride-tui-sdk`, `ride-ratatui`, `ride-cli`, `ride-tauri`).
+#   2. The same on every wasm crate of `ride-std` plus `ride-tui-widgets` and `ride-tui-sdk`
+#      (compiled for `wasm32-wasip2`).
 #   3. Copy-paste, via `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`
 #      across Rust and TypeScript/TSX sources.
 #   4. File length, in production lines (limit 1000; `frozen` debt ledger below).
@@ -36,11 +36,12 @@ if ! out=$(cargo clippy --tests --message-format short -- -D warnings 2>&1); the
     exit 1
 fi
 
-# ---- Rust: 11 ride-std wasm crates -----------------------------------------
+# ---- Rust: 11 ride-std wasm crates + TUI widgets & guest SDK ----------------
 for wasm_crate in \
     ride-std-agent ride-std-instructions ride-std-provider ride-std-workspace \
     ride-std-client ride-std-dispatch ride-std-persist ride-std-subagents \
-    ride-std-persona ride-std-sources ride-std-time; do
+    ride-std-persona ride-std-sources ride-std-time \
+    ride-tui-widgets ride-tui-sdk; do
     if ! out=$(cargo clippy -p "$wasm_crate" --target wasm32-wasip2 --tests \
             --message-format short -- -D warnings 2>&1); then
         printf '%s\n' "$out" | grep -E ': (error|warning)' | head -25 >&2
@@ -64,6 +65,7 @@ if command -v jscpd >/dev/null 2>&1; then
             crates/ride-std/ride-std-client/src crates/ride-std/ride-std-persist/src \
             crates/ride-std/ride-std-subagents/src crates/ride-std/ride-std-persona/src \
             crates/ride-std/ride-std-sources/src crates/ride-std/ride-std-time/src \
+            crates/ride-tui-widgets/src crates/ride-tui-sdk/src \
             crates/ride-ratatui/src crates/ride-cli/src crates/ride-tauri/src \
             crates/ride-tauri/ui/apps/shell/src \
             crates/ride-tauri/ui/packages/sdk/src \
@@ -134,6 +136,7 @@ wit_source() {
         persist.wit)   echo crates/ride-std/ride-std-persist/wit/persist.wit ;;
         workspace.wit) echo crates/ride-std/ride-std-workspace/wit/workspace.wit ;;
         client.wit)    echo crates/ride-std/ride-std-client/wit/client.wit ;;
+        tui-view.wit)  echo crates/ride-tui-sdk/wit/tui-view.wit ;;
         clocks.wit|http.wit)
                        echo "crates/ride-std/ride-std-provider/wit/deps/$1" ;;
     esac

@@ -892,6 +892,16 @@ fn check_artifact(manifest: &BundleManifest, unpacked: &Unpacked) -> Result<(), 
                 ));
             }
         }
+        if let Some(tui) = module.tui.as_ref() {
+            let wasm = tui.normalized_wasm();
+            archive::safe_relative(&wasm)?;
+            if !unpacked.files.contains_key(&wasm) {
+                return Err(format!(
+                    "bundle `{}` names tui.wasm `{wasm}` for module `{}`, which the zip does not carry",
+                    manifest.name, module.name
+                ));
+            }
+        }
     }
     Ok(())
 }

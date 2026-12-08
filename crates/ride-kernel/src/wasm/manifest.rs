@@ -147,6 +147,62 @@ pub struct ModuleUiManifest {
     pub dev_url: Option<String>,
 }
 
+/// Presentation mode for a module's TUI route or command.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModuleTuiPresentation {
+    #[default]
+    Page,
+    Modal,
+}
+
+/// One route registered by a module's TUI manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleTuiRoute {
+    pub path: String,
+    pub label: String,
+    #[serde(default)]
+    pub placement: ModuleUiPlacement,
+    #[serde(default)]
+    pub presentation: ModuleTuiPresentation,
+    #[serde(default)]
+    pub order: i32,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+/// One command registered by a module's TUI manifest for the host palette.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleTuiCommand {
+    pub id: String,
+    pub label: String,
+    pub route_path: String,
+    #[serde(default)]
+    pub presentation: ModuleTuiPresentation,
+    #[serde(default)]
+    pub shortcut_hint: Option<String>,
+}
+
+/// Optional TUI WASM view metadata attached to a [`ModuleManifest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleTuiManifest {
+    pub wasm: String,
+    #[serde(default)]
+    pub routes: Vec<ModuleTuiRoute>,
+    #[serde(default)]
+    pub commands: Vec<ModuleTuiCommand>,
+    #[serde(default)]
+    pub shared_context_topics: Vec<String>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+}
+
+impl ModuleTuiManifest {
+    pub fn normalized_wasm(&self) -> String {
+        self.wasm.trim().replace('\\', "/")
+    }
+}
+
 impl ModuleUiManifest {
     pub fn normalized_assets(&self) -> String {
         self.assets.trim().trim_end_matches('/').to_string()
@@ -202,6 +258,9 @@ pub struct ModuleManifest {
     /// Optional microfrontend UI metadata; omitted for headless/backend-only modules.
     #[serde(default)]
     pub ui: Option<ModuleUiManifest>,
+    /// Optional TUI WASM view metadata; omitted for modules without TUI views.
+    #[serde(default)]
+    pub tui: Option<ModuleTuiManifest>,
 }
 
 impl ModuleManifest {
@@ -218,6 +277,7 @@ impl ModuleManifest {
             permissions: None,
             capabilities: Vec::new(),
             ui: None,
+            tui: None,
         }
     }
 
@@ -298,6 +358,7 @@ impl BundleManifest {
             validate_module_patterns(module)?;
             validate_module_permissions(&manifest.permissions, module)?;
             validate_module_ui(module)?;
+            validate_module_tui(module)?;
         }
         Ok(manifest)
     }
@@ -448,6 +509,81 @@ fn validate_module_ui(module: &ModuleManifest) -> Result<(), String> {
             return Err(format!(
                 "module `{}` has an invalid ui slot `{}`",
                 module.name, slot.slot_id
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn is_valid_tui_route_path(path: &str) -> bool {
+    path.starts_with('/') && !path.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn validate_module_tui(module: &ModuleManifest) -> Result<(), String> {
+    let Some(tui) = &module.tui else {
+        return Ok(());
+    };
+    let raw_trimmed = tui.wasm.trim();
+    let wasm = tui.normalized_wasm();
+    if raw_trimmed.ends_with('/') || raw_trimmed.ends_with('\\') || !is_safe_manifest_rel(&wasm) {
+        return Err(format!(
+            "module `{}` has an unsafe tui.wasm path `{}`",
+            module.name, tui.wasm
+        ));
+    }
+    if !wasm.ends_with(".wasm") {
+        return Err(format!(
+            "module `{}` tui.wasm `{}` must end with `.wasm`",
+            module.name, tui.wasm
+        ));
+    }
+    let mut seen_routes = std::collections::HashSet::new();
+    for route in &tui.routes {
+        if !is_valid_tui_route_path(&route.path) || route.label.trim().is_empty() {
+            return Err(format!(
+                "module `{}` has an invalid tui route `{}`",
+                module.name, route.path
+            ));
+        }
+        if !seen_routes.insert(route.path.as_str()) {
+            return Err(format!(
+                "module `{}` declares duplicate tui route `{}`",
+                module.name, route.path
+            ));
+        }
+    }
+    let mut seen_commands = std::collections::HashSet::new();
+    for cmd in &tui.commands {
+        if cmd.id.trim().is_empty()
+            || cmd.id.chars().any(|c| c.is_whitespace() || c.is_control())
+            || cmd.label.trim().is_empty()
+            || !is_valid_tui_route_path(&cmd.route_path)
+        {
+            return Err(format!(
+                "module `{}` has an invalid tui command `{}`",
+                module.name, cmd.id
+            ));
+        }
+        if !seen_commands.insert(cmd.id.as_str()) {
+            return Err(format!(
+                "module `{}` declares duplicate tui command `{}`",
+                module.name, cmd.id
+            ));
+        }
+    }
+    for topic in &tui.shared_context_topics {
+        if topic.trim().is_empty() || topic.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(format!(
+                "module `{}` has an invalid tui shared_context_topic `{topic}`",
+                module.name
+            ));
+        }
+    }
+    for cap in &tui.capabilities {
+        if cap.trim().is_empty() || cap.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(format!(
+                "module `{}` has an invalid tui capability `{cap}`",
+                module.name
             ));
         }
     }
@@ -631,5 +767,101 @@ mod tests {
             ]
         }"#;
         assert!(BundleManifest::parse(raw).is_err());
+    }
+
+    #[test]
+    fn tui_manifest_validation_enforces_safe_wasm_routes_and_commands() {
+        let valid = serde_json::json!({
+            "name": "chat-bundle",
+            "version": "0.1.0",
+            "protocol": "0.1.0",
+            "modules": [{
+                "name": "chat-mod",
+                "version": "0.1.0",
+                "target": "kernel",
+                "phase": "extension",
+                "tui": {
+                    "wasm": "tui/ride_std_chat_tui.wasm",
+                    "routes": [
+                        {
+                            "path": "/chat",
+                            "label": "Chat",
+                            "placement": "sidebar",
+                            "presentation": "page",
+                            "order": 10,
+                            "is_default": true
+                        },
+                        {
+                            "path": "/picker",
+                            "label": "Picker",
+                            "presentation": "modal"
+                        }
+                    ],
+                    "commands": [{
+                        "id": "chat.open_picker",
+                        "label": "Open Picker",
+                        "route_path": "/picker",
+                        "presentation": "modal",
+                        "shortcut_hint": "Ctrl+P"
+                    }],
+                    "shared_context_topics": ["ride-std.active-agent"],
+                    "capabilities": ["module_rpc:self", "storage:self"]
+                }
+            }]
+        })
+        .to_string();
+        let parsed = BundleManifest::parse(&valid).expect("valid tui manifest");
+        let tui = parsed.modules[0].tui.as_ref().expect("tui present");
+        assert_eq!(tui.normalized_wasm(), "tui/ride_std_chat_tui.wasm");
+        assert_eq!(tui.routes[0].presentation, ModuleTuiPresentation::Page);
+        assert_eq!(tui.routes[1].presentation, ModuleTuiPresentation::Modal);
+        assert_eq!(tui.commands[0].shortcut_hint.as_deref(), Some("Ctrl+P"));
+
+        let cases = [
+            // unsafe traversal path
+            serde_json::json!({ "wasm": "../escape.wasm" }),
+            // absolute path
+            serde_json::json!({ "wasm": "/abs/view.wasm" }),
+            // drive prefix
+            serde_json::json!({ "wasm": "C:/view.wasm" }),
+            // trailing slash
+            serde_json::json!({ "wasm": "tui/view.wasm/" }),
+            // non-.wasm extension
+            serde_json::json!({ "wasm": "tui/view.js" }),
+            // route missing leading slash
+            serde_json::json!({ "wasm": "view.wasm", "routes": [{ "path": "chat", "label": "Chat" }] }),
+            // route empty label
+            serde_json::json!({ "wasm": "view.wasm", "routes": [{ "path": "/chat", "label": "   " }] }),
+            // duplicate route path
+            serde_json::json!({ "wasm": "view.wasm", "routes": [
+                { "path": "/chat", "label": "One" },
+                { "path": "/chat", "label": "Two" }
+            ] }),
+            // command empty id
+            serde_json::json!({ "wasm": "view.wasm", "commands": [{ "id": "", "label": "Cmd", "route_path": "/chat" }] }),
+            // command bad route_path
+            serde_json::json!({ "wasm": "view.wasm", "commands": [{ "id": "c1", "label": "Cmd", "route_path": "chat" }] }),
+            // duplicate command id
+            serde_json::json!({ "wasm": "view.wasm", "commands": [
+                { "id": "c1", "label": "Cmd 1", "route_path": "/a" },
+                { "id": "c1", "label": "Cmd 2", "route_path": "/b" }
+            ] }),
+            // empty capability
+            serde_json::json!({ "wasm": "view.wasm", "capabilities": [""] }),
+        ];
+
+        for bad_tui in cases {
+            let raw = serde_json::json!({
+                "name": "bad-tui",
+                "version": "0.1.0",
+                "protocol": "0.1.0",
+                "modules": [{ "name": "m", "tui": bad_tui }]
+            })
+            .to_string();
+            assert!(
+                BundleManifest::parse(&raw).is_err(),
+                "expected manifest validation error for {raw}"
+            );
+        }
     }
 }

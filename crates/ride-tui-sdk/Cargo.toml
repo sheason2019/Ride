@@ -1,0 +1,19 @@
+[package]
+name = "ride-tui-sdk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "WASM guest SDK for Ride TUI modules: WIT ride:tui-view@0.1.0, VirtualBackend cell diffing, host_api wrappers, and TuiView."
+
+[dependencies]
+ratatui = { version = "0.30", default-features = false, features = ["std", "layout-cache"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-width = "0.2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = { version = "0.64", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
+
+[lints]
+workspace = true

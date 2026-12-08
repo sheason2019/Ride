@@ -1,0 +1,103 @@
+package ride:tui-view@0.1.0;
+
+interface host-api {
+    enum log-level { debug, info, warn, error }
+    log: func(level: log-level, msg: string);
+
+    // Host binds caller (bundle, module) identity and enforces capabilities.
+    rpc-call: func(target-bundle: string, target-module: string, channel: string, payload-json: string) -> result<string, string>;
+    ext-http: func(target-bundle: string, target-module: string, method: string, path: string, query: list<tuple<string, string>>, body: list<u8>) -> result<tuple<u16, list<u8>>, string>;
+    stream-open: func(target-bundle: string, target-module: string, channel: string, filter-json: option<string>) -> result<u64, string>;
+    stream-close: func(sub-id: u64);
+
+    // Scoped (bundle, module) KV storage (5 MiB quota) & shared context topic bus.
+    storage-get: func(key: string) -> result<option<string>, string>;
+    storage-set: func(key: string, value: string) -> result<_, string>;
+    storage-remove: func(key: string) -> result<_, string>;
+    topic-get: func(topic: string) -> result<option<string>, string>;
+    topic-set: func(topic: string, payload-json: string) -> result<_, string>;
+
+    // Pure router navigation & host-controlled capabilities.
+    navigate: func(route-path: string, params-json: option<string>) -> result<_, string>;
+    open-modal: func(route-path: string, params-json: option<string>) -> result<_, string>;
+    close-modal: func() -> result<_, string>;
+    go-back: func() -> result<_, string>;
+    toast: func(level: log-level, msg: string);
+    clipboard-write: func(text: string) -> result<_, string>;
+    clipboard-read-text: func() -> result<option<string>, string>;
+}
+
+interface types {
+    record size { width: u16, height: u16 }
+    enum route-mode { page, modal, split-pane }
+
+    record theme-palette {
+        bg: u32,
+        fg: u32,
+        muted: u32,
+        accent: u32,
+        error: u32,
+        warning: u32,
+        success: u32,
+        user-fg: u32,
+        assistant-fg: u32,
+        border: u32,
+        surface-elevated: u32,
+    }
+
+    record key-event {
+        code: string,
+        modifiers: u8,
+    }
+
+    record mouse-event {
+        kind: string,
+        button: string,
+        x: u16,
+        y: u16,
+        modifiers: u8,
+    }
+
+    variant tui-event {
+        mount(tuple<string, option<string>, route-mode, size, theme-palette>),
+        activate(option<string>),
+        deactivate,
+        theme-changed(theme-palette),
+        resize(size),
+        key(key-event),
+        paste(string),
+        mouse(mouse-event),
+        stream-data(tuple<u64, string>),
+        topic-changed(tuple<string, string>),
+        tick(u64),
+    }
+
+    record cell-update {
+        x: u16,
+        y: u16,
+        symbol: string,
+        fg: u32,
+        bg: u32,
+        modifiers: u16,
+    }
+
+    record frame-patch {
+        width: u16,
+        height: u16,
+        full-redraw: bool,
+        cursor: option<tuple<u16, u16>>,
+        capturing-text-input: bool,
+        cells: list<cell-update>,
+    }
+}
+
+interface view {
+    use types.{frame-patch, tui-event};
+    handle-event: func(ev: tui-event) -> result<bool, string>;
+    render-frame: func(width: u16, height: u16, force-full: bool) -> result<frame-patch, string>;
+}
+
+world tui-module {
+    import host-api;
+    export view;
+}

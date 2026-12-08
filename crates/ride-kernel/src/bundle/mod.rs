@@ -60,6 +60,18 @@ pub struct ClientBundleModuleEntry {
     pub ui_size: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ui_routes: Vec<crate::wasm::ModuleUiRoute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tui_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tui_size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tui_routes: Vec<crate::wasm::ModuleTuiRoute>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tui_commands: Vec<crate::wasm::ModuleTuiCommand>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tui_shared_context_topics: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tui_capabilities: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -181,8 +193,13 @@ pub fn seed_bundle_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> 
         std::fs::copy(source_dir.join("bundle.json"), staging.join("bundle.json"))
             .map_err(|err| err.to_string())?;
         let mut copied = std::collections::HashSet::new();
-        for wasm in manifest.modules.iter().filter_map(|m| m.wasm.as_deref()) {
-            let rel = archive::safe_relative(wasm)?;
+        for wasm in manifest.modules.iter().flat_map(|m| {
+            m.wasm
+                .iter()
+                .cloned()
+                .chain(m.tui.iter().map(|t| t.normalized_wasm()))
+        }) {
+            let rel = archive::safe_relative(&wasm)?;
             if copied.insert(rel.clone()) {
                 let src = confined_source_file(&canon_source, source_dir, &rel)?;
                 let dst = staging.join(&rel);

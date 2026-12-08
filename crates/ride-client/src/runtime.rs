@@ -11,7 +11,7 @@ use ride_kernel::module_channel::ModuleAddress;
 use ride_kernel::wasm::Placement;
 use ride_kernel::{Bus, KernelError};
 
-use crate::sync::{SyncedClientModule, SyncedUiModule};
+use crate::sync::{SyncedClientModule, SyncedTuiModule, SyncedUiModule};
 
 /// Generic flush channel broadcast to mounted client and embedded-daemon modules.
 pub const CLIENT_FLUSH_CHANNEL: &str = "kernel::flush";
@@ -173,6 +173,19 @@ pub fn authorize_module_call(
     ui_modules: &[SyncedUiModule],
     client_modules: &[SyncedClientModule],
 ) -> Result<(), KernelError> {
+    authorize_module_call_with_tui(caller, target, kind, ui_modules, &[], client_modules)
+}
+
+/// Same capability check as [`authorize_module_call`], also inspecting active
+/// [`SyncedTuiModule`] entries.
+pub fn authorize_module_call_with_tui(
+    caller: &ModuleAddress,
+    target: &ModuleAddress,
+    kind: &str,
+    ui_modules: &[SyncedUiModule],
+    tui_modules: &[SyncedTuiModule],
+    client_modules: &[SyncedClientModule],
+) -> Result<(), KernelError> {
     if caller.bundle == "host" || caller.bundle == "shell" {
         return Ok(());
     }
@@ -180,6 +193,12 @@ pub fn authorize_module_call(
         .iter()
         .find(|entry| entry.bundle == caller.bundle && entry.module == caller.module)
         .map(|entry| entry.ui.capabilities.as_slice())
+        .or_else(|| {
+            tui_modules
+                .iter()
+                .find(|entry| entry.bundle == caller.bundle && entry.module == caller.module)
+                .map(|entry| entry.tui.capabilities.as_slice())
+        })
         .or_else(|| {
             client_modules
                 .iter()

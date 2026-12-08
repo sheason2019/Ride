@@ -4587,10 +4587,10 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
- "pulldown-cmark",
  "ratatui",
  "ride-kernel",
  "ride-std-client-adapter",
+ "ride-tui-widgets",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4783,6 +4783,26 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "ride-tui-sdk"
+version = "0.1.0"
+dependencies = [
+ "ratatui",
+ "serde",
+ "serde_json",
+ "unicode-width",
+ "wit-bindgen 0.64.0",
+]
+
+[[package]]
+name = "ride-tui-widgets"
+version = "0.1.0"
+dependencies = [
+ "pulldown-cmark",
+ "ratatui",
+ "unicode-width",
 ]
 
 [[package]]

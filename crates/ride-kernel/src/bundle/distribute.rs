@@ -56,11 +56,12 @@ impl ModuleLoader {
     pub fn client_manifest(&self) -> Result<ClientBundleManifest, String> {
         let mut modules = Vec::new();
         let mut ui_cache: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
+        let mut tui_cache: BTreeMap<PathBuf, (String, u64)> = BTreeMap::new();
         for (manifest, code_dir, bundle_approved) in self.collect_client_sources()? {
             for module in manifest
                 .modules
                 .iter()
-                .filter(|m| m.target == ModuleTarget::Client || m.ui.is_some())
+                .filter(|m| m.target == ModuleTarget::Client || m.ui.is_some() || m.tui.is_some())
             {
                 let (sha256, size) = if module.target == ModuleTarget::Client {
                     let Some(wasm) = module.wasm.as_deref() else {
@@ -92,6 +93,36 @@ impl ModuleLoader {
                 } else {
                     (None, None, Vec::new())
                 };
+                let (
+                    tui_sha256,
+                    tui_size,
+                    tui_routes,
+                    tui_commands,
+                    tui_shared_context_topics,
+                    tui_capabilities,
+                ) = if let Some(tui) = module.tui.as_ref() {
+                    let tui_rel = archive::safe_relative(&tui.normalized_wasm())?;
+                    let tui_path = code_dir.join(&tui_rel);
+                    let (digest, len) = match tui_cache.get(&tui_path) {
+                        Some(cached) => cached.clone(),
+                        None => {
+                            let bytes = read_confined_file(&code_dir, &tui_path)?;
+                            let info = (sha256_hex(&bytes), bytes.len() as u64);
+                            tui_cache.insert(tui_path, info.clone());
+                            info
+                        }
+                    };
+                    (
+                        Some(digest),
+                        Some(len),
+                        tui.routes.clone(),
+                        tui.commands.clone(),
+                        tui.shared_context_topics.clone(),
+                        tui.capabilities.clone(),
+                    )
+                } else {
+                    (None, None, Vec::new(), Vec::new(), Vec::new(), Vec::new())
+                };
                 let approved = manifest
                     .module_permissions(module, &bundle_approved)
                     .dangerous;
@@ -105,6 +136,12 @@ impl ModuleLoader {
                     ui_sha256,
                     ui_size,
                     ui_routes,
+                    tui_sha256,
+                    tui_size,
+                    tui_routes,
+                    tui_commands,
+                    tui_shared_context_topics,
+                    tui_capabilities,
                 });
             }
         }
@@ -120,7 +157,7 @@ impl ModuleLoader {
             for module in manifest
                 .modules
                 .iter()
-                .filter(|m| m.target == ModuleTarget::Client || m.ui.is_some())
+                .filter(|m| m.target == ModuleTarget::Client || m.ui.is_some() || m.tui.is_some())
             {
                 if module.target == ModuleTarget::Client
                     && let Some(wasm) = module.wasm.as_deref()
@@ -141,6 +178,16 @@ impl ModuleLoader {
                         let blob = pack_ui_blob(&code_dir, &assets_dir)?;
                         if sha256_hex(&blob) == sha256 {
                             return Ok(Some(blob));
+                        }
+                    }
+                }
+                if let Some(tui) = module.tui.as_ref() {
+                    let tui_rel = archive::safe_relative(&tui.normalized_wasm())?;
+                    let tui_path = code_dir.join(&tui_rel);
+                    if seen.insert(tui_path.clone()) {
+                        let bytes = read_confined_file(&code_dir, &tui_path)?;
+                        if sha256_hex(&bytes) == sha256 {
+                            return Ok(Some(bytes));
                         }
                     }
                 }
@@ -165,6 +212,30 @@ impl ModuleLoader {
             bytes,
         )?))
     }
+}
+
+fn read_confined_file(code_dir: &Path, target: &Path) -> Result<Vec<u8>, String> {
+    let canon_root = code_dir
+        .canonicalize()
+        .map_err(|err| format!("{}: {err}", code_dir.display()))?;
+    let meta =
+        std::fs::symlink_metadata(target).map_err(|err| format!("{}: {err}", target.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "symlink `{}` is not permitted in bundle",
+            target.display()
+        ));
+    }
+    let canon_target = target
+        .canonicalize()
+        .map_err(|err| format!("{}: {err}", target.display()))?;
+    if !canon_target.starts_with(&canon_root) || !canon_target.is_file() {
+        return Err(format!(
+            "bundle file `{}` escapes bundle root",
+            target.display()
+        ));
+    }
+    std::fs::read(&canon_target).map_err(|err| format!("{}: {err}", target.display()))
 }
 
 fn pack_ui_blob(code_dir: &Path, assets_dir: &Path) -> Result<Vec<u8>, String> {
@@ -250,4 +321,93 @@ fn collect_ui_files(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::bundle::{BundleDirs, BundleState, LoaderContext, ModuleLoader};
+    use crate::host::RidePaths;
+    use crate::wasm::{ModuleTarget, ModuleTuiPresentation, WasmRuntime};
+
+    #[test]
+    fn client_manifest_and_blob_serve_tui_wasm_and_metadata() {
+        let home = tempfile::tempdir().expect("temp home");
+        let paths = RidePaths::new(home.path());
+        let dirs = BundleDirs::new(&paths, "demo-tui");
+        std::fs::create_dir_all(dirs.code().join("tui")).expect("tui dir");
+
+        let tui_bytes = b"\x00asm\x01\x00\x00\x00demo-tui-view".to_vec();
+        let expected_sha = crate::bundle::sha256_hex(&tui_bytes);
+        std::fs::write(dirs.code().join("tui/view.wasm"), &tui_bytes).expect("tui wasm");
+
+        let manifest = serde_json::json!({
+            "name": "demo-tui",
+            "version": "0.1.0",
+            "protocol": "0.1.0",
+            "modules": [{
+                "name": "demo-tui-mod",
+                "version": "0.1.0",
+                "target": "kernel",
+                "phase": "extension",
+                "tui": {
+                    "wasm": "tui/view.wasm",
+                    "routes": [{
+                        "path": "/demo",
+                        "label": "Demo",
+                        "presentation": "modal",
+                        "order": 5,
+                        "is_default": true
+                    }],
+                    "commands": [{
+                        "id": "demo.open",
+                        "label": "Open Demo",
+                        "route_path": "/demo",
+                        "presentation": "modal",
+                        "shortcut_hint": "Ctrl+M"
+                    }],
+                    "shared_context_topics": ["demo.topic"],
+                    "capabilities": ["storage:self"]
+                }
+            }]
+        });
+        std::fs::write(dirs.code().join("bundle.json"), manifest.to_string()).expect("bundle.json");
+        let mut state = BundleState::new("demo-tui", "0.1.0");
+        state.enabled = true;
+        state.save(&dirs.state()).expect("state");
+
+        let runtime = WasmRuntime::new().expect("runtime");
+        let loader = Arc::new(ModuleLoader::new(LoaderContext::new(
+            runtime,
+            paths,
+            ModuleTarget::Kernel,
+        )));
+
+        let client_manifest = loader.client_manifest().expect("client manifest");
+        assert_eq!(client_manifest.modules.len(), 1);
+        let entry = &client_manifest.modules[0];
+        assert_eq!(entry.bundle, "demo-tui");
+        assert_eq!(entry.manifest.name, "demo-tui-mod");
+        assert_eq!(entry.sha256, "");
+        assert_eq!(entry.size, 0);
+        assert_eq!(entry.tui_sha256.as_deref(), Some(expected_sha.as_str()));
+        assert_eq!(entry.tui_size, Some(tui_bytes.len() as u64));
+        assert_eq!(entry.tui_routes.len(), 1);
+        assert_eq!(entry.tui_routes[0].path, "/demo");
+        assert_eq!(
+            entry.tui_routes[0].presentation,
+            ModuleTuiPresentation::Modal
+        );
+        assert_eq!(entry.tui_commands.len(), 1);
+        assert_eq!(entry.tui_commands[0].id, "demo.open");
+        assert_eq!(entry.tui_shared_context_topics, vec!["demo.topic"]);
+        assert_eq!(entry.tui_capabilities, vec!["storage:self"]);
+
+        let blob = loader
+            .client_blob(&expected_sha)
+            .expect("client_blob succeeds")
+            .expect("tui blob present");
+        assert_eq!(blob, tui_bytes);
+    }
 }
