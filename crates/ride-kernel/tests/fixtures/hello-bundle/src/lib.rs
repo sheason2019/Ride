@@ -33,6 +33,16 @@ fn identity() -> String {
     std::fs::read_to_string("/bundle/identity").unwrap_or_else(|_| "unknown".into())
 }
 
+fn read_str(ctx: &Context, key: &str) -> String {
+    ctx.get_value(key)
+        .and_then(|v| String::from_utf8(v).ok())
+        .unwrap_or_default()
+}
+
+fn esc(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 /// Open a chain of our own on `proof` and write one key into it.
 ///
 /// Best effort on purpose: proof is evidence for whoever is watching, and a
@@ -72,6 +82,57 @@ impl NetworkGuest for Guest {
             "hello" => {
                 ctx.set_value("who", id.as_bytes());
                 ctx.set_value(&format!("done:{id}"), b"yes");
+                Ok(())
+            }
+            "kernel::flush" => {
+                let _ = std::fs::write("/bundle/flushed", id.as_bytes());
+                ctx.set_value("flushed", id.as_bytes());
+                Ok(())
+            }
+            "kernel::ext_http" => {
+                let caller_b = read_str(ctx, "caller_bundle");
+                let caller_m = read_str(ctx, "caller_module");
+                let req = read_str(ctx, "request");
+                let body = format!(
+                    r#"{{"identity":"{}","caller_bundle":"{}","caller_module":"{}","request":{}}}"#,
+                    esc(&id),
+                    esc(&caller_b),
+                    esc(&caller_m),
+                    if req.is_empty() { "null" } else { &req }
+                );
+                ctx.set_value(
+                    "response",
+                    br#"{"status":200,"content_type":"application/json","headers":[],"body":[]}"#,
+                );
+                ctx.set_value("bytes", body.as_bytes());
+                Ok(())
+            }
+            "kernel::module_rpc" => {
+                let caller_b = read_str(ctx, "caller_bundle");
+                let caller_m = read_str(ctx, "caller_module");
+                let req = read_str(ctx, "request");
+                let resp = format!(
+                    r#"{{"identity":"{}","caller_bundle":"{}","caller_module":"{}","request":{}}}"#,
+                    esc(&id),
+                    esc(&caller_b),
+                    esc(&caller_m),
+                    if req.is_empty() { "null" } else { &req }
+                );
+                ctx.set_value("response", resp.as_bytes());
+                Ok(())
+            }
+            "updates" => {
+                let req = read_str(ctx, "request");
+                if req.contains("\"subscribe\"") {
+                    let event_ctx = Context::new();
+                    let event_json = format!(
+                        r#"{{"channel":"updates","payload":{{"identity":"{}","kind":"initial"}}}}"#,
+                        esc(&id)
+                    );
+                    event_ctx.set_value("request", event_json.as_bytes());
+                    let _ = ride_network_host::emit("kernel::module_stream".to_string(), &event_ctx).await;
+                }
+                ctx.set_value("response", br#"{"subscribed":true}"#);
                 Ok(())
             }
             other => Err(format!("unknown channel {other}")),

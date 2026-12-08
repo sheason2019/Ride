@@ -125,6 +125,13 @@ impl Orchestrator {
             .as_ref()
             .map(|state| crate::bundle::channel::BundleChannel::new(self.bus(), Arc::clone(state)))
     }
+
+    /// The client's end of the generic scoped module dispatch channel.
+    pub fn module_dispatch_channel(&self) -> Option<crate::module_channel::ModuleDispatchChannel> {
+        self.module_dispatch.as_ref().map(|state| {
+            crate::module_channel::ModuleDispatchChannel::new(self.bus(), Arc::clone(state))
+        })
+    }
 }
 
 impl Bus {
@@ -307,6 +314,8 @@ pub struct Orchestrator {
     /// The client's end of the bundle channel, when this orchestrator is a
     /// client's: the watch a screen draws and the pending RPCs.
     bundles: Option<Arc<crate::bundle::channel::BundleChannelState>>,
+    /// The client's end of the generic scoped module dispatch channel.
+    module_dispatch: Option<Arc<crate::module_channel::ModuleDispatchState>>,
     /// Modules swapped out but still draining, shared by every [`Bus`] this
     /// orchestrator hands out (see `Bus::draining`).
     draining: Arc<std::sync::Mutex<Vec<Arc<dyn BusModule>>>>,
@@ -348,6 +357,7 @@ impl Orchestrator {
             network: Arc::default(),
             loader: None,
             bundles: None,
+            module_dispatch: None,
             draining: Arc::default(),
         };
         // The host owns the sockets in either subject, so every orchestrator
@@ -355,16 +365,25 @@ impl Orchestrator {
         orchestrator.mount_module(Arc::new(crate::transport::SocketTransport::for_target(
             target,
         )));
-        // A client owns the near end of the bundle channel: it turns replies
-        // into answers and folds `Changed` into the watch a screen draws. The
-        // daemon's far end is mounted by `with_loader`, where the loader it
-        // needs actually exists.
-        if target == ModuleTarget::Client {
-            let state = Arc::new(crate::bundle::channel::BundleChannelState::new());
-            orchestrator.mount_module(Arc::new(crate::bundle::ClientBundleModule::new(
-                Arc::clone(&state),
-            )));
-            orchestrator.bundles = Some(state);
+        match target {
+            ModuleTarget::Kernel => {
+                orchestrator
+                    .mount_module(Arc::new(crate::module_channel::KernelModuleDispatch::new()));
+            }
+            ModuleTarget::Client => {
+                // A client owns the near end of the bundle and module dispatch channels.
+                let state = Arc::new(crate::bundle::channel::BundleChannelState::new());
+                orchestrator.mount_module(Arc::new(crate::bundle::ClientBundleModule::new(
+                    Arc::clone(&state),
+                )));
+                orchestrator.bundles = Some(state);
+
+                let dispatch_state = Arc::new(crate::module_channel::ModuleDispatchState::new());
+                orchestrator.mount_module(Arc::new(
+                    crate::module_channel::ClientModuleDispatch::new(Arc::clone(&dispatch_state)),
+                ));
+                orchestrator.module_dispatch = Some(dispatch_state);
+            }
         }
         orchestrator
     }
@@ -427,6 +446,11 @@ impl Orchestrator {
         self.bus().bundle_sandbox_for(module_name)
     }
 
+    /// The host sandbox a specific `(bundle, module)` resolves to.
+    pub fn module_sandbox_for(&self, bundle: &str, module: &str) -> Option<std::path::PathBuf> {
+        self.bus().module_sandbox_for(bundle, module)
+    }
+
     /// Create the shared connection hub up front, before any module has
     /// instantiated. A client must be able to dial its daemon even with no
     /// bundle installed yet (it may need the link to fetch one), so the hub
@@ -486,8 +510,36 @@ impl Bus {
         peer: &str,
         value: String,
     ) -> Result<HashMap<String, Vec<u8>>, String> {
-        self.deliver_inner(channel, peer, value, None, Some((bundle, module)))
+        self.deliver_inner(channel, peer, value, None, None, Some((bundle, module)))
             .await
+    }
+
+    /// Deliver a request directly to `(target_bundle, target_module)` while
+    /// stamping `(caller_bundle, caller_module)` onto the chain unforgeably.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "scoped bus delivery pairs caller and target addresses with channel payload"
+    )]
+    pub async fn deliver_scoped(
+        &self,
+        caller_bundle: &str,
+        caller_module: &str,
+        target_bundle: &str,
+        target_module: &str,
+        channel: &str,
+        peer: &str,
+        value: String,
+        bytes: Option<Vec<u8>>,
+    ) -> Result<HashMap<String, Vec<u8>>, String> {
+        self.deliver_inner(
+            channel,
+            peer,
+            value,
+            bytes,
+            Some((caller_bundle, caller_module)),
+            Some((target_bundle, target_module)),
+        )
+        .await
     }
 
     /// `deliver` with an optional raw byte value carried alongside the request.
@@ -498,7 +550,8 @@ impl Bus {
         value: String,
         bytes: Option<Vec<u8>>,
     ) -> Result<HashMap<String, Vec<u8>>, String> {
-        self.deliver_inner(channel, peer, value, bytes, None).await
+        self.deliver_inner(channel, peer, value, bytes, None, None)
+            .await
     }
 
     async fn deliver_inner(
@@ -507,13 +560,21 @@ impl Bus {
         peer: &str,
         value: String,
         bytes: Option<Vec<u8>>,
+        caller: Option<(&str, &str)>,
         target: Option<(&str, &str)>,
     ) -> Result<HashMap<String, Vec<u8>>, String> {
         let chain = self.network.open();
-        self.network
-            .set(chain, CHAIN_CALLER_BUNDLE.to_string(), b"host".to_vec());
-        self.network
-            .set(chain, CHAIN_CALLER_MODULE.to_string(), b"host".to_vec());
+        let (caller_bundle, caller_module) = caller.unwrap_or(("host", "host"));
+        self.network.set(
+            chain,
+            CHAIN_CALLER_BUNDLE.to_string(),
+            caller_bundle.as_bytes().to_vec(),
+        );
+        self.network.set(
+            chain,
+            CHAIN_CALLER_MODULE.to_string(),
+            caller_module.as_bytes().to_vec(),
+        );
         if let Some((bundle, module)) = target {
             self.network.set(
                 chain,
@@ -648,6 +709,46 @@ impl Bus {
             .and_then(|entry| entry.module.sandbox_dir())
     }
 
+    /// The host sandbox a specific `(bundle, module)` resolves to.
+    pub fn module_sandbox_for(&self, bundle: &str, module: &str) -> Option<std::path::PathBuf> {
+        self.table
+            .read()
+            .expect("orchestrator lock")
+            .modules
+            .iter()
+            .find(|entry| {
+                entry.manifest.name == module && entry.module.bundle_name() == Some(bundle)
+            })
+            .and_then(|entry| entry.module.sandbox_dir())
+    }
+
+    /// Whether a specific `(bundle, module)` is currently mounted on this bus.
+    pub fn has_module(&self, bundle: &str, module: &str) -> bool {
+        self.table
+            .read()
+            .expect("orchestrator lock")
+            .modules
+            .iter()
+            .any(|entry| {
+                entry.manifest.name == module && entry.module.bundle_name() == Some(bundle)
+            })
+    }
+
+    /// Whether a specific `(bundle, module)` is mounted and declares `channel`
+    /// in its `listens` set.
+    pub fn has_module_listener(&self, bundle: &str, module: &str, channel: &str) -> bool {
+        self.table
+            .read()
+            .expect("orchestrator lock")
+            .modules
+            .iter()
+            .any(|entry| {
+                entry.manifest.name == module
+                    && entry.module.bundle_name() == Some(bundle)
+                    && entry.manifest.listens.iter().any(|item| item == channel)
+            })
+    }
+
     /// Whether an optional emit has nobody listening: the host completes it as
     /// a no-op instead of reporting "no listener declares channel".
     pub(crate) fn optional_has_no_listener(
@@ -727,12 +828,39 @@ impl Bus {
         iface: &str,
         task: InstanceTask,
     ) -> Result<T, KernelError> {
-        let module = self.modules().into_iter().find(|module| {
-            module
-                .manifest()
-                .accepts
-                .iter()
-                .any(|accept| wit_interface_matches(accept, iface))
+        self.run_selected_instance(None, iface, task).await
+    }
+
+    pub async fn run_module_instance<T: Send + 'static>(
+        &self,
+        bundle: &str,
+        module: &str,
+        iface: &str,
+        task: InstanceTask,
+    ) -> Result<T, KernelError> {
+        self.run_selected_instance(Some((bundle, module)), iface, task)
+            .await
+    }
+
+    async fn run_selected_instance<T: Send + 'static>(
+        &self,
+        scope: Option<(&str, &str)>,
+        iface: &str,
+        task: InstanceTask,
+    ) -> Result<T, KernelError> {
+        let module = self.modules().into_iter().find(|entry| {
+            let scope_ok = match scope {
+                Some((bundle, module_name)) => {
+                    entry.bundle_name() == Some(bundle) && entry.manifest().name == module_name
+                }
+                None => true,
+            };
+            scope_ok
+                && entry
+                    .manifest()
+                    .accepts
+                    .iter()
+                    .any(|accept| wit_interface_matches(accept, iface))
         });
         let Some(module) = module else {
             return Err(KernelError::not_found(iface));

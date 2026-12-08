@@ -10,6 +10,7 @@ pub mod bundle;
 pub mod host;
 pub mod http_client;
 pub mod hub;
+pub mod module_channel;
 pub mod socket;
 pub mod transport;
 pub mod wasm;
