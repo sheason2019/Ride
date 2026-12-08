@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { hostApi, isTauriEnvironment } from '@ride/sdk';
 import {
   getThemeTokenSnapshot,
   type ResolvedThemeMode,
@@ -20,6 +21,12 @@ export function applyThemeAttribute(
   if (typeof document !== 'undefined') {
     document.documentElement.setAttribute('data-theme', pref);
     document.documentElement.classList.toggle('dark', resolved === 'dark');
+    if (
+      typeof window !== 'undefined' &&
+      (window as { __RIDE_NATIVE_VIBRANCY__?: boolean }).__RIDE_NATIVE_VIBRANCY__ === true
+    ) {
+      document.documentElement.dataset.nativeVibrancy = 'true';
+    }
   }
   try {
     if (typeof localStorage !== 'undefined') {
@@ -30,12 +37,22 @@ export function applyThemeAttribute(
   }
 }
 
+export function syncNativeWindowTheme(pref: ThemePreference): void {
+  if (!isTauriEnvironment()) return;
+  try {
+    void hostApi.windowSetTheme(pref).catch(() => {});
+  } catch {
+    // ignore native theme sync errors in non-desktop or restricted hosts
+  }
+}
+
 export function useTheme(preference: ThemePreference) {
   const [resolved, setResolved] = useState<ResolvedThemeMode>(() => resolveThemeMode(preference));
 
   useEffect(() => {
     const nextResolved = resolveThemeMode(preference);
     applyThemeAttribute(preference, nextResolved);
+    syncNativeWindowTheme(preference);
     setResolved(nextResolved);
     if (preference !== 'system' || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
       return;
@@ -44,6 +61,7 @@ export function useTheme(preference: ThemePreference) {
     const onChange = () => {
       const next = mq.matches ? 'dark' : 'light';
       applyThemeAttribute('system', next);
+      syncNativeWindowTheme('system');
       setResolved(next);
     };
     mq.addEventListener('change', onChange);

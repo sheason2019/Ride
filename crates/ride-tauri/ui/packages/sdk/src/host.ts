@@ -127,6 +127,8 @@ export const hostApi = {
   windowAction: (
     action: 'minimize' | 'toggle_maximize' | 'close' | 'toggle_fullscreen' | 'is_fullscreen',
   ) => invoke<boolean>('window_action', { action }),
+  windowSetTheme: (theme: 'system' | 'light' | 'dark') =>
+    invoke<void>('window_set_theme', { theme }),
   getSystemInsets: () => invoke<SystemInsets>('get_system_insets'),
 
   daemonList: () => invoke<PrefsSnapshot['daemons']>('daemon_list'),

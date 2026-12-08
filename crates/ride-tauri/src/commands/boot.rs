@@ -109,6 +109,19 @@ pub fn window_action(window: WebviewWindow, action: String) -> Result<bool, Fail
 }
 
 #[tauri::command]
+pub fn window_set_theme(window: WebviewWindow, theme: String) -> Result<(), Failure> {
+    #[cfg(desktop)]
+    {
+        window.set_theme(crate::vibrancy::parse_window_theme(&theme))?;
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (&window, &theme);
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn get_system_insets() -> SystemInsets {
     SystemInsets {
         top: 0.0,
