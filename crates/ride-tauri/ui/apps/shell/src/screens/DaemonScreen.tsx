@@ -21,9 +21,9 @@ import type { ThemePreference } from '@ride/tokens';
 import {
   Button,
   DRILL_DOWN_TRANSITION,
+  EASE_OUT_QUINT,
   IconButton,
   ProgressRing,
-  SPRING_DISCLOSURE,
   TextField,
   cn,
   useToast,
@@ -81,6 +81,17 @@ const drillVariants = {
   }),
 };
 
+const ADD_FORM_TRANSITION = {
+  enter: {
+    duration: 0.22,
+    ease: EASE_OUT_QUINT,
+  },
+  exit: {
+    duration: 0.18,
+    ease: EASE_OUT_QUINT,
+  },
+} as const;
+
 function formatEndpoint(rawUrl: string): string {
   if (!rawUrl) return '127.0.0.1';
   return rawUrl.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
@@ -129,6 +140,7 @@ export function DaemonScreen({
   const [addSecret, setAddSecret] = useState('');
   const [addBusy, setAddBusy] = useState(false);
   const [addFailure, setAddFailure] = useState<HostFailure | null>(null);
+  const addFormRef = useRef<HTMLFormElement | null>(null);
   const addUrlInputRef = useRef<HTMLInputElement | null>(null);
   const [installOpen, setInstallOpen] = useState(false);
   const installInputRef = useRef<HTMLInputElement | null>(null);
@@ -284,7 +296,6 @@ export function DaemonScreen({
       const next = !prev;
       if (next) {
         setAddFailure(null);
-        setTimeout(() => addUrlInputRef.current?.focus(), 40);
       }
       return next;
     });
@@ -422,7 +433,14 @@ export function DaemonScreen({
                     className="group flex min-h-[58px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-foreground/[0.035] active:bg-foreground/[0.06] outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
                   >
                     <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground transition-colors group-hover:text-foreground">
-                      <Plus size={15} />
+                      <Plus
+                        size={15}
+                        aria-hidden="true"
+                        className={cn(
+                          'transition-transform duration-200 ease-out motion-reduce:transition-none',
+                          addOpen && 'rotate-45 text-foreground',
+                        )}
+                      />
                     </span>
                     <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-foreground">
                       {t('daemonAddConnection')}
@@ -431,7 +449,7 @@ export function DaemonScreen({
                       size={15}
                       aria-hidden="true"
                       className={cn(
-                        'shrink-0 text-muted-foreground/70 transition-[transform,color] duration-150 group-hover:text-foreground',
+                        'shrink-0 text-muted-foreground/70 transition-transform duration-200 ease-out motion-reduce:transition-none group-hover:text-foreground',
                         addOpen && 'rotate-90 text-foreground',
                       )}
                     />
@@ -439,74 +457,130 @@ export function DaemonScreen({
 
                   <AnimatePresence initial={false}>
                     {addOpen && (
-                      <m.form
-                        data-testid="daemon-add-form"
-                        initial={{ opacity: 0, y: -6 }}
+                      <m.div
+                        key="daemon-add-form"
+                        initial={{ height: 0, opacity: 0 }}
                         animate={{
+                          height: 'auto',
                           opacity: 1,
-                          y: 0,
-                          transition: SPRING_DISCLOSURE.enter,
+                          transition: ADD_FORM_TRANSITION.enter,
                         }}
                         exit={{
+                          height: 0,
                           opacity: 0,
-                          y: -4,
-                          transition: SPRING_DISCLOSURE.exit,
+                          transition: ADD_FORM_TRANSITION.exit,
                         }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Escape') {
-                            e.stopPropagation();
-                            setAddOpen(false);
+                        onAnimationComplete={() => {
+                          if (addOpen && !addFormRef.current?.contains(document.activeElement)) {
+                            addUrlInputRef.current?.focus({ preventScroll: true });
                           }
                         }}
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void handleAddSubmit();
-                        }}
+                        className="overflow-hidden"
                       >
-                        <div className="flex flex-col gap-2.5 border-t border-border/45 bg-foreground/[0.02] px-4 py-3.5">
-                          <TextField
-                            ref={addUrlInputRef}
-                            label="URL"
-                            placeholder="https://ride.example.com"
-                            data-testid="daemon-add-url-input"
-                            value={addUrl}
-                            disabled={addBusy}
-                            errorText={addFailure ? formatFailureSummary(t, addFailure) : undefined}
-                            onChange={(e) => setAddUrl(e.target.value)}
-                          />
-                          <TextField
-                            label={t('daemonSecretHint')}
-                            type="password"
-                            data-testid="daemon-add-secret-input"
-                            value={addSecret}
-                            disabled={addBusy}
-                            onChange={(e) => setAddSecret(e.target.value)}
-                          />
-                          <div className="mt-0.5 flex items-center justify-end gap-2">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
+                        <m.form
+                          ref={addFormRef}
+                          data-testid="daemon-add-form"
+                          initial={{ opacity: 0, y: -6 }}
+                          animate={{
+                            opacity: 1,
+                            y: 0,
+                            transition: ADD_FORM_TRANSITION.enter,
+                          }}
+                          exit={{
+                            opacity: 0,
+                            y: -4,
+                            transition: ADD_FORM_TRANSITION.exit,
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              setAddOpen(false);
+                            }
+                          }}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleAddSubmit();
+                          }}
+                        >
+                          <div className="flex flex-col gap-2.5 border-t border-border/45 bg-foreground/[0.02] px-4 py-3.5">
+                            <TextField
+                              ref={addUrlInputRef}
+                              label="URL"
+                              placeholder="https://ride.example.com"
+                              data-testid="daemon-add-url-input"
+                              aria-invalid={addFailure ? true : undefined}
+                              containerClassName={
+                                addFailure
+                                  ? '[&>[data-invalid]]:border-destructive [&>[data-invalid]]:focus-within:border-destructive [&>[data-invalid]]:focus-within:ring-destructive/25'
+                                  : undefined
+                              }
+                              value={addUrl}
                               disabled={addBusy}
-                              className="h-7 rounded-lg px-2.5 text-xs"
-                              onClick={() => setAddOpen(false)}
-                            >
-                              {t('cancel')}
-                            </Button>
-                            <Button
-                              type="submit"
-                              variant="filled"
-                              size="xs"
-                              disabled={addBusy || !addUrl.trim()}
-                              data-testid="daemon-add-submit-btn"
-                              className="h-7 rounded-lg px-3 text-xs"
-                              leadingIcon={addBusy ? <ProgressRing size={12} /> : undefined}
-                            >
-                              {t('connect')}
-                            </Button>
+                              onChange={(e) => {
+                                setAddUrl(e.target.value);
+                                if (addFailure) setAddFailure(null);
+                              }}
+                            />
+                            <AnimatePresence initial={false}>
+                              {addFailure && (
+                                <m.div
+                                  key="daemon-add-error"
+                                  data-testid="daemon-add-error"
+                                  role="alert"
+                                  initial={{ height: 0, opacity: 0 }}
+                                  animate={{
+                                    height: 'auto',
+                                    opacity: 1,
+                                    transition: ADD_FORM_TRANSITION.enter,
+                                  }}
+                                  exit={{
+                                    height: 0,
+                                    opacity: 0,
+                                    transition: ADD_FORM_TRANSITION.exit,
+                                  }}
+                                  className="overflow-hidden"
+                                >
+                                  <p className="m-0 text-xs text-destructive">
+                                    {formatFailureSummary(t, addFailure)}
+                                  </p>
+                                </m.div>
+                              )}
+                            </AnimatePresence>
+                            <TextField
+                              label={t('daemonSecretHint')}
+                              type="password"
+                              data-testid="daemon-add-secret-input"
+                              value={addSecret}
+                              disabled={addBusy}
+                              onChange={(e) => setAddSecret(e.target.value)}
+                            />
+                            <div className="mt-0.5 flex items-center justify-end gap-2">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                disabled={addBusy}
+                                data-testid="daemon-add-cancel-btn"
+                                className="h-7 rounded-lg px-2.5 text-xs"
+                                onClick={() => setAddOpen(false)}
+                              >
+                                {t('cancel')}
+                              </Button>
+                              <Button
+                                type="submit"
+                                variant="filled"
+                                size="xs"
+                                disabled={addBusy || !addUrl.trim()}
+                                data-testid="daemon-add-submit-btn"
+                                className="h-7 rounded-lg px-3 text-xs"
+                                leadingIcon={addBusy ? <ProgressRing size={12} /> : undefined}
+                              >
+                                {t('connect')}
+                              </Button>
+                            </div>
                           </div>
-                        </div>
-                      </m.form>
+                        </m.form>
+                      </m.div>
                     )}
                   </AnimatePresence>
                 </div>

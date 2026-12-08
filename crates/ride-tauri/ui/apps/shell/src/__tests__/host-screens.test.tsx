@@ -857,4 +857,107 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(localBtn.className).toContain('outline-none');
     expect(document.activeElement).toBe(document.body);
   });
+
+  it('animates inline Add Server disclosure with aria-expanded, rotated trigger icons, smooth height/error transitions, and deferred focus', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    const daemonSwitch = vi
+      .fn()
+      .mockRejectedValueOnce({ code: 'transport', message: 'connection refused' })
+      .mockResolvedValueOnce({
+        ready: true,
+        engine_ready: true,
+        url: 'https://studio.local',
+        selected: null,
+        bundle_sync: { phase: 'ready', has_engine: true, module_count: 1 },
+      });
+    const bridge = makeBridge({ daemonSwitch });
+
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+
+    const addBtn = screen.getByTestId('daemon-add-connection-btn');
+    expect(addBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('daemon-add-form')).not.toBeInTheDocument();
+
+    const svgs = addBtn.querySelectorAll('svg');
+    expect(svgs).toHaveLength(2);
+    const [plusIcon, chevronIcon] = Array.from(svgs);
+    expect(plusIcon.getAttribute('class')).toContain('transition-transform');
+    expect(plusIcon.getAttribute('class')).toContain('duration-200');
+    expect(plusIcon.getAttribute('class')).toContain('ease-out');
+    expect(plusIcon.getAttribute('class')).toContain('motion-reduce:transition-none');
+    expect(plusIcon.getAttribute('class')).not.toContain('rotate-45');
+    expect(chevronIcon.getAttribute('class')).toContain('transition-transform');
+    expect(chevronIcon.getAttribute('class')).toContain('duration-200');
+    expect(chevronIcon.getAttribute('class')).toContain('ease-out');
+    expect(chevronIcon.getAttribute('class')).toContain('motion-reduce:transition-none');
+    expect(chevronIcon.getAttribute('class')).not.toContain('rotate-90');
+
+    // Open inline form: aria-expanded flips, icons rotate, overflow-hidden height wrapper mounts, and URL input receives focus after enter
+    await user.click(addBtn);
+    expect(addBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(plusIcon.getAttribute('class')).toContain('rotate-45');
+    expect(chevronIcon.getAttribute('class')).toContain('rotate-90');
+
+    const form = await screen.findByTestId('daemon-add-form');
+    const disclosureWrapper = form.parentElement!;
+    expect(disclosureWrapper.className).toContain('overflow-hidden');
+    expect(screen.getByTestId('daemon-server-card').contains(disclosureWrapper)).toBe(true);
+
+    const urlInput = screen.getByTestId('daemon-add-url-input');
+    await waitFor(() => {
+      expect(urlInput).toHaveFocus();
+    });
+
+    // Failed connection displays animated error line inside the form and clears cleanly when editing URL
+    await user.type(urlInput, 'https://bad-host.local');
+    await user.click(screen.getByTestId('daemon-add-submit-btn'));
+    await waitFor(() => {
+      const errorEl = screen.getByTestId('daemon-add-error');
+      expect(errorEl).toBeInTheDocument();
+      expect(errorEl.className).toContain('overflow-hidden');
+      expect(errorEl).toHaveTextContent('The daemon could not be reached.');
+    });
+    expect(urlInput).toHaveAttribute('aria-invalid', 'true');
+
+    await user.clear(urlInput);
+    await waitFor(() => {
+      expect(screen.queryByTestId('daemon-add-error')).not.toBeInTheDocument();
+    });
+
+    // Cancel collapses form cleanly and resets aria-expanded + icon rotations
+    await user.click(screen.getByTestId('daemon-add-cancel-btn'));
+    expect(addBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(plusIcon.getAttribute('class')).not.toContain('rotate-45');
+    expect(chevronIcon.getAttribute('class')).not.toContain('rotate-90');
+    await waitFor(() => {
+      expect(screen.queryByTestId('daemon-add-form')).not.toBeInTheDocument();
+    });
+
+    // Reopen, verify Escape closes, then reopen and submit valid URL into Detail view
+    await user.click(addBtn);
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-add-url-input')).toHaveFocus();
+    });
+    await user.keyboard('{Escape}');
+    expect(addBtn).toHaveAttribute('aria-expanded', 'false');
+    await waitFor(() => {
+      expect(screen.queryByTestId('daemon-add-form')).not.toBeInTheDocument();
+    });
+
+    await user.click(addBtn);
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-add-url-input')).toHaveFocus();
+    });
+    await user.type(screen.getByTestId('daemon-add-url-input'), 'https://studio.local');
+    await user.click(screen.getByTestId('daemon-add-submit-btn'));
+    await waitFor(() => {
+      expect(daemonSwitch).toHaveBeenLastCalledWith('https://studio.local', null);
+      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+    });
+  });
 });
