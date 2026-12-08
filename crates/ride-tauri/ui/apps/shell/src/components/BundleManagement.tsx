@@ -92,7 +92,7 @@ export function BundleInstallBar({
     return (
       <div
         data-testid="daemon-install-bar"
-        className="glass-pane-cobalt mb-3 flex flex-wrap items-center gap-2 rounded-2xl p-2.5"
+        className="glass-mosaic-cobalt flex flex-wrap items-center gap-2 px-4 py-3"
       >
         {content}
       </div>

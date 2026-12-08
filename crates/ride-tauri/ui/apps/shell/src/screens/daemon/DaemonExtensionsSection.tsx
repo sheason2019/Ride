@@ -1,18 +1,17 @@
-import { type RefObject, useEffect, useState } from 'react';
-import { ChevronRight, Package, Plus, RefreshCw } from 'lucide-react';
+import { type RefObject, useState } from 'react';
+import { AlertCircle, ChevronRight, Package, Plus, RefreshCw } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
 import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
-import { Button, IconButton, SPRING_DISCLOSURE, SPRING_SNAP, cn } from '@ride/ui';
+import { Button, Dialog, IconButton, SPRING_DISCLOSURE, SPRING_SNAP, cn } from '@ride/ui';
 import type { BundleSyncState, BundleView } from '@ride/sdk';
 import { BundleInstallBar, getBundleStatus } from '../../components/BundleManagement';
 import {
   describeBundlePermission,
   type BundleManagerState,
 } from '../../modules/settings/useBundleManager';
-import { StatusMosaicPane } from './StatusMosaicPane';
 
-const INCOMPATIBLE_PATTERN = /abi|mismatch|version|incompatib|protocol/i;
+export const INCOMPATIBLE_MESSAGE_PATTERN = /abi|mismatch|version|incompatib|protocol/i;
 
 export function findIncompatibleBundleNames(
   bundles: BundleView[],
@@ -21,11 +20,11 @@ export function findIncompatibleBundleNames(
 ): Set<string> {
   const incompatible = new Set<string>();
   for (const bundle of bundles) {
-    if (bundle.last_error && INCOMPATIBLE_PATTERN.test(bundle.last_error)) {
+    if (bundle.last_error && INCOMPATIBLE_MESSAGE_PATTERN.test(bundle.last_error)) {
       incompatible.add(bundle.name);
     }
   }
-  if (!ready || bundleSync.phase !== 'error' || !INCOMPATIBLE_PATTERN.test(bundleSync.message)) {
+  if (!ready || bundleSync.phase !== 'error' || !INCOMPATIBLE_MESSAGE_PATTERN.test(bundleSync.message)) {
     return incompatible;
   }
   const msg = bundleSync.message.toLowerCase();
@@ -78,78 +77,106 @@ export function DaemonExtensionsSection({
 }) {
   const { t } = useTranslation();
   const [expandedBundles, setExpandedBundles] = useState<Record<string, boolean>>({});
+  const [incompatibleBundleName, setIncompatibleBundleName] = useState<string | null>(null);
   const [incompatibleDetailsOpen, setIncompatibleDetailsOpen] = useState(false);
 
   const syncErrorMessage = bundleSync.phase === 'error' ? bundleSync.message : '';
   const incompatibleBundles = findIncompatibleBundleNames(bundles, ready, bundleSync);
-
-  useEffect(() => {
-    setIncompatibleDetailsOpen(false);
-  }, [bundleSync.phase, syncErrorMessage]);
+  const incompatibleBundle = incompatibleBundleName
+    ? (bundles.find(
+        (b) => b.name === incompatibleBundleName && incompatibleBundles.has(b.name),
+      ) ?? null)
+    : null;
+  const incompatibleDetailText = incompatibleBundle
+    ? incompatibleBundle.last_error || syncErrorMessage
+    : '';
+  const isIncompatibleBusy = incompatibleBundle
+    ? manager.busyName === incompatibleBundle.name
+    : false;
 
   const toggleBundleRow = (name: string) => {
     setExpandedBundles((prev) => ({ ...prev, [name]: !prev[name] }));
   };
 
+  const openIncompatibleDialog = (bundleName: string) => {
+    setIncompatibleDetailsOpen(false);
+    setIncompatibleBundleName(bundleName);
+  };
+
+  const closeIncompatibleDialog = () => {
+    setIncompatibleBundleName(null);
+    setIncompatibleDetailsOpen(false);
+  };
+
   return (
-    <section aria-label={t('bundlesTitle')} className="flex flex-col">
-      <div className="flex items-center justify-between gap-2 pb-2.5">
-        <div className="flex items-baseline gap-2">
-          <h2 className="m-0 text-sm font-medium text-foreground">{t('bundlesTitle')}</h2>
+    <>
+      <section
+        aria-label={t('bundlesTitle')}
+        data-testid="daemon-extensions-card"
+        className="glass-pane-card divide-y divide-foreground/[0.06] overflow-hidden rounded-2xl"
+      >
+        <div
+          data-testid="daemon-extensions-header"
+          className="flex items-center justify-between gap-2 px-4 py-3"
+        >
+          <div className="flex items-baseline gap-2">
+            <h2 className="m-0 text-sm font-medium text-foreground">{t('bundlesTitle')}</h2>
+            {ready && (
+              <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                {bundles.length}
+              </span>
+            )}
+          </div>
           {ready && (
-            <span className="font-mono text-xs text-muted-foreground tabular-nums">
-              {bundles.length}
-            </span>
+            <div className="flex items-center gap-1">
+              <IconButton
+                label={t('bundlesRefresh')}
+                data-testid="daemon-bundles-refresh-btn"
+                onClick={() => void onRefreshBundles()}
+                className="size-8 rounded-lg"
+              >
+                <RefreshCw size={14} />
+              </IconButton>
+              <Button
+                variant="outline"
+                size="xs"
+                data-testid="daemon-install-toggle-btn"
+                className="h-8 rounded-lg px-2.5 text-xs"
+                onClick={onToggleInstallOpen}
+              >
+                <Plus size={13} />
+                <span>{t('bundleInstallTrigger')}</span>
+              </Button>
+            </div>
           )}
         </div>
-        {ready && (
-          <div className="flex items-center gap-1">
-            <IconButton
-              label={t('bundlesRefresh')}
-              onClick={() => void onRefreshBundles()}
-              className="size-8 rounded-lg"
-            >
-              <RefreshCw size={14} />
-            </IconButton>
-            <Button
-              variant="outline"
-              size="xs"
-              data-testid="daemon-install-toggle-btn"
-              className="h-8 rounded-lg px-2.5 text-xs"
-              onClick={onToggleInstallOpen}
-            >
-              <Plus size={13} />
-              <span>{t('bundleInstallTrigger')}</span>
-            </Button>
+
+        {!ready ? (
+          <div className="px-4 py-6 text-xs text-muted-foreground">
+            {t('daemonConnectBundlesHint')}
           </div>
-        )}
-      </div>
+        ) : (
+          <>
+            <AnimatePresence initial={false}>
+              {installOpen && (
+                <m.div
+                  key="daemon-install-disclosure"
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{ height: 'auto', opacity: 1, transition: SPRING_DISCLOSURE.enter }}
+                  exit={{ height: 0, opacity: 0, transition: SPRING_DISCLOSURE.exit }}
+                  className="overflow-hidden"
+                >
+                  <BundleInstallBar manager={manager} variant="daemon" inputRef={installInputRef} />
+                </m.div>
+              )}
+            </AnimatePresence>
 
-      {!ready ? (
-        <div className="glass-pane-card rounded-2xl px-4 py-6 text-xs text-muted-foreground">
-          {t('daemonConnectBundlesHint')}
-        </div>
-      ) : (
-        <>
-          <AnimatePresence initial={false}>
-            {installOpen && (
-              <m.div
-                initial={{ opacity: 0, y: -6 }}
-                animate={{ opacity: 1, y: 0, transition: SPRING_DISCLOSURE.enter }}
-                exit={{ opacity: 0, y: -4, transition: SPRING_DISCLOSURE.exit }}
-              >
-                <BundleInstallBar manager={manager} variant="daemon" inputRef={installInputRef} />
-              </m.div>
-            )}
-          </AnimatePresence>
-
-          {bundles.length === 0 ? (
-            <div className="glass-pane-card rounded-2xl py-7 text-center text-xs text-muted-foreground">
-              {t('bundlesEmpty')}
-            </div>
-          ) : (
-            <div className="flex flex-col gap-3">
-              {bundles.map((bundle) => {
+            {bundles.length === 0 ? (
+              <div className="px-4 py-7 text-center text-xs text-muted-foreground">
+                {t('bundlesEmpty')}
+              </div>
+            ) : (
+              bundles.map((bundle) => {
                 const isExpanded = Boolean(expandedBundles[bundle.name]);
                 const isBusy = manager.busyName === bundle.name;
                 const isIncompatible = incompatibleBundles.has(bundle.name);
@@ -159,155 +186,95 @@ export function DaemonExtensionsSection({
                   <div
                     key={bundle.name}
                     data-testid={`daemon-bundle-row-${bundle.name}`}
-                    className="glass-pane-mosaic overflow-hidden rounded-2xl"
+                    className="flex flex-col"
                   >
-                    <div className="glass-mosaic-card flex flex-col">
-                      <div className="ride-interactive-row flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5 hover:bg-foreground/[0.03]">
-                        <button
-                          type="button"
-                          aria-expanded={isExpanded}
-                          onClick={() => toggleBundleRow(bundle.name)}
-                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left outline-none cursor-pointer"
+                    <div className="ride-interactive-row flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5 hover:bg-foreground/[0.03]">
+                      <button
+                        type="button"
+                        data-testid={`daemon-bundle-toggle-${bundle.name}`}
+                        aria-expanded={isExpanded}
+                        onClick={() => toggleBundleRow(bundle.name)}
+                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left outline-none cursor-pointer"
+                      >
+                        <m.span
+                          aria-hidden="true"
+                          animate={{ rotate: isExpanded ? 90 : 0 }}
+                          transition={SPRING_SNAP}
+                          className="inline-flex shrink-0 text-muted-foreground"
                         >
-                          <m.span
-                            aria-hidden="true"
-                            animate={{ rotate: isExpanded ? 90 : 0 }}
-                            transition={SPRING_SNAP}
-                            className="inline-flex shrink-0 text-muted-foreground"
-                          >
-                            <ChevronRight size={14} />
-                          </m.span>
-                          <Package size={15} className="shrink-0 text-muted-foreground" />
-                          <span className="truncate text-sm font-medium text-foreground">
-                            {bundle.name}
-                          </span>
-                          <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
-                            {bundle.version}
-                            {bundle.modules.length > 0
-                              ? ` · ${t('bundleModuleCountSummary', { count: bundle.modules.length })}`
-                              : ''}
-                          </span>
-                        </button>
+                          <ChevronRight size={14} />
+                        </m.span>
+                        <Package size={15} className="shrink-0 text-muted-foreground" />
+                        <span className="truncate text-sm font-medium text-foreground">
+                          {bundle.name}
+                        </span>
+                        <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+                          {bundle.version}
+                          {bundle.modules.length > 0
+                            ? ` · ${t('bundleModuleCountSummary', { count: bundle.modules.length })}`
+                            : ''}
+                        </span>
+                      </button>
 
-                        <div className="flex shrink-0 items-center gap-2.5">
-                          <span
-                            className={cn(
-                              'items-center gap-1.5 text-xs',
-                              isIncompatible
-                                ? 'inline-flex font-medium text-amber-600 dark:text-amber-400'
-                                : 'hidden text-muted-foreground sm:inline-flex',
-                            )}
-                          >
-                            <span aria-hidden="true" className={cn('size-1.5 rounded-full', status.dotClass)} />
-                            <span>{status.label}</span>
-                          </span>
-                          {bundle.pending.length > 0 && (
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              className="h-7 rounded-lg px-2.5 text-xs"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                manager.setApprovalBundle(bundle);
-                              }}
-                            >
-                              {t('bundleApprove')}
-                            </Button>
-                          )}
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            disabled={isBusy}
-                            className="h-7 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                      <div className="flex shrink-0 items-center gap-2">
+                        {isIncompatible ? (
+                          <button
+                            type="button"
+                            data-testid={`bundle-incompatible-btn-${bundle.name}`}
+                            aria-label={t('bundleIncompatibleActionLabel', { name: bundle.name })}
                             onClick={(e) => {
                               e.stopPropagation();
-                              void manager.handleToggle(bundle);
+                              openIncompatibleDialog(bundle.name);
                             }}
+                            className="ride-pressable inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-amber-600 transition-colors hover:bg-amber-500/12 active:bg-amber-500/18 dark:text-amber-400 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                           >
-                            {bundle.enabled ? t('bundleDisable') : t('bundleEnable')}
-                          </Button>
-                        </div>
-                      </div>
-
-                      <AnimatePresence initial={false}>
-                        {isExpanded && (
-                          <m.div
-                            data-testid={`daemon-bundle-details-${bundle.name}`}
-                            initial={{ height: 0, opacity: 0 }}
-                            animate={{
-                              height: 'auto',
-                              opacity: 1,
-                              transition: SPRING_DISCLOSURE.enter,
-                            }}
-                            exit={{
-                              height: 0,
-                              opacity: 0,
-                              transition: SPRING_DISCLOSURE.exit,
-                            }}
-                            className="overflow-hidden"
-                          >
-                            <div className="flex flex-col gap-2 border-t border-foreground/[0.06] bg-foreground/[0.02] px-4 py-3 text-xs">
-                              {bundle.last_error && (
-                                <div className="text-destructive">{bundle.last_error}</div>
-                              )}
-                              <div className="leading-relaxed">
-                                <span className="text-muted-foreground">{`${t('bundlePermissions')}: `}</span>
-                                <span className="text-foreground/85">
-                                  {bundle.approved.length > 0
-                                    ? bundle.approved
-                                        .map((perm) => describeBundlePermission(t, perm))
-                                        .join(' · ')
-                                    : t('bundleNoPermissions')}
-                                </span>
-                              </div>
-                              {bundle.modules.length > 0 && (
-                                <div className="leading-relaxed">
-                                  <span className="text-muted-foreground">{`${t('bundleModules')}: `}</span>
-                                  <span className="font-mono text-[11px] text-muted-foreground">
-                                    {bundle.modules.join(', ')}
-                                  </span>
-                                </div>
-                              )}
-                              {((canUpgrade && !isIncompatible) || canRemove) && (
-                                <div className="mt-0.5 flex items-center justify-between gap-2">
-                                  <div>
-                                    {canUpgrade && !isIncompatible && (
-                                      <Button
-                                        variant="ghost"
-                                        size="xs"
-                                        disabled={isBusy}
-                                        className="h-7 rounded-lg px-2 text-xs text-muted-foreground hover:text-foreground"
-                                        onClick={() => void manager.handleUpgrade(bundle)}
-                                      >
-                                        {t('bundleUpgrade')}
-                                      </Button>
-                                    )}
-                                  </div>
-                                  <div>
-                                    {canRemove && (
-                                      <Button
-                                        variant="ghost"
-                                        size="xs"
-                                        disabled={isBusy}
-                                        className="h-7 rounded-lg px-2 text-xs text-destructive/80 hover:bg-destructive/10 hover:text-destructive"
-                                        onClick={() => manager.setRemoveTarget(bundle)}
-                                      >
-                                        {t('bundleRemove')}
-                                      </Button>
-                                    )}
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          </m.div>
+                            <span
+                              aria-hidden="true"
+                              className={cn('size-1.5 rounded-full', status.dotClass)}
+                            />
+                            <span>{status.label}</span>
+                          </button>
+                        ) : (
+                          <span className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
+                            <span
+                              aria-hidden="true"
+                              className={cn('size-1.5 rounded-full', status.dotClass)}
+                            />
+                            <span>{status.label}</span>
+                          </span>
                         )}
-                      </AnimatePresence>
+                        {bundle.pending.length > 0 && (
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            className="h-7 rounded-lg px-2.5 text-xs"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              manager.setApprovalBundle(bundle);
+                            }}
+                          >
+                            {t('bundleApprove')}
+                          </Button>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          disabled={isBusy}
+                          className="h-7 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void manager.handleToggle(bundle);
+                          }}
+                        >
+                          {bundle.enabled ? t('bundleDisable') : t('bundleEnable')}
+                        </Button>
+                      </div>
                     </div>
 
                     <AnimatePresence initial={false}>
-                      {isIncompatible && (
+                      {isExpanded && (
                         <m.div
-                          key={`bundle-incompatible-${bundle.name}`}
+                          data-testid={`daemon-bundle-details-${bundle.name}`}
                           initial={{ height: 0, opacity: 0 }}
                           animate={{
                             height: 'auto',
@@ -321,58 +288,171 @@ export function DaemonExtensionsSection({
                           }}
                           className="overflow-hidden"
                         >
-                          <StatusMosaicPane
-                            tone="amber"
-                            testId={`bundle-incompatible-banner-${bundle.name}`}
-                            title={t('bundleIncompatibleTitle', { name: bundle.name })}
-                            detailsOpen={incompatibleDetailsOpen}
-                            detailTestId="daemon-sync-detail"
-                            detailContent={bundle.last_error || syncErrorMessage}
-                            actions={
-                              <>
-                                <Button
-                                  variant="ghost"
-                                  size="xs"
-                                  data-testid="daemon-details-toggle"
-                                  className="h-7 rounded-lg px-2.5 text-xs text-foreground/75 hover:text-foreground"
-                                  onClick={() => setIncompatibleDetailsOpen((prev) => !prev)}
-                                >
-                                  {t('technicalDetails')}
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="xs"
-                                  disabled={isBusy || actionBusy}
-                                  className="h-7 rounded-lg px-2.5 text-xs text-foreground/85 hover:text-foreground"
-                                  onClick={() => void onRetrySync()}
-                                >
-                                  {t('retrySync')}
-                                </Button>
-                                {canUpgrade && (
-                                  <Button
-                                    variant="outline"
-                                    size="xs"
-                                    data-testid="daemon-upgrade-engine-btn"
-                                    disabled={isBusy || actionBusy}
-                                    className="h-7 rounded-lg px-2.5 text-xs"
-                                    onClick={() => void manager.handleUpgrade(bundle)}
-                                  >
-                                    {t('bundleUpgradeNamed', { name: bundle.name })}
-                                  </Button>
-                                )}
-                              </>
-                            }
-                          />
+                          <div className="flex flex-col gap-2 border-t border-foreground/[0.06] bg-foreground/[0.02] px-4 py-3 text-xs">
+                            {bundle.last_error && (
+                              <div className="text-destructive">{bundle.last_error}</div>
+                            )}
+                            <div className="leading-relaxed">
+                              <span className="text-muted-foreground">{`${t('bundlePermissions')}: `}</span>
+                              <span className="text-foreground/85">
+                                {bundle.approved.length > 0
+                                  ? bundle.approved
+                                      .map((perm) => describeBundlePermission(t, perm))
+                                      .join(' · ')
+                                  : t('bundleNoPermissions')}
+                              </span>
+                            </div>
+                            {bundle.modules.length > 0 && (
+                              <div className="leading-relaxed">
+                                <span className="text-muted-foreground">{`${t('bundleModules')}: `}</span>
+                                <span className="font-mono text-[11px] text-muted-foreground">
+                                  {bundle.modules.join(', ')}
+                                </span>
+                              </div>
+                            )}
+                            {((canUpgrade && !isIncompatible) || canRemove) && (
+                              <div className="mt-0.5 flex items-center justify-between gap-2">
+                                <div>
+                                  {canUpgrade && !isIncompatible && (
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      disabled={isBusy}
+                                      className="h-7 rounded-lg px-2 text-xs text-muted-foreground hover:text-foreground"
+                                      onClick={() => void manager.handleUpgrade(bundle)}
+                                    >
+                                      {t('bundleUpgrade')}
+                                    </Button>
+                                  )}
+                                </div>
+                                <div>
+                                  {canRemove && (
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      disabled={isBusy}
+                                      className="h-7 rounded-lg px-2 text-xs text-destructive/80 hover:bg-destructive/10 hover:text-destructive"
+                                      onClick={() => manager.setRemoveTarget(bundle)}
+                                    >
+                                      {t('bundleRemove')}
+                                    </Button>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </div>
                         </m.div>
                       )}
                     </AnimatePresence>
                   </div>
                 );
-              })}
+              })
+            )}
+          </>
+        )}
+      </section>
+
+      <Dialog
+        open={incompatibleBundle !== null}
+        onOpenChange={(open) => {
+          if (!open) closeIncompatibleDialog();
+        }}
+        icon={<AlertCircle size={22} className="text-amber-600 dark:text-amber-400" />}
+        title={
+          incompatibleBundle
+            ? t('bundleIncompatibleDialogTitle', { name: incompatibleBundle.name })
+            : ''
+        }
+        description={
+          incompatibleBundle
+            ? t('bundleIncompatibleTitle', { name: incompatibleBundle.name })
+            : undefined
+        }
+        actions={
+          incompatibleBundle ? (
+            <>
+              <Button variant="ghost" onClick={closeIncompatibleDialog}>
+                {t('close')}
+              </Button>
+              <Button
+                variant="outline"
+                disabled={isIncompatibleBusy || actionBusy}
+                onClick={() => void onRetrySync()}
+              >
+                {t('retrySync')}
+              </Button>
+              {canUpgrade && (
+                <Button
+                  variant="filled"
+                  data-testid="daemon-upgrade-bundle-btn"
+                  disabled={isIncompatibleBusy || actionBusy}
+                  onClick={() => void manager.handleUpgrade(incompatibleBundle)}
+                >
+                  {t('bundleUpgradeNamed', { name: incompatibleBundle.name })}
+                </Button>
+              )}
+            </>
+          ) : undefined
+        }
+      >
+        {incompatibleBundle && (
+          <div data-testid="bundle-incompatible-dialog" className="flex flex-col gap-2.5">
+            <div className="flex items-center justify-between rounded-xl bg-foreground/[0.03] px-3 py-2 text-xs">
+              <span className="font-medium text-foreground">{incompatibleBundle.name}</span>
+              <span className="font-mono text-muted-foreground tabular-nums">
+                {incompatibleBundle.version}
+              </span>
             </div>
-          )}
-        </>
-      )}
-    </section>
+
+            {incompatibleDetailText && (
+              <div className="flex flex-col">
+                <button
+                  type="button"
+                  data-testid="daemon-details-toggle"
+                  aria-expanded={incompatibleDetailsOpen}
+                  onClick={() => setIncompatibleDetailsOpen((prev) => !prev)}
+                  className="inline-flex w-fit items-center gap-1.5 rounded-md py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                >
+                  <ChevronRight
+                    size={13}
+                    aria-hidden="true"
+                    className={cn(
+                      'transition-transform duration-150',
+                      incompatibleDetailsOpen && 'rotate-90',
+                    )}
+                  />
+                  <span>{t('technicalDetails')}</span>
+                </button>
+
+                <AnimatePresence initial={false}>
+                  {incompatibleDetailsOpen && (
+                    <m.div
+                      key="incompatible-detail"
+                      data-testid="daemon-sync-detail"
+                      initial={{ height: 0, opacity: 0 }}
+                      animate={{
+                        height: 'auto',
+                        opacity: 1,
+                        transition: SPRING_DISCLOSURE.enter,
+                      }}
+                      exit={{
+                        height: 0,
+                        opacity: 0,
+                        transition: SPRING_DISCLOSURE.exit,
+                      }}
+                      className="overflow-hidden"
+                    >
+                      <pre className="mt-1.5 mb-0 max-h-36 overflow-auto rounded-xl bg-foreground/[0.035] p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-foreground/85">
+                        {incompatibleDetailText}
+                      </pre>
+                    </m.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            )}
+          </div>
+        )}
+      </Dialog>
+    </>
   );
 }

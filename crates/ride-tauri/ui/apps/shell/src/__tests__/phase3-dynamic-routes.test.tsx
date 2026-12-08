@@ -342,7 +342,7 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     });
   });
 
-  it('renders fused amber mosaic card generically for any incompatible non-ride-std extension', async () => {
+  it('opens generic Stained Glass incompatibility Dialog for any incompatible non-ride-std extension', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const bundles: BundleView[] = [
@@ -390,14 +390,33 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
 
     await user.click(screen.getByTestId('daemon-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('bundle-incompatible-banner-custom-notes')).toHaveTextContent(
-        'custom-notes on this daemon needs an update',
+      expect(screen.getByTestId('bundle-incompatible-btn-custom-notes')).toHaveTextContent(
+        'Incompatible',
       );
     });
-    const banner = screen.getByTestId('bundle-incompatible-banner-custom-notes');
-    expect(banner.className).toContain('glass-mosaic-amber');
-    expect(screen.getByTestId('daemon-upgrade-engine-btn')).toHaveTextContent(
+    expect(screen.queryByTestId('bundle-incompatible-banner-custom-notes')).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('bundle-incompatible-btn-custom-notes'));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.className).toContain('glass-pane-elevated');
+    expect(dialog).toHaveTextContent('custom-notes is incompatible');
+    expect(dialog).toHaveTextContent('custom-notes on this daemon is incompatible with this client');
+    expect(within(dialog).getByTestId('daemon-upgrade-bundle-btn')).toHaveTextContent(
       'Upgrade custom-notes',
     );
+    expect(within(dialog).getByRole('button', { name: 'Retry sync' })).toBeInTheDocument();
+
+    await user.click(within(dialog).getByTestId('daemon-details-toggle'));
+    await waitFor(() => {
+      expect(within(dialog).getByTestId('daemon-sync-detail')).toHaveTextContent(
+        'ABI mismatch: notes-ui targets 0.2.0',
+      );
+    });
+
+    await user.click(within(dialog).getByTestId('daemon-upgrade-bundle-btn'));
+    await waitFor(() => {
+      expect(bridge.bundleUpgrade).toHaveBeenCalledWith('custom-notes', []);
+    });
   });
 });

@@ -505,7 +505,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 booting={shell.booting}
                 ready={shell.ready}
                 connectionReady={shell.connectionReady}
-                hasEnteredWorkspace={shell.hasEnteredWorkspace}
                 url={shell.url}
                 remoteUrl={shell.remoteUrl}
                 daemons={shell.daemons}

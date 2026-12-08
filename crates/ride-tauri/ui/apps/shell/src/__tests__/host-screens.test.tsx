@@ -240,29 +240,59 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await user.click(screen.getByTestId('daemon-item-__local__'));
     await waitFor(() => {
       expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
-      expect(screen.getByTestId('daemon-identity-card')).toBeInTheDocument();
       expect(screen.getByTestId('daemon-header')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-extensions-card')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('daemon-identity-card').contains(screen.getByTestId('daemon-header'))).toBe(true);
+
+    // Daemon heading sits directly on the translucent canvas (no identity card wrapper, no top back button)
+    expect(screen.queryByTestId('daemon-identity-card')).not.toBeInTheDocument();
+    const daemonHeader = screen.getByTestId('daemon-header');
+    expect(daemonHeader.className).not.toMatch(/glass-pane|glass-mosaic|shadow-/);
     expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
-    expect(screen.getByText('No code bundles are installed yet.')).toBeInTheDocument();
-    expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
-    expect(screen.getByTestId('daemon-header')).not.toHaveTextContent('Setup needed');
+    expect(daemonHeader).not.toHaveTextContent('Setup needed');
     expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
     expect(screen.queryByTestId('daemon-connect-btn')).not.toBeInTheDocument();
-    expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeInTheDocument();
+
+    // Extensions header + refresh + install action live inside the unified extensions glass card
+    const extensionsCard = screen.getByTestId('daemon-extensions-card');
+    expect(extensionsCard.className).toContain('glass-pane-card');
+    expect(extensionsCard.contains(screen.getByTestId('daemon-extensions-header'))).toBe(true);
+    expect(extensionsCard.contains(screen.getByTestId('daemon-bundles-refresh-btn'))).toBe(true);
+    expect(extensionsCard.contains(screen.getByTestId('daemon-install-toggle-btn'))).toBe(true);
+    expect(extensionsCard).toHaveTextContent('No code bundles are installed yet.');
+
+    // Bottom space-between action bar sits outside below extensions card: icon-only Back + icon+text Enter server
+    const detailView = screen.getByTestId('daemon-detail-view');
+    const detailActions = screen.getByTestId('daemon-detail-actions');
+    expect(extensionsCard.contains(detailActions)).toBe(false);
+    expect(detailActions.className).toContain('flex');
+    expect(detailActions.className).toContain('items-center');
+    expect(detailActions.className).toContain('justify-between');
+    expect(detailView.lastElementChild).toBe(detailActions);
+
+    const backBtn = screen.getByTestId('daemon-back-btn');
+    const enterServerBtn = screen.getByTestId('daemon-enter-workspace-btn');
+    expect(detailActions.children[0]).toBe(backBtn);
+    expect(detailActions.children[1]).toBe(enterServerBtn);
+    expect(backBtn).toHaveTextContent('');
+    expect(backBtn).toHaveAccessibleName('Back');
+    expect(backBtn.querySelector('svg')).not.toBeNull();
+    expect(enterServerBtn).toHaveTextContent('Enter server');
+    expect(enterServerBtn.querySelector('svg')).not.toBeNull();
+    expect(enterServerBtn).toBeEnabled();
+
     expect(screen.queryByTestId('daemon-list-view')).not.toBeInTheDocument();
     expect(screen.queryByTestId('daemon-install-bar')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 
     // Clicking Back returns to View 1 centered Daemon list
-    await user.click(screen.getByTestId('daemon-back-btn'));
+    await user.click(backBtn);
     await waitFor(() => {
       expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
     });
     expect(screen.queryByTestId('daemon-detail-view')).not.toBeInTheDocument();
 
-    // Clicking a remote daemon connects and transitions into View 2, hiding healthy status strip and showing primary CTA without Reconnect
+    // Clicking a remote daemon connects and transitions into View 2, hiding healthy status strip and showing Enter server CTA without Reconnect
     await user.click(screen.getByTestId('daemon-item-https://daemon.example'));
     expect(bridge.daemonSwitch).toHaveBeenCalledWith('https://daemon.example', null);
     await waitFor(() => {
@@ -270,7 +300,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-header')).toHaveTextContent('daemon.example');
       expect(screen.getByTestId('daemon-header')).not.toHaveTextContent('Ready');
       expect(screen.getByTestId('daemon-enter-workspace-btn')).toHaveTextContent(
-        /进入工作区|Enter workspace/,
+        /进入服务器|Enter server/,
       );
       expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
       expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
@@ -365,7 +395,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(screen.queryByText(/ride-std-instructions/)).not.toBeInTheDocument();
 
     // Clicking the bundle row smoothly discloses permissions + internal WASM modules
-    await user.click(screen.getByRole('button', { name: /ride-std/i }));
+    await user.click(screen.getByTestId('daemon-bundle-toggle-ride-std'));
     await waitFor(() => {
       expect(screen.getByTestId('daemon-bundle-details-ride-std')).toBeInTheDocument();
     });
@@ -400,14 +430,16 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
     expect(screen.queryByTestId('daemon-sidebar')).not.toBeInTheDocument();
 
-    // Drill into local daemon detail to inspect disconnection and Connect/retry
+    // Drill into local daemon detail to inspect disconnection and disabled Enter server + retry
     await user.click(screen.getByTestId('daemon-item-__local__'));
     await waitFor(() => {
       expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
       expect(screen.getByText('Not connected to a daemon')).toBeInTheDocument();
-      expect(screen.getByTestId('daemon-connect-btn')).toHaveTextContent('Connect');
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toHaveTextContent('Enter server');
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeDisabled();
       expect(screen.getByTestId('daemon-status-banner').className).toContain('glass-mosaic-rose');
     });
+    expect(screen.queryByTestId('daemon-identity-card')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'retry' }));
@@ -415,7 +447,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
       expect(screen.getByText('No code bundles are installed yet.')).toBeInTheDocument();
       expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
-      expect(screen.queryByTestId('daemon-connect-btn')).not.toBeInTheDocument();
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
     });
   });
 
@@ -485,7 +517,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toHaveTextContent('Enter workspace');
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toHaveTextContent('Enter server');
     });
 
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
@@ -557,7 +589,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     await user.click(screen.getByTestId('daemon-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toHaveTextContent('返回工作区');
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toHaveTextContent('进入服务器');
     });
 
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
@@ -585,7 +617,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     });
   });
 
-  it('renders ABI mismatch inline strip with progressive details toggle and keeps glass.css controls interactive', async () => {
+  it('keeps extension row compact with interactive Incompatible button and opens Stained Glass Dialog for details, retry, and upgrade', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     const glassCss = fs.readFileSync(
@@ -652,65 +684,65 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       // Active row displays status indicator before drilling in
       expect(screen.getByTestId('daemon-item-__local__')).toHaveTextContent('需要更新');
 
-      // Drill into Detail view: top Daemon card stays clean; incompatibility belongs on the ride-std card itself
+      // Drill into Detail view: daemon heading sits directly on background, extension card stays compact
       await user.click(screen.getByTestId('daemon-item-__local__'));
       await waitFor(() => {
-        expect(screen.getByTestId('bundle-incompatible-banner-ride-std')).toHaveTextContent(
-          '当前 Daemon 上的 ride-std 版本与客户端不兼容',
-        );
+        expect(screen.getByTestId('bundle-incompatible-btn-ride-std')).toBeInTheDocument();
       });
 
-      // No redundant "重新连接" button, no redundant "需要更新" pill, and NO warning pane on top Daemon card
+      expect(screen.queryByTestId('daemon-identity-card')).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: '重新连接' })).not.toBeInTheDocument();
       expect(screen.queryByTestId('daemon-connect-btn')).not.toBeInTheDocument();
       expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
-      const identityCard = screen.getByTestId('daemon-identity-card');
+      expect(screen.queryByTestId('bundle-incompatible-banner-ride-std')).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
       const headerEl = screen.getByTestId('daemon-header');
-      expect(identityCard.contains(headerEl)).toBe(true);
+      expect(headerEl.className).not.toMatch(/glass-pane|glass-mosaic|shadow-/);
       expect(headerEl).toHaveTextContent('本机');
       expect(headerEl).not.toHaveTextContent('需要更新');
 
-      // ride-std extension card uses the borderless stained-glass mosaic pattern:
-      // upper pane shows amber "不兼容" (never green "运行中"), lower fused pane shows the single upgrade button
-      const rideStdCard = screen.getByTestId('daemon-bundle-row-ride-std');
-      const rideStdUpperPane = rideStdCard.firstElementChild as HTMLElement;
-      const incompatibleBanner = screen.getByTestId('bundle-incompatible-banner-ride-std');
-      expect(rideStdCard.className).toContain('glass-pane-mosaic');
-      expect(rideStdCard.className).toContain('rounded-2xl');
-      expect(rideStdCard.className).toContain('overflow-hidden');
-      expect(rideStdCard.contains(incompatibleBanner)).toBe(true);
-      expect(rideStdUpperPane.className).toContain('glass-mosaic-card');
-      expect(rideStdUpperPane).toHaveTextContent('不兼容');
-      expect(rideStdUpperPane).not.toHaveTextContent('运行中');
-      expect(incompatibleBanner.className).toContain('glass-mosaic-amber');
-      expect(incompatibleBanner.className).not.toMatch(/\brounded-/);
-      expect(
-        screen.getByText('当前 Daemon 上的 ride-std 版本与客户端不兼容').className,
-      ).not.toContain('truncate');
-      // Strictly one upgrade button (no duplicate "升级" in the header)
-      expect(screen.getAllByRole('button', { name: /升级/ })).toHaveLength(1);
+      const extensionsCard = screen.getByTestId('daemon-extensions-card');
+      expect(extensionsCard.className).toContain('glass-pane-card');
+      expect(extensionsCard.contains(screen.getByTestId('daemon-extensions-header'))).toBe(true);
+      expect(extensionsCard).toHaveTextContent('扩展包1');
+
+      const rideStdRow = screen.getByTestId('daemon-bundle-row-ride-std');
+      expect(extensionsCard.contains(rideStdRow)).toBe(true);
+      expect(rideStdRow).toHaveTextContent('不兼容');
+      expect(rideStdRow).not.toHaveTextContent('运行中');
+      expect(rideStdRow).not.toHaveTextContent('当前 Daemon 上的 ride-std 版本与客户端不兼容');
+
+      const incompatibleBtn = screen.getByTestId('bundle-incompatible-btn-ride-std');
+      expect(incompatibleBtn).toHaveAccessibleName('查看 ride-std 不兼容详情');
+      expect(incompatibleBtn.className).toContain('hover:bg-amber-500/12');
 
       expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
       expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
       expect(screen.queryByTestId('navigation-bar')).not.toBeInTheDocument();
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 
-      // Expanding ride-std module list stays inside the upper pane cleanly above the fused amber pane
-      await user.click(within(rideStdUpperPane).getByRole('button', { name: /ride-std/i }));
+      // Expanding ride-std module list still works cleanly without opening the incompatibility dialog
+      await user.click(screen.getByTestId('daemon-bundle-toggle-ride-std'));
       await waitFor(() => {
         expect(screen.getByTestId('daemon-bundle-details-ride-std')).toBeInTheDocument();
       });
-      expect(rideStdUpperPane.contains(screen.getByTestId('daemon-bundle-details-ride-std'))).toBe(
-        true,
-      );
+      expect(rideStdRow.contains(screen.getByTestId('daemon-bundle-details-ride-std'))).toBe(true);
       expect(screen.getByTestId('daemon-bundle-details-ride-std')).toHaveTextContent(
         'ride-std-client',
       );
-      expect(screen.getAllByRole('button', { name: /升级/ })).toHaveLength(1);
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
-      // Technical detail is collapsed until "技术详情" toggle is clicked
+      // Clicking the interactive amber Incompatible button opens the Stained Glass Dialog
+      await user.click(incompatibleBtn);
+      const dialog = await screen.findByRole('dialog');
+      expect(dialog.className).toContain('glass-pane-elevated');
+      expect(dialog).toHaveTextContent('ride-std 版本不兼容');
+      expect(dialog).toHaveTextContent('当前 Daemon 上的 ride-std 版本与客户端不兼容');
+
+      // Technical detail is collapsed until "技术详情" toggle is clicked inside the dialog
       expect(screen.queryByTestId('daemon-sync-detail')).not.toBeInTheDocument();
-      await user.click(screen.getByTestId('daemon-details-toggle'));
+      await user.click(within(dialog).getByTestId('daemon-details-toggle'));
       await waitFor(() => {
         expect(screen.getByTestId('daemon-sync-detail')).toHaveTextContent(
           'client bundle ABI mismatch: host expects 0.1.0',
@@ -723,12 +755,13 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(canvas).toHaveAttribute('aria-hidden', 'true');
       expect(canvas?.contains(screen.getByTestId('daemon-screen'))).toBe(false);
 
-      const upgradeBtn = screen.getByTestId('daemon-upgrade-engine-btn');
-      const retrySyncBtn = screen.getByRole('button', { name: '重试同步' });
+      const upgradeBtn = within(dialog).getByTestId('daemon-upgrade-bundle-btn');
+      const retrySyncBtn = within(dialog).getByRole('button', { name: '重试同步' });
       const backBtn = screen.getByTestId('daemon-back-btn');
       const settingsBtn = screen.getByTestId('daemon-settings-btn');
 
-      for (const el of [upgradeBtn, retrySyncBtn, backBtn, settingsBtn]) {
+      expect(upgradeBtn).toHaveTextContent('升级 ride-std');
+      for (const el of [incompatibleBtn, upgradeBtn, retrySyncBtn, backBtn, settingsBtn]) {
         let cur: HTMLElement | null = el;
         while (cur && cur !== document.body) {
           const style = getComputedStyle(cur);
@@ -738,22 +771,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         }
       }
 
-      // Settings popover works from Detail view too
-      await user.click(settingsBtn);
-      await waitFor(() => {
-        expect(screen.getByTestId('settings-theme-dark')).toBeInTheDocument();
-      });
-      await user.click(screen.getByTestId('settings-theme-dark'));
-      expect(bridge.prefsSave).toHaveBeenCalledWith('theme', 'dark');
-      await user.keyboard('{Escape}');
-
-      // Retry sync updates detail text cleanly
+      // Retry sync inside the dialog updates detail text cleanly
       await user.click(retrySyncBtn);
       await waitFor(() => {
         expect(syncBundles).toHaveBeenCalledTimes(1);
-      });
-      await user.click(screen.getByTestId('daemon-details-toggle'));
-      await waitFor(() => {
         expect(screen.getByTestId('daemon-sync-detail')).toHaveTextContent(
           'client bundle ABI mismatch (retry)',
         );
@@ -763,8 +784,37 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       await waitFor(() => {
         expect(bridge.bundleUpgrade).toHaveBeenCalledWith('ride-std', []);
       });
+
+      // Close dialog cleanly and verify bottom-right settings popover still works
+      await user.click(within(dialog).getByRole('button', { name: '关闭' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
+
+      await user.click(settingsBtn);
+      await waitFor(() => {
+        expect(screen.getByTestId('settings-theme-dark')).toBeInTheDocument();
+      });
+      await user.click(screen.getByTestId('settings-theme-dark'));
+      expect(bridge.prefsSave).toHaveBeenCalledWith('theme', 'dark');
+      await user.keyboard('{Escape}');
     } finally {
       styleEl.remove();
+    }
+  });
+
+  it('contains zero hardcoded ride-std strings across Daemon UI sources and i18n dictionaries', () => {
+    const shellSrc = path.resolve(import.meta.dirname, '..');
+    for (const rel of [
+      'screens/DaemonScreen.tsx',
+      'screens/daemon/DaemonExtensionsSection.tsx',
+      'screens/daemon/DaemonStatusStrip.tsx',
+      'components/BundleManagement.tsx',
+      'i18n/en.json',
+      'i18n/zh.json',
+    ]) {
+      const content = fs.readFileSync(path.join(shellSrc, rel), 'utf8');
+      expect(content).not.toMatch(/ride-std/i);
     }
   });
 
