@@ -92,6 +92,9 @@ const ADD_FORM_TRANSITION = {
   },
 } as const;
 
+const ADD_FORM_GLASS_FIELD_CLASS =
+  '[&>[data-invalid]]:border-foreground/[0.10] [&>[data-invalid]]:bg-white/35 dark:[&>[data-invalid]]:bg-white/[0.05] [&>[data-invalid]]:shadow-[inset_0_1px_0_rgb(255_255_255/0.40)] dark:[&>[data-invalid]]:shadow-[inset_0_1px_0_rgb(255_255_255/0.06)]';
+
 function formatEndpoint(rawUrl: string): string {
   if (!rawUrl) return '127.0.0.1';
   return rawUrl.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
@@ -421,7 +424,7 @@ export function DaemonScreen({
                 role="region"
                 aria-label={t('daemonConnectionsTitle')}
                 data-testid="daemon-server-card"
-                className="glass-pane-card divide-y divide-border/60 overflow-hidden rounded-2xl"
+                className="glass-pane-card divide-y divide-foreground/[0.06] overflow-hidden rounded-2xl"
               >
                 <div data-testid="daemon-add-item" className="flex flex-col">
                   <button
@@ -502,18 +505,18 @@ export function DaemonScreen({
                             void handleAddSubmit();
                           }}
                         >
-                          <div className="flex flex-col gap-2.5 border-t border-border/45 bg-foreground/[0.02] px-4 py-3.5">
+                          <div className="flex flex-col gap-2.5 border-t border-foreground/[0.07] bg-foreground/[0.02] px-4 py-3.5">
                             <TextField
                               ref={addUrlInputRef}
                               label="URL"
                               placeholder="https://ride.example.com"
                               data-testid="daemon-add-url-input"
                               aria-invalid={addFailure ? true : undefined}
-                              containerClassName={
-                                addFailure
-                                  ? '[&>[data-invalid]]:border-destructive [&>[data-invalid]]:focus-within:border-destructive [&>[data-invalid]]:focus-within:ring-destructive/25'
-                                  : undefined
-                              }
+                              containerClassName={cn(
+                                ADD_FORM_GLASS_FIELD_CLASS,
+                                addFailure &&
+                                  '[&>[data-invalid]]:border-destructive [&>[data-invalid]]:focus-within:border-destructive [&>[data-invalid]]:focus-within:ring-destructive/25',
+                              )}
                               value={addUrl}
                               disabled={addBusy}
                               onChange={(e) => {
@@ -550,6 +553,7 @@ export function DaemonScreen({
                               label={t('daemonSecretHint')}
                               type="password"
                               data-testid="daemon-add-secret-input"
+                              containerClassName={ADD_FORM_GLASS_FIELD_CLASS}
                               value={addSecret}
                               disabled={addBusy}
                               onChange={(e) => setAddSecret(e.target.value)}
@@ -620,7 +624,7 @@ export function DaemonScreen({
                           <div className="truncate text-[14px] font-medium text-foreground">
                             {item.name}
                           </div>
-                          <div className="mt-0.5 truncate font-mono text-[11.5px] text-muted-foreground/85 tabular-nums">
+                          <div className="mt-0.5 truncate font-mono text-[11.5px] text-muted-foreground tabular-nums">
                             {item.endpoint}
                           </div>
                         </div>

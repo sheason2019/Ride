@@ -157,6 +157,11 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       expect(tokensCss).toContain(`--glass-pane-${pane}-bg`);
     }
     expect(tokensCss).toContain('--glass-pane-card-bg');
+    expect(tokensCss).toContain('--glass-pane-card-border');
+    expect(tokensCss).toContain('--glass-pane-card-highlight');
+    expect(tokensCss).toContain('--glass-pane-card-shadow');
+    expect(tokensCss).toContain('--glass-pane-card-backdrop');
+    expect(tokensCss).toContain('--glass-pane-card-fallback');
     expect(tokensCss).toContain('--glass-pane-elevated-tint');
     expect(tokensCss).toContain('--md-sys-typescale-mono-font: var(--md-ref-typeface-mono);');
 
@@ -170,12 +175,21 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(glassCss).toContain(':root[data-native-vibrancy="true"] .ride-ambient-canvas');
     expect(glassCss).toContain('linear-gradient(');
     expect(glassCss).toContain('--glass-pane-vellum-bg: rgb(18 22 34 / 0.28);');
-    expect(glassCss).toContain('--glass-pane-card-bg: rgb(252 253 255 / 0.56);');
-    expect(glassCss).toContain('--glass-pane-card-bg: rgb(20 25 39 / 0.46);');
+    expect(glassCss).toContain('--glass-pane-card-bg: rgb(255 255 255 / 0.28);');
+    expect(glassCss).toContain('--glass-pane-card-border: rgb(255 255 255 / 0.56);');
+    expect(glassCss).toContain('--glass-pane-card-highlight: rgb(255 255 255 / 0.75);');
+    expect(glassCss).toContain('--glass-pane-card-backdrop: blur(28px) saturate(165%);');
+    expect(glassCss).toContain('--glass-pane-card-bg: rgb(22 27 42 / 0.30);');
+    expect(glassCss).toContain('--glass-pane-card-border: rgb(255 255 255 / 0.14);');
+    expect(glassCss).toContain('--glass-pane-card-highlight: rgb(255 255 255 / 0.16);');
+    expect(glassCss).toContain('--glass-pane-card-backdrop: blur(28px) saturate(160%);');
+    expect(glassCss.match(/--glass-pane-card-bg:\s*rgb\(22 27 42 \/ 0\.30\);/g)).toHaveLength(2);
+    expect(glassCss.match(/--glass-pane-card-backdrop:\s*blur\(28px\) saturate\(160%\);/g)).toHaveLength(2);
     expect(glassCss).toContain('@supports not ((backdrop-filter: blur(1px))');
     expect(glassCss).toContain('prefers-reduced-transparency: reduce');
     expect(glassCss).toContain('.glass-pane-vellum');
     expect(glassCss).toContain('.glass-pane-card');
+    expect(glassCss).toContain('var(--glass-pane-card-fallback) !important');
     expect(glassCss).toContain('.glass-pane-cobalt');
     expect(glassCss).toContain('.glass-pane-elevated');
     expect(glassCss).toContain('prefers-reduced-motion: reduce');
@@ -204,6 +218,8 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     ]) {
       expect(indexCss).toContain(`@utility glass-pane-${pane}`);
     }
+    expect(indexCss).toContain('-webkit-backdrop-filter: var(--glass-pane-card-backdrop');
+    expect(indexCss).toContain('backdrop-filter: var(--glass-pane-card-backdrop');
   });
 
   it('emits full shadcn + glass + md-sys tokens in L2 snapshot and applies .dark on target root', () => {
@@ -219,6 +235,12 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       '--glass-elevated-bg',
       '--glass-lead-line',
       '--glass-pane-vellum-bg',
+      '--glass-pane-card-bg',
+      '--glass-pane-card-border',
+      '--glass-pane-card-highlight',
+      '--glass-pane-card-shadow',
+      '--glass-pane-card-backdrop',
+      '--glass-pane-card-fallback',
       '--glass-pane-cobalt-bg',
       '--glass-pane-emerald-bg',
       '--glass-pane-amber-bg',

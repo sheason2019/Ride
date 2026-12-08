@@ -78,7 +78,7 @@ export function DaemonAppSettingsButton({
           <div
             role="radiogroup"
             aria-label={t('colorTheme')}
-            className="grid grid-cols-3 gap-0.5 rounded-lg border border-border/55 bg-foreground/[0.04] p-0.5"
+            className="grid grid-cols-3 gap-0.5 rounded-lg border border-foreground/[0.07] bg-foreground/[0.04] p-0.5"
           >
             {themeOptions.map(({ value, label, Icon }) => {
               const selected = theme === value;
@@ -93,7 +93,7 @@ export function DaemonAppSettingsButton({
                   className={cn(
                     'inline-flex h-7 items-center justify-center gap-1 rounded-md px-2 text-xs font-medium transition-colors outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-ring/50',
                     selected
-                      ? 'bg-background text-foreground shadow-xs'
+                      ? 'bg-white/70 dark:bg-white/[0.12] text-foreground shadow-xs'
                       : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
@@ -113,7 +113,7 @@ export function DaemonAppSettingsButton({
           <div
             role="radiogroup"
             aria-label={t('language')}
-            className="grid grid-cols-3 gap-0.5 rounded-lg border border-border/55 bg-foreground/[0.04] p-0.5"
+            className="grid grid-cols-3 gap-0.5 rounded-lg border border-foreground/[0.07] bg-foreground/[0.04] p-0.5"
           >
             {localeOptions.map(({ value, label }) => {
               const selected = locale === value;
@@ -128,7 +128,7 @@ export function DaemonAppSettingsButton({
                   className={cn(
                     'inline-flex h-7 items-center justify-center rounded-md px-2 text-xs font-medium transition-colors outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-ring/50',
                     selected
-                      ? 'bg-background text-foreground shadow-xs'
+                      ? 'bg-white/70 dark:bg-white/[0.12] text-foreground shadow-xs'
                       : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
