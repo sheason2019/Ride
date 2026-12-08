@@ -1,0 +1,56 @@
+/* Ride Motion Tokens & GPU-Composited Interaction Primitives */
+
+:root {
+  --ease-out-quint: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out-cubic: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  --duration-instant: 90ms;
+  --duration-fast: 130ms;
+  --duration-normal: 180ms;
+  --duration-panel: 220ms;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ride-interactive-row {
+    transition: background-color var(--duration-instant) var(--ease-out-quint);
+  }
+}
+
+.ride-pressable {
+  transition:
+    transform var(--duration-instant) var(--ease-out-quint),
+    background-color var(--duration-instant) var(--ease-out-quint),
+    border-color var(--duration-instant) var(--ease-out-quint),
+    color var(--duration-instant) var(--ease-out-quint),
+    opacity var(--duration-instant) var(--ease-out-quint);
+}
+
+.ride-pressable:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+@keyframes ride-status-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+.ride-status-pulse {
+  animation: ride-status-pulse 1.6s var(--ease-out-quint) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ride-pressable:active:not(:disabled) {
+    transform: none;
+  }
+  .ride-status-pulse {
+    animation: none;
+    opacity: 0;
+  }
+}

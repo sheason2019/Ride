@@ -7,6 +7,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./tokens.css": "./src/tokens.css",
+    "./motion.css": "./src/motion.css",
     "./glass.css": "./src/glass.css",
     "./tailwind.css": "./src/tailwind.css"
   },

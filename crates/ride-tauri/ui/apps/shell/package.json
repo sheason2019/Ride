@@ -24,6 +24,7 @@
     "i18next": "^25.0.0",
     "katex": "^0.19.1",
     "lucide-react": "^0.511.0",
+    "motion": "^15.0.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-i18next": "^15.5.0",

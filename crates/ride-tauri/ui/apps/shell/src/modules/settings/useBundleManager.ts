@@ -1,0 +1,229 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useToast } from '@ride/ui';
+import type { BundleView, SyncedUiModule } from '@ride/sdk';
+import type { HostBridge } from '../../state/hostBridge';
+
+export function describeBundlePermission(t: (k: string) => string, perm: string): string {
+  switch (perm) {
+    case 'host_fs':
+    case 'HostFs':
+      return t('bundlePermissionHostFs');
+    case 'host_exec':
+    case 'HostExec':
+      return t('bundlePermissionHostExec');
+    case 'host_env':
+    case 'HostEnv':
+      return t('bundlePermissionHostEnv');
+    case 'host_net':
+    case 'HostNet':
+      return t('bundlePermissionHostNet');
+    default:
+      return perm;
+  }
+}
+
+export function useBundleManager({
+
+  bridge,
+  uiModules,
+  onRefreshBundles,
+}: {
+  bridge: HostBridge;
+  uiModules: SyncedUiModule[];
+  onRefreshBundles: () => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const { showToast } = useToast();
+
+  const [specInput, setSpecInput] = useState('');
+  const [busyName, setBusyName] = useState<string | null>(null);
+  const [approvalBundle, setApprovalBundle] = useState<BundleView | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<BundleView | null>(null);
+  const [purgeData, setPurgeData] = useState(false);
+  const [versionInfo, setVersionInfo] = useState<string | null>(null);
+
+  useEffect(() => {
+    void bridge
+      .bundleVersion?.()
+      .then((info) => {
+        const c = info?.client as { version?: string; git_sha?: string } | undefined;
+        if (c?.version) {
+          setVersionInfo(`client ${c.version}${c.git_sha ? ` (${c.git_sha.slice(0, 7)})` : ''}`);
+        }
+      })
+      .catch(() => {});
+  }, [bridge]);
+
+  const uiModuleNamesByBundle = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    for (const u of uiModules) {
+      const set = map.get(u.bundle) ?? new Set<string>();
+      set.add(u.module);
+      map.set(u.bundle, set);
+    }
+    return map;
+  }, [uiModules]);
+
+  const promptPendingApproval = (report: {
+    name: string;
+    version: string;
+    pending: string[];
+  }) => {
+    if (report.pending && report.pending.length > 0) {
+      setApprovalBundle({
+        name: report.name,
+        version: report.version,
+        enabled: false,
+        declared: report.pending,
+        approved: [],
+        pending: report.pending,
+        modules: [],
+        essential: false,
+        order: 0,
+        source: null,
+        installed_at: '',
+        last_error: null,
+      });
+    }
+  };
+
+  const handleInstallUrl = async (): Promise<boolean> => {
+    const spec = specInput.trim();
+    if (!spec) return false;
+    setBusyName('__install__');
+    try {
+      const report = await bridge.bundleInstallUrl(spec, []);
+      setSpecInput('');
+      showToast(t('bundleInstalledNotice', { name: report.name }), 'success');
+      await onRefreshBundles();
+      promptPendingApproval(report);
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'error');
+      return false;
+    } finally {
+      setBusyName(null);
+    }
+  };
+
+  const handlePickZip = async (): Promise<boolean> => {
+    setBusyName('__install__');
+    try {
+      const picked = await bridge.pickBundleZip();
+      if (!picked) return false;
+      const report =
+        picked.path && bridge.bundleInstallPath
+          ? await bridge.bundleInstallPath(picked.path, [])
+          : picked.bytes
+            ? await bridge.bundleInstallBytes(picked.bytes, [])
+            : null;
+      if (report) {
+        showToast(t('bundleInstalledNotice', { name: report.name }), 'success');
+        await onRefreshBundles();
+        promptPendingApproval(report);
+        return true;
+      }
+      return false;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'error');
+      return false;
+    } finally {
+      setBusyName(null);
+    }
+  };
+
+  const handleToggle = async (bundle: BundleView) => {
+    if (!bundle.enabled && bundle.pending.length > 0) {
+      setApprovalBundle(bundle);
+      return;
+    }
+    setBusyName(bundle.name);
+    try {
+      const report = await bridge.bundleSetEnabled(bundle.name, !bundle.enabled, bundle.approved);
+      showToast(
+        report.enabled
+          ? t('bundleEnabledNotice', { name: bundle.name })
+          : t('bundleDisabledNotice', { name: bundle.name }),
+        'info',
+      );
+      await onRefreshBundles();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusyName(null);
+    }
+  };
+
+  const handleApprove = async () => {
+    if (!approvalBundle) return;
+    setBusyName(approvalBundle.name);
+    try {
+      const all = Array.from(new Set([...approvalBundle.approved, ...approvalBundle.pending]));
+      await bridge.bundleSetEnabled(approvalBundle.name, true, all);
+      showToast(t('bundleEnabledNotice', { name: approvalBundle.name }), 'success');
+      setApprovalBundle(null);
+      await onRefreshBundles();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusyName(null);
+    }
+  };
+
+  const handleUpgrade = async (bundle: BundleView) => {
+    if (!bridge.bundleUpgrade) return;
+    setBusyName(bundle.name);
+    try {
+      const report = await bridge.bundleUpgrade(bundle.name, bundle.approved);
+      if (report?.warnings?.some((w) => w.includes('up to date'))) {
+        showToast(t('bundleAlreadyUpToDate', { name: bundle.name }), 'info');
+      } else {
+        showToast(t('bundleUpgradedNotice', { name: bundle.name }), 'success');
+      }
+      await onRefreshBundles();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusyName(null);
+    }
+  };
+
+  const handleRemove = async () => {
+    if (!removeTarget) return;
+    setBusyName(removeTarget.name);
+    try {
+      await bridge.bundleRemove?.(removeTarget.name, purgeData);
+      showToast(t('bundleRemovedNotice', { name: removeTarget.name }), 'info');
+      setRemoveTarget(null);
+      setPurgeData(false);
+      await onRefreshBundles();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusyName(null);
+    }
+  };
+
+  return {
+    specInput,
+    setSpecInput,
+    busyName,
+    approvalBundle,
+    setApprovalBundle,
+    removeTarget,
+    setRemoveTarget,
+    purgeData,
+    setPurgeData,
+    versionInfo,
+    uiModuleNamesByBundle,
+    handleInstallUrl,
+    handlePickZip,
+    handleToggle,
+    handleApprove,
+    handleUpgrade,
+    handleRemove,
+  };
+}
+
+export type BundleManagerState = ReturnType<typeof useBundleManager>;

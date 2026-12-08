@@ -75,7 +75,7 @@ export function DialogOverlay({ className, ...props }: BaseDialog.Backdrop.Props
     <BaseDialog.Backdrop
       data-slot="dialog-overlay"
       className={cn(
-        'fixed inset-0 z-50 bg-black/32 backdrop-blur-xs transition-opacity duration-150 data-[open]:animate-in data-[closed]:animate-out data-[closed]:fade-out-0 data-[open]:fade-in-0',
+        'fixed inset-0 z-50 bg-black/32 backdrop-blur-xs transition-opacity duration-[180ms] ease-[var(--ease-out-quint)] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0 data-[ending-style]:duration-[120ms]',
         className,
       )}
       {...props}
@@ -95,7 +95,7 @@ export function DialogContent({
       <BaseDialog.Popup
         data-slot="dialog-content"
         className={cn(
-          'glass-elevated fixed top-1/2 left-1/2 z-50 grid w-full max-w-[min(560px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-[24px] p-6 text-foreground outline-none max-h-[calc(100vh-3rem)] overflow-y-auto data-[open]:animate-in data-[closed]:animate-out data-[closed]:fade-out-0 data-[open]:fade-in-0 data-[closed]:zoom-out-95 data-[open]:zoom-in-95',
+          'glass-elevated fixed top-1/2 left-1/2 z-50 grid w-full max-w-[min(560px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-2xl p-6 text-foreground outline-none max-h-[calc(100vh-3rem)] overflow-y-auto transition-[scale,opacity] duration-[200ms] ease-[var(--ease-out-quint)] data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[ending-style]:duration-[130ms]',
           className,
         )}
         {...props}

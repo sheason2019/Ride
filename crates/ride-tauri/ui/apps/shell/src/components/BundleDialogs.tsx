@@ -1,0 +1,89 @@
+import { ShieldAlert } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { Badge, Button, Dialog, Switch } from '@ride/ui';
+import {
+  describeBundlePermission,
+  type BundleManagerState,
+} from '../modules/settings/useBundleManager';
+
+export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
+  const { t } = useTranslation();
+  const {
+    approvalBundle,
+    setApprovalBundle,
+    handleApprove,
+    removeTarget,
+    setRemoveTarget,
+    purgeData,
+    setPurgeData,
+    handleRemove,
+  } = manager;
+
+  return (
+    <>
+      <Dialog
+        open={approvalBundle !== null}
+        onOpenChange={(open) => {
+          if (!open) setApprovalBundle(null);
+        }}
+        icon={<ShieldAlert size={22} />}
+        title={t('bundleApprovalTitle', { name: approvalBundle?.name ?? '' })}
+        description={t('bundleApprovalBody', {
+          name: approvalBundle?.name ?? '',
+          version: approvalBundle?.version ?? '',
+        })}
+        actions={
+          <>
+            <Button variant="ghost" onClick={() => setApprovalBundle(null)}>
+              {t('bundleCancel')}
+            </Button>
+            <Button variant="filled" onClick={() => void handleApprove()}>
+              {t('bundleApproveAndEnable')}
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-wrap gap-1.5">
+          {(approvalBundle?.pending ?? []).map((perm) => (
+            <Badge key={perm} variant="glass" className="rounded-md">
+              {describeBundlePermission(t, perm)}
+            </Badge>
+          ))}
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={removeTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRemoveTarget(null);
+            setPurgeData(false);
+          }
+        }}
+        title={t('bundleRemoveTitle', { name: removeTarget?.name ?? '' })}
+        description={t('bundleRemoveBody')}
+        actions={
+          <>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setRemoveTarget(null);
+                setPurgeData(false);
+              }}
+            >
+              {t('cancel')}
+            </Button>
+            <Button variant="destructive" onClick={() => void handleRemove()}>
+              {t('bundleRemove')}
+            </Button>
+          </>
+        }
+      >
+        <label className="flex items-center justify-between gap-3 rounded-lg border border-border/70 px-3 py-2.5 cursor-pointer">
+          <span className="text-sm text-foreground">{t('bundlePurgeData')}</span>
+          <Switch checked={purgeData} onCheckedChange={setPurgeData} />
+        </label>
+      </Dialog>
+    </>
+  );
+}

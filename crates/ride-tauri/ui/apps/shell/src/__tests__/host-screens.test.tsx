@@ -7,7 +7,7 @@ import '../i18n';
 import i18n from '../i18n';
 import { App } from '../App';
 import type { HostBridge } from '../state/hostBridge';
-import type { HostEventFrame, PrefsSnapshot } from '@ride/sdk';
+import type { BundleView, HostEventFrame, PrefsSnapshot } from '@ride/sdk';
 
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   const prefs: PrefsSnapshot = {
@@ -62,6 +62,7 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       enabled: true,
       pending: [],
     }),
+    bundleRemove: vi.fn().mockResolvedValue({}),
     bundlesList: vi.fn().mockResolvedValue([]),
     uiModulesList: vi.fn().mockResolvedValue([]),
     syncBundles: vi.fn().mockResolvedValue(false),
@@ -88,47 +89,105 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   };
 }
 
-describe('Two-tier Daemon management & workspace shell', () => {
-  it('renders standalone full-screen Daemon management page (no sidebar/bottom nav) when zero ride-std is installed', async () => {
+describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Down)', () => {
+  it('opens centered Daemon list by default, adjusts theme/locale via bottom-right settings icon, drills into detail and back, and enters Tier-2 workspace', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
+    const prefs: PrefsSnapshot = {
+      sidebar: 'shown',
+      sidebar_mode: '',
+      theme: 'system',
+      locale: 'system',
+      daemons: [{ url: 'https://daemon.example', token: 'tok', last_used: '2026-12-07T00:00:00Z' }],
+      current: '',
+      token: '',
+    };
     const bridge = makeBridge({
-      prefsLoad: vi.fn().mockResolvedValue({
-        sidebar: 'shown',
-        sidebar_mode: '',
-        theme: 'light',
-        locale: 'zh',
-        daemons: [{ url: 'https://daemon.example', token: 'tok', last_used: '2026-12-07T00:00:00Z' }],
-        current: '',
-        token: '',
+      prefsLoad: vi.fn().mockImplementation(async () => prefs),
+      daemonSwitch: vi.fn().mockImplementation(async (targetUrl: string) => {
+        prefs.current = targetUrl;
+        return {
+          ready: true,
+          engine_ready: true,
+          url: targetUrl || 'http://127.0.0.1:17433',
+          selected: null,
+          bundle_sync: { phase: 'ready', has_engine: true, module_count: 14 },
+        };
       }),
     });
 
     render(<App bridge={bridge} />);
 
+    // Default entry is View 1: centered Daemon list (NO split sidebar, NO workspace scaffold)
     await waitFor(() => {
       expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
-      expect(screen.getByTestId('daemon-header')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
     });
 
-    // Tier-1 standalone page: NO Tier-2 workspace chrome (sidebar, bottom nav, host-ready-screen)
+    expect(screen.queryByTestId('daemon-sidebar')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('daemon-detail-view')).not.toBeInTheDocument();
     expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
     expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
     expect(screen.queryByTestId('navigation-bar')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('daemon-enter-workspace-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('daemon-connections-card')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('settings-bundles-tab')).not.toBeInTheDocument();
 
-    // Should NOT show any error alert or blocking screen
+    // Zero duplicate top-right dropdown labels visible up front
+    expect(screen.queryAllByText('跟随系统')).toHaveLength(0);
+    expect(screen.queryAllByText('System')).toHaveLength(0);
+
+    // Lists local and remote daemons + add connection button + bottom-right settings icon button
+    expect(screen.getByTestId('daemon-item-__local__')).toBeInTheDocument();
+    expect(screen.getByTestId('daemon-item-https://daemon.example')).toBeInTheDocument();
+    expect(screen.getByTestId('daemon-add-connection-btn')).toBeInTheDocument();
+    const settingsBtn = screen.getByTestId('daemon-settings-btn');
+    expect(settingsBtn).toHaveTextContent('');
+
+    // Clicking bottom-right settings icon opens theme & locale controls
+    await user.click(settingsBtn);
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-settings-popover')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('settings-theme-dark'));
+    expect(bridge.prefsSave).toHaveBeenCalledWith('theme', 'dark');
+    await user.click(screen.getByTestId('settings-locale-en'));
+    expect(bridge.prefsSave).toHaveBeenCalledWith('locale', 'en');
+
+    // Close settings popover
+    await user.keyboard('{Escape}');
+
+    // Clicking local daemon transitions cleanly into View 2 (Detail view) with inline status strip
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-header')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-status-banner')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('daemon-list-view')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('daemon-install-bar')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(screen.getByTestId('daemon-status-banner')).toHaveTextContent('尚未安装 ride-std 扩展包');
 
-    // Daemon connection & bundle install controls are immediately accessible
-    expect(screen.getByTestId('daemon-connections-card')).toBeInTheDocument();
-    expect(screen.getByText('https://daemon.example')).toBeInTheDocument();
-    expect(screen.getByTestId('settings-bundles-tab')).toBeInTheDocument();
+    // Clicking Back returns to View 1 centered Daemon list
+    await user.click(screen.getByTestId('daemon-back-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('daemon-detail-view')).not.toBeInTheDocument();
 
-    // Switching to a ready daemon transitions seamlessly into Tier-2 workspace
-    await user.click(screen.getByText('https://daemon.example'));
+    // Clicking a remote daemon connects and transitions into View 2, hiding healthy status strip and showing primary CTA
+    await user.click(screen.getByTestId('daemon-item-https://daemon.example'));
     expect(bridge.daemonSwitch).toHaveBeenCalledWith('https://daemon.example', null);
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-header')).toHaveTextContent('daemon.example');
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toHaveTextContent(
+        /进入工作区|Enter workspace/,
+      );
+      expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
+    });
+
+    // Clicking primary CTA enters Tier-2 workspace under LazyMotion strict
+    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.getByTestId('chat-screen')).toBeInTheDocument();
@@ -136,7 +195,98 @@ describe('Two-tier Daemon management & workspace shell', () => {
     });
   });
 
-  it('stays on standalone Daemon management page when initial daemon boot fails and recovers on Retry', async () => {
+  it('hides bundle internal WASM modules & permissions by default and reveals them on row click in Daemon Detail', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    const fourteenModules = [
+      'ride-std-agent',
+      'ride-std-client',
+      'ride-std-dispatch',
+      'ride-std-instructions',
+      'ride-std-persist',
+      'ride-std-persona',
+      'ride-std-provider',
+      'ride-std-sources',
+      'ride-std-subagents',
+      'ride-std-time',
+      'ride-std-workspace',
+      'ride-std-ext-1',
+      'ride-std-ext-2',
+      'ride-std-ext-3',
+    ];
+    const sampleBundles: BundleView[] = [
+      {
+        name: 'ride-std',
+        version: '0.4.2',
+        enabled: true,
+        declared: ['host_fs', 'host_exec'],
+        approved: ['host_fs', 'host_exec'],
+        pending: [],
+        modules: fourteenModules,
+        essential: true,
+        order: 0,
+        source: 'builtin',
+        installed_at: '2026-12-08T00:00:00Z',
+        last_error: null,
+      },
+    ];
+    const bridge = makeBridge({
+      prefsLoad: vi.fn().mockResolvedValue({
+        sidebar: 'shown',
+        sidebar_mode: '',
+        theme: 'light',
+        locale: 'zh',
+        daemons: [],
+        current: '',
+        token: '',
+      }),
+      bootStart: vi.fn().mockResolvedValue({
+        ready: true,
+        engine_ready: true,
+        url: 'http://127.0.0.1:17433',
+        selected: null,
+        bundle_sync: { phase: 'ready', has_engine: true, module_count: 14 },
+      }),
+      bundlesList: vi.fn().mockResolvedValue(sampleBundles),
+    });
+
+    render(<App bridge={bridge} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
+    });
+
+    // Open Tier-1 Daemon page via daemon pill -> lands on View 1 centered list
+    await user.click(screen.getByTestId('daemon-switch-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+
+    // Drill into local daemon detail
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-bundle-row-ride-std')).toBeInTheDocument();
+    });
+
+    // Healthy state: status banner hidden; summary shows 14 个模块; raw WASM module wall is hidden by default
+    expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
+    expect(screen.getByTestId('daemon-bundle-row-ride-std')).toHaveTextContent('14 个模块');
+    expect(screen.queryByTestId('daemon-bundle-details-ride-std')).not.toBeInTheDocument();
+    expect(screen.queryByText(/ride-std-instructions/)).not.toBeInTheDocument();
+
+    // Clicking the bundle row smoothly discloses permissions + internal WASM modules
+    await user.click(screen.getByRole('button', { name: /ride-std/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-bundle-details-ride-std')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('daemon-bundle-details-ride-std')).toHaveTextContent(
+      'ride-std-instructions',
+    );
+    expect(screen.getByTestId('daemon-bundle-details-ride-std')).toHaveTextContent(
+      '读写宿主机文件系统',
+    );
+  });
+
+  it('stays on standalone Daemon management page when initial daemon boot fails and recovers on Retry in Detail view', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const bootStart = vi
@@ -154,20 +304,26 @@ describe('Two-tier Daemon management & workspace shell', () => {
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
-      expect(screen.getByText('Not connected to a daemon')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
     });
     expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
-    expect(screen.getByTestId('daemon-connections-card')).toBeInTheDocument();
+    expect(screen.queryByTestId('daemon-sidebar')).not.toBeInTheDocument();
+
+    // Drill into local daemon detail to inspect disconnection and retry
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByText('Not connected to a daemon')).toBeInTheDocument();
+    });
 
     await user.click(screen.getByRole('button', { name: 'retry' }));
     await waitFor(() => {
       expect(screen.getByText('ride-std bundle is not installed yet')).toBeInTheDocument();
-      expect(screen.getByTestId('settings-bundles-tab')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
     });
   });
 
-  it('transitions from missing ride-std install -> permission approval -> Enter workspace CTA into Tier-2 Chat', async () => {
+  it('toggles inline install bar on + Install bundle, installs ride-std, approves permissions, and enters Tier-2 Chat', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
@@ -180,10 +336,24 @@ describe('Two-tier Daemon management & workspace shell', () => {
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
     });
 
-    // Install ride-std directly on standalone Daemon page
+    // Drill into local daemon detail
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+    });
+
+    // Inline install bar is collapsed by default
+    expect(screen.queryByTestId('daemon-install-bar')).not.toBeInTheDocument();
+
+    // Open inline install bar
+    await user.click(screen.getByTestId('daemon-install-toggle-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-install-bar')).toBeInTheDocument();
+    });
+
     const input = screen.getByLabelText('GitHub repo or bundle URL');
     await user.type(input, 'ride-org/ride-std');
     await user.click(screen.getByTestId('bundle-install-url-btn'));
@@ -194,7 +364,6 @@ describe('Two-tier Daemon management & workspace shell', () => {
     await user.click(screen.getByRole('button', { name: 'Approve and enable' }));
     expect(bridge.bundleSetEnabled).toHaveBeenCalledWith('ride-std', true, ['host_fs', 'host_net']);
 
-    // Simulate compatible ride-std sync completing on host event stream
     act(() => {
       eventCb!({
         type: 'bundle_sync',
@@ -216,12 +385,10 @@ describe('Two-tier Daemon management & workspace shell', () => {
       });
     });
 
-    // Primary CTA appears in standalone Daemon header
     await waitFor(() => {
       expect(screen.getByTestId('daemon-enter-workspace-btn')).toHaveTextContent('Enter workspace');
     });
 
-    // Clicking "Enter workspace" enters Tier-2 ResponsiveScaffold + ChatScreen
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
@@ -263,7 +430,6 @@ describe('Two-tier Daemon management & workspace shell', () => {
       expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
     });
 
-    // Initial auto-sync completes with compatible ride-std -> automatically enters Tier-2
     act(() => {
       eventCb!({
         type: 'bundle_sync',
@@ -278,20 +444,21 @@ describe('Two-tier Daemon management & workspace shell', () => {
       expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
     });
 
-    // Tier-2 navigation rail must NOT contain a Daemon nav tab
     const rail = screen.getByTestId('navigation-rail');
     expect(rail.querySelector('nav')).not.toHaveTextContent('Daemon');
 
-    // Clicking the Daemon status pill switches directly to full-screen Tier-1 DaemonScreen
     await user.click(screen.getByTestId('daemon-switch-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
       expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
       expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
+    });
+
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
       expect(screen.getByTestId('daemon-enter-workspace-btn')).toHaveTextContent('返回工作区');
     });
 
-    // Clicking "返回工作区" returns cleanly to Tier-2 ResponsiveScaffold
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
@@ -299,7 +466,6 @@ describe('Two-tier Daemon management & workspace shell', () => {
       expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
     });
 
-    // If engine_ready later drops to false, app returns to standalone DaemonScreen automatically
     act(() => {
       eventCb!({ type: 'engine_ready', data: false });
     });
@@ -309,15 +475,19 @@ describe('Two-tier Daemon management & workspace shell', () => {
     });
   });
 
-  it('renders standalone Daemon management page on ABI mismatch and keeps glass.css controls interactive', async () => {
+  it('renders ABI mismatch inline strip with progressive details toggle and keeps glass.css controls interactive', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     const glassCss = fs.readFileSync(
       path.resolve(import.meta.dirname, '../../../../packages/tokens/src/glass.css'),
       'utf8',
     );
+    const motionCss = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../../../packages/tokens/src/motion.css'),
+      'utf8',
+    );
     const styleEl = document.createElement('style');
-    styleEl.textContent = glassCss;
+    styleEl.textContent = `${glassCss}\n${motionCss}`;
     document.head.appendChild(styleEl);
 
     try {
@@ -366,32 +536,46 @@ describe('Two-tier Daemon management & workspace shell', () => {
       const { container } = render(<App bridge={bridge} />);
 
       await waitFor(() => {
-        expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
+        expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      });
+
+      // Active row displays status indicator before drilling in
+      expect(screen.getByTestId('daemon-item-__local__')).toHaveTextContent('需要更新');
+
+      // Drill into Detail view
+      await user.click(screen.getByTestId('daemon-item-__local__'));
+      await waitFor(() => {
         expect(screen.getByTestId('daemon-status-banner')).toHaveTextContent(
           '当前 Daemon 上的 ride-std 版本与客户端不兼容',
         );
       });
 
-      // Standalone Tier-1 page: NO Tier-2 scaffold or blocking alert
       expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
       expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
       expect(screen.queryByTestId('navigation-bar')).not.toBeInTheDocument();
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-      expect(screen.getByTestId('daemon-sync-detail')).toHaveTextContent(
-        'client bundle ABI mismatch: host expects 0.1.0',
-      );
 
-      // Ambient backdrop must remain an isolated empty sibling layer, never wrapping interactive UI
+      // Technical detail is collapsed until "技术详情" toggle is clicked
+      expect(screen.queryByTestId('daemon-sync-detail')).not.toBeInTheDocument();
+      await user.click(screen.getByTestId('daemon-details-toggle'));
+      await waitFor(() => {
+        expect(screen.getByTestId('daemon-sync-detail')).toHaveTextContent(
+          'client bundle ABI mismatch: host expects 0.1.0',
+        );
+      });
+
+      // Ambient backdrop remains an isolated empty sibling layer
       const canvas = container.querySelector('.ride-ambient-canvas');
       expect(canvas).not.toBeNull();
       expect(canvas).toHaveAttribute('aria-hidden', 'true');
       expect(canvas?.contains(screen.getByTestId('daemon-screen'))).toBe(false);
 
-      const upgradeBtn = screen.getByRole('button', { name: '升级 ride-std' });
+      const upgradeBtn = screen.getByTestId('daemon-upgrade-engine-btn');
       const retrySyncBtn = screen.getByRole('button', { name: '重试同步' });
-      const themeBtn = screen.getByTestId('theme-menu-btn');
+      const backBtn = screen.getByTestId('daemon-back-btn');
+      const settingsBtn = screen.getByTestId('daemon-settings-btn');
 
-      for (const el of [upgradeBtn, retrySyncBtn, themeBtn]) {
+      for (const el of [upgradeBtn, retrySyncBtn, backBtn, settingsBtn]) {
         let cur: HTMLElement | null = el;
         while (cur && cur !== document.body) {
           const style = getComputedStyle(cur);
@@ -401,30 +585,73 @@ describe('Two-tier Daemon management & workspace shell', () => {
         }
       }
 
-      // Theme toggle works on standalone Daemon header
-      await user.click(themeBtn);
+      // Settings popover works from Detail view too
+      await user.click(settingsBtn);
       await waitFor(() => {
-        expect(screen.getByText('深色')).toBeInTheDocument();
+        expect(screen.getByTestId('settings-theme-dark')).toBeInTheDocument();
       });
-      await user.click(screen.getByText('深色'));
+      await user.click(screen.getByTestId('settings-theme-dark'));
       expect(bridge.prefsSave).toHaveBeenCalledWith('theme', 'dark');
+      await user.keyboard('{Escape}');
 
-      // Retry sync catches rejection cleanly without unhandled rejection
+      // Retry sync updates detail text cleanly
       await user.click(retrySyncBtn);
       await waitFor(() => {
         expect(syncBundles).toHaveBeenCalledTimes(1);
+      });
+      await user.click(screen.getByTestId('daemon-details-toggle'));
+      await waitFor(() => {
         expect(screen.getByTestId('daemon-sync-detail')).toHaveTextContent(
           'client bundle ABI mismatch (retry)',
         );
       });
 
-      // Upgrade button invokes bundleUpgrade on ride-std
       await user.click(upgradeBtn);
       await waitFor(() => {
         expect(bridge.bundleUpgrade).toHaveBeenCalledWith('ride-std', []);
       });
     } finally {
       styleEl.remove();
+    }
+  });
+
+  it('uses the same centered list -> detail drill-down natively on mobile (<768px) and opens Add Connection dialog', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    const prevWidth = window.innerWidth;
+    window.innerWidth = 390;
+
+    try {
+      const bridge = makeBridge({
+        prefsLoad: vi.fn().mockResolvedValue({
+          sidebar: 'shown',
+          sidebar_mode: '',
+          theme: 'system',
+          locale: 'zh',
+          daemons: [{ url: 'https://studio-m4.local', token: '', last_used: '2026-12-08T00:00:00Z' }],
+          current: '',
+          token: '',
+        }),
+      });
+
+      render(<App bridge={bridge} />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      });
+      expect(screen.queryByTestId('daemon-sidebar')).not.toBeInTheDocument();
+      expect(screen.getByTestId('daemon-item-https://studio-m4.local')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-settings-btn')).toBeInTheDocument();
+
+      await user.click(screen.getByTestId('daemon-add-connection-btn'));
+      await waitFor(() => {
+        expect(screen.getByText('连接 Daemon')).toBeInTheDocument();
+      });
+    } finally {
+      window.innerWidth = prevWidth;
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
     }
   });
 });

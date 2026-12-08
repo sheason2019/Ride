@@ -367,11 +367,8 @@ export function useHostShell(customBridge?: HostBridge) {
         setBundleSync(status.bundle_sync);
         setError(null);
         settledWithoutEngineRef.current = !status.engine_ready;
-        if (status.engine_ready) {
-          userOpenedDaemonRef.current = false;
-          setDaemonPageOpen(false);
-          setHasEnteredWorkspace(true);
-        } else {
+        userOpenedDaemonRef.current = true;
+        if (!status.engine_ready) {
           setDaemonPageOpen(true);
         }
         await bridge.subscribeHostEvents(handleEvent);

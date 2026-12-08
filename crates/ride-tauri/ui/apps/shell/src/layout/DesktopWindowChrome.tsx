@@ -53,8 +53,39 @@ export function useDesktopWindowChrome() {
   };
 }
 
-export function DesktopTitlebar({ windowState }: { windowState: DesktopWindowState }) {
+export function DesktopWindowControls({ windowState }: { windowState: DesktopWindowState }) {
   const { t } = useTranslation();
+  return (
+    <div className="flex items-center gap-1">
+      <IconButton
+        label={t('minimizeWindow')}
+        data-testid="window-minimize-btn"
+        onClick={() => void hostApi.windowAction('minimize')}
+        className="size-7 rounded-lg"
+      >
+        <Minus size={13} />
+      </IconButton>
+      <IconButton
+        label={t('maximizeWindow')}
+        data-testid="window-maximize-btn"
+        onClick={() => void hostApi.windowAction('toggle_maximize')}
+        className="size-7 rounded-lg"
+      >
+        {windowState.maximized ? <Copy size={11} /> : <Square size={11} />}
+      </IconButton>
+      <IconButton
+        label={t('closeWindow')}
+        data-testid="window-close-btn"
+        onClick={() => void hostApi.windowAction('close')}
+        className="size-7 rounded-lg hover:bg-destructive/15 hover:text-destructive"
+      >
+        <X size={13} />
+      </IconButton>
+    </div>
+  );
+}
+
+export function DesktopTitlebar({ windowState }: { windowState: DesktopWindowState }) {
   return (
     <header
       data-testid="desktop-titlebar"
@@ -67,32 +98,7 @@ export function DesktopTitlebar({ windowState }: { windowState: DesktopWindowSta
       >
         Ride
       </span>
-      <div className="flex items-center gap-1">
-        <IconButton
-          label={t('minimizeWindow')}
-          data-testid="window-minimize-btn"
-          onClick={() => void hostApi.windowAction('minimize')}
-          className="size-7 rounded-lg"
-        >
-          <Minus size={13} />
-        </IconButton>
-        <IconButton
-          label={t('maximizeWindow')}
-          data-testid="window-maximize-btn"
-          onClick={() => void hostApi.windowAction('toggle_maximize')}
-          className="size-7 rounded-lg"
-        >
-          {windowState.maximized ? <Copy size={11} /> : <Square size={11} />}
-        </IconButton>
-        <IconButton
-          label={t('closeWindow')}
-          data-testid="window-close-btn"
-          onClick={() => void hostApi.windowAction('close')}
-          className="size-7 rounded-lg hover:bg-destructive/15 hover:text-destructive"
-        >
-          <X size={13} />
-        </IconButton>
-      </div>
+      <DesktopWindowControls windowState={windowState} />
     </header>
   );
 }

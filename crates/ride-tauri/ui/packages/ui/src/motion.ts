@@ -1,0 +1,62 @@
+import type { Transition } from 'motion/react';
+
+export const EASE_OUT_QUINT = [0.23, 1, 0.32, 1] as const;
+export const EASE_DRAWER = [0.32, 0.72, 0, 1] as const;
+
+export const SPRING_SNAP = {
+  type: 'spring',
+  visualDuration: 0.16,
+  bounce: 0,
+} as const satisfies Transition;
+
+export const SPRING_SELECT = {
+  type: 'spring',
+  visualDuration: 0.24,
+  bounce: 0.12,
+} as const satisfies Transition;
+
+export const SPRING_DISCLOSURE = {
+  enter: {
+    duration: 0.2,
+    ease: EASE_OUT_QUINT,
+  } satisfies Transition,
+  exit: {
+    duration: 0.13,
+    ease: EASE_OUT_QUINT,
+  } satisfies Transition,
+} as const;
+
+export const DRILL_DOWN_TRANSITION = {
+  enter: {
+    duration: 0.2,
+    ease: EASE_OUT_QUINT,
+  } satisfies Transition,
+  exit: {
+    duration: 0.15,
+    ease: EASE_OUT_QUINT,
+  } satisfies Transition,
+} as const;
+
+export const VIEW_SWITCH_TRANSITION = {
+  initial: { opacity: 0, scale: 0.985 },
+  animate: { opacity: 1, scale: 1 },
+  exit: { opacity: 0, scale: 0.985 },
+  enter: {
+    duration: 0.22,
+    ease: EASE_OUT_QUINT,
+  } satisfies Transition,
+  exitTransition: {
+    duration: 0.14,
+    ease: EASE_OUT_QUINT,
+  } satisfies Transition,
+} as const;
+
+export const rideMotion = {
+  snap: SPRING_SNAP,
+  selection: SPRING_SELECT,
+  panelEnter: SPRING_DISCLOSURE.enter,
+  panelExit: SPRING_DISCLOSURE.exit,
+  drillEnter: DRILL_DOWN_TRANSITION.enter,
+  drillExit: DRILL_DOWN_TRANSITION.exit,
+  stage: VIEW_SWITCH_TRANSITION.enter,
+} as const;

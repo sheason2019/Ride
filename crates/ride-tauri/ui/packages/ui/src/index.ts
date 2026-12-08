@@ -1,4 +1,14 @@
 export { cn } from './lib/utils';
+export {
+  DRILL_DOWN_TRANSITION,
+  EASE_DRAWER,
+  EASE_OUT_QUINT,
+  SPRING_DISCLOSURE,
+  SPRING_SELECT,
+  SPRING_SNAP,
+  VIEW_SWITCH_TRANSITION,
+  rideMotion,
+} from './motion';
 
 export {
   Button,
