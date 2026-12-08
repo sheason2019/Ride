@@ -185,16 +185,13 @@ export function DaemonExtensionsSection({
                     data-testid={`daemon-bundle-row-${bundle.name}`}
                     className="flex flex-col"
                   >
-                    <div className="flex min-h-[52px] items-stretch">
+                    <div className="ride-interactive-row relative flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-foreground/[0.03]">
                       <button
                         type="button"
                         data-testid={`daemon-bundle-toggle-${bundle.name}`}
                         aria-expanded={isExpanded}
                         onClick={() => toggleBundleRow(bundle.name)}
-                        className={cn(
-                          'ride-interactive-row flex min-h-[52px] min-w-0 flex-1 items-center gap-2.5 py-2.5 pl-4 text-left outline-none cursor-pointer hover:bg-foreground/[0.03] active:bg-foreground/[0.05] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50',
-                          isIncompatible ? 'pr-2' : 'pr-3',
-                        )}
+                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left outline-none cursor-pointer after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
                       >
                         <m.span
                           aria-hidden="true"
@@ -214,25 +211,16 @@ export function DaemonExtensionsSection({
                             ? ` · ${t('bundleModuleCountSummary', { count: bundle.modules.length })}`
                             : ''}
                         </span>
-                        {!isIncompatible && (
-                          <span className="ml-auto hidden shrink-0 items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
-                            <span
-                              aria-hidden="true"
-                              className={cn('size-1.5 rounded-full', status.dotClass)}
-                            />
-                            <span>{status.label}</span>
-                          </span>
-                        )}
                       </button>
 
-                      <div className="flex shrink-0 items-center gap-2 pr-4">
-                        {isIncompatible && (
+                      <div className="pointer-events-none relative z-10 flex shrink-0 items-center gap-2">
+                        {isIncompatible ? (
                           <button
                             type="button"
                             data-testid={`bundle-incompatible-btn-${bundle.name}`}
                             aria-label={t('bundleIncompatibleActionLabel', { name: bundle.name })}
                             onClick={() => openIncompatibleDialog(bundle.name)}
-                            className="ride-pressable inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-amber-600 transition-colors hover:bg-amber-500/12 active:bg-amber-500/18 dark:text-amber-400 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                            className="pointer-events-auto ride-pressable inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-amber-600 transition-colors hover:bg-amber-500/12 active:bg-amber-500/18 dark:text-amber-400 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                           >
                             <span
                               aria-hidden="true"
@@ -240,12 +228,20 @@ export function DaemonExtensionsSection({
                             />
                             <span>{status.label}</span>
                           </button>
+                        ) : (
+                          <span className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
+                            <span
+                              aria-hidden="true"
+                              className={cn('size-1.5 rounded-full', status.dotClass)}
+                            />
+                            <span>{status.label}</span>
+                          </span>
                         )}
                         {bundle.pending.length > 0 && (
                           <Button
                             variant="outline"
                             size="xs"
-                            className="h-7 rounded-lg px-2.5 text-xs"
+                            className="pointer-events-auto h-7 rounded-lg px-2.5 text-xs"
                             onClick={() => manager.setApprovalBundle(bundle)}
                           >
                             {t('bundleApprove')}
@@ -255,7 +251,7 @@ export function DaemonExtensionsSection({
                           variant="ghost"
                           size="xs"
                           disabled={isBusy}
-                          className="h-7 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                          className="pointer-events-auto h-7 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground"
                           onClick={() => void manager.handleToggle(bundle)}
                         >
                           {bundle.enabled ? t('bundleDisable') : t('bundleEnable')}

@@ -405,18 +405,22 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(screen.queryByTestId('daemon-bundle-details-ride-std')).not.toBeInTheDocument();
     expect(screen.queryByText(/ride-std-instructions/)).not.toBeInTheDocument();
 
-    // Accordion trigger stretches full row height & left-to-middle width with zero outer padding dead zones
-    expect(rowHeader.className).toContain('items-stretch');
-    expect(rowHeader.className).not.toMatch(/\b(px-4|py-2\.5|gap-3)\b/);
-    expect(toggleBtn.className).toContain('min-h-[52px]');
-    expect(toggleBtn.className).toContain('flex-1');
-    expect(toggleBtn.className).toContain('pl-4');
-    expect(toggleBtn.className).toContain('py-2.5');
+    // Seamless full-row hover + ::after stretched hit overlay + pointer-events-none actions wrapper
+    expect(rowHeader.className).toContain('relative');
+    expect(rowHeader.className).toContain('hover:bg-foreground/[0.03]');
+    expect(toggleBtn.className).toContain('after:absolute');
+    expect(toggleBtn.className).toContain('after:inset-0');
+    expect(toggleBtn.className).toContain("after:content-['']");
     expect(toggleBtn.className).toContain('cursor-pointer');
     expect(toggleBtn.className).toContain('text-left');
     expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
     const disableBtn = within(bundleRow).getByRole('button', { name: '停用' });
+    const actionsWrapper = disableBtn.parentElement!;
     expect(toggleBtn.contains(disableBtn)).toBe(false);
+    expect(actionsWrapper.className).toContain('pointer-events-none');
+    expect(actionsWrapper.className).toContain('relative');
+    expect(actionsWrapper.className).toContain('z-10');
+    expect(disableBtn.className).toContain('pointer-events-auto');
 
     // Clicking the bundle row smoothly discloses semantic <ul>/<li> lists for permissions + internal WASM modules
     await user.click(toggleBtn);
@@ -756,8 +760,14 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(rideStdRow).not.toHaveTextContent('当前 Daemon 上的 ride-std 版本与客户端不兼容');
 
       const incompatibleBtn = screen.getByTestId('bundle-incompatible-btn-ride-std');
+      const incompatibleDisableBtn = within(rideStdRow).getByRole('button', { name: '停用' });
+      const actionsWrapper = incompatibleBtn.parentElement!;
       expect(incompatibleBtn).toHaveAccessibleName('查看 ride-std 不兼容详情');
       expect(incompatibleBtn.className).toContain('hover:bg-amber-500/12');
+      expect(incompatibleBtn.className).toContain('pointer-events-auto');
+      expect(incompatibleDisableBtn.className).toContain('pointer-events-auto');
+      expect(actionsWrapper.className).toContain('pointer-events-none');
+      expect(actionsWrapper.className).toContain('z-10');
       expect(screen.getByTestId('daemon-bundle-toggle-ride-std').contains(incompatibleBtn)).toBe(false);
 
       expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
