@@ -5,11 +5,8 @@ import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
 import { Button, Dialog, IconButton, SPRING_DISCLOSURE, SPRING_SNAP, cn } from '@ride/ui';
 import type { BundleSyncState, BundleView } from '@ride/sdk';
-import { BundleInstallBar, getBundleStatus } from '../../components/BundleManagement';
-import {
-  describeBundlePermission,
-  type BundleManagerState,
-} from '../../modules/settings/useBundleManager';
+import { BundleExpandedDetails, BundleInstallBar, getBundleStatus } from '../../components/BundleManagement';
+import type { BundleManagerState } from '../../modules/settings/useBundleManager';
 
 export const INCOMPATIBLE_MESSAGE_PATTERN = /abi|mismatch|version|incompatib|protocol/i;
 
@@ -288,30 +285,16 @@ export function DaemonExtensionsSection({
                           }}
                           className="overflow-hidden"
                         >
-                          <div className="flex flex-col gap-2 border-t border-foreground/[0.06] bg-foreground/[0.02] px-4 py-3 text-xs">
+                          <div className="flex flex-col gap-4 border-t border-foreground/[0.06] bg-foreground/[0.02] px-4 py-3.5 text-xs">
                             {bundle.last_error && (
                               <div className="text-destructive">{bundle.last_error}</div>
                             )}
-                            <div className="leading-relaxed">
-                              <span className="text-muted-foreground">{`${t('bundlePermissions')}: `}</span>
-                              <span className="text-foreground/85">
-                                {bundle.approved.length > 0
-                                  ? bundle.approved
-                                      .map((perm) => describeBundlePermission(t, perm))
-                                      .join(' · ')
-                                  : t('bundleNoPermissions')}
-                              </span>
-                            </div>
-                            {bundle.modules.length > 0 && (
-                              <div className="leading-relaxed">
-                                <span className="text-muted-foreground">{`${t('bundleModules')}: `}</span>
-                                <span className="font-mono text-[11px] text-muted-foreground">
-                                  {bundle.modules.join(', ')}
-                                </span>
-                              </div>
-                            )}
+                            <BundleExpandedDetails
+                              permissions={bundle.approved}
+                              modules={bundle.modules}
+                            />
                             {((canUpgrade && !isIncompatible) || canRemove) && (
-                              <div className="mt-0.5 flex items-center justify-between gap-2">
+                              <div className="flex items-center justify-between gap-2 pt-0.5">
                                 <div>
                                   {canUpgrade && !isIncompatible && (
                                     <Button

@@ -261,14 +261,22 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(extensionsCard.contains(screen.getByTestId('daemon-install-toggle-btn'))).toBe(true);
     expect(extensionsCard).toHaveTextContent('No code bundles are installed yet.');
 
-    // Bottom space-between action bar sits outside below extensions card: icon-only Back + icon+text Enter server
+    // Symmetric 3-row vertical centering around the extensions glass card + bottom space-between action bar
     const detailView = screen.getByTestId('daemon-detail-view');
     const detailActions = screen.getByTestId('daemon-detail-actions');
+    expect(detailView.className).toContain('grid');
+    expect(detailView.className).toContain('grid-rows-[1fr_auto_1fr]');
+    expect(detailView.className).toContain('min-h-full');
+    expect(detailView.children).toHaveLength(3);
+    expect(detailView.children[0].contains(daemonHeader)).toBe(true);
+    expect(detailView.children[0].className).toContain('justify-end');
+    expect(detailView.children[1]).toBe(extensionsCard);
+    expect(detailView.children[2].contains(detailActions)).toBe(true);
+    expect(detailView.children[2].className).toContain('justify-start');
     expect(extensionsCard.contains(detailActions)).toBe(false);
     expect(detailActions.className).toContain('flex');
     expect(detailActions.className).toContain('items-center');
     expect(detailActions.className).toContain('justify-between');
-    expect(detailView.lastElementChild).toBe(detailActions);
 
     const backBtn = screen.getByTestId('daemon-back-btn');
     const enterServerBtn = screen.getByTestId('daemon-enter-workspace-btn');
@@ -394,17 +402,27 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(screen.queryByTestId('daemon-bundle-details-ride-std')).not.toBeInTheDocument();
     expect(screen.queryByText(/ride-std-instructions/)).not.toBeInTheDocument();
 
-    // Clicking the bundle row smoothly discloses permissions + internal WASM modules
+    // Clicking the bundle row smoothly discloses semantic <ul>/<li> lists for permissions + internal WASM modules
     await user.click(screen.getByTestId('daemon-bundle-toggle-ride-std'));
     await waitFor(() => {
       expect(screen.getByTestId('daemon-bundle-details-ride-std')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('daemon-bundle-details-ride-std')).toHaveTextContent(
-      'ride-std-instructions',
-    );
-    expect(screen.getByTestId('daemon-bundle-details-ride-std')).toHaveTextContent(
-      '读写宿主机文件系统',
-    );
+    const detailsEl = screen.getByTestId('daemon-bundle-details-ride-std');
+    const permsList = within(detailsEl).getByTestId('bundle-permissions-list');
+    expect(permsList.tagName).toBe('UL');
+    expect(permsList.className).toContain('list-disc');
+    const permItems = within(permsList).getAllByRole('listitem');
+    expect(permItems.map((li) => li.textContent)).toEqual([
+      '读写宿主机文件系统（以 /host 暴露的真实根目录）',
+      '运行宿主机进程（bash、stdio）',
+    ]);
+
+    const modsList = within(detailsEl).getByTestId('bundle-modules-list');
+    expect(modsList.tagName).toBe('UL');
+    expect(modsList.className).toContain('list-disc');
+    const modItems = within(modsList).getAllByRole('listitem');
+    expect(modItems).toHaveLength(14);
+    expect(modItems.map((li) => li.textContent)).toContain('ride-std-instructions');
   });
 
   it('stays on standalone Daemon management page when initial daemon boot fails and recovers on Retry in Detail view', async () => {

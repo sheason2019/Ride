@@ -663,80 +663,82 @@ export function DaemonScreen({
               initial="initial"
               animate="animate"
               exit="exit"
-              className="mx-auto flex w-full max-w-[620px] flex-col gap-6 px-5 pt-12 pb-20 sm:px-8 sm:pt-14"
+              className="mx-auto grid min-h-full w-full max-w-[620px] grid-rows-[1fr_auto_1fr] px-5 pt-12 pb-20 sm:px-8 sm:pt-14"
             >
-              <header
-                data-testid="daemon-header"
-                className="flex flex-wrap items-start justify-between gap-4 px-1"
-              >
-                <div className="min-w-0">
-                  <h1 className="m-0 truncate text-[24px] leading-snug font-medium tracking-tight text-foreground">
-                    {selectedDaemonName}
-                  </h1>
-                  <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[12px] text-muted-foreground tabular-nums">
-                    <span>{displayEndpoint}</span>
-                    {mgr.versionInfo && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>{mgr.versionInfo}</span>
-                      </>
-                    )}
+              <div className="flex flex-col justify-end gap-5 pb-6">
+                <header
+                  data-testid="daemon-header"
+                  className="flex flex-wrap items-start justify-between gap-4 px-1"
+                >
+                  <div className="min-w-0">
+                    <h1 className="m-0 truncate text-[24px] leading-snug font-medium tracking-tight text-foreground">
+                      {selectedDaemonName}
+                    </h1>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[12px] text-muted-foreground tabular-nums">
+                      <span>{displayEndpoint}</span>
+                      {mgr.versionInfo && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{mgr.versionInfo}</span>
+                        </>
+                      )}
+                    </div>
                   </div>
-                </div>
 
-                {remoteUrl !== '' && (
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    data-testid="daemon-forget-btn"
-                    disabled={actionBusy}
-                    className="h-8 rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                    leadingIcon={<Trash2 size={13} />}
-                    onClick={() => void handleForgetActive()}
-                  >
-                    {t('daemonForget')}
-                  </Button>
-                )}
-              </header>
+                  {remoteUrl !== '' && (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      data-testid="daemon-forget-btn"
+                      disabled={actionBusy}
+                      className="h-8 rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                      leadingIcon={<Trash2 size={13} />}
+                      onClick={() => void handleForgetActive()}
+                    >
+                      {t('daemonForget')}
+                    </Button>
+                  )}
+                </header>
 
-              <AnimatePresence initial={false}>
-                {showDaemonStatusPane && (
-                  <m.div
-                    key="daemon-status-pane"
-                    initial={{ height: 0, opacity: 0 }}
-                    animate={{
-                      height: 'auto',
-                      opacity: 1,
-                      transition: SPRING_DISCLOSURE.enter,
-                    }}
-                    exit={{
-                      height: 0,
-                      opacity: 0,
-                      transition: SPRING_DISCLOSURE.exit,
-                    }}
-                    className="glass-pane-mosaic overflow-hidden rounded-2xl"
-                  >
-                    <DaemonStatusStrip
-                      booting={booting}
-                      ready={ready}
-                      url={url}
-                      remoteUrl={remoteUrl}
-                      error={error}
-                      bundleSync={bundleSync}
-                      syncProgress={syncProgress}
-                      actionBusy={actionBusy}
-                      selectedDaemonKey={selectedDaemonKey}
-                      onRetryBoot={() => runAction(onRetryBoot)}
-                      onRetrySync={() => runAction(onRetrySync)}
-                      onSwitchToLocal={() =>
-                        runAction(async () => {
-                          await onSwitchDaemon('', null);
-                        })
-                      }
-                    />
-                  </m.div>
-                )}
-              </AnimatePresence>
+                <AnimatePresence initial={false}>
+                  {showDaemonStatusPane && (
+                    <m.div
+                      key="daemon-status-pane"
+                      initial={{ height: 0, opacity: 0 }}
+                      animate={{
+                        height: 'auto',
+                        opacity: 1,
+                        transition: SPRING_DISCLOSURE.enter,
+                      }}
+                      exit={{
+                        height: 0,
+                        opacity: 0,
+                        transition: SPRING_DISCLOSURE.exit,
+                      }}
+                      className="glass-pane-mosaic overflow-hidden rounded-2xl"
+                    >
+                      <DaemonStatusStrip
+                        booting={booting}
+                        ready={ready}
+                        url={url}
+                        remoteUrl={remoteUrl}
+                        error={error}
+                        bundleSync={bundleSync}
+                        syncProgress={syncProgress}
+                        actionBusy={actionBusy}
+                        selectedDaemonKey={selectedDaemonKey}
+                        onRetryBoot={() => runAction(onRetryBoot)}
+                        onRetrySync={() => runAction(onRetrySync)}
+                        onSwitchToLocal={() =>
+                          runAction(async () => {
+                            await onSwitchDaemon('', null);
+                          })
+                        }
+                      />
+                    </m.div>
+                  )}
+                </AnimatePresence>
+              </div>
 
               <DaemonExtensionsSection
                 ready={ready}
@@ -759,38 +761,40 @@ export function DaemonScreen({
                 onRetrySync={() => runAction(onRetrySync)}
               />
 
-              <div
-                data-testid="daemon-detail-actions"
-                className="flex items-center justify-between gap-3"
-              >
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <button
-                        type="button"
-                        aria-label={t('backLabel')}
-                        data-testid="daemon-back-btn"
-                        onClick={backToList}
-                        className="glass-pane-card ride-pressable inline-flex size-9 shrink-0 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:text-foreground cursor-pointer outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
-                      >
-                        <ArrowLeft size={16} strokeWidth={1.75} aria-hidden="true" />
-                      </button>
-                    }
-                  />
-                  <TooltipContent side="top">{t('backLabel')}</TooltipContent>
-                </Tooltip>
-
-                <Button
-                  variant="cobalt"
-                  size="sm"
-                  data-testid="daemon-enter-workspace-btn"
-                  disabled={!connectionReady}
-                  className="h-9 rounded-xl px-4"
-                  leadingIcon={<LogIn size={15} />}
-                  onClick={onEnterWorkspace}
+              <div className="flex flex-col justify-start pt-5">
+                <div
+                  data-testid="daemon-detail-actions"
+                  className="flex items-center justify-between gap-3"
                 >
-                  <span>{t('enterServer')}</span>
-                </Button>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-label={t('backLabel')}
+                          data-testid="daemon-back-btn"
+                          onClick={backToList}
+                          className="glass-pane-card ride-pressable inline-flex size-9 shrink-0 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:text-foreground cursor-pointer outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+                        >
+                          <ArrowLeft size={16} strokeWidth={1.75} aria-hidden="true" />
+                        </button>
+                      }
+                    />
+                    <TooltipContent side="top">{t('backLabel')}</TooltipContent>
+                  </Tooltip>
+
+                  <Button
+                    variant="cobalt"
+                    size="sm"
+                    data-testid="daemon-enter-workspace-btn"
+                    disabled={!connectionReady}
+                    className="h-9 rounded-xl px-4"
+                    leadingIcon={<LogIn size={15} />}
+                    onClick={onEnterWorkspace}
+                  >
+                    <span>{t('enterServer')}</span>
+                  </Button>
+                </div>
               </div>
             </m.section>
           )}

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
@@ -590,8 +590,16 @@ describe('Chat, Workspace, Models & Settings modules', () => {
 
     await user.click(screen.getByRole('radio', { name: 'Bundles' }));
     await waitFor(() => {
-      expect(screen.getByTestId('bundle-card-ride-std')).toBeInTheDocument();
-      expect(screen.getByTestId('headless-modules-ride-std')).toBeInTheDocument();
+      const card = screen.getByTestId('bundle-card-ride-std');
+      expect(card).toBeInTheDocument();
+      const headlessSection = screen.getByTestId('headless-modules-ride-std');
+      expect(headlessSection).toBeInTheDocument();
+      const modList = within(headlessSection).getByTestId('bundle-modules-list');
+      expect(modList.tagName).toBe('UL');
+      expect(within(modList).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+        'ride-std-persona',
+        'ride-std-dispatch',
+      ]);
     });
   });
 

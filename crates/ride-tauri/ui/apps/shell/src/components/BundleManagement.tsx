@@ -1,9 +1,12 @@
 import type { RefObject } from 'react';
 import { Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Button, Card, TextField } from '@ride/ui';
+import { Button, Card, TextField, cn } from '@ride/ui';
 import type { BundleView } from '@ride/sdk';
-import type { BundleManagerState } from '../modules/settings/useBundleManager';
+import {
+  describeBundlePermission,
+  type BundleManagerState,
+} from '../modules/settings/useBundleManager';
 
 export function getBundleStatus(
   t: (k: string) => string,
@@ -103,5 +106,68 @@ export function BundleInstallBar({
     <Card variant="cobalt" className="flex flex-wrap items-center gap-2 p-4">
       {content}
     </Card>
+  );
+}
+
+export function BundleExpandedDetails({
+  permissions,
+  modules,
+  modulesLabel,
+  modulesTestId,
+  showEmptyPermissions = true,
+  className,
+}: {
+  permissions: string[];
+  modules: string[];
+  modulesLabel?: string;
+  modulesTestId?: string;
+  showEmptyPermissions?: boolean;
+  className?: string;
+}) {
+  const { t } = useTranslation();
+  const hasPermissions = permissions.length > 0 || showEmptyPermissions;
+  const hasModules = modules.length > 0;
+  if (!hasPermissions && !hasModules) return null;
+
+  return (
+    <div className={cn('flex flex-col gap-3.5 text-xs', className)}>
+      {hasPermissions && (
+        <div className="flex flex-col gap-1.5">
+          <div className="text-[11.5px] font-medium text-muted-foreground">
+            {t('bundlePermissions')}
+          </div>
+          {permissions.length > 0 ? (
+            <ul
+              data-testid="bundle-permissions-list"
+              className="m-0 flex list-disc flex-col gap-1 pl-4 leading-relaxed text-foreground/85 marker:text-muted-foreground/70"
+            >
+              {permissions.map((perm) => (
+                <li key={perm}>{describeBundlePermission(t, perm)}</li>
+              ))}
+            </ul>
+          ) : (
+            <div className="text-muted-foreground/80">{t('bundleNoPermissions')}</div>
+          )}
+        </div>
+      )}
+
+      {hasModules && (
+        <div data-testid={modulesTestId} className="flex flex-col gap-1.5">
+          <div className="text-[11.5px] font-medium text-muted-foreground">
+            {modulesLabel ?? t('bundleModules')}
+          </div>
+          <ul
+            data-testid="bundle-modules-list"
+            className="m-0 grid list-disc grid-cols-1 gap-x-6 gap-y-1 pl-4 font-mono text-[11px] leading-relaxed text-foreground/80 marker:text-muted-foreground/60 sm:grid-cols-2"
+          >
+            {modules.map((modName) => (
+              <li key={modName} className="break-words">
+                {modName}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
   );
 }

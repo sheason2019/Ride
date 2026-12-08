@@ -3,7 +3,11 @@ import { useTranslation } from 'react-i18next';
 import { Badge, Button, Card, IconButton } from '@ride/ui';
 import type { BundleView, SyncedUiModule } from '@ride/sdk';
 import { BundleDialogs } from '../../components/BundleDialogs';
-import { BundleInstallBar, getBundleStatus } from '../../components/BundleManagement';
+import {
+  BundleExpandedDetails,
+  BundleInstallBar,
+  getBundleStatus,
+} from '../../components/BundleManagement';
 import type { HostBridge } from '../../state/hostBridge';
 import { useBundleManager } from './useBundleManager';
 
@@ -118,27 +122,14 @@ export function BundlesTab({
                 <div className="text-xs text-destructive">{bundle.last_error}</div>
               )}
 
-              {headlessModules.length > 0 && (
-                <div
-                  data-testid={`headless-modules-${bundle.name}`}
-                  className="glass-pane-amethyst flex flex-col gap-1.5 rounded-xl px-3 py-2"
-                >
-                  <div className="text-xs text-muted-foreground">{t('bundleModules')} (headless)</div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {headlessModules.map((modName) => (
-                      <Badge key={modName} variant="outline" className="rounded-md font-mono">
-                        {modName}
-                      </Badge>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {bundle.approved.length > 0 && (
-                <div className="text-xs text-muted-foreground">
-                  {`${t('bundlePermissions')}: ${bundle.approved.join(', ')}`}
-                </div>
-              )}
+              <BundleExpandedDetails
+                permissions={bundle.approved}
+                modules={headlessModules}
+                modulesLabel={`${t('bundleModules')} (headless)`}
+                modulesTestId={`headless-modules-${bundle.name}`}
+                showEmptyPermissions={false}
+                className={headlessModules.length > 0 ? 'pt-0.5' : undefined}
+              />
             </Card>
           );
         })
