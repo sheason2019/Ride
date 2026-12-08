@@ -431,7 +431,9 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
     act(() => {
       expect(win.__RIDE_HANDLE_BACK__!()).toBe(true);
     });
-    expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument();
+    });
 
     act(() => {
       expect(win.__RIDE_HANDLE_BACK__!()).toBe(true);

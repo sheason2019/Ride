@@ -57,36 +57,36 @@ export const DIALOG_MOTION = {
     animate: {
       opacity: 1,
       transition: {
-        duration: 0.2,
-        ease: EASE_OUT_QUINT,
+        duration: 0.22,
+        ease: [0.2, 0.85, 0.25, 1] as const,
       } satisfies Transition,
     },
     exit: {
       opacity: 0,
       transition: {
-        duration: 0.15,
-        ease: EASE_OUT_QUINT,
+        duration: 0.18,
+        ease: [0.4, 0, 0.2, 1] as const,
       } satisfies Transition,
     },
   },
   popup: {
-    initial: { opacity: 0, y: 10, scale: 0.95 },
+    initial: { opacity: 0, y: 14, scale: 0.94 },
     animate: {
       opacity: 1,
       y: 0,
       scale: 1,
       transition: {
-        duration: 0.22,
-        ease: EASE_OUT_QUINT,
+        duration: 0.25,
+        ease: [0.2, 0.85, 0.25, 1] as const,
       } satisfies Transition,
     },
     exit: {
       opacity: 0,
-      y: 6,
-      scale: 0.96,
+      y: 10,
+      scale: 0.95,
       transition: {
-        duration: 0.15,
-        ease: EASE_OUT_QUINT,
+        duration: 0.18,
+        ease: [0.4, 0, 0.2, 1] as const,
       } satisfies Transition,
     },
   },

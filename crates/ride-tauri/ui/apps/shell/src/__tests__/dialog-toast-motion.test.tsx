@@ -20,6 +20,8 @@ import {
   useToast,
 } from '@ride/ui';
 
+import { CommandPalette } from '../components/CommandPalette';
+
 function ControlledDialogHarness({
   dismissible = true,
   clearTitleOnClose = false,
@@ -118,8 +120,14 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
 
     const popup = await screen.findByRole('dialog');
     const overlay = document.querySelector('[data-slot="dialog-overlay"]') as HTMLElement;
+    const overlayBackdrop = document.querySelector(
+      '[data-slot="dialog-overlay-backdrop"]',
+    ) as HTMLElement;
+    const motionEl = document.querySelector('[data-slot="dialog-motion"]') as HTMLElement;
     const viewport = document.querySelector('[data-slot="dialog-viewport"]') as HTMLElement;
     expect(overlay).toBeInTheDocument();
+    expect(overlayBackdrop).toBeInTheDocument();
+    expect(motionEl).toBeInTheDocument();
     expect(viewport).toBeInTheDocument();
 
     // Verify flex viewport centering (no -translate-x-1/2 / -translate-y-1/2 conflicting with m.div)
@@ -138,15 +146,15 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
     expect(popup.className).not.toContain('-translate-x-1/2');
     expect(popup.className).not.toContain('-translate-y-1/2');
 
-    // Enter animation settles to full opacity and identity transform
+    // Enter animation settles to full opacity and identity transform on dedicated Motion nodes
     await waitFor(() => {
-      expect(popup.style.opacity).toBe('1');
-      expect(overlay.style.opacity).toBe('1');
+      expect(motionEl.style.opacity).toBe('1');
+      expect(overlayBackdrop.style.opacity).toBe('1');
     });
 
     // Verify DIALOG_MOTION constants
-    expect(DIALOG_MOTION.popup.initial).toEqual({ opacity: 0, y: 10, scale: 0.95 });
-    expect(DIALOG_MOTION.popup.exit).toMatchObject({ opacity: 0, y: 6, scale: 0.96 });
+    expect(DIALOG_MOTION.popup.initial).toEqual({ opacity: 0, y: 14, scale: 0.94 });
+    expect(DIALOG_MOTION.popup.exit).toMatchObject({ opacity: 0, y: 10, scale: 0.95 });
     expect(DIALOG_MOTION.overlay.initial).toEqual({ opacity: 0 });
     expect(DIALOG_MOTION.overlay.exit).toMatchObject({ opacity: 0 });
 
@@ -265,6 +273,50 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
     expect(viewport.className).toContain('pt-[14vh]');
     expect(popup.className).not.toContain('translate-y-0');
     expect(popup.className).not.toContain('-translate-y-1/2');
+  });
+
+  it('keeps CommandPalette mounted during exit animation rather than unmounting immediately', async () => {
+    function PaletteHarness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <div>
+          <Button onClick={() => setOpen(true)}>Open Palette</Button>
+          <CommandPalette
+            open={open}
+            onOpenChange={setOpen}
+            uiModules={[]}
+            onSelectNav={vi.fn()}
+            onChangeTheme={vi.fn()}
+            onOpenDaemonPage={vi.fn()}
+          />
+        </div>
+      );
+    }
+
+    const user = userEvent.setup();
+    render(
+      <RideMotionProvider>
+        <PaletteHarness />
+      </RideMotionProvider>,
+    );
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Open Palette' }));
+    expect(await screen.findByTestId('command-palette')).toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    // Remains mounted during exit animation
+    expect(screen.getByTestId('command-palette')).toBeInTheDocument();
+
+    await waitFor(
+      () => {
+        expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument();
+      },
+      { timeout: 1000 },
+    );
   });
 
   it('prevents Escape dismissal when dismissible is false', async () => {

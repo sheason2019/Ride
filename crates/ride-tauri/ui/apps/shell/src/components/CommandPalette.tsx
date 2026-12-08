@@ -131,8 +131,6 @@ export function CommandPalette({
     void item.run();
   };
 
-  if (!open) return null;
-
   const renderGroup = (heading: string, list: CommandPaletteItem[]) =>
     list.length > 0 ? (
       <CommandGroup heading={heading}>
