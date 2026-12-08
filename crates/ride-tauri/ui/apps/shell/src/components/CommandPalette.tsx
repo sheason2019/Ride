@@ -40,7 +40,7 @@ export interface CommandPaletteProps {
   onSelectAgent: (agentId: string | null) => Promise<void>;
   onSelectNav: (nav: NavDestination) => void;
   onChangeTheme: (theme: ThemePreference) => void;
-  onOpenDaemonManager: () => void;
+  onOpenDaemonPage: () => void;
 }
 
 export function CommandPalette({
@@ -51,7 +51,7 @@ export function CommandPalette({
   onSelectAgent,
   onSelectNav,
   onChangeTheme,
-  onOpenDaemonManager,
+  onOpenDaemonPage,
 }: CommandPaletteProps) {
   const { t } = useTranslation();
 
@@ -80,12 +80,6 @@ export function CommandPalette({
         run: () => onSelectNav('workspace'),
       },
       {
-        id: 'nav:daemon',
-        label: t('navDaemon'),
-        icon: <Server className="size-4" />,
-        run: () => onSelectNav('daemon'),
-      },
-      {
         id: 'nav:settings',
         label: t('navSettings'),
         icon: <Settings className="size-4" />,
@@ -104,9 +98,9 @@ export function CommandPalette({
       ),
       {
         id: 'action:daemon',
-        label: t('switchDaemon'),
+        label: t('daemonPageTitle'),
         icon: <Server className="size-4" />,
-        run: onOpenDaemonManager,
+        run: onOpenDaemonPage,
       },
     ];
 
@@ -143,7 +137,7 @@ export function CommandPalette({
     ];
 
     return { navAndActions: nav, agentItems: agentList, themeItems: themes };
-  }, [agents, uiModules, onSelectAgent, onSelectNav, onChangeTheme, onOpenDaemonManager, t]);
+  }, [agents, uiModules, onSelectAgent, onSelectNav, onChangeTheme, onOpenDaemonPage, t]);
 
   const runItem = (item: CommandPaletteItem) => {
     onOpenChange(false);

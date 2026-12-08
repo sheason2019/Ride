@@ -15,7 +15,6 @@ import { ModuleMountView, type LoadedEsmModule } from './microfrontends/ModuleMo
 import { ChatScreen } from './modules/chat/ChatScreen';
 import { SettingsScreen } from './modules/settings/SettingsScreen';
 import { WorkspaceScreen } from './modules/workspace/WorkspaceScreen';
-import { DaemonManager } from './screens/DaemonManager';
 import { DaemonScreen } from './screens/DaemonScreen';
 import type { HostBridge } from './state/hostBridge';
 import { useBreakpoint } from './state/useBreakpoint';
@@ -41,7 +40,13 @@ function ShellInner({
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
 
+  const showDaemonScreen = !shell.engineReady || shell.daemonPageOpen;
+
   useEffect(() => {
+    if (showDaemonScreen) {
+      setCommandPaletteOpen(false);
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -50,7 +55,7 @@ function ShellInner({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [showDaemonScreen]);
 
   useEffect(() => {
     const win = window as unknown as { __RIDE_HANDLE_BACK__?: () => boolean };
@@ -63,13 +68,15 @@ function ShellInner({
         setCommandPaletteOpen(false);
         return true;
       }
-      if (shell.daemonDialogOpen) {
-        shell.setDaemonDialogOpen(false);
-        return true;
+      if (showDaemonScreen) {
+        if (shell.engineReady && shell.hasEnteredWorkspace) {
+          shell.enterWorkspace();
+          return true;
+        }
+        return false;
       }
-      const homeNav = shell.engineReady ? 'chat' : 'daemon';
-      if (shell.activeNav !== homeNav) {
-        shell.setActiveNav(homeNav);
+      if (shell.activeNav !== 'chat') {
+        shell.setActiveNav('chat');
         return true;
       }
       return false;
@@ -77,7 +84,7 @@ function ShellInner({
     return () => {
       delete win.__RIDE_HANDLE_BACK__;
     };
-  }, [lightboxImage, commandPaletteOpen, shell]);
+  }, [lightboxImage, commandPaletteOpen, showDaemonScreen, shell]);
 
   const themeSnapshot: RideThemeSnapshot = useMemo(
     () => ({ mode: themeState.resolved, tokens: themeState.tokens }),
@@ -123,18 +130,30 @@ function ShellInner({
           return () => themeListenersRef.current.delete(cb);
         },
         navigateApp: async (targetRoute) => {
+          if (targetRoute === '/daemon') {
+            shell.openDaemonPage();
+            return;
+          }
+          if (!shell.engineReady) {
+            shell.openDaemonPage();
+            return;
+          }
+          shell.enterWorkspace();
           if (targetRoute === '/chat' || targetRoute === '/') {
             shell.setActiveNav('chat');
           } else if (targetRoute === '/workspace') {
             shell.setActiveNav('workspace');
-          } else if (targetRoute === '/daemon') {
-            shell.setActiveNav('daemon');
           } else if (targetRoute === '/settings') {
             shell.setActiveNav('settings');
           }
         },
         goBack: async () => {
-          shell.setActiveNav(shell.engineReady ? 'chat' : 'daemon');
+          if (shell.engineReady) {
+            shell.enterWorkspace();
+            shell.setActiveNav('chat');
+          } else {
+            shell.openDaemonPage();
+          }
         },
         toast: (msg, sev) => showToast(msg, sev),
         getSafeAreaInsets: () => ({
@@ -160,169 +179,157 @@ function ShellInner({
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden text-foreground">
       <div aria-hidden="true" className="ride-ambient-canvas" />
-      <ResponsiveScaffold
-        breakpoint={breakpoint}
-        activeNav={shell.activeNav}
-        onSelectNav={shell.setActiveNav}
-        sidebarExpanded={shell.sidebarExpanded}
-        onToggleSidebar={() => void shell.toggleSidebar()}
-        theme={shell.theme}
-        onChangeTheme={(theme) => void shell.setTheme(theme)}
-        locale={shell.locale}
-        onChangeLocale={(locale) => void shell.setLocale(locale)}
-        daemonLabel={daemonLabel}
-        daemonReady={shell.ready}
-        engineReady={shell.engineReady}
-        onOpenDaemonManager={() => shell.setDaemonDialogOpen(true)}
-        uiModules={shell.uiModules}
-        agents={shell.agents}
-        selectedAgentId={shell.selectedAgentId}
-        onSelectAgent={shell.selectAgent}
-        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-      >
-        <div
-          data-testid="host-ready-screen"
-          className="flex min-h-0 flex-1 flex-col overflow-hidden"
-        >
-          {shell.activeNav === 'chat' && (
-            <ChatScreen
-              bridge={shell.bridge}
-              agents={shell.agents}
-              models={shell.models}
-              commands={shell.commands}
-              selectedAgentId={shell.selectedAgentId}
-              liveState={shell.liveState}
-              conversationTick={shell.conversationTick}
-              uiModules={shell.uiModules}
-              themeSnapshot={themeSnapshot}
-              isCompact={breakpoint === 'compact'}
-              ready={shell.ready}
-              engineReady={shell.engineReady}
-              bundleSync={shell.bundleSync}
-              onSelectAgent={shell.selectAgent}
-              onOpenSettings={() => shell.setActiveNav('settings')}
-              onOpenDaemonPage={() => shell.setActiveNav('daemon')}
-              onPreviewImage={(src, alt) => setLightboxImage({ src, alt })}
-              overlayBlocked={Boolean(
-                lightboxImage || commandPaletteOpen || shell.daemonDialogOpen,
+
+      {showDaemonScreen ? (
+        <DaemonScreen
+          bridge={shell.bridge}
+          booting={shell.booting}
+          ready={shell.ready}
+          engineReady={shell.engineReady}
+          hasEnteredWorkspace={shell.hasEnteredWorkspace}
+          url={shell.url}
+          remoteUrl={shell.remoteUrl}
+          daemons={shell.daemons}
+          bundles={shell.bundles}
+          uiModules={shell.uiModules}
+          bundleSync={shell.bundleSync}
+          error={shell.error}
+          theme={shell.theme}
+          locale={shell.locale}
+          onChangeTheme={(theme) => void shell.setTheme(theme)}
+          onChangeLocale={(locale) => void shell.setLocale(locale)}
+          onRetryBoot={shell.boot}
+          onRetrySync={shell.retrySync}
+          onReconnectDaemon={shell.reconnectDaemon}
+          onSwitchDaemon={shell.switchDaemon}
+          onForgetDaemon={shell.forgetDaemon}
+          onRefreshBundles={shell.refreshBundles}
+          onEnterWorkspace={shell.enterWorkspace}
+        />
+      ) : (
+        <>
+          <ResponsiveScaffold
+            breakpoint={breakpoint}
+            activeNav={shell.activeNav}
+            onSelectNav={shell.setActiveNav}
+            sidebarExpanded={shell.sidebarExpanded}
+            onToggleSidebar={() => void shell.toggleSidebar()}
+            theme={shell.theme}
+            onChangeTheme={(theme) => void shell.setTheme(theme)}
+            locale={shell.locale}
+            onChangeLocale={(locale) => void shell.setLocale(locale)}
+            daemonLabel={daemonLabel}
+            daemonReady={shell.ready}
+            engineReady={shell.engineReady}
+            onOpenDaemonPage={shell.openDaemonPage}
+            uiModules={shell.uiModules}
+            agents={shell.agents}
+            selectedAgentId={shell.selectedAgentId}
+            onSelectAgent={shell.selectAgent}
+            onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          >
+            <div
+              data-testid="host-ready-screen"
+              className="flex min-h-0 flex-1 flex-col overflow-hidden"
+            >
+              {shell.activeNav === 'chat' && (
+                <ChatScreen
+                  bridge={shell.bridge}
+                  agents={shell.agents}
+                  models={shell.models}
+                  commands={shell.commands}
+                  selectedAgentId={shell.selectedAgentId}
+                  liveState={shell.liveState}
+                  conversationTick={shell.conversationTick}
+                  uiModules={shell.uiModules}
+                  themeSnapshot={themeSnapshot}
+                  isCompact={breakpoint === 'compact'}
+                  onSelectAgent={shell.selectAgent}
+                  onOpenSettings={() => shell.setActiveNav('settings')}
+                  onPreviewImage={(src, alt) => setLightboxImage({ src, alt })}
+                  overlayBlocked={Boolean(lightboxImage || commandPaletteOpen)}
+                  createSdkForModule={createSdkForModule}
+                  moduleContext={moduleContext}
+                  loadL1Module={loadL1Module}
+                />
               )}
-              createSdkForModule={createSdkForModule}
-              moduleContext={moduleContext}
-              loadL1Module={loadL1Module}
-            />
-          )}
 
-          {shell.activeNav === 'workspace' && (
-            <WorkspaceScreen
-              bridge={shell.bridge}
-              agents={shell.agents}
-              selectedAgentId={shell.selectedAgentId}
-              uiModules={shell.uiModules}
-              ready={shell.ready}
-              engineReady={shell.engineReady}
-              bundleSync={shell.bundleSync}
-              onSelectAgentAndOpenChat={async (id) => {
-                await shell.selectAgent(id);
-                shell.setActiveNav('chat');
-              }}
-              onOpenModuleRoute={(bundle, mod) => {
-                const found = shell.uiModules.find((m) => m.bundle === bundle && m.module === mod);
-                if (found?.ui.routes.some((r) => r.placement === 'sidebar')) {
-                  shell.setActiveNav(`mod:${bundle}/${mod}`);
-                } else {
-                  shell.setActiveNav('chat');
-                }
-              }}
-              onOpenDaemonPage={() => shell.setActiveNav('daemon')}
-            />
-          )}
+              {shell.activeNav === 'workspace' && (
+                <WorkspaceScreen
+                  bridge={shell.bridge}
+                  agents={shell.agents}
+                  selectedAgentId={shell.selectedAgentId}
+                  uiModules={shell.uiModules}
+                  onSelectAgentAndOpenChat={async (id) => {
+                    await shell.selectAgent(id);
+                    shell.setActiveNav('chat');
+                  }}
+                  onOpenModuleRoute={(bundle, mod) => {
+                    const found = shell.uiModules.find(
+                      (m) => m.bundle === bundle && m.module === mod,
+                    );
+                    if (found?.ui.routes.some((r) => r.placement === 'sidebar')) {
+                      shell.setActiveNav(`mod:${bundle}/${mod}`);
+                    } else {
+                      shell.setActiveNav('chat');
+                    }
+                  }}
+                />
+              )}
 
-          {shell.activeNav === 'daemon' && (
-            <DaemonScreen
-              bridge={shell.bridge}
-              booting={shell.booting}
-              ready={shell.ready}
-              engineReady={shell.engineReady}
-              url={shell.url}
-              remoteUrl={shell.remoteUrl}
-              daemons={shell.daemons}
-              bundles={shell.bundles}
-              uiModules={shell.uiModules}
-              bundleSync={shell.bundleSync}
-              error={shell.error}
-              onRetryBoot={shell.boot}
-              onRetrySync={shell.retrySync}
-              onReconnectDaemon={shell.reconnectDaemon}
-              onSwitchDaemon={shell.switchDaemon}
-              onForgetDaemon={shell.forgetDaemon}
-              onRefreshBundles={shell.refreshBundles}
-              onOpenChat={() => shell.setActiveNav('chat')}
-            />
-          )}
+              {shell.activeNav === 'settings' && (
+                <SettingsScreen
+                  bridge={shell.bridge}
+                  theme={shell.theme}
+                  onChangeTheme={shell.setTheme}
+                  locale={shell.locale}
+                  onChangeLocale={shell.setLocale}
+                  bundles={shell.bundles}
+                  uiModules={shell.uiModules}
+                  onRefreshBundles={shell.refreshBundles}
+                  daemonUrl={shell.url}
+                  remoteUrl={shell.remoteUrl}
+                  onOpenDaemonPage={shell.openDaemonPage}
+                  themeSnapshot={themeSnapshot}
+                  isCompact={breakpoint === 'compact'}
+                  createSdkForModule={createSdkForModule}
+                  moduleContext={moduleContext}
+                  loadL1Module={loadL1Module}
+                />
+              )}
 
-          {shell.activeNav === 'settings' && (
-            <SettingsScreen
-              bridge={shell.bridge}
-              theme={shell.theme}
-              onChangeTheme={shell.setTheme}
-              locale={shell.locale}
-              onChangeLocale={shell.setLocale}
-              bundles={shell.bundles}
-              uiModules={shell.uiModules}
-              onRefreshBundles={shell.refreshBundles}
-              daemonUrl={shell.url}
-              remoteUrl={shell.remoteUrl}
-              ready={shell.ready}
-              engineReady={shell.engineReady}
-              bundleSync={shell.bundleSync}
-              onOpenDaemonManager={() => shell.setDaemonDialogOpen(true)}
-              onOpenDaemonPage={() => shell.setActiveNav('daemon')}
-              themeSnapshot={themeSnapshot}
-              isCompact={breakpoint === 'compact'}
-              createSdkForModule={createSdkForModule}
-              moduleContext={moduleContext}
-              loadL1Module={loadL1Module}
-            />
-          )}
-
-          {activeSidebarMod && (
-            <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-              <ModuleMountView
-                mod={activeSidebarMod}
-                sdk={createSdkForModule(activeSidebarMod.module)}
-                context={moduleContext}
-                themeSnapshot={themeSnapshot}
-                isCompact={breakpoint === 'compact'}
-                subPath={activeSidebarMod.ui.routes.find((r) => r.placement === 'sidebar')?.path}
-                loadL1Module={loadL1Module}
-              />
+              {activeSidebarMod && (
+                <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+                  <ModuleMountView
+                    mod={activeSidebarMod}
+                    sdk={createSdkForModule(activeSidebarMod.module)}
+                    context={moduleContext}
+                    themeSnapshot={themeSnapshot}
+                    isCompact={breakpoint === 'compact'}
+                    subPath={
+                      activeSidebarMod.ui.routes.find((r) => r.placement === 'sidebar')?.path
+                    }
+                    loadL1Module={loadL1Module}
+                  />
+                </div>
+              )}
             </div>
-          )}
-        </div>
-      </ResponsiveScaffold>
+          </ResponsiveScaffold>
 
-      <DaemonManager
-        open={shell.daemonDialogOpen}
-        onOpenChange={shell.setDaemonDialogOpen}
-        currentRemoteUrl={shell.remoteUrl}
-        daemons={shell.daemons}
-        onSwitch={shell.switchDaemon}
-        onForget={shell.forgetDaemon}
-        onOpenDaemonPage={() => shell.setActiveNav('daemon')}
-      />
+          <CommandPalette
+            open={commandPaletteOpen}
+            onOpenChange={setCommandPaletteOpen}
+            agents={shell.agents}
+            uiModules={shell.uiModules}
+            onSelectAgent={shell.selectAgent}
+            onSelectNav={shell.setActiveNav}
+            onChangeTheme={(theme) => void shell.setTheme(theme)}
+            onOpenDaemonPage={shell.openDaemonPage}
+          />
 
-      <CommandPalette
-        open={commandPaletteOpen}
-        onOpenChange={setCommandPaletteOpen}
-        agents={shell.agents}
-        uiModules={shell.uiModules}
-        onSelectAgent={shell.selectAgent}
-        onSelectNav={shell.setActiveNav}
-        onChangeTheme={(theme) => void shell.setTheme(theme)}
-        onOpenDaemonManager={() => shell.setDaemonDialogOpen(true)}
-      />
-
-      <ImageLightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />
+          <ImageLightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />
+        </>
+      )}
     </div>
   );
 }

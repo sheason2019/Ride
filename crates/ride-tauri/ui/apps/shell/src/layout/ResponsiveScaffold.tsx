@@ -1,14 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { listen } from '@tauri-apps/api/event';
 import {
   Bot,
-  Check,
-  Copy,
-  Languages,
   LayoutGrid,
   Menu,
   MessageSquare,
-  Minus,
   Monitor,
   Moon,
   PanelLeftClose,
@@ -18,18 +13,11 @@ import {
   Search,
   Server,
   Settings,
-  Square,
   Sun,
-  X,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
   IconButton,
   ProgressRing,
   Sheet,
@@ -41,17 +29,17 @@ import {
   TooltipTrigger,
   cn,
 } from '@ride/ui';
-import {
-  detectPlatform,
-  hostApi,
-  isTauriEnvironment,
-  type AgentView,
-  type SyncedUiModule,
-} from '@ride/sdk';
+import type { AgentView, SyncedUiModule } from '@ride/sdk';
 import type { ThemePreference } from '@ride/tokens';
+import { LocaleMenu, ThemeMenu } from '../components/PreferenceMenus';
 import type { LocalePreference } from '../i18n';
 import type { NavDestination } from '../state/useHostShell';
 import { isExpandedClass, type Breakpoint } from '../state/useBreakpoint';
+import {
+  DesktopTitlebar,
+  MacTrafficLightSpacer,
+  useDesktopWindowChrome,
+} from './DesktopWindowChrome';
 
 export interface ResponsiveScaffoldProps {
   breakpoint: Breakpoint;
@@ -66,7 +54,7 @@ export interface ResponsiveScaffoldProps {
   daemonLabel: string;
   daemonReady?: boolean;
   engineReady?: boolean;
-  onOpenDaemonManager: () => void;
+  onOpenDaemonPage: () => void;
   uiModules?: SyncedUiModule[];
   agents?: AgentView[];
   selectedAgentId?: string | null;
@@ -88,7 +76,7 @@ export function ResponsiveScaffold({
   daemonLabel,
   daemonReady = true,
   engineReady = true,
-  onOpenDaemonManager,
+  onOpenDaemonPage,
   uiModules = [],
   agents = [],
   selectedAgentId = null,
@@ -100,39 +88,9 @@ export function ResponsiveScaffold({
   const isCompact = breakpoint === 'compact';
   const canExpandRail = isExpandedClass(breakpoint);
   const railExpanded = canExpandRail && sidebarExpanded;
-  const platform = detectPlatform();
-  const inTauri = isTauriEnvironment();
-  const isDesktopTauri = inTauri && platform !== 'ios' && platform !== 'android';
-  const isMacOverlay = isDesktopTauri && platform === 'macos';
-  const isCustomChrome = isDesktopTauri && (platform === 'windows' || platform === 'linux');
+  const { isMacOverlay, isCustomChrome, windowState } = useDesktopWindowChrome();
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const [windowState, setWindowState] = useState<{ fullscreen: boolean; maximized: boolean }>({
-    fullscreen: false,
-    maximized: false,
-  });
-
-  useEffect(() => {
-    if (!isDesktopTauri) return;
-    let unlisten: (() => void) | undefined;
-    void hostApi
-      .windowAction('is_fullscreen')
-      .then((fullscreen) => setWindowState((prev) => ({ ...prev, fullscreen })))
-      .catch(() => {});
-    void listen<{ fullscreen: boolean; maximized: boolean }>('ride://window-state', (ev) => {
-      if (ev.payload) {
-        setWindowState({
-          fullscreen: Boolean(ev.payload.fullscreen),
-          maximized: Boolean(ev.payload.maximized),
-        });
-      }
-    }).then((fn) => {
-      unlisten = fn;
-    });
-    return () => {
-      unlisten?.();
-    };
-  }, [isDesktopTauri]);
 
   useEffect(() => {
     if (!canExpandRail) return;
@@ -163,7 +121,6 @@ export function ResponsiveScaffold({
   const navItems: Array<{ id: NavDestination; label: string; icon: ReactNode }> = [
     { id: 'chat', label: t('navChat'), icon: <MessageSquare size={18} strokeWidth={1.75} /> },
     { id: 'workspace', label: t('navWorkspace'), icon: <LayoutGrid size={18} strokeWidth={1.75} /> },
-    { id: 'daemon', label: t('navDaemon'), icon: <Server size={18} strokeWidth={1.75} /> },
     ...sidebarModuleRoutes,
     { id: 'settings', label: t('navSettings'), icon: <Settings size={18} strokeWidth={1.75} /> },
   ];
@@ -194,123 +151,13 @@ export function ResponsiveScaffold({
 
   const ThemeIcon = theme === 'dark' ? Moon : theme === 'light' ? Sun : Monitor;
 
-  const renderThemeMenu = () => (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <button
-            type="button"
-            aria-label={t('colorTheme')}
-            className="inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground cursor-pointer outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
-          >
-            <ThemeIcon className="size-3.5 shrink-0" />
-            <span className="truncate">
-              {theme === 'system'
-                ? t('followSystem')
-                : theme === 'light'
-                  ? t('themeLight')
-                  : t('themeDark')}
-            </span>
-          </button>
-        }
-      />
-      <DropdownMenuContent side="top" align="start">
-        <DropdownMenuLabel>{t('colorTheme')}</DropdownMenuLabel>
-        {(
-          [
-            { value: 'system', label: t('followSystem'), Icon: Monitor },
-            { value: 'light', label: t('themeLight'), Icon: Sun },
-            { value: 'dark', label: t('themeDark'), Icon: Moon },
-          ] as const
-        ).map(({ value, label, Icon }) => (
-          <DropdownMenuItem key={value} onClick={() => onChangeTheme(value)}>
-            <Icon className="size-4" />
-            <span className="flex-1">{label}</span>
-            {theme === value && <Check className="size-3.5 text-primary" />}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-
-  const renderLocaleMenu = () => (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <button
-            type="button"
-            aria-label={t('language')}
-            className="inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground cursor-pointer outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
-          >
-            <Languages className="size-3.5 shrink-0" />
-            <span>{locale === 'system' ? t('followSystem') : locale === 'zh' ? '中文' : 'EN'}</span>
-          </button>
-        }
-      />
-      <DropdownMenuContent side="top" align="end">
-        <DropdownMenuLabel>{t('language')}</DropdownMenuLabel>
-        {(
-          [
-            { value: 'system', label: t('followSystem') },
-            { value: 'en', label: 'English' },
-            { value: 'zh', label: '中文' },
-          ] as const
-        ).map(({ value, label }) => (
-          <DropdownMenuItem key={value} onClick={() => onChangeLocale(value)}>
-            <span className="flex-1">{label}</span>
-            {locale === value && <Check className="size-3.5 text-primary" />}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-
   return (
     <div
       data-breakpoint={breakpoint}
       data-fullscreen={windowState.fullscreen ? 'true' : 'false'}
       className="flex h-full w-full flex-col overflow-hidden text-foreground"
     >
-      {isCustomChrome && (
-        <header
-          data-testid="desktop-titlebar"
-          data-tauri-drag-region
-          className="glass-surface z-30 flex h-9 shrink-0 items-center justify-between border-x-0 border-t-0 px-3 select-none"
-        >
-          <span
-            data-tauri-drag-region
-            className="text-xs font-medium tracking-tight text-muted-foreground"
-          >
-            Ride
-          </span>
-          <div className="flex items-center gap-1">
-            <IconButton
-              label={t('minimizeWindow')}
-              data-testid="window-minimize-btn"
-              onClick={() => void hostApi.windowAction('minimize')}
-              className="size-7 rounded-lg"
-            >
-              <Minus size={13} />
-            </IconButton>
-            <IconButton
-              label={t('maximizeWindow')}
-              data-testid="window-maximize-btn"
-              onClick={() => void hostApi.windowAction('toggle_maximize')}
-              className="size-7 rounded-lg"
-            >
-              {windowState.maximized ? <Copy size={11} /> : <Square size={11} />}
-            </IconButton>
-            <IconButton
-              label={t('closeWindow')}
-              data-testid="window-close-btn"
-              onClick={() => void hostApi.windowAction('close')}
-              className="size-7 rounded-lg hover:bg-destructive/15 hover:text-destructive"
-            >
-              <X size={13} />
-            </IconButton>
-          </div>
-        </header>
-      )}
+      {isCustomChrome && <DesktopTitlebar windowState={windowState} />}
 
       <div className={cn('flex min-h-0 flex-1 w-full', isCompact ? 'flex-col' : 'flex-row')}>
         {!isCompact && (
@@ -330,13 +177,7 @@ export function ResponsiveScaffold({
               paddingBottom: 'calc(12px + var(--inset-bottom, 0px))',
             }}
           >
-            {isMacOverlay && !windowState.fullscreen && (
-              <div
-                data-tauri-drag-region
-                data-testid="macos-traffic-light-spacer"
-                className="fixed top-0 right-0 left-0 z-10 h-7"
-              />
-            )}
+            {isMacOverlay && !windowState.fullscreen && <MacTrafficLightSpacer />}
 
             {/* Header */}
             <div
@@ -498,12 +339,12 @@ export function ResponsiveScaffold({
             )}
             {(!railExpanded || orderedAgents.length === 0) && <div className="flex-1" />}
 
-            {/* Bottom footer: Daemon + compact Theme/Locale menus (zero horizontal overflow) */}
+            {/* Bottom footer: Daemon (Tier-1 jump) + compact Theme/Locale menus */}
             <div className={cn('mt-2 flex shrink-0 flex-col gap-1.5 px-2.5', !railExpanded && 'items-center')}>
               <button
                 type="button"
-                onClick={onOpenDaemonManager}
-                aria-label={t('switchDaemon')}
+                onClick={onOpenDaemonPage}
+                aria-label={t('daemonPageTitle')}
                 data-testid="daemon-switch-btn"
                 title={railExpanded ? undefined : daemonLabel}
                 className={cn(
@@ -529,8 +370,8 @@ export function ResponsiveScaffold({
 
               {railExpanded && (
                 <div className="flex items-center justify-between gap-1 pt-0.5">
-                  {renderThemeMenu()}
-                  {renderLocaleMenu()}
+                  <ThemeMenu theme={theme} onChangeTheme={onChangeTheme} />
+                  <LocaleMenu locale={locale} onChangeLocale={onChangeLocale} />
                 </div>
               )}
             </div>
@@ -564,9 +405,9 @@ export function ResponsiveScaffold({
               </div>
               <div className="flex items-center gap-1">
                 <IconButton
-                  label={t('switchDaemon')}
+                  label={t('daemonPageTitle')}
                   data-testid="daemon-switch-btn"
-                  onClick={onOpenDaemonManager}
+                  onClick={onOpenDaemonPage}
                   className="size-8 rounded-lg"
                 >
                   <Server size={17} />
@@ -659,8 +500,8 @@ export function ResponsiveScaffold({
                   ))}
                 </div>
                 <div className="flex items-center justify-between border-t border-border pt-3">
-                  {renderThemeMenu()}
-                  {renderLocaleMenu()}
+                  <ThemeMenu theme={theme} onChangeTheme={onChangeTheme} />
+                  <LocaleMenu locale={locale} onChangeLocale={onChangeLocale} />
                 </div>
               </SheetContent>
             </Sheet>

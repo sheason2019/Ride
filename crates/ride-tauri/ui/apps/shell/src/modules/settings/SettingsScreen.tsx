@@ -4,14 +4,12 @@ import { useTranslation } from 'react-i18next';
 import { Button, Card, Segmented } from '@ride/ui';
 import type { ThemePreference } from '@ride/tokens';
 import type {
-  BundleSyncState,
   BundleView,
   RideModuleContext,
   RideModuleSdk,
   RideThemeSnapshot,
   SyncedUiModule,
 } from '@ride/sdk';
-import { EngineRequiredNotice } from '../../components/EngineRequiredNotice';
 import type { LocalePreference } from '../../i18n';
 import type { HostBridge } from '../../state/hostBridge';
 import { ModuleMountView, type LoadedEsmModule } from '../../microfrontends/ModuleMountView';
@@ -31,11 +29,7 @@ export interface SettingsScreenProps {
   onRefreshBundles: () => Promise<void>;
   daemonUrl: string;
   remoteUrl: string;
-  ready?: boolean;
-  engineReady?: boolean;
-  bundleSync?: BundleSyncState;
-  onOpenDaemonManager: () => void;
-  onOpenDaemonPage?: () => void;
+  onOpenDaemonPage: () => void;
   themeSnapshot: RideThemeSnapshot;
   isCompact: boolean;
   createSdkForModule: (moduleId: string) => RideModuleSdk;
@@ -54,10 +48,6 @@ export function SettingsScreen({
   onRefreshBundles,
   daemonUrl,
   remoteUrl,
-  ready = true,
-  engineReady = true,
-  bundleSync = { phase: 'ready', has_engine: true, module_count: 0 },
-  onOpenDaemonManager,
   onOpenDaemonPage,
   themeSnapshot,
   isCompact,
@@ -150,32 +140,16 @@ export function SettingsScreen({
           </div>
         )}
 
-        {activeTab === 'models' &&
-          (engineReady ? (
-            <ModelsTab bridge={bridge} />
-          ) : (
-            <EngineRequiredNotice
-              ready={ready}
-              bundleSync={bundleSync}
-              description={t('modelsUnavailableDescription')}
-              onOpenDaemonPage={onOpenDaemonPage ?? onOpenDaemonManager}
-              testId="models-engine-unavailable"
-            />
-          ))}
+        {activeTab === 'models' && <ModelsTab bridge={bridge} />}
 
-        {activeTab === 'bundles' &&
-          (ready ? (
-            <BundlesTab
-              bridge={bridge}
-              bundles={bundles}
-              uiModules={uiModules}
-              onRefreshBundles={onRefreshBundles}
-            />
-          ) : (
-            <Card variant="glass" className="p-5 text-sm text-muted-foreground">
-              {t('daemonConnectBundlesHint')}
-            </Card>
-          ))}
+        {activeTab === 'bundles' && (
+          <BundlesTab
+            bridge={bridge}
+            bundles={bundles}
+            uiModules={uiModules}
+            onRefreshBundles={onRefreshBundles}
+          />
+        )}
 
         {activeTab === 'daemon' && (
           <Card
@@ -195,13 +169,8 @@ export function SettingsScreen({
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {onOpenDaemonPage && (
-                <Button variant="filled" onClick={onOpenDaemonPage}>
-                  {t('openDaemonPage')}
-                </Button>
-              )}
-              <Button variant="tonal" onClick={onOpenDaemonManager}>
-                {t('switchDaemon')}
+              <Button variant="filled" onClick={onOpenDaemonPage}>
+                {t('openDaemonPage')}
               </Button>
             </div>
           </Card>

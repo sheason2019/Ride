@@ -22,8 +22,7 @@ import {
   ProgressRing,
   useToast,
 } from '@ride/ui';
-import type { AgentView, BundleSyncState, MachineEntry, SyncedUiModule } from '@ride/sdk';
-import { EngineRequiredNotice } from '../../components/EngineRequiredNotice';
+import type { AgentView, MachineEntry, SyncedUiModule } from '@ride/sdk';
 import type { HostBridge } from '../../state/hostBridge';
 
 export interface WorkspaceScreenProps {
@@ -31,12 +30,8 @@ export interface WorkspaceScreenProps {
   agents: AgentView[];
   selectedAgentId: string | null;
   uiModules: SyncedUiModule[];
-  ready?: boolean;
-  engineReady?: boolean;
-  bundleSync?: BundleSyncState;
   onSelectAgentAndOpenChat: (agentId: string | null) => Promise<void>;
   onOpenModuleRoute: (bundle: string, mod: string, routePath: string) => void;
-  onOpenDaemonPage?: () => void;
 }
 
 export function WorkspaceScreen({
@@ -44,12 +39,8 @@ export function WorkspaceScreen({
   agents,
   selectedAgentId,
   uiModules,
-  ready = true,
-  engineReady = true,
-  bundleSync = { phase: 'ready', has_engine: true, module_count: 0 },
   onSelectAgentAndOpenChat,
   onOpenModuleRoute,
-  onOpenDaemonPage,
 }: WorkspaceScreenProps) {
   const { t } = useTranslation();
   const { showToast } = useToast();
@@ -87,7 +78,7 @@ export function WorkspaceScreen({
   }, [agents]);
 
   const loadMachines = useCallback(async () => {
-    if (!engineReady || !bridge.extHttp) return;
+    if (!bridge.extHttp) return;
     setMachinesLoading(true);
     setMachinesError(null);
     try {
@@ -107,12 +98,11 @@ export function WorkspaceScreen({
     } finally {
       setMachinesLoading(false);
     }
-  }, [bridge, engineReady]);
+  }, [bridge]);
 
   useEffect(() => {
-    if (!engineReady) return;
     void loadMachines();
-  }, [engineReady, loadMachines]);
+  }, [loadMachines]);
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
@@ -211,18 +201,6 @@ export function WorkspaceScreen({
       </div>
     );
   };
-
-  if (!engineReady) {
-    return (
-      <EngineRequiredNotice
-        ready={ready}
-        bundleSync={bundleSync}
-        description={t('workspaceUnavailableDescription')}
-        onOpenDaemonPage={onOpenDaemonPage ?? (() => {})}
-        testId="workspace-engine-unavailable"
-      />
-    );
-  }
 
   return (
     <div data-testid="workspace-screen" className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">

@@ -18,17 +18,26 @@ import type {
   HostFailure,
   SyncedUiModule,
 } from '@ride/sdk';
+import type { ThemePreference } from '@ride/tokens';
 import { Badge, Button, Card, LinearProgress, ProgressRing, useToast } from '@ride/ui';
 import { DaemonConnectionsPanel } from '../components/DaemonConnectionsPanel';
+import { LocaleMenu, ThemeMenu } from '../components/PreferenceMenus';
+import type { LocalePreference } from '../i18n';
+import {
+  DesktopTitlebar,
+  MacTrafficLightSpacer,
+  useDesktopWindowChrome,
+} from '../layout/DesktopWindowChrome';
 import { BundlesTab } from '../modules/settings/BundlesTab';
-import { formatFailureSummary } from '../state/hostFailure';
 import type { HostBridge } from '../state/hostBridge';
+import { formatFailureSummary } from '../state/hostFailure';
 
 export interface DaemonScreenProps {
   bridge: HostBridge;
   booting: boolean;
   ready: boolean;
   engineReady: boolean;
+  hasEnteredWorkspace: boolean;
   url: string;
   remoteUrl: string;
   daemons: DaemonEntry[];
@@ -36,13 +45,17 @@ export interface DaemonScreenProps {
   uiModules: SyncedUiModule[];
   bundleSync: BundleSyncState;
   error: HostFailure | null;
+  theme: ThemePreference;
+  locale: LocalePreference;
+  onChangeTheme: (theme: ThemePreference) => void;
+  onChangeLocale: (locale: LocalePreference) => void;
   onRetryBoot: () => Promise<void>;
   onRetrySync: () => Promise<void>;
   onReconnectDaemon: () => Promise<void>;
   onSwitchDaemon: (url: string, secret?: string | null) => Promise<HostFailure | null>;
   onForgetDaemon: (url: string) => Promise<void>;
   onRefreshBundles: () => Promise<void>;
-  onOpenChat: () => void;
+  onEnterWorkspace: () => void;
 }
 
 export function DaemonScreen({
@@ -50,6 +63,7 @@ export function DaemonScreen({
   booting,
   ready,
   engineReady,
+  hasEnteredWorkspace,
   url,
   remoteUrl,
   daemons,
@@ -57,16 +71,21 @@ export function DaemonScreen({
   uiModules,
   bundleSync,
   error,
+  theme,
+  locale,
+  onChangeTheme,
+  onChangeLocale,
   onRetryBoot,
   onRetrySync,
   onReconnectDaemon,
   onSwitchDaemon,
   onForgetDaemon,
   onRefreshBundles,
-  onOpenChat,
+  onEnterWorkspace,
 }: DaemonScreenProps) {
   const { t } = useTranslation();
   const { showToast } = useToast();
+  const { isMacOverlay, isCustomChrome, windowState } = useDesktopWindowChrome();
   const [actionBusy, setActionBusy] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -135,6 +154,10 @@ export function DaemonScreen({
     }
     return { label: t('daemonStatusNeedsEngine'), variant: 'glass' as const };
   }, [ready, booting, engineReady, bundleSync.phase, syncProgress, t]);
+
+  const workspaceActionLabel = hasEnteredWorkspace
+    ? t('returnToWorkspace')
+    : t('enterWorkspace');
 
   const runAction = async (task: () => Promise<void>) => {
     if (actionBusy) return;
@@ -279,7 +302,11 @@ export function DaemonScreen({
     if (engineReady) {
       const activeModulesCount = uiModules.length || bundles.filter((b) => b.enabled).length;
       return (
-        <Card variant="glass" data-testid="daemon-status-banner" className="flex flex-wrap items-center justify-between gap-3 p-5">
+        <Card
+          variant="glass"
+          data-testid="daemon-status-banner"
+          className="flex flex-wrap items-center justify-between gap-3 p-5"
+        >
           <div className="flex items-start gap-3">
             <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
               <CheckCircle2 size={18} />
@@ -291,13 +318,8 @@ export function DaemonScreen({
               </div>
             </div>
           </div>
-          <Button
-            variant="filled"
-            size="sm"
-            data-testid="daemon-go-chat-btn"
-            onClick={onOpenChat}
-          >
-            <span>{t('goToChat')}</span>
+          <Button variant="filled" size="sm" onClick={onEnterWorkspace}>
+            <span>{workspaceActionLabel}</span>
             <ArrowRight size={14} />
           </Button>
         </Card>
@@ -387,7 +409,6 @@ export function DaemonScreen({
       );
     }
 
-    // Connected, ready: true, engineReady: false (no ride-std or disabled/pending)
     const bannerTitle = rideStdBundle?.pending.length
       ? t('daemonPendingEngineTitle')
       : rideStdBundle && !rideStdBundle.enabled
@@ -437,69 +458,137 @@ export function DaemonScreen({
   };
 
   return (
-    <div data-testid="daemon-screen" className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-      <div className="mx-auto flex w-full max-w-[760px] flex-col gap-5">
-        {/* Page Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="m-0 text-xl font-semibold tracking-tight text-foreground">
-              {t('daemonPageTitle')}
-            </h1>
-            <p className="mt-1 mb-0 text-xs text-muted-foreground">
-              {t('daemonPageDescription')}
-            </p>
-          </div>
-          <Badge variant={headerBadge.variant} data-testid="daemon-status-badge">
-            {headerBadge.label}
-          </Badge>
-        </div>
+    <div
+      data-testid="daemon-screen"
+      data-fullscreen={windowState.fullscreen ? 'true' : 'false'}
+      className="relative z-10 flex h-full w-full flex-col overflow-hidden text-foreground"
+    >
+      {isCustomChrome && <DesktopTitlebar windowState={windowState} />}
+      {isMacOverlay && !windowState.fullscreen && <MacTrafficLightSpacer />}
 
-        {/* Calm Status Banner */}
-        {renderStatusBanner()}
-
-        {/* Daemon Connections */}
-        <Card variant="glass" data-testid="daemon-connections-card" className="flex flex-col gap-3.5 p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="text-sm font-semibold text-foreground">
-                {t('daemonConnectionsTitle')}
-              </div>
-              <div className="mt-0.5 text-xs text-muted-foreground">
-                {url ? <span className="font-mono">{url}</span> : t('daemonConnectionsDescription')}
-              </div>
+      {/* Standalone Tier-1 Top Header Bar */}
+      <header
+        data-testid="daemon-header"
+        data-tauri-drag-region
+        className="glass-subtle z-20 shrink-0 border-x-0 border-t-0"
+        style={{
+          paddingTop:
+            isMacOverlay && !windowState.fullscreen
+              ? '32px'
+              : 'var(--inset-top, 0px)',
+        }}
+      >
+        <div
+          data-tauri-drag-region
+          className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-8"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="glass-surface flex size-10 shrink-0 items-center justify-center rounded-2xl text-primary">
+              <Server size={19} />
             </div>
-            <Button
-              variant="glass"
-              size="xs"
-              disabled={actionBusy}
-              leadingIcon={<RefreshCw size={13} />}
-              onClick={() => void runAction(onReconnectDaemon)}
-            >
-              {t('daemonReconnect')}
-            </Button>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="m-0 text-lg font-semibold tracking-tight text-foreground sm:text-xl">
+                  {t('daemonPageTitle')}
+                </h1>
+                <Badge variant={headerBadge.variant} data-testid="daemon-status-badge">
+                  {headerBadge.label}
+                </Badge>
+              </div>
+              <p className="mt-0.5 mb-0 truncate text-xs text-muted-foreground">
+                {t('daemonPageDescription')}
+              </p>
+            </div>
           </div>
 
-          <DaemonConnectionsPanel
-            currentRemoteUrl={remoteUrl}
-            daemons={daemons}
-            onSwitch={onSwitchDaemon}
-            onForget={onForgetDaemon}
-          />
-        </Card>
+          <div className="flex items-center gap-1.5">
+            <ThemeMenu
+              theme={theme}
+              onChangeTheme={onChangeTheme}
+              side="bottom"
+              align="end"
+            />
+            <LocaleMenu
+              locale={locale}
+              onChangeLocale={onChangeLocale}
+              side="bottom"
+              align="end"
+            />
+            {engineReady && (
+              <Button
+                variant="filled"
+                size="sm"
+                data-testid="daemon-enter-workspace-btn"
+                onClick={onEnterWorkspace}
+              >
+                <span>{workspaceActionLabel}</span>
+                <ArrowRight size={14} />
+              </Button>
+            )}
+          </div>
+        </div>
+      </header>
 
-        {/* Installed Bundles & Install Actions */}
-        {ready ? (
-          <BundlesTab
-            bridge={bridge}
-            bundles={bundles}
-            uiModules={uiModules}
-            onRefreshBundles={onRefreshBundles}
-          />
-        ) : (
-          <Card variant="glass" className="p-5 text-sm text-muted-foreground">
-            {t('daemonConnectBundlesHint')}
-          </Card>
-        )}
+      {/* Full-screen Management Body */}
+      <div
+        className="min-h-0 flex-1 overflow-y-auto"
+        style={{ paddingBottom: 'var(--inset-bottom, 0px)' }}
+      >
+        <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-6 sm:px-8 sm:py-8">
+          {renderStatusBanner()}
+
+          <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+            {/* Daemon Connections */}
+            <Card
+              variant="glass"
+              data-testid="daemon-connections-card"
+              className="flex flex-col gap-3.5 p-5 lg:col-span-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-sm font-semibold text-foreground">
+                    {t('daemonConnectionsTitle')}
+                  </div>
+                  <div className="mt-0.5 text-xs text-muted-foreground">
+                    {url ? <span className="font-mono">{url}</span> : t('daemonConnectionsDescription')}
+                  </div>
+                </div>
+                <Button
+                  variant="glass"
+                  size="xs"
+                  disabled={actionBusy}
+                  leadingIcon={<RefreshCw size={13} />}
+                  onClick={() => void runAction(onReconnectDaemon)}
+                >
+                  {t('daemonReconnect')}
+                </Button>
+              </div>
+
+              <DaemonConnectionsPanel
+                currentRemoteUrl={remoteUrl}
+                daemons={daemons}
+                onSwitch={onSwitchDaemon}
+                onForget={onForgetDaemon}
+              />
+            </Card>
+
+            {/* Installed Bundles & Install Actions */}
+            <div className="lg:col-span-7">
+              {ready ? (
+                <BundlesTab
+                  bridge={bridge}
+                  bundles={bundles}
+                  uiModules={uiModules}
+                  onRefreshBundles={onRefreshBundles}
+                />
+              ) : (
+                <Card variant="glass" className="p-5 text-sm text-muted-foreground">
+                  {t('daemonConnectBundlesHint')}
+                </Card>
+              )}
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   );

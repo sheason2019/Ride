@@ -88,8 +88,8 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   };
 }
 
-describe('Daemon-first startup & graceful degradation without ride-std', () => {
-  it('enters normal shell on Daemon management page when zero ride-std is installed', async () => {
+describe('Two-tier Daemon management & workspace shell', () => {
+  it('renders standalone full-screen Daemon management page (no sidebar/bottom nav) when zero ride-std is installed', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     const bridge = makeBridge({
@@ -107,10 +107,15 @@ describe('Daemon-first startup & graceful degradation without ride-std', () => {
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
-      expect(screen.getByTestId('navigation-rail')).toBeInTheDocument();
       expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-header')).toBeInTheDocument();
     });
+
+    // Tier-1 standalone page: NO Tier-2 workspace chrome (sidebar, bottom nav, host-ready-screen)
+    expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('navigation-bar')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('daemon-enter-workspace-btn')).not.toBeInTheDocument();
 
     // Should NOT show any error alert or blocking screen
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
@@ -121,12 +126,17 @@ describe('Daemon-first startup & graceful degradation without ride-std', () => {
     expect(screen.getByText('https://daemon.example')).toBeInTheDocument();
     expect(screen.getByTestId('settings-bundles-tab')).toBeInTheDocument();
 
-    // Switching daemon from Daemon management page works cleanly
+    // Switching to a ready daemon transitions seamlessly into Tier-2 workspace
     await user.click(screen.getByText('https://daemon.example'));
     expect(bridge.daemonSwitch).toHaveBeenCalledWith('https://daemon.example', null);
+    await waitFor(() => {
+      expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('chat-screen')).toBeInTheDocument();
+      expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
+    });
   });
 
-  it('allows entering Daemon management page even when initial daemon boot fails and recovers on Retry', async () => {
+  it('stays on standalone Daemon management page when initial daemon boot fails and recovers on Retry', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const bootStart = vi
@@ -144,12 +154,10 @@ describe('Daemon-first startup & graceful degradation without ride-std', () => {
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
       expect(screen.getByText('Not connected to a daemon')).toBeInTheDocument();
     });
-
-    // Daemon connections card stays accessible so user can switch or start local daemon
+    expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
     expect(screen.getByTestId('daemon-connections-card')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'retry' }));
@@ -159,48 +167,7 @@ describe('Daemon-first startup & graceful degradation without ride-std', () => {
     });
   });
 
-  it('shows calm degraded empty states in Chat, Workspace, and Settings Models when ride-std is absent', async () => {
-    await i18n.changeLanguage('en');
-    const user = userEvent.setup();
-    const bridge = makeBridge();
-
-    render(<App bridge={bridge} />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
-    });
-
-    // Navigate to Chat -> calm degraded notice, no Composer or row fetches
-    await user.click(screen.getByRole('button', { name: 'Chat' }));
-    await waitFor(() => {
-      expect(screen.getByTestId('chat-engine-unavailable')).toBeInTheDocument();
-    });
-    expect(screen.queryByTestId('composer-input')).not.toBeInTheDocument();
-    expect(bridge.rowCount).not.toHaveBeenCalled();
-
-    // Clicking "Go to Daemon Management" returns directly to daemon-screen
-    await user.click(screen.getByRole('button', { name: 'Go to Daemon Management' }));
-    await waitFor(() => {
-      expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
-    });
-
-    // Navigate to Workspace -> calm degraded notice, no extHttp calls fired
-    await user.click(screen.getByRole('button', { name: 'Workspace' }));
-    await waitFor(() => {
-      expect(screen.getByTestId('workspace-engine-unavailable')).toBeInTheDocument();
-    });
-    expect(bridge.extHttp).not.toHaveBeenCalled();
-
-    // Navigate to Settings -> Models -> calm degraded notice, no getConfig calls fired
-    await user.click(screen.getByRole('button', { name: 'Settings' }));
-    await user.click(screen.getByRole('radio', { name: 'Models' }));
-    await waitFor(() => {
-      expect(screen.getByTestId('models-engine-unavailable')).toBeInTheDocument();
-    });
-    expect(bridge.getConfig).not.toHaveBeenCalled();
-  });
-
-  it('transitions seamlessly from missing ride-std install -> permission approval -> full Chat/Workspace hydration without restart', async () => {
+  it('transitions from missing ride-std install -> permission approval -> Enter workspace CTA into Tier-2 Chat', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
@@ -216,12 +183,11 @@ describe('Daemon-first startup & graceful degradation without ride-std', () => {
       expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
     });
 
-    // Install ride-std directly from Daemon management page
+    // Install ride-std directly on standalone Daemon page
     const input = screen.getByLabelText('GitHub repo or bundle URL');
     await user.type(input, 'ride-org/ride-std');
     await user.click(screen.getByTestId('bundle-install-url-btn'));
 
-    // Permission approval dialog pops automatically
     await waitFor(() => {
       expect(screen.getByText('Approve ride-std')).toBeInTheDocument();
     });
@@ -248,42 +214,102 @@ describe('Daemon-first startup & graceful degradation without ride-std', () => {
           },
         ],
       });
-      eventCb!({
-        type: 'agents',
-        data: [
-          {
-            id: 'agent-1',
-            name: 'Main Assistant',
-            model: 'claude-4',
-            effort: 'medium',
-            parent_id: null,
-            state: 'Idle',
-            busy: false,
-            failed: null,
-            interrupted: false,
-            state_label: 'Idle',
-            status_label: 'Idle',
-            usage_parts: [],
-            time_label: 'now',
-            context_label: null,
-          },
-        ],
-      });
     });
 
+    // Primary CTA appears in standalone Daemon header
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-go-chat-btn')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toHaveTextContent('Enter workspace');
     });
 
-    // Clicking Open Chat enters full working ChatScreen immediately
-    await user.click(screen.getByTestId('daemon-go-chat-btn'));
+    // Clicking "Enter workspace" enters Tier-2 ResponsiveScaffold + ChatScreen
+    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
     await waitFor(() => {
+      expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('navigation-rail')).toBeInTheDocument();
       expect(screen.getByTestId('chat-screen')).toBeInTheDocument();
       expect(screen.getByTestId('composer-input')).toBeInTheDocument();
     });
   });
 
-  it('lands on Daemon management page with calm upgrade notice on ABI mismatch and keeps glass.css controls interactive', async () => {
+  it('auto-enters Tier-2 ResponsiveScaffold when engineReady becomes true on sync, switches to Tier-1 Daemon page via pill, and returns cleanly', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    let eventCb: ((frame: HostEventFrame) => void) | null = null;
+    const bridge = makeBridge({
+      prefsLoad: vi.fn().mockResolvedValue({
+        sidebar: 'shown',
+        sidebar_mode: '',
+        theme: 'light',
+        locale: 'zh',
+        daemons: [],
+        current: '',
+        token: '',
+      }),
+      bootStart: vi.fn().mockResolvedValue({
+        ready: true,
+        engine_ready: false,
+        url: 'http://127.0.0.1:17433',
+        selected: null,
+        bundle_sync: { phase: 'connecting' },
+      }),
+      subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
+        eventCb = cb;
+      }),
+    });
+
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
+    });
+
+    // Initial auto-sync completes with compatible ride-std -> automatically enters Tier-2
+    act(() => {
+      eventCb!({
+        type: 'bundle_sync',
+        data: { phase: 'ready', has_engine: true, module_count: 10 },
+      });
+      eventCb!({ type: 'engine_ready', data: true });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('navigation-rail')).toBeInTheDocument();
+      expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
+    });
+
+    // Tier-2 navigation rail must NOT contain a Daemon nav tab
+    const rail = screen.getByTestId('navigation-rail');
+    expect(rail.querySelector('nav')).not.toHaveTextContent('Daemon');
+
+    // Clicking the Daemon status pill switches directly to full-screen Tier-1 DaemonScreen
+    await user.click(screen.getByTestId('daemon-switch-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
+      expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toHaveTextContent('返回工作区');
+    });
+
+    // Clicking "返回工作区" returns cleanly to Tier-2 ResponsiveScaffold
+    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('navigation-rail')).toBeInTheDocument();
+      expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
+    });
+
+    // If engine_ready later drops to false, app returns to standalone DaemonScreen automatically
+    act(() => {
+      eventCb!({ type: 'engine_ready', data: false });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
+      expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
+    });
+  });
+
+  it('renders standalone Daemon management page on ABI mismatch and keeps glass.css controls interactive', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     const glassCss = fs.readFileSync(
@@ -340,14 +366,16 @@ describe('Daemon-first startup & graceful degradation without ride-std', () => {
       const { container } = render(<App bridge={bridge} />);
 
       await waitFor(() => {
-        expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
         expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
         expect(screen.getByTestId('daemon-status-banner')).toHaveTextContent(
           '当前 Daemon 上的 ride-std 版本与客户端不兼容',
         );
       });
 
-      // Should NOT render a blocking alert screen
+      // Standalone Tier-1 page: NO Tier-2 scaffold or blocking alert
+      expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('navigation-bar')).not.toBeInTheDocument();
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       expect(screen.getByTestId('daemon-sync-detail')).toHaveTextContent(
         'client bundle ABI mismatch: host expects 0.1.0',
@@ -358,13 +386,12 @@ describe('Daemon-first startup & graceful degradation without ride-std', () => {
       expect(canvas).not.toBeNull();
       expect(canvas).toHaveAttribute('aria-hidden', 'true');
       expect(canvas?.contains(screen.getByTestId('daemon-screen'))).toBe(false);
-      expect(canvas?.contains(screen.getByTestId('daemon-switch-btn'))).toBe(false);
 
       const upgradeBtn = screen.getByRole('button', { name: '升级 ride-std' });
       const retrySyncBtn = screen.getByRole('button', { name: '重试同步' });
-      const sidebarDaemonPill = screen.getByTestId('daemon-switch-btn');
+      const themeBtn = screen.getByTestId('theme-menu-btn');
 
-      for (const el of [upgradeBtn, retrySyncBtn, sidebarDaemonPill]) {
+      for (const el of [upgradeBtn, retrySyncBtn, themeBtn]) {
         let cur: HTMLElement | null = el;
         while (cur && cur !== document.body) {
           const style = getComputedStyle(cur);
@@ -374,15 +401,13 @@ describe('Daemon-first startup & graceful degradation without ride-std', () => {
         }
       }
 
-      // Daemon switcher pill opens DaemonManager dialog and closes cleanly
-      await user.click(sidebarDaemonPill);
+      // Theme toggle works on standalone Daemon header
+      await user.click(themeBtn);
       await waitFor(() => {
-        expect(screen.getByRole('dialog')).toBeInTheDocument();
+        expect(screen.getByText('深色')).toBeInTheDocument();
       });
-      await user.click(screen.getByRole('button', { name: '取消' }));
-      await waitFor(() => {
-        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-      });
+      await user.click(screen.getByText('深色'));
+      expect(bridge.prefsSave).toHaveBeenCalledWith('theme', 'dark');
 
       // Retry sync catches rejection cleanly without unhandled rejection
       await user.click(retrySyncBtn);

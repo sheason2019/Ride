@@ -20,7 +20,7 @@ import type { ThemePreference } from '@ride/tokens';
 import i18n, { resolveLocale, type LocalePreference } from '../i18n';
 import { asHostFailure, getDefaultHostBridge, type HostBridge } from './hostBridge';
 
-export type NavDestination = 'chat' | 'workspace' | 'daemon' | 'settings' | `mod:${string}`;
+export type NavDestination = 'chat' | 'workspace' | 'settings' | `mod:${string}`;
 
 export interface ConversationTick {
   seq: number;
@@ -31,6 +31,8 @@ export interface HostShellState {
   booting: boolean;
   ready: boolean;
   engineReady: boolean;
+  daemonPageOpen: boolean;
+  hasEnteredWorkspace: boolean;
   url: string;
   remoteUrl: string;
   daemons: DaemonEntry[];
@@ -48,7 +50,6 @@ export interface HostShellState {
   locale: LocalePreference;
   sidebarExpanded: boolean;
   activeNav: NavDestination;
-  daemonDialogOpen: boolean;
 }
 
 const EMPTY_LIVE_STATE: LiveState = {
@@ -66,6 +67,8 @@ export function useHostShell(customBridge?: HostBridge) {
   const [booting, setBooting] = useState(true);
   const [ready, setReady] = useState(false);
   const [engineReady, setEngineReady] = useState(false);
+  const [daemonPageOpen, setDaemonPageOpen] = useState(true);
+  const [hasEnteredWorkspace, setHasEnteredWorkspace] = useState(false);
   const [url, setUrl] = useState('');
   const [remoteUrl, setRemoteUrl] = useState('');
   const [daemons, setDaemons] = useState<DaemonEntry[]>([]);
@@ -85,17 +88,27 @@ export function useHostShell(customBridge?: HostBridge) {
   const [theme, setThemeState] = useState<ThemePreference>('system');
   const [locale, setLocaleState] = useState<LocalePreference>('system');
   const [sidebarExpanded, setSidebarExpanded] = useState(true);
-  const [activeNav, setActiveNavState] = useState<NavDestination>('daemon');
-  const [daemonDialogOpen, setDaemonDialogOpen] = useState(false);
+  const [activeNav, setActiveNavState] = useState<NavDestination>('chat');
 
-  const userNavigatedRef = useRef(false);
+  const userOpenedDaemonRef = useRef(false);
   const settledWithoutEngineRef = useRef(false);
   const prevEngineReadyRef = useRef(false);
 
   const setActiveNav = useCallback((next: NavDestination) => {
-    userNavigatedRef.current = true;
     setActiveNavState(next);
   }, []);
+
+  const openDaemonPage = useCallback(() => {
+    userOpenedDaemonRef.current = true;
+    setDaemonPageOpen(true);
+  }, []);
+
+  const enterWorkspace = useCallback(() => {
+    if (!engineReady) return;
+    userOpenedDaemonRef.current = false;
+    setDaemonPageOpen(false);
+    setHasEnteredWorkspace(true);
+  }, [engineReady]);
 
   const handleEvent = useCallback((frame: HostEventFrame) => {
     switch (frame.type) {
@@ -127,9 +140,12 @@ export function useHostShell(customBridge?: HostBridge) {
         setEngineReady(frame.data);
         if (frame.data) {
           setError(null);
-          if (!settledWithoutEngineRef.current && !userNavigatedRef.current) {
-            setActiveNavState('chat');
+          if (!settledWithoutEngineRef.current && !userOpenedDaemonRef.current) {
+            setDaemonPageOpen(false);
+            setHasEnteredWorkspace(true);
           }
+        } else {
+          setDaemonPageOpen(true);
         }
         break;
       case 'conversation_step':
@@ -166,6 +182,7 @@ export function useHostShell(customBridge?: HostBridge) {
       setSelectedAgentId(null);
       setLiveState(EMPTY_LIVE_STATE);
       setUiModules([]);
+      setDaemonPageOpen(true);
     }
     prevEngineReadyRef.current = engineReady;
   }, [ready, engineReady, bridge, syncInitialSession]);
@@ -218,8 +235,12 @@ export function useHostShell(customBridge?: HostBridge) {
       ) {
         settledWithoutEngineRef.current = true;
       }
-      if (!userNavigatedRef.current) {
-        setActiveNavState(status.engine_ready ? 'chat' : 'daemon');
+      if (status.engine_ready && !userOpenedDaemonRef.current) {
+        setDaemonPageOpen(false);
+        setHasEnteredWorkspace(true);
+        setActiveNavState('chat');
+      } else if (!status.engine_ready) {
+        setDaemonPageOpen(true);
       }
       await bridge.subscribeHostEvents(handleEvent);
       const list = await bridge.bundlesList().catch(() => []);
@@ -230,11 +251,9 @@ export function useHostShell(customBridge?: HostBridge) {
       setError(asHostFailure(err));
       setReady(false);
       setEngineReady(false);
+      setDaemonPageOpen(true);
       setBundles([]);
       setUiModules([]);
-      if (!userNavigatedRef.current) {
-        setActiveNavState('daemon');
-      }
     } finally {
       setBooting(false);
     }
@@ -308,10 +327,14 @@ export function useHostShell(customBridge?: HostBridge) {
     try {
       const hasEngine = await bridge.syncBundles();
       setEngineReady(hasEngine);
+      if (!hasEngine) {
+        setDaemonPageOpen(true);
+      }
       await refreshBundles();
     } catch (err) {
       const failure = asHostFailure(err);
       setEngineReady(false);
+      setDaemonPageOpen(true);
       setBundleSync({ phase: 'error', message: failure.message });
       await refreshBundles();
     }
@@ -344,8 +367,12 @@ export function useHostShell(customBridge?: HostBridge) {
         setBundleSync(status.bundle_sync);
         setError(null);
         settledWithoutEngineRef.current = !status.engine_ready;
-        if (!status.engine_ready) {
-          setActiveNavState('daemon');
+        if (status.engine_ready) {
+          userOpenedDaemonRef.current = false;
+          setDaemonPageOpen(false);
+          setHasEnteredWorkspace(true);
+        } else {
+          setDaemonPageOpen(true);
         }
         await bridge.subscribeHostEvents(handleEvent);
         const list = await bridge.bundlesList().catch(() => []);
@@ -372,6 +399,8 @@ export function useHostShell(customBridge?: HostBridge) {
     booting,
     ready,
     engineReady,
+    daemonPageOpen,
+    hasEnteredWorkspace,
     url,
     remoteUrl,
     daemons,
@@ -389,9 +418,9 @@ export function useHostShell(customBridge?: HostBridge) {
     locale,
     sidebarExpanded,
     activeNav,
-    daemonDialogOpen,
     setActiveNav,
-    setDaemonDialogOpen,
+    openDaemonPage,
+    enterWorkspace,
     setSelectedAgentId,
     selectAgent,
     boot,
