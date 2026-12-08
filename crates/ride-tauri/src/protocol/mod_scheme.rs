@@ -11,11 +11,24 @@ use super::{
     serve_file_with_range, status_response,
 };
 
-const L2_HTML_CSP: &str = "default-src 'self' ride-mod: https://ride-mod.localhost; \
-    script-src 'self' ride-mod: https://ride-mod.localhost; \
-    style-src 'self' 'unsafe-inline' ride-mod: https://ride-mod.localhost; \
-    img-src 'self' ride-mod: https://ride-mod.localhost ride-media: https://ride-media.localhost data: blob:; \
-    connect-src 'none'; frame-ancestors 'self' tauri://localhost https://tauri.localhost";
+pub fn build_l2_html_csp(bundle: &str, module: Option<&str>) -> String {
+    let prefix = match module {
+        Some(module) => {
+            format!("ride-mod://{bundle}/{module}/ https://ride-mod.localhost/{bundle}/{module}/")
+        }
+        None => format!("ride-mod://{bundle}/ https://ride-mod.localhost/{bundle}/"),
+    };
+    format!(
+        "default-src 'none'; \
+         script-src {prefix}; \
+         style-src 'unsafe-inline' {prefix}; \
+         img-src {prefix} ride-media: https://ride-media.localhost data: blob:; \
+         font-src {prefix} data:; \
+         media-src {prefix} ride-media: https://ride-media.localhost data: blob:; \
+         connect-src 'none'; \
+         frame-ancestors 'self' tauri://localhost https://tauri.localhost"
+    )
+}
 
 pub fn resolve_bundle_ui_root(paths: &RidePaths, bundle_name: &str) -> PathBuf {
     let code_dir = BundleDirs::new(paths, bundle_name).code();
@@ -145,16 +158,24 @@ pub fn handle_mod_request_with_modules(
         && is_safe_segment(module_seg)
         && let Some(root) = resolve_module_ui_root(paths, ui_modules, &target.scope, module_seg)
     {
-        return serve_mod_from_root(&root, rest, request);
+        return serve_mod_from_root(&root, rest, request, &target.scope, Some(module_seg));
+    }
+    if is_safe_segment(&target.rel_path)
+        && let Some(root) =
+            resolve_module_ui_root(paths, ui_modules, &target.scope, &target.rel_path)
+    {
+        return serve_mod_from_root(&root, "", request, &target.scope, Some(&target.rel_path));
     }
     let root = resolve_bundle_ui_root(paths, &target.scope);
-    serve_mod_from_root(&root, &target.rel_path, request)
+    serve_mod_from_root(&root, &target.rel_path, request, &target.scope, None)
 }
 
 pub fn serve_mod_from_root(
     root: &Path,
     rel_path: &str,
     request: &Request<Vec<u8>>,
+    bundle: &str,
+    module: Option<&str>,
 ) -> Response<Vec<u8>> {
     let origin = allowed_origin(request.headers());
     let rel = if rel_path.is_empty() {
@@ -171,10 +192,11 @@ pub fn serve_mod_from_root(
         .and_then(|s| s.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"));
     if is_html {
+        let csp = build_l2_html_csp(bundle, module);
         serve_file_with_range(
             request,
             &file_path,
-            &[("Content-Security-Policy", L2_HTML_CSP)],
+            &[("Content-Security-Policy", csp.as_str())],
         )
     } else {
         serve_file_with_range(request, &file_path, &[])
@@ -322,6 +344,98 @@ mod tests {
             .unwrap();
         let bad_res = handle_mod_request_with_modules(&paths, &synced, &bad_req);
         assert_eq!(bad_res.status(), StatusCode::FORBIDDEN);
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn mod_scheme_scopes_l2_html_csp_per_bundle_and_module() {
+        use ride_kernel::wasm::{ModuleUiManifest, ModuleUiMode, ModuleUiTrust};
+
+        let home = temp_bundle_root();
+        let paths = RidePaths::new(&home);
+        let dir_a = paths.client_ui_cache().join("a".repeat(64));
+        let dir_b = paths.client_ui_cache().join("b".repeat(64));
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        std::fs::write(dir_a.join(".ui-ready"), b"1").unwrap();
+        std::fs::write(dir_b.join(".ui-ready"), b"1").unwrap();
+        std::fs::write(dir_a.join("index.html"), "<html>a</html>").unwrap();
+        std::fs::write(dir_b.join("index.html"), "<html>b</html>").unwrap();
+
+        let synced = vec![
+            SyncedUiModule {
+                bundle: "my-bundle".into(),
+                version: "0.1.0".into(),
+                module: "mod-a".into(),
+                ui: ModuleUiManifest {
+                    trust: ModuleUiTrust::Sandboxed,
+                    mode: ModuleUiMode::Iframe,
+                    assets: "ui".into(),
+                    entry: "ui/index.html".into(),
+                    routes: Vec::new(),
+                    capabilities: Vec::new(),
+                    dev_url: None,
+                },
+                ui_sha256: Some("a".repeat(64)),
+                cache_dir: Some(dir_a),
+            },
+            SyncedUiModule {
+                bundle: "my-bundle".into(),
+                version: "0.1.0".into(),
+                module: "mod-b".into(),
+                ui: ModuleUiManifest {
+                    trust: ModuleUiTrust::Sandboxed,
+                    mode: ModuleUiMode::Iframe,
+                    assets: "ui".into(),
+                    entry: "ui/index.html".into(),
+                    routes: Vec::new(),
+                    capabilities: Vec::new(),
+                    dev_url: None,
+                },
+                ui_sha256: Some("b".repeat(64)),
+                cache_dir: Some(dir_b),
+            },
+        ];
+
+        let req_a = Request::builder()
+            .uri("ride-mod://my-bundle/mod-a/index.html")
+            .body(Vec::new())
+            .unwrap();
+        let res_a = handle_mod_request_with_modules(&paths, &synced, &req_a);
+        assert_eq!(res_a.status(), StatusCode::OK);
+        let csp_a = res_a
+            .headers()
+            .get("content-security-policy")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(csp_a.contains("default-src 'none'"), "csp={csp_a}");
+        assert!(csp_a.contains("connect-src 'none'"), "csp={csp_a}");
+        assert!(
+            csp_a.contains("script-src ride-mod://my-bundle/mod-a/ https://ride-mod.localhost/my-bundle/mod-a/;"),
+            "csp={csp_a}"
+        );
+        assert!(!csp_a.contains("mod-b"), "csp={csp_a}");
+        assert!(!csp_a.contains("script-src 'self'"), "csp={csp_a}");
+
+        let req_b = Request::builder()
+            .uri("https://ride-mod.localhost/my-bundle/mod-b/index.html")
+            .body(Vec::new())
+            .unwrap();
+        let res_b = handle_mod_request_with_modules(&paths, &synced, &req_b);
+        assert_eq!(res_b.status(), StatusCode::OK);
+        let csp_b = res_b
+            .headers()
+            .get("content-security-policy")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(
+            csp_b.contains("script-src ride-mod://my-bundle/mod-b/ https://ride-mod.localhost/my-bundle/mod-b/;"),
+            "csp={csp_b}"
+        );
+        assert!(!csp_b.contains("mod-a"), "csp={csp_b}");
 
         let _ = std::fs::remove_dir_all(&home);
     }

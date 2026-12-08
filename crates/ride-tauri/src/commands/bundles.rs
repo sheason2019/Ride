@@ -143,11 +143,7 @@ pub async fn bundle_version(state: State<'_, HostState>) -> Result<Value, Failur
     }))
 }
 
-#[tauri::command]
-pub async fn ui_modules_list(state: State<'_, HostState>) -> Result<Vec<SyncedUiModule>, Failure> {
-    let Some(client) = state.optional_client() else {
-        return Ok(Vec::new());
-    };
+pub(crate) fn collect_ui_modules(client: &ride_client::Client) -> Vec<SyncedUiModule> {
     let mut merged = sanitize_ui_modules(client.current_ui_modules());
     let mut seen: HashSet<(String, String)> = merged
         .iter()
@@ -195,7 +191,15 @@ pub async fn ui_modules_list(state: State<'_, HostState>) -> Result<Vec<SyncedUi
             }
         }
     }
-    Ok(merged)
+    merged
+}
+
+#[tauri::command]
+pub async fn ui_modules_list(state: State<'_, HostState>) -> Result<Vec<SyncedUiModule>, Failure> {
+    let Some(client) = state.optional_client() else {
+        return Ok(Vec::new());
+    };
+    Ok(collect_ui_modules(&client))
 }
 
 pub(crate) fn sanitize_ui_modules(mut modules: Vec<SyncedUiModule>) -> Vec<SyncedUiModule> {

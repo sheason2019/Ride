@@ -119,9 +119,11 @@ function ShellInner({
   }, [moduleContext]);
 
   const createSdkForModule = useCallback(
-    (moduleId: string): RideModuleSdk =>
+    (moduleId: string, capabilities?: string[], bundleId?: string): RideModuleSdk =>
       createHostModuleSdk({
         moduleId,
+        bundleId,
+        capabilities,
         extHttp: shell.bridge.extHttp,
         getContext: async () => latestContextRef.current,
         subscribeContext: (cb) => {
@@ -332,7 +334,11 @@ function ShellInner({
                   <div className="flex-1 overflow-y-auto p-4 sm:p-6">
                     <ModuleMountView
                       mod={activeSidebarMod}
-                      sdk={createSdkForModule(activeSidebarMod.module)}
+                      sdk={createSdkForModule(
+                        activeSidebarMod.module,
+                        activeSidebarMod.ui.capabilities,
+                        activeSidebarMod.bundle,
+                      )}
                       context={moduleContext}
                       themeSnapshot={themeSnapshot}
                       isCompact={breakpoint === 'compact'}

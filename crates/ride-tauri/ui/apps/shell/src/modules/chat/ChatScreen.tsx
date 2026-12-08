@@ -38,7 +38,11 @@ export interface ChatScreenProps {
   onOpenSettings: () => void;
   onPreviewImage?: (src: string, alt?: string) => void;
   overlayBlocked?: boolean;
-  createSdkForModule: (moduleId: string) => RideModuleSdk;
+  createSdkForModule: (
+    moduleId: string,
+    capabilities?: string[],
+    bundleId?: string,
+  ) => RideModuleSdk;
   moduleContext: RideModuleContext;
   loadL1Module?: (url: string) => Promise<LoadedEsmModule>;
 }
@@ -586,7 +590,11 @@ export function ChatScreen({
             </div>
             <ModuleMountView
               mod={activeActionMod}
-              sdk={createSdkForModule(activeActionMod.module)}
+              sdk={createSdkForModule(
+                activeActionMod.module,
+                activeActionMod.ui.capabilities,
+                activeActionMod.bundle,
+              )}
               context={moduleContext}
               themeSnapshot={themeSnapshot}
               isCompact={isCompact}

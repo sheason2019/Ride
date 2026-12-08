@@ -5,6 +5,7 @@ pub mod daemon;
 pub mod ext;
 pub mod media;
 pub mod session;
+pub mod storage;
 
 use std::sync::{Mutex, RwLock};
 
@@ -33,6 +34,7 @@ pub struct HostState {
     stream_handles: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
     media_proxy: Mutex<Option<MediaProxyServer>>,
     last_window_state: Mutex<Option<(bool, bool)>>,
+    storage_lock: Mutex<()>,
 }
 
 impl HostState {
@@ -197,6 +199,10 @@ impl HostState {
             *guard = next;
             true
         }
+    }
+
+    pub fn storage_guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.storage_lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 

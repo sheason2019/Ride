@@ -63,15 +63,20 @@ export function L2SandboxHost({
   const [slots, setSlots] = useState<SandboxSlot[]>([]);
   const sdkRef = useRef(sdk);
   sdkRef.current = sdk;
+  const slotSdksRef = useRef(new Map<string, RideModuleSdk>());
   const themeRef = useRef(withEmbeddedInsets(themeSnapshot));
   themeRef.current = withEmbeddedInsets(themeSnapshot);
   const contextRef = useRef(context);
   contextRef.current = context;
 
   const activeKey = `${mod.bundle}/${mod.module}`;
+  slotSdksRef.current.set(activeKey, sdk);
 
   useEffect(() => {
     const evicted = pool.setMaxSize(maxPool);
+    for (const item of evicted) {
+      slotSdksRef.current.delete(item.key);
+    }
     if (evicted.length > 0) {
       setSlots(pool.keys().map((k) => pool.get(k)!.value));
     }
@@ -118,13 +123,24 @@ export function L2SandboxHost({
     };
   }, [pool]);
 
-  const handleRpc = async (req: SandboxRpcRequest): Promise<unknown> => {
-    const currentSdk = sdkRef.current;
+  const handleRpc = async (
+    slotKey: string,
+    slotMod: SyncedUiModule,
+    req: SandboxRpcRequest,
+  ): Promise<unknown> => {
+    const currentSdk = slotSdksRef.current.get(slotKey) ?? sdkRef.current;
     switch (req.kind) {
-      case 'ext:http':
-        return await currentSdk.ext.http(
-          req.payload as Parameters<RideModuleSdk['ext']['http']>[0],
-        );
+      case 'ext:http': {
+        const rawPayload = req.payload as Parameters<RideModuleSdk['ext']['http']>[0];
+        const resolvedModule =
+          !rawPayload.module || rawPayload.module === 'self'
+            ? slotMod.module
+            : rawPayload.module;
+        return await currentSdk.ext.http({
+          ...rawPayload,
+          module: resolvedModule,
+        });
+      }
       case 'context:get':
         return await currentSdk.context.get();
       case 'ui:toast': {
@@ -185,7 +201,7 @@ export function L2SandboxHost({
                 platform: sdkRef.current.layout.getPlatform(),
                 locale: sdkRef.current.layout.getLocale(),
                 subPath: slot.subPath,
-                onRequest: handleRpc,
+                onRequest: (req) => handleRpc(slot.key, slot.mod, req),
               });
             }}
             className="h-full min-h-80 w-full border-0 bg-background"

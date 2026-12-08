@@ -32,7 +32,11 @@ export interface SettingsScreenProps {
   onOpenDaemonPage: () => void;
   themeSnapshot: RideThemeSnapshot;
   isCompact: boolean;
-  createSdkForModule: (moduleId: string) => RideModuleSdk;
+  createSdkForModule: (
+    moduleId: string,
+    capabilities?: string[],
+    bundleId?: string,
+  ) => RideModuleSdk;
   moduleContext: RideModuleContext;
   loadL1Module?: (url: string) => Promise<LoadedEsmModule>;
 }
@@ -182,7 +186,11 @@ export function SettingsScreen({
         {activeExt && (
           <ModuleMountView
             mod={activeExt.mod}
-            sdk={createSdkForModule(activeExt.mod.module)}
+            sdk={createSdkForModule(
+              activeExt.mod.module,
+              activeExt.mod.ui.capabilities,
+              activeExt.mod.bundle,
+            )}
             context={moduleContext}
             themeSnapshot={themeSnapshot}
             isCompact={isCompact}

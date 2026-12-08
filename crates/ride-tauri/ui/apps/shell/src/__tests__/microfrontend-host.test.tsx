@@ -3,7 +3,9 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
   attachSandboxChannel,
+  createHostModuleSdk,
   createSandboxClientSdk,
+  isCapabilityAllowed,
   SandboxLruPool,
   type RideModuleContext,
   type RideModuleSdk,
@@ -320,6 +322,103 @@ describe('Microfrontend L1/L2 Loader & @ride/sdk Sandbox Gateway', () => {
         method: 'PUT',
         path: '/agents/agent-1/self',
       }),
+    );
+  });
+
+  it('prevents ext_http:self privilege escalation across modules in both sandbox and host SDKs', async () => {
+    const selfOnly = new Set(['ext_http:self']);
+    const caller = { bundle: 'demo', module: 'notes' };
+
+    expect(isCapabilityAllowed(selfOnly, 'ext:http', { module: 'self' }, caller)).toBe(true);
+    expect(isCapabilityAllowed(selfOnly, 'ext:http', {}, caller)).toBe(true);
+    expect(isCapabilityAllowed(selfOnly, 'ext:http', { module: 'notes' }, caller)).toBe(true);
+    expect(
+      isCapabilityAllowed(selfOnly, 'ext:http', { bundle: 'demo', module: 'notes' }, caller),
+    ).toBe(true);
+
+    // Cross-module and cross-bundle targets must be denied
+    expect(isCapabilityAllowed(selfOnly, 'ext:http', { module: 'machines' }, caller)).toBe(false);
+    expect(isCapabilityAllowed(selfOnly, 'ext:http', { module: 'other/notes' }, caller)).toBe(
+      false,
+    );
+    expect(
+      isCapabilityAllowed(selfOnly, 'ext:http', { bundle: 'other', module: 'notes' }, caller),
+    ).toBe(false);
+
+    // Sandbox channel rejects cross-module ext_http:self and resolves 'self' to caller module
+    let transferredPort: MessagePort | null = null;
+    const fakeIframe = {
+      contentWindow: {
+        postMessage: vi.fn((data: unknown, _targetOrigin: string, transfer?: Transferable[]) => {
+          transferredPort = (transfer?.[0] as MessagePort) ?? null;
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              data,
+              ports: transferredPort ? [transferredPort] : [],
+            }),
+          );
+        }),
+      },
+    } as unknown as HTMLIFrameElement;
+
+    const onRequest = vi.fn().mockResolvedValue({ status: 200, headers: {}, body: { ok: true } });
+    const sdkPromise = createSandboxClientSdk();
+    const channel = attachSandboxChannel({
+      iframe: fakeIframe,
+      bundle: 'demo',
+      module: 'notes',
+      capabilities: ['ext_http:self'],
+      themeSnapshot: makeTheme('light'),
+      context: { agentId: 'agent-1', daemonUrl: 'http://127.0.0.1:17433', engineReady: true },
+      platform: 'macos',
+      locale: 'en',
+      onRequest,
+    });
+    const clientSdk = await sdkPromise;
+
+    await clientSdk.ext.http({ method: 'GET', path: '/items' });
+    expect(onRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'ext:http',
+        payload: expect.objectContaining({ module: 'notes', path: '/items' }),
+      }),
+    );
+
+    await expect(
+      clientSdk.ext.http({ module: 'machines', method: 'GET', path: '/secret' }),
+    ).rejects.toThrow(/capability denied \(ext_http:machines\)/);
+    expect(onRequest).toHaveBeenCalledTimes(1);
+    channel.dispose();
+
+    // Host SDK enforces the same capability allowlist when capabilities are passed
+    const extHttpSpy = vi.fn().mockResolvedValue({ status: 200, headers: {}, body: { ok: true } });
+    const hostSdk = createHostModuleSdk({
+      bundleId: 'demo',
+      moduleId: 'notes',
+      capabilities: ['ext_http:self', 'agent.read'],
+      extHttp: extHttpSpy,
+      getContext: async () => ({
+        agentId: 'agent-1',
+        daemonUrl: 'http://127.0.0.1:17433',
+        engineReady: true,
+      }),
+      subscribeContext: () => () => {},
+      getThemeSnapshot: () => makeTheme('light'),
+      onThemeChange: () => () => {},
+      navigateApp: async () => {},
+      toast: vi.fn(),
+      platform: 'macos',
+      locale: 'en',
+    });
+
+    await hostSdk.ext.http({ module: 'self', method: 'GET', path: '/mine' });
+    expect(extHttpSpy).toHaveBeenCalledWith('notes', 'GET', '/mine', {}, undefined);
+
+    await expect(
+      hostSdk.ext.http({ module: 'machines', method: 'GET', path: '/other' }),
+    ).rejects.toThrow(/capability denied \(ext_http:machines\)/);
+    await expect(hostSdk.ui.copyText('nope')).rejects.toThrow(
+      /capability denied \(ui\.clipboard\)/,
     );
   });
 });

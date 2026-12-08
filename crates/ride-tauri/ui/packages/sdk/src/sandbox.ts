@@ -31,14 +31,66 @@ export interface SandboxRpcResponse {
   error?: string;
 }
 
-export function requiredCapability(kind: string, payload: unknown): string | null {
+export interface CapabilityCaller {
+  bundle?: string;
+  module?: string;
+}
+
+function parseExtHttpTarget(
+  payload: unknown,
+  caller?: CapabilityCaller,
+): {
+  bundle?: string;
+  module: string;
+  rawTarget: string;
+} {
+  const rawModule =
+    typeof payload === 'object' &&
+    payload !== null &&
+    'module' in payload &&
+    typeof (payload as { module?: unknown }).module === 'string'
+      ? (payload as { module: string }).module.trim()
+      : '';
+  const rawBundle =
+    typeof payload === 'object' &&
+    payload !== null &&
+    'bundle' in payload &&
+    typeof (payload as { bundle?: unknown }).bundle === 'string'
+      ? (payload as { bundle: string }).bundle.trim()
+      : '';
+  if (!rawModule || rawModule === 'self') {
+    return {
+      bundle: rawBundle || caller?.bundle,
+      module: caller?.module ?? 'self',
+      rawTarget: 'self',
+    };
+  }
+  if (rawModule.includes('/')) {
+    const slashIdx = rawModule.indexOf('/');
+    const b = rawModule.slice(0, slashIdx);
+    const m = rawModule.slice(slashIdx + 1);
+    return {
+      bundle: b || rawBundle || caller?.bundle,
+      module: m,
+      rawTarget: rawModule,
+    };
+  }
+  return {
+    bundle: rawBundle || undefined,
+    module: rawModule,
+    rawTarget: rawModule,
+  };
+}
+
+export function requiredCapability(
+  kind: string,
+  payload: unknown,
+  caller?: CapabilityCaller,
+): string | null {
   switch (kind) {
     case 'ext:http': {
-      const target =
-        typeof payload === 'object' && payload !== null && 'module' in payload
-          ? String((payload as { module?: string }).module ?? 'self')
-          : 'self';
-      return `ext_http:${target}`;
+      const target = parseExtHttpTarget(payload, caller);
+      return `ext_http:${target.module}`;
     }
     case 'context:get':
       return 'agent.read';
@@ -62,22 +114,51 @@ export function isCapabilityAllowed(
   declared: ReadonlySet<string>,
   kind: string,
   payload: unknown,
+  caller?: CapabilityCaller,
 ): boolean {
   if (declared.has('*')) return true;
-  const req = requiredCapability(kind, payload);
+  const req = requiredCapability(kind, payload, caller);
   if (!req) return true;
-  if (declared.has(req)) return true;
   if (kind === 'ext:http') {
-    if (declared.has('ext_http:*') || declared.has('ext_http:self')) return true;
-    const mod =
-      typeof payload === 'object' && payload !== null && 'module' in payload
-        ? String((payload as { module?: string }).module ?? '')
-        : '';
-    if (mod && (declared.has(`ext.http:${mod}`) || declared.has(`ext_http:${mod}`))) {
+    if (declared.has('ext_http:*') || declared.has('ext.http:*')) return true;
+    const target = parseExtHttpTarget(payload, caller);
+    const sameModule =
+      caller?.module !== undefined
+        ? target.module === caller.module
+        : target.rawTarget === 'self';
+    const sameBundle =
+      target.bundle === undefined ||
+      (caller?.bundle !== undefined && target.bundle === caller.bundle);
+    if (
+      (declared.has('ext_http:self') || declared.has('ext.http:self')) &&
+      sameModule &&
+      sameBundle
+    ) {
       return true;
     }
+    if (
+      target.bundle &&
+      (declared.has(`ext_http:${target.bundle}/${target.module}`) ||
+        declared.has(`ext.http:${target.bundle}/${target.module}`))
+    ) {
+      return true;
+    }
+    const crossBundleMismatch =
+      target.bundle !== undefined &&
+      caller?.bundle !== undefined &&
+      target.bundle !== caller.bundle;
+    if (
+      !crossBundleMismatch &&
+      (target.bundle === undefined || target.bundle === caller?.bundle) &&
+      target.module &&
+      target.module !== 'self' &&
+      (declared.has(`ext.http:${target.module}`) || declared.has(`ext_http:${target.module}`))
+    ) {
+      return true;
+    }
+    return false;
   }
-  return false;
+  return declared.has(req);
 }
 
 /**
@@ -102,12 +183,13 @@ export function attachSandboxChannel(opts: {
 } {
   const channel = new MessageChannel();
   const allowed = new Set(opts.capabilities);
+  const caller: CapabilityCaller = { bundle: opts.bundle, module: opts.module };
 
   channel.port1.onmessage = async (event: MessageEvent<SandboxRpcRequest>) => {
     const req = event.data;
     if (!req || typeof req.id !== 'number') return;
-    if (!isCapabilityAllowed(allowed, req.kind, req.payload)) {
-      const missing = requiredCapability(req.kind, req.payload) ?? req.kind;
+    if (!isCapabilityAllowed(allowed, req.kind, req.payload, caller)) {
+      const missing = requiredCapability(req.kind, req.payload, caller) ?? req.kind;
       channel.port1.postMessage({
         id: req.id,
         ok: false,
@@ -115,8 +197,18 @@ export function attachSandboxChannel(opts: {
       } satisfies SandboxRpcResponse);
       return;
     }
+    const sanitizedReq =
+      req.kind === 'ext:http' && typeof req.payload === 'object' && req.payload !== null
+        ? {
+            ...req,
+            payload: {
+              ...(req.payload as Record<string, unknown>),
+              module: parseExtHttpTarget(req.payload, caller).module,
+            },
+          }
+        : req;
     try {
-      const result = await opts.onRequest(req);
+      const result = await opts.onRequest(sanitizedReq);
       channel.port1.postMessage({ id: req.id, ok: true, result } satisfies SandboxRpcResponse);
     } catch (err) {
       channel.port1.postMessage({

@@ -240,7 +240,7 @@ pub fn allowed_origin(headers: &HeaderMap) -> &'static str {
 pub fn serve_file_with_range(
     request: &Request<Vec<u8>>,
     file_path: &Path,
-    extra_headers: &[(&'static str, &'static str)],
+    extra_headers: &[(&str, &str)],
 ) -> Response<Vec<u8>> {
     let origin = allowed_origin(request.headers());
     if request.method() == tauri::http::Method::OPTIONS {
@@ -343,7 +343,7 @@ pub fn serve_file_with_range(
 
 fn apply_extra_headers(
     mut builder: tauri::http::response::Builder,
-    extra: &[(&'static str, &'static str)],
+    extra: &[(&str, &str)],
 ) -> tauri::http::response::Builder {
     for (name, value) in extra {
         if let Ok(val) = HeaderValue::from_str(value) {

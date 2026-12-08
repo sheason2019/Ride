@@ -1,4 +1,5 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { isCapabilityAllowed, requiredCapability } from './sandbox';
 import type {
   AgentView,
   BootStatus,
@@ -261,6 +262,8 @@ export function getSharedRuntime(): RideSharedRuntime | undefined {
 
 export function createHostModuleSdk(opts: {
   moduleId: string;
+  bundleId?: string;
+  capabilities?: string[];
   extHttp?: <Res = unknown>(
     module: string,
     method: string,
@@ -283,13 +286,29 @@ export function createHostModuleSdk(opts: {
 }): RideModuleSdk {
   let subPath = '/';
   const doExtHttp = opts.extHttp ?? hostApi.extHttp;
+  const allowed = opts.capabilities ? new Set(opts.capabilities) : null;
+  const caller = { bundle: opts.bundleId, module: opts.moduleId };
+  const assertCapability = (kind: string, payload?: unknown) => {
+    if (!allowed) return;
+    if (!isCapabilityAllowed(allowed, kind, payload, caller)) {
+      const missing = requiredCapability(kind, payload, caller) ?? kind;
+      throw new Error(`capability denied (${missing}) for module ${opts.moduleId}`);
+    }
+  };
   return {
     ext: {
-      http: (req) =>
-        doExtHttp(req.module ?? opts.moduleId, req.method, req.path, req.query ?? {}, req.body),
+      http: async (req) => {
+        assertCapability('ext:http', req);
+        const targetModule =
+          !req.module || req.module === 'self' ? opts.moduleId : req.module;
+        return doExtHttp(targetModule, req.method, req.path, req.query ?? {}, req.body);
+      },
     },
     context: {
-      get: opts.getContext,
+      get: async () => {
+        assertCapability('context:get');
+        return opts.getContext();
+      },
       subscribe: opts.subscribeContext,
     },
     theme: {
@@ -301,26 +320,40 @@ export function createHostModuleSdk(opts: {
       pushSubPath: (next) => {
         subPath = next;
       },
-      navigateApp: opts.navigateApp,
-      goBack:
-        opts.goBack ??
-        (async () => {
-          if (typeof window !== 'undefined') window.history.back();
-        }),
+      navigateApp: async (route) => {
+        assertCapability('navigation:navigateApp', { targetRoute: route });
+        return opts.navigateApp(route);
+      },
+      goBack: async () => {
+        assertCapability('navigation:goBack');
+        if (opts.goBack) {
+          return opts.goBack();
+        }
+        if (typeof window !== 'undefined') window.history.back();
+      },
     },
     ui: {
-      toast: opts.toast,
+      toast: (message, severity) => {
+        assertCapability('ui:toast', { message, severity });
+        opts.toast(message, severity);
+      },
       copyText: async (text) => {
+        assertCapability('ui:copyText', { text });
         if (typeof navigator !== 'undefined' && navigator.clipboard) {
           await navigator.clipboard.writeText(text);
         }
       },
-      openUrl:
-        opts.openUrl ??
-        (async (url) => {
-          if (typeof window !== 'undefined') window.open(url, '_blank', 'noopener,noreferrer');
-        }),
-      pickFiles: opts.pickFiles ?? (async () => []),
+      openUrl: async (url) => {
+        assertCapability('ui:openUrl', { url });
+        if (opts.openUrl) {
+          return opts.openUrl(url);
+        }
+        if (typeof window !== 'undefined') window.open(url, '_blank', 'noopener,noreferrer');
+      },
+      pickFiles: async (pickOpts) => {
+        assertCapability('ui:pickFiles', pickOpts);
+        return opts.pickFiles ? opts.pickFiles(pickOpts) : [];
+      },
     },
     layout: {
       getSafeAreaInsets:
