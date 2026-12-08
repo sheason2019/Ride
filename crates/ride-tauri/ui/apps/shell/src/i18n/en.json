@@ -391,6 +391,7 @@
   "daemonPageDescription": "Manage daemon connections, sync status, and workspace bundles.",
   "daemonConnectionsTitle": "Select Server",
   "daemonConnectionsDescription": "Switch between this device's daemon and remote Ride daemons.",
+  "daemonConnect": "Connect",
   "daemonReconnect": "Reconnect",
   "daemonUseLocal": "Use local daemon",
   "daemonStatusConnected": "Connected",

@@ -388,6 +388,7 @@
   "daemonPageDescription": "管理守护进程连接、同步状态与工作区扩展包。",
   "daemonConnectionsTitle": "选择服务器",
   "daemonConnectionsDescription": "在本机 Daemon 与远程 Ride Daemon 之间切换。",
+  "daemonConnect": "连接",
   "daemonReconnect": "重新连接",
   "daemonUseLocal": "使用本机 Daemon",
   "daemonStatusConnected": "已连接",

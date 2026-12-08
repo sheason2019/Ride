@@ -209,13 +209,19 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     // Close settings popover
     await user.keyboard('{Escape}');
 
-    // Clicking local daemon transitions cleanly into View 2 (Detail view) with inline status strip
+    // Clicking local daemon transitions cleanly into View 2 (Detail view) with unified mosaic status strip
     await user.click(screen.getByTestId('daemon-item-__local__'));
     await waitFor(() => {
       expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-identity-card')).toBeInTheDocument();
       expect(screen.getByTestId('daemon-header')).toBeInTheDocument();
       expect(screen.getByTestId('daemon-status-banner')).toBeInTheDocument();
     });
+    expect(screen.getByTestId('daemon-identity-card').contains(screen.getByTestId('daemon-header'))).toBe(true);
+    expect(screen.getByTestId('daemon-identity-card').contains(screen.getByTestId('daemon-status-banner'))).toBe(true);
+    expect(screen.getByTestId('daemon-header')).not.toHaveTextContent('Setup needed');
+    expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('daemon-connect-btn')).not.toBeInTheDocument();
     expect(screen.queryByTestId('daemon-list-view')).not.toBeInTheDocument();
     expect(screen.queryByTestId('daemon-install-bar')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
@@ -227,15 +233,17 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     });
     expect(screen.queryByTestId('daemon-detail-view')).not.toBeInTheDocument();
 
-    // Clicking a remote daemon connects and transitions into View 2, hiding healthy status strip and showing primary CTA
+    // Clicking a remote daemon connects and transitions into View 2, hiding healthy status strip and showing primary CTA without Reconnect
     await user.click(screen.getByTestId('daemon-item-https://daemon.example'));
     expect(bridge.daemonSwitch).toHaveBeenCalledWith('https://daemon.example', null);
     await waitFor(() => {
       expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
       expect(screen.getByTestId('daemon-header')).toHaveTextContent('daemon.example');
+      expect(screen.getByTestId('daemon-header')).not.toHaveTextContent('Ready');
       expect(screen.getByTestId('daemon-enter-workspace-btn')).toHaveTextContent(
         /进入工作区|Enter workspace/,
       );
+      expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
       expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
     });
 
@@ -362,17 +370,21 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
     expect(screen.queryByTestId('daemon-sidebar')).not.toBeInTheDocument();
 
-    // Drill into local daemon detail to inspect disconnection and retry
+    // Drill into local daemon detail to inspect disconnection and Connect/retry
     await user.click(screen.getByTestId('daemon-item-__local__'));
     await waitFor(() => {
       expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
       expect(screen.getByText('Not connected to a daemon')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-connect-btn')).toHaveTextContent('Connect');
+      expect(screen.getByTestId('daemon-status-banner').className).toContain('glass-mosaic-rose');
     });
+    expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'retry' }));
     await waitFor(() => {
       expect(screen.getByText('ride-std bundle is not installed yet')).toBeInTheDocument();
       expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
+      expect(screen.queryByTestId('daemon-connect-btn')).not.toBeInTheDocument();
     });
   });
 
@@ -602,6 +614,29 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
           '当前 Daemon 上的 ride-std 版本与客户端不兼容',
         );
       });
+
+      // No redundant "重新连接" button and no redundant "需要更新" pill next to server title
+      expect(screen.queryByRole('button', { name: '重新连接' })).not.toBeInTheDocument();
+      expect(screen.queryByTestId('daemon-connect-btn')).not.toBeInTheDocument();
+      const identityCard = screen.getByTestId('daemon-identity-card');
+      const headerEl = screen.getByTestId('daemon-header');
+      const statusBanner = screen.getByTestId('daemon-status-banner');
+      expect(headerEl).toHaveTextContent('本机');
+      expect(headerEl).not.toHaveTextContent('需要更新');
+
+      // Server header and status pane are fused inside one borderless rounded mosaic glass card
+      expect(identityCard.className).toContain('glass-pane-mosaic');
+      expect(identityCard.className).toContain('rounded-2xl');
+      expect(identityCard.className).toContain('overflow-hidden');
+      expect(identityCard.contains(headerEl)).toBe(true);
+      expect(identityCard.contains(statusBanner)).toBe(true);
+      expect(headerEl.className).toContain('glass-mosaic-card');
+      expect(headerEl.className).not.toMatch(/\brounded-/);
+      expect(statusBanner.className).toContain('glass-mosaic-amber');
+      expect(statusBanner.className).not.toMatch(/\brounded-/);
+      expect(
+        screen.getByText('当前 Daemon 上的 ride-std 版本与客户端不兼容').className,
+      ).not.toContain('truncate');
 
       expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
       expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();

@@ -23,16 +23,16 @@
   --glass-elevated-bg: rgb(255 255 255 / 0.56);
 
   --glass-pane-canvas-bg: rgb(255 255 255 / 0.03);
-  --glass-pane-cobalt-bg: rgb(232 241 255 / 0.22);
+  --glass-pane-cobalt-bg: rgb(226 238 255 / 0.38);
   --glass-pane-vellum-bg: rgb(252 253 255 / 0.40);
   --glass-pane-vellum-tint: linear-gradient(180deg, rgb(255 255 255 / 0.14), rgb(244 247 255 / 0.02));
   --glass-pane-card-bg: rgb(250 251 255 / 0.42);
   --glass-pane-card-shadow: 0 10px 32px -8px rgb(15 23 42 / 0.12), 0 2px 8px -2px rgb(15 23 42 / 0.06);
   --glass-pane-card-backdrop: blur(28px) saturate(165%);
-  --glass-pane-amber-bg: rgb(254 245 224 / 0.22);
-  --glass-pane-emerald-bg: rgb(230 250 239 / 0.20);
-  --glass-pane-amethyst-bg: rgb(244 238 255 / 0.20);
-  --glass-pane-rose-bg: rgb(255 236 240 / 0.22);
+  --glass-pane-amber-bg: rgb(254 238 198 / 0.44);
+  --glass-pane-emerald-bg: rgb(220 248 232 / 0.42);
+  --glass-pane-amethyst-bg: rgb(238 230 255 / 0.34);
+  --glass-pane-rose-bg: rgb(254 226 232 / 0.44);
 }
 
 :root[data-native-vibrancy="true"].dark,
@@ -46,15 +46,15 @@
   --glass-elevated-bg: rgb(18 23 36 / 0.54);
 
   --glass-pane-canvas-bg: rgb(10 14 24 / 0.03);
-  --glass-pane-cobalt-bg: rgb(18 32 58 / 0.18);
+  --glass-pane-cobalt-bg: rgb(22 42 78 / 0.36);
   --glass-pane-vellum-bg: rgb(18 22 34 / 0.28);
   --glass-pane-card-bg: rgb(24 30 48 / 0.40);
   --glass-pane-card-shadow: 0 14px 38px -10px rgb(0 0 0 / 0.48), 0 2px 10px -2px rgb(0 0 0 / 0.28);
   --glass-pane-card-backdrop: blur(28px) saturate(160%);
-  --glass-pane-amber-bg: rgb(46 31 12 / 0.20);
-  --glass-pane-emerald-bg: rgb(12 40 29 / 0.20);
-  --glass-pane-amethyst-bg: rgb(32 22 54 / 0.20);
-  --glass-pane-rose-bg: rgb(52 16 26 / 0.22);
+  --glass-pane-amber-bg: rgb(72 44 12 / 0.42);
+  --glass-pane-emerald-bg: rgb(14 54 38 / 0.42);
+  --glass-pane-amethyst-bg: rgb(40 26 68 / 0.34);
+  --glass-pane-rose-bg: rgb(78 20 34 / 0.44);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -69,15 +69,15 @@
     --glass-elevated-bg: rgb(18 23 36 / 0.54);
 
     --glass-pane-canvas-bg: rgb(10 14 24 / 0.03);
-    --glass-pane-cobalt-bg: rgb(18 32 58 / 0.18);
+    --glass-pane-cobalt-bg: rgb(22 42 78 / 0.36);
     --glass-pane-vellum-bg: rgb(18 22 34 / 0.28);
     --glass-pane-card-bg: rgb(24 30 48 / 0.40);
     --glass-pane-card-shadow: 0 14px 38px -10px rgb(0 0 0 / 0.48), 0 2px 10px -2px rgb(0 0 0 / 0.28);
     --glass-pane-card-backdrop: blur(28px) saturate(160%);
-    --glass-pane-amber-bg: rgb(46 31 12 / 0.20);
-    --glass-pane-emerald-bg: rgb(12 40 29 / 0.20);
-    --glass-pane-amethyst-bg: rgb(32 22 54 / 0.20);
-    --glass-pane-rose-bg: rgb(52 16 26 / 0.22);
+    --glass-pane-amber-bg: rgb(72 44 12 / 0.42);
+    --glass-pane-emerald-bg: rgb(14 54 38 / 0.42);
+    --glass-pane-amethyst-bg: rgb(40 26 68 / 0.34);
+    --glass-pane-rose-bg: rgb(78 20 34 / 0.44);
   }
 }
 
@@ -108,6 +108,12 @@
   .glass-pane-sapphire,
   .glass-pane-vellum,
   .glass-pane-card,
+  .glass-pane-mosaic,
+  .glass-mosaic-card,
+  .glass-mosaic-cobalt,
+  .glass-mosaic-amber,
+  .glass-mosaic-emerald,
+  .glass-mosaic-rose,
   .glass-pane-amber,
   .glass-pane-emerald,
   .glass-pane-amethyst,
@@ -137,6 +143,25 @@
   .glass-pane-card {
     background-color: var(--glass-pane-card-fallback) !important;
     border: 1px solid var(--border) !important;
+  }
+  .glass-pane-mosaic {
+    background-color: var(--glass-pane-card-fallback) !important;
+    border: 1px solid var(--border) !important;
+  }
+  .glass-mosaic-card {
+    background-color: var(--glass-pane-card-fallback) !important;
+  }
+  .glass-mosaic-cobalt {
+    background-color: var(--glass-pane-cobalt-fallback) !important;
+  }
+  .glass-mosaic-amber {
+    background-color: var(--glass-pane-amber-fallback) !important;
+  }
+  .glass-mosaic-emerald {
+    background-color: var(--glass-pane-emerald-fallback) !important;
+  }
+  .glass-mosaic-rose {
+    background-color: var(--glass-pane-rose-fallback) !important;
   }
   .glass-pane-amber {
     background-color: var(--glass-pane-amber-fallback) !important;
@@ -174,6 +199,12 @@
   .glass-pane-sapphire,
   .glass-pane-vellum,
   .glass-pane-card,
+  .glass-pane-mosaic,
+  .glass-mosaic-card,
+  .glass-mosaic-cobalt,
+  .glass-mosaic-amber,
+  .glass-mosaic-emerald,
+  .glass-mosaic-rose,
   .glass-pane-amber,
   .glass-pane-emerald,
   .glass-pane-amethyst,
@@ -204,6 +235,25 @@
   .glass-pane-card {
     background-color: var(--glass-pane-card-fallback) !important;
     border: 1px solid var(--border) !important;
+  }
+  .glass-pane-mosaic {
+    background-color: var(--glass-pane-card-fallback) !important;
+    border: 1px solid var(--border) !important;
+  }
+  .glass-mosaic-card {
+    background-color: var(--glass-pane-card-fallback) !important;
+  }
+  .glass-mosaic-cobalt {
+    background-color: var(--glass-pane-cobalt-fallback) !important;
+  }
+  .glass-mosaic-amber {
+    background-color: var(--glass-pane-amber-fallback) !important;
+  }
+  .glass-mosaic-emerald {
+    background-color: var(--glass-pane-emerald-fallback) !important;
+  }
+  .glass-mosaic-rose {
+    background-color: var(--glass-pane-rose-fallback) !important;
   }
   .glass-pane-amber {
     background-color: var(--glass-pane-amber-fallback) !important;

@@ -176,11 +176,15 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(glassCss).toContain('linear-gradient(');
     expect(glassCss).toContain('--glass-pane-vellum-bg: rgb(18 22 34 / 0.28);');
     expect(glassCss).toContain('--glass-pane-card-bg: rgb(250 251 255 / 0.42);');
+    expect(glassCss).toContain('--glass-pane-amber-bg: rgb(254 238 198 / 0.44);');
+    expect(glassCss).toContain('--glass-pane-rose-bg: rgb(254 226 232 / 0.44);');
     expect(glassCss).toContain(
       '--glass-pane-card-shadow: 0 10px 32px -8px rgb(15 23 42 / 0.12), 0 2px 8px -2px rgb(15 23 42 / 0.06);',
     );
     expect(glassCss).toContain('--glass-pane-card-backdrop: blur(28px) saturate(165%);');
     expect(glassCss).toContain('--glass-pane-card-bg: rgb(24 30 48 / 0.40);');
+    expect(glassCss).toContain('--glass-pane-amber-bg: rgb(72 44 12 / 0.42);');
+    expect(glassCss).toContain('--glass-pane-rose-bg: rgb(78 20 34 / 0.44);');
     expect(glassCss).toContain(
       '--glass-pane-card-shadow: 0 14px 38px -10px rgb(0 0 0 / 0.48), 0 2px 10px -2px rgb(0 0 0 / 0.28);',
     );
@@ -194,10 +198,18 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(glassCss).toContain('prefers-reduced-transparency: reduce');
     expect(glassCss).toContain('.glass-pane-vellum');
     expect(glassCss).toContain('.glass-pane-card');
+    expect(glassCss).toContain('.glass-pane-mosaic');
+    expect(glassCss).toContain('.glass-mosaic-amber');
+    expect(glassCss).toContain('.glass-mosaic-rose');
     expect(glassCss).toContain('var(--glass-pane-card-fallback) !important');
     expect(
       glassCss.match(
         /\.glass-pane-card\s*\{\s*background-color:\s*var\(--glass-pane-card-fallback\)\s*!important;\s*border:\s*1px solid var\(--border\)\s*!important;\s*\}/g,
+      ),
+    ).toHaveLength(2);
+    expect(
+      glassCss.match(
+        /\.glass-pane-mosaic\s*\{\s*background-color:\s*var\(--glass-pane-card-fallback\)\s*!important;\s*border:\s*1px solid var\(--border\)\s*!important;\s*\}/g,
       ),
     ).toHaveLength(2);
     expect(glassCss).toContain('.glass-pane-cobalt');
@@ -220,6 +232,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       'sapphire',
       'vellum',
       'card',
+      'mosaic',
       'amber',
       'emerald',
       'amethyst',
@@ -236,6 +249,23 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(cardUtility).not.toContain('inset 0 1px 0');
     expect(cardUtility).toContain('-webkit-backdrop-filter: var(--glass-pane-card-backdrop');
     expect(cardUtility).toContain('backdrop-filter: var(--glass-pane-card-backdrop');
+
+    const mosaicUtilityMatch = indexCss.match(/@utility glass-pane-mosaic\s*\{[^}]+\}/);
+    expect(mosaicUtilityMatch).not.toBeNull();
+    const mosaicUtility = mosaicUtilityMatch![0];
+    expect(mosaicUtility).toContain('background-color: transparent;');
+    expect(mosaicUtility).toContain('border: none;');
+    expect(mosaicUtility).toContain('box-shadow: var(--glass-pane-card-shadow);');
+    expect(mosaicUtility).toContain('-webkit-backdrop-filter: var(--glass-pane-card-backdrop');
+    expect(mosaicUtility).toContain('backdrop-filter: var(--glass-pane-card-backdrop');
+
+    for (const pane of ['card', 'cobalt', 'amber', 'emerald', 'rose']) {
+      const m = indexCss.match(new RegExp(`@utility glass-mosaic-${pane}\\s*\\{[^}]+\\}`));
+      expect(m).not.toBeNull();
+      expect(m![0]).not.toContain('backdrop-filter');
+      expect(m![0]).not.toContain('box-shadow');
+      expect(m![0]).not.toContain('border:');
+    }
   });
 
   it('emits full shadcn + glass + md-sys tokens in L2 snapshot and applies .dark on target root', () => {

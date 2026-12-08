@@ -218,7 +218,6 @@ function ShellInner({
               onChangeLocale={(locale) => void shell.setLocale(locale)}
               onRetryBoot={shell.boot}
               onRetrySync={shell.retrySync}
-              onReconnectDaemon={shell.reconnectDaemon}
               onSwitchDaemon={shell.switchDaemon}
               onForgetDaemon={shell.forgetDaemon}
               onRefreshBundles={shell.refreshBundles}

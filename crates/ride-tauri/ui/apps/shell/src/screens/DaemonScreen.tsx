@@ -4,7 +4,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Plus,
-  RefreshCw,
   Trash2,
 } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
@@ -24,6 +23,7 @@ import {
   EASE_OUT_QUINT,
   IconButton,
   ProgressRing,
+  SPRING_DISCLOSURE,
   TextField,
   cn,
   useToast,
@@ -58,7 +58,6 @@ export interface DaemonScreenProps {
   onChangeLocale: (locale: LocalePreference) => void;
   onRetryBoot: () => Promise<void>;
   onRetrySync: () => Promise<void>;
-  onReconnectDaemon: () => Promise<void>;
   onSwitchDaemon: (url: string, secret?: string | null) => Promise<HostFailure | null>;
   onForgetDaemon: (url: string) => Promise<void>;
   onRefreshBundles: () => Promise<void>;
@@ -119,7 +118,6 @@ export function DaemonScreen({
   onChangeLocale,
   onRetryBoot,
   onRetrySync,
-  onReconnectDaemon,
   onSwitchDaemon,
   onForgetDaemon,
   onRefreshBundles,
@@ -691,121 +689,124 @@ export function DaemonScreen({
                   <span>{t('backLabel')}</span>
                 </Button>
 
-                <div className="flex shrink-0 items-center gap-2">
-                  {ready && engineReady && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={actionBusy}
-                      className="h-8 rounded-lg text-muted-foreground hover:text-foreground"
-                      leadingIcon={<RefreshCw size={13} />}
-                      onClick={() => void runAction(onReconnectDaemon)}
-                    >
-                      {t('daemonReconnect')}
-                    </Button>
-                  )}
-                  {engineReady ? (
-                    <Button
-                      variant="cobalt"
-                      size="sm"
-                      data-testid="daemon-enter-workspace-btn"
-                      className="h-8 rounded-lg"
-                      onClick={onEnterWorkspace}
-                    >
-                      <span>{workspaceActionLabel}</span>
-                      <ArrowRight size={14} />
-                    </Button>
-                  ) : (
-                    <Button
-                      variant="cobalt"
-                      size="sm"
-                      disabled={actionBusy || booting}
-                      className="h-8 rounded-lg"
-                      leadingIcon={<RefreshCw size={13} />}
-                      onClick={() => void runAction(ready ? onReconnectDaemon : onRetryBoot)}
-                    >
-                      {t('daemonReconnect')}
-                    </Button>
-                  )}
-                </div>
+                {(engineReady || !ready) && (
+                  <div className="flex shrink-0 items-center gap-2">
+                    {engineReady ? (
+                      <Button
+                        variant="cobalt"
+                        size="sm"
+                        data-testid="daemon-enter-workspace-btn"
+                        className="h-8 rounded-lg"
+                        onClick={onEnterWorkspace}
+                      >
+                        <span>{workspaceActionLabel}</span>
+                        <ArrowRight size={14} />
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="cobalt"
+                        size="sm"
+                        data-testid="daemon-connect-btn"
+                        disabled={actionBusy || booting}
+                        className="h-8 rounded-lg"
+                        leadingIcon={
+                          actionBusy || booting ? <ProgressRing size={13} /> : undefined
+                        }
+                        onClick={() => void runAction(onRetryBoot)}
+                      >
+                        {t('daemonConnect')}
+                      </Button>
+                    )}
+                  </div>
+                )}
               </nav>
 
-              <header
-                data-testid="daemon-header"
-                className="glass-pane-card flex flex-wrap items-start justify-between gap-4 rounded-xl px-4 py-3.5"
+              <div
+                data-testid="daemon-identity-card"
+                className="glass-pane-mosaic overflow-hidden rounded-2xl"
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2.5">
+                <header
+                  data-testid="daemon-header"
+                  className="glass-mosaic-card flex flex-wrap items-start justify-between gap-4 px-4 py-3.5"
+                >
+                  <div className="min-w-0">
                     <h1 className="m-0 truncate text-[22px] leading-snug font-medium tracking-tight text-foreground">
                       {selectedDaemonName}
                     </h1>
-                    <span
-                      className={cn(
-                        'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium text-foreground/85',
-                        activeDotTone === 'green'
-                          ? 'glass-pane-emerald'
-                          : activeDotTone === 'slate'
-                            ? 'glass-pane-canvas'
-                            : 'glass-pane-amber',
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[12px] text-muted-foreground tabular-nums">
+                      <span>{displayEndpoint}</span>
+                      {mgr.versionInfo && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{mgr.versionInfo}</span>
+                        </>
                       )}
+                    </div>
+                  </div>
+
+                  {remoteUrl !== '' && (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      data-testid="daemon-forget-btn"
+                      disabled={actionBusy}
+                      className="h-8 rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                      leadingIcon={<Trash2 size={13} />}
+                      onClick={() => void handleForgetActive()}
                     >
-                      {renderStatusDot(activeDotTone)}
-                      <span>{activeStatusShort}</span>
-                    </span>
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[12px] text-muted-foreground tabular-nums">
-                    <span>{displayEndpoint}</span>
-                    {mgr.versionInfo && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>{mgr.versionInfo}</span>
-                      </>
-                    )}
-                  </div>
-                </div>
+                      {t('daemonForget')}
+                    </Button>
+                  )}
+                </header>
 
-                {remoteUrl !== '' && (
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    data-testid="daemon-forget-btn"
-                    disabled={actionBusy}
-                    className="h-8 rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                    leadingIcon={<Trash2 size={13} />}
-                    onClick={() => void handleForgetActive()}
-                  >
-                    {t('daemonForget')}
-                  </Button>
-                )}
-              </header>
-
-              <DaemonStatusStrip
-                booting={booting}
-                ready={ready}
-                engineReady={engineReady}
-                url={url}
-                remoteUrl={remoteUrl}
-                error={error}
-                bundleSync={bundleSync}
-                syncProgress={syncProgress}
-                rideStdBundle={rideStdBundle}
-                canUpgrade={Boolean(bridge.bundleUpgrade)}
-                actionBusy={actionBusy}
-                selectedDaemonKey={selectedDaemonKey}
-                onRetryBoot={() => runAction(onRetryBoot)}
-                onRetrySync={() => runAction(onRetrySync)}
-                onSwitchToLocal={() =>
-                  runAction(async () => {
-                    await onSwitchDaemon('', null);
-                  })
-                }
-                onEnableEngineBundle={handleEnableEngineBundle}
-                onUpgradeEngineBundle={handleUpgradeEngineBundle}
-                onOpenInstallBar={() => {
-                  setInstallOpen(true);
-                  setTimeout(() => installInputRef.current?.focus(), 40);
-                }}
-              />
+                <AnimatePresence initial={false}>
+                  {!(ready && engineReady) && (
+                    <m.div
+                      key="daemon-status-pane"
+                      initial={{ height: 0, opacity: 0 }}
+                      animate={{
+                        height: 'auto',
+                        opacity: 1,
+                        transition: SPRING_DISCLOSURE.enter,
+                      }}
+                      exit={{
+                        height: 0,
+                        opacity: 0,
+                        transition: SPRING_DISCLOSURE.exit,
+                      }}
+                      className="overflow-hidden"
+                    >
+                      <DaemonStatusStrip
+                        booting={booting}
+                        ready={ready}
+                        engineReady={engineReady}
+                        url={url}
+                        remoteUrl={remoteUrl}
+                        error={error}
+                        bundleSync={bundleSync}
+                        syncProgress={syncProgress}
+                        rideStdBundle={rideStdBundle}
+                        canUpgrade={Boolean(bridge.bundleUpgrade)}
+                        actionBusy={actionBusy}
+                        selectedDaemonKey={selectedDaemonKey}
+                        onRetryBoot={() => runAction(onRetryBoot)}
+                        onRetrySync={() => runAction(onRetrySync)}
+                        onSwitchToLocal={() =>
+                          runAction(async () => {
+                            await onSwitchDaemon('', null);
+                          })
+                        }
+                        onEnableEngineBundle={handleEnableEngineBundle}
+                        onUpgradeEngineBundle={handleUpgradeEngineBundle}
+                        onOpenInstallBar={() => {
+                          setInstallOpen(true);
+                          setTimeout(() => installInputRef.current?.focus(), 40);
+                        }}
+                      />
+                    </m.div>
+                  )}
+                </AnimatePresence>
+              </div>
 
               <DaemonExtensionsSection
                 ready={ready}

@@ -98,6 +98,39 @@
   backdrop-filter: var(--glass-pane-card-backdrop, blur(28px) saturate(165%));
 }
 
+@utility glass-pane-mosaic {
+  background-color: transparent;
+  background-clip: padding-box;
+  border: none;
+  box-shadow: var(--glass-pane-card-shadow);
+  -webkit-backdrop-filter: var(--glass-pane-card-backdrop, blur(28px) saturate(165%));
+  backdrop-filter: var(--glass-pane-card-backdrop, blur(28px) saturate(165%));
+}
+
+@utility glass-mosaic-card {
+  background-color: var(--glass-pane-card-bg);
+}
+
+@utility glass-mosaic-cobalt {
+  background-color: var(--glass-pane-cobalt-bg);
+  background-image: var(--glass-pane-cobalt-tint);
+}
+
+@utility glass-mosaic-amber {
+  background-color: var(--glass-pane-amber-bg);
+  background-image: var(--glass-pane-amber-tint);
+}
+
+@utility glass-mosaic-emerald {
+  background-color: var(--glass-pane-emerald-bg);
+  background-image: var(--glass-pane-emerald-tint);
+}
+
+@utility glass-mosaic-rose {
+  background-color: var(--glass-pane-rose-bg);
+  background-image: var(--glass-pane-rose-tint);
+}
+
 @utility glass-pane-amber {
   background-color: var(--glass-pane-amber-bg);
   background-image: var(--glass-pane-amber-tint);
