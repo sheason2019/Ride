@@ -480,7 +480,8 @@ impl DaemonScreen {
             Paragraph::new(Line::from(Span::styled(
                 truncate_to_display_width(&hint, w),
                 Style::new().fg(MUTED_FG).bg(BG),
-            ))),
+            )))
+            .style(Style::new().bg(BG)),
             area,
         );
     }

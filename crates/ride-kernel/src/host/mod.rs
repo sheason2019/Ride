@@ -27,6 +27,7 @@ mod http;
 mod lock;
 mod process;
 mod server;
+mod stdio;
 
 pub use daemon::{DaemonConfig, DaemonError};
 pub use handle::Daemon;
@@ -36,6 +37,7 @@ pub use server::{
     HostedWasmServer, boot_client_orchestrator, boot_thin_client_orchestrator,
     boot_wasm_orchestrator, serve_wasm_daemon,
 };
+pub use stdio::StderrRedirect;
 
 static DECLARED_MACHINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -244,6 +246,10 @@ impl RidePaths {
 
     pub fn client_ui_cache(&self) -> PathBuf {
         self.root.join("client-cache").join("ui")
+    }
+
+    pub fn tui_log(&self) -> PathBuf {
+        self.root.join("logs").join("tui.log")
     }
 
     /// Encode a bundle or module name into a collision-free single directory

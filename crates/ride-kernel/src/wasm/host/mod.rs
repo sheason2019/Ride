@@ -252,7 +252,7 @@ impl HostState {
         let mut builder = WasiCtxBuilder::new();
         builder
             .allow_blocking_current_thread(true)
-            .inherit_stdout()
+            .stdout(std::io::stderr())
             .inherit_stderr();
         if bundle_ctx.allows(DangerousPermission::HostEnv) {
             // `PWD` must not reach the guest: wasi-libc aliases the

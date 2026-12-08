@@ -20,6 +20,7 @@ use crossterm::terminal::{
 use futures::stream::{Stream, StreamExt};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ride_kernel::host::{RidePaths, StderrRedirect};
 
 pub use input::HostInput;
 pub use paste_burst::PasteBurst;
@@ -33,6 +34,7 @@ fn install_panic_hook() {
         std::panic::set_hook(Box::new(move |info| {
             if TERMINAL_ACTIVE.swap(false, Ordering::SeqCst) {
                 restore_stdout_best_effort();
+                StderrRedirect::restore_global();
             }
             prev(info);
         }));
@@ -54,6 +56,7 @@ fn restore_stdout_best_effort() {
 /// RAII wrapper around raw mode + alternate screen + input protocols.
 pub struct TerminalSession {
     terminal: Terminal<CrosstermBackend<BufWriter<Stdout>>>,
+    stderr_redirect: StderrRedirect,
     active: bool,
 }
 
@@ -61,11 +64,13 @@ impl TerminalSession {
     pub fn enter() -> std::io::Result<Self> {
         install_panic_hook();
         enable_raw_mode()?;
+        let stderr_redirect = StderrRedirect::to_file(&RidePaths::default().tui_log());
         TERMINAL_ACTIVE.store(true, Ordering::SeqCst);
 
         if let Err(err) = setup_screen() {
             TERMINAL_ACTIVE.store(false, Ordering::SeqCst);
             restore_stdout_best_effort();
+            drop(stderr_redirect);
             return Err(err);
         }
 
@@ -73,11 +78,13 @@ impl TerminalSession {
         match Terminal::new(backend) {
             Ok(terminal) => Ok(Self {
                 terminal,
+                stderr_redirect,
                 active: true,
             }),
             Err(err) => {
                 TERMINAL_ACTIVE.store(false, Ordering::SeqCst);
                 restore_stdout_best_effort();
+                drop(stderr_redirect);
                 Err(err)
             }
         }
@@ -107,6 +114,7 @@ impl TerminalSession {
         let _ = self.terminal.show_cursor();
         let _ = self.terminal.backend_mut().flush();
         restore_stdout_best_effort();
+        self.stderr_redirect.restore();
         Ok(())
     }
 }
@@ -196,5 +204,17 @@ impl ShutdownSignal {
         {
             let _ = tokio::signal::ctrl_c().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tui_log_path_lives_under_logs_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RidePaths::new(dir.path());
+        assert_eq!(paths.tui_log(), dir.path().join("logs").join("tui.log"));
     }
 }

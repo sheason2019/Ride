@@ -39,6 +39,10 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
         screen_disconn.contains("Ride Daemon & Bundle Manager"),
         "expected Layer 1 DaemonScreen when disconnected:\n{screen_disconn}"
     );
+    assert!(
+        screen_disconn.contains("c url · t auth · r refresh"),
+        "expected DaemonScreen footer on Layer 1:\n{screen_disconn}"
+    );
 
     // 2. Real daemon with 0 TUI modules transitions to EmptyWorkspaceScreen.
     let (_server, client, _home) = boot_isolated_daemon().await;
@@ -51,14 +55,32 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
         empty_screen.contains("No TUI modules are enabled in this workspace"),
         "expected EmptyWorkspaceScreen with 0 TUI modules:\n{empty_screen}"
     );
+    let empty_footer = empty_screen.lines().last().unwrap_or_default();
+    assert!(
+        empty_footer.contains("Ctrl+D / Enter Daemon & Bundles · q Quit"),
+        "expected EmptyWorkspaceScreen footer on bottom row, got:\n{empty_footer}"
+    );
+    assert!(
+        !empty_screen.contains("c url")
+            && !empty_screen.contains("t auth")
+            && !empty_screen.contains("r refresh"),
+        "DaemonScreen footer leaked into EmptyWorkspaceScreen:\n{empty_screen}"
+    );
 
     // Shortcut 'd' on EmptyWorkspaceScreen opens Layer 1 DaemonScreen.
     let area = Rect::new(0, 0, 90, 24);
     host.handle_input(HostInput::Key(char_key('d')), area).await;
     assert!(host.is_layer1_active());
+    let (layer1_opened, _) = render_frame_text(&mut host, 90, 24).await;
+    assert!(layer1_opened.contains("c url · t auth · r refresh"));
     host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
         .await;
     assert!(!host.is_layer1_active());
+    let (empty_returned, _) = render_frame_text(&mut host, 90, 24).await;
+    assert!(
+        !empty_returned.contains("c url") && !empty_returned.contains("t auth"),
+        "DaemonScreen footer lingered after Esc back to EmptyWorkspaceScreen:\n{empty_returned}"
+    );
 
     // 3. Install real zipped TUI bundle on daemon and sync -> default Page A mounts.
     let zip_bytes = build_bundle_zip(&wasm_bytes);

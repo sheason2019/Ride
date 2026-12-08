@@ -5,7 +5,8 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ride_tui_widgets::text::truncate_to_display_width;
 use ride_tui_widgets::theme::{BG, BORDER_FG, MUTED_FG, RIDE_ORANGE, TEXT_FG};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,14 +29,19 @@ impl EmptyWorkspaceScreen {
     }
 
     pub fn render(&self, frame: &mut Frame, area: Rect, url: &str, module_count: usize) {
-        let card_w = area.width.saturating_sub(4).min(64);
-        let card_h = area.height.saturating_sub(2).min(9);
+        frame.render_widget(Clear, area);
+        let footer_h = u16::from(area.height > 1);
+        let [body_area, foot_area] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(footer_h)]).areas(area);
+
+        let card_w = body_area.width.saturating_sub(4).min(64);
+        let card_h = body_area.height.saturating_sub(2).min(9);
         let [_, vmid, _] = Layout::vertical([
             Constraint::Fill(1),
             Constraint::Length(card_h),
             Constraint::Fill(1),
         ])
-        .areas(area);
+        .areas(body_area);
         let [_, center, _] = Layout::horizontal([
             Constraint::Fill(1),
             Constraint::Length(card_w),
@@ -71,6 +77,69 @@ impl EmptyWorkspaceScreen {
                 .block(block)
                 .alignment(Alignment::Center),
             center,
+        );
+
+        if foot_area.height > 0 {
+            let w = foot_area.width.max(1) as usize;
+            let hint = " Ctrl+D / Enter Daemon & Bundles · q Quit";
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    truncate_to_display_width(hint, w),
+                    Style::new().fg(MUTED_FG).bg(BG),
+                )))
+                .style(Style::new().bg(BG)),
+                foot_area,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::screens::DaemonScreen;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn buffer_text(buf: &ratatui::buffer::Buffer) -> String {
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn renders_empty_footer_and_clears_daemon_footer() {
+        let backend = TestBackend::new(100, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        let daemon = DaemonScreen::default();
+        terminal
+            .draw(|frame| daemon.render(frame, frame.area()))
+            .unwrap();
+
+        let empty = EmptyWorkspaceScreen;
+        let completed = terminal
+            .draw(|frame| empty.render(frame, frame.area(), "http://127.0.0.1:17433", 11))
+            .unwrap();
+        let text = buffer_text(completed.buffer);
+        let last_line = text.lines().last().unwrap_or_default();
+
+        assert!(
+            text.contains("No TUI modules are enabled in this workspace"),
+            "missing empty workspace body:\n{text}"
+        );
+        assert!(
+            last_line.contains("Ctrl+D / Enter Daemon & Bundles · q Quit"),
+            "expected EmptyWorkspaceScreen footer on bottom row, got:\n{last_line}"
+        );
+        assert!(
+            !text.contains("c url") && !text.contains("t auth") && !text.contains("r refresh"),
+            "DaemonScreen footer leaked into EmptyWorkspaceScreen:\n{text}"
         );
     }
 }
