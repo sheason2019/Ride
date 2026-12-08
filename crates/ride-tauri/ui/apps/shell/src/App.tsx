@@ -28,7 +28,6 @@ import { CommandPalette } from './components/CommandPalette';
 import { ImageLightbox, type LightboxImage } from './components/ImageLightbox';
 import { ResponsiveScaffold } from './layout/ResponsiveScaffold';
 import { L2SandboxHost } from './microfrontends/L2SandboxHost';
-import { ModuleMountView } from './microfrontends/ModuleMountView';
 import { collectSortedSlotEntries, ModuleSlotHost } from './microfrontends/ModuleSlotHost';
 import {
   SandboxPoolContext,
@@ -659,7 +658,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 </SheetHeader>
                 {activeSlotDrawer && activeSlotTarget ? (
                   <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                    <ModuleMountView
+                    <L2SandboxHost
                       scope={`slot-drawer:${activeSlotDrawer.slotId}`}
                       mod={activeSlotTarget.mod}
                       sdk={createSdkForModule(

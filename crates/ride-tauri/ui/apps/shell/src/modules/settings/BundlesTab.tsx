@@ -1,8 +1,9 @@
-import { ArrowUpCircle, Package, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowUpCircle, Package, RefreshCw, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Button, Card, IconButton, TextField } from '@ride/ui';
+import { Badge, Button, Card, IconButton } from '@ride/ui';
 import type { BundleView, SyncedUiModule } from '@ride/sdk';
 import { BundleDialogs } from '../../components/BundleDialogs';
+import { BundleInstallBar, getBundleStatus } from '../../components/BundleManagement';
 import type { HostBridge } from '../../state/hostBridge';
 import { useBundleManager } from './useBundleManager';
 
@@ -45,32 +46,7 @@ export function BundlesTab({
         </div>
       </div>
 
-      {/* Install row */}
-      <Card variant="cobalt" className="flex flex-wrap items-center gap-2 p-4">
-        <TextField
-          placeholder={t('bundleInstallSpecHint')}
-          aria-label={t('bundleInstallSpecLabel')}
-          value={mgr.specInput}
-          onChange={(e) => mgr.setSpecInput(e.target.value)}
-          containerClassName="min-w-[220px] flex-1"
-        />
-        <Button
-          variant="filled"
-          disabled={!mgr.specInput.trim() || mgr.busyName === '__install__'}
-          data-testid="bundle-install-url-btn"
-          onClick={() => void mgr.handleInstallUrl()}
-        >
-          <Plus size={15} />
-          <span>{t('bundleInstallAction')}</span>
-        </Button>
-        <Button
-          variant="tonal"
-          disabled={mgr.busyName === '__install__'}
-          onClick={() => void mgr.handlePickZip()}
-        >
-          {t('bundleChooseLocalZip')}
-        </Button>
-      </Card>
+      <BundleInstallBar manager={mgr} variant="settings" />
 
       {bundles.length === 0 ? (
         <Card variant="vellum" className="text-sm text-muted-foreground">
@@ -81,6 +57,7 @@ export function BundlesTab({
           const uiModSet = mgr.uiModuleNamesByBundle.get(bundle.name) ?? new Set<string>();
           const headlessModules = bundle.modules.filter((m) => !uiModSet.has(m));
           const isBusy = mgr.busyName === bundle.name;
+          const status = getBundleStatus(t, bundle);
           return (
             <Card
               key={bundle.name}
@@ -95,21 +72,8 @@ export function BundlesTab({
                   <Badge variant="glass" className="rounded-md tabular-nums">
                     {bundle.version}
                   </Badge>
-                  <Badge
-                    variant={
-                      bundle.pending.length > 0
-                        ? 'warning'
-                        : bundle.enabled
-                          ? 'success'
-                          : 'secondary'
-                    }
-                    className="rounded-md"
-                  >
-                    {bundle.pending.length > 0
-                      ? t('bundleApprovalNeeded')
-                      : bundle.enabled
-                        ? t('bundleRunning')
-                        : t('bundleDisabled')}
+                  <Badge variant={status.badgeVariant} className="rounded-md">
+                    {status.label}
                   </Badge>
                 </div>
 

@@ -17,9 +17,9 @@ import {
 import { ToastProvider } from '@ride/ui';
 import { App } from '../App';
 import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
-import { ModuleMountView } from '../microfrontends/ModuleMountView';
 import { ModuleSlotHost } from '../microfrontends/ModuleSlotHost';
-import { createBrowserFallbackBridge, type HostBridge } from '../state/hostBridge';
+import type { HostBridge } from '../state/hostBridge';
+import { createBrowserFallbackBridge } from './fixtures/browserFallbackBridge';
 
 function makeContext(bundle: string, module: string): RideModuleContext {
   return {
@@ -122,7 +122,7 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
     });
 
     render(
-      <ModuleMountView
+      <L2SandboxHost
         mod={trustedMod}
         sdk={sdk}
         context={makeContext('ride-std', 'ride-std-chat')}

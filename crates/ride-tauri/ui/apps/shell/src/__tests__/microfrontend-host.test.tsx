@@ -14,7 +14,6 @@ import {
 } from '@ride/sdk';
 import { ToastProvider } from '@ride/ui';
 import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
-import { ModuleMountView } from '../microfrontends/ModuleMountView';
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore JS microfrontend entry verified directly in Vitest
 import * as personaEntry from '../../../../../../ride-std/ride-std-persona/ui/entry.js';
@@ -312,7 +311,7 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
 
     render(
       <ToastProvider>
-        <ModuleMountView
+        <L2SandboxHost
           mod={personaMod}
           sdk={hostSdk}
           context={makeContext({

@@ -6,30 +6,28 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import '../i18n';
 import i18n from '../i18n';
+import stdEn from '../../../../../../ride-std/ui/src/i18n/en.json';
+import stdZh from '../../../../../../ride-std/ui/src/i18n/zh.json';
+
+i18n.addResourceBundle('en', 'translation', stdEn, true, true);
+i18n.addResourceBundle('zh', 'translation', stdZh, true, true);
 import {
   Badge,
   Button,
-  Input,
   Popover,
   PopoverContent,
   PopoverTrigger,
-  ScrollArea,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-  Separator,
   Sheet,
   SheetContent,
   SheetHeader,
   SheetTitle,
   SheetTrigger,
   Switch,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
   Textarea,
   ToastProvider,
   TooltipProvider,
@@ -44,7 +42,6 @@ import type { RideModuleSdk } from '@ride/sdk';
 import { ModelsApp } from '../../../../../../ride-std/ui/src/models/ModelsApp';
 
 function GlassComponentsHarness() {
-  const [tab, setTab] = useState('one');
   const [enabled, setEnabled] = useState(false);
   const [protocol, setProtocol] = useState('anthropic');
 
@@ -59,9 +56,7 @@ function GlassComponentsHarness() {
       <Badge variant="glass">v2</Badge>
       <Badge variant="success">Online</Badge>
       <Badge variant="warning">Pending</Badge>
-      <Input placeholder="Glass input" />
       <Textarea placeholder="Glass textarea" />
-      <Separator />
       <Switch aria-label="Purge bundle data" checked={enabled} onCheckedChange={setEnabled} />
       <Select
         value={protocol}
@@ -77,14 +72,6 @@ function GlassComponentsHarness() {
           <SelectItem value="openai-responses">openai-responses</SelectItem>
         </SelectContent>
       </Select>
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsList>
-          <TabsTrigger value="one">Tab One</TabsTrigger>
-          <TabsTrigger value="two">Tab Two</TabsTrigger>
-        </TabsList>
-        <TabsContent value="one">Panel One</TabsContent>
-        <TabsContent value="two">Panel Two</TabsContent>
-      </Tabs>
       <Popover>
         <PopoverTrigger render={<Button variant="outline">Open Popover</Button>} />
         <PopoverContent>Glass Popover Content</PopoverContent>
@@ -97,9 +84,6 @@ function GlassComponentsHarness() {
           </SheetHeader>
         </SheetContent>
       </Sheet>
-      <ScrollArea className="h-16">
-        <div>Scrollable body</div>
-      </ScrollArea>
     </div>
   );
 }
@@ -127,9 +111,6 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(toggle).toHaveAttribute('aria-checked', 'false');
     await user.click(toggle);
     expect(toggle).toHaveAttribute('aria-checked', 'true');
-
-    await user.click(screen.getByRole('tab', { name: 'Tab Two' }));
-    expect(screen.getByText('Panel Two')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Open Popover' }));
     expect(screen.getByText('Glass Popover Content')).toBeInTheDocument();
@@ -165,7 +146,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(tokensCss).toContain('--glass-pane-card-shadow');
     expect(tokensCss).toContain('--glass-pane-card-backdrop');
     expect(tokensCss).toContain('--glass-pane-card-fallback');
-    expect(tokensCss).toContain('--md-sys-typescale-mono-font: var(--md-ref-typeface-mono);');
+    expect(tokensCss).toContain('--font-mono:');
 
     const glassCss = fs.readFileSync(
       path.resolve(import.meta.dirname, '../../../../packages/tokens/src/glass.css'),
@@ -217,7 +198,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(glassCss).toContain('.glass-pane-cobalt');
     expect(glassCss).toContain('.glass-pane-elevated');
     expect(glassCss).toContain('prefers-reduced-motion: reduce');
-    expect(glassCss).toContain('.ride-l1-module-host');
+    expect(glassCss).not.toContain('.ride-l1-module-host');
 
     const indexCss = fs.readFileSync(
       path.resolve(import.meta.dirname, '../index.css'),
@@ -325,7 +306,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       '--glass-pane-amethyst-bg',
       '--glass-pane-rose-bg',
       '--md-sys-color-surface',
-      '--md-sys-typescale-mono-font',
+      '--font-mono',
       '--inset-top',
       '--keyboard-height',
     ]) {

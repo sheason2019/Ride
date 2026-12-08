@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Check, Languages, Monitor, Moon, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -15,6 +16,157 @@ import {
 import type { ThemePreference } from '@ride/tokens';
 import type { LocalePreference } from '../i18n';
 
+export type PreferenceOption<T extends string> = {
+  value: T;
+  label: string;
+  Icon?: typeof Monitor;
+};
+
+export function getThemeOptions(t: (k: string) => string): ReadonlyArray<PreferenceOption<ThemePreference> & { Icon: typeof Monitor }> {
+  return [
+    { value: 'system', label: t('followSystem'), Icon: Monitor },
+    { value: 'light', label: t('themeLight'), Icon: Sun },
+    { value: 'dark', label: t('themeDark'), Icon: Moon },
+  ];
+}
+
+export function getLocaleOptions(
+  t: (k: string) => string,
+  localizedNames = false,
+): ReadonlyArray<PreferenceOption<LocalePreference>> {
+  return [
+    { value: 'system', label: t('followSystem') },
+    ...(localizedNames
+      ? ([
+          { value: 'en', label: t('languageEnglish') },
+          { value: 'zh', label: t('languageChinese') },
+        ] as const)
+      : ([
+          { value: 'zh', label: '中文' },
+          { value: 'en', label: 'English' },
+        ] as const)),
+  ];
+}
+
+export function PreferenceRadioGroup<T extends string>({
+  label,
+  headerIcon,
+  value,
+  options,
+  testIdPrefix,
+  onChange,
+}: {
+  label: string;
+  headerIcon: ReactNode;
+  value: T;
+  options: ReadonlyArray<PreferenceOption<T>>;
+  testIdPrefix: string;
+  onChange: (next: T) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+        {headerIcon}
+        <span>{label}</span>
+      </div>
+      <div
+        role="radiogroup"
+        aria-label={label}
+        className="grid grid-cols-3 gap-0.5 rounded-lg border border-foreground/[0.07] bg-foreground/[0.04] p-0.5"
+      >
+        {options.map(({ value: optValue, label: optLabel, Icon }) => {
+          const selected = value === optValue;
+          return (
+            <button
+              key={optValue}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              data-testid={`${testIdPrefix}-${optValue}`}
+              onClick={() => onChange(optValue)}
+              className={cn(
+                'inline-flex h-7 items-center justify-center gap-1 rounded-md px-2 text-xs font-medium transition-colors outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-ring/50',
+                selected
+                  ? 'bg-white/70 dark:bg-white/[0.12] text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              {Icon && <Icon size={12} aria-hidden="true" />}
+              <span className="truncate">{optLabel}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function PreferenceDropdown<T extends string>({
+  title,
+  currentLabel,
+  buttonLabel,
+  buttonIcon,
+  testId,
+  value,
+  options,
+  onChange,
+  side,
+  align,
+  iconOnly,
+}: {
+  title: string;
+  currentLabel: string;
+  buttonLabel?: string;
+  buttonIcon: ReactNode;
+  testId: string;
+  value: T;
+  options: ReadonlyArray<PreferenceOption<T>>;
+  onChange: (next: T) => void;
+  side: 'top' | 'bottom';
+  align: 'start' | 'end';
+  iconOnly: boolean;
+}) {
+  const triggerButton = (
+    <button
+      type="button"
+      aria-label={`${title}: ${currentLabel}`}
+      data-testid={testId}
+      className={cn(
+        'ride-pressable inline-flex items-center justify-center rounded-lg text-xs font-medium text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground cursor-pointer outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40',
+        iconOnly ? 'size-7' : 'h-8 gap-1.5 px-2.5',
+      )}
+    >
+      {buttonIcon}
+      {!iconOnly && <span className="truncate">{buttonLabel ?? currentLabel}</span>}
+    </button>
+  );
+
+  return (
+    <DropdownMenu>
+      {iconOnly ? (
+        <Tooltip>
+          <TooltipTrigger render={<DropdownMenuTrigger render={triggerButton} />} />
+          <TooltipContent side={side}>{`${title} · ${currentLabel}`}</TooltipContent>
+        </Tooltip>
+      ) : (
+        <DropdownMenuTrigger render={triggerButton} />
+      )}
+      <DropdownMenuContent side={side} align={align}>
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>{title}</DropdownMenuLabel>
+          {options.map(({ value: optValue, label: optLabel, Icon }) => (
+            <DropdownMenuItem key={optValue} onClick={() => onChange(optValue)}>
+              {Icon && <Icon className="size-4" />}
+              <span className="flex-1">{optLabel}</span>
+              {value === optValue && <Check className="size-3.5 text-primary" />}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export function ThemeMenu({
   theme,
   onChangeTheme,
@@ -29,58 +181,23 @@ export function ThemeMenu({
   iconOnly?: boolean;
 }) {
   const { t } = useTranslation();
-  const ThemeIcon = theme === 'dark' ? Moon : theme === 'light' ? Sun : Monitor;
-  const currentLabel =
-    theme === 'system'
-      ? t('followSystem')
-      : theme === 'light'
-        ? t('themeLight')
-        : t('themeDark');
-
-  const triggerButton = (
-    <button
-      type="button"
-      aria-label={`${t('colorTheme')}: ${currentLabel}`}
-      data-testid="theme-menu-btn"
-      className={cn(
-        'ride-pressable inline-flex items-center justify-center rounded-lg text-xs font-medium text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground cursor-pointer outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40',
-        iconOnly ? 'size-7' : 'h-8 gap-1.5 px-2.5',
-      )}
-    >
-      <ThemeIcon className="size-3.5 shrink-0" />
-      {!iconOnly && <span className="truncate">{currentLabel}</span>}
-    </button>
-  );
+  const options = getThemeOptions(t);
+  const current = options.find((o) => o.value === theme) ?? options[0];
+  const ThemeIcon = current.Icon;
 
   return (
-    <DropdownMenu>
-      {iconOnly ? (
-        <Tooltip>
-          <TooltipTrigger render={<DropdownMenuTrigger render={triggerButton} />} />
-          <TooltipContent side={side}>{`${t('colorTheme')} · ${currentLabel}`}</TooltipContent>
-        </Tooltip>
-      ) : (
-        <DropdownMenuTrigger render={triggerButton} />
-      )}
-      <DropdownMenuContent side={side} align={align}>
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>{t('colorTheme')}</DropdownMenuLabel>
-          {(
-            [
-              { value: 'system', label: t('followSystem'), Icon: Monitor },
-              { value: 'light', label: t('themeLight'), Icon: Sun },
-              { value: 'dark', label: t('themeDark'), Icon: Moon },
-            ] as const
-          ).map(({ value, label, Icon }) => (
-            <DropdownMenuItem key={value} onClick={() => onChangeTheme(value)}>
-              <Icon className="size-4" />
-              <span className="flex-1">{label}</span>
-              {theme === value && <Check className="size-3.5 text-primary" />}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <PreferenceDropdown
+      title={t('colorTheme')}
+      currentLabel={current.label}
+      buttonIcon={<ThemeIcon className="size-3.5 shrink-0" />}
+      testId="theme-menu-btn"
+      value={theme}
+      options={options}
+      onChange={onChangeTheme}
+      side={side}
+      align={align}
+      iconOnly={iconOnly}
+    />
   );
 }
 
@@ -98,51 +215,23 @@ export function LocaleMenu({
   iconOnly?: boolean;
 }) {
   const { t } = useTranslation();
+  const options = getLocaleOptions(t);
   const currentLabel =
     locale === 'system' ? t('followSystem') : locale === 'zh' ? '中文' : 'English';
 
-  const triggerButton = (
-    <button
-      type="button"
-      aria-label={`${t('language')}: ${currentLabel}`}
-      data-testid="locale-menu-btn"
-      className={cn(
-        'ride-pressable inline-flex items-center justify-center rounded-lg text-xs font-medium text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground cursor-pointer outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40',
-        iconOnly ? 'size-7' : 'h-8 gap-1.5 px-2.5',
-      )}
-    >
-      <Languages className="size-3.5 shrink-0" />
-      {!iconOnly && <span>{locale === 'system' ? t('followSystem') : locale === 'zh' ? '中文' : 'EN'}</span>}
-    </button>
-  );
-
   return (
-    <DropdownMenu>
-      {iconOnly ? (
-        <Tooltip>
-          <TooltipTrigger render={<DropdownMenuTrigger render={triggerButton} />} />
-          <TooltipContent side={side}>{`${t('language')} · ${currentLabel}`}</TooltipContent>
-        </Tooltip>
-      ) : (
-        <DropdownMenuTrigger render={triggerButton} />
-      )}
-      <DropdownMenuContent side={side} align={align}>
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>{t('language')}</DropdownMenuLabel>
-          {(
-            [
-              { value: 'system', label: t('followSystem') },
-              { value: 'en', label: 'English' },
-              { value: 'zh', label: '中文' },
-            ] as const
-          ).map(({ value, label }) => (
-            <DropdownMenuItem key={value} onClick={() => onChangeLocale(value)}>
-              <span className="flex-1">{label}</span>
-              {locale === value && <Check className="size-3.5 text-primary" />}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <PreferenceDropdown
+      title={t('language')}
+      currentLabel={currentLabel}
+      buttonLabel={locale === 'system' ? t('followSystem') : locale === 'zh' ? '中文' : 'EN'}
+      buttonIcon={<Languages className="size-3.5 shrink-0" />}
+      testId="locale-menu-btn"
+      value={locale}
+      options={options}
+      onChange={onChangeLocale}
+      side={side}
+      align={align}
+      iconOnly={iconOnly}
+    />
   );
 }

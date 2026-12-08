@@ -1,4 +1,4 @@
-/* Ride Cathedral Stained Glass Canvas, Vibrancy Transparency, Fallbacks & L1 Microfrontend Scope */
+/* Ride Cathedral Stained Glass Canvas, Vibrancy Transparency & Fallbacks */
 
 .ride-ambient-canvas {
   position: fixed;
@@ -280,39 +280,4 @@
   [data-sd-animate] {
     animation: none !important;
   }
-}
-
-/* Unified styling scope for L1 modules (e.g. ride-std-persona/ui/entry.js) */
-.ride-l1-module-host {
-  user-select: text;
-  color: var(--foreground);
-  font-family: var(--font-sans);
-}
-
-.ride-l1-module-host input,
-.ride-l1-module-host textarea {
-  border-radius: 10px !important;
-  border: 1px solid var(--border) !important;
-  background: var(--input) !important;
-  color: var(--foreground) !important;
-  font-family: var(--font-sans);
-  font-size: 0.875rem;
-  line-height: 1.5;
-  transition: border-color 150ms ease, box-shadow 150ms ease;
-}
-
-.ride-l1-module-host input:focus,
-.ride-l1-module-host textarea:focus {
-  outline: none;
-  border-color: var(--primary) !important;
-  box-shadow: 0 0 0 3px var(--ring);
-}
-
-.ride-l1-module-host button {
-  font-family: var(--font-sans);
-  transition: opacity 150ms ease, background-color 150ms ease, transform 120ms ease;
-}
-
-.ride-l1-module-host button:active:not(:disabled) {
-  transform: scale(0.98);
 }

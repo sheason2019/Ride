@@ -3,6 +3,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
+import stdEn from '../../../../../../ride-std/ui/src/i18n/en.json';
+import stdZh from '../../../../../../ride-std/ui/src/i18n/zh.json';
+
+i18n.addResourceBundle('en', 'translation', stdEn, true, true);
+i18n.addResourceBundle('zh', 'translation', stdZh, true, true);
 import { ToastProvider } from '@ride/ui';
 import type {
   BundleView,

@@ -10,8 +10,8 @@ import {
   type RideModuleSdk,
 } from '@ride/sdk';
 import { ToastProvider, TooltipProvider } from '@ride/ui';
-import en from '../../../../ride-tauri/ui/apps/shell/src/i18n/en.json';
-import zh from '../../../../ride-tauri/ui/apps/shell/src/i18n/zh.json';
+import en from '../i18n/en.json';
+import zh from '../i18n/zh.json';
 
 function normalizeLang(raw: string | undefined): 'en' | 'zh' {
   const lower = (raw ?? '').toLowerCase();

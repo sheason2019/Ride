@@ -1,18 +1,18 @@
-@import "../../../../ride-tauri/ui/apps/shell/node_modules/tailwindcss/index.css";
-@import "../../../../ride-tauri/ui/apps/shell/node_modules/tw-animate-css/dist/tw-animate.css";
-@import "../../../../ride-tauri/ui/apps/shell/node_modules/shadcn/dist/tailwind.css";
+@import "../../node_modules/tailwindcss/index.css";
+@import "../../node_modules/tw-animate-css/dist/tw-animate.css";
+@import "../../node_modules/shadcn/dist/tailwind.css";
 @import "../../../../ride-tauri/ui/packages/tokens/src/theme.css";
-@import "../../../../ride-tauri/ui/apps/shell/node_modules/streamdown/styles.css";
-@import "../../../../ride-tauri/ui/apps/shell/node_modules/katex/dist/katex.min.css";
+@import "../../node_modules/streamdown/styles.css";
+@import "../../node_modules/katex/dist/katex.min.css";
 @import "../../../../ride-tauri/ui/packages/ui/src/styles/ui.css";
 @import "./markdown.css";
 
 @source "../../../../ride-tauri/ui/packages/ui/src";
 @source "../src";
-@source "../../../../ride-tauri/ui/apps/shell/node_modules/streamdown/dist/*.js";
-@source "../../../../ride-tauri/ui/apps/shell/node_modules/@streamdown/code/dist/*.js";
-@source "../../../../ride-tauri/ui/apps/shell/node_modules/@streamdown/math/dist/*.js";
-@source "../../../../ride-tauri/ui/apps/shell/node_modules/@streamdown/mermaid/dist/*.js";
+@source "../../node_modules/streamdown/dist/*.js";
+@source "../../node_modules/@streamdown/code/dist/*.js";
+@source "../../node_modules/@streamdown/math/dist/*.js";
+@source "../../node_modules/@streamdown/mermaid/dist/*.js";
 
 @utility glass-subtle {
   background-color: var(--glass-subtle-bg);

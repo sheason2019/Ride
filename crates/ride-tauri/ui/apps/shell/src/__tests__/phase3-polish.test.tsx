@@ -3,9 +3,13 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
+import stdEn from '../../../../../../ride-std/ui/src/i18n/en.json';
+import stdZh from '../../../../../../ride-std/ui/src/i18n/zh.json';
+
+i18n.addResourceBundle('en', 'translation', stdEn, true, true);
+i18n.addResourceBundle('zh', 'translation', stdZh, true, true);
 import { ToastProvider } from '@ride/ui';
 import {
-  getMediaStreamProxy,
   mediaAssetUrl,
   setMediaStreamProxy,
   type HostEventFrame,
@@ -172,7 +176,6 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
       base_url: 'http://127.0.0.1:41234',
       token: 'secret-token-xyz',
     });
-    expect(getMediaStreamProxy()?.base_url).toBe('http://127.0.0.1:41234');
 
     expect(mediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'linux')).toBe(
       'http://127.0.0.1:41234/agent-1/images/demo.mp4?token=secret-token-xyz',

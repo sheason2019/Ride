@@ -6,23 +6,22 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const uiDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(uiDir, '../../..');
-const shellDir = path.join(repoRoot, 'crates/ride-tauri/ui/apps/shell');
 const packagesDir = path.join(repoRoot, 'crates/ride-tauri/ui/packages');
 
-const shellRequire = createRequire(path.join(shellDir, 'package.json'));
+const uiRequire = createRequire(path.join(uiDir, 'package.json'));
 const anchorDirs = [
-  shellDir,
+  uiDir,
   path.join(packagesDir, 'ui'),
   path.join(packagesDir, 'tokens'),
 ];
 
-function importFromShell(pkg) {
-  return import(pathToFileURL(shellRequire.resolve(pkg)).href);
+function importFromUi(pkg) {
+  return import(pathToFileURL(uiRequire.resolve(pkg)).href);
 }
 
-const { build } = await importFromShell('vite');
-const { default: react } = await importFromShell('@vitejs/plugin-react');
-const { default: tailwindcss } = await importFromShell('@tailwindcss/vite');
+const { build } = await importFromUi('vite');
+const { default: react } = await importFromUi('@vitejs/plugin-react');
+const { default: tailwindcss } = await importFromUi('@tailwindcss/vite');
 
 function splitPackageSpecifier(source) {
   if (source.startsWith('@')) {
@@ -90,9 +89,9 @@ function resolvePackageEsm(source, importer) {
   if (!parsed) return null;
   const { pkgName, subpath } = parsed;
 
-  // Dedupe react/react-dom/scheduler to a single canonical instance from shellDir.
+  // Dedupe react/react-dom/scheduler to a single canonical instance from uiDir.
   if (pkgName === 'react' || pkgName === 'react-dom' || pkgName === 'scheduler') {
-    const hit = resolveFromBaseDir(shellDir, pkgName, subpath);
+    const hit = resolveFromBaseDir(uiDir, pkgName, subpath);
     if (hit) return hit;
   }
 
@@ -108,7 +107,7 @@ function resolvePackageEsm(source, importer) {
   return null;
 }
 
-// Resolve workspace & shell npm dependencies cleanly without duplicating node_modules in crates/ride-std/ui.
+// Resolve workspace & @ride/std-ui npm dependencies cleanly.
 function resolveSharedDepsPlugin() {
   return {
     name: 'ride-std-shared-deps',
@@ -166,7 +165,7 @@ function resolveSharedDepsPlugin() {
         }
       }
       try {
-        return shellRequire.resolve(source);
+        return uiRequire.resolve(source);
       } catch {
         return null;
       }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Monitor, Moon, Server, Sun } from 'lucide-react';
+import { Server } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button, Card, Segmented } from '@ride/ui';
 import type { ThemePreference } from '@ride/tokens';
@@ -10,10 +10,11 @@ import type {
   RideThemeSnapshot,
   SyncedUiModule,
 } from '@ride/sdk';
+import { getLocaleOptions, getThemeOptions } from '../../components/PreferenceMenus';
 import type { LocalePreference } from '../../i18n';
+import { L2SandboxHost } from '../../microfrontends/L2SandboxHost';
 import type { HostBridge } from '../../state/hostBridge';
 import { collectSortedModuleRoutes, resolveLocalizedTitle } from '../../state/moduleRoutes';
-import { ModuleMountView } from '../../microfrontends/ModuleMountView';
 import { BundlesTab } from './BundlesTab';
 
 export type SettingsTabId = 'general' | 'bundles' | 'daemon' | `ext:${string}`;
@@ -131,11 +132,11 @@ export function SettingsScreen({
                 ariaLabel={t('colorTheme')}
                 value={theme}
                 onValueChange={(next) => void onChangeTheme(next)}
-                options={[
-                  { value: 'system', label: t('followSystem'), icon: <Monitor size={14} /> },
-                  { value: 'light', label: t('themeLight'), icon: <Sun size={14} /> },
-                  { value: 'dark', label: t('themeDark'), icon: <Moon size={14} /> },
-                ]}
+                options={getThemeOptions(t).map(({ value, label, Icon }) => ({
+                  value,
+                  label,
+                  icon: <Icon size={14} />,
+                }))}
               />
             </Card>
 
@@ -150,11 +151,7 @@ export function SettingsScreen({
                 ariaLabel={t('language')}
                 value={locale}
                 onValueChange={(next) => void onChangeLocale(next)}
-                options={[
-                  { value: 'system', label: t('followSystem') },
-                  { value: 'en', label: t('languageEnglish') },
-                  { value: 'zh', label: t('languageChinese') },
-                ]}
+                options={[...getLocaleOptions(t, true)]}
               />
             </Card>
           </div>
@@ -195,7 +192,7 @@ export function SettingsScreen({
         )}
 
         {activeExt && (
-          <ModuleMountView
+          <L2SandboxHost
             scope="settings"
             mod={activeExt.mod}
             sdk={createSdkForModule(

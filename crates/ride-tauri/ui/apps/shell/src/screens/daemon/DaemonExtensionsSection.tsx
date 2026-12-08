@@ -3,15 +3,9 @@ import { ChevronRight, Package, Plus, RefreshCw } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
 import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
-import {
-  Button,
-  IconButton,
-  SPRING_DISCLOSURE,
-  SPRING_SNAP,
-  TextField,
-  cn,
-} from '@ride/ui';
+import { Button, IconButton, SPRING_DISCLOSURE, SPRING_SNAP, cn } from '@ride/ui';
 import type { BundleSyncState, BundleView } from '@ride/sdk';
+import { BundleInstallBar, getBundleStatus } from '../../components/BundleManagement';
 import {
   describeBundlePermission,
   type BundleManagerState,
@@ -140,44 +134,11 @@ export function DaemonExtensionsSection({
           <AnimatePresence initial={false}>
             {installOpen && (
               <m.div
-                data-testid="daemon-install-bar"
                 initial={{ opacity: 0, y: -6 }}
                 animate={{ opacity: 1, y: 0, transition: SPRING_DISCLOSURE.enter }}
                 exit={{ opacity: 0, y: -4, transition: SPRING_DISCLOSURE.exit }}
-                className="glass-pane-cobalt mb-3 flex flex-wrap items-center gap-2 rounded-2xl p-2.5"
               >
-                <TextField
-                  ref={installInputRef}
-                  placeholder={t('bundleInstallSpecHint')}
-                  aria-label={t('bundleInstallSpecLabel')}
-                  value={manager.specInput}
-                  onChange={(e) => manager.setSpecInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && manager.specInput.trim()) {
-                      void manager.handleInstallUrl();
-                    }
-                  }}
-                  containerClassName="min-w-[200px] flex-1"
-                />
-                <Button
-                  variant="filled"
-                  size="sm"
-                  disabled={!manager.specInput.trim() || manager.busyName === '__install__'}
-                  data-testid="bundle-install-url-btn"
-                  className="h-9 rounded-lg"
-                  onClick={() => void manager.handleInstallUrl()}
-                >
-                  {t('bundleInstallAction')}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={manager.busyName === '__install__'}
-                  className="h-9 rounded-lg"
-                  onClick={() => void manager.handlePickZip()}
-                >
-                  {t('bundleChooseLocalZip')}
-                </Button>
+                <BundleInstallBar manager={manager} variant="daemon" inputRef={installInputRef} />
               </m.div>
             )}
           </AnimatePresence>
@@ -192,19 +153,7 @@ export function DaemonExtensionsSection({
                 const isExpanded = Boolean(expandedBundles[bundle.name]);
                 const isBusy = manager.busyName === bundle.name;
                 const isIncompatible = incompatibleBundles.has(bundle.name);
-                const dotColor =
-                  isIncompatible || bundle.pending.length > 0 || bundle.last_error
-                    ? 'bg-amber-500'
-                    : bundle.enabled
-                      ? 'bg-emerald-500'
-                      : 'bg-slate-400 dark:bg-slate-500';
-                const statusLabel = isIncompatible
-                  ? t('bundleIncompatible')
-                  : bundle.pending.length > 0
-                    ? t('bundleApprovalNeeded')
-                    : bundle.enabled
-                      ? t('bundleRunning')
-                      : t('bundleDisabled');
+                const status = getBundleStatus(t, bundle, isIncompatible);
 
                 return (
                   <div
@@ -249,8 +198,8 @@ export function DaemonExtensionsSection({
                                 : 'hidden text-muted-foreground sm:inline-flex',
                             )}
                           >
-                            <span aria-hidden="true" className={cn('size-1.5 rounded-full', dotColor)} />
-                            <span>{statusLabel}</span>
+                            <span aria-hidden="true" className={cn('size-1.5 rounded-full', status.dotClass)} />
+                            <span>{status.label}</span>
                           </span>
                           {bundle.pending.length > 0 && (
                             <Button

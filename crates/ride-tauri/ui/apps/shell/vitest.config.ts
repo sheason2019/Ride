@@ -6,15 +6,35 @@ import react from '@vitejs/plugin-react';
 
 const shellDir = __dirname;
 const packagesDir = path.resolve(shellDir, '../../packages');
-const shellReq = createRequire(path.join(shellDir, 'package.json'));
+const stdUiDir = path.resolve(shellDir, '../../../../ride-std/ui');
+const stdReq = createRequire(path.join(stdUiDir, 'package.json'));
 
-function resolvePkgDir(name: string): string {
-  return path.join(shellDir, 'node_modules', name);
+function resolveStdPkgDir(name: string): string {
+  return path.join(stdUiDir, 'node_modules', name);
 }
+
+const TOKENS_CSS_RAW_ID = '\0virtual:tokens-css-raw';
 
 export default defineConfig({
   plugins: [
     react(),
+    {
+      name: 'tokens-css-raw-vitest',
+      enforce: 'pre',
+      resolveId(source, importer) {
+        if (source === './tokens.css?raw' && importer?.includes('packages/tokens/src')) {
+          return TOKENS_CSS_RAW_ID;
+        }
+        return null;
+      },
+      load(id) {
+        if (id === TOKENS_CSS_RAW_ID) {
+          const css = fs.readFileSync(path.join(packagesDir, 'tokens/src/tokens.css'), 'utf8');
+          return `export default ${JSON.stringify(css)};`;
+        }
+        return null;
+      },
+    },
     {
       name: 'ride-std-test-deps',
       enforce: 'pre',
@@ -26,26 +46,30 @@ export default defineConfig({
         if (source === '@ride/sdk') return path.join(packagesDir, 'sdk/src/index.ts');
         if (source === '@ride/ui') return path.join(packagesDir, 'ui/src/index.ts');
         if (source === '@ride/tokens') return path.join(packagesDir, 'tokens/src/index.ts');
+        // Keep a single React instance shared with @ride/shell tests.
+        if (source === 'react' || source === 'react-dom' || source.startsWith('react/') || source.startsWith('react-dom/')) {
+          return null;
+        }
         if (source === 'react-i18next') {
-          return fs.realpathSync(path.join(resolvePkgDir('react-i18next'), 'dist/es/index.js'));
+          return fs.realpathSync(path.join(resolveStdPkgDir('react-i18next'), 'dist/es/index.js'));
         }
         if (source === 'i18next') {
-          return fs.realpathSync(path.join(resolvePkgDir('i18next'), 'dist/esm/i18next.js'));
+          return fs.realpathSync(path.join(resolveStdPkgDir('i18next'), 'dist/esm/i18next.js'));
         }
         if (source === 'lucide-react') {
-          return fs.realpathSync(path.join(resolvePkgDir('lucide-react'), 'dist/esm/lucide-react.js'));
+          return fs.realpathSync(path.join(resolveStdPkgDir('lucide-react'), 'dist/esm/lucide-react.js'));
         }
         if (source === '@tanstack/react-virtual') {
-          return fs.realpathSync(path.join(resolvePkgDir('@tanstack/react-virtual'), 'dist/esm/index.js'));
+          return fs.realpathSync(path.join(resolveStdPkgDir('@tanstack/react-virtual'), 'dist/esm/index.js'));
         }
         if (source === 'streamdown') {
-          return fs.realpathSync(path.join(resolvePkgDir('streamdown'), 'dist/index.js'));
+          return fs.realpathSync(path.join(resolveStdPkgDir('streamdown'), 'dist/index.js'));
         }
         if (source.startsWith('@streamdown/')) {
-          return fs.realpathSync(path.join(resolvePkgDir(source), 'dist/index.js'));
+          return fs.realpathSync(path.join(resolveStdPkgDir(source), 'dist/index.js'));
         }
         try {
-          return shellReq.resolve(source);
+          return stdReq.resolve(source);
         } catch {
           return null;
         }

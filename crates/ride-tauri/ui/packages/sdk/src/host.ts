@@ -51,10 +51,6 @@ export function setMediaStreamProxy(info: MediaProxyInfo | null): void {
   activeMediaProxy = info;
 }
 
-export function getMediaStreamProxy(): MediaProxyInfo | null {
-  return activeMediaProxy;
-}
-
 export function mediaAssetUrl(
   scope: string,
   handleOrUrl: string,

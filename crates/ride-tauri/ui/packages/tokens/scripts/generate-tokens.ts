@@ -1,85 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  argbFromHex,
-  Contrast,
-  DynamicScheme,
-  Hct,
-  hexFromArgb,
-  MaterialDynamicColors,
-  Variant,
-} from '@material/material-color-utilities';
+import { argbFromHex, Contrast, DynamicScheme, Hct, hexFromArgb, MaterialDynamicColors, Variant } from '@material/material-color-utilities';
 
 const SEED_HEX = '#2563EB';
 const source = Hct.fromInt(argbFromHex(SEED_HEX));
-
-function buildPalette(isDark: boolean) {
-  const fidelity = new DynamicScheme({
-    sourceColorHct: source,
-    variant: Variant.FIDELITY,
-    contrastLevel: 0,
-    isDark,
-    platform: 'phone',
-    specVersion: '2021',
-  });
-
-  const tonal = new DynamicScheme({
-    sourceColorHct: source,
-    variant: Variant.TONAL_SPOT,
-    contrastLevel: 0,
-    isDark,
-    platform: 'phone',
-    specVersion: '2025',
-  });
-
-  const mdc = new MaterialDynamicColors();
-  const hexFidelity = (dc: { getArgb(s: DynamicScheme): number }) =>
-    hexFromArgb(dc.getArgb(fidelity)).toUpperCase();
-  const hexTonal = (dc: { getArgb(s: DynamicScheme): number }) =>
-    hexFromArgb(dc.getArgb(tonal)).toUpperCase();
-
-  // Keep brand-blue primaryContainer (#2563EB) with high-contrast #EEEFFF text as finalized in M3 spec.
-  const primary = isDark ? '#B4C5FF' : '#004AC6';
-  const onPrimary = isDark ? '#002A78' : '#FFFFFF';
-  const primaryContainer = '#2563EB';
-  const onPrimaryContainer = '#EEEFFF';
-
-  return {
-    'primary': primary,
-    'on-primary': onPrimary,
-    'primary-container': primaryContainer,
-    'on-primary-container': onPrimaryContainer,
-    'secondary': hexTonal(mdc.secondary()),
-    'on-secondary': hexTonal(mdc.onSecondary()),
-    'secondary-container': hexTonal(mdc.secondaryContainer()),
-    'on-secondary-container': hexTonal(mdc.onSecondaryContainer()),
-    'tertiary': hexTonal(mdc.tertiary()),
-    'on-tertiary': hexTonal(mdc.onTertiary()),
-    'tertiary-container': hexTonal(mdc.tertiaryContainer()),
-    'on-tertiary-container': hexTonal(mdc.onTertiaryContainer()),
-    'error': hexTonal(mdc.error()),
-    'on-error': hexTonal(mdc.onError()),
-    'error-container': hexTonal(mdc.errorContainer()),
-    'on-error-container': hexTonal(mdc.onErrorContainer()),
-    'surface': hexTonal(mdc.surface()),
-    'surface-dim': hexTonal(mdc.surfaceDim()),
-    'surface-bright': hexTonal(mdc.surfaceBright()),
-    'on-surface': hexTonal(mdc.onSurface()),
-    'on-surface-variant': hexTonal(mdc.onSurfaceVariant()),
-    'surface-container-lowest': hexTonal(mdc.surfaceContainerLowest()),
-    'surface-container-low': hexTonal(mdc.surfaceContainerLow()),
-    'surface-container': hexTonal(mdc.surfaceContainer()),
-    'surface-container-high': hexTonal(mdc.surfaceContainerHigh()),
-    'surface-container-highest': hexTonal(mdc.surfaceContainerHighest()),
-    'outline': hexTonal(mdc.outline()),
-    'outline-variant': hexTonal(mdc.outlineVariant()),
-    'inverse-surface': hexTonal(mdc.inverseSurface()),
-    'inverse-on-surface': hexTonal(mdc.inverseOnSurface()),
-    'inverse-primary': hexFidelity(mdc.inversePrimary()),
-    'scrim': 'rgb(0 0 0 / 0.32)',
-    'shadow': '#000000',
-  };
-}
 
 function assertContrast(name: string, fgHex: string, bgHex: string, minRatio: number) {
   const fgTone = Hct.fromInt(argbFromHex(fgHex)).tone;
@@ -90,236 +14,309 @@ function assertContrast(name: string, fgHex: string, bgHex: string, minRatio: nu
   }
 }
 
-const light = buildPalette(false);
-const dark = buildPalette(true);
-
-for (const [mode, pal] of [
-  ['light', light],
-  ['dark', dark],
-] as const) {
-  assertContrast(`${mode}.primary`, pal['on-primary'], pal['primary'], 4.5);
-  assertContrast(`${mode}.primary-container`, pal['on-primary-container'], pal['primary-container'], 4.5);
-  assertContrast(`${mode}.secondary-container`, pal['on-secondary-container'], pal['secondary-container'], 4.5);
-  assertContrast(`${mode}.surface`, pal['on-surface'], pal['surface'], 4.5);
-  assertContrast(`${mode}.surface-variant`, pal['on-surface-variant'], pal['surface'], 4.5);
-  assertContrast(`${mode}.error`, pal['on-error'], pal['error'], 4.5);
+function buildSchemeChecks(isDark: boolean) {
+  const tonal = new DynamicScheme({
+    sourceColorHct: source,
+    variant: Variant.TONAL_SPOT,
+    contrastLevel: 0,
+    isDark,
+    platform: 'phone',
+    specVersion: '2025',
+  });
+  const mdc = new MaterialDynamicColors();
+  const hex = (dc: { getArgb(s: DynamicScheme): number }) => hexFromArgb(dc.getArgb(tonal)).toUpperCase();
+  return {
+    error: hex(mdc.error()),
+    onError: hex(mdc.onError()),
+  };
 }
 
-const semanticLight = {
-  'success': '#1B6B3A',
-  'on-success': '#FFFFFF',
-  'success-container': '#C6F0D5',
-  'on-success-container': '#08512A',
-  'warning': '#7A4A00',
-  'on-warning': '#FFFFFF',
-  'warning-container': '#FFE0A6',
-  'on-warning-container': '#5C3600',
-  'info': '#00306E',
-  'on-info': '#FFFFFF',
-  'info-container': '#DBE1FF',
-  'on-info-container': '#00306E',
-};
+const lightChecks = buildSchemeChecks(false);
+const darkChecks = buildSchemeChecks(true);
 
-const semanticDark = {
-  'success': '#7FD9A1',
-  'on-success': '#00391B',
-  'success-container': '#0B3A22',
-  'on-success-container': '#C6F0D5',
-  'warning': '#F2C168',
-  'on-warning': '#422600',
-  'warning-container': '#4A2E00',
-  'on-warning-container': '#FFE0A6',
-  'info': '#B4C5FF',
-  'on-info': '#002A78',
-  'info-container': '#23346E',
-  'on-info-container': '#DBE1FF',
-};
+const LIGHT_VARS: Array<[string, string]> = [
+  // shadcn/ui semantic variables (Light: cool porcelain mist + #2563EB)
+  ['--background', '#f5f7fc'],
+  ['--foreground', '#141722'],
+  ['--card', 'rgb(255 255 255 / 0.76)'],
+  ['--card-foreground', '#141722'],
+  ['--popover', 'rgb(255 255 255 / 0.90)'],
+  ['--popover-foreground', '#141722'],
+  ['--primary', '#2563eb'],
+  ['--primary-foreground', '#ffffff'],
+  ['--secondary', '#e7ecf7'],
+  ['--secondary-foreground', '#27324a'],
+  ['--muted', '#eceff8'],
+  ['--muted-foreground', '#52596e'],
+  ['--accent', 'rgb(37 99 235 / 0.08)'],
+  ['--accent-foreground', '#1d4ed8'],
+  ['--destructive', '#dc2626'],
+  ['--destructive-foreground', '#ffffff'],
+  ['--border', 'rgb(15 23 42 / 0.09)'],
+  ['--input', 'rgb(255 255 255 / 0.85)'],
+  ['--ring', 'rgb(37 99 235 / 0.45)'],
 
-const typeScale = [
-  ['display-large', 57, 64, 400, -0.25, 'brand'],
-  ['display-medium', 45, 52, 400, 0, 'brand'],
-  ['display-small', 36, 44, 400, 0, 'brand'],
-  ['headline-large', 32, 40, 400, 0, 'brand'],
-  ['headline-medium', 28, 36, 400, 0, 'brand'],
-  ['headline-small', 24, 32, 400, 0, 'brand'],
-  ['title-large', 22, 28, 400, 0, 'brand'],
-  ['title-medium', 16, 24, 500, 0, 'plain'],
-  ['title-small', 14, 21, 500, 0, 'plain'],
-  ['body-large', 16, 24, 400, 0, 'plain'],
-  ['body-medium', 14, 21, 400, 0, 'plain'],
-  ['body-small', 12, 18, 400, 0, 'plain'],
-  ['label-large', 14, 20, 500, 0, 'plain'],
-  ['label-medium', 12, 18, 500, 0, 'plain'],
-  ['label-small', 11, 16, 500, 0, 'plain'],
-] as const;
+  // Streamdown & Sidebar semantic variables
+  ['--sidebar', 'rgb(235 242 254 / 0.56)'],
+  ['--sidebar-foreground', '#141722'],
+  ['--sidebar-primary', '#2563eb'],
+  ['--sidebar-primary-foreground', '#ffffff'],
+  ['--sidebar-accent', 'rgb(37 99 235 / 0.10)'],
+  ['--sidebar-accent-foreground', '#1e40af'],
+  ['--sidebar-border', 'rgb(37 99 235 / 0.14)'],
+  ['--sidebar-ring', 'rgb(37 99 235 / 0.40)'],
 
-const shapes = {
-  'none': '0px',
-  'extra-small': '4px',
-  'small': '8px',
-  'medium': '12px',
-  'large': '16px',
-  'large-increased': '20px',
-  'extra-large': '28px',
-  'extra-large-increased': '32px',
-  'extra-extra-large': '48px',
-  'full': '9999px',
-};
+  // Cathedral Stained Glass Caustics (Light)
+  ['--ride-caustic-cobalt', 'rgb(37 99 235 / 0.08)'],
+  ['--ride-caustic-amber', 'rgb(217 119 6 / 0.055)'],
+  ['--ride-caustic-amethyst', 'rgb(124 58 237 / 0.045)'],
+  ['--ride-caustic-vibrant-cobalt', 'rgb(37 99 235 / 0.10)'],
+  ['--ride-caustic-vibrant-amber', 'rgb(217 119 6 / 0.07)'],
+  ['--ride-caustic-vibrant-amethyst', 'rgb(124 58 237 / 0.06)'],
 
-const elevations = {
-  level0: 'none',
-  level1: '0 1px 2px 0 rgb(0 0 0 / 0.30), 0 1px 3px 1px rgb(0 0 0 / 0.15)',
-  level2: '0 1px 2px 0 rgb(0 0 0 / 0.30), 0 2px 6px 2px rgb(0 0 0 / 0.15)',
-  level3: '0 4px 8px 3px rgb(0 0 0 / 0.15), 0 1px 3px 0 rgb(0 0 0 / 0.30)',
-  level4: '0 6px 10px 4px rgb(0 0 0 / 0.15), 0 2px 3px 0 rgb(0 0 0 / 0.30)',
-  level5: '0 8px 12px 6px rgb(0 0 0 / 0.15), 0 4px 4px 0 rgb(0 0 0 / 0.30)',
-};
+  // Lead-line framing (Light)
+  ['--glass-lead-line', 'rgb(15 23 42 / 0.11)'],
+  ['--glass-lead-line-subtle', 'rgb(15 23 42 / 0.07)'],
 
-const spacing = {
-  space0: '0px',
-  space25: '2px',
-  space50: '4px',
-  space75: '6px',
-  space100: '8px',
-  space125: '10px',
-  space150: '12px',
-  space175: '14px',
-  space200: '16px',
-  space250: '20px',
-  space300: '24px',
-  space400: '32px',
-  space450: '36px',
-  space500: '40px',
-  space600: '48px',
-  space700: '56px',
-  space800: '64px',
-  space900: '72px',
-};
+  // Base 3-tier Glassmorphism tokens (Light)
+  ['--glass-subtle-bg', 'rgb(248 250 255 / 0.60)'],
+  ['--glass-subtle-border', 'rgb(15 23 42 / 0.07)'],
+  ['--glass-surface-bg', 'rgb(255 255 255 / 0.70)'],
+  ['--glass-surface-border', 'rgb(15 23 42 / 0.08)'],
+  ['--glass-surface-shadow', '0 1px 2px rgb(15 23 42 / 0.04), 0 8px 24px -4px rgb(15 23 42 / 0.06)'],
+  ['--glass-elevated-bg', 'rgb(255 255 255 / 0.84)'],
+  ['--glass-elevated-border', 'rgb(15 23 42 / 0.10)'],
+  ['--glass-elevated-shadow', '0 4px 12px rgb(15 23 42 / 0.06), 0 20px 44px -8px rgb(15 23 42 / 0.11)'],
+  ['--glass-fallback-bg', '#ffffff'],
+
+  // Cathedral Stained Glass Pane Palette (Light)
+  ['--glass-pane-canvas-bg', 'rgb(246 248 255 / 0.38)'],
+  ['--glass-pane-canvas-border', 'rgb(15 23 42 / 0.07)'],
+  ['--glass-pane-canvas-fallback', '#f5f7fc'],
+
+  ['--glass-pane-cobalt-bg', 'rgb(235 242 254 / 0.54)'],
+  ['--glass-pane-cobalt-border', 'rgb(37 99 235 / 0.15)'],
+  ['--glass-pane-cobalt-fallback', '#eaf0fd'],
+
+  ['--glass-pane-vellum-bg', 'rgb(252 253 255 / 0.66)'],
+  ['--glass-pane-vellum-border', 'rgb(15 23 42 / 0.10)'],
+  ['--glass-pane-vellum-shadow', '0 1px 2px rgb(15 23 42 / 0.04), 0 10px 28px -8px rgb(15 23 42 / 0.07)'],
+  ['--glass-pane-vellum-fallback', '#f9fafe'],
+
+  ['--glass-pane-card-bg', 'rgb(250 251 255 / 0.72)'],
+  ['--glass-pane-card-shadow', '0 10px 32px -8px rgb(15 23 42 / 0.12), 0 2px 8px -2px rgb(15 23 42 / 0.06)'],
+  ['--glass-pane-card-backdrop', 'blur(24px) saturate(160%)'],
+  ['--glass-pane-card-fallback', '#fafbff'],
+
+  ['--glass-pane-amber-bg', 'rgb(254 240 206 / 0.72)'],
+  ['--glass-pane-amber-border', 'rgb(217 119 6 / 0.25)'],
+  ['--glass-pane-amber-fallback', '#fef6e3'],
+
+  ['--glass-pane-emerald-bg', 'rgb(236 250 242 / 0.66)'],
+  ['--glass-pane-emerald-border', 'rgb(16 185 129 / 0.23)'],
+  ['--glass-pane-emerald-fallback', '#ecfaf2'],
+
+  ['--glass-pane-amethyst-bg', 'rgb(245 241 254 / 0.62)'],
+  ['--glass-pane-amethyst-border', 'rgb(124 58 237 / 0.19)'],
+  ['--glass-pane-amethyst-fallback', '#f4effe'],
+
+  ['--glass-pane-rose-bg', 'rgb(254 230 235 / 0.72)'],
+  ['--glass-pane-rose-border', 'rgb(225 29 72 / 0.24)'],
+  ['--glass-pane-rose-fallback', '#fef1f3'],
+
+  // Extended semantic & code block tokens (Light)
+  ['--ride-semantic-success', '#1B6B3A'],
+  ['--ride-semantic-warning', '#b45309'],
+  ['--ride-semantic-info', '#1d4ed8'],
+  ['--ride-code-bg', 'rgb(241 245 249 / 0.90)'],
+
+  // Minimal M3 compat tokens (ride-std-persona & L2 sandboxes)
+  ['--md-sys-color-primary', '#004AC6'],
+  ['--md-sys-color-on-primary', '#FFFFFF'],
+  ['--md-sys-color-secondary-container', '#dfe8fc'],
+  ['--md-sys-color-on-secondary-container', '#18233d'],
+  ['--md-sys-color-error', lightChecks.error.toLowerCase()],
+  ['--md-sys-color-surface', '#f5f7fc'],
+  ['--md-sys-color-on-surface', '#141722'],
+  ['--md-sys-color-on-surface-variant', '#4a5166'],
+  ['--md-sys-color-surface-container-low', '#eef1f9'],
+  ['--md-sys-color-surface-container', 'rgb(241 245 252 / 0.86)'],
+  ['--md-sys-color-outline', '#737a8e'],
+  ['--md-sys-color-outline-variant', '#cbd2e1'],
+];
+
+const DARK_VARS: Array<[string, string]> = [
+  ['--background', '#0a0d14'],
+  ['--foreground', '#e6eaf5'],
+  ['--card', 'rgb(22 27 42 / 0.70)'],
+  ['--card-foreground', '#e6eaf5'],
+  ['--popover', 'rgb(20 25 38 / 0.86)'],
+  ['--popover-foreground', '#e6eaf5'],
+  ['--primary', '#60a5fa'],
+  ['--primary-foreground', '#09152b'],
+  ['--secondary', '#1b2234'],
+  ['--secondary-foreground', '#d5ddf0'],
+  ['--muted', '#161c2c'],
+  ['--muted-foreground', '#94a0bc'],
+  ['--accent', 'rgb(96 165 250 / 0.14)'],
+  ['--accent-foreground', '#bfdbfe'],
+  ['--destructive', '#f87171'],
+  ['--destructive-foreground', '#1e0808'],
+  ['--border', 'rgb(255 255 255 / 0.10)'],
+  ['--input', 'rgb(20 26 42 / 0.85)'],
+  ['--ring', 'rgb(96 165 250 / 0.50)'],
+
+  ['--sidebar', 'rgb(16 25 44 / 0.46)'],
+  ['--sidebar-foreground', '#e6eaf5'],
+  ['--sidebar-primary', '#60a5fa'],
+  ['--sidebar-primary-foreground', '#09152b'],
+  ['--sidebar-accent', 'rgb(96 165 250 / 0.14)'],
+  ['--sidebar-accent-foreground', '#dbeafe'],
+  ['--sidebar-border', 'rgb(147 197 253 / 0.12)'],
+  ['--sidebar-ring', 'rgb(96 165 250 / 0.45)'],
+
+  ['--ride-caustic-cobalt', 'rgb(59 130 246 / 0.12)'],
+  ['--ride-caustic-amber', 'rgb(245 158 11 / 0.075)'],
+  ['--ride-caustic-amethyst', 'rgb(139 92 246 / 0.085)'],
+  ['--ride-caustic-vibrant-cobalt', 'rgb(59 130 246 / 0.14)'],
+  ['--ride-caustic-vibrant-amber', 'rgb(245 158 11 / 0.085)'],
+  ['--ride-caustic-vibrant-amethyst', 'rgb(139 92 246 / 0.095)'],
+
+  ['--glass-lead-line', 'rgb(255 255 255 / 0.11)'],
+  ['--glass-lead-line-subtle', 'rgb(255 255 255 / 0.075)'],
+
+  ['--glass-subtle-bg', 'rgb(17 21 34 / 0.54)'],
+  ['--glass-subtle-border', 'rgb(255 255 255 / 0.075)'],
+  ['--glass-surface-bg', 'rgb(24 29 46 / 0.64)'],
+  ['--glass-surface-border', 'rgb(255 255 255 / 0.10)'],
+  ['--glass-surface-shadow', '0 1px 2px rgb(0 0 0 / 0.28), 0 12px 28px -6px rgb(0 0 0 / 0.36)'],
+  ['--glass-elevated-bg', 'rgb(20 25 39 / 0.78)'],
+  ['--glass-elevated-border', 'rgb(255 255 255 / 0.14)'],
+  ['--glass-elevated-shadow', '0 8px 20px rgb(0 0 0 / 0.36), 0 24px 52px -10px rgb(0 0 0 / 0.48)'],
+  ['--glass-fallback-bg', '#141926'],
+
+  ['--glass-pane-canvas-bg', 'rgb(12 16 26 / 0.22)'],
+  ['--glass-pane-canvas-border', 'rgb(255 255 255 / 0.075)'],
+  ['--glass-pane-canvas-fallback', '#0a0d14'],
+
+  ['--glass-pane-cobalt-bg', 'rgb(16 25 44 / 0.44)'],
+  ['--glass-pane-cobalt-border', 'rgb(147 197 253 / 0.14)'],
+  ['--glass-pane-cobalt-fallback', '#111a2e'],
+
+  ['--glass-pane-vellum-bg', 'rgb(18 22 34 / 0.56)'],
+  ['--glass-pane-vellum-border', 'rgb(255 255 255 / 0.10)'],
+  ['--glass-pane-vellum-shadow', '0 1px 2px rgb(0 0 0 / 0.28), 0 14px 32px -10px rgb(0 0 0 / 0.42)'],
+  ['--glass-pane-vellum-fallback', '#131826'],
+
+  ['--glass-pane-card-bg', 'rgb(24 30 48 / 0.64)'],
+  ['--glass-pane-card-shadow', '0 14px 38px -10px rgb(0 0 0 / 0.48), 0 2px 10px -2px rgb(0 0 0 / 0.28)'],
+  ['--glass-pane-card-backdrop', 'blur(24px) saturate(160%)'],
+  ['--glass-pane-card-fallback', '#141926'],
+
+  ['--glass-pane-amber-bg', 'rgb(64 40 12 / 0.62)'],
+  ['--glass-pane-amber-border', 'rgb(251 191 36 / 0.24)'],
+  ['--glass-pane-amber-fallback', '#291d0e'],
+
+  ['--glass-pane-emerald-bg', 'rgb(13 36 27 / 0.54)'],
+  ['--glass-pane-emerald-border', 'rgb(52 211 153 / 0.22)'],
+  ['--glass-pane-emerald-fallback', '#0f251c'],
+
+  ['--glass-pane-amethyst-bg', 'rgb(28 21 46 / 0.52)'],
+  ['--glass-pane-amethyst-border', 'rgb(167 139 250 / 0.20)'],
+  ['--glass-pane-amethyst-fallback', '#1c162e'],
+
+  ['--glass-pane-rose-bg', 'rgb(70 19 32 / 0.62)'],
+  ['--glass-pane-rose-border', 'rgb(251 113 133 / 0.24)'],
+  ['--glass-pane-rose-fallback', '#2d121a'],
+
+  ['--ride-semantic-success', '#7FD9A1'],
+  ['--ride-semantic-warning', '#fbbf24'],
+  ['--ride-semantic-info', '#93c5fd'],
+  ['--ride-code-bg', 'rgb(15 20 32 / 0.90)'],
+
+  ['--md-sys-color-primary', '#b4c5ff'],
+  ['--md-sys-color-on-primary', '#002a78'],
+  ['--md-sys-color-secondary-container', '#1f2b47'],
+  ['--md-sys-color-on-secondary-container', '#e2eafb'],
+  ['--md-sys-color-error', darkChecks.error.toLowerCase()],
+  ['--md-sys-color-surface', '#0a0d14'],
+  ['--md-sys-color-on-surface', '#e6eaf5'],
+  ['--md-sys-color-on-surface-variant', '#a6b0c8'],
+  ['--md-sys-color-surface-container-low', '#121723'],
+  ['--md-sys-color-surface-container', 'rgb(22 27 42 / 0.82)'],
+  ['--md-sys-color-outline', '#7c869e'],
+  ['--md-sys-color-outline-variant', 'rgb(255 255 255 / 0.11)'],
+];
+
+const STATIC_VARS: Array<[string, string]> = [
+  ['--radius', '0.75rem'],
+  ['--font-sans', '"PingFang SC", "SF Pro Text", "Segoe UI Variable", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif'],
+  ['--md-ref-typeface-brand', '"PingFang SC", "SF Pro Display", "Segoe UI Variable", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif'],
+  ['--font-mono', '"JetBrains Mono", "SF Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'],
+  ['--md-sys-typescale-body-large-size', '1rem'],
+  ['--md-sys-typescale-body-medium-size', '0.875rem'],
+  ['--inset-top', 'max(env(safe-area-inset-top, 0px), var(--safe-area-top, 0px))'],
+  ['--inset-right', 'max(env(safe-area-inset-right, 0px), var(--safe-area-right, 0px))'],
+  ['--inset-bottom', 'max(env(safe-area-inset-bottom, 0px), var(--safe-area-bottom, 0px))'],
+  ['--inset-left', 'max(env(safe-area-inset-left, 0px), var(--safe-area-left, 0px))'],
+  ['--keyboard-height', '0px'],
+];
+
+const lightMap = Object.fromEntries(LIGHT_VARS);
+const darkMap = Object.fromEntries(DARK_VARS);
+assertContrast('light.md-primary', lightMap['--md-sys-color-on-primary'], lightMap['--md-sys-color-primary'], 4.5);
+assertContrast('light.md-secondary-container', lightMap['--md-sys-color-on-secondary-container'], lightMap['--md-sys-color-secondary-container'], 4.5);
+assertContrast('light.md-surface', lightMap['--md-sys-color-on-surface'], lightMap['--md-sys-color-surface'], 4.5);
+assertContrast('light.error', lightChecks.onError, lightChecks.error, 4.5);
+assertContrast('dark.md-primary', darkMap['--md-sys-color-on-primary'], darkMap['--md-sys-color-primary'], 4.5);
+assertContrast('dark.md-secondary-container', darkMap['--md-sys-color-on-secondary-container'], darkMap['--md-sys-color-secondary-container'], 4.5);
+assertContrast('dark.md-surface', darkMap['--md-sys-color-on-surface'], darkMap['--md-sys-color-surface'], 4.5);
+assertContrast('dark.error', darkChecks.onError, darkChecks.error, 4.5);
 
 const formatVars = (entries: Array<[string, string]>, indent = '  ') =>
   entries.map(([k, v]) => `${indent}${k}: ${v};`).join('\n');
 
-const lightColorVars = Object.entries(light).map(([k, v]) => [`--md-sys-color-${k}`, v] as [string, string]);
-const lightSemanticVars = Object.entries(semanticLight).map(
-  ([k, v]) => [`--ride-semantic-${k}`, v] as [string, string],
-);
-const darkColorVars = Object.entries(dark).map(([k, v]) => [`--md-sys-color-${k}`, v] as [string, string]);
-const darkSemanticVars = Object.entries(semanticDark).map(
-  ([k, v]) => [`--ride-semantic-${k}`, v] as [string, string],
-);
-
-const typeVars: Array<[string, string]> = [
-  [
-    '--md-ref-typeface-plain',
-    '"PingFang SC", "SF Pro Text", "Segoe UI Variable", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif',
-  ],
-  [
-    '--md-ref-typeface-brand',
-    '"PingFang SC", "SF Pro Display", "Segoe UI Variable", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif',
-  ],
-  [
-    '--md-ref-typeface-mono',
-    '"SF Mono", "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-  ],
-];
-
-for (const [role, size, lineHeight, weight, tracking, face] of typeScale) {
-  const fontVar = face === 'brand' ? 'var(--md-ref-typeface-brand)' : 'var(--md-ref-typeface-plain)';
-  const emphasizedWeight = weight === 400 ? 500 : 700;
-  typeVars.push(
-    [`--md-sys-typescale-${role}-font`, fontVar],
-    [`--md-sys-typescale-${role}-size`, `${size / 16}rem`],
-    [`--md-sys-typescale-${role}-line-height`, `${lineHeight / 16}rem`],
-    [`--md-sys-typescale-${role}-weight`, String(weight)],
-    [`--md-sys-typescale-${role}-emphasized-weight`, String(emphasizedWeight)],
-    [`--md-sys-typescale-${role}-tracking`, tracking === 0 ? '0' : `${tracking / size}em`],
-  );
-}
-
-const shapeVars = Object.entries(shapes).map(([k, v]) => [`--md-sys-shape-corner-${k}`, v] as [string, string]);
-const elevationVars = Object.entries(elevations).map(([k, v]) => [`--md-sys-elevation-${k}`, v] as [string, string]);
-const spaceVars = Object.entries(spacing).map(([k, v]) => [`--md-sys-measurement-${k}`, v] as [string, string]);
-
-const stateAndMotionVars: Array<[string, string]> = [
-  ['--md-sys-state-hover-state-layer-opacity', '0.08'],
-  ['--md-sys-state-focus-state-layer-opacity', '0.10'],
-  ['--md-sys-state-pressed-state-layer-opacity', '0.10'],
-  ['--md-sys-state-dragged-state-layer-opacity', '0.16'],
-  ['--md-sys-state-focus-indicator-thickness', '3px'],
-  ['--md-sys-state-focus-indicator-outer-offset', '2px'],
-  ['--md-sys-state-focus-indicator-inner-offset', '-3px'],
-  ['--md-sys-motion-spring-fast-spatial', 'cubic-bezier(0.42, 1.67, 0.21, 0.90)'],
-  ['--md-sys-motion-spring-fast-spatial-duration', '350ms'],
-  ['--md-sys-motion-spring-default-spatial', 'cubic-bezier(0.38, 1.21, 0.22, 1.00)'],
-  ['--md-sys-motion-spring-default-spatial-duration', '500ms'],
-  ['--md-sys-motion-spring-slow-spatial', 'cubic-bezier(0.39, 1.29, 0.35, 0.98)'],
-  ['--md-sys-motion-spring-slow-spatial-duration', '650ms'],
-  ['--md-sys-motion-spring-fast-effects', 'cubic-bezier(0.31, 0.94, 0.34, 1.00)'],
-  ['--md-sys-motion-spring-fast-effects-duration', '150ms'],
-  ['--md-sys-motion-spring-default-effects', 'cubic-bezier(0.34, 0.80, 0.34, 1.00)'],
-  ['--md-sys-motion-spring-default-effects-duration', '200ms'],
-  ['--md-sys-motion-spring-slow-effects', 'cubic-bezier(0.34, 0.88, 0.34, 1.00)'],
-  ['--md-sys-motion-spring-slow-effects-duration', '300ms'],
-  ['--inset-top', 'env(safe-area-inset-top, 0px)'],
-  ['--inset-right', 'env(safe-area-inset-right, 0px)'],
-  ['--inset-bottom', 'env(safe-area-inset-bottom, 0px)'],
-  ['--inset-left', 'env(safe-area-inset-left, 0px)'],
-  ['--keyboard-height', '0px'],
-];
-
-const css = `/* Auto-generated by @ride/tokens/scripts/generate-tokens.ts using @material/material-color-utilities */
-/* Seed: ${SEED_HEX} | Primary: FIDELITY | Neutral & Surfaces: TONAL_SPOT (2025) */
+const css = `/* Auto-generated by @ride/tokens/scripts/generate-tokens.ts (Seed: ${SEED_HEX}) */
 
 :root {
   color-scheme: light;
-${formatVars([
-  ...lightColorVars,
-  ...lightSemanticVars,
-  ...typeVars,
-  ...shapeVars,
-  ...elevationVars,
-  ...spaceVars,
-  ...stateAndMotionVars,
-])}
+${formatVars([...STATIC_VARS, ...LIGHT_VARS])}
 }
 
+:root.dark,
 :root[data-theme="dark"] {
   color-scheme: dark;
-${formatVars([...darkColorVars, ...darkSemanticVars])}
+${formatVars(DARK_VARS)}
 }
 
 @media (prefers-color-scheme: dark) {
   :root[data-theme="system"],
   :root:not([data-theme]) {
     color-scheme: dark;
-${formatVars([...darkColorVars, ...darkSemanticVars], '    ')}
+${formatVars(DARK_VARS, '    ')}
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  :root {
-    --md-sys-motion-spring-fast-spatial-duration: 0s;
-    --md-sys-motion-spring-default-spatial-duration: 0s;
-    --md-sys-motion-spring-slow-spatial-duration: 0s;
-    --md-sys-motion-spring-fast-effects-duration: 0s;
-    --md-sys-motion-spring-default-effects-duration: 0s;
-    --md-sys-motion-spring-slow-effects-duration: 0s;
-  }
+/* Fix root rem scaling: lock html at 100% (16px), apply 14px base on body */
+html {
+  font-size: 100%;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-html, body {
+body {
   margin: 0;
   padding: 0;
-  background-color: var(--md-sys-color-surface);
-  color: var(--md-sys-color-on-surface);
-  font-family: var(--md-ref-typeface-plain);
+  font-family: var(--font-sans);
   font-size: var(--md-sys-typescale-body-medium-size);
   line-height: 1.5;
   letter-spacing: 0;
   text-spacing-trim: normal;
   text-autospace: normal;
   line-break: strict;
-  -webkit-font-smoothing: antialiased;
+  color: var(--foreground);
+  background-color: var(--background);
+  font-variant-numeric: tabular-nums;
 }
 
 .tabular-nums {
@@ -330,69 +327,4 @@ html, body {
 const srcDir = path.resolve(import.meta.dirname, '../src');
 fs.mkdirSync(srcDir, { recursive: true });
 fs.writeFileSync(path.join(srcDir, 'tokens.css'), css, 'utf8');
-
-const tsOut = `// Auto-generated by @ride/tokens/scripts/generate-tokens.ts
-
-export const SEED_COLOR = ${JSON.stringify(SEED_HEX)} as const;
-
-export const LIGHT_TOKENS: Record<string, string> = ${JSON.stringify(
-  Object.fromEntries([
-    ...lightColorVars,
-    ...lightSemanticVars,
-  ]),
-  null,
-  2,
-)};
-
-export const DARK_TOKENS: Record<string, string> = ${JSON.stringify(
-  Object.fromEntries([
-    ...darkColorVars,
-    ...darkSemanticVars,
-  ]),
-  null,
-  2,
-)};
-
-export const STATIC_TOKENS: Record<string, string> = ${JSON.stringify(
-  Object.fromEntries([
-    ...typeVars,
-    ...shapeVars,
-    ...elevationVars,
-    ...spaceVars,
-    ...stateAndMotionVars,
-  ]),
-  null,
-  2,
-)};
-
-export type ResolvedThemeMode = 'light' | 'dark';
-export type ThemePreference = 'system' | 'light' | 'dark';
-
-export function getThemeTokenSnapshot(mode: ResolvedThemeMode): Record<string, string> {
-  return {
-    ...STATIC_TOKENS,
-    ...(mode === 'dark' ? DARK_TOKENS : LIGHT_TOKENS),
-  };
-}
-`;
-
-fs.writeFileSync(path.join(srcDir, 'index.ts'), tsOut, 'utf8');
-console.log('Generated M3 tokens successfully.');
-console.log('Light surface ladder:', {
-  lowest: light['surface-container-lowest'],
-  low: light['surface-container-low'],
-  default: light['surface-container'],
-  high: light['surface-container-high'],
-  highest: light['surface-container-highest'],
-  secondaryContainer: light['secondary-container'],
-  onSecondaryContainer: light['on-secondary-container'],
-});
-console.log('Dark surface ladder:', {
-  lowest: dark['surface-container-lowest'],
-  low: dark['surface-container-low'],
-  default: dark['surface-container'],
-  high: dark['surface-container-high'],
-  highest: dark['surface-container-highest'],
-  secondaryContainer: dark['secondary-container'],
-  onSecondaryContainer: dark['on-secondary-container'],
-});
+console.log(`Generated ${path.relative(process.cwd(), path.join(srcDir, 'tokens.css'))} (${LIGHT_VARS.length} themed, ${STATIC_VARS.length} static vars).`);

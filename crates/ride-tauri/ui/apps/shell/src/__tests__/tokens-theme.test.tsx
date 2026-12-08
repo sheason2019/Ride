@@ -7,6 +7,7 @@ import {
   getThemeTokenSnapshot,
   LIGHT_TOKENS,
   SEED_COLOR,
+  STATIC_TOKENS,
 } from '@ride/tokens';
 import { useTheme } from '../state/useTheme';
 
@@ -16,24 +17,29 @@ function ThemeProbe({ pref }: { pref: 'system' | 'light' | 'dark' }) {
 }
 
 describe('M3 tokens & theme switching', () => {
-  it('locks #2563EB seed and emits complete light/dark token maps', () => {
+  it('locks #2563EB seed and emits complete light/dark token maps without unused M3 bloat', () => {
     expect(SEED_COLOR).toBe('#2563EB');
-    expect(LIGHT_TOKENS['--md-sys-color-primary-container']).toBe('#2563EB');
-    expect(DARK_TOKENS['--md-sys-color-primary-container']).toBe('#2563EB');
+    expect(LIGHT_TOKENS['--primary']).toBe('#2563eb');
+    expect(DARK_TOKENS['--primary']).toBe('#60a5fa');
+    expect(LIGHT_TOKENS['--md-sys-color-primary']).toBe('#004AC6');
+    expect(DARK_TOKENS['--md-sys-color-primary']).toBe('#b4c5ff');
     expect(LIGHT_TOKENS['--ride-semantic-success']).toBe('#1B6B3A');
     expect(DARK_TOKENS['--ride-semantic-success']).toBe('#7FD9A1');
     const snap = getThemeTokenSnapshot('dark');
     expect(snap['--md-sys-color-surface']).toBe(DARK_TOKENS['--md-sys-color-surface']);
-    expect(snap['--md-sys-shape-corner-extra-large']).toBe('28px');
+    expect(STATIC_TOKENS['--font-mono']).toBeTruthy();
+    expect(snap['--md-sys-color-primary-container']).toBeUndefined();
+    expect(snap['--md-sys-shape-corner-extra-large']).toBeUndefined();
   });
 
   it('uses CJK zero tracking, 14px/16px body scale, and avoids font-weight 600', () => {
-    const cssPath = path.resolve(import.meta.dirname, '../../../../packages/tokens/src/tokens.css');
-    const css = fs.readFileSync(cssPath, 'utf8');
+    const tokensDir = path.resolve(import.meta.dirname, '../../../../packages/tokens/src');
+    const css = fs.readFileSync(path.join(tokensDir, 'tokens.css'), 'utf8');
+    const glassCss = fs.readFileSync(path.join(tokensDir, 'glass.css'), 'utf8');
     expect(css).toContain('--md-sys-typescale-body-medium-size: 0.875rem;');
     expect(css).toContain('--md-sys-typescale-body-large-size: 1rem;');
     expect(css).toContain('letter-spacing: 0;');
-    expect(css).toContain('prefers-reduced-motion: reduce');
+    expect(glassCss).toContain('prefers-reduced-motion: reduce');
     expect(css).not.toMatch(/weight:\s*600/);
   });
 

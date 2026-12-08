@@ -1,0 +1,18 @@
+{
+  "extends": "../../ride-tauri/ui/tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@ride/sdk": ["../../ride-tauri/ui/packages/sdk/src/index.ts"],
+      "@ride/ui": ["../../ride-tauri/ui/packages/ui/src/index.ts"],
+      "@ride/tokens": ["../../ride-tauri/ui/packages/tokens/src/index.ts"],
+      "react": ["./node_modules/@types/react/index.d.ts"],
+      "react/*": ["./node_modules/@types/react/*"],
+      "react-dom": ["./node_modules/@types/react-dom/index.d.ts"],
+      "react-dom/*": ["./node_modules/@types/react-dom/*"],
+      "*": ["./node_modules/*", "../../ride-tauri/ui/node_modules/*"]
+    }
+  },
+  "include": ["src", "entries"]
+}

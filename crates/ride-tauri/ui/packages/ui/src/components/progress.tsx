@@ -1,13 +1,13 @@
 import { Progress as BaseProgress } from '@base-ui/react/progress';
 import { cn } from '../lib/utils';
 
-export interface ProgressProps {
+export interface LinearProgressProps {
   value?: number | null;
   label?: string;
   className?: string;
 }
 
-export function Progress({ value = null, label, className }: ProgressProps) {
+export function LinearProgress({ value = null, label, className }: LinearProgressProps) {
   const clamped = value == null ? null : Math.max(0, Math.min(100, value));
   return (
     <BaseProgress.Root
@@ -28,12 +28,6 @@ export function Progress({ value = null, label, className }: ProgressProps) {
       </BaseProgress.Track>
     </BaseProgress.Root>
   );
-}
-
-export type LinearProgressProps = ProgressProps;
-
-export function LinearProgress(props: LinearProgressProps) {
-  return <Progress {...props} />;
 }
 
 export interface ProgressRingProps {

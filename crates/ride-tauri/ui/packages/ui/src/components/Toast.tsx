@@ -1,7 +1,6 @@
 import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { IconButton } from './IconButton';
-import { Toaster } from './sonner';
 
 export type ToastSeverity = 'info' | 'success' | 'warning' | 'error';
 
@@ -53,7 +52,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={{ showToast }}>
       {children}
-      <Toaster />
       <div
         aria-live="polite"
         className="pointer-events-none fixed bottom-[calc(1rem+var(--inset-bottom,0px))] left-1/2 z-70 flex w-[min(520px,calc(100vw-2rem))] -translate-x-1/2 flex-col gap-2"
@@ -70,7 +68,7 @@ export function useToast() {
   return useContext(ToastContext);
 }
 
-export function Snackbar({ item, onDismiss }: { item: ToastItem; onDismiss: () => void }) {
+function Snackbar({ item, onDismiss }: { item: ToastItem; onDismiss: () => void }) {
   const severityAccent =
     item.severity === 'error'
       ? 'border-destructive/40'
