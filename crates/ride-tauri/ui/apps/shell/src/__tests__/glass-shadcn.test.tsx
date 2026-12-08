@@ -157,8 +157,6 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       expect(tokensCss).toContain(`--glass-pane-${pane}-bg`);
     }
     expect(tokensCss).toContain('--glass-pane-card-bg');
-    expect(tokensCss).toContain('--glass-pane-card-border');
-    expect(tokensCss).toContain('--glass-pane-card-highlight');
     expect(tokensCss).toContain('--glass-pane-card-shadow');
     expect(tokensCss).toContain('--glass-pane-card-backdrop');
     expect(tokensCss).toContain('--glass-pane-card-fallback');
@@ -175,21 +173,31 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(glassCss).toContain(':root[data-native-vibrancy="true"] .ride-ambient-canvas');
     expect(glassCss).toContain('linear-gradient(');
     expect(glassCss).toContain('--glass-pane-vellum-bg: rgb(18 22 34 / 0.28);');
-    expect(glassCss).toContain('--glass-pane-card-bg: rgb(255 255 255 / 0.28);');
-    expect(glassCss).toContain('--glass-pane-card-border: rgb(255 255 255 / 0.56);');
-    expect(glassCss).toContain('--glass-pane-card-highlight: rgb(255 255 255 / 0.75);');
+    expect(glassCss).toContain('--glass-pane-card-bg: rgb(250 251 255 / 0.42);');
+    expect(glassCss).toContain(
+      '--glass-pane-card-shadow: 0 10px 32px -8px rgb(15 23 42 / 0.12), 0 2px 8px -2px rgb(15 23 42 / 0.06);',
+    );
     expect(glassCss).toContain('--glass-pane-card-backdrop: blur(28px) saturate(165%);');
-    expect(glassCss).toContain('--glass-pane-card-bg: rgb(22 27 42 / 0.30);');
-    expect(glassCss).toContain('--glass-pane-card-border: rgb(255 255 255 / 0.14);');
-    expect(glassCss).toContain('--glass-pane-card-highlight: rgb(255 255 255 / 0.16);');
+    expect(glassCss).toContain('--glass-pane-card-bg: rgb(24 30 48 / 0.40);');
+    expect(glassCss).toContain(
+      '--glass-pane-card-shadow: 0 14px 38px -10px rgb(0 0 0 / 0.48), 0 2px 10px -2px rgb(0 0 0 / 0.28);',
+    );
     expect(glassCss).toContain('--glass-pane-card-backdrop: blur(28px) saturate(160%);');
-    expect(glassCss.match(/--glass-pane-card-bg:\s*rgb\(22 27 42 \/ 0\.30\);/g)).toHaveLength(2);
+    expect(glassCss.match(/--glass-pane-card-bg:\s*rgb\(24 30 48 \/ 0\.40\);/g)).toHaveLength(2);
     expect(glassCss.match(/--glass-pane-card-backdrop:\s*blur\(28px\) saturate\(160%\);/g)).toHaveLength(2);
+    expect(glassCss).not.toContain('0 0 0 1px');
+    expect(glassCss).not.toContain('--glass-pane-card-border');
+    expect(glassCss).not.toContain('--glass-pane-card-highlight');
     expect(glassCss).toContain('@supports not ((backdrop-filter: blur(1px))');
     expect(glassCss).toContain('prefers-reduced-transparency: reduce');
     expect(glassCss).toContain('.glass-pane-vellum');
     expect(glassCss).toContain('.glass-pane-card');
     expect(glassCss).toContain('var(--glass-pane-card-fallback) !important');
+    expect(
+      glassCss.match(
+        /\.glass-pane-card\s*\{\s*background-color:\s*var\(--glass-pane-card-fallback\)\s*!important;\s*border:\s*1px solid var\(--border\)\s*!important;\s*\}/g,
+      ),
+    ).toHaveLength(2);
     expect(glassCss).toContain('.glass-pane-cobalt');
     expect(glassCss).toContain('.glass-pane-elevated');
     expect(glassCss).toContain('prefers-reduced-motion: reduce');
@@ -218,8 +226,14 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     ]) {
       expect(indexCss).toContain(`@utility glass-pane-${pane}`);
     }
-    expect(indexCss).toContain('-webkit-backdrop-filter: var(--glass-pane-card-backdrop');
-    expect(indexCss).toContain('backdrop-filter: var(--glass-pane-card-backdrop');
+    const cardUtilityMatch = indexCss.match(/@utility glass-pane-card\s*\{[^}]+\}/);
+    expect(cardUtilityMatch).not.toBeNull();
+    const cardUtility = cardUtilityMatch![0];
+    expect(cardUtility).toContain('border: none;');
+    expect(cardUtility).toContain('box-shadow: var(--glass-pane-card-shadow);');
+    expect(cardUtility).not.toContain('inset 0 1px 0');
+    expect(cardUtility).toContain('-webkit-backdrop-filter: var(--glass-pane-card-backdrop');
+    expect(cardUtility).toContain('backdrop-filter: var(--glass-pane-card-backdrop');
   });
 
   it('emits full shadcn + glass + md-sys tokens in L2 snapshot and applies .dark on target root', () => {
@@ -236,8 +250,6 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       '--glass-lead-line',
       '--glass-pane-vellum-bg',
       '--glass-pane-card-bg',
-      '--glass-pane-card-border',
-      '--glass-pane-card-highlight',
       '--glass-pane-card-shadow',
       '--glass-pane-card-backdrop',
       '--glass-pane-card-fallback',

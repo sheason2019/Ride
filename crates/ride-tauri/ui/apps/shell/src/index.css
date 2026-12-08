@@ -92,10 +92,8 @@
 @utility glass-pane-card {
   background-color: var(--glass-pane-card-bg);
   background-clip: padding-box;
-  border: 1px solid var(--glass-pane-card-border);
-  box-shadow:
-    inset 0 1px 0 0 var(--glass-pane-card-highlight),
-    var(--glass-pane-card-shadow);
+  border: none;
+  box-shadow: var(--glass-pane-card-shadow);
   -webkit-backdrop-filter: var(--glass-pane-card-backdrop, blur(28px) saturate(165%));
   backdrop-filter: var(--glass-pane-card-backdrop, blur(28px) saturate(165%));
 }

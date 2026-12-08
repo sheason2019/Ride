@@ -75,10 +75,8 @@ export const LIGHT_TOKENS: Record<string, string> = {
   "--glass-pane-vellum-shadow": "0 1px 2px rgb(15 23 42 / 0.04), 0 10px 28px -8px rgb(15 23 42 / 0.07)",
   "--glass-pane-vellum-fallback": "#f9fafe",
 
-  "--glass-pane-card-bg": "rgb(255 255 255 / 0.72)",
-  "--glass-pane-card-border": "rgb(15 23 42 / 0.10)",
-  "--glass-pane-card-highlight": "rgb(255 255 255 / 0.82)",
-  "--glass-pane-card-shadow": "0 1px 2px rgb(15 23 42 / 0.04), 0 12px 32px -10px rgb(15 23 42 / 0.07)",
+  "--glass-pane-card-bg": "rgb(250 251 255 / 0.72)",
+  "--glass-pane-card-shadow": "0 10px 32px -8px rgb(15 23 42 / 0.12), 0 2px 8px -2px rgb(15 23 42 / 0.06)",
   "--glass-pane-card-backdrop": "blur(24px) saturate(160%)",
   "--glass-pane-card-fallback": "#fafbff",
 
@@ -234,10 +232,8 @@ export const DARK_TOKENS: Record<string, string> = {
   "--glass-pane-vellum-shadow": "0 1px 2px rgb(0 0 0 / 0.28), 0 14px 32px -10px rgb(0 0 0 / 0.42)",
   "--glass-pane-vellum-fallback": "#131826",
 
-  "--glass-pane-card-bg": "rgb(20 25 39 / 0.64)",
-  "--glass-pane-card-border": "rgb(255 255 255 / 0.11)",
-  "--glass-pane-card-highlight": "rgb(255 255 255 / 0.14)",
-  "--glass-pane-card-shadow": "0 1px 2px rgb(0 0 0 / 0.28), 0 14px 36px -12px rgb(0 0 0 / 0.42)",
+  "--glass-pane-card-bg": "rgb(24 30 48 / 0.64)",
+  "--glass-pane-card-shadow": "0 14px 38px -10px rgb(0 0 0 / 0.48), 0 2px 10px -2px rgb(0 0 0 / 0.28)",
   "--glass-pane-card-backdrop": "blur(24px) saturate(160%)",
   "--glass-pane-card-fallback": "#141926",
 
