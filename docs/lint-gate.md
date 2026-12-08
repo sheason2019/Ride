@@ -71,7 +71,7 @@
 
 ## 重复代码扫描覆盖哪些目录（第 3 道）
 
-`crates/ride-kernel/src`、`crates/ride-client/src`、十一个 wasm crate 的 `src`（含 `ride-std-dispatch`、`ride-std-subagents`、`ride-std-persona`、`ride-std-sources`、`ride-std-time`），加上 `crates/ride-tui-widgets/src`、`crates/ride-tui-sdk/src`、`crates/ride-ratatui/src`、
+`crates/ride-kernel/src`、`crates/ride-client/src`、十一个 wasm crate 的 `src`（含 `ride-std-dispatch`、`ride-std-subagents`、`ride-std-persona`、`ride-std-sources`、`ride-std-time`），加上 `crates/ride-tui-widgets/src`、`crates/ride-tui-sdk/src`、`crates/ride-tui/src`、`crates/ride-ratatui/src`、
 `crates/ride-cli/src`、`crates/ride-tauri/src`、`crates/ride-tauri/ui/{apps/shell,packages/sdk,packages/ui}/src`。
 `ride-std-core`、`ride-std-conversation` 与已下线的 `crates/ride-flutter` 均已删除，不再扫描。
 
@@ -226,7 +226,7 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
   crates/ride-std/ride-std-client/src crates/ride-std/ride-std-persist/src \
   crates/ride-std/ride-std-subagents/src crates/ride-std/ride-std-persona/src \
   crates/ride-std/ride-std-sources/src crates/ride-std/ride-std-time/src \
-  crates/ride-tui-widgets/src crates/ride-tui-sdk/src \
+  crates/ride-tui-widgets/src crates/ride-tui-sdk/src crates/ride-tui/src \
   crates/ride-ratatui/src crates/ride-cli/src crates/ride-tauri/src \
   crates/ride-tauri/ui/apps/shell/src \
   crates/ride-tauri/ui/packages/sdk/src \
@@ -425,7 +425,7 @@ for c in ride-std-agent ride-std-instructions ride-std-provider ride-std-workspa
   cargo clippy -p "$c" --target wasm32-wasip2 --tests -- -D warnings
 done
 jscpd --min-tokens 100 --format rust,typescript,tsx --baseline .jscpd-baseline.json \
-      --fail-on-new-clones 0 crates/ride-kernel/src crates/ride-client/src crates/ride-std/ride-std-*/src crates/ride-tui-widgets/src crates/ride-tui-sdk/src crates/ride-ratatui/src crates/ride-cli/src crates/ride-tauri/src crates/ride-tauri/ui/apps/shell/src crates/ride-tauri/ui/packages/sdk/src crates/ride-tauri/ui/packages/ui/src
+      --fail-on-new-clones 0 crates/ride-kernel/src crates/ride-client/src crates/ride-std/ride-std-*/src crates/ride-tui-widgets/src crates/ride-tui-sdk/src crates/ride-tui/src crates/ride-ratatui/src crates/ride-cli/src crates/ride-tauri/src crates/ride-tauri/ui/apps/shell/src crates/ride-tauri/ui/packages/sdk/src crates/ride-tauri/ui/packages/ui/src
 pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck
 pnpm --dir crates/ride-tauri/ui --filter @ride/shell test
 

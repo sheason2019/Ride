@@ -10,7 +10,7 @@
 # The six gates, and what each one is for:
 #
 #   1. `cargo clippy --tests -- -D warnings` on the native crates (`ride-kernel`,
-#      `ride-client`, `ride-tui-widgets`, `ride-tui-sdk`, `ride-ratatui`, `ride-cli`, `ride-tauri`).
+#      `ride-client`, `ride-tui-widgets`, `ride-tui-sdk`, `ride-tui`, `ride-ratatui`, `ride-cli`, `ride-tauri`).
 #   2. The same on every wasm crate of `ride-std` plus `ride-tui-widgets` and `ride-tui-sdk`
 #      (compiled for `wasm32-wasip2`).
 #   3. Copy-paste, via `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`
@@ -65,7 +65,7 @@ if command -v jscpd >/dev/null 2>&1; then
             crates/ride-std/ride-std-client/src crates/ride-std/ride-std-persist/src \
             crates/ride-std/ride-std-subagents/src crates/ride-std/ride-std-persona/src \
             crates/ride-std/ride-std-sources/src crates/ride-std/ride-std-time/src \
-            crates/ride-tui-widgets/src crates/ride-tui-sdk/src \
+            crates/ride-tui-widgets/src crates/ride-tui-sdk/src crates/ride-tui/src \
             crates/ride-ratatui/src crates/ride-cli/src crates/ride-tauri/src \
             crates/ride-tauri/ui/apps/shell/src \
             crates/ride-tauri/ui/packages/sdk/src \

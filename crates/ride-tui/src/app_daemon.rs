@@ -1,0 +1,348 @@
+//! Layer 1 daemon/bundle background job execution and live TTY event loop.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures::future::BoxFuture;
+use futures::stream::StreamExt;
+use ratatui::layout::Rect;
+use ride_client::Client;
+use ride_kernel::bundle::{BundleReport, BundleView};
+use ride_tui_sdk::types::{Size, TuiEvent};
+
+use crate::runtime::{HostServices, SandboxLimits};
+use crate::screens::DaemonAction;
+use crate::shell::ShellRects;
+use crate::terminal::{HostInput, PasteBurst, ShutdownSignal, TerminalSession, crossterm_inputs};
+
+use super::TuiAppHost;
+
+pub(crate) enum DaemonJobResult {
+    BundlesListed(Result<Vec<BundleView>, String>),
+    BundleReport(Result<BundleReport, String>),
+    BundleRemoved(Result<String, String>),
+    Connected {
+        url: String,
+        result: Result<Option<Client>, String>,
+        need_secret: bool,
+    },
+}
+
+pub(crate) type DaemonJob = BoxFuture<'static, DaemonJobResult>;
+
+impl TuiAppHost {
+    pub(crate) fn enqueue_refresh_bundles(&self) {
+        let client = self.client.clone();
+        self.jobs.push(Box::pin(async move {
+            DaemonJobResult::BundlesListed(client.bundles().await.map_err(|e| e.to_string()))
+        }));
+    }
+
+    pub(crate) fn apply_daemon_action(&mut self, action: DaemonAction) -> bool {
+        match action {
+            DaemonAction::None => false,
+            DaemonAction::LeaveToWorkspace => {
+                if self.client.connection_ready() {
+                    self.daemon_page_open = false;
+                }
+                false
+            }
+            DaemonAction::Quit => true,
+            DaemonAction::RefreshBundles => {
+                self.enqueue_refresh_bundles();
+                false
+            }
+            DaemonAction::Connect { url, secret } => {
+                let paths = self.client.paths().clone();
+                self.jobs
+                    .push(Box::pin(connect_daemon_job(paths, url, secret)));
+                false
+            }
+            DaemonAction::Install(spec) => {
+                let client = self.client.clone();
+                self.jobs.push(Box::pin(async move {
+                    let res = if !std::path::Path::new(&spec).exists()
+                        && ride_kernel::bundle::is_remote_spec(&spec)
+                    {
+                        client.bundles_install_url(&spec, &[]).await
+                    } else {
+                        match tokio::fs::read(&spec).await {
+                            Ok(bytes) => client.bundles_install(bytes, &[]).await,
+                            Err(err) => Err(ride_kernel::KernelError::Transport(err.to_string())),
+                        }
+                    };
+                    DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
+                }));
+                false
+            }
+            DaemonAction::Enable { bundle, approve } => {
+                let client = self.client.clone();
+                self.jobs.push(Box::pin(async move {
+                    let res = client.bundles_set_enabled(&bundle, true, &approve).await;
+                    DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
+                }));
+                false
+            }
+            DaemonAction::Disable(bundle) => {
+                let client = self.client.clone();
+                self.jobs.push(Box::pin(async move {
+                    let res = client.bundles_set_enabled(&bundle, false, &[]).await;
+                    DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
+                }));
+                false
+            }
+            DaemonAction::Upgrade(bundle) => {
+                let client = self.client.clone();
+                self.jobs.push(Box::pin(async move {
+                    let res = client.bundles_upgrade(&bundle, &[]).await;
+                    DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
+                }));
+                false
+            }
+            DaemonAction::Remove { bundle, purge } => {
+                let client = self.client.clone();
+                self.jobs.push(Box::pin(async move {
+                    let res = client
+                        .bundles_remove(&bundle, purge)
+                        .await
+                        .map(|_| bundle)
+                        .map_err(|e| e.to_string());
+                    DaemonJobResult::BundleRemoved(res)
+                }));
+                false
+            }
+        }
+    }
+
+    pub(crate) fn handle_job_result(&mut self, job: DaemonJobResult) {
+        match job {
+            DaemonJobResult::BundlesListed(Ok(list)) => {
+                self.daemon_screen.set_bundles(list);
+                self.daemon_screen.finish_ok("bundle list refreshed");
+            }
+            DaemonJobResult::BundleReport(Ok(report)) => {
+                self.daemon_screen.apply_report(report);
+                self.enqueue_refresh_bundles();
+            }
+            DaemonJobResult::BundleRemoved(Ok(name)) => {
+                self.daemon_screen.finish_ok(format!("removed {name}"));
+                self.enqueue_refresh_bundles();
+            }
+            DaemonJobResult::BundlesListed(Err(e))
+            | DaemonJobResult::BundleReport(Err(e))
+            | DaemonJobResult::BundleRemoved(Err(e)) => {
+                self.daemon_screen.finish_err(e);
+            }
+            DaemonJobResult::Connected {
+                url,
+                result: Ok(Some(new_client)),
+                ..
+            } => {
+                self.replace_client(new_client);
+                self.daemon_screen.finish_ok(format!("connected to {url}"));
+                self.enqueue_refresh_bundles();
+            }
+            DaemonJobResult::Connected {
+                url,
+                result: Ok(None),
+                need_secret: true,
+            } => {
+                self.daemon_screen.prompt_secret(url, None);
+            }
+            DaemonJobResult::Connected {
+                result: Ok(None),
+                need_secret: false,
+                ..
+            } => {
+                self.client.reconnect();
+                self.daemon_screen.finish_ok("reconnecting…");
+            }
+            DaemonJobResult::Connected {
+                url,
+                result: Err(err),
+                need_secret,
+            } => {
+                if need_secret {
+                    self.daemon_screen.prompt_secret(url, Some(err));
+                } else {
+                    self.daemon_screen.finish_err(err);
+                }
+            }
+        }
+    }
+
+    fn replace_client(&mut self, new_client: Client) {
+        self.client = new_client.clone();
+        self.conn_rx = new_client.connection_state();
+        self.sync_rx = new_client.sync_state();
+        self.tui_rx = new_client.tui_modules();
+        self.bundles_rx = new_client.bundles_stream();
+        self.services = Arc::new(HostServices::new(
+            new_client,
+            Arc::clone(&self.services.clipboard),
+            self.stream_tx.clone(),
+        ));
+        let tuis = self.client.current_tui_modules();
+        self.sync_tui_modules(tuis);
+    }
+}
+
+async fn connect_daemon_job(
+    paths: ride_kernel::RidePaths,
+    url: String,
+    secret: Option<String>,
+) -> DaemonJobResult {
+    let secret = secret.or_else(|| std::env::var("RIDE_SECRET").ok().filter(|s| !s.is_empty()));
+    if let Some(sec) = secret {
+        return match Client::login(&url, &sec).await {
+            Ok(token) => {
+                let _ = ride_kernel::auth::remember_token(paths.root(), &url, &token);
+                let client = Client::with_token(url.clone(), token);
+                let _ = client.sync_bundles().await;
+                DaemonJobResult::Connected {
+                    url,
+                    result: Ok(Some(client)),
+                    need_secret: false,
+                }
+            }
+            Err(err) => DaemonJobResult::Connected {
+                url,
+                result: Err(err.to_string()),
+                need_secret: true,
+            },
+        };
+    }
+
+    match Client::probe(&url, None).await {
+        Err(err) if err.is_unauthorized() => {
+            if let Some(tok) = ride_kernel::auth::stored_token(paths.root(), &url)
+                && Client::probe(&url, Some(&tok)).await.is_ok()
+            {
+                let client = Client::with_token(url.clone(), tok);
+                let _ = client.sync_bundles().await;
+                return DaemonJobResult::Connected {
+                    url,
+                    result: Ok(Some(client)),
+                    need_secret: false,
+                };
+            }
+            DaemonJobResult::Connected {
+                url,
+                result: Ok(None),
+                need_secret: true,
+            }
+        }
+        Ok(()) => {
+            let client = Client::with_files(paths, url.clone());
+            let _ = client.sync_bundles().await;
+            DaemonJobResult::Connected {
+                url,
+                result: Ok(Some(client)),
+                need_secret: false,
+            }
+        }
+        Err(err) => DaemonJobResult::Connected {
+            url,
+            result: Err(err.to_string()),
+            need_secret: false,
+        },
+    }
+}
+
+pub async fn run_connect(
+    url: Option<String>,
+    token: Option<String>,
+    agent_ref: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut shutdown = ShutdownSignal::new()?;
+    let mut session = TerminalSession::enter()?;
+
+    let client = match (url, token) {
+        (Some(u), Some(t)) => Client::with_token(u, t),
+        (None, Some(t)) => Client::with_token(ride_kernel::local_url(ride_kernel::DEFAULT_PORT), t),
+        (u, None) => Client::connect(u),
+    };
+    let cache_dir = client.paths().client_blob_cache().join("cwasm");
+    let mut host = TuiAppHost::new(
+        client,
+        Arc::new(crate::platform::SystemClipboard),
+        cache_dir,
+        SandboxLimits::default(),
+    )
+    .map_err(std::io::Error::other)?;
+
+    if let Some(agent) = agent_ref
+        && let Ok(mut topics) = host.services.topics.lock()
+        && let Ok(json) = serde_json::to_string(agent)
+    {
+        topics.set("ride-std.active-agent".to_string(), json);
+    }
+
+    let mut inputs = Box::pin(crossterm_inputs());
+    let mut burst = PasteBurst::default();
+    let mut tick = tokio::time::interval(Duration::from_millis(50));
+    let started = Instant::now();
+
+    loop {
+        let (w, h) = crossterm::terminal::size().unwrap_or((80, 24));
+        let area = Rect::new(0, 0, w, h);
+        host.drain_async(area).await;
+        host.prepare_frame(area).await;
+        session.draw(|frame| host.draw(frame))?;
+
+        let deadline = burst.next_deadline();
+        let quit = tokio::select! {
+            _ = shutdown.wait() => true,
+            _ = tick.tick() => {
+                if !host.is_layer1_active() && host.router.has_modules() {
+                    let rects = ShellRects::compute(area);
+                    let content_size = Size {
+                        width: rects.content.width.max(1),
+                        height: rects.content.height.max(1),
+                    };
+                    host.router.dispatch_focused_event(
+                        &host.engine,
+                        &host.services,
+                        TuiEvent::Tick(started.elapsed().as_millis() as u64),
+                        content_size,
+                    ).await;
+                }
+                false
+            }
+            _ = async {
+                match deadline {
+                    Some(dl) => tokio::time::sleep_until(tokio::time::Instant::from_std(dl)).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => process_batch(&mut host, burst.flush_due(Instant::now()), area).await,
+            maybe_in = inputs.next() => {
+                let Some(ev) = maybe_in else { break };
+                match ev {
+                    HostInput::Key(key) => {
+                        process_batch(&mut host, burst.push_key(key, Instant::now()), area).await
+                    }
+                    other => {
+                        let mut batch = burst.flush_all();
+                        batch.push(other);
+                        process_batch(&mut host, batch, area).await
+                    }
+                }
+            }
+        };
+        if quit {
+            break;
+        }
+    }
+
+    session.leave()?;
+    Ok(())
+}
+
+async fn process_batch(host: &mut TuiAppHost, batch: Vec<HostInput>, area: Rect) -> bool {
+    for ev in batch {
+        if host.handle_input(ev, area).await {
+            return true;
+        }
+    }
+    false
+}

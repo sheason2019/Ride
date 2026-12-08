@@ -158,7 +158,14 @@ impl Cli {
             Some(typed) => Self::sign_in(&typed).await?,
             None => (None, None),
         };
-        ride_ratatui::app::run_connect(url, token, args.agent.as_deref()).await
+        #[cfg(feature = "modular-tui")]
+        {
+            ride_tui::run_connect(url, token, args.agent.as_deref()).await
+        }
+        #[cfg(not(feature = "modular-tui"))]
+        {
+            ride_ratatui::app::run_connect(url, token, args.agent.as_deref()).await
+        }
     }
 
     async fn daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> {

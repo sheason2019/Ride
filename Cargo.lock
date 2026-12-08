@@ -4520,6 +4520,7 @@ dependencies = [
  "clap",
  "ride-kernel",
  "ride-ratatui",
+ "ride-tui",
  "rpassword",
  "serde_json",
  "tokio",
@@ -4783,6 +4784,29 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "ride-tui"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "crossterm",
+ "futures",
+ "ratatui",
+ "ride-client",
+ "ride-kernel",
+ "ride-tui-sdk",
+ "ride-tui-widgets",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "unicode-width",
+ "wasmtime",
+ "wasmtime-wasi",
+ "zip",
 ]
 
 [[package]]
