@@ -12,7 +12,66 @@
     radial-gradient(46% 42% at 82% 18%, var(--ride-caustic-amethyst), transparent 76%);
 }
 
-/* Native OS Vibrancy (macOS NSVisualEffectView / Windows Mica): keep root transparent so blurred wallpaper breathes through */
+/* Native OS Vibrancy (macOS NSVisualEffectView / Windows Mica): keep root transparent so blurred windows/wallpaper breathe through */
+:root[data-native-vibrancy="true"] {
+  --ride-caustic-vibrant-cobalt: rgb(37 99 235 / 0.045);
+  --ride-caustic-vibrant-amethyst: rgb(124 58 237 / 0.022);
+  --ride-caustic-vibrant-amber: rgb(217 119 6 / 0.03);
+
+  --glass-subtle-bg: rgb(250 252 255 / 0.26);
+  --glass-surface-bg: rgb(252 253 255 / 0.38);
+  --glass-elevated-bg: rgb(255 255 255 / 0.56);
+
+  --glass-pane-canvas-bg: rgb(255 255 255 / 0.03);
+  --glass-pane-cobalt-bg: rgb(232 241 255 / 0.22);
+  --glass-pane-vellum-bg: rgb(252 253 255 / 0.40);
+  --glass-pane-vellum-tint: linear-gradient(180deg, rgb(255 255 255 / 0.14), rgb(244 247 255 / 0.02));
+  --glass-pane-amber-bg: rgb(254 245 224 / 0.22);
+  --glass-pane-emerald-bg: rgb(230 250 239 / 0.20);
+  --glass-pane-amethyst-bg: rgb(244 238 255 / 0.20);
+  --glass-pane-rose-bg: rgb(255 236 240 / 0.22);
+}
+
+:root[data-native-vibrancy="true"].dark,
+:root[data-native-vibrancy="true"][data-theme="dark"] {
+  --ride-caustic-vibrant-cobalt: rgb(59 130 246 / 0.055);
+  --ride-caustic-vibrant-amethyst: rgb(139 92 246 / 0.03);
+  --ride-caustic-vibrant-amber: rgb(245 158 11 / 0.035);
+
+  --glass-subtle-bg: rgb(17 21 34 / 0.22);
+  --glass-surface-bg: rgb(20 25 39 / 0.30);
+  --glass-elevated-bg: rgb(18 23 36 / 0.54);
+
+  --glass-pane-canvas-bg: rgb(10 14 24 / 0.03);
+  --glass-pane-cobalt-bg: rgb(18 32 58 / 0.18);
+  --glass-pane-vellum-bg: rgb(18 22 34 / 0.28);
+  --glass-pane-amber-bg: rgb(46 31 12 / 0.20);
+  --glass-pane-emerald-bg: rgb(12 40 29 / 0.20);
+  --glass-pane-amethyst-bg: rgb(32 22 54 / 0.20);
+  --glass-pane-rose-bg: rgb(52 16 26 / 0.22);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-native-vibrancy="true"][data-theme="system"],
+  :root[data-native-vibrancy="true"]:not([data-theme]) {
+    --ride-caustic-vibrant-cobalt: rgb(59 130 246 / 0.055);
+    --ride-caustic-vibrant-amethyst: rgb(139 92 246 / 0.03);
+    --ride-caustic-vibrant-amber: rgb(245 158 11 / 0.035);
+
+    --glass-subtle-bg: rgb(17 21 34 / 0.22);
+    --glass-surface-bg: rgb(20 25 39 / 0.30);
+    --glass-elevated-bg: rgb(18 23 36 / 0.54);
+
+    --glass-pane-canvas-bg: rgb(10 14 24 / 0.03);
+    --glass-pane-cobalt-bg: rgb(18 32 58 / 0.18);
+    --glass-pane-vellum-bg: rgb(18 22 34 / 0.28);
+    --glass-pane-amber-bg: rgb(46 31 12 / 0.20);
+    --glass-pane-emerald-bg: rgb(12 40 29 / 0.20);
+    --glass-pane-amethyst-bg: rgb(32 22 54 / 0.20);
+    --glass-pane-rose-bg: rgb(52 16 26 / 0.22);
+  }
+}
+
 :root[data-native-vibrancy="true"],
 :root[data-native-vibrancy="true"] body,
 :root[data-native-vibrancy="true"] #root {
@@ -22,10 +81,12 @@
 
 :root[data-native-vibrancy="true"] .ride-ambient-canvas {
   background-color: transparent;
-  background-image:
-    radial-gradient(60% 52% at 14% 10%, var(--ride-caustic-vibrant-cobalt), transparent 72%),
-    radial-gradient(52% 46% at 88% 88%, var(--ride-caustic-vibrant-amber), transparent 74%),
-    radial-gradient(44% 40% at 82% 18%, var(--ride-caustic-vibrant-amethyst), transparent 76%);
+  background-image: linear-gradient(
+    135deg,
+    var(--ride-caustic-vibrant-cobalt) 0%,
+    var(--ride-caustic-vibrant-amethyst) 48%,
+    var(--ride-caustic-vibrant-amber) 100%
+  );
 }
 
 /* Fallback for webviews without backdrop-filter support */

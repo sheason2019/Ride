@@ -22,8 +22,8 @@ pub fn platform_window_effects() -> Option<WindowEffectsConfig> {
     {
         Some(
             EffectsBuilder::new()
-                .effect(Effect::UnderWindowBackground)
-                .state(EffectState::FollowsWindowActiveState)
+                .effect(Effect::HudWindow)
+                .state(EffectState::Active)
                 .radius(14.0)
                 .build(),
         )
@@ -71,9 +71,9 @@ mod tests {
 
         #[cfg(target_os = "macos")]
         {
-            let cfg = effects.expect("macOS should configure UnderWindowBackground vibrancy");
-            assert_eq!(cfg.effects, vec![Effect::UnderWindowBackground]);
-            assert_eq!(cfg.state, Some(EffectState::FollowsWindowActiveState));
+            let cfg = effects.expect("macOS should configure HudWindow vibrancy");
+            assert_eq!(cfg.effects, vec![Effect::HudWindow]);
+            assert_eq!(cfg.state, Some(EffectState::Active));
             assert_eq!(cfg.radius, Some(14.0));
             assert!(native_vibrancy_supported());
         }

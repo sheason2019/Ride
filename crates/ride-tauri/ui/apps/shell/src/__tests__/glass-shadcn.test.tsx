@@ -166,6 +166,9 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(glassCss).toContain('.ride-ambient-canvas');
     expect(glassCss).toContain(':root[data-native-vibrancy="true"]');
     expect(glassCss).toContain('background: transparent !important;');
+    expect(glassCss).toContain(':root[data-native-vibrancy="true"] .ride-ambient-canvas');
+    expect(glassCss).toContain('linear-gradient(');
+    expect(glassCss).toContain('--glass-pane-vellum-bg: rgb(18 22 34 / 0.28);');
     expect(glassCss).toContain('@supports not ((backdrop-filter: blur(1px))');
     expect(glassCss).toContain('prefers-reduced-transparency: reduce');
     expect(glassCss).toContain('.glass-pane-vellum');

@@ -21,10 +21,14 @@ export function applyThemeAttribute(
   if (typeof document !== 'undefined') {
     document.documentElement.setAttribute('data-theme', pref);
     document.documentElement.classList.toggle('dark', resolved === 'dark');
-    if (
+    const hasNativeVibrancy =
       typeof window !== 'undefined' &&
-      (window as { __RIDE_NATIVE_VIBRANCY__?: boolean }).__RIDE_NATIVE_VIBRANCY__ === true
-    ) {
+      ((window as { __RIDE_NATIVE_VIBRANCY__?: boolean }).__RIDE_NATIVE_VIBRANCY__ === true ||
+        (isTauriEnvironment() &&
+          typeof navigator !== 'undefined' &&
+          !/android|iphone|ipad|ipod/i.test(navigator.userAgent) &&
+          /mac|windows/i.test(navigator.userAgent)));
+    if (hasNativeVibrancy) {
       document.documentElement.dataset.nativeVibrancy = 'true';
     }
   }

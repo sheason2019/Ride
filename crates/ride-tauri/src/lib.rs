@@ -36,7 +36,7 @@ fn start_linux_media_proxy(app_handle: tauri::AppHandle) {
 fn apply_platform_init_script<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        builder.append_invoke_initialization_script("window.__RIDE_NATIVE_VIBRANCY__ = true;")
+        builder.append_invoke_initialization_script(";window.__RIDE_NATIVE_VIBRANCY__ = true;")
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
