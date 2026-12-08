@@ -451,28 +451,22 @@ export function ChatScreen({
       )}
 
       {/* Floating Glass Chat Header */}
-      <div data-tauri-drag-region className="px-4 pt-2 pb-1 shrink-0">
+      <div className="px-4 pt-2 pb-1 shrink-0">
         <div
-          data-tauri-drag-region
           data-testid="chat-header"
           className="glass-pane-vellum mx-auto flex w-full max-w-[760px] flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2"
         >
-          <div
-            data-tauri-drag-region
-            className="flex min-w-0 items-center gap-2 select-none"
-          >
+          <div className="flex min-w-0 items-center gap-2">
             <span
               data-testid="chat-header-title"
-              className="pointer-events-none truncate text-sm font-semibold text-foreground"
+              className="truncate text-sm font-semibold text-foreground"
             >
               {selectedAgent ? selectedAgent.name : t('newAgent')}
             </span>
             {selectedAgent?.context_label && (
-              <Badge variant="glass" className="pointer-events-none">
-                {selectedAgent.context_label}
-              </Badge>
+              <Badge variant="glass">{selectedAgent.context_label}</Badge>
             )}
-            {liveState.busy && <ProgressRing size={15} className="pointer-events-none" />}
+            {liveState.busy && <ProgressRing size={15} />}
           </div>
 
           <div className="flex items-center gap-1.5">

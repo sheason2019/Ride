@@ -204,13 +204,12 @@ export function WorkspaceScreen({
 
   return (
     <div data-testid="workspace-screen" className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-      <div data-tauri-drag-region className="mx-auto flex w-full max-w-[960px] flex-col gap-5">
+      <div className="mx-auto flex w-full max-w-[960px] flex-col gap-5">
         <div
-          data-tauri-drag-region
           data-testid="workspace-header"
-          className="flex flex-wrap items-center justify-between gap-3 select-none"
+          className="flex flex-wrap items-center justify-between gap-3"
         >
-          <h1 className="pointer-events-none m-0 text-xl font-semibold tracking-tight text-foreground">
+          <h1 className="m-0 text-xl font-semibold tracking-tight text-foreground">
             {t('navWorkspace')}
           </h1>
           <Button

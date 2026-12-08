@@ -123,7 +123,7 @@ describe('5-breakpoint responsive navigation', () => {
 
     try {
       const onToggleSidebar = vi.fn();
-      const { rerender, unmount } = render(
+      const { container, rerender, unmount } = render(
         <ResponsiveScaffold
           breakpoint="large"
           activeNav="chat"
@@ -149,14 +149,21 @@ describe('5-breakpoint responsive navigation', () => {
         );
       });
 
-      // Both sidebar top spacer and main top drag strip are present and in-flow (not fixed inside backdrop-filter aside)
+      // ONLY the top ~38px band (sidebar top spacer + main top strip) carries data-tauri-drag-region
       const railSpacer = screen.getByTestId('macos-traffic-light-spacer');
       const mainStrip = screen.getByTestId('main-drag-region');
       const railHeader = screen.getByTestId('rail-header');
       expect(railSpacer).toHaveAttribute('data-tauri-drag-region');
+      expect(railSpacer.className).toContain('h-[38px]');
       expect(railSpacer.className).not.toContain('fixed');
       expect(mainStrip).toHaveAttribute('data-tauri-drag-region');
-      expect(railHeader).toHaveAttribute('data-tauri-drag-region');
+      expect(mainStrip.className).toContain('h-[38px]');
+      expect(container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(2);
+
+      // Lower sidebar header, navigation rail, and main body MUST NOT carry data-tauri-drag-region
+      expect(railHeader).not.toHaveAttribute('data-tauri-drag-region');
+      expect(screen.getByTestId('navigation-rail')).not.toHaveAttribute('data-tauri-drag-region');
+      expect(screen.getByTestId('body-child')).not.toHaveAttribute('data-tauri-drag-region');
 
       // Sidebar toggle and daemon button remain clickable
       const toggleBtn = screen.getByTestId('rail-toggle-btn');
@@ -233,7 +240,7 @@ describe('5-breakpoint responsive navigation', () => {
     });
 
     try {
-      const { rerender, unmount } = render(
+      const { container, rerender, unmount } = render(
         <ResponsiveScaffold
           breakpoint="large"
           activeNav="chat"
@@ -260,6 +267,8 @@ describe('5-breakpoint responsive navigation', () => {
       });
 
       expect(screen.getByTestId('desktop-titlebar')).toHaveAttribute('data-tauri-drag-region');
+      expect(container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(1);
+      expect(screen.getByTestId('rail-header')).not.toHaveAttribute('data-tauri-drag-region');
       expect(screen.getByTestId('window-minimize-btn')).toBeInTheDocument();
       expect(screen.getByTestId('window-maximize-btn')).toBeInTheDocument();
       expect(screen.getByTestId('window-close-btn')).toBeInTheDocument();

@@ -88,7 +88,7 @@ export function ResponsiveScaffold({
   const isCompact = breakpoint === 'compact';
   const canExpandRail = isExpandedClass(breakpoint);
   const railExpanded = canExpandRail && sidebarExpanded;
-  const { isDesktopTauri, isMacOverlay, isCustomChrome, windowState } = useDesktopWindowChrome();
+  const { isMacOverlay, isCustomChrome, windowState } = useDesktopWindowChrome();
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
@@ -181,15 +181,14 @@ export function ResponsiveScaffold({
 
             {/* Header */}
             <div
-              data-tauri-drag-region
               data-testid="rail-header"
               className={cn(
-                'flex h-10 shrink-0 items-center px-3 select-none',
+                'flex h-10 shrink-0 items-center px-3',
                 railExpanded ? 'justify-between' : 'justify-center',
               )}
             >
               {railExpanded && (
-                <span className="pointer-events-none flex items-center gap-2 px-1 text-base font-semibold tracking-tight text-foreground select-none">
+                <span className="flex items-center gap-2 px-1 text-base font-semibold tracking-tight text-foreground">
                   <img
                     src="/ride-mark.png"
                     alt=""
@@ -402,14 +401,14 @@ export function ResponsiveScaffold({
           {isCompact && (
             <header
               data-testid="compact-header"
-              data-tauri-drag-region={isDesktopTauri ? '' : undefined}
+              data-tauri-drag-region={isMacOverlay && !windowState.fullscreen ? '' : undefined}
               className={cn(
-                'glass-pane-cobalt flex h-12 shrink-0 items-center justify-between border-x-0 border-t-0 px-3 select-none',
-                isMacOverlay && !windowState.fullscreen && 'pl-20',
+                'glass-pane-cobalt flex h-12 shrink-0 items-center justify-between border-x-0 border-t-0 px-3',
+                isMacOverlay && !windowState.fullscreen && 'pl-20 select-none',
               )}
             >
               <div
-                data-tauri-drag-region={isDesktopTauri ? '' : undefined}
+                data-tauri-drag-region={isMacOverlay && !windowState.fullscreen ? '' : undefined}
                 className="flex items-center gap-2"
               >
                 <IconButton
@@ -419,7 +418,12 @@ export function ResponsiveScaffold({
                 >
                   <Menu size={18} />
                 </IconButton>
-                <span className="pointer-events-none flex items-center gap-1.5 text-base font-semibold tracking-tight select-none">
+                <span
+                  className={cn(
+                    'flex items-center gap-1.5 text-base font-semibold tracking-tight',
+                    isMacOverlay && !windowState.fullscreen && 'pointer-events-none select-none',
+                  )}
+                >
                   <img
                     src="/ride-mark.png"
                     alt=""
