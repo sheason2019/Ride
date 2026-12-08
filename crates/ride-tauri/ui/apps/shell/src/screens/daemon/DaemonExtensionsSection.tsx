@@ -18,19 +18,41 @@ import {
 } from '../../modules/settings/useBundleManager';
 import { StatusMosaicPane } from './StatusMosaicPane';
 
-export function isRideStdBundle(bundle: BundleView): boolean {
-  return bundle.name === 'ride-std' || bundle.modules.includes('ride-std-client');
-}
+const INCOMPATIBLE_PATTERN = /abi|mismatch|version|incompatib|protocol/i;
 
-export function isRideStdIncompatibleError(
+export function findIncompatibleBundleNames(
+  bundles: BundleView[],
   ready: boolean,
   bundleSync: BundleSyncState,
-): boolean {
-  return (
-    ready &&
-    bundleSync.phase === 'error' &&
-    /abi|mismatch|version|client|incompatib/i.test(bundleSync.message)
-  );
+): Set<string> {
+  const incompatible = new Set<string>();
+  for (const bundle of bundles) {
+    if (bundle.last_error && INCOMPATIBLE_PATTERN.test(bundle.last_error)) {
+      incompatible.add(bundle.name);
+    }
+  }
+  if (!ready || bundleSync.phase !== 'error' || !INCOMPATIBLE_PATTERN.test(bundleSync.message)) {
+    return incompatible;
+  }
+  const msg = bundleSync.message.toLowerCase();
+  let matchedByName = false;
+  for (const bundle of bundles) {
+    if (
+      msg.includes(bundle.name.toLowerCase()) ||
+      bundle.modules.some((m) => msg.includes(m.toLowerCase()))
+    ) {
+      incompatible.add(bundle.name);
+      matchedByName = true;
+    }
+  }
+  if (!matchedByName) {
+    for (const bundle of bundles) {
+      if (bundle.enabled && bundle.modules.length > 0) {
+        incompatible.add(bundle.name);
+      }
+    }
+  }
+  return incompatible;
 }
 
 export function DaemonExtensionsSection({
@@ -65,6 +87,7 @@ export function DaemonExtensionsSection({
   const [incompatibleDetailsOpen, setIncompatibleDetailsOpen] = useState(false);
 
   const syncErrorMessage = bundleSync.phase === 'error' ? bundleSync.message : '';
+  const incompatibleBundles = findIncompatibleBundleNames(bundles, ready, bundleSync);
 
   useEffect(() => {
     setIncompatibleDetailsOpen(false);
@@ -168,8 +191,7 @@ export function DaemonExtensionsSection({
               {bundles.map((bundle) => {
                 const isExpanded = Boolean(expandedBundles[bundle.name]);
                 const isBusy = manager.busyName === bundle.name;
-                const isIncompatible =
-                  isRideStdBundle(bundle) && isRideStdIncompatibleError(ready, bundleSync);
+                const isIncompatible = incompatibleBundles.has(bundle.name);
                 const dotColor =
                   isIncompatible || bundle.pending.length > 0 || bundle.last_error
                     ? 'bg-amber-500'
@@ -353,10 +375,10 @@ export function DaemonExtensionsSection({
                           <StatusMosaicPane
                             tone="amber"
                             testId={`bundle-incompatible-banner-${bundle.name}`}
-                            title={t('daemonIncompatibleEngineTitle')}
+                            title={t('bundleIncompatibleTitle', { name: bundle.name })}
                             detailsOpen={incompatibleDetailsOpen}
                             detailTestId="daemon-sync-detail"
-                            detailContent={syncErrorMessage}
+                            detailContent={bundle.last_error || syncErrorMessage}
                             actions={
                               <>
                                 <Button
@@ -386,7 +408,7 @@ export function DaemonExtensionsSection({
                                     className="h-7 rounded-lg px-2.5 text-xs"
                                     onClick={() => void manager.handleUpgrade(bundle)}
                                   >
-                                    {t('daemonUpgradeEngine')}
+                                    {t('bundleUpgradeNamed', { name: bundle.name })}
                                   </Button>
                                 )}
                               </>

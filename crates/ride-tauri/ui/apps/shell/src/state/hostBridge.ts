@@ -85,6 +85,24 @@ export interface HostBridge {
     query?: Record<string, string>,
     body?: unknown,
   ): Promise<ExtHttpReply<Res>>;
+  moduleExtHttp?<Res = unknown>(
+    callerBundle: string,
+    callerModule: string,
+    targetBundle: string,
+    targetModule: string,
+    method: string,
+    path: string,
+    query?: Record<string, string>,
+    body?: unknown,
+  ): Promise<ExtHttpReply<Res>>;
+  moduleRpc?<Res = unknown>(
+    callerBundle: string,
+    callerModule: string,
+    targetBundle: string,
+    targetModule: string,
+    request: unknown,
+    channel?: string | null,
+  ): Promise<Res>;
 }
 
 const DEFAULT_PREFS: PrefsSnapshot = {
@@ -275,6 +293,12 @@ export function createBrowserFallbackBridge(): HostBridge {
     async extHttp() {
       return { status: 404, headers: {}, body: {} as never };
     },
+    async moduleExtHttp() {
+      return { status: 404, headers: {}, body: {} as never };
+    },
+    async moduleRpc() {
+      return null as never;
+    },
   };
 }
 
@@ -351,6 +375,28 @@ export function createTauriBridge(): HostBridge {
     },
     extHttp: (module, method, path, query, body) =>
       hostApi.extHttp(module, method, path, query, body),
+    moduleExtHttp: (
+      callerBundle,
+      callerModule,
+      targetBundle,
+      targetModule,
+      method,
+      path,
+      query,
+      body,
+    ) =>
+      hostApi.moduleExtHttp(
+        callerBundle,
+        callerModule,
+        targetBundle,
+        targetModule,
+        method,
+        path,
+        query,
+        body,
+      ),
+    moduleRpc: (callerBundle, callerModule, targetBundle, targetModule, request, channel) =>
+      hostApi.moduleRpc(callerBundle, callerModule, targetBundle, targetModule, request, channel),
   };
 }
 

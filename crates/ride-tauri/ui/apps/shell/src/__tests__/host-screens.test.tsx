@@ -24,10 +24,12 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
     prefsSave: vi.fn().mockResolvedValue(undefined),
     bootStart: vi.fn().mockResolvedValue({
       ready: true,
+      connection_ready: false,
       engine_ready: false,
+      ui_module_count: 0,
       url: 'http://127.0.0.1:17433',
       selected: null,
-      bundle_sync: { phase: 'ready', has_engine: false, module_count: 0 },
+      bundle_sync: { phase: 'connecting' },
     }),
     daemonSwitch: vi.fn().mockResolvedValue({
       ready: true,
@@ -104,10 +106,20 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     };
     const bridge = makeBridge({
       prefsLoad: vi.fn().mockImplementation(async () => prefs),
+      bootStart: vi.fn().mockResolvedValue({
+        ready: true,
+        connection_ready: true,
+        engine_ready: false,
+        ui_module_count: 0,
+        url: 'http://127.0.0.1:17433',
+        selected: null,
+        bundle_sync: { phase: 'ready', has_engine: false, module_count: 0 },
+      }),
       daemonSwitch: vi.fn().mockImplementation(async (targetUrl: string) => {
         prefs.current = targetUrl;
         return {
           ready: true,
+          connection_ready: true,
           engine_ready: true,
           url: targetUrl || 'http://127.0.0.1:17433',
           selected: null,
@@ -118,7 +130,13 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     render(<App bridge={bridge} />);
 
-    // Default entry is View 1: centered Daemon list (NO split sidebar, NO workspace scaffold)
+    // Connected Daemon with 0 extensions enters Tier-2 EmptyWorkspaceScreen, then Switch Daemon opens View 1 centered Daemon list
+    await waitFor(() => {
+      expect(screen.getByTestId('empty-workspace-screen')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('empty-workspace-daemon-btn'));
+
+    // View 1: centered Daemon list (NO split sidebar, NO workspace scaffold)
     await waitFor(() => {
       expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
       expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
@@ -209,7 +227,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     // Close settings popover
     await user.keyboard('{Escape}');
 
-    // Clicking local daemon (connected, ride-std missing) transitions cleanly into View 2 without Daemon-level warning pane
+    // Clicking local daemon (connected, no bundles yet) transitions cleanly into View 2 without Daemon-level warning pane
     await user.click(screen.getByTestId('daemon-item-__local__'));
     await waitFor(() => {
       expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
@@ -223,6 +241,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(screen.getByTestId('daemon-header')).not.toHaveTextContent('Setup needed');
     expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
     expect(screen.queryByTestId('daemon-connect-btn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeInTheDocument();
     expect(screen.queryByTestId('daemon-list-view')).not.toBeInTheDocument();
     expect(screen.queryByTestId('daemon-install-bar')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
@@ -535,6 +554,15 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     act(() => {
       eventCb!({ type: 'engine_ready', data: false });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('empty-workspace-screen')).toBeInTheDocument();
+      expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
+    });
+
+    act(() => {
+      eventCb!({ type: 'connection_state', data: { phase: 'disconnected' } });
     });
     await waitFor(() => {
       expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();

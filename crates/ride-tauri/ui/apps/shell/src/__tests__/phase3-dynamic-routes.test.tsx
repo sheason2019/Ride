@@ -1,0 +1,385 @@
+import { describe, expect, it, vi } from 'vitest';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import '../i18n';
+import i18n from '../i18n';
+import { App } from '../App';
+import type { HostBridge } from '../state/hostBridge';
+import type {
+  BundleView,
+  HostEventFrame,
+  PrefsSnapshot,
+  RideModuleSdk,
+  SyncedUiModule,
+} from '@ride/sdk';
+
+function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
+  const prefs: PrefsSnapshot = {
+    sidebar: 'shown',
+    sidebar_mode: '',
+    theme: 'light',
+    locale: 'en',
+    daemons: [],
+    current: '',
+    token: '',
+  };
+  return {
+    prefsLoad: vi.fn().mockResolvedValue(prefs),
+    prefsSave: vi.fn().mockResolvedValue(undefined),
+    bootStart: vi.fn().mockResolvedValue({
+      ready: true,
+      connection_ready: true,
+      engine_ready: false,
+      ui_module_count: 0,
+      url: 'http://127.0.0.1:17433',
+      selected: null,
+      bundle_sync: { phase: 'ready', has_engine: false, module_count: 0, ui_module_count: 0 },
+    }),
+    daemonSwitch: vi.fn().mockResolvedValue({
+      ready: true,
+      connection_ready: true,
+      engine_ready: false,
+      ui_module_count: 0,
+      url: 'http://127.0.0.1:17433',
+      selected: null,
+      bundle_sync: { phase: 'ready', has_engine: false, module_count: 0, ui_module_count: 0 },
+    }),
+    daemonForget: vi.fn().mockResolvedValue([]),
+    bundleInstallUrl: vi.fn().mockResolvedValue({
+      name: 'custom-notes',
+      version: '0.1.0',
+      enabled: true,
+      pending: [],
+    }),
+    bundleInstallBytes: vi.fn().mockResolvedValue({
+      name: 'custom-notes',
+      version: '0.1.0',
+      enabled: true,
+      pending: [],
+    }),
+    bundleUpgrade: vi.fn().mockResolvedValue({
+      name: 'custom-notes',
+      version: '0.2.0',
+      enabled: true,
+      pending: [],
+    }),
+    bundleSetEnabled: vi.fn().mockResolvedValue({
+      name: 'custom-notes',
+      version: '0.1.0',
+      enabled: true,
+      pending: [],
+    }),
+    bundleRemove: vi.fn().mockResolvedValue({}),
+    bundlesList: vi.fn().mockResolvedValue([]),
+    uiModulesList: vi.fn().mockResolvedValue([]),
+    syncBundles: vi.fn().mockResolvedValue(false),
+    subscribeHostEvents: vi.fn().mockResolvedValue(undefined),
+    pickBundleZip: vi.fn().mockResolvedValue(null),
+    extHttp: vi.fn().mockResolvedValue({ status: 404, headers: {}, body: null }),
+    moduleExtHttp: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: { ok: true } }),
+    moduleRpc: vi.fn().mockResolvedValue({ ok: true }),
+    ...overrides,
+  };
+}
+
+describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
+  it('enters Tier 2 EmptyWorkspaceScreen with zero hardcoded chat/workspace/models tabs when connected with 0 extensions', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const bridge = makeBridge();
+
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('empty-workspace-screen')).toBeInTheDocument();
+    });
+
+    const rail = screen.getByTestId('navigation-rail');
+    expect(rail).not.toHaveTextContent('Chat');
+    expect(rail).not.toHaveTextContent('Workspace');
+    expect(rail).not.toHaveTextContent('New agent');
+    expect(rail).toHaveTextContent('Settings');
+
+    // EmptyWorkspaceScreen uses borderless stained-glass card without inset specular glints
+    const emptyCard = screen.getByTestId('empty-workspace-screen').firstElementChild as HTMLElement;
+    expect(emptyCard.className).toContain('glass-pane-card');
+    expect(emptyCard.className).not.toContain('inset_0_1px_0');
+
+    // Command palette omits chat/workspace/new-agent when no legacy engine is active
+    await user.keyboard('{Control>}k{/Control}');
+    await waitFor(() => {
+      expect(screen.getByTestId('command-palette')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('command-item-nav:chat')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('command-item-nav:workspace')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('command-item-action:new-chat')).not.toBeInTheDocument();
+    expect(screen.getByTestId('command-item-nav:settings')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+
+    // Manage Bundles action opens Settings directly to Bundles without Models tab
+    await user.click(screen.getByTestId('empty-workspace-bundles-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('settings-bundles-tab')).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('radio', { name: 'Models' })).not.toBeInTheDocument();
+  });
+
+  it('dynamically orders Sidebar & SettingsTab routes, resolves title_i18n, elects is_default, handles route collisions, and remembers navigation', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    let eventCb: ((frame: HostEventFrame) => void) | null = null;
+    const mountedLog: Array<{ url: string; subPath?: string }> = [];
+    let latestSdk: RideModuleSdk | null = null;
+
+    const uiModules: SyncedUiModule[] = [
+      {
+        bundle: 'alpha-bundle',
+        version: '0.1.0',
+        module: 'shared-name',
+        ui: {
+          trust: 'trusted',
+          mode: 'esm',
+          assets: 'ui',
+          entry: 'ui/entry.js',
+          capabilities: ['navigation'],
+          routes: [
+            {
+              path: '/index',
+              title: 'Alpha Main',
+              title_i18n: { zh: '阿尔法主页', en: 'Alpha Main' },
+              placement: 'sidebar',
+              icon: 'folder',
+              order: 30,
+              is_default: false,
+            },
+            {
+              path: '/prefs',
+              title: 'Alpha Prefs',
+              title_i18n: { zh: '阿尔法设置', en: 'Alpha Prefs' },
+              placement: 'settings_tab',
+              order: 20,
+            },
+          ],
+        },
+        ui_sha256: 'sha-alpha',
+        cache_dir: null,
+      },
+      {
+        bundle: 'beta-bundle',
+        version: '0.1.0',
+        module: 'shared-name',
+        ui: {
+          trust: 'trusted',
+          mode: 'esm',
+          assets: 'ui',
+          entry: 'ui/entry.js',
+          capabilities: ['navigation'],
+          routes: [
+            {
+              path: '/index',
+              title: 'Beta Default',
+              title_i18n: { zh: '贝塔默认页', en: 'Beta Default' },
+              placement: 'sidebar',
+              icon: 'notes',
+              order: 50,
+              is_default: true,
+            },
+            {
+              path: '/secondary',
+              title: 'Beta Second',
+              title_i18n: { zh: '贝塔次页', en: 'Beta Second' },
+              placement: 'sidebar',
+              icon: 'terminal',
+              order: 10,
+              is_default: false,
+            },
+          ],
+        },
+        ui_sha256: 'sha-beta',
+        cache_dir: null,
+      },
+    ];
+
+    const bridge = makeBridge({
+      prefsLoad: vi.fn().mockResolvedValue({
+        sidebar: 'shown',
+        sidebar_mode: '',
+        theme: 'light',
+        locale: 'zh',
+        daemons: [],
+        current: '',
+        token: '',
+      }),
+      uiModulesList: vi.fn().mockResolvedValue(uiModules),
+      subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
+        eventCb = cb;
+      }),
+    });
+
+    const loadL1Module = vi.fn().mockImplementation(async (url: string) => ({
+      mount: (container: HTMLElement, sdk: RideModuleSdk) => {
+        latestSdk = sdk;
+        const subPath = sdk.navigation.getSubPath();
+        mountedLog.push({ url, subPath });
+        container.textContent = `Mounted ${url} @ ${subPath ?? '/'}`;
+        return () => {
+          container.textContent = '';
+        };
+      },
+    }));
+
+    render(<App bridge={bridge} loadL1Module={loadL1Module} />);
+
+    // Default election picks beta-bundle's is_default:true route (/index) even though /secondary has smaller order (10)
+    await waitFor(() => {
+      expect(screen.getByTestId('l1-module-root-shared-name')).toHaveTextContent(
+        'Mounted ride-mod://beta-bundle/shared-name/entry.js @ /index',
+      );
+    });
+
+    // Sidebar ordering by (order, bundle, module, path):
+    // 1. Beta Second (order 10), 2. Alpha Main (order 30), 3. Beta Default (order 50), 4. Settings
+    const rail = screen.getByTestId('navigation-rail');
+    const navButtons = within(rail)
+      .getAllByRole('button')
+      .filter((btn) =>
+        ['贝塔次页', '阿尔法主页', '贝塔默认页', '设置'].includes(btn.textContent ?? ''),
+      );
+    expect(navButtons.map((b) => b.textContent)).toEqual([
+      '贝塔次页',
+      '阿尔法主页',
+      '贝塔默认页',
+      '设置',
+    ]);
+    expect(rail).not.toHaveTextContent('对话');
+    expect(rail).not.toHaveTextContent('工作区');
+
+    // Navigate to Alpha Main via /m/<bundle>/<module><route.path> SDK navigation (no collision with Beta's /index!)
+    await act(async () => {
+      await latestSdk!.navigation.navigateApp('/m/alpha-bundle/shared-name/index');
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('l1-module-root-shared-name')).toHaveTextContent(
+        'Mounted ride-mod://alpha-bundle/shared-name/entry.js @ /index',
+      );
+    });
+
+    // CommandPalette includes dynamic sidebar & settings_tab items
+    await user.keyboard('{Control>}k{/Control}');
+    await waitFor(() => {
+      expect(screen.getByTestId('command-palette')).toBeInTheDocument();
+    });
+    expect(
+      screen.getByTestId('command-item-mod:alpha-bundle/shared-name:/index'),
+    ).toHaveTextContent('阿尔法主页');
+    expect(
+      screen.getByTestId('command-item-ext:alpha-bundle/shared-name:/prefs'),
+    ).toHaveTextContent('阿尔法设置');
+
+    // Selecting dynamic settings_tab item opens Settings straight to that extension tab
+    await user.click(screen.getByTestId('command-item-ext:alpha-bundle/shared-name:/prefs'));
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('l1-module-root-shared-name')).toHaveTextContent(
+        'Mounted ride-mod://alpha-bundle/shared-name/entry.js @ /prefs',
+      );
+    });
+
+    // Navigate back to Alpha Main so it's the remembered route, then update uiModules keeping alpha-bundle enabled
+    await user.click(within(rail).getByRole('button', { name: '阿尔法主页' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('l1-module-root-shared-name')).toHaveTextContent(
+        'Mounted ride-mod://alpha-bundle/shared-name/entry.js @ /index',
+      );
+    });
+
+    // Re-sync uiModules keeping alpha-bundle enabled -> remembered route stays on Alpha Main instead of jumping to Beta Default
+    act(() => {
+      eventCb!({ type: 'ui_modules', data: [...uiModules] });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('l1-module-root-shared-name')).toHaveTextContent(
+        'Mounted ride-mod://alpha-bundle/shared-name/entry.js @ /index',
+      );
+    });
+
+    // Disabling alpha-bundle falls back deterministically to Beta Default (is_default: true)
+    act(() => {
+      eventCb!({ type: 'ui_modules', data: [uiModules[1]] });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('l1-module-root-shared-name')).toHaveTextContent(
+        'Mounted ride-mod://beta-bundle/shared-name/entry.js @ /index',
+      );
+    });
+
+    // Disabling all modules falls back to EmptyWorkspaceScreen
+    act(() => {
+      eventCb!({ type: 'ui_modules', data: [] });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('empty-workspace-screen')).toBeInTheDocument();
+    });
+  });
+
+  it('renders fused amber mosaic card generically for any incompatible non-ride-std extension', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const bundles: BundleView[] = [
+      {
+        name: 'custom-notes',
+        version: '0.1.0',
+        enabled: true,
+        declared: [],
+        approved: [],
+        pending: [],
+        modules: ['notes-ui'],
+        essential: false,
+        order: 1,
+        source: 'github:acme/custom-notes',
+        installed_at: '2026-12-08T00:00:00Z',
+        last_error: 'ABI mismatch: notes-ui targets 0.2.0',
+      },
+    ];
+    const bridge = makeBridge({
+      bootStart: vi.fn().mockResolvedValue({
+        ready: true,
+        connection_ready: false,
+        engine_ready: false,
+        url: 'http://127.0.0.1:17433',
+        selected: null,
+        bundle_sync: {
+          phase: 'error',
+          message: 'custom-notes ABI mismatch: host expects 0.1.0',
+        },
+      }),
+      bundlesList: vi.fn().mockResolvedValue(bundles),
+      bundleUpgrade: vi.fn().mockResolvedValue({
+        name: 'custom-notes',
+        version: '0.2.0',
+        enabled: true,
+        pending: [],
+      }),
+    });
+
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('daemon-item-__local__')).toHaveTextContent('Update needed');
+
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('bundle-incompatible-banner-custom-notes')).toHaveTextContent(
+        'custom-notes on this daemon needs an update',
+      );
+    });
+    const banner = screen.getByTestId('bundle-incompatible-banner-custom-notes');
+    expect(banner.className).toContain('glass-mosaic-amber');
+    expect(screen.getByTestId('daemon-upgrade-engine-btn')).toHaveTextContent(
+      'Upgrade custom-notes',
+    );
+  });
+});

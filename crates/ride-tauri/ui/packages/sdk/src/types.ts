@@ -25,11 +25,25 @@ export interface PrefsSnapshot {
 
 export interface BootStatus {
   ready: boolean;
+  connection_ready?: boolean;
   engine_ready: boolean;
+  ui_module_count?: number;
   url: string;
   selected: string | null;
   bundle_sync: BundleSyncState;
 }
+
+export type ConnectionState =
+  | { phase: 'disconnected' }
+  | { phase: 'connecting' }
+  | { phase: 'syncing' }
+  | {
+      phase: 'connected';
+      module_count: number;
+      client_module_count: number;
+      ui_module_count: number;
+    }
+  | { phase: 'error'; message: string };
 
 export interface MediaProxyInfo {
   base_url: string;
@@ -63,8 +77,9 @@ export type BundleSyncState =
     }
   | {
       phase: 'ready';
-      has_engine: boolean;
+      has_engine?: boolean;
       module_count: number;
+      ui_module_count?: number;
     }
   | {
       phase: 'error';
@@ -96,13 +111,30 @@ export interface BundleReport {
 
 export type ModuleUiTrust = 'trusted' | 'sandboxed';
 export type ModuleUiMode = 'esm' | 'iframe';
-export type ModuleUiPlacement = 'sidebar' | 'agent_action' | 'settings_tab' | 'hidden';
+export type ModuleUiPlacement =
+  | 'sidebar'
+  | 'agent_action'
+  | 'settings_tab'
+  | 'slot'
+  | 'hidden';
 
 export interface ModuleUiRoute {
   path: string;
   title: string;
+  title_i18n?: Record<string, string> | null;
   placement: ModuleUiPlacement;
   icon?: string | null;
+  order?: number;
+  is_default?: boolean;
+}
+
+export interface ModuleUiSlot {
+  slot_id: string;
+  title: string;
+  title_i18n?: Record<string, string> | null;
+  icon?: string | null;
+  route: string;
+  order?: number;
 }
 
 export interface ModuleUiManifest {
@@ -111,6 +143,8 @@ export interface ModuleUiManifest {
   assets: string;
   entry: string;
   routes: ModuleUiRoute[];
+  slots?: ModuleUiSlot[];
+  shared_context_topics?: string[];
   capabilities: string[];
   dev_url?: string | null;
 }
@@ -263,6 +297,7 @@ export type HostEventFrame =
   | { type: 'commands'; data: SlashCommand[] }
   | { type: 'bundles'; data: BundleView[] | null }
   | { type: 'bundle_sync'; data: BundleSyncState }
+  | { type: 'connection_state'; data: ConnectionState }
   | { type: 'ui_modules'; data: SyncedUiModule[] }
   | { type: 'engine_ready'; data: boolean }
   | { type: 'conversation_step'; step: ConversationMove; live: LiveState }
@@ -296,6 +331,7 @@ export type PlatformName = 'macos' | 'windows' | 'linux' | 'ios' | 'android';
 export interface RideModuleSdk {
   ext: {
     http<Res = unknown>(opts: {
+      bundle?: string;
       module?: string;
       method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
       path: string;

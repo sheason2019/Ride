@@ -231,6 +231,42 @@ export const hostApi = {
     query: Record<string, string> = {},
     body?: unknown,
   ) => invoke<ExtHttpReply<Res>>('ext_http', { module, method, path, query, body }),
+  moduleExtHttp: <Res = unknown>(
+    callerBundle: string,
+    callerModule: string,
+    targetBundle: string,
+    targetModule: string,
+    method: string,
+    path: string,
+    query: Record<string, string> = {},
+    body?: unknown,
+  ) =>
+    invoke<ExtHttpReply<Res>>('module_ext_http', {
+      callerBundle,
+      callerModule,
+      targetBundle,
+      targetModule,
+      method,
+      path,
+      query,
+      body,
+    }),
+  moduleRpc: <Res = unknown>(
+    callerBundle: string,
+    callerModule: string,
+    targetBundle: string,
+    targetModule: string,
+    request: unknown,
+    channel?: string | null,
+  ) =>
+    invoke<Res>('module_rpc', {
+      callerBundle,
+      callerModule,
+      targetBundle,
+      targetModule,
+      channel: channel ?? null,
+      request,
+    }),
 
   uploadMediaBytes: (scope: string, bytes: Uint8Array) =>
     invoke<string>('upload_media_bytes', { scope, bytes: Array.from(bytes) }),
@@ -264,8 +300,19 @@ export function createHostModuleSdk(opts: {
   moduleId: string;
   bundleId?: string;
   capabilities?: string[];
+  legacyEngineActive?: boolean;
   extHttp?: <Res = unknown>(
     module: string,
+    method: string,
+    path: string,
+    query?: Record<string, string>,
+    body?: unknown,
+  ) => Promise<ExtHttpReply<Res>>;
+  moduleExtHttp?: <Res = unknown>(
+    callerBundle: string,
+    callerModule: string,
+    targetBundle: string,
+    targetModule: string,
     method: string,
     path: string,
     query?: Record<string, string>,
@@ -286,6 +333,7 @@ export function createHostModuleSdk(opts: {
 }): RideModuleSdk {
   let subPath = '/';
   const doExtHttp = opts.extHttp ?? hostApi.extHttp;
+  const doModuleExtHttp = opts.moduleExtHttp ?? hostApi.moduleExtHttp;
   const allowed = opts.capabilities ? new Set(opts.capabilities) : null;
   const caller = { bundle: opts.bundleId, module: opts.moduleId };
   const assertCapability = (kind: string, payload?: unknown) => {
@@ -299,8 +347,30 @@ export function createHostModuleSdk(opts: {
     ext: {
       http: async (req) => {
         assertCapability('ext:http', req);
+        const rawMod = req.module?.trim() ?? '';
+        const slashIdx = rawMod.indexOf('/');
+        const parsedBundle = slashIdx > 0 ? rawMod.slice(0, slashIdx) : '';
+        const parsedModule = slashIdx > 0 ? rawMod.slice(slashIdx + 1) : rawMod;
         const targetModule =
-          !req.module || req.module === 'self' ? opts.moduleId : req.module;
+          !parsedModule || parsedModule === 'self' ? opts.moduleId : parsedModule;
+        const targetBundle = req.bundle?.trim() || parsedBundle || opts.bundleId;
+        if (
+          (opts.moduleExtHttp || !opts.extHttp) &&
+          opts.bundleId &&
+          targetBundle &&
+          (req.bundle || parsedBundle || !opts.legacyEngineActive)
+        ) {
+          return doModuleExtHttp(
+            opts.bundleId,
+            opts.moduleId,
+            targetBundle,
+            targetModule,
+            req.method,
+            req.path,
+            req.query ?? {},
+            req.body,
+          );
+        }
         return doExtHttp(targetModule, req.method, req.path, req.query ?? {}, req.body);
       },
     },

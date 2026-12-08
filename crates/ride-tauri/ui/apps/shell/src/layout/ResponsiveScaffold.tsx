@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   Bot,
+  FileText,
+  Folder,
+  Globe,
   LayoutGrid,
   Menu,
   MessageSquare,
@@ -14,6 +17,8 @@ import {
   Server,
   Settings,
   Sun,
+  Terminal,
+  User,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -33,13 +38,54 @@ import type { AgentView, SyncedUiModule } from '@ride/sdk';
 import type { ThemePreference } from '@ride/tokens';
 import { LocaleMenu, ThemeMenu } from '../components/PreferenceMenus';
 import type { LocalePreference } from '../i18n';
-import type { NavDestination } from '../state/useHostShell';
+import {
+  collectSortedModuleRoutes,
+  isLegacyRideStdActive,
+  resolveLocalizedTitle,
+  type NavDestination,
+} from '../state/moduleRoutes';
 import { isExpandedClass, type Breakpoint } from '../state/useBreakpoint';
 import {
   DesktopTitlebar,
   MacTrafficLightSpacer,
   useDesktopWindowChrome,
 } from './DesktopWindowChrome';
+
+export function renderModuleIcon(iconName?: string | null, size = 18): ReactNode {
+  switch (iconName?.trim().toLowerCase()) {
+    case 'chat':
+    case 'message':
+    case 'message-square':
+      return <MessageSquare size={size} strokeWidth={1.75} />;
+    case 'workspace':
+    case 'grid':
+    case 'layout-grid':
+      return <LayoutGrid size={size} strokeWidth={1.75} />;
+    case 'file':
+    case 'file-text':
+    case 'notes':
+      return <FileText size={size} strokeWidth={1.75} />;
+    case 'folder':
+    case 'files':
+      return <Folder size={size} strokeWidth={1.75} />;
+    case 'terminal':
+    case 'code':
+      return <Terminal size={size} strokeWidth={1.75} />;
+    case 'user':
+    case 'person':
+      return <User size={size} strokeWidth={1.75} />;
+    case 'bot':
+    case 'agent':
+      return <Bot size={size} strokeWidth={1.75} />;
+    case 'globe':
+    case 'web':
+      return <Globe size={size} strokeWidth={1.75} />;
+    case 'settings':
+      return <Settings size={size} strokeWidth={1.75} />;
+    default:
+      return <Puzzle size={size} strokeWidth={1.75} />;
+  }
+}
 
 export interface ResponsiveScaffoldProps {
   breakpoint: Breakpoint;
@@ -53,7 +99,9 @@ export interface ResponsiveScaffoldProps {
   onChangeLocale: (locale: LocalePreference) => void;
   daemonLabel: string;
   daemonReady?: boolean;
+  connectionReady?: boolean;
   engineReady?: boolean;
+  legacyBridgeActive?: boolean;
   onOpenDaemonPage: () => void;
   uiModules?: SyncedUiModule[];
   agents?: AgentView[];
@@ -75,7 +123,9 @@ export function ResponsiveScaffold({
   onChangeLocale,
   daemonLabel,
   daemonReady = true,
+  connectionReady,
   engineReady = true,
+  legacyBridgeActive,
   onOpenDaemonPage,
   uiModules = [],
   agents = [],
@@ -84,11 +134,13 @@ export function ResponsiveScaffold({
   onOpenCommandPalette,
   children,
 }: ResponsiveScaffoldProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const isCompact = breakpoint === 'compact';
   const canExpandRail = isExpandedClass(breakpoint);
   const railExpanded = canExpandRail && sidebarExpanded;
   const { isMacOverlay, isCustomChrome, windowState } = useDesktopWindowChrome();
+  const isConnected = connectionReady ?? daemonReady;
+  const showLegacyBridge = legacyBridgeActive ?? isLegacyRideStdActive(engineReady, uiModules);
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
@@ -106,21 +158,29 @@ export function ResponsiveScaffold({
 
   const sidebarModuleRoutes = useMemo(
     () =>
-      uiModules.flatMap((m) =>
-        m.ui.routes
-          .filter((r) => r.placement === 'sidebar')
-          .map((r) => ({
-            id: `mod:${m.bundle}/${m.module}` as NavDestination,
-            label: r.title,
-            icon: <Puzzle size={18} strokeWidth={1.75} />,
-          })),
-      ),
-    [uiModules],
+      collectSortedModuleRoutes(uiModules, 'sidebar').map((r) => ({
+        id: r.key as NavDestination,
+        label: resolveLocalizedTitle(r.title, r.titleI18n, i18n.language),
+        icon: renderModuleIcon(r.icon, 18),
+      })),
+    [uiModules, i18n.language],
   );
 
   const navItems: Array<{ id: NavDestination; label: string; icon: ReactNode }> = [
-    { id: 'chat', label: t('navChat'), icon: <MessageSquare size={18} strokeWidth={1.75} /> },
-    { id: 'workspace', label: t('navWorkspace'), icon: <LayoutGrid size={18} strokeWidth={1.75} /> },
+    ...(showLegacyBridge
+      ? [
+          {
+            id: 'chat' as NavDestination,
+            label: t('navChat'),
+            icon: <MessageSquare size={18} strokeWidth={1.75} />,
+          },
+          {
+            id: 'workspace' as NavDestination,
+            label: t('navWorkspace'),
+            icon: <LayoutGrid size={18} strokeWidth={1.75} />,
+          },
+        ]
+      : []),
     ...sidebarModuleRoutes,
     { id: 'settings', label: t('navSettings'), icon: <Settings size={18} strokeWidth={1.75} /> },
   ];
@@ -220,22 +280,47 @@ export function ResponsiveScaffold({
             </div>
 
             {/* Quick actions */}
-            <div className={cn('mt-2 flex flex-col gap-1.5 px-2.5 shrink-0', !railExpanded && 'items-center')}>
-              {railExpanded ? (
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    variant="glass"
-                    size="sm"
-                    className="flex-1 justify-start rounded-xl px-3"
-                    onClick={() => {
-                      void onSelectAgent?.(null);
-                      onSelectNav('chat');
-                    }}
-                  >
-                    <Plus className="size-4 text-primary" />
-                    <span className="truncate">{t('newAgent')}</span>
-                  </Button>
-                  {onOpenCommandPalette && (
+            {(showLegacyBridge || onOpenCommandPalette) && (
+              <div className={cn('mt-2 flex flex-col gap-1.5 px-2.5 shrink-0', !railExpanded && 'items-center')}>
+                {railExpanded ? (
+                  <div className="flex items-center gap-1.5">
+                    {showLegacyBridge && (
+                      <Button
+                        variant="glass"
+                        size="sm"
+                        className="flex-1 justify-start rounded-xl px-3"
+                        onClick={() => {
+                          void onSelectAgent?.(null);
+                          onSelectNav('chat');
+                        }}
+                      >
+                        <Plus className="size-4 text-primary" />
+                        <span className="truncate">{t('newAgent')}</span>
+                      </Button>
+                    )}
+                    {onOpenCommandPalette && (
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <IconButton
+                              label={t('commandPaletteTitle')}
+                              variant="glass"
+                              onClick={onOpenCommandPalette}
+                              className={cn(
+                                'h-8 rounded-xl',
+                                showLegacyBridge ? 'size-8' : 'w-full px-3',
+                              )}
+                            >
+                              <Search size={15} />
+                            </IconButton>
+                          }
+                        />
+                        <TooltipContent side="right">⌘K</TooltipContent>
+                      </Tooltip>
+                    )}
+                  </div>
+                ) : (
+                  onOpenCommandPalette && (
                     <Tooltip>
                       <TooltipTrigger
                         render={
@@ -243,36 +328,18 @@ export function ResponsiveScaffold({
                             label={t('commandPaletteTitle')}
                             variant="glass"
                             onClick={onOpenCommandPalette}
-                            className="size-8 rounded-xl"
+                            className="size-9 rounded-xl"
                           >
-                            <Search size={15} />
+                            <Search size={16} />
                           </IconButton>
                         }
                       />
                       <TooltipContent side="right">⌘K</TooltipContent>
                     </Tooltip>
-                  )}
-                </div>
-              ) : (
-                onOpenCommandPalette && (
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <IconButton
-                          label={t('commandPaletteTitle')}
-                          variant="glass"
-                          onClick={onOpenCommandPalette}
-                          className="size-9 rounded-xl"
-                        >
-                          <Search size={16} />
-                        </IconButton>
-                      }
-                    />
-                    <TooltipContent side="right">⌘K</TooltipContent>
-                  </Tooltip>
-                )
-              )}
-            </div>
+                  )
+                )}
+              </div>
+            )}
 
             {/* Primary navigation */}
             <nav className="mt-3 flex shrink-0 flex-col gap-1 px-2.5">
@@ -303,7 +370,7 @@ export function ResponsiveScaffold({
             </nav>
 
             {/* Agent / Session Tree */}
-            {railExpanded && orderedAgents.length > 0 && (
+            {showLegacyBridge && railExpanded && orderedAgents.length > 0 && (
               <div className="mt-4 flex min-h-0 flex-1 flex-col px-2.5">
                 <div className="px-2 pb-1.5 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
                   {t('agents')}
@@ -344,7 +411,9 @@ export function ResponsiveScaffold({
                 </div>
               </div>
             )}
-            {(!railExpanded || orderedAgents.length === 0) && <div className="flex-1" />}
+            {(!showLegacyBridge || !railExpanded || orderedAgents.length === 0) && (
+              <div className="flex-1" />
+            )}
 
             {/* Bottom footer: Daemon (Tier-1 jump) + compact Theme/Locale menus */}
             <div className={cn('mt-2 flex shrink-0 flex-col gap-1.5 px-2.5', !railExpanded && 'items-center')}>
@@ -367,7 +436,7 @@ export function ResponsiveScaffold({
                     'size-2 shrink-0 rounded-full',
                     !daemonReady
                       ? 'bg-muted-foreground/50'
-                      : engineReady
+                      : isConnected
                         ? 'bg-emerald-500'
                         : 'bg-amber-500',
                     !railExpanded && 'absolute right-2 bottom-2 size-1.5',
@@ -494,21 +563,24 @@ export function ResponsiveScaffold({
                 <SheetHeader>
                   <SheetTitle>Ride</SheetTitle>
                 </SheetHeader>
-                <Button
-                  variant="glass"
-                  size="sm"
-                  className="justify-start rounded-xl"
-                  onClick={() => {
-                    setMobileDrawerOpen(false);
-                    void onSelectAgent?.(null);
-                    onSelectNav('chat');
-                  }}
-                >
-                  <Plus className="size-4 text-primary" />
-                  <span>{t('newAgent')}</span>
-                </Button>
+                {showLegacyBridge && (
+                  <Button
+                    variant="glass"
+                    size="sm"
+                    className="justify-start rounded-xl"
+                    onClick={() => {
+                      setMobileDrawerOpen(false);
+                      void onSelectAgent?.(null);
+                      onSelectNav('chat');
+                    }}
+                  >
+                    <Plus className="size-4 text-primary" />
+                    <span>{t('newAgent')}</span>
+                  </Button>
+                )}
                 <div className="flex flex-1 flex-col gap-1 overflow-y-auto">
-                  {orderedAgents.map(({ agent, depth }) => (
+                  {showLegacyBridge &&
+                    orderedAgents.map(({ agent, depth }) => (
                     <button
                       key={agent.id}
                       type="button"

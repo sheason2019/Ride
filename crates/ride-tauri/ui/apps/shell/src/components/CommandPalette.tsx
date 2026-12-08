@@ -22,7 +22,12 @@ import {
 } from '@ride/ui';
 import type { AgentView, SyncedUiModule } from '@ride/sdk';
 import type { ThemePreference } from '@ride/tokens';
-import type { NavDestination } from '../state/useHostShell';
+import type { SettingsTabId } from '../modules/settings/SettingsScreen';
+import {
+  collectSortedModuleRoutes,
+  resolveLocalizedTitle,
+  type NavDestination,
+} from '../state/moduleRoutes';
 
 export interface CommandPaletteItem {
   id: string;
@@ -37,8 +42,10 @@ export interface CommandPaletteProps {
   onOpenChange: (open: boolean) => void;
   agents: AgentView[];
   uiModules: SyncedUiModule[];
+  legacyBridgeActive?: boolean;
   onSelectAgent: (agentId: string | null) => Promise<void>;
   onSelectNav: (nav: NavDestination) => void;
+  onSelectSettingsTab?: (tab: SettingsTabId) => void;
   onChangeTheme: (theme: ThemePreference) => void;
   onOpenDaemonPage: () => void;
 }
@@ -48,54 +55,81 @@ export function CommandPalette({
   onOpenChange,
   agents,
   uiModules,
+  legacyBridgeActive = true,
   onSelectAgent,
   onSelectNav,
+  onSelectSettingsTab,
   onChangeTheme,
   onOpenDaemonPage,
 }: CommandPaletteProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   const { navAndActions, agentItems, themeItems } = useMemo(() => {
+    const legacyNav: CommandPaletteItem[] = legacyBridgeActive
+      ? [
+          {
+            id: 'action:new-chat',
+            label: t('newAgent'),
+            hint: t('navChat'),
+            icon: <Plus className="size-4" />,
+            run: async () => {
+              await onSelectAgent(null);
+              onSelectNav('chat');
+            },
+          },
+          {
+            id: 'nav:chat',
+            label: t('navChat'),
+            icon: <MessageSquare className="size-4" />,
+            run: () => onSelectNav('chat'),
+          },
+          {
+            id: 'nav:workspace',
+            label: t('navWorkspace'),
+            icon: <LayoutGrid className="size-4" />,
+            run: () => onSelectNav('workspace'),
+          },
+        ]
+      : [];
+
+    const sidebarDynamicItems: CommandPaletteItem[] = collectSortedModuleRoutes(
+      uiModules,
+      'sidebar',
+    ).map((r) => ({
+      id: r.key,
+      label: resolveLocalizedTitle(r.title, r.titleI18n, i18n.language),
+      hint: r.bundle,
+      icon: <Puzzle className="size-4" />,
+      run: () => onSelectNav(r.key),
+    }));
+
+    const settingsDynamicItems: CommandPaletteItem[] = collectSortedModuleRoutes(
+      uiModules,
+      'settings_tab',
+    ).map((r) => ({
+      id: r.settingsTabKey,
+      label: resolveLocalizedTitle(r.title, r.titleI18n, i18n.language),
+      hint: `${t('navSettings')} · ${r.bundle}`,
+      icon: <Settings className="size-4" />,
+      run: () => {
+        if (onSelectSettingsTab) {
+          onSelectSettingsTab(r.settingsTabKey);
+        } else {
+          onSelectNav('settings');
+        }
+      },
+    }));
+
     const nav: CommandPaletteItem[] = [
-      {
-        id: 'action:new-chat',
-        label: t('newAgent'),
-        hint: t('navChat'),
-        icon: <Plus className="size-4" />,
-        run: async () => {
-          await onSelectAgent(null);
-          onSelectNav('chat');
-        },
-      },
-      {
-        id: 'nav:chat',
-        label: t('navChat'),
-        icon: <MessageSquare className="size-4" />,
-        run: () => onSelectNav('chat'),
-      },
-      {
-        id: 'nav:workspace',
-        label: t('navWorkspace'),
-        icon: <LayoutGrid className="size-4" />,
-        run: () => onSelectNav('workspace'),
-      },
+      ...legacyNav,
+      ...sidebarDynamicItems,
       {
         id: 'nav:settings',
         label: t('navSettings'),
         icon: <Settings className="size-4" />,
         run: () => onSelectNav('settings'),
       },
-      ...uiModules.flatMap((mod) =>
-        mod.ui.routes
-          .filter((r) => r.placement === 'sidebar')
-          .map((r) => ({
-            id: `mod:${mod.bundle}/${mod.module}`,
-            label: r.title,
-            hint: mod.bundle,
-            icon: <Puzzle className="size-4" />,
-            run: () => onSelectNav(`mod:${mod.bundle}/${mod.module}`),
-          })),
-      ),
+      ...settingsDynamicItems,
       {
         id: 'action:daemon',
         label: t('daemonPageTitle'),
@@ -104,16 +138,18 @@ export function CommandPalette({
       },
     ];
 
-    const agentList: CommandPaletteItem[] = agents.map((agent) => ({
-      id: `agent:${agent.id}`,
-      label: agent.name,
-      hint: agent.model || agent.status_label,
-      icon: <MessageSquare className="size-4" />,
-      run: async () => {
-        await onSelectAgent(agent.id);
-        onSelectNav('chat');
-      },
-    }));
+    const agentList: CommandPaletteItem[] = legacyBridgeActive
+      ? agents.map((agent) => ({
+          id: `agent:${agent.id}`,
+          label: agent.name,
+          hint: agent.model || agent.status_label,
+          icon: <MessageSquare className="size-4" />,
+          run: async () => {
+            await onSelectAgent(agent.id);
+            onSelectNav('chat');
+          },
+        }))
+      : [];
 
     const themes: CommandPaletteItem[] = [
       {
@@ -137,7 +173,18 @@ export function CommandPalette({
     ];
 
     return { navAndActions: nav, agentItems: agentList, themeItems: themes };
-  }, [agents, uiModules, onSelectAgent, onSelectNav, onChangeTheme, onOpenDaemonPage, t]);
+  }, [
+    agents,
+    uiModules,
+    legacyBridgeActive,
+    onSelectAgent,
+    onSelectNav,
+    onSelectSettingsTab,
+    onChangeTheme,
+    onOpenDaemonPage,
+    t,
+    i18n.language,
+  ]);
 
   const runItem = (item: CommandPaletteItem) => {
     onOpenChange(false);

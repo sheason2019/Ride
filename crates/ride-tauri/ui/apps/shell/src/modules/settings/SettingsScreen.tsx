@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Monitor, Moon, Server, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button, Card, Segmented } from '@ride/ui';
@@ -12,6 +12,7 @@ import type {
 } from '@ride/sdk';
 import type { LocalePreference } from '../../i18n';
 import type { HostBridge } from '../../state/hostBridge';
+import { collectSortedModuleRoutes, resolveLocalizedTitle } from '../../state/moduleRoutes';
 import { ModuleMountView, type LoadedEsmModule } from '../../microfrontends/ModuleMountView';
 import { BundlesTab } from './BundlesTab';
 import { ModelsTab } from './ModelsTab';
@@ -39,6 +40,8 @@ export interface SettingsScreenProps {
   ) => RideModuleSdk;
   moduleContext: RideModuleContext;
   loadL1Module?: (url: string) => Promise<LoadedEsmModule>;
+  legacyBridgeActive?: boolean;
+  requestedTab?: SettingsTabId;
 }
 
 export function SettingsScreen({
@@ -58,32 +61,44 @@ export function SettingsScreen({
   createSdkForModule,
   moduleContext,
   loadL1Module,
+  legacyBridgeActive = true,
+  requestedTab,
 }: SettingsScreenProps) {
-  const { t } = useTranslation();
-  const [activeTab, setActiveTab] = useState<SettingsTabId>('general');
+  const { t, i18n } = useTranslation();
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(requestedTab ?? 'general');
+
+  useEffect(() => {
+    if (requestedTab) {
+      setActiveTab(requestedTab);
+    }
+  }, [requestedTab]);
+
+  useEffect(() => {
+    if (!legacyBridgeActive && activeTab === 'models') {
+      setActiveTab('general');
+    }
+  }, [legacyBridgeActive, activeTab]);
 
   const settingsTabs = useMemo(() => {
-    const extTabs = uiModules.flatMap((m) =>
-      m.ui.routes
-        .filter((r) => r.placement === 'settings_tab')
-        .map((r) => ({
-          value: `ext:${m.bundle}/${m.module}` as SettingsTabId,
-          label: r.title,
-          mod: m,
-          route: r,
-        })),
-    );
+    const extTabs = collectSortedModuleRoutes(uiModules, 'settings_tab').map((r) => ({
+      value: r.settingsTabKey as SettingsTabId,
+      label: resolveLocalizedTitle(r.title, r.titleI18n, i18n.language),
+      mod: r.mod,
+      route: r,
+    }));
     return {
       options: [
         { value: 'general' as SettingsTabId, label: t('appearance') },
-        { value: 'models' as SettingsTabId, label: t('models') },
+        ...(legacyBridgeActive
+          ? [{ value: 'models' as SettingsTabId, label: t('models') }]
+          : []),
         { value: 'bundles' as SettingsTabId, label: t('bundlesTitle') },
         { value: 'daemon' as SettingsTabId, label: t('navDaemon') },
         ...extTabs.map((item) => ({ value: item.value, label: item.label })),
       ],
       extTabs,
     };
-  }, [t, uiModules]);
+  }, [t, i18n.language, uiModules, legacyBridgeActive]);
 
   const activeExt = settingsTabs.extTabs.find((item) => item.value === activeTab);
 
@@ -147,7 +162,7 @@ export function SettingsScreen({
           </div>
         )}
 
-        {activeTab === 'models' && <ModelsTab bridge={bridge} />}
+        {legacyBridgeActive && activeTab === 'models' && <ModelsTab bridge={bridge} />}
 
         {activeTab === 'bundles' && (
           <BundlesTab

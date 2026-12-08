@@ -17,10 +17,16 @@ import { ImageLightbox, type LightboxImage } from './components/ImageLightbox';
 import { ResponsiveScaffold } from './layout/ResponsiveScaffold';
 import { ModuleMountView, type LoadedEsmModule } from './microfrontends/ModuleMountView';
 import { ChatScreen } from './modules/chat/ChatScreen';
-import { SettingsScreen } from './modules/settings/SettingsScreen';
+import { SettingsScreen, type SettingsTabId } from './modules/settings/SettingsScreen';
 import { WorkspaceScreen } from './modules/workspace/WorkspaceScreen';
 import { DaemonScreen } from './screens/DaemonScreen';
+import { EmptyWorkspaceScreen } from './screens/EmptyWorkspaceScreen';
 import type { HostBridge } from './state/hostBridge';
+import {
+  findActiveModuleRoute,
+  makeModuleRouteKey,
+  resolveAppRouteTarget,
+} from './state/moduleRoutes';
 import { useBreakpoint } from './state/useBreakpoint';
 import { useHostShell } from './state/useHostShell';
 import { useTheme } from './state/useTheme';
@@ -43,8 +49,19 @@ function ShellInner({
   insetsRef.current = insets;
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
+  const [requestedSettingsTab, setRequestedSettingsTab] = useState<
+    { tab: SettingsTabId; seq: number } | undefined
+  >(undefined);
 
-  const showDaemonScreen = !shell.engineReady || shell.daemonPageOpen;
+  const showDaemonScreen = !shell.connectionReady || shell.daemonPageOpen;
+
+  const openSettingsTab = useCallback(
+    (tab: SettingsTabId) => {
+      setRequestedSettingsTab((prev) => ({ tab, seq: (prev?.seq ?? 0) + 1 }));
+      shell.setActiveNav('settings');
+    },
+    [shell],
+  );
 
   useEffect(() => {
     if (showDaemonScreen) {
@@ -73,14 +90,14 @@ function ShellInner({
         return true;
       }
       if (showDaemonScreen) {
-        if (shell.engineReady && shell.hasEnteredWorkspace) {
+        if (shell.connectionReady && shell.hasEnteredWorkspace) {
           shell.enterWorkspace();
           return true;
         }
         return false;
       }
-      if (shell.activeNav !== 'chat') {
-        shell.setActiveNav('chat');
+      if (shell.activeNav !== shell.defaultNav) {
+        shell.setActiveNav(shell.defaultNav);
         return true;
       }
       return false;
@@ -124,7 +141,9 @@ function ShellInner({
         moduleId,
         bundleId,
         capabilities,
+        legacyEngineActive: shell.legacyBridgeActive,
         extHttp: shell.bridge.extHttp,
+        moduleExtHttp: shell.bridge.moduleExtHttp,
         getContext: async () => latestContextRef.current,
         subscribeContext: (cb) => {
           contextListenersRef.current.add(cb);
@@ -136,27 +155,28 @@ function ShellInner({
           return () => themeListenersRef.current.delete(cb);
         },
         navigateApp: async (targetRoute) => {
-          if (targetRoute === '/daemon') {
-            shell.openDaemonPage();
-            return;
-          }
-          if (!shell.engineReady) {
+          const resolved = resolveAppRouteTarget(
+            targetRoute,
+            shell.sidebarRoutes,
+            shell.settingsRoutes,
+            shell.legacyBridgeActive,
+            shell.defaultNav,
+          );
+          if (!resolved || resolved.kind === 'daemon' || !shell.connectionReady) {
             shell.openDaemonPage();
             return;
           }
           shell.enterWorkspace();
-          if (targetRoute === '/chat' || targetRoute === '/') {
-            shell.setActiveNav('chat');
-          } else if (targetRoute === '/workspace') {
-            shell.setActiveNav('workspace');
-          } else if (targetRoute === '/settings') {
-            shell.setActiveNav('settings');
+          if (resolved.settingsTab) {
+            openSettingsTab(resolved.settingsTab as SettingsTabId);
+          } else {
+            shell.setActiveNav(resolved.nav);
           }
         },
         goBack: async () => {
-          if (shell.engineReady) {
+          if (shell.connectionReady) {
             shell.enterWorkspace();
-            shell.setActiveNav('chat');
+            shell.setActiveNav(shell.defaultNav);
           } else {
             shell.openDaemonPage();
           }
@@ -171,16 +191,15 @@ function ShellInner({
         platform: detectPlatform(),
         locale: i18n.language,
       }),
-    [shell, showToast, i18n.language],
+    [shell, openSettingsTab, showToast, i18n.language],
   );
 
   const daemonLabel = shell.remoteUrl || t('daemonLocal');
 
-  const activeSidebarMod = useMemo(() => {
-    if (!shell.activeNav.startsWith('mod:')) return null;
-    const key = shell.activeNav.slice(4);
-    return shell.uiModules.find((m) => `${m.bundle}/${m.module}` === key) ?? null;
-  }, [shell.activeNav, shell.uiModules]);
+  const activeSidebarRoute = useMemo(
+    () => findActiveModuleRoute(shell.activeNav, shell.sidebarRoutes),
+    [shell.activeNav, shell.sidebarRoutes],
+  );
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden text-foreground">
@@ -205,7 +224,7 @@ function ShellInner({
               bridge={shell.bridge}
               booting={shell.booting}
               ready={shell.ready}
-              engineReady={shell.engineReady}
+              connectionReady={shell.connectionReady}
               hasEnteredWorkspace={shell.hasEnteredWorkspace}
               url={shell.url}
               remoteUrl={shell.remoteUrl}
@@ -218,12 +237,13 @@ function ShellInner({
               locale={shell.locale}
               onChangeTheme={(theme) => void shell.setTheme(theme)}
               onChangeLocale={(locale) => void shell.setLocale(locale)}
-              onRetryBoot={shell.boot}
+              onRetryBoot={() => shell.boot({ preserveDaemonPage: true })}
               onRetrySync={shell.retrySync}
               onSwitchDaemon={shell.switchDaemon}
               onForgetDaemon={shell.forgetDaemon}
               onRefreshBundles={shell.refreshBundles}
               onEnterWorkspace={shell.enterWorkspace}
+              onInteractDaemon={shell.markDaemonInteracted}
             />
           </m.div>
         ) : (
@@ -252,7 +272,9 @@ function ShellInner({
               onChangeLocale={(locale) => void shell.setLocale(locale)}
               daemonLabel={daemonLabel}
               daemonReady={shell.ready}
+              connectionReady={shell.connectionReady}
               engineReady={shell.engineReady}
+              legacyBridgeActive={shell.legacyBridgeActive}
               onOpenDaemonPage={shell.openDaemonPage}
               uiModules={shell.uiModules}
               agents={shell.agents}
@@ -264,7 +286,15 @@ function ShellInner({
                 data-testid="host-ready-screen"
                 className="flex min-h-0 flex-1 flex-col overflow-hidden"
               >
-                {shell.activeNav === 'chat' && (
+                {shell.activeNav === 'empty' && (
+                  <EmptyWorkspaceScreen
+                    daemonLabel={daemonLabel}
+                    onManageBundles={() => openSettingsTab('bundles')}
+                    onOpenDaemonPage={shell.openDaemonPage}
+                  />
+                )}
+
+                {shell.legacyBridgeActive && shell.activeNav === 'chat' && (
                   <ChatScreen
                     bridge={shell.bridge}
                     agents={shell.agents}
@@ -286,7 +316,7 @@ function ShellInner({
                   />
                 )}
 
-                {shell.activeNav === 'workspace' && (
+                {shell.legacyBridgeActive && shell.activeNav === 'workspace' && (
                   <WorkspaceScreen
                     bridge={shell.bridge}
                     agents={shell.agents}
@@ -297,13 +327,15 @@ function ShellInner({
                       shell.setActiveNav('chat');
                     }}
                     onOpenModuleRoute={(bundle, mod) => {
-                      const found = shell.uiModules.find(
-                        (m) => m.bundle === bundle && m.module === mod,
+                      const matched = shell.sidebarRoutes.find(
+                        (r) => r.bundle === bundle && r.module === mod,
                       );
-                      if (found?.ui.routes.some((r) => r.placement === 'sidebar')) {
-                        shell.setActiveNav(`mod:${bundle}/${mod}`);
+                      if (matched) {
+                        shell.setActiveNav(
+                          makeModuleRouteKey(matched.bundle, matched.module, matched.path),
+                        );
                       } else {
-                        shell.setActiveNav('chat');
+                        shell.setActiveNav(shell.defaultNav);
                       }
                     }}
                   />
@@ -311,6 +343,7 @@ function ShellInner({
 
                 {shell.activeNav === 'settings' && (
                   <SettingsScreen
+                    key={requestedSettingsTab ? `tab-${requestedSettingsTab.seq}` : 'tab-default'}
                     bridge={shell.bridge}
                     theme={shell.theme}
                     onChangeTheme={shell.setTheme}
@@ -327,24 +360,25 @@ function ShellInner({
                     createSdkForModule={createSdkForModule}
                     moduleContext={moduleContext}
                     loadL1Module={loadL1Module}
+                    legacyBridgeActive={shell.legacyBridgeActive}
+                    requestedTab={requestedSettingsTab?.tab}
                   />
                 )}
 
-                {activeSidebarMod && (
-                  <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+                {activeSidebarRoute && (
+                  <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 sm:p-6">
                     <ModuleMountView
-                      mod={activeSidebarMod}
+                      key={activeSidebarRoute.key}
+                      mod={activeSidebarRoute.mod}
                       sdk={createSdkForModule(
-                        activeSidebarMod.module,
-                        activeSidebarMod.ui.capabilities,
-                        activeSidebarMod.bundle,
+                        activeSidebarRoute.module,
+                        activeSidebarRoute.mod.ui.capabilities,
+                        activeSidebarRoute.bundle,
                       )}
                       context={moduleContext}
                       themeSnapshot={themeSnapshot}
                       isCompact={breakpoint === 'compact'}
-                      subPath={
-                        activeSidebarMod.ui.routes.find((r) => r.placement === 'sidebar')?.path
-                      }
+                      subPath={activeSidebarRoute.path}
                       loadL1Module={loadL1Module}
                     />
                   </div>
@@ -362,8 +396,10 @@ function ShellInner({
             onOpenChange={setCommandPaletteOpen}
             agents={shell.agents}
             uiModules={shell.uiModules}
+            legacyBridgeActive={shell.legacyBridgeActive}
             onSelectAgent={shell.selectAgent}
             onSelectNav={shell.setActiveNav}
+            onSelectSettingsTab={openSettingsTab}
             onChangeTheme={(theme) => void shell.setTheme(theme)}
             onOpenDaemonPage={shell.openDaemonPage}
           />

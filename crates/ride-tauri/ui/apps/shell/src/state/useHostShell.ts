@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   detectPlatform,
   hostApi,
   isTauriEnvironment,
   setMediaStreamProxy,
   type AgentView,
+  type BootStatus,
   type BundleSyncState,
   type BundleView,
   type ConversationMove,
@@ -19,8 +20,16 @@ import {
 import type { ThemePreference } from '@ride/tokens';
 import i18n, { resolveLocale, type LocalePreference } from '../i18n';
 import { asHostFailure, getDefaultHostBridge, type HostBridge } from './hostBridge';
+import {
+  collectSortedModuleRoutes,
+  electDefaultRoute,
+  findActiveModuleRoute,
+  isLegacyRideStdActive,
+  type NavDestination,
+  type ResolvedModuleRoute,
+} from './moduleRoutes';
 
-export type NavDestination = 'chat' | 'workspace' | 'settings' | `mod:${string}`;
+export type { NavDestination, ResolvedModuleRoute } from './moduleRoutes';
 
 export interface ConversationTick {
   seq: number;
@@ -30,7 +39,9 @@ export interface ConversationTick {
 export interface HostShellState {
   booting: boolean;
   ready: boolean;
+  connectionReady: boolean;
   engineReady: boolean;
+  legacyBridgeActive: boolean;
   daemonPageOpen: boolean;
   hasEnteredWorkspace: boolean;
   url: string;
@@ -38,6 +49,8 @@ export interface HostShellState {
   daemons: DaemonEntry[];
   bundles: BundleView[];
   uiModules: SyncedUiModule[];
+  sidebarRoutes: ResolvedModuleRoute[];
+  settingsRoutes: ResolvedModuleRoute[];
   agents: AgentView[];
   models: ModelView[];
   commands: SlashCommand[];
@@ -50,6 +63,7 @@ export interface HostShellState {
   locale: LocalePreference;
   sidebarExpanded: boolean;
   activeNav: NavDestination;
+  defaultNav: NavDestination;
 }
 
 const EMPTY_LIVE_STATE: LiveState = {
@@ -60,12 +74,20 @@ const EMPTY_LIVE_STATE: LiveState = {
   row_count: 0,
 };
 
+function deriveConnectionReady(status: BootStatus): boolean {
+  if (typeof status.connection_ready === 'boolean') {
+    return status.connection_ready;
+  }
+  return status.ready && (status.engine_ready || status.bundle_sync.phase === 'ready');
+}
+
 export function useHostShell(customBridge?: HostBridge) {
   const bridgeRef = useRef<HostBridge>(customBridge ?? getDefaultHostBridge());
   const bridge = bridgeRef.current;
 
   const [booting, setBooting] = useState(true);
   const [ready, setReady] = useState(false);
+  const [connectionReady, setConnectionReady] = useState(false);
   const [engineReady, setEngineReady] = useState(false);
   const [daemonPageOpen, setDaemonPageOpen] = useState(true);
   const [hasEnteredWorkspace, setHasEnteredWorkspace] = useState(false);
@@ -88,27 +110,85 @@ export function useHostShell(customBridge?: HostBridge) {
   const [theme, setThemeState] = useState<ThemePreference>('system');
   const [locale, setLocaleState] = useState<LocalePreference>('system');
   const [sidebarExpanded, setSidebarExpanded] = useState(true);
-  const [activeNav, setActiveNavState] = useState<NavDestination>('chat');
+  const [activeNav, setActiveNavState] = useState<NavDestination>('empty');
 
   const userOpenedDaemonRef = useRef(false);
-  const settledWithoutEngineRef = useRef(false);
+  const rememberedRouteRef = useRef<NavDestination | null>(null);
   const prevEngineReadyRef = useRef(false);
+  const prevConnectionReadyRef = useRef(false);
+
+  const sidebarRoutes = useMemo(
+    () => collectSortedModuleRoutes(uiModules, 'sidebar'),
+    [uiModules],
+  );
+  const settingsRoutes = useMemo(
+    () => collectSortedModuleRoutes(uiModules, 'settings_tab'),
+    [uiModules],
+  );
+  const legacyBridgeActive = useMemo(
+    () => isLegacyRideStdActive(engineReady, uiModules),
+    [engineReady, uiModules],
+  );
+  const defaultNav = useMemo(
+    () =>
+      electDefaultRoute({
+        sidebarRoutes,
+        rememberedRoute: rememberedRouteRef.current,
+        legacyBridgeActive,
+      }),
+    [sidebarRoutes, legacyBridgeActive],
+  );
 
   const setActiveNav = useCallback((next: NavDestination) => {
+    if (next !== 'settings' && next !== 'empty') {
+      rememberedRouteRef.current = next;
+    }
     setActiveNavState(next);
   }, []);
+
+  useEffect(() => {
+    setActiveNavState((current) => {
+      if (current === 'settings') return current;
+      if (current === 'chat' || current === 'workspace') {
+        if (legacyBridgeActive) return current;
+        return electDefaultRoute({
+          sidebarRoutes,
+          rememberedRoute: rememberedRouteRef.current,
+          legacyBridgeActive,
+        });
+      }
+      if (current.startsWith('mod:')) {
+        const stillEnabled = findActiveModuleRoute(current, sidebarRoutes);
+        if (stillEnabled) return stillEnabled.key;
+        return electDefaultRoute({
+          sidebarRoutes,
+          rememberedRoute: null,
+          legacyBridgeActive,
+        });
+      }
+      return electDefaultRoute({
+        sidebarRoutes,
+        rememberedRoute: rememberedRouteRef.current,
+        legacyBridgeActive,
+      });
+    });
+  }, [sidebarRoutes, legacyBridgeActive]);
 
   const openDaemonPage = useCallback(() => {
     userOpenedDaemonRef.current = true;
     setDaemonPageOpen(true);
   }, []);
 
+  const markDaemonInteracted = useCallback(() => {
+    userOpenedDaemonRef.current = true;
+  }, []);
+
   const enterWorkspace = useCallback(() => {
-    if (!engineReady) return;
+    if (!connectionReady) return;
     userOpenedDaemonRef.current = false;
     setDaemonPageOpen(false);
     setHasEnteredWorkspace(true);
-  }, [engineReady]);
+  }, [connectionReady]);
 
   const handleEvent = useCallback((frame: HostEventFrame) => {
     switch (frame.type) {
@@ -127,26 +207,38 @@ export function useHostShell(customBridge?: HostBridge) {
       case 'ui_modules':
         setUiModules(frame.data ?? []);
         break;
+      case 'connection_state': {
+        const connected = frame.data.phase === 'connected';
+        setConnectionReady(connected);
+        if (connected) {
+          setError(null);
+          if (!userOpenedDaemonRef.current) {
+            setDaemonPageOpen(false);
+            setHasEnteredWorkspace(true);
+          }
+        } else if (frame.data.phase === 'error') {
+          setError({ code: 'transport', message: frame.data.message });
+          setDaemonPageOpen(true);
+        } else if (frame.data.phase === 'disconnected') {
+          setDaemonPageOpen(true);
+        }
+        break;
+      }
       case 'bundle_sync':
         setBundleSync(frame.data);
-        if (
-          frame.data.phase === 'error' ||
-          (frame.data.phase === 'ready' && !frame.data.has_engine)
-        ) {
-          settledWithoutEngineRef.current = true;
+        if (frame.data.phase === 'ready') {
+          setConnectionReady(true);
+          setError(null);
+          if (!userOpenedDaemonRef.current) {
+            setDaemonPageOpen(false);
+            setHasEnteredWorkspace(true);
+          }
+        } else if (frame.data.phase === 'error') {
+          setConnectionReady(false);
         }
         break;
       case 'engine_ready':
         setEngineReady(frame.data);
-        if (frame.data) {
-          setError(null);
-          if (!settledWithoutEngineRef.current && !userOpenedDaemonRef.current) {
-            setDaemonPageOpen(false);
-            setHasEnteredWorkspace(true);
-          }
-        } else {
-          setDaemonPageOpen(true);
-        }
         break;
       case 'conversation_step':
         setLiveState(frame.live);
@@ -160,37 +252,54 @@ export function useHostShell(customBridge?: HostBridge) {
     }
   }, []);
 
-  const syncInitialSession = useCallback(async () => {
-    const [sel, live, uiMods] = await Promise.all([
+  const syncUiAndBundles = useCallback(async () => {
+    const [list, uiMods] = await Promise.all([
+      bridge.bundlesList().catch(() => null),
+      bridge.uiModulesList?.().catch(() => null) ?? Promise.resolve(null),
+    ]);
+    if (list) setBundles(list);
+    if (uiMods) setUiModules(uiMods);
+  }, [bridge]);
+
+  const syncLegacySession = useCallback(async () => {
+    const [sel, live] = await Promise.all([
       bridge.selected?.().catch(() => null) ?? Promise.resolve(null),
       bridge.liveState?.().catch(() => EMPTY_LIVE_STATE) ?? Promise.resolve(EMPTY_LIVE_STATE),
-      bridge.uiModulesList?.().catch(() => []) ?? Promise.resolve([]),
     ]);
     if (sel !== undefined) setSelectedAgentId(sel);
     if (live) setLiveState(live);
-    if (uiMods.length > 0) setUiModules(uiMods);
   }, [bridge]);
 
   useEffect(() => {
+    if (ready && connectionReady && !prevConnectionReadyRef.current) {
+      void syncUiAndBundles();
+    } else if (!connectionReady && prevConnectionReadyRef.current) {
+      setDaemonPageOpen(true);
+    }
+    prevConnectionReadyRef.current = connectionReady;
+  }, [ready, connectionReady, syncUiAndBundles]);
+
+  useEffect(() => {
     if (ready && engineReady && !prevEngineReadyRef.current) {
-      void syncInitialSession();
-      void bridge.bundlesList().then(setBundles).catch(() => {});
+      void syncLegacySession();
+      void syncUiAndBundles();
     } else if (!engineReady && prevEngineReadyRef.current) {
       setAgents([]);
       setModels([]);
       setCommands([]);
       setSelectedAgentId(null);
       setLiveState(EMPTY_LIVE_STATE);
-      setUiModules([]);
-      setDaemonPageOpen(true);
     }
     prevEngineReadyRef.current = engineReady;
-  }, [ready, engineReady, bridge, syncInitialSession]);
+  }, [ready, engineReady, syncLegacySession, syncUiAndBundles]);
 
-  const boot = useCallback(async () => {
-    setBooting(true);
+  const boot = useCallback(
+    async (opts?: { preserveDaemonPage?: boolean }) => {
+      if (opts?.preserveDaemonPage) {
+        userOpenedDaemonRef.current = true;
+      }
+      setBooting(true);
     setError(null);
-    settledWithoutEngineRef.current = false;
     try {
       if (isTauriEnvironment()) {
         const win = window as unknown as {
@@ -223,33 +332,28 @@ export function useHostShell(customBridge?: HostBridge) {
         prefs.current ? prefs.current : null,
         prefs.token ? prefs.token : null,
       );
+      const connReady = deriveConnectionReady(status);
       setReady(status.ready);
+      setConnectionReady(connReady);
       setEngineReady(status.engine_ready);
       setUrl(status.url);
       setSelectedAgentId(status.selected);
       setBundleSync(status.bundle_sync);
-      if (
-        !status.engine_ready &&
-        (status.bundle_sync.phase === 'error' ||
-          (status.bundle_sync.phase === 'ready' && !status.bundle_sync.has_engine))
-      ) {
-        settledWithoutEngineRef.current = true;
-      }
-      if (status.engine_ready && !userOpenedDaemonRef.current) {
+      if (connReady && !userOpenedDaemonRef.current) {
         setDaemonPageOpen(false);
         setHasEnteredWorkspace(true);
-        setActiveNavState('chat');
-      } else if (!status.engine_ready) {
+      } else if (!connReady) {
         setDaemonPageOpen(true);
       }
       await bridge.subscribeHostEvents(handleEvent);
-      const list = await bridge.bundlesList().catch(() => []);
-      setBundles(list);
-      await syncInitialSession();
+      await syncUiAndBundles();
+      if (status.engine_ready) {
+        await syncLegacySession();
+      }
     } catch (err) {
-      settledWithoutEngineRef.current = true;
       setError(asHostFailure(err));
       setReady(false);
+      setConnectionReady(false);
       setEngineReady(false);
       setDaemonPageOpen(true);
       setBundles([]);
@@ -257,7 +361,7 @@ export function useHostShell(customBridge?: HostBridge) {
     } finally {
       setBooting(false);
     }
-  }, [bridge, handleEvent, syncInitialSession]);
+  }, [bridge, handleEvent, syncLegacySession, syncUiAndBundles]);
 
   useEffect(() => {
     void boot();
@@ -310,13 +414,8 @@ export function useHostShell(customBridge?: HostBridge) {
     if (!ready) {
       return;
     }
-    const [list, mods] = await Promise.all([
-      bridge.bundlesList().catch(() => null),
-      bridge.uiModulesList?.().catch(() => null) ?? Promise.resolve(null),
-    ]);
-    if (list) setBundles(list);
-    if (mods) setUiModules(mods);
-  }, [bridge, ready]);
+    await syncUiAndBundles();
+  }, [ready, syncUiAndBundles]);
 
   const retrySync = useCallback(async () => {
     if (!ready) {
@@ -327,18 +426,22 @@ export function useHostShell(customBridge?: HostBridge) {
     try {
       const hasEngine = await bridge.syncBundles();
       setEngineReady(hasEngine);
-      if (!hasEngine) {
-        setDaemonPageOpen(true);
-      }
+      setConnectionReady(true);
+      setBundleSync((prev) =>
+        prev.phase === 'ready'
+          ? prev
+          : { phase: 'ready', has_engine: hasEngine, module_count: bundles.length },
+      );
       await refreshBundles();
     } catch (err) {
       const failure = asHostFailure(err);
+      setConnectionReady(false);
       setEngineReady(false);
       setDaemonPageOpen(true);
       setBundleSync({ phase: 'error', message: failure.message });
       await refreshBundles();
     }
-  }, [ready, boot, bridge, refreshBundles]);
+  }, [ready, boot, bridge, bundles.length, refreshBundles]);
 
   const reconnectDaemon = useCallback(async () => {
     if (!ready) {
@@ -358,29 +461,33 @@ export function useHostShell(customBridge?: HostBridge) {
       try {
         const status = await bridge.daemonSwitch(targetUrl, secret ?? null);
         const prefs = await bridge.prefsLoad();
+        const connReady = deriveConnectionReady(status);
         setDaemons(prefs.daemons);
         setRemoteUrl(prefs.current);
         setReady(status.ready);
+        setConnectionReady(connReady);
         setEngineReady(status.engine_ready);
         setUrl(status.url);
         setSelectedAgentId(status.selected);
         setBundleSync(status.bundle_sync);
         setError(null);
-        settledWithoutEngineRef.current = !status.engine_ready;
+        setHasEnteredWorkspace(false);
+        rememberedRouteRef.current = null;
         userOpenedDaemonRef.current = true;
-        if (!status.engine_ready) {
+        if (!connReady) {
           setDaemonPageOpen(true);
         }
         await bridge.subscribeHostEvents(handleEvent);
-        const list = await bridge.bundlesList().catch(() => []);
-        setBundles(list);
-        await syncInitialSession();
+        await syncUiAndBundles();
+        if (status.engine_ready) {
+          await syncLegacySession();
+        }
         return null;
       } catch (err) {
         return asHostFailure(err);
       }
     },
-    [bridge, handleEvent, syncInitialSession],
+    [bridge, handleEvent, syncLegacySession, syncUiAndBundles],
   );
 
   const forgetDaemon = useCallback(
@@ -395,7 +502,9 @@ export function useHostShell(customBridge?: HostBridge) {
     bridge,
     booting,
     ready,
+    connectionReady,
     engineReady,
+    legacyBridgeActive,
     daemonPageOpen,
     hasEnteredWorkspace,
     url,
@@ -403,6 +512,8 @@ export function useHostShell(customBridge?: HostBridge) {
     daemons,
     bundles,
     uiModules,
+    sidebarRoutes,
+    settingsRoutes,
     agents,
     models,
     commands,
@@ -415,8 +526,10 @@ export function useHostShell(customBridge?: HostBridge) {
     locale,
     sidebarExpanded,
     activeNav,
+    defaultNav,
     setActiveNav,
     openDaemonPage,
+    markDaemonInteracted,
     enterWorkspace,
     setSelectedAgentId,
     selectAgent,

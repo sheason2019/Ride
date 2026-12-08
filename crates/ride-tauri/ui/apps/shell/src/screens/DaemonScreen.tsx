@@ -38,7 +38,7 @@ import type { HostBridge } from '../state/hostBridge';
 import { formatFailureSummary } from '../state/hostFailure';
 import {
   DaemonExtensionsSection,
-  isRideStdIncompatibleError,
+  findIncompatibleBundleNames,
 } from './daemon/DaemonExtensionsSection';
 import { DaemonStatusStrip } from './daemon/DaemonStatusStrip';
 
@@ -46,7 +46,7 @@ export interface DaemonScreenProps {
   bridge: HostBridge;
   booting: boolean;
   ready: boolean;
-  engineReady: boolean;
+  connectionReady: boolean;
   hasEnteredWorkspace: boolean;
   url: string;
   remoteUrl: string;
@@ -65,6 +65,7 @@ export interface DaemonScreenProps {
   onForgetDaemon: (url: string) => Promise<void>;
   onRefreshBundles: () => Promise<void>;
   onEnterWorkspace: () => void;
+  onInteractDaemon?: () => void;
 }
 
 type DaemonSubView = 'list' | 'detail';
@@ -106,7 +107,7 @@ export function DaemonScreen({
   bridge,
   booting,
   ready,
-  engineReady,
+  connectionReady,
   hasEnteredWorkspace,
   url,
   remoteUrl,
@@ -125,6 +126,7 @@ export function DaemonScreen({
   onForgetDaemon,
   onRefreshBundles,
   onEnterWorkspace,
+  onInteractDaemon,
 }: DaemonScreenProps) {
   const { t } = useTranslation();
   const { showToast } = useToast();
@@ -149,10 +151,15 @@ export function DaemonScreen({
   const [installOpen, setInstallOpen] = useState(false);
   const installInputRef = useRef<HTMLInputElement | null>(null);
 
-  const isRideStdIncompatible = useMemo(
-    () => isRideStdIncompatibleError(ready, bundleSync),
-    [ready, bundleSync],
+  const incompatibleBundleNames = useMemo(
+    () => findIncompatibleBundleNames(bundles, ready, bundleSync),
+    [bundles, ready, bundleSync],
   );
+  const isSyncIncompatible =
+    ready &&
+    bundleSync.phase === 'error' &&
+    /abi|mismatch|version|incompatib|protocol/i.test(bundleSync.message);
+  const hasIncompatibleBundle = incompatibleBundleNames.size > 0 || isSyncIncompatible;
 
   const syncProgress = useMemo(() => {
     switch (bundleSync.phase) {
@@ -199,7 +206,7 @@ export function DaemonScreen({
     ? booting
       ? 'amber-pulse'
       : 'slate'
-    : engineReady
+    : connectionReady
       ? 'green'
       : syncProgress
         ? 'amber-pulse'
@@ -209,16 +216,18 @@ export function DaemonScreen({
     ? booting
       ? t('daemonStatusSyncing')
       : t('daemonOfflineShort')
-    : engineReady
+    : connectionReady
       ? t('daemonStatusReady')
       : syncProgress
         ? t('daemonStatusSyncing')
-        : isRideStdIncompatible
+        : hasIncompatibleBundle
           ? t('daemonStatusNeedsUpdate')
           : t('daemonStatusConnected');
 
   const showDaemonStatusPane =
-    !ready || Boolean(syncProgress) || (bundleSync.phase === 'error' && !isRideStdIncompatible);
+    !ready ||
+    Boolean(syncProgress) ||
+    (bundleSync.phase === 'error' && incompatibleBundleNames.size === 0);
 
   const workspaceActionLabel = hasEnteredWorkspace
     ? t('returnToWorkspace')
@@ -269,6 +278,7 @@ export function DaemonScreen({
   };
 
   const openDetail = () => {
+    onInteractDaemon?.();
     setDrillDirection(1);
     setSubView('detail');
   };
@@ -669,9 +679,9 @@ export function DaemonScreen({
                   <span>{t('backLabel')}</span>
                 </Button>
 
-                {(engineReady || !ready) && (
+                {(connectionReady || !ready) && (
                   <div className="flex shrink-0 items-center gap-2">
-                    {engineReady ? (
+                    {connectionReady ? (
                       <Button
                         variant="cobalt"
                         size="sm"

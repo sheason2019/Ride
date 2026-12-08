@@ -138,7 +138,9 @@ export function isCapabilityAllowed(
     }
     if (
       target.bundle &&
-      (declared.has(`ext_http:${target.bundle}/${target.module}`) ||
+      (declared.has(`ext_http:${target.bundle}/*`) ||
+        declared.has(`ext.http:${target.bundle}/*`) ||
+        declared.has(`ext_http:${target.bundle}/${target.module}`) ||
         declared.has(`ext.http:${target.bundle}/${target.module}`))
     ) {
       return true;
