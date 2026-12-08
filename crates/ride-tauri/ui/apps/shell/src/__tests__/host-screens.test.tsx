@@ -654,4 +654,57 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       });
     }
   });
+
+  it('includes Tauri window drag permissions and exposes data-tauri-drag-region across Tier-1 Daemon list & detail without blocking controls', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+
+    const capabilityPath = path.resolve(
+      import.meta.dirname,
+      '../../../../../capabilities/default.json',
+    );
+    const capability = JSON.parse(fs.readFileSync(capabilityPath, 'utf8')) as {
+      permissions: string[];
+    };
+    expect(capability.permissions).toContain('core:window:allow-start-dragging');
+    expect(capability.permissions).toContain('core:window:allow-toggle-maximize');
+
+    const bridge = makeBridge();
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+
+    // Tier-1 list view: top drag strip & centered canvas wrapper carry data-tauri-drag-region
+    const topStrip = screen.getByTestId('daemon-drag-region');
+    expect(topStrip).toHaveAttribute('data-tauri-drag-region');
+    const listView = screen.getByTestId('daemon-list-view');
+    expect(listView).toHaveAttribute('data-tauri-drag-region');
+
+    // Interactive controls remain clickable and never inherit pointer-events: none
+    const localRow = screen.getByTestId('daemon-item-__local__');
+    expect(localRow).not.toHaveAttribute('data-tauri-drag-region');
+    expect(screen.getByTestId('daemon-add-connection-btn')).not.toHaveAttribute(
+      'data-tauri-drag-region',
+    );
+    expect(screen.getByTestId('daemon-settings-btn')).not.toHaveAttribute(
+      'data-tauri-drag-region',
+    );
+
+    // Drill into detail view: detail wrapper, nav bar, and header card allow dragging on empty space
+    await user.click(localRow);
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('daemon-drag-region')).toHaveAttribute('data-tauri-drag-region');
+    expect(screen.getByTestId('daemon-detail-view')).toHaveAttribute('data-tauri-drag-region');
+    expect(screen.getByTestId('daemon-header')).toHaveAttribute('data-tauri-drag-region');
+    expect(screen.getByTestId('daemon-back-btn')).not.toHaveAttribute('data-tauri-drag-region');
+
+    await user.click(screen.getByTestId('daemon-back-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+  });
 });

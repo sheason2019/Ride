@@ -266,6 +266,8 @@ describe('Chat, Workspace & Settings core modules', () => {
       expect(promptAt).toHaveBeenCalledWith('agent-1', 29);
     });
     expect(promptAt.mock.calls.length).toBeLessThan(15);
+    expect(screen.getByTestId('chat-header')).toHaveAttribute('data-tauri-drag-region');
+    expect(screen.getByTestId('chat-find-btn')).not.toHaveAttribute('data-tauri-drag-region');
 
     // Slash completion in Composer
     const textarea = screen.getByTestId('composer-input') as HTMLTextAreaElement;
@@ -375,6 +377,8 @@ describe('Chat, Workspace & Settings core modules', () => {
       </ToastProvider>,
     );
 
+    expect(screen.getByTestId('workspace-header')).toHaveAttribute('data-tauri-drag-region');
+    expect(screen.getByTestId('workspace-new-chat-btn')).not.toHaveAttribute('data-tauri-drag-region');
     expect(screen.getByTestId('workspace-agent-agent-1')).toBeInTheDocument();
     // Subagent tree starts expanded, can be collapsed and re-expanded
     expect(screen.getByTestId('workspace-agent-agent-2')).toBeInTheDocument();
@@ -482,6 +486,7 @@ describe('Chat, Workspace & Settings core modules', () => {
       </ToastProvider>,
     );
 
+    expect(screen.getByTestId('settings-header')).toHaveAttribute('data-tauri-drag-region');
     await user.click(screen.getByRole('radio', { name: 'Models' }));
     await waitFor(() => {
       expect(screen.getByTestId('settings-models-tab')).toBeInTheDocument();

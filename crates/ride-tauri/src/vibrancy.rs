@@ -91,4 +91,25 @@ mod tests {
             assert!(!native_vibrancy_supported());
         }
     }
+
+    #[test]
+    fn default_capability_allows_window_dragging_and_maximize_toggle() {
+        let cap: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json"))
+                .expect("capabilities/default.json must be valid JSON");
+        let perms = cap["permissions"]
+            .as_array()
+            .expect("permissions array must exist")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect::<Vec<_>>();
+        assert!(
+            perms.contains(&"core:window:allow-start-dragging"),
+            "capabilities/default.json must allow core:window:allow-start-dragging"
+        );
+        assert!(
+            perms.contains(&"core:window:allow-toggle-maximize"),
+            "capabilities/default.json must allow core:window:allow-toggle-maximize"
+        );
+    }
 }

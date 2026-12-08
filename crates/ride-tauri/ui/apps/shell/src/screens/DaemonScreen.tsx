@@ -110,7 +110,8 @@ export function DaemonScreen({
 }: DaemonScreenProps) {
   const { t } = useTranslation();
   const { showToast } = useToast();
-  const { isCustomChrome, windowState } = useDesktopWindowChrome();
+  const { platform, isCustomChrome, windowState } = useDesktopWindowChrome();
+  const isMobile = platform === 'ios' || platform === 'android';
   const mgr = useBundleManager({ bridge, uiModules, onRefreshBundles });
 
   const [subView, setSubView] = useState<DaemonSubView>('list');
@@ -335,13 +336,18 @@ export function DaemonScreen({
       data-fullscreen={windowState.fullscreen ? 'true' : 'false'}
       className="relative z-10 flex h-full w-full flex-col overflow-hidden text-foreground"
     >
-      <div
-        data-tauri-drag-region
-        className="flex h-[38px] shrink-0 items-center justify-end px-3"
-        style={{ paddingTop: 'var(--inset-top, 0px)' }}
-      >
-        {isCustomChrome && <DesktopWindowControls windowState={windowState} />}
-      </div>
+      {isMobile ? (
+        <div className="shrink-0" style={{ paddingTop: 'var(--inset-top, 0px)' }} />
+      ) : (
+        <div
+          data-tauri-drag-region
+          data-testid="daemon-drag-region"
+          className="flex h-10 w-full shrink-0 items-center justify-end px-3 select-none"
+          style={{ paddingTop: 'var(--inset-top, 0px)' }}
+        >
+          {isCustomChrome && <DesktopWindowControls windowState={windowState} />}
+        </div>
+      )}
 
       <main
         className="relative min-h-0 flex-1 overflow-y-auto"
@@ -352,269 +358,282 @@ export function DaemonScreen({
             <m.section
               key="list"
               data-testid="daemon-list-view"
+              data-tauri-drag-region
               custom={drillDirection}
               variants={drillVariants}
               initial="initial"
               animate="animate"
               exit="exit"
-              className="mx-auto flex min-h-full w-full max-w-[460px] flex-col justify-center px-6 py-10"
+              className="flex min-h-full w-full flex-col justify-center px-6 py-10"
             >
-              <div className="mb-5 flex items-center gap-2.5 px-1">
-                <img
-                  src="/ride-mark.png"
-                  alt=""
-                  aria-hidden="true"
-                  className="size-7 shrink-0 rounded-lg bg-white object-cover shadow-xs ring-1 ring-border/70"
-                />
-                <h1 className="m-0 text-[22px] font-medium tracking-tight text-foreground">
-                  Daemon
-                </h1>
-              </div>
-
-              <div
-                role="listbox"
-                aria-label={t('daemonConnectionsTitle')}
-                className="glass-pane-vellum divide-y divide-border/60 overflow-hidden rounded-xl"
-              >
-                {daemonItems.map((item) => {
-                  const isSelected = item.url === remoteUrl;
-                  const isSwitching = switchingUrl === item.url;
-
-                  return (
-                    <div
-                      key={item.key}
-                      className={cn(
-                        'group relative flex min-h-[58px] items-center transition-colors',
-                        isSelected
-                          ? 'bg-primary/[0.075] dark:bg-primary/[0.11] hover:bg-primary/[0.10] dark:hover:bg-primary/[0.14]'
-                          : 'hover:bg-foreground/[0.035]',
-                      )}
-                    >
-                      <button
-                        type="button"
-                        role="option"
-                        aria-selected={isSelected}
-                        data-testid={`daemon-item-${item.key}`}
-                        disabled={switchingUrl !== null}
-                        onClick={() => void handleSelectDaemon(item.url)}
-                        className="flex min-h-[58px] min-w-0 flex-1 items-center gap-3 px-4 py-2.5 text-left outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
-                      >
-                        {isSwitching ? (
-                          <ProgressRing size={13} />
-                        ) : (
-                          renderStatusDot(isSelected ? activeDotTone : 'slate')
-                        )}
-
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-[14px] font-medium text-foreground">
-                            {item.name}
-                          </div>
-                          <div className="mt-0.5 truncate font-mono text-[11.5px] text-muted-foreground/85 tabular-nums">
-                            {item.endpoint}
-                          </div>
-                        </div>
-
-                        {isSelected && (
-                          <span className="shrink-0 text-[12px] text-muted-foreground">
-                            {activeStatusShort}
-                          </span>
-                        )}
-
-                        <ChevronRight
-                          size={15}
-                          aria-hidden="true"
-                          className="shrink-0 text-muted-foreground/70 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-foreground"
-                        />
-                      </button>
-
-                      {!item.isLocal && !isSelected && (
-                        <IconButton
-                          label={t('delete')}
-                          disabled={switchingUrl !== null}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void onForgetDaemon(item.url);
-                          }}
-                          className="mr-2 size-7 shrink-0 rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/12 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
-                        >
-                          <Trash2 size={13} />
-                        </IconButton>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="mt-3 flex justify-start">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  data-testid="daemon-add-connection-btn"
-                  className="h-9 rounded-lg px-2.5 text-[13px] font-medium text-muted-foreground hover:text-foreground"
-                  onClick={openAddDialog}
+              <div data-tauri-drag-region className="mx-auto flex w-full max-w-[460px] flex-col">
+                <div
+                  data-tauri-drag-region
+                  className="mb-5 flex items-center gap-2.5 px-1 select-none"
                 >
-                  <Plus size={14} />
-                  <span>{t('daemonAddConnection')}</span>
-                </Button>
+                  <img
+                    src="/ride-mark.png"
+                    alt=""
+                    aria-hidden="true"
+                    className="pointer-events-none size-7 shrink-0 rounded-lg bg-white object-cover shadow-xs ring-1 ring-border/70"
+                  />
+                  <h1 className="pointer-events-none m-0 text-[22px] font-medium tracking-tight text-foreground">
+                    Daemon
+                  </h1>
+                </div>
+
+                <div
+                  role="listbox"
+                  aria-label={t('daemonConnectionsTitle')}
+                  className="glass-pane-vellum divide-y divide-border/60 overflow-hidden rounded-xl"
+                >
+                  {daemonItems.map((item) => {
+                    const isSelected = item.url === remoteUrl;
+                    const isSwitching = switchingUrl === item.url;
+
+                    return (
+                      <div
+                        key={item.key}
+                        className={cn(
+                          'group relative flex min-h-[58px] items-center transition-colors',
+                          isSelected
+                            ? 'bg-primary/[0.075] dark:bg-primary/[0.11] hover:bg-primary/[0.10] dark:hover:bg-primary/[0.14]'
+                            : 'hover:bg-foreground/[0.035]',
+                        )}
+                      >
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          data-testid={`daemon-item-${item.key}`}
+                          disabled={switchingUrl !== null}
+                          onClick={() => void handleSelectDaemon(item.url)}
+                          className="flex min-h-[58px] min-w-0 flex-1 items-center gap-3 px-4 py-2.5 text-left outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                        >
+                          {isSwitching ? (
+                            <ProgressRing size={13} />
+                          ) : (
+                            renderStatusDot(isSelected ? activeDotTone : 'slate')
+                          )}
+
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-[14px] font-medium text-foreground">
+                              {item.name}
+                            </div>
+                            <div className="mt-0.5 truncate font-mono text-[11.5px] text-muted-foreground/85 tabular-nums">
+                              {item.endpoint}
+                            </div>
+                          </div>
+
+                          {isSelected && (
+                            <span className="shrink-0 text-[12px] text-muted-foreground">
+                              {activeStatusShort}
+                            </span>
+                          )}
+
+                          <ChevronRight
+                            size={15}
+                            aria-hidden="true"
+                            className="shrink-0 text-muted-foreground/70 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-foreground"
+                          />
+                        </button>
+
+                        {!item.isLocal && !isSelected && (
+                          <IconButton
+                            label={t('delete')}
+                            disabled={switchingUrl !== null}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onForgetDaemon(item.url);
+                            }}
+                            className="mr-2 size-7 shrink-0 rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/12 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
+                          >
+                            <Trash2 size={13} />
+                          </IconButton>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div data-tauri-drag-region className="mt-3 flex justify-start">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    data-testid="daemon-add-connection-btn"
+                    className="h-9 rounded-lg px-2.5 text-[13px] font-medium text-muted-foreground hover:text-foreground"
+                    onClick={openAddDialog}
+                  >
+                    <Plus size={14} />
+                    <span>{t('daemonAddConnection')}</span>
+                  </Button>
+                </div>
               </div>
             </m.section>
           ) : (
             <m.section
               key="detail"
               data-testid="daemon-detail-view"
+              data-tauri-drag-region
               custom={drillDirection}
               variants={drillVariants}
               initial="initial"
               animate="animate"
               exit="exit"
-              className="mx-auto flex w-full max-w-[620px] flex-col gap-7 px-5 pt-3 pb-20 sm:px-8 sm:pt-6"
+              className="flex min-h-full w-full flex-col"
             >
-              <nav className="flex items-center justify-between gap-3">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  data-testid="daemon-back-btn"
-                  className="-ml-2 h-8 rounded-lg px-2 text-[13px] font-medium text-muted-foreground hover:text-foreground"
-                  onClick={backToList}
-                >
-                  <ChevronLeft size={15} />
-                  <span>{t('backLabel')}</span>
-                </Button>
-
-                <div className="flex shrink-0 items-center gap-2">
-                  {ready && engineReady && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={actionBusy}
-                      className="h-8 rounded-lg text-muted-foreground hover:text-foreground"
-                      leadingIcon={<RefreshCw size={13} />}
-                      onClick={() => void runAction(onReconnectDaemon)}
-                    >
-                      {t('daemonReconnect')}
-                    </Button>
-                  )}
-                  {engineReady ? (
-                    <Button
-                      variant="cobalt"
-                      size="sm"
-                      data-testid="daemon-enter-workspace-btn"
-                      className="h-8 rounded-lg"
-                      onClick={onEnterWorkspace}
-                    >
-                      <span>{workspaceActionLabel}</span>
-                      <ArrowRight size={14} />
-                    </Button>
-                  ) : (
-                    <Button
-                      variant="cobalt"
-                      size="sm"
-                      disabled={actionBusy || booting}
-                      className="h-8 rounded-lg"
-                      leadingIcon={<RefreshCw size={13} />}
-                      onClick={() => void runAction(ready ? onReconnectDaemon : onRetryBoot)}
-                    >
-                      {t('daemonReconnect')}
-                    </Button>
-                  )}
-                </div>
-              </nav>
-
-              <header
-                data-testid="daemon-header"
-                className="glass-pane-vellum flex flex-wrap items-start justify-between gap-4 rounded-xl px-4 py-3.5"
+              <div
+                data-tauri-drag-region
+                className="mx-auto flex w-full max-w-[620px] flex-col gap-7 px-5 pt-3 pb-20 sm:px-8 sm:pt-6"
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2.5">
-                    <h1 className="m-0 truncate text-[22px] leading-snug font-medium tracking-tight text-foreground">
-                      {selectedDaemonName}
-                    </h1>
-                    <span
-                      className={cn(
-                        'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium text-foreground/85',
-                        activeDotTone === 'green'
-                          ? 'glass-pane-emerald'
-                          : activeDotTone === 'slate'
-                            ? 'glass-pane-canvas'
-                            : 'glass-pane-amber',
-                      )}
-                    >
-                      {renderStatusDot(activeDotTone)}
-                      <span>{activeStatusShort}</span>
-                    </span>
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[12px] text-muted-foreground tabular-nums">
-                    <span>{displayEndpoint}</span>
-                    {mgr.versionInfo && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>{mgr.versionInfo}</span>
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                {remoteUrl !== '' && (
+                <nav data-tauri-drag-region className="flex items-center justify-between gap-3">
                   <Button
                     variant="ghost"
-                    size="xs"
-                    data-testid="daemon-forget-btn"
-                    disabled={actionBusy}
-                    className="h-8 rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                    leadingIcon={<Trash2 size={13} />}
-                    onClick={() => void handleForgetActive()}
+                    size="sm"
+                    data-testid="daemon-back-btn"
+                    className="-ml-2 h-8 rounded-lg px-2 text-[13px] font-medium text-muted-foreground hover:text-foreground"
+                    onClick={backToList}
                   >
-                    {t('daemonForget')}
+                    <ChevronLeft size={15} />
+                    <span>{t('backLabel')}</span>
                   </Button>
-                )}
-              </header>
 
-              <DaemonStatusStrip
-                booting={booting}
-                ready={ready}
-                engineReady={engineReady}
-                url={url}
-                remoteUrl={remoteUrl}
-                error={error}
-                bundleSync={bundleSync}
-                syncProgress={syncProgress}
-                rideStdBundle={rideStdBundle}
-                canUpgrade={Boolean(bridge.bundleUpgrade)}
-                actionBusy={actionBusy}
-                selectedDaemonKey={selectedDaemonKey}
-                onRetryBoot={() => runAction(onRetryBoot)}
-                onRetrySync={() => runAction(onRetrySync)}
-                onSwitchToLocal={() =>
-                  runAction(async () => {
-                    await onSwitchDaemon('', null);
-                  })
-                }
-                onEnableEngineBundle={handleEnableEngineBundle}
-                onUpgradeEngineBundle={handleUpgradeEngineBundle}
-                onOpenInstallBar={() => {
-                  setInstallOpen(true);
-                  setTimeout(() => installInputRef.current?.focus(), 40);
-                }}
-              />
+                  <div className="flex shrink-0 items-center gap-2">
+                    {ready && engineReady && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={actionBusy}
+                        className="h-8 rounded-lg text-muted-foreground hover:text-foreground"
+                        leadingIcon={<RefreshCw size={13} />}
+                        onClick={() => void runAction(onReconnectDaemon)}
+                      >
+                        {t('daemonReconnect')}
+                      </Button>
+                    )}
+                    {engineReady ? (
+                      <Button
+                        variant="cobalt"
+                        size="sm"
+                        data-testid="daemon-enter-workspace-btn"
+                        className="h-8 rounded-lg"
+                        onClick={onEnterWorkspace}
+                      >
+                        <span>{workspaceActionLabel}</span>
+                        <ArrowRight size={14} />
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="cobalt"
+                        size="sm"
+                        disabled={actionBusy || booting}
+                        className="h-8 rounded-lg"
+                        leadingIcon={<RefreshCw size={13} />}
+                        onClick={() => void runAction(ready ? onReconnectDaemon : onRetryBoot)}
+                      >
+                        {t('daemonReconnect')}
+                      </Button>
+                    )}
+                  </div>
+                </nav>
 
-              <DaemonExtensionsSection
-                ready={ready}
-                bundles={bundles}
-                bundleSync={bundleSync}
-                canUpgrade={Boolean(bridge.bundleUpgrade)}
-                canRemove={Boolean(bridge.bundleRemove)}
-                installOpen={installOpen}
-                onToggleInstallOpen={() => {
-                  setInstallOpen((prev) => {
-                    const next = !prev;
-                    if (next) setTimeout(() => installInputRef.current?.focus(), 40);
-                    return next;
-                  });
-                }}
-                installInputRef={installInputRef}
-                manager={mgr}
-                onRefreshBundles={onRefreshBundles}
-              />
+                <header
+                  data-testid="daemon-header"
+                  data-tauri-drag-region
+                  className="glass-pane-vellum flex flex-wrap items-start justify-between gap-4 rounded-xl px-4 py-3.5"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2.5">
+                      <h1 className="m-0 truncate text-[22px] leading-snug font-medium tracking-tight text-foreground">
+                        {selectedDaemonName}
+                      </h1>
+                      <span
+                        className={cn(
+                          'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium text-foreground/85',
+                          activeDotTone === 'green'
+                            ? 'glass-pane-emerald'
+                            : activeDotTone === 'slate'
+                              ? 'glass-pane-canvas'
+                              : 'glass-pane-amber',
+                        )}
+                      >
+                        {renderStatusDot(activeDotTone)}
+                        <span>{activeStatusShort}</span>
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[12px] text-muted-foreground tabular-nums">
+                      <span>{displayEndpoint}</span>
+                      {mgr.versionInfo && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{mgr.versionInfo}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {remoteUrl !== '' && (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      data-testid="daemon-forget-btn"
+                      disabled={actionBusy}
+                      className="h-8 rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                      leadingIcon={<Trash2 size={13} />}
+                      onClick={() => void handleForgetActive()}
+                    >
+                      {t('daemonForget')}
+                    </Button>
+                  )}
+                </header>
+
+                <DaemonStatusStrip
+                  booting={booting}
+                  ready={ready}
+                  engineReady={engineReady}
+                  url={url}
+                  remoteUrl={remoteUrl}
+                  error={error}
+                  bundleSync={bundleSync}
+                  syncProgress={syncProgress}
+                  rideStdBundle={rideStdBundle}
+                  canUpgrade={Boolean(bridge.bundleUpgrade)}
+                  actionBusy={actionBusy}
+                  selectedDaemonKey={selectedDaemonKey}
+                  onRetryBoot={() => runAction(onRetryBoot)}
+                  onRetrySync={() => runAction(onRetrySync)}
+                  onSwitchToLocal={() =>
+                    runAction(async () => {
+                      await onSwitchDaemon('', null);
+                    })
+                  }
+                  onEnableEngineBundle={handleEnableEngineBundle}
+                  onUpgradeEngineBundle={handleUpgradeEngineBundle}
+                  onOpenInstallBar={() => {
+                    setInstallOpen(true);
+                    setTimeout(() => installInputRef.current?.focus(), 40);
+                  }}
+                />
+
+                <DaemonExtensionsSection
+                  ready={ready}
+                  bundles={bundles}
+                  bundleSync={bundleSync}
+                  canUpgrade={Boolean(bridge.bundleUpgrade)}
+                  canRemove={Boolean(bridge.bundleRemove)}
+                  installOpen={installOpen}
+                  onToggleInstallOpen={() => {
+                    setInstallOpen((prev) => {
+                      const next = !prev;
+                      if (next) setTimeout(() => installInputRef.current?.focus(), 40);
+                      return next;
+                    });
+                  }}
+                  installInputRef={installInputRef}
+                  manager={mgr}
+                  onRefreshBundles={onRefreshBundles}
+                />
+              </div>
             </m.section>
           )}
         </AnimatePresence>

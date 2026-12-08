@@ -88,7 +88,7 @@ export function ResponsiveScaffold({
   const isCompact = breakpoint === 'compact';
   const canExpandRail = isExpandedClass(breakpoint);
   const railExpanded = canExpandRail && sidebarExpanded;
-  const { isMacOverlay, isCustomChrome, windowState } = useDesktopWindowChrome();
+  const { isDesktopTauri, isMacOverlay, isCustomChrome, windowState } = useDesktopWindowChrome();
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
@@ -172,7 +172,7 @@ export function ResponsiveScaffold({
             style={{
               paddingTop:
                 isMacOverlay && !windowState.fullscreen
-                  ? '38px'
+                  ? '0px'
                   : 'calc(12px + var(--inset-top, 0px))',
               paddingBottom: 'calc(12px + var(--inset-bottom, 0px))',
             }}
@@ -181,13 +181,15 @@ export function ResponsiveScaffold({
 
             {/* Header */}
             <div
+              data-tauri-drag-region
+              data-testid="rail-header"
               className={cn(
-                'flex h-10 shrink-0 items-center px-3',
+                'flex h-10 shrink-0 items-center px-3 select-none',
                 railExpanded ? 'justify-between' : 'justify-center',
               )}
             >
               {railExpanded && (
-                <span className="flex items-center gap-2 px-1 text-base font-semibold tracking-tight text-foreground">
+                <span className="pointer-events-none flex items-center gap-2 px-1 text-base font-semibold tracking-tight text-foreground select-none">
                   <img
                     src="/ride-mark.png"
                     alt=""
@@ -387,19 +389,29 @@ export function ResponsiveScaffold({
         <main
           className={cn('glass-pane-vellum flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-0')}
           style={{
-            paddingTop: isCompact
-              ? 'var(--inset-top, 0px)'
-              : isMacOverlay && !windowState.fullscreen
-                ? '28px'
-                : 'var(--inset-top, 0px)',
+            paddingTop: 'var(--inset-top, 0px)',
             paddingBottom: isCompact
               ? 'var(--keyboard-height, 0px)'
               : 'calc(var(--inset-bottom, 0px) + var(--keyboard-height, 0px))',
           }}
         >
+          {!isCompact && isMacOverlay && !windowState.fullscreen && (
+            <MacTrafficLightSpacer testId="main-drag-region" />
+          )}
+
           {isCompact && (
-            <header className="glass-pane-cobalt flex h-12 shrink-0 items-center justify-between border-x-0 border-t-0 px-3">
-              <div className="flex items-center gap-2">
+            <header
+              data-testid="compact-header"
+              data-tauri-drag-region={isDesktopTauri ? '' : undefined}
+              className={cn(
+                'glass-pane-cobalt flex h-12 shrink-0 items-center justify-between border-x-0 border-t-0 px-3 select-none',
+                isMacOverlay && !windowState.fullscreen && 'pl-20',
+              )}
+            >
+              <div
+                data-tauri-drag-region={isDesktopTauri ? '' : undefined}
+                className="flex items-center gap-2"
+              >
                 <IconButton
                   label={t('expandSidebar')}
                   onClick={() => setMobileDrawerOpen(true)}
@@ -407,7 +419,7 @@ export function ResponsiveScaffold({
                 >
                   <Menu size={18} />
                 </IconButton>
-                <span className="flex items-center gap-1.5 text-base font-semibold tracking-tight">
+                <span className="pointer-events-none flex items-center gap-1.5 text-base font-semibold tracking-tight select-none">
                   <img
                     src="/ride-mark.png"
                     alt=""
