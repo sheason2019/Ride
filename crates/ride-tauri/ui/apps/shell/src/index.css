@@ -89,6 +89,18 @@
   backdrop-filter: blur(22px) saturate(155%);
 }
 
+@utility glass-pane-card {
+  background-color: var(--glass-pane-card-bg);
+  background-image: var(--glass-pane-vellum-tint);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-lead-line);
+  box-shadow:
+    inset 0 1px 0 0 var(--glass-specular-top),
+    var(--glass-pane-vellum-shadow);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+}
+
 @utility glass-pane-amber {
   background-color: var(--glass-pane-amber-bg);
   background-image: var(--glass-pane-amber-tint);

@@ -136,10 +136,40 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(screen.queryAllByText('跟随系统')).toHaveLength(0);
     expect(screen.queryAllByText('System')).toHaveLength(0);
 
-    // Lists local and remote daemons + add connection button + bottom-right settings icon button
+    // Lists local and remote daemons + add server as first row inside glass card + centered title without Ride icon
+    const listView = screen.getByTestId('daemon-list-view');
+    expect(listView.querySelector('img')).toBeNull();
+    const listTitle = screen.getByTestId('daemon-list-title');
+    expect(listTitle).toHaveTextContent('Select Server');
+    expect(listTitle.className).toContain('text-center');
+
+    const serverCard = screen.getByTestId('daemon-server-card');
+    expect(serverCard.className).toContain('glass-pane-card');
+    const addBtn = screen.getByTestId('daemon-add-connection-btn');
+    expect(addBtn).toHaveTextContent('Add Server');
+    expect(serverCard.firstElementChild?.contains(addBtn)).toBe(true);
+
     expect(screen.getByTestId('daemon-item-__local__')).toBeInTheDocument();
-    expect(screen.getByTestId('daemon-item-https://daemon.example')).toBeInTheDocument();
-    expect(screen.getByTestId('daemon-add-connection-btn')).toBeInTheDocument();
+    const remoteBtn = screen.getByTestId('daemon-item-https://daemon.example');
+    expect(remoteBtn).toBeInTheDocument();
+
+    // Deletable row places ChevronRight before collapsible trash wrapper (0-width by default, expands on hover/focus-within)
+    const remoteRow = remoteBtn.parentElement!;
+    const trashWrap = screen.getByTestId('daemon-item-trash-wrap-https://daemon.example');
+    expect(remoteRow.children[0]).toBe(remoteBtn);
+    expect(remoteRow.children[1]).toBe(trashWrap);
+    expect(remoteBtn.querySelector('svg')).not.toBeNull();
+    expect(trashWrap.className).toContain('w-0');
+    expect(trashWrap.className).toContain('ml-0');
+    expect(trashWrap.className).toContain('opacity-0');
+    expect(trashWrap.className).toContain('pointer-events-none');
+    expect(trashWrap.className).toContain('overflow-hidden');
+    expect(trashWrap.className).toContain('group-hover:w-7');
+    expect(trashWrap.className).toContain('group-hover:ml-1.5');
+    expect(trashWrap.className).toContain('group-hover:opacity-100');
+    expect(trashWrap.className).toContain('group-focus-within:w-7');
+    expect(trashWrap.className).toContain('group-focus-within:opacity-100');
+
     const settingsBtn = screen.getByTestId('daemon-settings-btn');
     expect(settingsBtn).toHaveTextContent('');
 
@@ -150,8 +180,18 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     });
     await user.click(screen.getByTestId('settings-theme-dark'));
     expect(bridge.prefsSave).toHaveBeenCalledWith('theme', 'dark');
+    await user.click(screen.getByTestId('settings-locale-zh'));
+    expect(bridge.prefsSave).toHaveBeenCalledWith('locale', 'zh');
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-title')).toHaveTextContent('选择服务器');
+      expect(screen.getByTestId('daemon-add-connection-btn')).toHaveTextContent('添加服务器');
+    });
     await user.click(screen.getByTestId('settings-locale-en'));
     expect(bridge.prefsSave).toHaveBeenCalledWith('locale', 'en');
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-title')).toHaveTextContent('Select Server');
+      expect(screen.getByTestId('daemon-add-connection-btn')).toHaveTextContent('Add Server');
+    });
 
     // Close settings popover
     await user.keyboard('{Escape}');
@@ -615,23 +655,35 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     }
   });
 
-  it('uses the same centered list -> detail drill-down natively on mobile (<768px) and opens Add Connection dialog', async () => {
+  it('uses the same centered list -> detail drill-down natively on mobile (<768px), opens inline Add Server form in card, and deletes custom servers via trash button', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     const prevWidth = window.innerWidth;
     window.innerWidth = 390;
 
     try {
+      let daemons = [{ url: 'https://studio-m4.local', token: '', last_used: '2026-12-08T00:00:00Z' }];
       const bridge = makeBridge({
-        prefsLoad: vi.fn().mockResolvedValue({
+        prefsLoad: vi.fn().mockImplementation(async () => ({
           sidebar: 'shown',
           sidebar_mode: '',
           theme: 'system',
           locale: 'zh',
-          daemons: [{ url: 'https://studio-m4.local', token: '', last_used: '2026-12-08T00:00:00Z' }],
+          daemons,
           current: '',
           token: '',
+        })),
+        daemonForget: vi.fn().mockImplementation(async (targetUrl: string) => {
+          daemons = daemons.filter((d) => d.url !== targetUrl);
+          return daemons;
         }),
+        daemonSwitch: vi.fn().mockImplementation(async (targetUrl: string) => ({
+          ready: true,
+          engine_ready: true,
+          url: targetUrl || 'http://127.0.0.1:17433',
+          selected: null,
+          bundle_sync: { phase: 'ready', has_engine: true, module_count: 1 },
+        })),
       });
 
       render(<App bridge={bridge} />);
@@ -643,9 +695,28 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-item-https://studio-m4.local')).toBeInTheDocument();
       expect(screen.getByTestId('daemon-settings-btn')).toBeInTheDocument();
 
+      // Clicking trash button forgets server without triggering daemonSwitch
+      await user.click(screen.getByTestId('daemon-forget-item-https://studio-m4.local'));
+      await waitFor(() => {
+        expect(bridge.daemonForget).toHaveBeenCalledWith('https://studio-m4.local');
+        expect(screen.queryByTestId('daemon-item-https://studio-m4.local')).not.toBeInTheDocument();
+      });
+      expect(bridge.daemonSwitch).not.toHaveBeenCalled();
+
+      // Clicking first row "添加服务器" reveals inline add-server form inside the server list card
       await user.click(screen.getByTestId('daemon-add-connection-btn'));
       await waitFor(() => {
-        expect(screen.getByText('连接 Daemon')).toBeInTheDocument();
+        expect(screen.getByTestId('daemon-add-form')).toBeInTheDocument();
+      });
+      expect(screen.getByTestId('daemon-server-card').contains(screen.getByTestId('daemon-add-form'))).toBe(
+        true,
+      );
+
+      await user.type(screen.getByTestId('daemon-add-url-input'), 'https://mac-mini.local');
+      await user.click(screen.getByTestId('daemon-add-submit-btn'));
+      await waitFor(() => {
+        expect(bridge.daemonSwitch).toHaveBeenCalledWith('https://mac-mini.local', null);
+        expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
       });
     } finally {
       window.innerWidth = prevWidth;

@@ -75,6 +75,9 @@ export const LIGHT_TOKENS: Record<string, string> = {
   "--glass-pane-vellum-shadow": "0 1px 2px rgb(15 23 42 / 0.04), 0 10px 28px -8px rgb(15 23 42 / 0.07)",
   "--glass-pane-vellum-fallback": "#f9fafe",
 
+  "--glass-pane-card-bg": "rgb(252 253 255 / 0.78)",
+  "--glass-pane-card-fallback": "#fafbff",
+
   "--glass-pane-amber-bg": "rgb(254 247 230 / 0.68)",
   "--glass-pane-amber-tint": "linear-gradient(135deg, rgb(217 119 6 / 0.10), rgb(245 158 11 / 0.02))",
   "--glass-pane-amber-border": "rgb(217 119 6 / 0.25)",
@@ -226,6 +229,9 @@ export const DARK_TOKENS: Record<string, string> = {
   "--glass-pane-vellum-highlight": "rgb(255 255 255 / 0.13)",
   "--glass-pane-vellum-shadow": "0 1px 2px rgb(0 0 0 / 0.28), 0 14px 32px -10px rgb(0 0 0 / 0.42)",
   "--glass-pane-vellum-fallback": "#131826",
+
+  "--glass-pane-card-bg": "rgb(20 25 39 / 0.68)",
+  "--glass-pane-card-fallback": "#141926",
 
   "--glass-pane-amber-bg": "rgb(41 29 13 / 0.54)",
   "--glass-pane-amber-tint": "linear-gradient(135deg, rgb(251 191 36 / 0.13), rgb(217 119 6 / 0.03))",

@@ -26,6 +26,7 @@
   --glass-pane-cobalt-bg: rgb(232 241 255 / 0.22);
   --glass-pane-vellum-bg: rgb(252 253 255 / 0.40);
   --glass-pane-vellum-tint: linear-gradient(180deg, rgb(255 255 255 / 0.14), rgb(244 247 255 / 0.02));
+  --glass-pane-card-bg: rgb(252 253 255 / 0.56);
   --glass-pane-amber-bg: rgb(254 245 224 / 0.22);
   --glass-pane-emerald-bg: rgb(230 250 239 / 0.20);
   --glass-pane-amethyst-bg: rgb(244 238 255 / 0.20);
@@ -45,6 +46,7 @@
   --glass-pane-canvas-bg: rgb(10 14 24 / 0.03);
   --glass-pane-cobalt-bg: rgb(18 32 58 / 0.18);
   --glass-pane-vellum-bg: rgb(18 22 34 / 0.28);
+  --glass-pane-card-bg: rgb(20 25 39 / 0.46);
   --glass-pane-amber-bg: rgb(46 31 12 / 0.20);
   --glass-pane-emerald-bg: rgb(12 40 29 / 0.20);
   --glass-pane-amethyst-bg: rgb(32 22 54 / 0.20);
@@ -65,6 +67,7 @@
     --glass-pane-canvas-bg: rgb(10 14 24 / 0.03);
     --glass-pane-cobalt-bg: rgb(18 32 58 / 0.18);
     --glass-pane-vellum-bg: rgb(18 22 34 / 0.28);
+    --glass-pane-card-bg: rgb(20 25 39 / 0.46);
     --glass-pane-amber-bg: rgb(46 31 12 / 0.20);
     --glass-pane-emerald-bg: rgb(12 40 29 / 0.20);
     --glass-pane-amethyst-bg: rgb(32 22 54 / 0.20);
@@ -98,6 +101,7 @@
   .glass-pane-cobalt,
   .glass-pane-sapphire,
   .glass-pane-vellum,
+  .glass-pane-card,
   .glass-pane-amber,
   .glass-pane-emerald,
   .glass-pane-amethyst,
@@ -123,6 +127,9 @@
   }
   .glass-pane-vellum {
     background-color: var(--glass-pane-vellum-fallback) !important;
+  }
+  .glass-pane-card {
+    background-color: var(--glass-pane-card-fallback) !important;
   }
   .glass-pane-amber {
     background-color: var(--glass-pane-amber-fallback) !important;
@@ -159,6 +166,7 @@
   .glass-pane-cobalt,
   .glass-pane-sapphire,
   .glass-pane-vellum,
+  .glass-pane-card,
   .glass-pane-amber,
   .glass-pane-emerald,
   .glass-pane-amethyst,
@@ -185,6 +193,9 @@
   }
   .glass-pane-vellum {
     background-color: var(--glass-pane-vellum-fallback) !important;
+  }
+  .glass-pane-card {
+    background-color: var(--glass-pane-card-fallback) !important;
   }
   .glass-pane-amber {
     background-color: var(--glass-pane-amber-fallback) !important;

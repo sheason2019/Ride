@@ -23,6 +23,8 @@ import {
   DRILL_DOWN_TRANSITION,
   IconButton,
   ProgressRing,
+  SPRING_DISCLOSURE,
+  TextField,
   cn,
   useToast,
 } from '@ride/ui';
@@ -33,6 +35,7 @@ import type { LocalePreference } from '../i18n';
 import { DesktopWindowControls, useDesktopWindowChrome } from '../layout/DesktopWindowChrome';
 import { useBundleManager } from '../modules/settings/useBundleManager';
 import type { HostBridge } from '../state/hostBridge';
+import { formatFailureSummary } from '../state/hostFailure';
 import { DaemonExtensionsSection } from './daemon/DaemonExtensionsSection';
 import { DaemonStatusStrip } from './daemon/DaemonStatusStrip';
 
@@ -121,6 +124,12 @@ export function DaemonScreen({
   const [connectDialogOpen, setConnectDialogOpen] = useState(false);
   const [connectDialogUrl, setConnectDialogUrl] = useState('');
   const [connectDialogFailure, setConnectDialogFailure] = useState<HostFailure | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [addUrl, setAddUrl] = useState('');
+  const [addSecret, setAddSecret] = useState('');
+  const [addBusy, setAddBusy] = useState(false);
+  const [addFailure, setAddFailure] = useState<HostFailure | null>(null);
+  const addUrlInputRef = useRef<HTMLInputElement | null>(null);
   const [installOpen, setInstallOpen] = useState(false);
   const installInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -253,6 +262,7 @@ export function DaemonScreen({
 
   const handleSelectDaemon = async (targetUrl: string) => {
     if (switchingUrl !== null) return;
+    setAddOpen(false);
     if (targetUrl === remoteUrl) {
       openDetail();
       return;
@@ -269,10 +279,32 @@ export function DaemonScreen({
     openDetail();
   };
 
-  const openAddDialog = () => {
-    setConnectDialogUrl('');
-    setConnectDialogFailure(null);
-    setConnectDialogOpen(true);
+  const toggleAddForm = () => {
+    setAddOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setAddFailure(null);
+        setTimeout(() => addUrlInputRef.current?.focus(), 40);
+      }
+      return next;
+    });
+  };
+
+  const handleAddSubmit = async () => {
+    const trimmed = addUrl.trim();
+    if (!trimmed || addBusy || switchingUrl !== null) return;
+    setAddBusy(true);
+    setAddFailure(null);
+    const err = await onSwitchDaemon(trimmed, addSecret || null);
+    setAddBusy(false);
+    if (!err) {
+      setAddOpen(false);
+      setAddUrl('');
+      setAddSecret('');
+      openDetail();
+      return;
+    }
+    setAddFailure(err);
   };
 
   const handleForgetActive = async () => {
@@ -365,32 +397,129 @@ export function DaemonScreen({
               exit="exit"
               className="mx-auto flex min-h-full w-full max-w-[460px] flex-col justify-center px-6 py-10"
             >
-              <div className="mb-5 flex items-center gap-2.5 px-1">
-                <img
-                  src="/ride-mark.png"
-                  alt=""
-                  aria-hidden="true"
-                  className="size-7 shrink-0 rounded-lg bg-white object-cover shadow-xs ring-1 ring-border/70"
-                />
-                <h1 className="m-0 text-[22px] font-medium tracking-tight text-foreground">
-                  Daemon
-                </h1>
-              </div>
+              <h1
+                data-testid="daemon-list-title"
+                className="mb-6 text-center text-[22px] font-medium tracking-tight text-foreground"
+              >
+                {t('daemonConnectionsTitle')}
+              </h1>
 
               <div
-                role="listbox"
+                role="region"
                 aria-label={t('daemonConnectionsTitle')}
-                className="glass-pane-vellum divide-y divide-border/60 overflow-hidden rounded-xl"
+                data-testid="daemon-server-card"
+                className="glass-pane-card divide-y divide-border/60 overflow-hidden rounded-2xl"
               >
+                <div data-testid="daemon-add-item" className="flex flex-col">
+                  <button
+                    type="button"
+                    data-testid="daemon-add-connection-btn"
+                    aria-expanded={addOpen}
+                    disabled={switchingUrl !== null}
+                    onClick={toggleAddForm}
+                    className="group flex min-h-[58px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-foreground/[0.035] outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                  >
+                    <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground transition-colors group-hover:text-foreground">
+                      <Plus size={15} />
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-foreground">
+                      {t('daemonAddConnection')}
+                    </span>
+                    <ChevronRight
+                      size={15}
+                      aria-hidden="true"
+                      className={cn(
+                        'shrink-0 text-muted-foreground/70 transition-[transform,color] duration-150 group-hover:text-foreground',
+                        addOpen && 'rotate-90 text-foreground',
+                      )}
+                    />
+                  </button>
+
+                  <AnimatePresence initial={false}>
+                    {addOpen && (
+                      <m.form
+                        data-testid="daemon-add-form"
+                        initial={{ opacity: 0, y: -6 }}
+                        animate={{
+                          opacity: 1,
+                          y: 0,
+                          transition: SPRING_DISCLOSURE.enter,
+                        }}
+                        exit={{
+                          opacity: 0,
+                          y: -4,
+                          transition: SPRING_DISCLOSURE.exit,
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.stopPropagation();
+                            setAddOpen(false);
+                          }
+                        }}
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleAddSubmit();
+                        }}
+                      >
+                        <div className="flex flex-col gap-2.5 border-t border-border/45 bg-foreground/[0.02] px-4 py-3.5">
+                          <TextField
+                            ref={addUrlInputRef}
+                            label="URL"
+                            placeholder="https://ride.example.com"
+                            data-testid="daemon-add-url-input"
+                            value={addUrl}
+                            disabled={addBusy}
+                            errorText={addFailure ? formatFailureSummary(t, addFailure) : undefined}
+                            onChange={(e) => setAddUrl(e.target.value)}
+                          />
+                          <TextField
+                            label={t('daemonSecretHint')}
+                            type="password"
+                            data-testid="daemon-add-secret-input"
+                            value={addSecret}
+                            disabled={addBusy}
+                            onChange={(e) => setAddSecret(e.target.value)}
+                          />
+                          <div className="mt-0.5 flex items-center justify-end gap-2">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              disabled={addBusy}
+                              className="h-7 rounded-lg px-2.5 text-xs"
+                              onClick={() => setAddOpen(false)}
+                            >
+                              {t('cancel')}
+                            </Button>
+                            <Button
+                              type="submit"
+                              variant="filled"
+                              size="xs"
+                              disabled={addBusy || !addUrl.trim()}
+                              data-testid="daemon-add-submit-btn"
+                              className="h-7 rounded-lg px-3 text-xs"
+                              leadingIcon={addBusy ? <ProgressRing size={12} /> : undefined}
+                            >
+                              {t('connect')}
+                            </Button>
+                          </div>
+                        </div>
+                      </m.form>
+                    )}
+                  </AnimatePresence>
+                </div>
+
                 {daemonItems.map((item) => {
                   const isSelected = item.url === remoteUrl;
                   const isSwitching = switchingUrl === item.url;
+                  const canForget = !item.isLocal && !isSelected;
 
                   return (
                     <div
                       key={item.key}
                       className={cn(
                         'group relative flex min-h-[58px] items-center transition-colors',
+                        canForget && 'pr-4',
                         isSelected
                           ? 'bg-primary/[0.075] dark:bg-primary/[0.11] hover:bg-primary/[0.10] dark:hover:bg-primary/[0.14]'
                           : 'hover:bg-foreground/[0.035]',
@@ -398,18 +527,21 @@ export function DaemonScreen({
                     >
                       <button
                         type="button"
-                        role="option"
-                        aria-selected={isSelected}
                         data-testid={`daemon-item-${item.key}`}
                         disabled={switchingUrl !== null}
                         onClick={() => void handleSelectDaemon(item.url)}
-                        className="flex min-h-[58px] min-w-0 flex-1 items-center gap-3 px-4 py-2.5 text-left outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
-                      >
-                        {isSwitching ? (
-                          <ProgressRing size={13} />
-                        ) : (
-                          renderStatusDot(isSelected ? activeDotTone : 'slate')
+                        className={cn(
+                          'flex min-h-[58px] min-w-0 flex-1 items-center gap-3 py-2.5 text-left outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50',
+                          canForget ? 'pl-4' : 'px-4',
                         )}
+                      >
+                        <span className="inline-flex size-4 shrink-0 items-center justify-center">
+                          {isSwitching ? (
+                            <ProgressRing size={13} />
+                          ) : (
+                            renderStatusDot(isSelected ? activeDotTone : 'slate')
+                          )}
+                        </span>
 
                         <div className="min-w-0 flex-1">
                           <div className="truncate text-[14px] font-medium text-foreground">
@@ -429,39 +561,32 @@ export function DaemonScreen({
                         <ChevronRight
                           size={15}
                           aria-hidden="true"
-                          className="shrink-0 text-muted-foreground/70 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-foreground"
+                          className="shrink-0 text-muted-foreground/70 transition-colors duration-150 group-hover:text-foreground"
                         />
                       </button>
 
-                      {!item.isLocal && !isSelected && (
-                        <IconButton
-                          label={t('delete')}
-                          disabled={switchingUrl !== null}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void onForgetDaemon(item.url);
-                          }}
-                          className="mr-2 size-7 shrink-0 rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/12 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
+                      {canForget && (
+                        <div
+                          data-testid={`daemon-item-trash-wrap-${item.key}`}
+                          className="ml-0 flex w-0 shrink-0 items-center justify-end overflow-hidden opacity-0 pointer-events-none transition-[width,margin-left,opacity] duration-[160ms] ease-out motion-reduce:transition-none group-hover:ml-1.5 group-hover:w-7 group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:ml-1.5 group-focus-within:w-7 group-focus-within:opacity-100 group-focus-within:pointer-events-auto"
                         >
-                          <Trash2 size={13} />
-                        </IconButton>
+                          <IconButton
+                            label={t('delete')}
+                            data-testid={`daemon-forget-item-${item.key}`}
+                            disabled={switchingUrl !== null}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onForgetDaemon(item.url);
+                            }}
+                            className="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-destructive/12 hover:text-destructive"
+                          >
+                            <Trash2 size={13} />
+                          </IconButton>
+                        </div>
                       )}
                     </div>
                   );
                 })}
-              </div>
-
-              <div className="mt-3 flex justify-start">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  data-testid="daemon-add-connection-btn"
-                  className="h-9 rounded-lg px-2.5 text-[13px] font-medium text-muted-foreground hover:text-foreground"
-                  onClick={openAddDialog}
-                >
-                  <Plus size={14} />
-                  <span>{t('daemonAddConnection')}</span>
-                </Button>
               </div>
             </m.section>
           ) : (
