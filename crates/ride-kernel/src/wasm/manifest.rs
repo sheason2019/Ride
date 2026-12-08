@@ -82,7 +82,12 @@ pub enum ModuleUiPlacement {
     #[default]
     AgentAction,
     SettingsTab,
+    Slot,
     Hidden,
+}
+
+fn default_ui_order() -> i32 {
+    100
 }
 
 /// One route registered by a module's UI manifest.
@@ -91,9 +96,29 @@ pub struct ModuleUiRoute {
     pub path: String,
     pub title: String,
     #[serde(default)]
+    pub title_i18n: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default)]
     pub placement: ModuleUiPlacement,
     #[serde(default)]
     pub icon: Option<String>,
+    #[serde(default = "default_ui_order")]
+    pub order: i32,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+/// One UI slot contribution declared by a module's UI manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleUiSlot {
+    pub slot_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub title_i18n: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    pub route: String,
+    #[serde(default = "default_ui_order")]
+    pub order: i32,
 }
 
 fn default_ui_assets() -> String {
@@ -112,6 +137,10 @@ pub struct ModuleUiManifest {
     pub entry: String,
     #[serde(default)]
     pub routes: Vec<ModuleUiRoute>,
+    #[serde(default)]
+    pub slots: Vec<ModuleUiSlot>,
+    #[serde(default)]
+    pub shared_context_topics: Vec<String>,
     #[serde(default)]
     pub capabilities: Vec<String>,
     #[serde(default, alias = "devUrl")]
@@ -404,6 +433,17 @@ fn validate_module_ui(module: &ModuleManifest) -> Result<(), String> {
             return Err(format!(
                 "module `{}` has an invalid ui route `{}`",
                 module.name, route.path
+            ));
+        }
+    }
+    for slot in &ui.slots {
+        if slot.slot_id.trim().is_empty()
+            || slot.title.trim().is_empty()
+            || !slot.route.starts_with('/')
+        {
+            return Err(format!(
+                "module `{}` has an invalid ui slot `{}`",
+                module.name, slot.slot_id
             ));
         }
     }

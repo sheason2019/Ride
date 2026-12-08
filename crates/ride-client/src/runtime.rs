@@ -135,7 +135,7 @@ fn capability_matches(
     let same_bundle = caller.bundle == target.bundle;
     let prefixes: &[&str] = match kind {
         "ext_http" => &["ext_http", "ext.http"],
-        "module_rpc" => &["module_rpc"],
+        "module_rpc" => &["module_rpc", "rpc"],
         "module_stream" => &["module_stream"],
         _ => &[kind],
     };
@@ -148,6 +148,9 @@ fn capability_matches(
                 return true;
             }
             if same_module && cap == &format!("{prefix}:self") {
+                return true;
+            }
+            if cap == &format!("{prefix}:{}/*", target.bundle) {
                 return true;
             }
             if cap == &format!("{prefix}:{}/{}", target.bundle, target.module) {
@@ -202,4 +205,29 @@ pub fn authorize_module_call(
             caller.bundle, caller.module, target.bundle, target.module
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capability_matches_self_bundle_wildcard_and_rpc_prefixes() {
+        let m1_caps = vec!["ext_http:self".to_string(), "rpc:self".to_string()];
+        let m2_caps = vec!["ext_http:b2/*".to_string(), "rpc:b2/api".to_string()];
+        let m1 = ModuleAddress::new("b1", "m1");
+        let m2 = ModuleAddress::new("b1", "m2");
+        let b2_api = ModuleAddress::new("b2", "api");
+        let b2_other = ModuleAddress::new("b2", "other");
+
+        assert!(capability_matches(&m1_caps, &m1, &m1, "ext_http"));
+        assert!(capability_matches(&m1_caps, &m1, &m1, "module_rpc"));
+        assert!(!capability_matches(&m1_caps, &m1, &m2, "ext_http"));
+        assert!(!capability_matches(&m1_caps, &m1, &b2_api, "module_rpc"));
+
+        assert!(capability_matches(&m2_caps, &m2, &b2_api, "ext_http"));
+        assert!(capability_matches(&m2_caps, &m2, &b2_other, "ext_http"));
+        assert!(capability_matches(&m2_caps, &m2, &b2_api, "module_rpc"));
+        assert!(!capability_matches(&m2_caps, &m2, &b2_other, "module_rpc"));
+    }
 }

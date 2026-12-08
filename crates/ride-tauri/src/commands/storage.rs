@@ -221,6 +221,8 @@ mod tests {
                 assets: "ui".to_string(),
                 entry: "ui/index.html".to_string(),
                 routes: Vec::new(),
+                slots: Vec::new(),
+                shared_context_topics: Vec::new(),
                 capabilities: capabilities.into_iter().map(str::to_string).collect(),
                 dev_url: None,
             },

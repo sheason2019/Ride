@@ -91,6 +91,8 @@ pub enum CompatBundleSyncState {
     Ready {
         has_engine: bool,
         module_count: usize,
+        #[serde(default)]
+        ui_module_count: usize,
     },
     Error {
         message: String,
@@ -123,9 +125,14 @@ pub fn compat_sync_state(state: &BundleSyncState, has_engine: bool) -> CompatBun
             total: *total,
             current: current.clone(),
         },
-        BundleSyncState::Ready { module_count, .. } => CompatBundleSyncState::Ready {
+        BundleSyncState::Ready {
+            module_count,
+            ui_module_count,
+            ..
+        } => CompatBundleSyncState::Ready {
             has_engine,
             module_count: *module_count,
+            ui_module_count: *ui_module_count,
         },
         BundleSyncState::Error { message } => CompatBundleSyncState::Error {
             message: message.clone(),

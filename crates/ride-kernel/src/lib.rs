@@ -29,6 +29,6 @@ pub use host::{
 pub use wasm::{
     BundleContext, BundleManifest, BundlePermissions, Bus, BusModule, DangerousPermission,
     KernelError, ModuleManifest, ModulePhase, ModuleTarget, ModuleUiManifest, ModuleUiMode,
-    ModuleUiPlacement, ModuleUiRoute, ModuleUiTrust, Orchestrator, PROTOCOL_VERSION, Placement,
-    WIT_DEFINITION, WasmModule, WasmRuntime, bindings, wit_interface_matches,
+    ModuleUiPlacement, ModuleUiRoute, ModuleUiSlot, ModuleUiTrust, Orchestrator, PROTOCOL_VERSION,
+    Placement, WIT_DEFINITION, WasmModule, WasmRuntime, bindings, wit_interface_matches,
 };

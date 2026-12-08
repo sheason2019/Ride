@@ -185,7 +185,15 @@ impl From<ClientError> for Failure {
 
 impl From<KernelError> for Failure {
     fn from(err: KernelError) -> Self {
-        ClientError::from(err).into()
+        match err {
+            KernelError::Http { status, message } => Self {
+                code: if status == 403 { "forbidden" } else { "api" }.into(),
+                message,
+                status: Some(status),
+                detail: None,
+            },
+            other => ClientError::from(other).into(),
+        }
     }
 }
 

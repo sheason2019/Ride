@@ -19,7 +19,9 @@ use crate::protocol::media_proxy::{MediaProxyInfo, MediaProxyServer};
 #[derive(Debug, Clone, Serialize)]
 pub struct BootStatus {
     pub ready: bool,
+    pub connection_ready: bool,
     pub engine_ready: bool,
+    pub ui_module_count: usize,
     pub url: String,
     pub selected: Option<String>,
     pub bundle_sync: CompatBundleSyncState,
@@ -69,16 +71,26 @@ impl HostState {
         let Some(client) = self.optional_client() else {
             return BootStatus {
                 ready: false,
+                connection_ready: false,
                 engine_ready: false,
+                ui_module_count: 0,
                 url: String::new(),
                 selected: None,
                 bundle_sync: CompatBundleSyncState::Connecting,
             };
         };
         let bundle_sync = client.compat_sync_state();
+        let ui_module_count = match &bundle_sync {
+            CompatBundleSyncState::Ready {
+                ui_module_count, ..
+            } => *ui_module_count,
+            _ => client.current_ui_modules().len(),
+        };
         BootStatus {
             ready: true,
+            connection_ready: client.connection_ready(),
             engine_ready: client.engine_ready(),
+            ui_module_count,
             url: client.url().to_string(),
             selected: self.selected_id(),
             bundle_sync,
@@ -221,7 +233,9 @@ mod tests {
 
         let status = state.boot_status_snapshot();
         assert!(!status.ready);
+        assert!(!status.connection_ready);
         assert!(!status.engine_ready);
+        assert_eq!(status.ui_module_count, 0);
         assert!(status.url.is_empty());
         assert!(status.selected.is_none());
         assert_eq!(status.bundle_sync, CompatBundleSyncState::Connecting);

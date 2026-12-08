@@ -223,6 +223,13 @@ pub fn spawn_host_event_stream(
         },
     ));
     handles.push(spawn_watch_forwarder(
+        client.connection_state(),
+        "connection_state",
+        frame_tx.clone(),
+        stopped.clone(),
+        |state| serde_json::to_value(state).unwrap_or(Value::Null),
+    ));
+    handles.push(spawn_watch_forwarder(
         client.engine_ready_stream(),
         "engine_ready",
         frame_tx.clone(),

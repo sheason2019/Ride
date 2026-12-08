@@ -150,6 +150,8 @@ pub fn run() {
         commands::config::export_settings,
         commands::config::import_settings,
         commands::ext::ext_http,
+        commands::ext::module_ext_http,
+        commands::ext::module_rpc,
         commands::storage::module_storage_get,
         commands::storage::module_storage_set,
         commands::storage::module_storage_remove,

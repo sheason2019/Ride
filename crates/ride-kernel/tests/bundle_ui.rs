@@ -228,6 +228,9 @@ async fn install_checks_ui_entry_and_distributes_deterministic_ui_blob() {
     assert!(entry.ui_size.unwrap_or(0) > 0);
     assert_eq!(entry.ui_routes.len(), 1);
     assert_eq!(entry.ui_routes[0].path, "/main");
+    assert_eq!(entry.ui_routes[0].order, 100);
+    assert!(!entry.ui_routes[0].is_default);
+    assert!(entry.ui_routes[0].title_i18n.is_none());
 
     let blob = loader
         .client_blob(ui_sha)
@@ -323,4 +326,107 @@ fn seed_bundle_from_dir_copies_ui_and_rejects_symlinks() {
 
     let err = seed_bundle_from_dir(&paths, &bad_src).expect_err("symlink must be refused");
     assert!(err.contains("symlink"), "{err}");
+}
+
+#[test]
+fn ui_manifest_parses_extended_route_slot_and_context_metadata_with_defaults() {
+    use ride_kernel::ModuleUiPlacement;
+
+    let raw = serde_json::json!({
+        "name": "ext-notes",
+        "version": "0.1.0",
+        "protocol": "0.1.0",
+        "modules": [{
+            "name": "notes-ui",
+            "version": "0.1.0",
+            "target": "kernel",
+            "phase": "extension",
+            "ui": {
+                "trust": "sandboxed",
+                "mode": "iframe",
+                "assets": "ui",
+                "entry": "ui/index.html",
+                "shared_context_topics": ["agent.selected", "workspace.cwd"],
+                "routes": [
+                    {
+                        "path": "/notes",
+                        "title": "Notes",
+                        "title_i18n": { "zh": "笔记", "en": "Notes" },
+                        "placement": "sidebar",
+                        "icon": "file-text",
+                        "order": 10,
+                        "is_default": true
+                    },
+                    {
+                        "path": "/slot-panel",
+                        "title": "Slot Panel",
+                        "placement": "slot"
+                    },
+                    {
+                        "path": "/internal",
+                        "title": "Internal",
+                        "placement": "hidden"
+                    }
+                ],
+                "slots": [
+                    {
+                        "slot_id": "sidebar.footer",
+                        "title": "Quick Note",
+                        "title_i18n": { "zh": "随手记" },
+                        "icon": "sticky-note",
+                        "route": "/slot-panel",
+                        "order": 5
+                    }
+                ]
+            }
+        }]
+    })
+    .to_string();
+
+    let parsed = BundleManifest::parse(&raw).expect("extended ui manifest parses");
+    let ui = parsed.modules[0].ui.as_ref().unwrap();
+    assert_eq!(
+        ui.shared_context_topics,
+        vec!["agent.selected", "workspace.cwd"]
+    );
+    assert_eq!(ui.routes.len(), 3);
+    assert_eq!(ui.routes[0].order, 10);
+    assert!(ui.routes[0].is_default);
+    assert_eq!(
+        ui.routes[0]
+            .title_i18n
+            .as_ref()
+            .and_then(|m| m.get("zh"))
+            .map(String::as_str),
+        Some("笔记")
+    );
+    assert_eq!(ui.routes[1].placement, ModuleUiPlacement::Slot);
+    assert_eq!(ui.routes[1].order, 100);
+    assert!(!ui.routes[1].is_default);
+    assert_eq!(ui.routes[2].placement, ModuleUiPlacement::Hidden);
+    assert_eq!(ui.slots.len(), 1);
+    assert_eq!(ui.slots[0].slot_id, "sidebar.footer");
+    assert_eq!(ui.slots[0].order, 5);
+    assert_eq!(ui.slots[0].route, "/slot-panel");
+
+    // Invalid slot must fail validation.
+    let bad_slot = serde_json::json!({
+        "name": "bad-slot",
+        "version": "0.1.0",
+        "protocol": "0.1.0",
+        "modules": [{
+            "name": "m",
+            "version": "0.1.0",
+            "target": "kernel",
+            "phase": "extension",
+            "ui": {
+                "mode": "iframe",
+                "assets": "ui",
+                "entry": "ui/index.html",
+                "slots": [{ "slot_id": "s1", "title": "Bad", "route": "relative/path" }]
+            }
+        }]
+    })
+    .to_string();
+    assert!(BundleManifest::parse(&bad_slot).is_err());
 }

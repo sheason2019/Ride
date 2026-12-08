@@ -353,10 +353,12 @@ impl Client {
             .inner
             .sync_state
             .send_replace(BundleSyncState::FetchingManifest);
-        let _ = self
-            .inner
-            .connection_state
-            .send_replace(ConnectionState::Syncing);
+        if !self.connection_ready() {
+            let _ = self
+                .inner
+                .connection_state
+                .send_replace(ConnectionState::Syncing);
+        }
         let manifest = match self.bundle_channel().client_manifest().await {
             Ok(manifest) => manifest,
             Err(err) => {
