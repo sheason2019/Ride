@@ -134,6 +134,37 @@
             "order": 10
           }
         ]
+      },
+      "tui": {
+        "wasm": "ride_std_models_tui.wasm",
+        "capabilities": [
+          "ext_http:self",
+          "module_rpc:self",
+          "module_rpc:ride-std/ride-std-client",
+          "topic:read:ride-std.active-agent",
+          "ui.toast"
+        ],
+        "shared_context_topics": [
+          "ride-std.active-agent"
+        ],
+        "routes": [
+          {
+            "path": "/models",
+            "label": "Models",
+            "placement": "settings_tab",
+            "presentation": "page",
+            "order": 30
+          }
+        ],
+        "commands": [
+          {
+            "id": "models.select",
+            "label": "Select Model",
+            "route_path": "/models",
+            "presentation": "modal",
+            "shortcut_hint": "F3"
+          }
+        ]
       }
     },
     {
@@ -274,6 +305,40 @@
             "is_default": true
           }
         ]
+      },
+      "tui": {
+        "wasm": "ride_std_chat_tui.wasm",
+        "capabilities": [
+          "module_rpc:ride-std/ride-std-client",
+          "module_stream:ride-std/ride-std-client",
+          "storage:self",
+          "topic:read:ride-std.*",
+          "topic:write:ride-std.*",
+          "ui.toast",
+          "ui.clipboard",
+          "navigation"
+        ],
+        "shared_context_topics": [
+          "ride-std.active-agent"
+        ],
+        "routes": [
+          {
+            "path": "/chat",
+            "label": "Chat",
+            "placement": "sidebar",
+            "presentation": "page",
+            "order": 10,
+            "is_default": true
+          }
+        ],
+        "commands": [
+          {
+            "id": "chat.open",
+            "label": "Chat: Open Conversation",
+            "route_path": "/chat",
+            "presentation": "page"
+          }
+        ]
       }
     },
     {
@@ -309,6 +374,39 @@
             "placement": "sidebar",
             "icon": "workspace",
             "order": 20
+          }
+        ]
+      },
+      "tui": {
+        "wasm": "ride_std_workspace_tui.wasm",
+        "capabilities": [
+          "module_rpc:ride-std/ride-std-client",
+          "module_stream:ride-std/ride-std-client",
+          "ext_http:ride-std/ride-std-dispatch-server",
+          "topic:read:ride-std.active-agent",
+          "topic:write:ride-std.active-agent",
+          "ui.toast",
+          "navigation"
+        ],
+        "shared_context_topics": [
+          "ride-std.active-agent"
+        ],
+        "routes": [
+          {
+            "path": "/workspace",
+            "label": "Workspace",
+            "placement": "sidebar",
+            "presentation": "page",
+            "order": 20
+          }
+        ],
+        "commands": [
+          {
+            "id": "workspace.switch_agent",
+            "label": "Switch Agent",
+            "route_path": "/workspace",
+            "presentation": "modal",
+            "shortcut_hint": "F2"
           }
         ]
       }
@@ -489,6 +587,37 @@
             },
             "placement": "hidden",
             "icon": "user"
+          }
+        ]
+      },
+      "tui": {
+        "wasm": "ride_std_persona_tui.wasm",
+        "capabilities": [
+          "ext_http:self",
+          "module_rpc:self",
+          "storage:self",
+          "topic:read:ride-std.active-agent",
+          "ui.toast"
+        ],
+        "shared_context_topics": [
+          "ride-std.active-agent"
+        ],
+        "routes": [
+          {
+            "path": "/persona",
+            "label": "Persona",
+            "placement": "sidebar",
+            "presentation": "page",
+            "order": 40
+          }
+        ],
+        "commands": [
+          {
+            "id": "persona.manage",
+            "label": "Manage Persona",
+            "route_path": "/persona",
+            "presentation": "modal",
+            "shortcut_hint": "F4"
           }
         ]
       }

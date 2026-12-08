@@ -4,13 +4,14 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Instant;
 
 use ride_client::storage::{
     ensure_tui_storage_capability, is_safe_segment, storage_get, storage_remove, storage_set,
 };
 use ride_client::{
     Client, MODULE_RPC_CHANNEL, ModuleAddress, ScopedHttpRequest, SyncedTuiModule,
-    authorize_module_call_with_tui,
+    authorize_module_call_with_tui, capability_matches,
 };
 use ride_tui_sdk::types::LogLevel;
 use serde_json::Value;
@@ -125,6 +126,7 @@ pub struct GuestHostState {
     pub shared_context_topics: Vec<String>,
     pub services: Arc<HostServices>,
     pub pending_commands: Vec<RouterCommand>,
+    pub host_grace_ticks: u64,
     next_sub_id: AtomicU64,
     active_streams: Mutex<HashMap<u64, AbortHandle>>,
 }
@@ -148,9 +150,15 @@ impl GuestHostState {
             shared_context_topics: module.tui.shared_context_topics.clone(),
             services,
             pending_commands: Vec::new(),
+            host_grace_ticks: 0,
             next_sub_id: AtomicU64::new(1),
             active_streams: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn record_host_wait(&mut self, started: Instant) {
+        let ticks = (started.elapsed().as_millis() as u64) / super::engine::EPOCH_TICK_MS + 1;
+        self.host_grace_ticks = self.host_grace_ticks.saturating_add(ticks);
     }
 
     fn caller_address(&self) -> Result<ModuleAddress, String> {
@@ -172,6 +180,12 @@ impl GuestHostState {
 
     fn authorize(&self, target: &ModuleAddress, kind: &str) -> Result<ModuleAddress, String> {
         let caller = self.caller_address()?;
+        if !capability_matches(&self.capabilities, &caller, target, kind) {
+            return Err(format!(
+                "403 capability denied ({kind}) for TUI module `{}::{}` -> `{}::{}`",
+                caller.bundle, caller.module, target.bundle, target.module
+            ));
+        }
         let tuis = self.services.snapshot_tui_modules();
         let uis = self.services.client.current_ui_modules();
         let clients = self.services.client.current_client_modules();
@@ -250,12 +264,14 @@ impl host_api::Host for GuestHostState {
         } else {
             serde_json::from_str(&payload_json).map_err(|err| err.to_string())?
         };
+        let started = Instant::now();
         let reply = self
             .services
             .client
             .module_rpc(&caller, &target, ch, req)
-            .await
-            .map_err(|err| err.to_string())?;
+            .await;
+        self.record_host_wait(started);
+        let reply = reply.map_err(|err| err.to_string())?;
         serde_json::to_string(&reply).map_err(|err| err.to_string())
     }
 
@@ -270,6 +286,7 @@ impl host_api::Host for GuestHostState {
     ) -> Result<(u16, Vec<u8>), String> {
         let target = Self::target_address(&target_bundle, &target_module)?;
         let caller = self.authorize(&target, "ext_http")?;
+        let started = Instant::now();
         let reply = self
             .services
             .client
@@ -284,8 +301,9 @@ impl host_api::Host for GuestHostState {
                     body,
                 },
             )
-            .await
-            .map_err(|err| err.to_string())?;
+            .await;
+        self.record_host_wait(started);
+        let reply = reply.map_err(|err| err.to_string())?;
         Ok((reply.status, reply.body))
     }
 
@@ -308,12 +326,14 @@ impl host_api::Host for GuestHostState {
             }
             _ => None,
         };
-        let mut sub = self
+        let started = Instant::now();
+        let sub = self
             .services
             .client
             .subscribe_module_stream(&caller, &target, clean_ch, filter)
-            .await
-            .map_err(|err| err.to_string())?;
+            .await;
+        self.record_host_wait(started);
+        let mut sub = sub.map_err(|err| err.to_string())?;
         let sub_id = self.next_sub_id.fetch_add(1, Ordering::Relaxed);
         let instance_id = self.instance_id;
         let tx = self.services.stream_tx.clone();

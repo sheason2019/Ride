@@ -125,7 +125,7 @@ impl ClientModuleRuntime {
     }
 }
 
-fn capability_matches(
+pub fn capability_matches(
     declared: &[String],
     caller: &ModuleAddress,
     target: &ModuleAddress,
@@ -189,23 +189,32 @@ pub fn authorize_module_call_with_tui(
     if caller.bundle == "host" || caller.bundle == "shell" {
         return Ok(());
     }
-    let caps: Option<&[String]> = ui_modules
+    let mut any_active = false;
+    let mut matched = false;
+    for caps in ui_modules
         .iter()
-        .find(|entry| entry.bundle == caller.bundle && entry.module == caller.module)
-        .map(|entry| entry.ui.capabilities.as_slice())
-        .or_else(|| {
+        .filter(|e| e.bundle == caller.bundle && e.module == caller.module)
+        .map(|e| e.ui.capabilities.as_slice())
+        .chain(
             tui_modules
                 .iter()
-                .find(|entry| entry.bundle == caller.bundle && entry.module == caller.module)
-                .map(|entry| entry.tui.capabilities.as_slice())
-        })
-        .or_else(|| {
+                .filter(|e| e.bundle == caller.bundle && e.module == caller.module)
+                .map(|e| e.tui.capabilities.as_slice()),
+        )
+        .chain(
             client_modules
                 .iter()
-                .find(|entry| entry.bundle == caller.bundle && entry.module == caller.module)
-                .map(|entry| entry.capabilities.as_slice())
-        });
-    let Some(declared) = caps else {
+                .filter(|e| e.bundle == caller.bundle && e.module == caller.module)
+                .map(|e| e.capabilities.as_slice()),
+        )
+    {
+        any_active = true;
+        if capability_matches(caps, caller, target, kind) {
+            matched = true;
+            break;
+        }
+    }
+    if !any_active {
         return Err(KernelError::Http {
             status: 403,
             message: format!(
@@ -213,8 +222,8 @@ pub fn authorize_module_call_with_tui(
                 caller.bundle, caller.module
             ),
         });
-    };
-    if capability_matches(declared, caller, target, kind) {
+    }
+    if matched {
         return Ok(());
     }
     Err(KernelError::Http {

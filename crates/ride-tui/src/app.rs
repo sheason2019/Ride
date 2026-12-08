@@ -103,6 +103,12 @@ impl TuiAppHost {
         self.refresh_daemon_status();
     }
 
+    pub fn seed_topic(&self, topic: impl Into<String>, payload_json: impl Into<String>) {
+        if let Ok(mut topics) = self.services.topics.lock() {
+            topics.set(topic.into(), payload_json.into());
+        }
+    }
+
     fn refresh_daemon_status(&mut self) {
         let conn = self.client.current_connection_state();
         let sync = self.client.sync_state().borrow().clone();

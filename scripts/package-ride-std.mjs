@@ -178,9 +178,41 @@ function readManifest(root) {
   return { manifestPath, manifest };
 }
 
+function collectWasmEntries(wasmDir, manifest) {
+  const seen = new Set();
+  const entries = [];
+  for (const mod of manifest.modules ?? []) {
+    for (const wasm of [mod.wasm, mod.tui?.wasm]) {
+      if (!wasm || seen.has(wasm)) continue;
+      seen.add(wasm);
+      const flat = path.join(wasmDir, path.basename(wasm));
+      const direct = path.join(wasmDir, wasm);
+      const src = fs.existsSync(direct) ? direct : flat;
+      let stat;
+      try {
+        stat = fs.statSync(src);
+      } catch {
+        stat = null;
+      }
+      if (!stat || !stat.isFile()) {
+        throw new Error(`missing compiled wasm artifact: ${direct}`);
+      }
+      entries.push({ arcname: wasm, src });
+    }
+  }
+  return entries;
+}
+
 function stageDir(root, targetDir) {
   const { manifestPath, manifest } = readManifest(root);
   fs.mkdirSync(targetDir, { recursive: true });
+  for (const { arcname, src } of collectWasmEntries(targetDir, manifest)) {
+    const dest = path.join(targetDir, arcname);
+    if (path.resolve(src) !== path.resolve(dest)) {
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(src, dest);
+    }
+  }
   fs.rmSync(path.join(targetDir, "ui"), { recursive: true, force: true });
   fs.copyFileSync(manifestPath, path.join(targetDir, "bundle.json"));
   for (const { src, arcname } of collectUiFiles(root, manifest)) {
@@ -201,34 +233,13 @@ function packageRelease(root, wasmDir, distDir, tag, gitSha, builtAt) {
   const assetName = `${name}-${version}.zip`;
   const zipPath = path.join(distDir, assetName);
 
-  const seen = new Set();
-  const wasmFiles = [];
-  for (const mod of manifest.modules ?? []) {
-    const wasm = mod.wasm;
-    if (wasm && !seen.has(wasm)) {
-      seen.add(wasm);
-      wasmFiles.push(wasm);
-    }
-  }
-
+  const wasmEntries = collectWasmEntries(wasmDir, manifest);
   const uiFiles = collectUiFiles(root, manifest);
-  const entries = [{ arcname: "bundle.json", src: manifestPath }];
-  for (const wasm of wasmFiles) {
-    const src = path.join(wasmDir, wasm);
-    let stat;
-    try {
-      stat = fs.statSync(src);
-    } catch {
-      stat = null;
-    }
-    if (!stat || !stat.isFile()) {
-      throw new Error(`missing compiled wasm artifact: ${src}`);
-    }
-    entries.push({ arcname: wasm, src });
-  }
-  for (const file of uiFiles) {
-    entries.push(file);
-  }
+  const entries = [
+    { arcname: "bundle.json", src: manifestPath },
+    ...wasmEntries,
+    ...uiFiles,
+  ];
 
   const rawZip = writeDeterministicZip(zipPath, entries);
   const sha256 = createHash("sha256").update(rawZip).digest("hex");

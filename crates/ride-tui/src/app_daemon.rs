@@ -252,7 +252,7 @@ async fn connect_daemon_job(
 pub async fn run_connect(
     url: Option<String>,
     token: Option<String>,
-    agent_ref: Option<&str>,
+    initial_topics: &[(String, String)],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut shutdown = ShutdownSignal::new()?;
     let mut session = TerminalSession::enter()?;
@@ -271,11 +271,8 @@ pub async fn run_connect(
     )
     .map_err(std::io::Error::other)?;
 
-    if let Some(agent) = agent_ref
-        && let Ok(mut topics) = host.services.topics.lock()
-        && let Ok(json) = serde_json::to_string(agent)
-    {
-        topics.set("ride-std.active-agent".to_string(), json);
+    for (topic, payload_json) in initial_topics {
+        host.seed_topic(topic, payload_json);
     }
 
     let mut inputs = Box::pin(crossterm_inputs());

@@ -14,7 +14,7 @@ pub use ride_kernel::module_channel::{
 };
 pub use runtime::{
     CLIENT_FLUSH_CHANNEL, ClientModuleRuntime, MountedClientModule, authorize_module_call,
-    authorize_module_call_with_tui,
+    authorize_module_call_with_tui, capability_matches,
 };
 pub use sync::{BundleSyncState, SyncedClientModule, SyncedTuiModule, SyncedUiModule};
 

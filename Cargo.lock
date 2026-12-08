@@ -4619,6 +4619,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ride-std-chat-tui"
+version = "0.1.0"
+dependencies = [
+ "ratatui",
+ "ride-tui-sdk",
+ "ride-tui-widgets",
+ "serde",
+ "serde_json",
+ "unicode-width",
+]
+
+[[package]]
 name = "ride-std-client"
 version = "0.1.0"
 dependencies = [
@@ -4679,6 +4691,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ride-std-models-tui"
+version = "0.1.0"
+dependencies = [
+ "ratatui",
+ "ride-tui-sdk",
+ "ride-tui-widgets",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ride-std-persist"
 version = "0.1.0"
 dependencies = [
@@ -4701,6 +4724,18 @@ dependencies = [
  "serde",
  "serde_json",
  "wit-bindgen 0.64.0",
+]
+
+[[package]]
+name = "ride-std-persona-tui"
+version = "0.1.0"
+dependencies = [
+ "ratatui",
+ "ride-tui-sdk",
+ "ride-tui-widgets",
+ "serde",
+ "serde_json",
+ "unicode-width",
 ]
 
 [[package]]
@@ -4765,6 +4800,18 @@ dependencies = [
  "uuid",
  "wit-bindgen 0.64.0",
  "zip",
+]
+
+[[package]]
+name = "ride-std-workspace-tui"
+version = "0.1.0"
+dependencies = [
+ "ratatui",
+ "ride-tui-sdk",
+ "ride-tui-widgets",
+ "serde",
+ "serde_json",
+ "unicode-width",
 ]
 
 [[package]]

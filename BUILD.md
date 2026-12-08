@@ -6,8 +6,8 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 
 标「**实测**」的在构建机上真跑过并附耗时/字节数；标「**未实测**」的只经代码审查。
 
-**引擎现在是 13 个模块、11 个 wasm，不是一个。** `crates/ride-std/bundle.json` 声明哪些模块（含派发的
-server 与 client 两个独立模块，共用一个 wasm）、各自哪个文件；下面所有命令都按那个声明来。
+**引擎现在是 13 个模块、15 个 wasm（11 个核心/扩展 wasm + 4 个纯 Cell+Router TUI wasm），不是一个。** `crates/ride-std/bundle.json` 声明哪些模块（含派发的
+server 与 client 两个独立模块，共用一个 wasm，以及附着在 `ride-std-chat` / `ride-std-workspace-ui` / `ride-std-workspace` / `ride-std-persona` 上的 `tui.wasm`）、各自哪个文件；下面所有命令都按那个声明来。
 
 ---
 
@@ -16,10 +16,11 @@ server 与 client 两个独立模块，共用一个 wasm）、各自哪个文件
 ```
 ① cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
        -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-       -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time --target wasm32-wasip2
-        →  target/wasm32-wasip2/release/ride_std_*.wasm（11 个 wasm + bundle.json + ui/）
+       -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time \
+       -p ride-std-chat-tui -p ride-std-workspace-tui -p ride-std-models-tui -p ride-std-persona-tui --target wasm32-wasip2
+        →  target/wasm32-wasip2/release/ride_std_*.wasm（15 个 wasm + bundle.json + ui/）
            开发/测试不安装：运行 node scripts/package-ride-std.mjs --stage-only，RIDE_BUNDLE_DIR 指向它（§3）
-        ↓   把 bundle.json + 11 个 wasm + ui/ 安装到目标 home 的 bundles/ride-std/
+        ↓   把 bundle.json + 15 个 wasm + ui/ 安装到目标 home 的 bundles/ride-std/
 ② cargo build -p ride-cli          →  target/<profile>/ride      TUI / CLI
    (cd crates/ride-tauri && ./ui/node_modules/.bin/tauri build)             桌面端 GUI（dmg/AppImage/deb/msi）
    (cd crates/ride-tauri && ./ui/node_modules/.bin/tauri android build)     Android APK
@@ -55,7 +56,8 @@ shell 首次启动时也会把打包好的 bundle 预置进去。
 ```sh
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time --target wasm32-wasip2
+    -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time \
+    -p ride-std-chat-tui -p ride-std-workspace-tui -p ride-std-models-tui -p ride-std-persona-tui --target wasm32-wasip2
 node scripts/package-ride-std.mjs --stage-only
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 ```
@@ -83,13 +85,14 @@ export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 ### 3.1 Linux（服务器，主构建机）
 
 ```bash
-# ① 十三个模块、十一个 wasm + bundle.json + ui/
+# ① 十三个模块、十五个 wasm + bundle.json + ui/
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time --target wasm32-wasip2
+    -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time \
+    -p ride-std-chat-tui -p ride-std-workspace-tui -p ride-std-models-tui -p ride-std-persona-tui --target wasm32-wasip2
 node scripts/package-ride-std.mjs --stage-only
 
-# ② TUI（显式给目录：要跑的就是刚建的那十一个）
+# ② TUI（显式给目录：要跑的就是刚建的那十五个）
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 cargo build --release -p ride-cli
 #   → target/release/ride
@@ -113,7 +116,8 @@ export ANDROID_NDK_HOME=$NDK_HOME
 ```bash
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time --target wasm32-wasip2
+    -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time \
+    -p ride-std-chat-tui -p ride-std-workspace-tui -p ride-std-models-tui -p ride-std-persona-tui --target wasm32-wasip2
 node scripts/package-ride-std.mjs --stage-only
 export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
 cargo build --release -p ride-cli
@@ -156,10 +160,11 @@ macOS 特有陷阱（**均实测**）：
 标准行为。
 
 ```powershell
-# ① 十三个模块、十一个 wasm + bundle.json + ui/
+# ① 十三个模块、十五个 wasm + bundle.json + ui/
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider `
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist `
-    -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time --target wasm32-wasip2
+    -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time `
+    -p ride-std-chat-tui -p ride-std-workspace-tui -p ride-std-models-tui -p ride-std-persona-tui --target wasm32-wasip2
 node scripts/package-ride-std.mjs --stage-only
 
 # ② TUI（产物名是 ride.exe）

@@ -160,7 +160,13 @@ impl Cli {
         };
         #[cfg(feature = "modular-tui")]
         {
-            ride_tui::run_connect(url, token, args.agent.as_deref()).await
+            let mut initial_topics = Vec::new();
+            if let Some(agent) = args.agent.as_deref()
+                && let Ok(json) = serde_json::to_string(agent)
+            {
+                initial_topics.push(("ride-std.active-agent".to_string(), json));
+            }
+            ride_tui::run_connect(url, token, &initial_topics).await
         }
         #[cfg(not(feature = "modular-tui"))]
         {

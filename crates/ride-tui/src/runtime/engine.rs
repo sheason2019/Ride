@@ -184,7 +184,16 @@ impl WasmTuiEngine {
 
         let mut store = Store::new(&self.engine, host_state);
         store.limiter(|state| &mut state.limits);
-        store.epoch_deadline_trap();
+        store.epoch_deadline_callback(|mut ctx| {
+            let grace = std::mem::take(&mut ctx.data_mut().host_grace_ticks);
+            if grace > 0 {
+                Ok(wasmtime::UpdateDeadline::Continue(grace))
+            } else {
+                Err(wasmtime::Error::msg(
+                    "wasm execution exceeded epoch deadline",
+                ))
+            }
+        });
         store.set_epoch_deadline(self.limits.epoch_deadline_ticks);
         store
             .set_fuel(self.limits.fuel_per_call)
@@ -230,6 +239,7 @@ pub struct WasmRouteInstance {
 
 impl WasmRouteInstance {
     fn reset_budgets(&mut self) -> Result<(), String> {
+        self.store.data_mut().host_grace_ticks = 0;
         self.store
             .set_epoch_deadline(self.limits.epoch_deadline_ticks);
         self.store
