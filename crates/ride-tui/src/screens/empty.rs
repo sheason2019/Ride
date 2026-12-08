@@ -3,11 +3,13 @@
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ride_tui_widgets::text::truncate_to_display_width;
-use ride_tui_widgets::theme::{BG, BORDER_FG, MUTED_FG, RIDE_ORANGE, TEXT_FG};
+use ride_tui_widgets::theme::{BG, BORDER_FG, MUTED_FG, RIDE_ORANGE};
+
+const PRIMARY_FG: Color = Color::Reset;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmptyAction {
@@ -57,7 +59,7 @@ impl EmptyWorkspaceScreen {
             Line::from(""),
             Line::from(Span::styled(
                 "No TUI modules are enabled in this workspace",
-                Style::new().fg(TEXT_FG).bold(),
+                Style::new().fg(PRIMARY_FG).bold(),
             )),
             Line::from(Span::styled(
                 format!("Connected to {url} ({module_count} backend modules synced)"),
@@ -69,7 +71,7 @@ impl EmptyWorkspaceScreen {
                     "[Enter / Esc / Ctrl+D]",
                     Style::new().fg(RIDE_ORANGE).bold(),
                 ),
-                Span::styled(" Back to Daemon Detail   ", Style::new().fg(TEXT_FG)),
+                Span::styled(" Back to Daemon Detail   ", Style::new().fg(PRIMARY_FG)),
                 Span::styled("[q]", Style::new().fg(MUTED_FG)),
                 Span::styled(" Quit", Style::new().fg(MUTED_FG)),
             ]),
@@ -79,7 +81,7 @@ impl EmptyWorkspaceScreen {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(BORDER_FG).bg(BG))
-            .style(Style::new().bg(BG).fg(TEXT_FG));
+            .style(Style::new().bg(BG).fg(PRIMARY_FG));
         frame.render_widget(
             Paragraph::new(lines)
                 .block(block)

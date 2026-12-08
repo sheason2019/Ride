@@ -164,3 +164,77 @@ fn detail_page_shows_bundles_cta_and_esc_returns_to_list() {
     );
     assert_eq!(screen.sub_view(), DaemonSubView::List);
 }
+
+#[test]
+fn local_daemon_row_uses_restrained_styles_without_highlight_block_or_white_washout() {
+    use ratatui::style::{Color, Modifier};
+    use ride_tui_widgets::theme::{CODE_FG, MUTED_FG, RIDE_ORANGE, TEXT_FG};
+
+    let mut screen = DaemonScreen::default();
+    screen.set_connection(
+        "http://127.0.0.1:17433",
+        true,
+        ConnectionState::Connected {
+            module_count: 4,
+            client_module_count: 0,
+            ui_module_count: 0,
+        },
+        BundleSyncState::Ready {
+            module_count: 4,
+            client_module_count: 0,
+            ui_module_count: 0,
+        },
+        0,
+        HashMap::new(),
+    );
+
+    let backend = TestBackend::new(100, 26);
+    let mut term = Terminal::new(backend).unwrap();
+    let completed = term.draw(|f| screen.render(f, f.area())).unwrap();
+    let buf = completed.buffer;
+
+    let mut local_row = None;
+    for y in 0..buf.area.height {
+        let row_str: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+        if row_str.contains("Local Daemon") {
+            local_row = Some((y, row_str));
+            break;
+        }
+    }
+    let (y, row_str) = local_row.expect("Local Daemon row must be rendered");
+    let col_of = |needle: &str| -> u16 {
+        let byte_idx = row_str
+            .find(needle)
+            .unwrap_or_else(|| panic!("missing {needle:?} in {row_str:?}"));
+        row_str[..byte_idx].chars().count() as u16
+    };
+    let indicator_x = col_of("▸");
+    let label_x = col_of("Local Daemon");
+    let url_x = col_of("http://127.0.0.1:17433");
+    let badge_x = col_of("●");
+
+    for x in 0..buf.area.width {
+        let cell = &buf[(x, y)];
+        assert_eq!(
+            cell.bg,
+            Color::Reset,
+            "unexpected non-reset background {:?} at x={x}",
+            cell.bg
+        );
+        assert!(
+            !cell.modifier.contains(Modifier::REVERSED),
+            "unexpected REVERSED modifier at x={x}"
+        );
+        assert_ne!(
+            cell.fg, TEXT_FG,
+            "unexpected hardcoded light-washout TEXT_FG at x={x}"
+        );
+    }
+
+    assert_eq!(buf[(indicator_x, y)].fg, RIDE_ORANGE);
+    assert!(buf[(indicator_x, y)].modifier.contains(Modifier::BOLD));
+    assert_eq!(buf[(label_x, y)].fg, Color::Reset);
+    assert!(buf[(label_x, y)].modifier.contains(Modifier::BOLD));
+    assert_eq!(buf[(url_x, y)].fg, MUTED_FG);
+    assert_eq!(buf[(badge_x, y)].fg, CODE_FG);
+}

@@ -1,22 +1,24 @@
 //! Rendering helpers for Layer 1 inline sub-panels ([`super::daemon_forms::Panel`]).
 
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ride_kernel::DangerousPermission;
 use ride_kernel::bundle::{describe_permission, permission_name};
 use ride_tui_widgets::editor::Editor;
 use ride_tui_widgets::text::truncate_to_display_width;
-use ride_tui_widgets::theme::{BG, ERROR_FG, MUTED_FG, RIDE_ORANGE, TEXT_FG, TOOL_WARN_FG};
+use ride_tui_widgets::theme::{BG, ERROR_FG, MUTED_FG, RIDE_ORANGE, TOOL_WARN_FG};
 use unicode_width::UnicodeWidthStr;
 
 use super::daemon_forms::Panel;
+
+const PRIMARY_FG: Color = Color::Reset;
 
 pub fn render_panel(panel: &Panel, width: usize) -> Vec<Line<'static>> {
     let w = width.max(1);
     let accent = Style::new().fg(RIDE_ORANGE).bg(BG).bold();
     let warn = Style::new().fg(TOOL_WARN_FG).bg(BG);
     let err_style = Style::new().fg(ERROR_FG).bg(BG);
-    let text = Style::new().fg(TEXT_FG).bg(BG);
+    let text = Style::new().fg(PRIMARY_FG).bg(BG);
     let muted = Style::new().fg(MUTED_FG).bg(BG);
 
     let rule = |title: &str| {
@@ -175,7 +177,7 @@ fn render_add_daemon_panel(
     } else {
         masked
     };
-    let active = Style::new().fg(TEXT_FG).bg(BG);
+    let active = Style::new().fg(PRIMARY_FG).bg(BG);
     let muted = Style::new().fg(MUTED_FG).bg(BG);
     let mut out = vec![header.clone()];
     if let Some(msg) = error {
@@ -227,7 +229,7 @@ fn render_text_panel(
     }
     out.push(Line::from(Span::styled(
         truncate_to_display_width(field, w),
-        Style::new().fg(TEXT_FG).bg(BG),
+        Style::new().fg(PRIMARY_FG).bg(BG),
     )));
     out.push(Line::from(Span::styled(
         truncate_to_display_width(hint, w),
@@ -246,7 +248,7 @@ fn render_approve_panel(
 ) -> Vec<Line<'static>> {
     let accent = Style::new().fg(RIDE_ORANGE).bg(BG).bold();
     let warn = Style::new().fg(TOOL_WARN_FG).bg(BG);
-    let text = Style::new().fg(TEXT_FG).bg(BG);
+    let text = Style::new().fg(PRIMARY_FG).bg(BG);
     let muted = Style::new().fg(MUTED_FG).bg(BG);
     let mut out = vec![header.clone()];
     for (i, perm) in pending.iter().enumerate() {

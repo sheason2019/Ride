@@ -15,7 +15,7 @@ use crossterm::event::{
     PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use futures::stream::{Stream, StreamExt};
 use ratatui::Terminal;
@@ -63,8 +63,11 @@ pub struct TerminalSession {
 impl TerminalSession {
     pub fn enter() -> std::io::Result<Self> {
         install_panic_hook();
-        enable_raw_mode()?;
         let stderr_redirect = StderrRedirect::to_file(&RidePaths::default().tui_log());
+        if let Err(err) = enable_raw_mode() {
+            drop(stderr_redirect);
+            return Err(err);
+        }
         TERMINAL_ACTIVE.store(true, Ordering::SeqCst);
 
         if let Err(err) = setup_screen() {
@@ -101,11 +104,14 @@ impl TerminalSession {
         res
     }
 
+    /// Leaves raw mode and the alternate screen while keeping `stderr`
+    /// redirected to `<home>/logs/tui.log` so embedded-daemon and runtime
+    /// shutdown tasks cannot bleed logs onto the TTY after exit.
     pub fn leave(mut self) -> std::io::Result<()> {
-        self.restore()
+        self.restore(false)
     }
 
-    fn restore(&mut self) -> std::io::Result<()> {
+    fn restore(&mut self, restore_stderr: bool) -> std::io::Result<()> {
         if !self.active {
             return Ok(());
         }
@@ -114,20 +120,25 @@ impl TerminalSession {
         let _ = self.terminal.show_cursor();
         let _ = self.terminal.backend_mut().flush();
         restore_stdout_best_effort();
-        self.stderr_redirect.restore();
+        if restore_stderr {
+            self.stderr_redirect.restore();
+        } else {
+            self.stderr_redirect.disarm();
+        }
         Ok(())
     }
 }
 
 impl Drop for TerminalSession {
     fn drop(&mut self) {
-        let _ = self.restore();
+        let _ = self.restore(true);
     }
 }
 
 fn setup_screen() -> std::io::Result<()> {
     let mut out = stdout();
     out.execute(EnterAlternateScreen)?;
+    out.execute(Clear(ClearType::All))?;
     out.execute(EnableBracketedPaste)?;
     out.execute(EnableMouseCapture)?;
     if let Err(err) = out.execute(PushKeyboardEnhancementFlags(

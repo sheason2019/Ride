@@ -49,8 +49,11 @@ pub(crate) fn draw_splash(terminal: &mut SessionTerminal) -> Result<(), Box<dyn 
 /// Every caller owes the paired `leave_terminal`, on every exit path.
 pub(crate) fn enter_terminal()
 -> Result<(SessionTerminal, WriterGate, std::thread::JoinHandle<()>), Box<dyn Error>> {
-    enable_raw_mode()?;
     ride_kernel::host::StderrRedirect::install(&ride_kernel::host::RidePaths::default().tui_log());
+    if let Err(err) = enable_raw_mode() {
+        ride_kernel::host::StderrRedirect::restore_global();
+        return Err(err.into());
+    }
     // Raw mode is on from here: any failure before we return hands the
     // terminal back in the same order `leave_terminal` would use, so a
     // half-taken screen never strands someone in raw mode.

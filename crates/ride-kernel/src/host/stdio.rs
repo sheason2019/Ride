@@ -37,6 +37,12 @@ impl StderrRedirect {
         }
     }
 
+    /// Releases this guard without restoring `stderr`, leaving redirection
+    /// active until process exit or [`StderrRedirect::restore_global`].
+    pub fn disarm(&mut self) {
+        self.active = false;
+    }
+
     /// Restores the process-wide `stderr` file descriptor if redirected.
     pub fn restore_global() {
         #[cfg(unix)]
@@ -163,6 +169,52 @@ mod unix {
                 "expected stderr output in log file, got: {logged:?}"
             );
             let _ = writeln!(std::io::sink(), "checked");
+        }
+
+        #[test]
+        fn child_inheriting_redirected_fd_writes_to_log_not_tty_pipe() {
+            let mut fds = [0 as RawFd; 2];
+            // SAFETY: `fds` is a valid 2-element array for `pipe`.
+            assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+            // SAFETY: `fds[0]` is a valid pipe read end owned by `reader`.
+            let mut reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+            let target_fd = fds[1];
+
+            let dir = tempfile::tempdir().expect("temp dir");
+            let log_path = dir.path().join("logs/tui.log");
+            let saved = redirect_fd_to_file(target_fd, &log_path).expect("redirect");
+
+            // SAFETY: `target_fd` is open; `F_DUPFD_CLOEXEC` duplicates it,
+            // and clearing FD_CLOEXEC gives `Command::stderr` an owned fd.
+            let child_fd = unsafe { libc::fcntl(target_fd, libc::F_DUPFD_CLOEXEC, 0) };
+            assert!(child_fd >= 0);
+            // SAFETY: `child_fd` is newly created and owned exclusively here.
+            let child_file = unsafe { std::fs::File::from_raw_fd(child_fd) };
+            let status = std::process::Command::new("sh")
+                .args(["-c", "printf 'child stderr line\\n' >&2"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::from(child_file))
+                .status()
+                .expect("spawn child");
+            assert!(status.success());
+
+            restore_fd(target_fd, saved);
+            // SAFETY: `target_fd` is owned by this test and closed once here.
+            unsafe { libc::close(target_fd) };
+
+            let mut tty_output = String::new();
+            reader.read_to_string(&mut tty_output).expect("read pipe");
+            assert!(
+                tty_output.is_empty(),
+                "expected zero bytes on TTY pipe, got: {tty_output:?}"
+            );
+
+            let logged = std::fs::read_to_string(&log_path).expect("read log");
+            assert!(
+                logged.contains("child stderr line"),
+                "expected child stderr in log file, got: {logged:?}"
+            );
         }
     }
 }

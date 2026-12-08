@@ -401,6 +401,10 @@ pub async fn run_connect(
     }
 
     session.leave()?;
+    if let Some(connections) = host.client.orchestrator().connections() {
+        connections.shutdown();
+    }
+    drop(host);
     Ok(())
 }
 
