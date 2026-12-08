@@ -1,7 +1,17 @@
-import type { HTMLAttributes, ReactNode } from 'react';
+import { createContext, useContext, useState, type HTMLAttributes, type ReactNode } from 'react';
 import { Dialog as BaseDialog } from '@base-ui/react/dialog';
 import { X } from 'lucide-react';
+import { AnimatePresence } from 'motion/react';
+import * as m from 'motion/react-m';
+import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion';
 import { cn } from '../lib/utils';
+import { DIALOG_MOTION } from '../motion';
+
+interface DialogMotionContextValue {
+  isOpen: boolean;
+}
+
+const DialogMotionContext = createContext<DialogMotionContextValue>({ isOpen: false });
 
 export interface DialogProps {
   open?: boolean;
@@ -15,17 +25,24 @@ export interface DialogProps {
   dismissible?: boolean;
 }
 
-export function Dialog({
-  open,
-  defaultOpen,
-  onOpenChange,
-  title,
-  description,
-  icon,
-  actions,
-  children,
-  dismissible = true,
-}: DialogProps) {
+export function Dialog(props: DialogProps) {
+  const {
+    open,
+    defaultOpen = false,
+    onOpenChange,
+    title,
+    description,
+    icon,
+    actions,
+    children,
+    dismissible = true,
+  } = props;
+  const [internalOpen, setInternalOpen] = useState(defaultOpen);
+  const isOpen = open !== undefined ? open : internalOpen;
+
+  const isShorthand =
+    'title' in props || 'description' in props || 'icon' in props || 'actions' in props;
+
   const handleOpenChange: NonNullable<BaseDialog.Root.Props['onOpenChange']> = (
     next,
     eventDetails,
@@ -34,41 +51,37 @@ export function Dialog({
       eventDetails.cancel();
       return;
     }
+    if (open === undefined) {
+      setInternalOpen(next);
+    }
     onOpenChange?.(next);
   };
 
-  if (title !== undefined) {
-    return (
+  return (
+    <DialogMotionContext.Provider value={{ isOpen }}>
       <BaseDialog.Root
         open={open}
         defaultOpen={defaultOpen}
         onOpenChange={handleOpenChange}
         disablePointerDismissal={!dismissible}
       >
-        <DialogContent showCloseButton={false}>
-          {icon && (
-            <div className="mb-1 flex justify-center text-primary">{icon}</div>
-          )}
-          <DialogHeader className={icon ? 'text-center' : undefined}>
-            <DialogTitle>{title}</DialogTitle>
-            {description && <DialogDescription>{description}</DialogDescription>}
-          </DialogHeader>
-          <div className="mt-1">{children}</div>
-          {actions && <DialogFooter>{actions}</DialogFooter>}
-        </DialogContent>
+        {isShorthand ? (
+          <DialogContent showCloseButton={false}>
+            {icon && (
+              <div className="mb-1 flex justify-center text-primary">{icon}</div>
+            )}
+            <DialogHeader className={icon ? 'text-center' : undefined}>
+              <DialogTitle>{title}</DialogTitle>
+              {description && <DialogDescription>{description}</DialogDescription>}
+            </DialogHeader>
+            <div className="mt-1">{children}</div>
+            {actions && <DialogFooter>{actions}</DialogFooter>}
+          </DialogContent>
+        ) : (
+          children
+        )}
       </BaseDialog.Root>
-    );
-  }
-
-  return (
-    <BaseDialog.Root
-      open={open}
-      defaultOpen={defaultOpen}
-      onOpenChange={handleOpenChange}
-      disablePointerDismissal={!dismissible}
-    >
-      {children}
-    </BaseDialog.Root>
+    </DialogMotionContext.Provider>
   );
 }
 
@@ -77,11 +90,33 @@ export const DialogPortal = BaseDialog.Portal;
 export const DialogClose = BaseDialog.Close;
 
 export function DialogOverlay({ className, ...props }: BaseDialog.Backdrop.Props) {
+  const shouldReduceMotion = usePrefersReducedMotion();
+
   return (
     <BaseDialog.Backdrop
       data-slot="dialog-overlay"
+      hidden={false}
+      render={
+        <m.div
+          initial={
+            shouldReduceMotion
+              ? DIALOG_MOTION.reduced.overlayInitial
+              : DIALOG_MOTION.overlay.initial
+          }
+          animate={
+            shouldReduceMotion
+              ? DIALOG_MOTION.reduced.overlayAnimate
+              : DIALOG_MOTION.overlay.animate
+          }
+          exit={
+            shouldReduceMotion
+              ? DIALOG_MOTION.reduced.overlayExit
+              : DIALOG_MOTION.overlay.exit
+          }
+        />
+      }
       className={cn(
-        'fixed inset-0 z-50 bg-black/32 backdrop-blur-xs transition-opacity duration-[180ms] ease-[var(--ease-out-quint)] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0 data-[ending-style]:duration-[130ms] motion-reduce:transition-none',
+        'fixed inset-0 z-50 bg-black/32 backdrop-blur-xs data-[closed]:pointer-events-none',
         className,
       )}
       {...props}
@@ -93,29 +128,69 @@ export function DialogContent({
   className,
   children,
   showCloseButton = true,
+  placement = 'center',
   ...props
-}: BaseDialog.Popup.Props & { showCloseButton?: boolean }) {
+}: BaseDialog.Popup.Props & {
+  showCloseButton?: boolean;
+  placement?: 'center' | 'top';
+}) {
+  const { isOpen } = useContext(DialogMotionContext);
+  const shouldReduceMotion = usePrefersReducedMotion();
+
   return (
-    <BaseDialog.Portal>
-      <DialogOverlay />
-      <BaseDialog.Popup
-        data-slot="dialog-content"
-        className={cn(
-          'glass-pane-elevated fixed top-1/2 left-1/2 z-50 grid w-full max-w-[min(560px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-2xl border-0 p-6 text-foreground outline-none max-h-[calc(100vh-3rem)] overflow-y-auto [transform:translate3d(0,0,0)_scale(1)] transition-[transform,opacity] duration-[200ms] ease-[var(--ease-out-quint)] data-[starting-style]:[transform:translate3d(0,8px,0)_scale(0.96)] data-[starting-style]:opacity-0 data-[ending-style]:[transform:translate3d(0,6px,0)_scale(0.96)] data-[ending-style]:opacity-0 data-[ending-style]:duration-[140ms] motion-reduce:transition-none motion-reduce:data-[starting-style]:[transform:none] motion-reduce:data-[ending-style]:[transform:none]',
-          className,
-        )}
-        {...props}
-      >
-        {children}
-        {showCloseButton && (
-          <BaseDialog.Close
-            aria-label="Close"
-            className="absolute top-4 right-4 inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 outline-none cursor-pointer"
+    <BaseDialog.Portal keepMounted>
+      <AnimatePresence>
+        {isOpen && <DialogOverlay key="dialog-overlay" />}
+        {isOpen && (
+          <div
+            key="dialog-viewport"
+            data-slot="dialog-viewport"
+            className={cn(
+              'pointer-events-none fixed inset-0 z-50 flex justify-center p-4',
+              placement === 'top' ? 'items-start pt-[14vh]' : 'items-center',
+            )}
           >
-            <X className="size-4" />
-          </BaseDialog.Close>
+            <BaseDialog.Popup
+              data-slot="dialog-content"
+              hidden={false}
+              render={
+                <m.div
+                  initial={
+                    shouldReduceMotion
+                      ? DIALOG_MOTION.reduced.popupInitial
+                      : DIALOG_MOTION.popup.initial
+                  }
+                  animate={
+                    shouldReduceMotion
+                      ? DIALOG_MOTION.reduced.popupAnimate
+                      : DIALOG_MOTION.popup.animate
+                  }
+                  exit={
+                    shouldReduceMotion
+                      ? DIALOG_MOTION.reduced.popupExit
+                      : DIALOG_MOTION.popup.exit
+                  }
+                />
+              }
+              className={cn(
+                'glass-pane-elevated pointer-events-auto relative grid w-full max-w-[min(560px,calc(100vw-2rem))] gap-4 rounded-2xl border-0 p-6 text-foreground outline-none max-h-[calc(100vh-3rem)] overflow-y-auto data-[closed]:pointer-events-none',
+                className,
+              )}
+              {...props}
+            >
+              {children}
+              {showCloseButton && (
+                <BaseDialog.Close
+                  aria-label="Close"
+                  className="absolute top-4 right-4 inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 outline-none cursor-pointer"
+                >
+                  <X className="size-4" />
+                </BaseDialog.Close>
+              )}
+            </BaseDialog.Popup>
+          </div>
         )}
-      </BaseDialog.Popup>
+      </AnimatePresence>
     </BaseDialog.Portal>
   );
 }

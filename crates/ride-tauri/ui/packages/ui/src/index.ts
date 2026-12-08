@@ -1,5 +1,6 @@
 export { cn } from './lib/utils';
 export {
+  DIALOG_MOTION,
   DRILL_DOWN_TRANSITION,
   EASE_DRAWER,
   EASE_OUT_QUINT,

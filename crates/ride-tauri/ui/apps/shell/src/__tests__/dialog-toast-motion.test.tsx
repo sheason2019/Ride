@@ -4,6 +4,10 @@ import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   Button,
+  CommandDialog,
+  CommandInput,
+  CommandList,
+  DIALOG_MOTION,
   Dialog,
   DialogClose,
   DialogContent,
@@ -16,23 +20,13 @@ import {
   useToast,
 } from '@ride/ui';
 
-function createDeferredAnimation() {
-  let resolveFinished!: () => void;
-  const finished = new Promise<Animation>((resolve) => {
-    resolveFinished = () => resolve({} as Animation);
-  });
-  const anim = {
-    finished,
-    playState: 'running',
-    pending: false,
-    effect: {
-      getTiming: () => ({ duration: 140, iterations: 1 }),
-    },
-  } as unknown as Animation;
-  return { anim, finish: resolveFinished };
-}
-
-function ControlledDialogHarness({ dismissible = true }: { dismissible?: boolean }) {
+function ControlledDialogHarness({
+  dismissible = true,
+  clearTitleOnClose = false,
+}: {
+  dismissible?: boolean;
+  clearTitleOnClose?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <div>
@@ -41,7 +35,7 @@ function ControlledDialogHarness({ dismissible = true }: { dismissible?: boolean
         open={open}
         onOpenChange={setOpen}
         dismissible={dismissible}
-        title="Controlled Title"
+        title={clearTitleOnClose && !open ? undefined : 'Controlled Title'}
         description="Controlled Description"
         actions={<Button onClick={() => setOpen(false)}>Close Action</Button>}
       >
@@ -62,6 +56,19 @@ function UncontrolledDialogHarness() {
         <DialogClose render={<Button>Done</Button>} />
       </DialogContent>
     </Dialog>
+  );
+}
+
+function CommandDialogHarness() {
+  const [open, setOpen] = useState(false);
+  return (
+    <div>
+      <Button onClick={() => setOpen(true)}>Open Command</Button>
+      <CommandDialog open={open} onOpenChange={setOpen}>
+        <CommandInput placeholder="Search commands..." />
+        <CommandList />
+      </CommandDialog>
+    </div>
   );
 }
 
@@ -94,65 +101,114 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
     vi.useRealTimers();
   });
 
-  it('animates controlled Dialog enter and waits for exit transition before unmounting', async () => {
+  it('animates controlled Dialog enter and keeps popup visible during exit before unmounting', async () => {
     const user = userEvent.setup();
-    render(<ControlledDialogHarness />);
+    render(
+      <RideMotionProvider>
+        <ControlledDialogHarness />
+      </RideMotionProvider>,
+    );
+
+    // Ensure LazyMotion async domMax features have loaded before opening
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
 
     await user.click(screen.getByRole('button', { name: 'Open Controlled' }));
 
     const popup = await screen.findByRole('dialog');
     const overlay = document.querySelector('[data-slot="dialog-overlay"]') as HTMLElement;
+    const viewport = document.querySelector('[data-slot="dialog-viewport"]') as HTMLElement;
     expect(overlay).toBeInTheDocument();
+    expect(viewport).toBeInTheDocument();
 
-    // Wait for starting-style frame to clear into open resting state
-    await waitFor(() => {
-      expect(popup).toHaveAttribute('data-open');
-      expect(popup).not.toHaveAttribute('data-starting-style');
-    });
+    // Verify flex viewport centering (no -translate-x-1/2 / -translate-y-1/2 conflicting with m.div)
+    expect(viewport.className).toContain('fixed');
+    expect(viewport.className).toContain('inset-0');
+    expect(viewport.className).toContain('flex');
+    expect(viewport.className).toContain('items-center');
+    expect(viewport.className).toContain('justify-center');
+    expect(viewport.className).toContain('pointer-events-none');
 
-    // Verify Stained Glass + vertical-offset/scale/opacity + reduced-motion classes
+    // Verify Stained Glass styling (zero specular highlights, border-0)
     expect(popup.className).toContain('glass-pane-elevated');
     expect(popup.className).toContain('border-0');
+    expect(popup.className).toContain('pointer-events-auto');
     expect(popup.className).not.toContain('inset_0_1px_0');
-    expect(popup.className).toContain('transition-[transform,opacity]');
-    expect(popup.className).toContain('data-[starting-style]:opacity-0');
-    expect(popup.className).toContain('data-[ending-style]:opacity-0');
-    expect(popup.className).toContain('translate3d(0,8px,0)');
-    expect(popup.className).toContain('translate3d(0,6px,0)');
-    expect(popup.className).toContain('scale(0.96)');
-    expect(popup.className).toContain('motion-reduce:transition-none');
-    expect(overlay.className).toContain('transition-opacity');
-    expect(overlay.className).toContain('data-[starting-style]:opacity-0');
-    expect(overlay.className).toContain('data-[ending-style]:opacity-0');
-    expect(overlay.className).toContain('motion-reduce:transition-none');
+    expect(popup.className).not.toContain('-translate-x-1/2');
+    expect(popup.className).not.toContain('-translate-y-1/2');
 
-    // Mock active CSS exit animation on popup to verify Base UI keeps it mounted until finished
-    const deferred = createDeferredAnimation();
-    vi.spyOn(popup, 'getAnimations').mockReturnValue([deferred.anim]);
+    // Enter animation settles to full opacity and identity transform
+    await waitFor(() => {
+      expect(popup.style.opacity).toBe('1');
+      expect(overlay.style.opacity).toBe('1');
+    });
+
+    // Verify DIALOG_MOTION constants
+    expect(DIALOG_MOTION.popup.initial).toEqual({ opacity: 0, y: 10, scale: 0.95 });
+    expect(DIALOG_MOTION.popup.exit).toMatchObject({ opacity: 0, y: 6, scale: 0.96 });
+    expect(DIALOG_MOTION.overlay.initial).toEqual({ opacity: 0 });
+    expect(DIALOG_MOTION.overlay.exit).toMatchObject({ opacity: 0 });
+
+    // Close dialog: popup and overlay must remain mounted & NOT hidden during exit animation
+    await user.click(screen.getByRole('button', { name: 'Close Action' }));
+
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="dialog-overlay"]')).toBeInTheDocument();
+    expect(popup.hasAttribute('hidden')).toBe(false);
+    expect(overlay.hasAttribute('hidden')).toBe(false);
+    expect(screen.getByText('Controlled Title')).toBeInTheDocument();
+
+    // After exit transition duration completes, AnimatePresence unmounts both
+    await waitFor(
+      () => {
+        expect(document.querySelector('[data-slot="dialog-content"]')).not.toBeInTheDocument();
+        expect(document.querySelector('[data-slot="dialog-overlay"]')).not.toBeInTheDocument();
+      },
+      { timeout: 1000 },
+    );
+  });
+
+  it('preserves exiting Dialog content even when caller nulls title/content on close', async () => {
+    const user = userEvent.setup();
+    render(
+      <RideMotionProvider>
+        <ControlledDialogHarness clearTitleOnClose />
+      </RideMotionProvider>,
+    );
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Open Controlled' }));
+    await screen.findByText('Controlled Title');
 
     await user.click(screen.getByRole('button', { name: 'Close Action' }));
 
-    await waitFor(() => {
-      expect(popup).toHaveAttribute('data-ending-style');
-      expect(popup).toHaveAttribute('data-closed');
-    });
+    // AnimatePresence retains the last rendered tree during exit
     expect(screen.getByText('Controlled Title')).toBeInTheDocument();
-    expect(overlay).toHaveAttribute('data-ending-style');
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeInTheDocument();
 
-    // Resolving the animation finishes the exit lifecycle and unmounts the dialog
-    await act(async () => {
-      deferred.finish();
-      await deferred.anim.finished;
-    });
-
-    await waitFor(() => {
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        expect(document.querySelector('[data-slot="dialog-content"]')).not.toBeInTheDocument();
+      },
+      { timeout: 1000 },
+    );
   });
 
   it('supports uncontrolled Dialog mount/exit motion, focus management, Escape & outside click', async () => {
     const user = userEvent.setup();
-    render(<UncontrolledDialogHarness />);
+    render(
+      <RideMotionProvider>
+        <UncontrolledDialogHarness />
+      </RideMotionProvider>,
+    );
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
 
     const trigger = screen.getByRole('button', { name: 'Open Uncontrolled' });
     await user.click(trigger);
@@ -164,38 +220,60 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
     });
     expect(input).toBeInTheDocument();
 
-    const deferred = createDeferredAnimation();
-    vi.spyOn(popup, 'getAnimations').mockReturnValue([deferred.anim]);
-
     await user.keyboard('{Escape}');
 
-    await waitFor(() => {
-      expect(popup).toHaveAttribute('data-ending-style');
-    });
+    // Still mounted right after Escape while exit animation plays
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeInTheDocument();
     expect(screen.getByText('Uncontrolled Title')).toBeInTheDocument();
 
-    await act(async () => {
-      deferred.finish();
-      await deferred.anim.finished;
-    });
-
-    await waitFor(() => {
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        expect(document.querySelector('[data-slot="dialog-content"]')).not.toBeInTheDocument();
+      },
+      { timeout: 1000 },
+    );
 
     // Reopen and close via backdrop outside-click
     await user.click(trigger);
     await screen.findByRole('dialog');
     const overlay = document.querySelector('[data-slot="dialog-overlay"]') as HTMLElement;
     await user.click(overlay);
-    await waitFor(() => {
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await waitFor(
+      () => {
+        expect(document.querySelector('[data-slot="dialog-content"]')).not.toBeInTheDocument();
+      },
+      { timeout: 1000 },
+    );
+  });
+
+  it('supports top-placed CommandDialog without conflicting transform overrides', async () => {
+    const user = userEvent.setup();
+    render(
+      <RideMotionProvider>
+        <CommandDialogHarness />
+      </RideMotionProvider>,
+    );
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
     });
+
+    await user.click(screen.getByRole('button', { name: 'Open Command' }));
+    const popup = await screen.findByRole('dialog');
+    const viewport = document.querySelector('[data-slot="dialog-viewport"]') as HTMLElement;
+    expect(viewport.className).toContain('items-start');
+    expect(viewport.className).toContain('pt-[14vh]');
+    expect(popup.className).not.toContain('translate-y-0');
+    expect(popup.className).not.toContain('-translate-y-1/2');
   });
 
   it('prevents Escape dismissal when dismissible is false', async () => {
     const user = userEvent.setup();
-    render(<ControlledDialogHarness dismissible={false} />);
+    render(
+      <RideMotionProvider>
+        <ControlledDialogHarness dismissible={false} />
+      </RideMotionProvider>,
+    );
 
     await user.click(screen.getByRole('button', { name: 'Open Controlled' }));
     await screen.findByRole('dialog');
@@ -286,7 +364,7 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 
-  it('honors prefers-reduced-motion for Toast', async () => {
+  it('honors prefers-reduced-motion for both Dialog and Toast', async () => {
     const spy = vi.spyOn(window, 'matchMedia').mockImplementation(
       (query: string) =>
         ({
@@ -306,6 +384,7 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
       <RideMotionProvider>
         <ToastProvider>
           <ToastHarness />
+          <ControlledDialogHarness />
         </ToastProvider>
       </RideMotionProvider>,
     );
@@ -314,6 +393,9 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
     const toast = await screen.findByRole('status');
     expect(toast).toHaveAttribute('data-severity', 'info');
     expect(toast).toHaveTextContent('Syncing workspace');
+
+    await user.click(screen.getByRole('button', { name: 'Open Controlled' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
     expect(spy).toHaveBeenCalledWith('(prefers-reduced-motion: reduce)');
   });
 });

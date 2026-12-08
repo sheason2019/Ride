@@ -32,7 +32,8 @@ export function CommandDialog({
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
       <DialogContent
         showCloseButton={false}
-        className={cn('top-[18%] translate-y-0 overflow-hidden p-0 max-w-xl', className)}
+        placement="top"
+        className={cn('overflow-hidden p-0 max-w-xl', className)}
       >
         <DialogHeader className="sr-only">
           <DialogTitle>{title}</DialogTitle>

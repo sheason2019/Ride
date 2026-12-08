@@ -51,6 +51,67 @@ export const VIEW_SWITCH_TRANSITION = {
   } satisfies Transition,
 } as const;
 
+export const DIALOG_MOTION = {
+  overlay: {
+    initial: { opacity: 0 },
+    animate: {
+      opacity: 1,
+      transition: {
+        duration: 0.2,
+        ease: EASE_OUT_QUINT,
+      } satisfies Transition,
+    },
+    exit: {
+      opacity: 0,
+      transition: {
+        duration: 0.15,
+        ease: EASE_OUT_QUINT,
+      } satisfies Transition,
+    },
+  },
+  popup: {
+    initial: { opacity: 0, y: 10, scale: 0.95 },
+    animate: {
+      opacity: 1,
+      y: 0,
+      scale: 1,
+      transition: {
+        duration: 0.22,
+        ease: EASE_OUT_QUINT,
+      } satisfies Transition,
+    },
+    exit: {
+      opacity: 0,
+      y: 6,
+      scale: 0.96,
+      transition: {
+        duration: 0.15,
+        ease: EASE_OUT_QUINT,
+      } satisfies Transition,
+    },
+  },
+  reduced: {
+    overlayInitial: { opacity: 0 },
+    overlayAnimate: {
+      opacity: 1,
+      transition: { duration: 0.08 } satisfies Transition,
+    },
+    overlayExit: {
+      opacity: 0,
+      transition: { duration: 0.08 } satisfies Transition,
+    },
+    popupInitial: { opacity: 0 },
+    popupAnimate: {
+      opacity: 1,
+      transition: { duration: 0.08 } satisfies Transition,
+    },
+    popupExit: {
+      opacity: 0,
+      transition: { duration: 0.08 } satisfies Transition,
+    },
+  },
+} as const;
+
 export const TOAST_MOTION = {
   initial: { opacity: 0, y: -14, scale: 0.96 },
   animate: {

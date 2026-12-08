@@ -11,6 +11,7 @@ import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react'
 import { AnimatePresence } from 'motion/react';
 import * as m from 'motion/react-m';
 import { cn } from '../lib/utils';
+import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion';
 import { TOAST_MOTION } from '../motion';
 import { IconButton } from './IconButton';
 
@@ -124,25 +125,6 @@ const SEVERITY_ICON: Record<ToastSeverity, { Icon: typeof Info; className: strin
   warning: { Icon: AlertTriangle, className: 'text-warning' },
   error: { Icon: AlertCircle, className: 'text-destructive' },
 };
-
-function usePrefersReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-    return Boolean(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-    if (!mq) return;
-    const update = () => setReduced(Boolean(mq.matches));
-    update();
-    mq.addEventListener?.('change', update);
-    return () => mq.removeEventListener?.('change', update);
-  }, []);
-
-  return reduced;
-}
 
 function Snackbar({ item, onDismiss }: { item: ToastItem; onDismiss: () => void }) {
   const shouldReduceMotion = usePrefersReducedMotion();
