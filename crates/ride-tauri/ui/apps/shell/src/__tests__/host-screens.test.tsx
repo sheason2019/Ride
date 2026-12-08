@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -170,5 +172,109 @@ describe('4 host bootstrap screens state flows', () => {
     await user.click(screen.getByRole('button', { name: 'Install bundle…' }));
     expect(onRetry).toHaveBeenCalledTimes(1);
     expect(onBootstrap).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps sync-error screen and top-right daemon pill interactive with glass.css applied', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    const glassCss = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../../../packages/tokens/src/glass.css'),
+      'utf8',
+    );
+    const styleEl = document.createElement('style');
+    styleEl.textContent = glassCss;
+    document.head.appendChild(styleEl);
+
+    try {
+      const syncBundles = vi
+        .fn()
+        .mockRejectedValueOnce({ code: 'api', message: 'client bundle ABI mismatch (retry)' });
+      const bridge = makeBridge({
+        prefsLoad: vi.fn().mockResolvedValue({
+          sidebar: 'shown',
+          sidebar_mode: '',
+          theme: 'light',
+          locale: 'zh',
+          daemons: [],
+          current: '',
+          token: '',
+        }),
+        bootStart: vi.fn().mockResolvedValue({
+          ready: true,
+          engine_ready: false,
+          url: 'http://127.0.0.1:17433',
+          selected: null,
+          bundle_sync: {
+            phase: 'error',
+            message: 'client bundle ABI mismatch: host expects 0.1.0',
+          },
+        }),
+        syncBundles,
+      });
+
+      const { container } = render(<App bridge={bridge} />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('bundle-sync-screen')).toBeInTheDocument();
+        expect(screen.getByRole('alert')).toHaveTextContent('client bundle ABI mismatch');
+      });
+
+      // Ambient backdrop must be a dedicated empty layer, never wrapping interactive UI
+      const canvas = container.querySelector('.ride-ambient-canvas');
+      expect(canvas).not.toBeNull();
+      expect(canvas).toHaveAttribute('aria-hidden', 'true');
+      expect(canvas?.contains(screen.getByTestId('bundle-sync-screen'))).toBe(false);
+      expect(canvas?.contains(screen.getByTestId('daemon-switch-btn'))).toBe(false);
+
+      const retryBtn = screen.getByRole('button', { name: '重试' });
+      const installBtn = screen.getByRole('button', { name: '安装扩展包…' });
+      const daemonBtn = screen.getByRole('button', { name: '连接 Daemon' });
+      const topDaemonPill = screen.getByTestId('daemon-switch-btn');
+
+      for (const el of [retryBtn, installBtn, daemonBtn, topDaemonPill]) {
+        let cur: HTMLElement | null = el;
+        while (cur && cur !== document.body) {
+          const style = getComputedStyle(cur);
+          expect(style.pointerEvents).not.toBe('none');
+          expect(style.zIndex).not.toBe('-1');
+          cur = cur.parentElement;
+        }
+      }
+
+      // Top-right "本机" pill opens DaemonManager and closes cleanly
+      await user.click(topDaemonPill);
+      await waitFor(() => {
+        expect(screen.getByRole('dialog')).toBeInTheDocument();
+      });
+      await user.click(screen.getByRole('button', { name: '取消' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
+
+      // "连接 Daemon" button opens DaemonManager
+      await user.click(daemonBtn);
+      await waitFor(() => {
+        expect(screen.getByRole('dialog')).toBeInTheDocument();
+      });
+      await user.click(screen.getByRole('button', { name: '取消' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
+
+      // "重试" triggers syncBundles and cleanly catches failure without unhandled rejection
+      await user.click(retryBtn);
+      await waitFor(() => {
+        expect(syncBundles).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('alert')).toHaveTextContent('client bundle ABI mismatch (retry)');
+      });
+
+      // "安装扩展包…" switches to EngineBootstrapScreen
+      await user.click(installBtn);
+      await waitFor(() => {
+        expect(screen.getByTestId('engine-bootstrap-screen')).toBeInTheDocument();
+      });
+    } finally {
+      styleEl.remove();
+    }
   });
 });

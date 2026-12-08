@@ -21,7 +21,7 @@ import { BootScreen } from './screens/BootScreen';
 import { BundleSyncScreen } from './screens/BundleSyncScreen';
 import { DaemonManager } from './screens/DaemonManager';
 import { EngineBootstrapScreen } from './screens/EngineBootstrapScreen';
-import type { HostBridge } from './state/hostBridge';
+import { asHostFailure, type HostBridge } from './state/hostBridge';
 import { useBreakpoint } from './state/useBreakpoint';
 import { useHostShell } from './state/useHostShell';
 import { useTheme } from './state/useTheme';
@@ -166,7 +166,8 @@ function ShellInner({
   const ThemeIcon = shell.theme === 'dark' ? Moon : shell.theme === 'light' ? Sun : Monitor;
 
   return (
-    <div className="ride-ambient-canvas flex h-full w-full flex-col overflow-hidden text-foreground">
+    <div className="relative flex h-full w-full flex-col overflow-hidden text-foreground">
+      <div aria-hidden="true" className="ride-ambient-canvas" />
       {effectivePhase !== 'ready' ? (
         <div className="relative flex h-full w-full flex-col overflow-auto">
           {isMacOverlay && (
@@ -207,7 +208,11 @@ function ShellInner({
           {effectivePhase === 'sync' && (
             <BundleSyncScreen
               state={shell.bundleSync}
-              onRetrySync={() => void shell.bridge.syncBundles()}
+              onRetrySync={() => {
+                void shell.bridge.syncBundles().catch((err) => {
+                  shell.setBundleSync({ phase: 'error', message: asHostFailure(err).message });
+                });
+              }}
               onOpenDaemonManager={() => shell.setDaemonDialogOpen(true)}
               onOpenBootstrap={() => setForceBootstrap(true)}
             />
