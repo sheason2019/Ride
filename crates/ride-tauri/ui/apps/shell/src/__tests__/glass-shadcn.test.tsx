@@ -32,9 +32,11 @@ import {
   TabsTrigger,
   Textarea,
   ToastProvider,
+  TooltipProvider,
 } from '@ride/ui';
 import { getThemeTokenSnapshot } from '@ride/tokens';
 import { applyThemeTokenSnapshot } from '@ride/sdk';
+import { DaemonAppSettingsButton } from '../components/DaemonAppSettingsButton';
 import { syncNativeWindowTheme, useTheme } from '../state/useTheme';
 import { ModelsTab } from '../modules/settings/ModelsTab';
 import { BundlesTab } from '../modules/settings/BundlesTab';
@@ -392,5 +394,32 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     delete win.__RIDE_NATIVE_VIBRANCY__;
     delete win.__TAURI_INTERNALS__;
     delete document.documentElement.dataset.nativeVibrancy;
+  });
+
+  it('renders DaemonAppSettingsButton trigger and popover with borderless glass-pane-card without glass-pane-elevated or outer border', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    render(
+      <TooltipProvider>
+        <DaemonAppSettingsButton
+          theme="dark"
+          locale="zh"
+          onChangeTheme={vi.fn()}
+          onChangeLocale={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    const btn = screen.getByTestId('daemon-settings-btn');
+    expect(btn.className.split(/\s+/)).toContain('glass-pane-card');
+    expect(btn.className.split(/\s+/)).not.toContain('glass-pane-elevated');
+
+    await user.click(btn);
+    const popover = await screen.findByTestId('daemon-settings-popover');
+    const tokens = popover.className.split(/\s+/);
+    expect(tokens).toContain('glass-pane-card');
+    expect(tokens).toContain('border-0');
+    expect(tokens).not.toContain('glass-pane-elevated');
+    expect(tokens.some((tok) => /^border($|-(?!0$))/.test(tok))).toBe(false);
   });
 });

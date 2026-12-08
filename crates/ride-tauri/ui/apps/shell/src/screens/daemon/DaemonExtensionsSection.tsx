@@ -82,7 +82,7 @@ export function DaemonExtensionsSection({
       </div>
 
       {!ready ? (
-        <div className="glass-pane-vellum rounded-xl px-4 py-6 text-xs text-muted-foreground">
+        <div className="glass-pane-card rounded-xl px-4 py-6 text-xs text-muted-foreground">
           {t('daemonConnectBundlesHint')}
         </div>
       ) : (
@@ -132,7 +132,7 @@ export function DaemonExtensionsSection({
             )}
           </AnimatePresence>
 
-          <div className="glass-pane-vellum divide-y divide-border/60 overflow-hidden rounded-xl">
+          <div className="glass-pane-card divide-y divide-foreground/[0.06] overflow-hidden rounded-xl">
             {bundles.length === 0 ? (
               <div className="py-7 text-center text-xs text-muted-foreground">
                 {t('bundlesEmpty')}

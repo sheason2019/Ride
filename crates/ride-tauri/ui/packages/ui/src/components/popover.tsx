@@ -10,12 +10,14 @@ export function PopoverContent({
   align = 'center',
   side = 'bottom',
   sideOffset = 6,
+  surface = 'elevated',
   children,
   ...props
 }: BasePopover.Popup.Props & {
   align?: 'start' | 'center' | 'end';
   side?: 'top' | 'bottom' | 'left' | 'right';
   sideOffset?: number;
+  surface?: 'elevated' | 'card';
 }) {
   return (
     <BasePopover.Portal>
@@ -23,7 +25,8 @@ export function PopoverContent({
         <BasePopover.Popup
           data-slot="popover-content"
           className={cn(
-            'glass-pane-elevated z-60 w-72 origin-[var(--transform-origin)] rounded-xl p-3 text-popover-foreground outline-none transition-[scale,opacity] duration-[170ms] ease-[var(--ease-out-quint)] data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[ending-style]:duration-[110ms]',
+            surface === 'card' ? 'glass-pane-card' : 'glass-pane-elevated',
+            'z-60 w-72 origin-[var(--transform-origin)] rounded-xl p-3 text-popover-foreground outline-none transition-[scale,opacity] duration-[170ms] ease-[var(--ease-out-quint)] data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[ending-style]:duration-[110ms]',
             className,
           )}
           {...props}

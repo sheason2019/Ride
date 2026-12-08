@@ -732,7 +732,7 @@ export function DaemonScreen({
 
               <header
                 data-testid="daemon-header"
-                className="glass-pane-vellum flex flex-wrap items-start justify-between gap-4 rounded-xl px-4 py-3.5"
+                className="glass-pane-card flex flex-wrap items-start justify-between gap-4 rounded-xl px-4 py-3.5"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2.5">

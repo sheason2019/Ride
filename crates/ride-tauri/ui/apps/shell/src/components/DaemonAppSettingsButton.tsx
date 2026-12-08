@@ -64,11 +64,12 @@ export function DaemonAppSettingsButton({
       </Tooltip>
 
       <PopoverContent
+        surface="card"
         side="top"
         align="end"
         sideOffset={10}
         data-testid="daemon-settings-popover"
-        className="w-72 p-4 flex flex-col gap-4"
+        className="w-72 p-4 flex flex-col gap-4 border-0"
       >
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
