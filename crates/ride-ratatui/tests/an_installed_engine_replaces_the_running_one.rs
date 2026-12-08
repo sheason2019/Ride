@@ -43,24 +43,57 @@ fn bundle_manifest() -> Value {
     serde_json::from_str(&raw).expect("the bundle manifest parses")
 }
 
+fn collect_dir_entries(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+    let mut items: Vec<_> = std::fs::read_dir(dir)
+        .unwrap_or_else(|err| panic!("{}: {err}", dir.display()))
+        .map(|entry| entry.expect("dir entry").path())
+        .collect();
+    items.sort();
+    for path in items {
+        if path.is_dir() {
+            collect_dir_entries(root, &path, out);
+        } else if path.is_file() {
+            let rel = path
+                .strip_prefix(root)
+                .expect("relative to engine_dir")
+                .to_string_lossy()
+                .replace('\\', "/");
+            let bytes = std::fs::read(&path).expect("read ui asset");
+            out.push((rel, bytes));
+        }
+    }
+}
+
 /// An engine as a code bundle: the same zip any other bundle is installed from.
 fn engine_zip() -> Vec<u8> {
     // The engine is its declared files, whatever the count: the zip carries
-    // the manifest and every wasm the manifest names, which is exactly what
-    // an install unpacks into `code/`.
+    // the manifest, every wasm, and every module UI directory the manifest names,
+    // which is exactly what an install unpacks into `code/`.
+    let engine_dir = wasm_engine::engine_dir();
+    let manifest = bundle_manifest();
     let modules = wasm_engine::engine_wasm_modules();
     let mut names: Vec<&String> = modules.keys().collect();
     names.sort();
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let mut entries: Vec<(String, Vec<u8>)> = vec![(
-        "bundle.json".to_string(),
-        bundle_manifest().to_string().into_bytes(),
-    )];
+    let mut entries: Vec<(String, Vec<u8>)> =
+        vec![("bundle.json".to_string(), manifest.to_string().into_bytes())];
     entries.extend(
         names
             .into_iter()
             .map(|name| (name.clone(), modules[name].clone())),
     );
+    let mut seen_ui = std::collections::BTreeSet::new();
+    if let Some(mods) = manifest["modules"].as_array() {
+        for m in mods {
+            if let Some(assets) = m["ui"]["assets"].as_str() {
+                let rel = assets.trim_matches('/');
+                if seen_ui.insert(rel.to_string()) {
+                    let dir = engine_dir.join(rel);
+                    collect_dir_entries(&engine_dir, &dir, &mut entries);
+                }
+            }
+        }
+    }
     for (name, bytes) in entries {
         writer
             .start_file(name, zip::write::SimpleFileOptions::default())

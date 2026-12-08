@@ -3,6 +3,8 @@ import {
   attachSandboxChannel,
   createHostModuleSdk,
   detectPlatform,
+  hostApi,
+  isTauriEnvironment,
   type RideModuleContext,
   type RideModuleSdk,
   type RideThemeSnapshot,
@@ -130,36 +132,38 @@ export function L2SandboxHost({
     });
   }, [manager, activeKey, scope, mod, subPath, resolvedRouteParams]);
 
+  const resolveSlotSdk = (slot: SandboxSlot): RideModuleSdk =>
+    slotSdksRef.current.get(slot.key) ??
+    poolRuntime?.createSdkForModule(
+      slot.mod.module,
+      slot.mod.ui.capabilities,
+      slot.mod.bundle,
+      slot.mod.ui.shared_context_topics,
+      slot.subPath,
+      slot.routeParams,
+    ) ??
+    sdkRef.current ??
+    createHostModuleSdk({
+      bundleId: slot.mod.bundle,
+      moduleId: slot.mod.module,
+      capabilities: slot.mod.ui.capabilities,
+      sharedContextTopics: slot.mod.ui.shared_context_topics,
+      topicBroker: manager.topicBroker,
+      getContext: async () => manager.buildSlotContext(slot),
+      subscribeContext: () => () => {},
+      getThemeSnapshot: () => themeRef.current,
+      onThemeChange: () => () => {},
+      navigateApp: async () => {},
+      toast: () => {},
+      platform,
+      locale: manager.getEnvironment().locale ?? 'en',
+    });
+
   const handleRpc = async (
     slot: SandboxSlot,
     req: SandboxRpcRequest,
   ): Promise<unknown> => {
-    const currentSdk =
-      slotSdksRef.current.get(slot.key) ??
-      poolRuntime?.createSdkForModule(
-        slot.mod.module,
-        slot.mod.ui.capabilities,
-        slot.mod.bundle,
-        slot.mod.ui.shared_context_topics,
-        slot.subPath,
-        slot.routeParams,
-      ) ??
-      sdkRef.current ??
-      createHostModuleSdk({
-        bundleId: slot.mod.bundle,
-        moduleId: slot.mod.module,
-        capabilities: slot.mod.ui.capabilities,
-        sharedContextTopics: slot.mod.ui.shared_context_topics,
-        topicBroker: manager.topicBroker,
-        getContext: async () => manager.buildSlotContext(slot),
-        subscribeContext: () => () => {},
-        getThemeSnapshot: () => themeRef.current,
-        onThemeChange: () => () => {},
-        navigateApp: async () => {},
-        toast: () => {},
-        platform,
-        locale: manager.getEnvironment().locale ?? 'en',
-      });
+    const currentSdk = resolveSlotSdk(slot);
 
     switch (req.kind) {
       case 'ext:http': {
@@ -184,6 +188,41 @@ export function L2SandboxHost({
           module: resolvedModule,
         });
       }
+      case 'slots:list': {
+        const p = req.payload as { slotId: string };
+        return (await currentSdk.slots?.list(p.slotId)) ?? [];
+      }
+      case 'slots:open': {
+        const p = req.payload as Parameters<NonNullable<RideModuleSdk['slots']>['open']>[0];
+        await currentSdk.slots?.open(p);
+        return null;
+      }
+      case 'slots:close': {
+        const p = (req.payload ?? {}) as { slotId?: string };
+        await currentSdk.slots?.close(p.slotId);
+        return null;
+      }
+      case 'media:uploadPath': {
+        const p = req.payload as { scope: string; path: string; bundle?: string; module?: string };
+        if (!currentSdk.media?.uploadPath) {
+          throw new Error('media.uploadPath unavailable');
+        }
+        return await currentSdk.media.uploadPath(p.scope, p.path, {
+          bundle: p.bundle,
+          module: p.module,
+        });
+      }
+      case 'media:size': {
+        const p = req.payload as { scope: string; path: string; bundle?: string; module?: string };
+        return (
+          (await currentSdk.media?.size(p.scope, p.path, {
+            bundle: p.bundle,
+            module: p.module,
+          })) ?? null
+        );
+      }
+      case 'media:streamInfo':
+        return (await currentSdk.media?.streamInfo()) ?? null;
       case 'storage:get': {
         const p = req.payload as { key: string };
         return await currentSdk.storage.get(p.key);
@@ -240,6 +279,15 @@ export function L2SandboxHost({
         return await currentSdk.ui.pickFiles(
           req.payload as Parameters<RideModuleSdk['ui']['pickFiles']>[0],
         );
+      case 'ui:previewImage': {
+        const p = req.payload as { src: string; alt?: string };
+        if (currentSdk.ui.previewImage) {
+          await currentSdk.ui.previewImage(p.src, p.alt);
+        } else {
+          poolRuntime?.onPreviewImage?.(p.src, p.alt);
+        }
+        return null;
+      }
       case 'navigation:navigateApp': {
         const p = req.payload as { targetRoute: string };
         await currentSdk.navigation.navigateApp(p.targetRoute);
@@ -271,7 +319,8 @@ export function L2SandboxHost({
     <div
       data-testid={`l2-sandbox-host-${scope}`}
       className={cn(
-        'relative flex min-h-80 flex-1 overflow-hidden rounded-2xl border border-border/70 bg-transparent',
+        'relative flex min-h-80 flex-1 overflow-hidden bg-transparent',
+        scope !== 'main' && 'rounded-2xl border border-border/70',
         !mod && 'hidden',
         className,
       )}
@@ -307,6 +356,36 @@ export function L2SandboxHost({
                   manager.getEnvironment().baseContext.nativeVibrancy,
                 subPath: slot.subPath,
                 topicBroker: manager.topicBroker,
+                onStreamSubscribe: async (req, onEvent) => {
+                  const slotSdk = resolveSlotSdk(slot);
+                  if (slotSdk.stream) {
+                    return slotSdk.stream.subscribe(req, onEvent);
+                  }
+                  const targetBundle = req.bundle || slot.mod.bundle;
+                  const targetModule =
+                    !req.module || req.module === 'self' ? slot.mod.module : req.module;
+                  const subFn =
+                    poolRuntime?.moduleStreamSubscribe ??
+                    (isTauriEnvironment() ? hostApi.moduleStreamSubscribe : undefined);
+                  const unsubFn =
+                    poolRuntime?.moduleStreamUnsubscribe ??
+                    (isTauriEnvironment() ? hostApi.moduleStreamUnsubscribe : undefined);
+                  if (!subFn) {
+                    return () => {};
+                  }
+                  const streamId = await subFn(
+                    slot.mod.bundle,
+                    slot.mod.module,
+                    targetBundle,
+                    targetModule,
+                    req.channel,
+                    onEvent,
+                    req.filter,
+                  );
+                  return () => {
+                    void unsubFn?.(streamId).catch(() => {});
+                  };
+                },
                 onShortcut: (shortcut) => {
                   if (onShortcutRef.current) {
                     onShortcutRef.current(shortcut);

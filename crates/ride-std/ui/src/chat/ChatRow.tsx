@@ -2,8 +2,8 @@ import { Fragment } from 'react';
 import { FileText } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { mediaAssetUrl } from '@ride/sdk';
-import type { ChatPart, PromptView } from '../../state/legacyTypes';
 import { cn } from '@ride/ui';
+import type { ChatPart, PromptView } from '../shared/types';
 import { MarkdownBody } from './MarkdownBody';
 import { ToolActivityGroup, type ActivityItem } from './ToolActivityGroup';
 

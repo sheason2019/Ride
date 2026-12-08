@@ -27,7 +27,11 @@ function escapeHtml(text) {
 export function mount(container, sdk) {
   let disposed = false;
   let currentAgentId = null;
+  let routeAgentId = null;
+  let topicAgentId = null;
+  let ctxAgentId = null;
   let editing = false;
+  let draft = null;
   let state = { loading: true, error: null, data: null, saving: false };
 
   const isZh = (sdk.layout?.getLocale?.() || '').toLowerCase().startsWith('zh');
@@ -61,6 +65,36 @@ export function mount(container, sdk) {
         personaLabel: 'Persona',
       };
 
+  const draftKey = (agentId) => `persona:draft:${agentId}`;
+
+  async function saveDraft(agentId, nextDraft) {
+    if (!agentId || !sdk.storage?.set) return;
+    try {
+      await sdk.storage.set(draftKey(agentId), nextDraft);
+    } catch {
+      // storage capability may be omitted in minimal test harnesses
+    }
+  }
+
+  async function clearDraft(agentId) {
+    if (!agentId || !sdk.storage?.remove) return;
+    try {
+      await sdk.storage.remove(draftKey(agentId));
+    } catch {
+      // ignore
+    }
+  }
+
+  async function loadDraft(agentId) {
+    if (!agentId || !sdk.storage?.get) return null;
+    try {
+      const value = await sdk.storage.get(draftKey(agentId));
+      return value && typeof value === 'object' ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
   function render() {
     if (disposed) return;
     if (!currentAgentId) {
@@ -85,19 +119,22 @@ export function mount(container, sdk) {
       : `<div style="width:56px;height:56px;border-radius:16px;background:var(--md-sys-color-secondary-container);color:var(--md-sys-color-on-secondary-container);display:flex;align-items:center;justify-content:center;font-weight:600;font-size:20px;flex-shrink:0;">${escapeHtml(initial)}</div>`;
 
     if (editing) {
+      const activeName = draft?.name ?? data.name ?? '';
+      const activeDesc = draft?.description ?? data.description ?? '';
+      const activeText = draft?.text ?? data.persona?.text ?? '';
       container.innerHTML = `
         <form data-testid="persona-edit-form" style="display:flex;flex-direction:column;gap:10px;">
           <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;">
             <span>${labels.nameLabel}</span>
-            <input name="name" value="${escapeHtml(data.name || '')}" style="padding:8px 10px;border-radius:10px;border:1px solid var(--md-sys-color-outline);background:var(--md-sys-color-surface);color:var(--md-sys-color-on-surface);" />
+            <input name="name" value="${escapeHtml(activeName)}" style="padding:8px 10px;border-radius:10px;border:1px solid var(--md-sys-color-outline);background:var(--md-sys-color-surface);color:var(--md-sys-color-on-surface);" />
           </label>
           <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;">
             <span>${labels.descLabel}</span>
-            <input name="description" value="${escapeHtml(data.description || '')}" style="padding:8px 10px;border-radius:10px;border:1px solid var(--md-sys-color-outline);background:var(--md-sys-color-surface);color:var(--md-sys-color-on-surface);" />
+            <input name="description" value="${escapeHtml(activeDesc)}" style="padding:8px 10px;border-radius:10px;border:1px solid var(--md-sys-color-outline);background:var(--md-sys-color-surface);color:var(--md-sys-color-on-surface);" />
           </label>
           <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;">
             <span>${labels.personaLabel}</span>
-            <textarea name="text" rows="5" style="padding:8px 10px;border-radius:10px;border:1px solid var(--md-sys-color-outline);background:var(--md-sys-color-surface);color:var(--md-sys-color-on-surface);font-family:inherit;">${escapeHtml(data.persona?.text || '')}</textarea>
+            <textarea name="text" rows="5" style="padding:8px 10px;border-radius:10px;border:1px solid var(--md-sys-color-outline);background:var(--md-sys-color-surface);color:var(--md-sys-color-on-surface);font-family:inherit;">${escapeHtml(activeText)}</textarea>
           </label>
           <div style="display:flex;justify-content:flex-end;gap:8px;">
             <button type="button" data-action="cancel" style="padding:6px 14px;border-radius:999px;border:0;background:transparent;color:var(--md-sys-color-primary);cursor:pointer;">${labels.cancel}</button>
@@ -107,8 +144,21 @@ export function mount(container, sdk) {
       `;
 
       const form = container.querySelector('form');
+      const syncDraftFromForm = () => {
+        if (!form) return;
+        const fd = new FormData(form);
+        draft = {
+          name: String(fd.get('name') || ''),
+          description: String(fd.get('description') || ''),
+          text: String(fd.get('text') || ''),
+        };
+        void saveDraft(currentAgentId, draft);
+      };
+      form?.addEventListener('input', syncDraftFromForm);
       form?.querySelector('[data-action="cancel"]')?.addEventListener('click', () => {
         editing = false;
+        draft = null;
+        void clearDraft(currentAgentId);
         render();
       });
       form?.addEventListener('submit', async (ev) => {
@@ -123,7 +173,7 @@ export function mount(container, sdk) {
         render();
         try {
           const reply = await sdk.ext.http({
-            module: 'persona',
+            module: 'self',
             method: 'PUT',
             path: `/agents/${encodeURIComponent(currentAgentId)}/self`,
             body,
@@ -131,6 +181,8 @@ export function mount(container, sdk) {
           if (reply.status >= 200 && reply.status < 300) {
             state = { loading: false, error: null, data: reply.body, saving: false };
             editing = false;
+            draft = null;
+            void clearDraft(currentAgentId);
             sdk.ui.toast(labels.savedToast, 'success');
           } else {
             state = { ...state, saving: false, error: reply.body?.error || `HTTP ${reply.status}` };
@@ -173,6 +225,7 @@ export function mount(container, sdk) {
   async function loadSelf(agentId) {
     currentAgentId = agentId;
     editing = false;
+    draft = null;
     if (!agentId) {
       state = { loading: false, error: null, data: null, saving: false };
       render();
@@ -181,13 +234,20 @@ export function mount(container, sdk) {
     state = { loading: true, error: null, data: null, saving: false };
     render();
     try {
-      const reply = await sdk.ext.http({
-        module: 'persona',
-        method: 'GET',
-        path: `/agents/${encodeURIComponent(agentId)}/self`,
-      });
+      const [reply, storedDraft] = await Promise.all([
+        sdk.ext.http({
+          module: 'self',
+          method: 'GET',
+          path: `/agents/${encodeURIComponent(agentId)}/self`,
+        }),
+        loadDraft(agentId),
+      ]);
       if (disposed || currentAgentId !== agentId) return;
       if (reply.status >= 200 && reply.status < 300) {
+        if (storedDraft) {
+          draft = storedDraft;
+          editing = true;
+        }
         state = { loading: false, error: null, data: reply.body, saving: false };
       } else {
         state = {
@@ -209,29 +269,50 @@ export function mount(container, sdk) {
     render();
   }
 
-  const readAgentId = (ctx) => {
+  function reconcileAgentId() {
+    const nextId = routeAgentId || topicAgentId || ctxAgentId || null;
+    if (nextId !== currentAgentId) {
+      void loadSelf(nextId);
+    }
+  }
+
+  const applyContext = (ctx) => {
     const paramId = ctx?.routeParams?.agentId;
-    if (typeof paramId === 'string' && paramId) return paramId;
-    if (typeof ctx?.agentId === 'string' && ctx.agentId) return ctx.agentId;
-    return null;
+    routeAgentId = typeof paramId === 'string' && paramId ? paramId : null;
+    const legacyId = ctx?.agentId;
+    ctxAgentId = typeof legacyId === 'string' && legacyId ? legacyId : null;
+    reconcileAgentId();
   };
 
-  const unsub = sdk.context.subscribe((ctx) => {
-    const nextId = readAgentId(ctx);
-    if (nextId !== currentAgentId) {
-      void loadSelf(nextId);
+  const applyTopic = (val) => {
+    if (typeof val === 'string' && val) {
+      topicAgentId = val;
+    } else if (val && typeof val === 'object' && typeof val.agentId === 'string' && val.agentId) {
+      topicAgentId = val.agentId;
+    } else {
+      topicAgentId = null;
     }
-  });
+    reconcileAgentId();
+  };
 
-  void sdk.context.get().then((ctx) => {
-    const nextId = readAgentId(ctx);
-    if (nextId !== currentAgentId) {
-      void loadSelf(nextId);
+  const unsubCtx = sdk.context.subscribe(applyContext);
+  let unsubTopic = null;
+  if (sdk.topics?.subscribe) {
+    try {
+      unsubTopic = sdk.topics.subscribe('ride-std.active-agent', applyTopic);
+    } catch {
+      unsubTopic = null;
     }
-  });
+  }
+
+  void sdk.context.get().then(applyContext);
+  if (sdk.topics?.get) {
+    void sdk.topics.get('ride-std.active-agent').then(applyTopic).catch(() => {});
+  }
 
   return () => {
     disposed = true;
-    unsub?.();
+    unsubCtx?.();
+    unsubTopic?.();
   };
 }

@@ -7,8 +7,35 @@ import '../i18n';
 import i18n from '../i18n';
 import { App } from '../App';
 import type { HostBridge } from '../state/hostBridge';
-import type { BundleView, PrefsSnapshot } from '@ride/sdk';
-import type { LegacyHostEventFrame } from '../state/legacyTypes';
+import type { BundleView, HostEventFrame, PrefsSnapshot, SyncedUiModule } from '@ride/sdk';
+
+const sampleRideStdUiModules: SyncedUiModule[] = [
+  {
+    bundle: 'ride-std',
+    version: '0.1.0',
+    module: 'ride-std-chat',
+    ui: {
+      trust: 'trusted',
+      mode: 'iframe',
+      assets: 'ui/chat',
+      entry: 'ui/chat/index.html',
+      capabilities: ['context.read', 'rpc:self', 'stream:self'],
+      routes: [
+        {
+          path: '/chat',
+          title: 'Chat',
+          title_i18n: { zh: '对话', en: 'Chat' },
+          placement: 'sidebar',
+          icon: 'chat',
+          order: 10,
+          is_default: true,
+        },
+      ],
+    },
+    ui_sha256: 'sha-chat',
+    cache_dir: null,
+  },
+];
 
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   const prefs: PrefsSnapshot = {
@@ -26,18 +53,16 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
     bootStart: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: false,
-      engine_ready: false,
       ui_module_count: 0,
       url: 'http://127.0.0.1:17433',
-      selected: null,
       bundle_sync: { phase: 'connecting' },
     }),
     daemonSwitch: vi.fn().mockResolvedValue({
       ready: true,
-      engine_ready: true,
+      connection_ready: true,
+      ui_module_count: 2,
       url: 'https://daemon.example',
-      selected: null,
-      bundle_sync: { phase: 'ready', has_engine: true, module_count: 2 },
+      bundle_sync: { phase: 'ready', module_count: 2, ui_module_count: 2 },
     }),
     daemonReconnect: vi.fn().mockResolvedValue(undefined),
     daemonForget: vi.fn().mockResolvedValue([]),
@@ -68,26 +93,9 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
     bundleRemove: vi.fn().mockResolvedValue({}),
     bundlesList: vi.fn().mockResolvedValue([]),
     uiModulesList: vi.fn().mockResolvedValue([]),
-    syncBundles: vi.fn().mockResolvedValue(false),
+    syncBundles: vi.fn().mockResolvedValue({ phase: 'ready', module_count: 0, ui_module_count: 0 }),
     subscribeHostEvents: vi.fn().mockResolvedValue(undefined),
     pickBundleZip: vi.fn().mockResolvedValue(null),
-    selected: vi.fn().mockResolvedValue(null),
-    liveState: vi.fn().mockResolvedValue({
-      inbox: [],
-      busy: false,
-      state_label: null,
-      started: false,
-      row_count: 0,
-    }),
-    rowCount: vi.fn().mockResolvedValue(0),
-    extHttp: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: { machines: [] } }),
-    meta: vi.fn().mockResolvedValue({
-      efforts: ['low', 'medium', 'high'],
-      api_types: ['anthropic', 'openai-responses'],
-      default_api_type: 'anthropic',
-    }),
-    getConfig: vi.fn().mockResolvedValue({ providers: {} }),
-    configIssues: vi.fn().mockResolvedValue([]),
     ...overrides,
   };
 }
@@ -110,21 +118,21 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       bootStart: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: true,
-        engine_ready: false,
         ui_module_count: 0,
         url: 'http://127.0.0.1:17433',
-        selected: null,
-        bundle_sync: { phase: 'ready', has_engine: false, module_count: 0 },
+        bundle_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
       }),
+      uiModulesList: vi.fn().mockImplementation(async () =>
+        prefs.current ? sampleRideStdUiModules : [],
+      ),
       daemonSwitch: vi.fn().mockImplementation(async (targetUrl: string) => {
         prefs.current = targetUrl;
         return {
           ready: true,
           connection_ready: true,
-          engine_ready: true,
+          ui_module_count: 1,
           url: targetUrl || 'http://127.0.0.1:17433',
-          selected: null,
-          bundle_sync: { phase: 'ready', has_engine: true, module_count: 14 },
+          bundle_sync: { phase: 'ready', module_count: 14, ui_module_count: 1 },
         };
       }),
     });
@@ -268,11 +276,11 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
     });
 
-    // Clicking primary CTA enters Tier-2 workspace under LazyMotion strict
+    // Clicking primary CTA enters Tier-2 workspace under LazyMotion strict and mounts L2 iframe
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
-      expect(screen.getByTestId('chat-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('l2-sandbox-iframe-ride-std-chat')).toBeInTheDocument();
       expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
     });
   });
@@ -324,11 +332,12 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       }),
       bootStart: vi.fn().mockResolvedValue({
         ready: true,
-        engine_ready: true,
+        connection_ready: true,
+        ui_module_count: 1,
         url: 'http://127.0.0.1:17433',
-        selected: null,
-        bundle_sync: { phase: 'ready', has_engine: true, module_count: 14 },
+        bundle_sync: { phase: 'ready', module_count: 14, ui_module_count: 1 },
       }),
+      uiModulesList: vi.fn().mockResolvedValue(sampleRideStdUiModules),
       bundlesList: vi.fn().mockResolvedValue(sampleBundles),
     });
 
@@ -376,10 +385,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       .mockRejectedValueOnce({ code: 'transport', message: 'connection refused' })
       .mockResolvedValueOnce({
         ready: true,
-        engine_ready: false,
+        connection_ready: true,
+        ui_module_count: 0,
         url: 'http://127.0.0.1:17433',
-        selected: null,
-        bundle_sync: { phase: 'ready', has_engine: false, module_count: 0 },
+        bundle_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
       });
     const bridge = makeBridge({ bootStart });
 
@@ -410,11 +419,24 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     });
   });
 
-  it('toggles inline install bar on + Install bundle, installs ride-std, approves permissions, and enters Tier-2 Chat', async () => {
+  it('toggles inline install bar on + Install bundle, installs ride-std, approves permissions, and enters Tier-2 L2 Chat iframe', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
-    let eventCb: ((frame: LegacyHostEventFrame) => void) | null = null;
+    let eventCb: ((frame: HostEventFrame) => void) | null = null;
+    let enabled = false;
     const bridge = makeBridge({
+      bundleSetEnabled: vi.fn().mockImplementation(async () => {
+        enabled = true;
+        return {
+          name: 'ride-std',
+          version: '0.1.0',
+          enabled: true,
+          pending: [],
+        };
+      }),
+      uiModulesList: vi.fn().mockImplementation(async () =>
+        enabled ? sampleRideStdUiModules : [],
+      ),
       subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
         eventCb = cb;
       }),
@@ -454,21 +476,11 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     act(() => {
       eventCb!({
         type: 'bundle_sync',
-        data: { phase: 'ready', has_engine: true, module_count: 10 },
+        data: { phase: 'ready', module_count: 10, ui_module_count: 1 },
       });
-      eventCb!({ type: 'engine_ready', data: true });
       eventCb!({
-        type: 'models',
-        data: [
-          {
-            id: 'claude-4',
-            name: 'claude-4',
-            provider: 'anthropic',
-            default: true,
-            input: ['text'],
-            effort: ['low', 'medium', 'high'],
-          },
-        ],
+        type: 'ui_modules',
+        data: sampleRideStdUiModules,
       });
     });
 
@@ -480,15 +492,14 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.getByTestId('navigation-rail')).toBeInTheDocument();
-      expect(screen.getByTestId('chat-screen')).toBeInTheDocument();
-      expect(screen.getByTestId('composer-input')).toBeInTheDocument();
+      expect(screen.getByTestId('l2-sandbox-iframe-ride-std-chat')).toBeInTheDocument();
     });
   });
 
-  it('auto-enters Tier-2 ResponsiveScaffold when engineReady becomes true on sync, switches to Tier-1 Daemon page via pill, and returns cleanly', async () => {
+  it('auto-enters Tier-2 ResponsiveScaffold when bundle_sync becomes ready, switches to Tier-1 Daemon page via pill, and falls back to EmptyWorkspaceScreen when ui_modules become empty', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
-    let eventCb: ((frame: LegacyHostEventFrame) => void) | null = null;
+    let eventCb: ((frame: HostEventFrame) => void) | null = null;
     const bridge = makeBridge({
       prefsLoad: vi.fn().mockResolvedValue({
         sidebar: 'shown',
@@ -501,9 +512,9 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       }),
       bootStart: vi.fn().mockResolvedValue({
         ready: true,
-        engine_ready: false,
+        connection_ready: false,
+        ui_module_count: 0,
         url: 'http://127.0.0.1:17433',
-        selected: null,
         bundle_sync: { phase: 'connecting' },
       }),
       subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
@@ -520,9 +531,12 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     act(() => {
       eventCb!({
         type: 'bundle_sync',
-        data: { phase: 'ready', has_engine: true, module_count: 10 },
+        data: { phase: 'ready', module_count: 10, ui_module_count: 1 },
       });
-      eventCb!({ type: 'engine_ready', data: true });
+      eventCb!({
+        type: 'ui_modules',
+        data: sampleRideStdUiModules,
+      });
     });
 
     await waitFor(() => {
@@ -554,7 +568,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     });
 
     act(() => {
-      eventCb!({ type: 'engine_ready', data: false });
+      eventCb!({ type: 'ui_modules', data: [] });
     });
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
@@ -602,9 +616,9 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         }),
         bootStart: vi.fn().mockResolvedValue({
           ready: true,
-          engine_ready: false,
+          connection_ready: false,
+          ui_module_count: 0,
           url: 'http://127.0.0.1:17433',
-          selected: null,
           bundle_sync: {
             phase: 'error',
             message: 'client bundle ABI mismatch: host expects 0.1.0',
@@ -778,10 +792,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         }),
         daemonSwitch: vi.fn().mockImplementation(async (targetUrl: string) => ({
           ready: true,
-          engine_ready: true,
+          connection_ready: true,
+          ui_module_count: 1,
           url: targetUrl || 'http://127.0.0.1:17433',
-          selected: null,
-          bundle_sync: { phase: 'ready', has_engine: true, module_count: 1 },
+          bundle_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
         })),
       });
 
@@ -904,9 +918,9 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       }),
       bootStart: vi.fn().mockResolvedValue({
         ready: true,
-        engine_ready: false,
+        connection_ready: false,
+        ui_module_count: 0,
         url: 'http://127.0.0.1:17433',
-        selected: null,
         bundle_sync: {
           phase: 'error',
           message: 'client bundle ABI mismatch',
@@ -952,10 +966,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       .mockRejectedValueOnce({ code: 'transport', message: 'connection refused' })
       .mockResolvedValueOnce({
         ready: true,
-        engine_ready: true,
+        connection_ready: true,
+        ui_module_count: 1,
         url: 'https://studio.local',
-        selected: null,
-        bundle_sync: { phase: 'ready', has_engine: true, module_count: 1 },
+        bundle_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
       });
     const bridge = makeBridge({ daemonSwitch });
 

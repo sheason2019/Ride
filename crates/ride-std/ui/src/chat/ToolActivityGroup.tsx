@@ -19,7 +19,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { ProgressRing, cn } from '@ride/ui';
 import { mediaAssetUrl } from '@ride/sdk';
-import type { ThinkingChatPart, ToolChatPart } from '../../state/legacyTypes';
+import type { ThinkingChatPart, ToolChatPart } from '../shared/types';
 import { MarkdownBody } from './MarkdownBody';
 
 export type ActivityItem =

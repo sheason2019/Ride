@@ -1,15 +1,5 @@
 import { useMemo, type ReactNode } from 'react';
-import {
-  LayoutGrid,
-  MessageSquare,
-  Monitor,
-  Moon,
-  Plus,
-  Puzzle,
-  Server,
-  Settings,
-  Sun,
-} from 'lucide-react';
+import { Monitor, Moon, Puzzle, Server, Settings, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   CommandDialog,
@@ -21,7 +11,6 @@ import {
   CommandShortcut,
 } from '@ride/ui';
 import type { SyncedUiModule } from '@ride/sdk';
-import type { AgentView } from '../state/legacyTypes';
 import type { ThemePreference } from '@ride/tokens';
 import type { SettingsTabId } from '../modules/settings/SettingsScreen';
 import {
@@ -41,10 +30,7 @@ export interface CommandPaletteItem {
 export interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  agents: AgentView[];
   uiModules: SyncedUiModule[];
-  legacyBridgeActive?: boolean;
-  onSelectAgent: (agentId: string | null) => Promise<void>;
   onSelectNav: (nav: NavDestination) => void;
   onSelectSettingsTab?: (tab: SettingsTabId) => void;
   onChangeTheme: (theme: ThemePreference) => void;
@@ -54,10 +40,7 @@ export interface CommandPaletteProps {
 export function CommandPalette({
   open,
   onOpenChange,
-  agents,
   uiModules,
-  legacyBridgeActive = true,
-  onSelectAgent,
   onSelectNav,
   onSelectSettingsTab,
   onChangeTheme,
@@ -65,34 +48,7 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const { t, i18n } = useTranslation();
 
-  const { navAndActions, agentItems, themeItems } = useMemo(() => {
-    const legacyNav: CommandPaletteItem[] = legacyBridgeActive
-      ? [
-          {
-            id: 'action:new-chat',
-            label: t('newAgent'),
-            hint: t('navChat'),
-            icon: <Plus className="size-4" />,
-            run: async () => {
-              await onSelectAgent(null);
-              onSelectNav('chat');
-            },
-          },
-          {
-            id: 'nav:chat',
-            label: t('navChat'),
-            icon: <MessageSquare className="size-4" />,
-            run: () => onSelectNav('chat'),
-          },
-          {
-            id: 'nav:workspace',
-            label: t('navWorkspace'),
-            icon: <LayoutGrid className="size-4" />,
-            run: () => onSelectNav('workspace'),
-          },
-        ]
-      : [];
-
+  const { navAndActions, themeItems } = useMemo(() => {
     const sidebarDynamicItems: CommandPaletteItem[] = collectSortedModuleRoutes(
       uiModules,
       'sidebar',
@@ -122,7 +78,6 @@ export function CommandPalette({
     }));
 
     const nav: CommandPaletteItem[] = [
-      ...legacyNav,
       ...sidebarDynamicItems,
       {
         id: 'nav:settings',
@@ -138,19 +93,6 @@ export function CommandPalette({
         run: onOpenDaemonPage,
       },
     ];
-
-    const agentList: CommandPaletteItem[] = legacyBridgeActive
-      ? agents.map((agent) => ({
-          id: `agent:${agent.id}`,
-          label: agent.name,
-          hint: agent.model || agent.status_label,
-          icon: <MessageSquare className="size-4" />,
-          run: async () => {
-            await onSelectAgent(agent.id);
-            onSelectNav('chat');
-          },
-        }))
-      : [];
 
     const themes: CommandPaletteItem[] = [
       {
@@ -173,12 +115,9 @@ export function CommandPalette({
       },
     ];
 
-    return { navAndActions: nav, agentItems: agentList, themeItems: themes };
+    return { navAndActions: nav, themeItems: themes };
   }, [
-    agents,
     uiModules,
-    legacyBridgeActive,
-    onSelectAgent,
     onSelectNav,
     onSelectSettingsTab,
     onChangeTheme,
@@ -228,7 +167,6 @@ export function CommandPalette({
         <CommandList>
           <CommandEmpty>{t('noCommandMatches')}</CommandEmpty>
           {renderGroup(t('navWorkspace'), navAndActions)}
-          {renderGroup(t('agents'), agentItems)}
           {renderGroup(t('colorTheme'), themeItems)}
         </CommandList>
       </div>

@@ -1,15 +1,14 @@
 pub mod boot;
 pub mod bundles;
-pub mod config;
 pub mod daemon;
 pub mod ext;
 pub mod media;
-pub mod session;
 pub mod storage;
 
+use std::collections::HashMap;
 use std::sync::{Mutex, RwLock};
 
-use ride_std_client_adapter::{Client, CompatBundleSyncState};
+use ride_client::{BundleSyncState, Client};
 use serde::Serialize;
 use tokio::sync::watch;
 
@@ -20,20 +19,17 @@ use crate::protocol::media_proxy::{MediaProxyInfo, MediaProxyServer};
 pub struct BootStatus {
     pub ready: bool,
     pub connection_ready: bool,
-    pub engine_ready: bool,
     pub ui_module_count: usize,
     pub url: String,
-    pub selected: Option<String>,
-    pub bundle_sync: CompatBundleSyncState,
+    pub bundle_sync: BundleSyncState,
 }
 
 #[derive(Default)]
 pub struct HostState {
     client: RwLock<Option<Client>>,
-    selected: Mutex<Option<String>>,
-    sub_selected: Mutex<Option<String>>,
     stream_stop: Mutex<Option<watch::Sender<bool>>>,
     stream_handles: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
+    module_streams: Mutex<HashMap<String, watch::Sender<bool>>>,
     media_proxy: Mutex<Option<MediaProxyServer>>,
     last_window_state: Mutex<Option<(bool, bool)>>,
     storage_lock: Mutex<()>,
@@ -62,8 +58,7 @@ impl HostState {
 
     pub fn replace_client(&self, next: Client) {
         self.stop_event_stream();
-        *self.selected.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *self.sub_selected.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.stop_all_module_streams();
         *self.client.write().unwrap_or_else(|e| e.into_inner()) = Some(next);
     }
 
@@ -72,16 +67,14 @@ impl HostState {
             return BootStatus {
                 ready: false,
                 connection_ready: false,
-                engine_ready: false,
                 ui_module_count: 0,
                 url: String::new(),
-                selected: None,
-                bundle_sync: CompatBundleSyncState::Connecting,
+                bundle_sync: BundleSyncState::Connecting,
             };
         };
-        let bundle_sync = client.compat_sync_state();
+        let bundle_sync = client.sync_state().borrow().clone();
         let ui_module_count = match &bundle_sync {
-            CompatBundleSyncState::Ready {
+            BundleSyncState::Ready {
                 ui_module_count, ..
             } => *ui_module_count,
             _ => client.current_ui_modules().len(),
@@ -89,54 +82,10 @@ impl HostState {
         BootStatus {
             ready: true,
             connection_ready: client.connection_ready(),
-            engine_ready: client.engine_ready(),
             ui_module_count,
             url: client.url().to_string(),
-            selected: self.selected_id(),
             bundle_sync,
         }
-    }
-
-    pub fn set_selected(&self, id: Option<String>, sub_agent: bool) {
-        *self.selected.lock().unwrap_or_else(|e| e.into_inner()) = id.clone();
-        *self.sub_selected.lock().unwrap_or_else(|e| e.into_inner()) =
-            if sub_agent { id } else { None };
-    }
-
-    pub fn selected_id(&self) -> Option<String> {
-        let id = self
-            .selected
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()?;
-        let Some(client) = self.optional_client() else {
-            return Some(id);
-        };
-        let agents = client.agent_list();
-        let held = agents.borrow();
-        let in_agents = held
-            .as_ref()
-            .is_some_and(|list| list.iter().any(|info| info.id == id));
-        if in_agents {
-            return Some(id);
-        }
-        let sub = self
-            .sub_selected
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if sub.as_deref() == Some(id.as_str()) {
-            return Some(id);
-        }
-        if held.is_some() {
-            return None;
-        }
-        Some(id)
-    }
-
-    pub fn require_selected(&self) -> Result<String, Failure> {
-        self.selected_id()
-            .ok_or_else(|| Failure::invalid("no agent selected"))
     }
 
     pub fn stop_event_stream(&self) {
@@ -170,6 +119,41 @@ impl HostState {
             .stream_handles
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = handles;
+    }
+
+    pub fn insert_module_stream(&self, stream_id: String, stop: watch::Sender<bool>) {
+        if let Some(old) = self
+            .module_streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(stream_id, stop)
+        {
+            let _ = old.send(true);
+        }
+    }
+
+    pub fn stop_module_stream(&self, stream_id: &str) -> bool {
+        if let Some(stop) = self
+            .module_streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(stream_id)
+        {
+            let _ = stop.send(true);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn stop_all_module_streams(&self) {
+        let mut guard = self
+            .module_streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for (_, stop) in guard.drain() {
+            let _ = stop.send(true);
+        }
     }
 
     pub fn reconnect_if_ready(&self) {
@@ -234,27 +218,22 @@ mod tests {
         let status = state.boot_status_snapshot();
         assert!(!status.ready);
         assert!(!status.connection_ready);
-        assert!(!status.engine_ready);
         assert_eq!(status.ui_module_count, 0);
         assert!(status.url.is_empty());
-        assert!(status.selected.is_none());
-        assert_eq!(status.bundle_sync, CompatBundleSyncState::Connecting);
+        assert_eq!(status.bundle_sync, BundleSyncState::Connecting);
     }
 
     #[test]
-    fn host_state_selection_and_window_state_work_without_client() {
+    fn host_state_window_state_and_module_streams_work_without_client() {
         let state = HostState::default();
-        assert!(state.selected_id().is_none());
-        assert!(state.require_selected().is_err());
-
-        state.set_selected(Some("agent-1".into()), false);
-        assert_eq!(state.selected_id().as_deref(), Some("agent-1"));
-
-        state.set_selected(None, false);
-        assert!(state.selected_id().is_none());
-
         assert!(state.record_window_state(false, true));
         assert!(!state.record_window_state(false, true));
         assert!(state.record_window_state(true, true));
+
+        let (tx, rx) = watch::channel(false);
+        state.insert_module_stream("sub-1".into(), tx);
+        assert!(state.stop_module_stream("sub-1"));
+        assert!(*rx.borrow());
+        assert!(!state.stop_module_stream("sub-1"));
     }
 }

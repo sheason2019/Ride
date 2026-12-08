@@ -1,7 +1,9 @@
 use std::path::Path;
 
-use ride_std_client_adapter::Client;
+use ride_client::Client;
 use tauri::http::{Request, Response, StatusCode};
+
+use crate::commands::media::resolve_media_file;
 
 use super::{
     allowed_origin, parse_scheme_target, resolve_confined_file, serve_file_with_range,
@@ -28,8 +30,11 @@ pub async fn handle_media_request(
         return status_response(StatusCode::FORBIDDEN, origin);
     }
 
-    let resolved = match client.media_path(&target.scope, &target.rel_path).await {
+    let resolved = match resolve_media_file(&client, &target.scope, &target.rel_path).await {
         Ok(path) => path,
+        Err(err) if err.status == Some(403) => {
+            return status_response(StatusCode::FORBIDDEN, origin);
+        }
         Err(_) => return status_response(StatusCode::NOT_FOUND, origin),
     };
     if !resolved.is_file() {

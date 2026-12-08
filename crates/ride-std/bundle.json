@@ -103,12 +103,38 @@
         "agents",
         "link-gone",
         "link-error",
+        "kernel::ext_http",
+        "kernel::module_rpc",
         "ride-std::core::ext-config",
         "ride-std::agent::api",
         "ride-std::agent::resolve-media",
         "ride-std::agent::externalize-media",
         "ride-std::agent::event"
-      ]
+      ],
+      "ui": {
+        "trust": "sandboxed",
+        "mode": "iframe",
+        "assets": "ui/models",
+        "entry": "ui/models/index.html",
+        "capabilities": [
+          "ext_http:self",
+          "module_rpc:self",
+          "ui.toast",
+          "ui.pick_files"
+        ],
+        "routes": [
+          {
+            "path": "/models",
+            "title": "Models",
+            "title_i18n": {
+              "zh": "模型"
+            },
+            "placement": "settings_tab",
+            "icon": "bot",
+            "order": 10
+          }
+        ]
+      }
     },
     {
       "name": "ride-std-agent",
@@ -175,9 +201,13 @@
       "permissions": {
         "dangerous": []
       },
+      "capabilities": [
+        "media:serve"
+      ],
       "emits": [
         "ride:kernel/ride-network-host@0.1.0",
         "egress",
+        "kernel::module_stream",
         "ride-std::persist::client",
         "ride-std::ext::prompt-ingest"
       ],
@@ -195,8 +225,93 @@
         "link-gone",
         "link-error",
         "link-up",
+        "kernel::module_rpc",
+        "kernel::ext_http",
+        "ride-std::client::stream",
         "ride-std::persist::event"
       ]
+    },
+    {
+      "name": "ride-std-chat",
+      "target": "kernel",
+      "phase": "extension",
+      "permissions": {
+        "dangerous": []
+      },
+      "ui": {
+        "trust": "sandboxed",
+        "mode": "iframe",
+        "assets": "ui/chat",
+        "entry": "ui/chat/index.html",
+        "capabilities": [
+          "module_rpc:ride-std/ride-std-client",
+          "module_stream:ride-std/ride-std-client",
+          "ext_http:ride-std/ride-std-client",
+          "storage:self",
+          "topic:read:ride-std.*",
+          "topic:write:ride-std.*",
+          "ui.toast",
+          "ui.clipboard",
+          "ui.pick_files",
+          "ui.open_url",
+          "ui.preview",
+          "navigation",
+          "slots:*"
+        ],
+        "shared_context_topics": [
+          "ride-std.active-agent"
+        ],
+        "routes": [
+          {
+            "path": "/chat",
+            "title": "Chat",
+            "title_i18n": {
+              "zh": "对话"
+            },
+            "placement": "sidebar",
+            "icon": "chat",
+            "order": 10,
+            "is_default": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "ride-std-workspace-ui",
+      "target": "kernel",
+      "phase": "extension",
+      "permissions": {
+        "dangerous": []
+      },
+      "ui": {
+        "trust": "sandboxed",
+        "mode": "iframe",
+        "assets": "ui/workspace",
+        "entry": "ui/workspace/index.html",
+        "capabilities": [
+          "module_rpc:ride-std/ride-std-client",
+          "module_stream:ride-std/ride-std-client",
+          "ext_http:ride-std/ride-std-dispatch-server",
+          "topic:write:ride-std.*",
+          "ui.toast",
+          "navigation"
+        ],
+        "shared_context_topics": [
+          "ride-std.active-agent"
+        ],
+        "routes": [
+          {
+            "path": "/workspace",
+            "title": "Workspace",
+            "title_i18n": {
+              "zh": "工作区"
+            },
+            "placement": "sidebar",
+            "icon": "workspace",
+            "order": 20
+          }
+        ]
+      }
     },
     {
       "name": "ride-std-provider",
@@ -252,6 +367,8 @@
         "ride-std::ext::compaction-facts",
         "ride-std::ext::instruction",
         "ride-std::ext::http",
+        "kernel::ext_http",
+        "kernel::module_rpc",
         "ride-kernel::machine::join",
         "ride-kernel::machine::leave",
         "dispatch"
@@ -331,7 +448,9 @@
         "ride-std::ext::instruction",
         "ride-std::ext::tool-catalog",
         "ride-std::ext::tool-execute",
-        "ride-std::ext::http"
+        "ride-std::ext::http",
+        "kernel::ext_http",
+        "kernel::module_rpc"
       ],
       "ui": {
         "trust": "trusted",
@@ -339,15 +458,36 @@
         "assets": "ui/persona",
         "entry": "ui/persona/entry.js",
         "capabilities": [
-          "agent.read",
-          "ext_http:persona",
+          "context.read",
+          "ext_http:self",
+          "module_rpc:self",
+          "storage:self",
+          "topic:read:ride-std.active-agent",
           "ui.toast"
+        ],
+        "shared_context_topics": [
+          "ride-std.active-agent"
+        ],
+        "slots": [
+          {
+            "slot_id": "ride-std.chat.action",
+            "title": "Persona",
+            "title_i18n": {
+              "zh": "人设"
+            },
+            "icon": "user",
+            "route": "/persona",
+            "order": 10
+          }
         ],
         "routes": [
           {
             "path": "/persona",
             "title": "Persona",
-            "placement": "agent_action",
+            "title_i18n": {
+              "zh": "人设"
+            },
+            "placement": "hidden",
             "icon": "user"
           }
         ]

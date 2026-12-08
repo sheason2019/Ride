@@ -1,4 +1,11 @@
-import type { BootStatus, HostEventFrame } from '@ride/sdk';
+export const CLIENT_RPC_TARGET = {
+  bundle: 'ride-std',
+  module: 'ride-std-client',
+} as const;
+
+export const CLIENT_STREAM_CHANNEL = 'ride-std::client::stream';
+export const ACTIVE_AGENT_TOPIC = 'ride-std.active-agent';
+export const CHAT_ACTION_SLOT_ID = 'ride-std.chat.action';
 
 export interface AgentView {
   id: string;
@@ -52,6 +59,26 @@ export interface LiveState {
   started: boolean;
   row_count: number;
 }
+
+export interface ClientSnapshot {
+  agents: AgentView[];
+  models: ModelView[];
+  commands: SlashCommand[];
+  selected: string | null;
+  live_state: LiveState;
+}
+
+export type ClientStreamPayload =
+  | { type: 'agents'; data: AgentView[] }
+  | { type: 'models'; data: ModelView[] }
+  | { type: 'commands'; data: SlashCommand[] }
+  | {
+      type: 'conversation_step';
+      selected: string | null;
+      step: ConversationMove;
+      live: LiveState;
+    }
+  | { type: 'error'; error: { code?: string; message?: string } };
 
 export type PromptRole = 'User' | 'Assistant' | 'Report' | 'Compaction' | 'Notice' | 'Other';
 export type PromptStatus = 'Streaming' | 'Complete' | 'Interrupted';
@@ -133,19 +160,6 @@ export interface PromptView {
   parts: ChatPart[];
 }
 
-export interface PersonaState {
-  text: string;
-  updated_at: string;
-}
-
-export interface AgentSelf {
-  agent_id: string;
-  name: string;
-  description?: string | null;
-  avatar?: string | null;
-  persona?: PersonaState | null;
-}
-
 export interface MachineEntry {
   id: string;
   name?: string | null;
@@ -181,15 +195,20 @@ export interface ConfigDocument {
   [key: string]: unknown;
 }
 
-export interface LegacyBootStatus extends BootStatus {
-  engine_ready?: boolean;
-  selected?: string | null;
-}
+export const EMPTY_LIVE_STATE: LiveState = {
+  inbox: [],
+  busy: false,
+  state_label: null,
+  started: false,
+  row_count: 0,
+};
 
-export type LegacyHostEventFrame =
-  | HostEventFrame
-  | { type: 'agents'; data: AgentView[] | null }
-  | { type: 'models'; data: ModelView[] | null }
-  | { type: 'commands'; data: SlashCommand[] }
-  | { type: 'engine_ready'; data: boolean }
-  | { type: 'conversation_step'; step: ConversationMove; live: LiveState };
+export function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}

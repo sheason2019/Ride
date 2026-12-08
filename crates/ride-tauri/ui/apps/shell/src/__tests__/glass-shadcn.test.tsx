@@ -38,9 +38,10 @@ import { getThemeTokenSnapshot } from '@ride/tokens';
 import { applyThemeTokenSnapshot } from '@ride/sdk';
 import { DaemonAppSettingsButton } from '../components/DaemonAppSettingsButton';
 import { syncNativeWindowTheme, useTheme } from '../state/useTheme';
-import { ModelsTab } from '../modules/settings/ModelsTab';
 import { BundlesTab } from '../modules/settings/BundlesTab';
 import type { HostBridge } from '../state/hostBridge';
+import type { RideModuleSdk } from '@ride/sdk';
+import { ModelsApp } from '../../../../../../ride-std/ui/src/models/ModelsApp';
 
 function GlassComponentsHarness() {
   const [tab, setTab] = useState('one');
@@ -222,11 +223,21 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       path.resolve(import.meta.dirname, '../index.css'),
       'utf8',
     );
-    expect(indexCss).toContain('@import "streamdown/styles.css";');
-    expect(indexCss).toContain('@import "katex/dist/katex.min.css";');
+    expect(indexCss).not.toContain('streamdown/styles.css');
+    expect(indexCss).not.toContain('katex/dist/katex.min.css');
     expect(indexCss).toContain('@utility glass-subtle');
     expect(indexCss).toContain('@utility glass-surface');
     expect(indexCss).toContain('@utility glass-elevated');
+
+    const moduleCss = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../../../../../ride-std/ui/src/styles/module.css'),
+      'utf8',
+    );
+    expect(moduleCss).toContain('streamdown/styles.css');
+    expect(moduleCss).toContain('katex/dist/katex.min.css');
+    expect(moduleCss).not.toContain('inset 0 1px 0');
+    expect(moduleCss).not.toMatch(/--glass-[a-z-]+-highlight/);
+    expect(moduleCss).not.toMatch(/--glass-pane-[a-z-]+-tint/);
     for (const pane of [
       'canvas',
       'cobalt',
@@ -335,7 +346,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(fakeRoot.getAttribute('data-theme')).toBe('light');
   });
 
-  it('replaces native select in ModelsTab and native checkbox in BundlesTab with shadcn Select & Switch', async () => {
+  it('replaces native select in ModelsApp and native checkbox in BundlesTab with shadcn Select & Switch', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const bridge = {
@@ -351,27 +362,50 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       syncBundles: vi.fn(),
       subscribeHostEvents: vi.fn(),
       pickBundleZip: vi.fn(),
-      meta: vi.fn().mockResolvedValue({
-        efforts: ['low', 'medium', 'high'],
-        api_types: ['anthropic', 'openai-responses'],
-        default_api_type: 'anthropic',
-      }),
-      getConfig: vi.fn().mockResolvedValue({
-        providers: {
-          claude: {
-            apiType: 'anthropic',
-            base_url: 'https://api.anthropic.com',
-            models: { 'claude-4': {} },
-          },
-        },
-      }),
-      configIssues: vi.fn().mockResolvedValue([]),
       bundleRemove: vi.fn().mockResolvedValue(undefined),
     } as unknown as HostBridge;
 
+    const moduleSdk = {
+      ext: {
+        http: vi.fn().mockImplementation(async ({ method, path: reqPath }) => {
+          if (method === 'GET' && reqPath === '/meta') {
+            return {
+              status: 200,
+              headers: {},
+              body: {
+                efforts: ['low', 'medium', 'high'],
+                api_types: ['anthropic', 'openai-responses'],
+                default_api_type: 'anthropic',
+              },
+            };
+          }
+          if (method === 'GET' && reqPath === '/config') {
+            return {
+              status: 200,
+              headers: {},
+              body: {
+                providers: {
+                  claude: {
+                    apiType: 'anthropic',
+                    base_url: 'https://api.anthropic.com',
+                    models: { 'claude-4': {} },
+                  },
+                },
+              },
+            };
+          }
+          if (reqPath === '/config/issues') {
+            return { status: 200, headers: {}, body: { issues: [] } };
+          }
+          return { status: 200, headers: {}, body: {} };
+        }),
+      },
+      ui: { toast: vi.fn() },
+    } as unknown as RideModuleSdk;
+
     const { container } = render(
       <ToastProvider>
-        <ModelsTab bridge={bridge} />
+        <ModelsApp sdk={moduleSdk} />
         <BundlesTab
           bridge={bridge}
           bundles={[

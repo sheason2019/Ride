@@ -3,6 +3,9 @@ import {
   resolveL2ModuleEntry,
   SandboxLruPool,
   TopicBroker,
+  type HostSlotAdapter,
+  type MediaProxyInfo,
+  type ModuleStreamEvent,
   type PlatformName,
   type RideModuleContext,
   type RideThemeSnapshot,
@@ -248,6 +251,28 @@ export interface SandboxRuntimeContextValue {
     routePath?: string,
     routeParams?: Record<string, unknown>,
   ) => import('@ride/sdk').RideModuleSdk;
+  moduleStreamSubscribe?: (
+    callerBundle: string,
+    callerModule: string,
+    targetBundle: string,
+    targetModule: string,
+    channel: string,
+    onEvent: (event: ModuleStreamEvent) => void,
+    filter?: unknown,
+  ) => Promise<string>;
+  moduleStreamUnsubscribe?: (streamId: string) => Promise<boolean>;
+  slots?: HostSlotAdapter;
+  media?: {
+    uploadPath?: (scope: string, path: string, bundle?: string, module?: string) => Promise<string>;
+    size?: (
+      scope: string,
+      path: string,
+      bundle?: string,
+      module?: string,
+    ) => Promise<[number, number] | null>;
+    streamInfo?: () => Promise<MediaProxyInfo | null>;
+  };
+  onPreviewImage?: (src: string, alt?: string) => void;
   onShortcut?: (shortcut: SandboxShortcutEvent) => void;
 }
 

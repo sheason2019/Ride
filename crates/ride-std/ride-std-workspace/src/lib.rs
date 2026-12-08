@@ -16,6 +16,7 @@ mod config;
 mod error;
 mod ext_host;
 mod media;
+mod module_api;
 mod network;
 mod persist_api;
 mod server;

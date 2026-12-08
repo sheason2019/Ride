@@ -1,10 +1,13 @@
 import type {
+  MediaProxyInfo,
+  ModuleStreamEvent,
   PickedFileMeta,
   PlatformName,
   RideModuleContext,
   RideModuleSdk,
   RideThemeSnapshot,
   SandboxShortcutEvent,
+  SlotEntry,
 } from './types';
 
 export interface SandboxInitPayload {
@@ -189,6 +192,17 @@ export function requiredCapability(
       const target = parseModuleTarget(payload, caller);
       return `rpc:${target.module}`;
     }
+    case 'module:streamSubscribe': {
+      const target = parseModuleTarget(payload, caller);
+      return `module_stream:${target.module}`;
+    }
+    case 'module:streamUnsubscribe':
+      return null;
+    case 'slots:list':
+      return 'slots:read';
+    case 'slots:open':
+    case 'slots:close':
+      return 'slots:open';
     case 'storage:get':
     case 'storage:set':
     case 'storage:remove':
@@ -213,7 +227,13 @@ export function requiredCapability(
     case 'ui:openUrl':
       return 'ui.open_url';
     case 'ui:pickFiles':
+    case 'media:uploadPath':
       return 'ui.pick_files';
+    case 'media:size':
+    case 'media:streamInfo':
+      return null;
+    case 'ui:previewImage':
+      return 'ui.preview';
     case 'navigation:navigateApp':
     case 'navigation:navigateModule':
     case 'navigation:goBack':
@@ -253,6 +273,25 @@ export function isCapabilityAllowed(
       ['rpc', 'module_rpc', 'module.rpc'],
       payload,
       caller,
+    );
+  }
+  if (kind === 'module:streamSubscribe') {
+    return isTargetCallAllowed(declared, ['module_stream'], payload, caller);
+  }
+  if (kind === 'module:streamUnsubscribe' || kind === 'media:size' || kind === 'media:streamInfo') {
+    return true;
+  }
+  if (kind === 'slots:list') {
+    return declared.has('slots:*') || declared.has('slots:read') || declared.has('slots:open');
+  }
+  if (kind === 'slots:open' || kind === 'slots:close') {
+    return declared.has('slots:*') || declared.has('slots:open');
+  }
+  if (kind === 'media:uploadPath') {
+    return (
+      declared.has('ui.pick_files') ||
+      declared.has('media:*') ||
+      declared.has('media:upload')
     );
   }
   if (
@@ -372,6 +411,15 @@ export function attachSandboxChannel(opts: {
   nativeVibrancy?: boolean;
   subPath?: string;
   topicBroker?: TopicBroker;
+  onStreamSubscribe?: (
+    req: {
+      bundle?: string;
+      module?: string;
+      channel: string;
+      filter?: unknown;
+    },
+    onEvent: (event: ModuleStreamEvent) => void,
+  ) => Promise<() => void>;
   onShortcut?: (shortcut: SandboxShortcutEvent) => void;
   onRequest: (req: SandboxRpcRequest) => Promise<unknown>;
 }): SandboxChannelHandle {
@@ -383,6 +431,7 @@ export function attachSandboxChannel(opts: {
     sharedContextTopics: opts.sharedContextTopics,
   };
   const topicUnsubs = new Map<string, () => void>();
+  const streamUnsubs = new Map<string, () => void>();
 
   channel.port1.onmessage = async (event: MessageEvent) => {
     const data = event.data as
@@ -461,6 +510,59 @@ export function attachSandboxChannel(opts: {
       }
     }
 
+    if (req.kind === 'module:streamSubscribe' && opts.onStreamSubscribe) {
+      const sanitized = sanitizeTargetPayload(req.payload, caller) as {
+        bundle?: string;
+        module?: string;
+        channel?: string;
+        filter?: unknown;
+        localId?: string;
+      };
+      const localId = sanitized.localId || `stream-${req.id}`;
+      try {
+        const unsub = await opts.onStreamSubscribe(
+          {
+            bundle: sanitized.bundle,
+            module: sanitized.module,
+            channel: String(sanitized.channel ?? ''),
+            filter: sanitized.filter,
+          },
+          (ev) => {
+            channel.port1.postMessage({ type: 'ride:stream', streamId: localId, event: ev });
+          },
+        );
+        streamUnsubs.set(localId, unsub);
+        channel.port1.postMessage({
+          id: req.id,
+          ok: true,
+          result: localId,
+        } satisfies SandboxRpcResponse);
+      } catch (err) {
+        channel.port1.postMessage({
+          id: req.id,
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        } satisfies SandboxRpcResponse);
+      }
+      return;
+    }
+
+    if (req.kind === 'module:streamUnsubscribe' && opts.onStreamSubscribe) {
+      const p = (req.payload ?? {}) as { localId?: string; streamId?: string };
+      const id = p.localId || p.streamId || '';
+      const unsub = streamUnsubs.get(id);
+      if (unsub) {
+        streamUnsubs.delete(id);
+        unsub();
+      }
+      channel.port1.postMessage({
+        id: req.id,
+        ok: true,
+        result: null,
+      } satisfies SandboxRpcResponse);
+      return;
+    }
+
     const sanitizedReq =
       req.kind === 'ext:http' || req.kind === 'module:rpc'
         ? { ...req, payload: sanitizeTargetPayload(req.payload, caller) }
@@ -517,6 +619,10 @@ export function attachSandboxChannel(opts: {
         unsub();
       }
       topicUnsubs.clear();
+      for (const unsub of streamUnsubs.values()) {
+        unsub();
+      }
+      streamUnsubs.clear();
       try {
         channel.port1.postMessage({ type: 'ride:dispose' });
       } catch {
@@ -557,6 +663,7 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
       window.removeEventListener('message', onInit);
       const port = event.ports[0];
       let nextId = 1;
+      let nextStreamSeq = 1;
       let currentTheme: RideThemeSnapshot = {
         ...data.themeSnapshot,
         nativeVibrancy: data.themeSnapshot.nativeVibrancy ?? data.nativeVibrancy,
@@ -577,6 +684,7 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
       const themeListeners = new Set<(snap: RideThemeSnapshot) => void>();
       const contextListeners = new Set<(ctx: RideModuleContext) => void>();
       const topicListeners = new Map<string, Set<(value: unknown) => void>>();
+      const streamListeners = new Map<string, (ev: ModuleStreamEvent) => void>();
 
       applyThemeTokenSnapshot(currentTheme);
 
@@ -612,6 +720,7 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           | { type: 'ride:locale'; locale: string }
           | { type: 'ride:subpath'; subPath: string }
           | { type: 'ride:topic'; topic: string; value: unknown }
+          | { type: 'ride:stream'; streamId: string; event: ModuleStreamEvent }
           | { type: 'ride:dispose' }
           | undefined;
         if (!payload) return;
@@ -619,6 +728,7 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           if (typeof window !== 'undefined') {
             window.removeEventListener('keydown', onKeyDown);
           }
+          streamListeners.clear();
           return;
         }
         if ('id' in payload && typeof payload.id === 'number') {
@@ -652,6 +762,9 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
             if (set) {
               for (const cb of set) cb(payload.value);
             }
+          } else if (payload.type === 'ride:stream') {
+            const cb = streamListeners.get(payload.streamId);
+            if (cb) cb(payload.event);
           }
         }
       };
@@ -672,6 +785,36 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
         },
         rpc: {
           call: (opts) => call('module:rpc', opts),
+        },
+        stream: {
+          subscribe: <T = unknown>(
+            opts: { bundle?: string; module?: string; channel: string; filter?: unknown },
+            cb: (event: ModuleStreamEvent<T>) => void,
+          ) => {
+            if (!isCapabilityAllowed(declared, 'module:streamSubscribe', opts, caller)) {
+              const missing = requiredCapability('module:streamSubscribe', opts, caller);
+              throw new Error(`capability denied (${missing}) for module ${data.module}`);
+            }
+            const localId = `stream-${nextStreamSeq++}`;
+            streamListeners.set(localId, cb as (ev: ModuleStreamEvent) => void);
+            void call('module:streamSubscribe', { ...opts, localId }).catch(() => {});
+            return () => {
+              streamListeners.delete(localId);
+              void call('module:streamUnsubscribe', { localId }).catch(() => {});
+            };
+          },
+        },
+        slots: {
+          list: (slotId) => call<SlotEntry[]>('slots:list', { slotId }),
+          open: (opts) => call<void>('slots:open', opts),
+          close: (slotId) => call<void>('slots:close', { slotId }),
+        },
+        media: {
+          uploadPath: (scope, path, target) =>
+            call<string>('media:uploadPath', { scope, path, ...(target ?? {}) }),
+          size: (scope, path, target) =>
+            call<[number, number] | null>('media:size', { scope, path, ...(target ?? {}) }),
+          streamInfo: () => call<MediaProxyInfo | null>('media:streamInfo', {}),
         },
         storage: {
           get: <T = unknown>(key: string) => call<T | null>('storage:get', { key }),
@@ -738,6 +881,7 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           copyText: (text) => call('ui:copyText', { text }),
           openUrl: (url) => call('ui:openUrl', { url }),
           pickFiles: (opts) => call<PickedFileMeta[]>('ui:pickFiles', opts),
+          previewImage: (src, alt) => call<void>('ui:previewImage', { src, alt }),
         },
         layout: {
           getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
@@ -752,115 +896,4 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
   });
 }
 
-export interface LruSandboxEntry<T = unknown> {
-  key: string;
-  subPath: string;
-  value: T;
-}
-
-/**
- * Bounded LRU pool for L2 sandbox instances (1-2 on mobile/compact, 4-6 on desktop).
- * Preserves per-module subPath while evicting the least-recently-used hidden instances.
- */
-export class SandboxLruPool<T = unknown> {
-  private entries: Array<LruSandboxEntry<T>> = [];
-  private maxSize: number;
-  private onEvict?: (entry: LruSandboxEntry<T>) => void;
-
-  constructor(maxSize: number, onEvict?: (entry: LruSandboxEntry<T>) => void) {
-    this.maxSize = Math.max(1, maxSize);
-    this.onEvict = onEvict;
-  }
-
-  setMaxSize(next: number): LruSandboxEntry<T>[] {
-    this.maxSize = Math.max(1, next);
-    return this.trim();
-  }
-
-  get(key: string): LruSandboxEntry<T> | undefined {
-    const idx = this.entries.findIndex((e) => e.key === key);
-    if (idx === -1) return undefined;
-    const [item] = this.entries.splice(idx, 1);
-    this.entries.push(item);
-    return item;
-  }
-
-  peek(key: string): LruSandboxEntry<T> | undefined {
-    return this.entries.find((e) => e.key === key);
-  }
-
-  values(): LruSandboxEntry<T>[] {
-    return [...this.entries];
-  }
-
-  put(key: string, value: T, subPath = '/'): LruSandboxEntry<T>[] {
-    const idx = this.entries.findIndex((e) => e.key === key);
-    if (idx !== -1) {
-      const [existing] = this.entries.splice(idx, 1);
-      if (existing.value !== value) {
-        this.onEvict?.(existing);
-      }
-      this.entries.push({ key, value, subPath });
-      return [];
-    }
-    this.entries.push({ key, value, subPath });
-    return this.trim();
-  }
-
-  delete(key: string): boolean {
-    const idx = this.entries.findIndex((e) => e.key === key);
-    if (idx === -1) return false;
-    const [removed] = this.entries.splice(idx, 1);
-    if (removed) {
-      this.onEvict?.(removed);
-    }
-    return true;
-  }
-
-  retain(predicate: (entry: LruSandboxEntry<T>) => boolean): LruSandboxEntry<T>[] {
-    const removed: LruSandboxEntry<T>[] = [];
-    const kept: Array<LruSandboxEntry<T>> = [];
-    for (const entry of this.entries) {
-      if (predicate(entry)) {
-        kept.push(entry);
-      } else {
-        removed.push(entry);
-      }
-    }
-    this.entries = kept;
-    for (const item of removed) {
-      this.onEvict?.(item);
-    }
-    return removed;
-  }
-
-  updateSubPath(key: string, subPath: string): void {
-    const found = this.entries.find((e) => e.key === key);
-    if (found) found.subPath = subPath;
-  }
-
-  keys(): string[] {
-    return this.entries.map((e) => e.key);
-  }
-
-  size(): number {
-    return this.entries.length;
-  }
-
-  clear(): void {
-    const evicted = this.entries.splice(0, this.entries.length);
-    for (const item of evicted) this.onEvict?.(item);
-  }
-
-  private trim(): LruSandboxEntry<T>[] {
-    const evicted: LruSandboxEntry<T>[] = [];
-    while (this.entries.length > this.maxSize) {
-      const oldest = this.entries.shift();
-      if (oldest) {
-        evicted.push(oldest);
-        this.onEvict?.(oldest);
-      }
-    }
-    return evicted;
-  }
-}
+export { SandboxLruPool, type LruSandboxEntry } from './sandboxPool';

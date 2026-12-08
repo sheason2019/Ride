@@ -75,8 +75,8 @@ export type BundleSyncState =
     }
   | {
       phase: 'ready';
-      has_engine?: boolean;
       module_count: number;
+      client_module_count?: number;
       ui_module_count?: number;
     }
   | {
@@ -135,6 +135,17 @@ export interface ModuleUiSlot {
   order?: number;
 }
 
+export interface SlotEntry {
+  bundle: string;
+  module: string;
+  slot_id: string;
+  title: string;
+  title_i18n?: Record<string, string> | null;
+  icon?: string | null;
+  route: string;
+  order: number;
+}
+
 export interface ModuleUiManifest {
   trust: ModuleUiTrust;
   mode: ModuleUiMode;
@@ -154,6 +165,14 @@ export interface SyncedUiModule {
   ui: ModuleUiManifest;
   ui_sha256?: string | null;
   cache_dir?: string | null;
+}
+
+export interface ModuleStreamEvent<T = unknown> {
+  subscription_id: string;
+  bundle: string;
+  module: string;
+  channel: string;
+  payload: T;
 }
 
 export type HostEventFrame =
@@ -227,6 +246,42 @@ export interface RideModuleSdk {
       request: unknown;
     }): Promise<Res>;
   };
+  stream?: {
+    subscribe<T = unknown>(
+      opts: {
+        bundle?: string;
+        module?: string;
+        channel: string;
+        filter?: unknown;
+      },
+      cb: (event: ModuleStreamEvent<T>) => void,
+    ): () => void;
+  };
+  slots?: {
+    list(slotId: string): Promise<SlotEntry[]>;
+    open(opts: {
+      slotId: string;
+      bundle?: string;
+      module?: string;
+      route?: string;
+      params?: Record<string, unknown>;
+      title?: string;
+    }): Promise<void>;
+    close(slotId?: string): Promise<void>;
+  };
+  media?: {
+    uploadPath(
+      scope: string,
+      path: string,
+      target?: { bundle?: string; module?: string },
+    ): Promise<string>;
+    size(
+      scope: string,
+      path: string,
+      target?: { bundle?: string; module?: string },
+    ): Promise<[number, number] | null>;
+    streamInfo(): Promise<MediaProxyInfo | null>;
+  };
   storage: {
     get<T = unknown>(key: string): Promise<T | null>;
     set(key: string, value: unknown): Promise<void>;
@@ -263,6 +318,7 @@ export interface RideModuleSdk {
     copyText(text: string): Promise<void>;
     openUrl(url: string): Promise<void>;
     pickFiles(opts?: { multiple?: boolean; accept?: string[] }): Promise<PickedFileMeta[]>;
+    previewImage?(src: string, alt?: string): Promise<void>;
   };
   layout: {
     getSafeAreaInsets(): { top: number; right: number; bottom: number; left: number };

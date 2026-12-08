@@ -1,83 +1,56 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ArrowDown, Plus, Search, Sparkles, User, X } from 'lucide-react';
+import { ArrowDown, Bot, ChevronDown, Plus, Search, Sparkles, User, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Button, IconButton, ProgressRing, TextField, useToast } from '@ride/ui';
 import {
-  isTauriEnvironment,
-  mediaAssetUrl,
-  type RideModuleContext,
-  type RideModuleSdk,
-  type RideThemeSnapshot,
-  type SyncedUiModule,
-} from '@ride/sdk';
-import type { HostBridge } from '../../state/hostBridge';
-import type {
-  AgentView,
-  LiveState,
-  ModelView,
-  PromptView,
-  SlashCommand,
-} from '../../state/legacyTypes';
-import type { ConversationTick } from '../../state/useHostShell';
-import { ModuleMountView } from '../../microfrontends/ModuleMountView';
+  Badge,
+  Button,
+  IconButton,
+  PopupMenu,
+  ProgressRing,
+  TextField,
+  useToast,
+} from '@ride/ui';
+import type { RideModuleSdk, SlotEntry } from '@ride/sdk';
+import {
+  ACTIVE_AGENT_TOPIC,
+  CHAT_ACTION_SLOT_ID,
+  CLIENT_RPC_TARGET,
+  CLIENT_STREAM_CHANNEL,
+  EMPTY_LIVE_STATE,
+  uint8ArrayToBase64,
+  type AgentView,
+  type ClientSnapshot,
+  type ClientStreamPayload,
+  type ConversationMove,
+  type LiveState,
+  type ModelView,
+  type PromptView,
+  type SlashCommand,
+} from '../shared/types';
 import { ChatRow, promptRowMatchesQuery } from './ChatRow';
 import { Composer, type ComposerAttachment } from './Composer';
 
-export interface ChatScreenProps {
-  bridge: HostBridge;
-  agents: AgentView[];
-  models: ModelView[];
-  commands: SlashCommand[];
-  selectedAgentId: string | null;
-  liveState: LiveState;
-  conversationTick: ConversationTick;
-  uiModules: SyncedUiModule[];
-  themeSnapshot: RideThemeSnapshot;
-  isCompact: boolean;
-  onSelectAgent: (agentId: string | null) => Promise<void>;
-  onOpenSettings: () => void;
-  onPreviewImage?: (src: string, alt?: string) => void;
-  overlayBlocked?: boolean;
-  createSdkForModule: (
-    moduleId: string,
-    capabilities?: string[],
-    bundleId?: string,
-    sharedContextTopics?: string[],
-    routePath?: string,
-    routeParams?: Record<string, unknown>,
-  ) => RideModuleSdk;
-  moduleContext: RideModuleContext;
-}
-
 const DEFAULT_ESTIMATED_ROW_HEIGHT = 120;
 
-export function ChatScreen({
-  bridge,
-  agents,
-  models,
-  commands,
-  selectedAgentId,
-  liveState,
-  conversationTick,
-  uiModules,
-  themeSnapshot,
-  isCompact,
-  onSelectAgent,
-  onOpenSettings,
-  onPreviewImage,
-  overlayBlocked = false,
-  createSdkForModule,
-  moduleContext,
-}: ChatScreenProps) {
-  const { t } = useTranslation();
+export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
+  const { t, i18n } = useTranslation();
   const { showToast } = useToast();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const atEndRef = useRef(true);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
-  const [rowCount, setRowCount] = useState(liveState.row_count);
+  const [agents, setAgents] = useState<AgentView[]>([]);
+  const [models, setModels] = useState<ModelView[]>([]);
+  const [commands, setCommands] = useState<SlashCommand[]>([]);
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const [liveState, setLiveState] = useState<LiveState>(EMPTY_LIVE_STATE);
+  const [tick, setTick] = useState<{ seq: number; step: ConversationMove }>({
+    seq: 0,
+    step: { kind: 'whole' },
+  });
+
+  const [rowCount, setRowCount] = useState(0);
   const [rowSlots, setRowSlots] = useState<Record<number, PromptView>>({});
   const inFlightRef = useRef<Set<number>>(new Set());
   const measuredHeightsRef = useRef<Map<string, number>>(new Map());
@@ -90,24 +63,110 @@ export function ChatScreen({
   const [draftModel, setDraftModel] = useState('');
   const [draftEffort, setDraftEffort] = useState<string | null>(null);
 
-  // In-page find
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [activeMatchCursor, setActiveMatchCursor] = useState(0);
   const findInputRef = useRef<HTMLInputElement>(null);
   const [screenDragging, setScreenDragging] = useState(false);
+  const [actionSlots, setActionSlots] = useState<SlotEntry[]>([]);
 
-  // Active agent_action microfrontend drawer (e.g. Persona)
-  const [activeActionMod, setActiveActionMod] = useState<SyncedUiModule | null>(null);
+  const selectedAgentRef = useRef<string | null>(null);
+  selectedAgentRef.current = selectedAgentId;
+
+  const rpc = useCallback(
+    <T = unknown,>(request: unknown) =>
+      sdk.rpc.call<T>({ ...CLIENT_RPC_TARGET, request }),
+    [sdk],
+  );
+
+  const selectAgent = useCallback(
+    async (agentId: string | null) => {
+      if (agentId === null) {
+        await rpc({ op: 'unselect' });
+        setSelectedAgentId(null);
+        setLiveState(EMPTY_LIVE_STATE);
+        setRowCount(0);
+        setRowSlots({});
+        setTick((p) => ({ seq: p.seq + 1, step: { kind: 'whole' } }));
+        await sdk.topics.publish(ACTIVE_AGENT_TOPIC, null).catch(() => {});
+        return;
+      }
+      await rpc({ op: 'select', agent_id: agentId });
+      setSelectedAgentId(agentId);
+      const live = await rpc<LiveState>({ op: 'live_state' }).catch(() => EMPTY_LIVE_STATE);
+      setLiveState(live);
+      setRowCount(live.row_count);
+      setRowSlots({});
+      setTick((p) => ({ seq: p.seq + 1, step: { kind: 'whole' } }));
+      await sdk.topics.publish(ACTIVE_AGENT_TOPIC, agentId).catch(() => {});
+    },
+    [rpc, sdk],
+  );
+
+  useEffect(() => {
+    let alive = true;
+    void rpc<ClientSnapshot>({ op: 'snapshot' })
+      .then((snap) => {
+        if (!alive || !snap) return;
+        setAgents(snap.agents ?? []);
+        setModels(snap.models ?? []);
+        setCommands(snap.commands ?? []);
+        setSelectedAgentId(snap.selected ?? null);
+        setLiveState(snap.live_state ?? EMPTY_LIVE_STATE);
+        setRowCount(snap.live_state?.row_count ?? 0);
+        if (snap.selected) {
+          void sdk.topics.publish(ACTIVE_AGENT_TOPIC, snap.selected).catch(() => {});
+        }
+      })
+      .catch((err) => {
+        if (alive) showToast(err instanceof Error ? err.message : String(err), 'error');
+      });
+
+    void sdk.slots
+      ?.list(CHAT_ACTION_SLOT_ID)
+      .then((entries) => {
+        if (alive) setActionSlots(entries);
+      })
+      .catch(() => {});
+
+    const unsubStream = sdk.stream?.subscribe<ClientStreamPayload>(
+      { ...CLIENT_RPC_TARGET, channel: CLIENT_STREAM_CHANNEL },
+      (ev) => {
+        if (!alive || !ev.payload) return;
+        const msg = ev.payload;
+        if (msg.type === 'agents') {
+          setAgents(msg.data ?? []);
+        } else if (msg.type === 'models') {
+          setModels(msg.data ?? []);
+        } else if (msg.type === 'commands') {
+          setCommands(msg.data ?? []);
+        } else if (msg.type === 'conversation_step') {
+          setSelectedAgentId(msg.selected ?? null);
+          setLiveState(msg.live ?? EMPTY_LIVE_STATE);
+          setTick((prev) => ({ seq: prev.seq + 1, step: msg.step ?? { kind: 'whole' } }));
+        } else if (msg.type === 'error' && msg.error?.message) {
+          showToast(msg.error.message, 'error');
+        }
+      },
+    );
+
+    const unsubTopic = sdk.topics.subscribe<string | null>(ACTIVE_AGENT_TOPIC, (nextId) => {
+      if (!alive) return;
+      if (nextId !== selectedAgentRef.current) {
+        void selectAgent(nextId ?? null);
+      }
+    });
+
+    return () => {
+      alive = false;
+      unsubStream?.();
+      unsubTopic();
+    };
+  }, [rpc, sdk, selectAgent, showToast]);
 
   const selectedAgent = useMemo(
     () => agents.find((a) => a.id === selectedAgentId) ?? null,
     [agents, selectedAgentId],
-  );
-
-  const agentActionModules = useMemo(
-    () => uiModules.filter((m) => m.ui.routes.some((r) => r.placement === 'agent_action')),
-    [uiModules],
   );
 
   const effectiveModel =
@@ -118,7 +177,6 @@ export function ChatScreen({
     '';
   const effectiveEffort = draftEffort ?? selectedAgent?.effort ?? null;
 
-  // Reset slots and height cache on agent change
   useEffect(() => {
     setRowSlots({});
     inFlightRef.current.clear();
@@ -126,21 +184,21 @@ export function ChatScreen({
     setOpenActivity({});
     atEndRef.current = true;
     setShowScrollBottom(false);
-    setRowCount(liveState.row_count);
     if (selectedAgentId) {
-      void bridge.rowCount?.().then((count) => {
-        if (typeof count === 'number') setRowCount(count);
-      });
+      void rpc<number>({ op: 'row_count', agent_id: selectedAgentId })
+        .then((count) => {
+          if (typeof count === 'number') setRowCount(count);
+        })
+        .catch(() => {});
     } else {
       setRowCount(0);
     }
-  }, [selectedAgentId, bridge]);
+  }, [selectedAgentId, rpc]);
 
-  // Apply incremental conversation_step updates
   useEffect(() => {
     if (!selectedAgentId) return;
     setRowCount(liveState.row_count);
-    const step = conversationTick.step;
+    const step = tick.step;
     if (step.kind === 'whole') {
       setRowSlots({});
       inFlightRef.current.clear();
@@ -170,7 +228,7 @@ export function ChatScreen({
         return next;
       });
     }
-  }, [conversationTick, liveState.row_count, selectedAgentId]);
+  }, [tick, liveState.row_count, selectedAgentId]);
 
   const virtualizer = useVirtualizer({
     count: rowCount,
@@ -192,7 +250,6 @@ export function ChatScreen({
 
   const virtualItems = virtualizer.getVirtualItems();
 
-  // Lazy viewport fetching: only fetch visible rows and the trailing active row
   useEffect(() => {
     if (!selectedAgentId || rowCount <= 0) return;
     const indicesToFetch = new Set<number>();
@@ -205,29 +262,26 @@ export function ChatScreen({
       if (rowSlots[idx] || inFlightRef.current.has(idx)) continue;
       inFlightRef.current.add(idx);
       const targetAgent = selectedAgentId;
-      void bridge
-        .promptAt?.(targetAgent, idx)
+      void rpc<PromptView | null>({ op: 'prompt_at', agent_id: targetAgent, index: idx })
         .then((row) => {
           inFlightRef.current.delete(idx);
-          if (!row) return;
+          if (!row || selectedAgentRef.current !== targetAgent) return;
           setRowSlots((prev) => ({ ...prev, [idx]: row }));
         })
         .catch(() => {
           inFlightRef.current.delete(idx);
         });
     }
-  }, [selectedAgentId, rowCount, virtualItems, rowSlots, bridge]);
+  }, [selectedAgentId, rowCount, virtualItems, rowSlots, rpc]);
 
-  // Stick to bottom while following end
   useEffect(() => {
     if (!atEndRef.current || rowCount <= 0) return;
     const id = requestAnimationFrame(() => {
       virtualizer.scrollToIndex(rowCount - 1, { align: 'end' });
     });
     return () => cancelAnimationFrame(id);
-  }, [rowCount, conversationTick.seq, virtualizer]);
+  }, [rowCount, tick.seq, virtualizer]);
 
-  // Ctrl/Cmd + F in-page find shortcut + Esc layered close/interrupt
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
@@ -236,27 +290,22 @@ export function ChatScreen({
         requestAnimationFrame(() => findInputRef.current?.focus());
         return;
       }
-      if (e.key === 'Escape' && !overlayBlocked && !e.defaultPrevented) {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
         if (findOpen) {
           e.preventDefault();
           setFindOpen(false);
           setFindQuery('');
           return;
         }
-        if (activeActionMod) {
+        if (liveState.busy && selectedAgentRef.current) {
           e.preventDefault();
-          setActiveActionMod(null);
-          return;
-        }
-        if (liveState.busy) {
-          e.preventDefault();
-          void bridge.interrupt?.();
+          void rpc({ op: 'interrupt', agent_id: selectedAgentRef.current });
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [overlayBlocked, findOpen, activeActionMod, liveState.busy, bridge]);
+  }, [findOpen, liveState.busy, rpc]);
 
   const matchedIndices = useMemo(() => {
     const q = findQuery.trim();
@@ -308,59 +357,6 @@ export function ChatScreen({
     setOpenActivity((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
-  const handleAttachPaths = useCallback(
-    async (paths: string[]) => {
-      if (paths.length === 0 || !bridge.uploadMediaPath) return;
-      setUploading(true);
-      try {
-        const scope = selectedAgentId ?? 'draft';
-        for (const p of paths) {
-          const handle = await bridge.uploadMediaPath(scope, p);
-          if (handle) {
-            const label = p.split(/[/\\]/).pop() || 'attachment';
-            setAttachments((prev) => [
-              ...prev,
-              {
-                id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-                handle,
-                previewUrl: mediaAssetUrl(scope, handle),
-                label,
-              },
-            ]);
-          }
-        }
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : String(err), 'error');
-      } finally {
-        setUploading(false);
-      }
-    },
-    [bridge, selectedAgentId, showToast],
-  );
-
-  useEffect(() => {
-    if (!isTauriEnvironment()) return;
-    let unlisten: (() => void) | undefined;
-    void getCurrentWebview()
-      .onDragDropEvent((event) => {
-        if (event.payload.type === 'enter' || event.payload.type === 'over') {
-          setScreenDragging(true);
-        } else if (event.payload.type === 'leave') {
-          setScreenDragging(false);
-        } else if (event.payload.type === 'drop') {
-          setScreenDragging(false);
-          void handleAttachPaths(event.payload.paths);
-        }
-      })
-      .then((fn) => {
-        unlisten = fn;
-      })
-      .catch(() => {});
-    return () => {
-      unlisten?.();
-    };
-  }, [handleAttachPaths]);
-
   const handleAttachFiles = async (files: FileList | File[]) => {
     const list = Array.from(files);
     if (list.length === 0) return;
@@ -369,14 +365,18 @@ export function ChatScreen({
       const scope = selectedAgentId ?? 'draft';
       for (const file of list) {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const handle = await bridge.uploadMediaBytes?.(scope, bytes);
-        if (handle) {
+        const reply = await rpc<{ handle?: string }>({
+          op: 'upload_media_bytes',
+          scope,
+          bytes_base64: uint8ArrayToBase64(bytes),
+        });
+        if (reply?.handle) {
           const previewUrl = URL.createObjectURL(file);
           setAttachments((prev) => [
             ...prev,
             {
               id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-              handle,
+              handle: reply.handle!,
               previewUrl,
               label: file.name || 'image.png',
             },
@@ -398,18 +398,24 @@ export function ChatScreen({
     setAttachments([]);
     try {
       if (!selectedAgentId) {
-        const created = await bridge.startAgent?.(
-          '',
-          effectiveModel || null,
-          effectiveEffort,
+        const created = await rpc<AgentView>({
+          op: 'start_agent',
+          name: '',
+          model: effectiveModel || null,
+          effort: effectiveEffort,
           text,
-          mediaHandles,
-        );
-        if (created) {
-          await onSelectAgent(created.id);
+          media: mediaHandles,
+        });
+        if (created?.id) {
+          await selectAgent(created.id);
         }
       } else {
-        await bridge.sendChat?.(selectedAgentId, text, mediaHandles);
+        await rpc({
+          op: 'send_chat',
+          agent_id: selectedAgentId,
+          text,
+          media: mediaHandles,
+        });
       }
       atEndRef.current = true;
     } catch (err) {
@@ -421,12 +427,22 @@ export function ChatScreen({
   const handleWithdraw = async () => {
     if (!selectedAgentId || liveState.inbox.length === 0) return;
     try {
-      await bridge.withdraw?.();
+      const res = await rpc<{ text?: string } | null>({
+        op: 'withdraw',
+        agent_id: selectedAgentId,
+      });
       const newest = liveState.inbox[liveState.inbox.length - 1];
-      if (newest?.text) setComposerText(newest.text);
+      const nextText = res?.text ?? newest?.text;
+      if (nextText) setComposerText(nextText);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
     }
+  };
+
+  const slotTitle = (slot: SlotEntry) => {
+    const lang = (i18n?.language ?? 'en').toLowerCase();
+    const base = lang.split(/[-_]/)[0];
+    return slot.title_i18n?.[lang] ?? slot.title_i18n?.[base] ?? slot.title;
   };
 
   return (
@@ -457,19 +473,50 @@ export function ChatScreen({
         </div>
       )}
 
-      {/* Floating Glass Chat Header */}
       <div className="px-4 pt-2 pb-1 shrink-0">
         <div
           data-testid="chat-header"
           className="glass-pane-vellum mx-auto flex w-full max-w-[760px] flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2"
         >
           <div className="flex min-w-0 items-center gap-2">
-            <span
-              data-testid="chat-header-title"
-              className="truncate text-sm font-semibold text-foreground"
-            >
-              {selectedAgent ? selectedAgent.name : t('newAgent')}
-            </span>
+            {agents.length > 0 ? (
+              <PopupMenu
+                side="bottom"
+                align="start"
+                trigger={
+                  <button
+                    type="button"
+                    data-testid="chat-header-title"
+                    className="inline-flex max-w-[280px] items-center gap-1.5 truncate rounded-lg px-1.5 py-0.5 text-sm font-semibold text-foreground transition-colors hover:bg-accent/55 cursor-pointer outline-none"
+                  >
+                    <Bot size={15} className="shrink-0 text-primary" />
+                    <span className="truncate">
+                      {selectedAgent ? selectedAgent.name : t('newAgent')}
+                    </span>
+                    <ChevronDown size={14} className="shrink-0 text-muted-foreground" />
+                  </button>
+                }
+                items={[
+                  {
+                    id: '__new__',
+                    label: t('newAgent'),
+                    onSelect: () => void selectAgent(null),
+                  },
+                  ...agents.map((a) => ({
+                    id: a.id,
+                    label: a.name,
+                    onSelect: () => void selectAgent(a.id),
+                  })),
+                ]}
+              />
+            ) : (
+              <span
+                data-testid="chat-header-title"
+                className="truncate text-sm font-semibold text-foreground"
+              >
+                {selectedAgent ? selectedAgent.name : t('newAgent')}
+              </span>
+            )}
             {selectedAgent?.context_label && (
               <Badge variant="glass">{selectedAgent.context_label}</Badge>
             )}
@@ -478,23 +525,27 @@ export function ChatScreen({
 
           <div className="flex items-center gap-1.5">
             {selectedAgentId &&
-              agentActionModules.map((mod) => {
-                const route = mod.ui.routes.find((r) => r.placement === 'agent_action');
-                return (
-                  <Button
-                    key={`${mod.bundle}/${mod.module}`}
-                    variant="tonal"
-                    size="xs"
-                    data-testid={`agent-action-${mod.module}`}
-                    onClick={() =>
-                      setActiveActionMod((prev) => (prev?.module === mod.module ? null : mod))
-                    }
-                  >
-                    <User size={14} />
-                    <span>{route?.title ?? mod.module}</span>
-                  </Button>
-                );
-              })}
+              actionSlots.map((slot) => (
+                <Button
+                  key={`${slot.bundle}/${slot.module}:${slot.route}`}
+                  variant="tonal"
+                  size="xs"
+                  data-testid={`chat-slot-action-${slot.module}`}
+                  onClick={() =>
+                    void sdk.slots?.open({
+                      slotId: CHAT_ACTION_SLOT_ID,
+                      bundle: slot.bundle,
+                      module: slot.module,
+                      route: slot.route,
+                      params: { agentId: selectedAgentId },
+                      title: slotTitle(slot),
+                    })
+                  }
+                >
+                  <User size={14} />
+                  <span>{slotTitle(slot)}</span>
+                </Button>
+              ))}
             <IconButton
               label="Find"
               data-testid="chat-find-btn"
@@ -508,7 +559,7 @@ export function ChatScreen({
                 variant="ghost"
                 size="xs"
                 data-testid="new-chat-btn"
-                onClick={() => void onSelectAgent(null)}
+                onClick={() => void selectAgent(null)}
               >
                 <Plus size={15} />
                 <span>{t('newAgent')}</span>
@@ -518,7 +569,6 @@ export function ChatScreen({
         </div>
       </div>
 
-      {/* In-page find bar */}
       {findOpen && (
         <div className="px-4 pt-1 shrink-0">
           <div
@@ -571,47 +621,6 @@ export function ChatScreen({
         </div>
       )}
 
-      {/* Agent Action Microfrontend Panel (e.g., Persona) */}
-      {activeActionMod && selectedAgentId && (
-        <div className="px-4 pt-1 shrink-0">
-          <div
-            data-testid={`agent-action-panel-${activeActionMod.module}`}
-            className="glass-pane-amethyst mx-auto flex max-h-[420px] w-full max-w-[760px] flex-col gap-2.5 overflow-auto rounded-2xl p-3.5"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold">
-                {activeActionMod.ui.routes.find((r) => r.placement === 'agent_action')?.title ??
-                  activeActionMod.module}
-              </span>
-              <IconButton
-                label={t('close')}
-                onClick={() => setActiveActionMod(null)}
-                className="size-7 rounded-lg"
-              >
-                <X size={15} />
-              </IconButton>
-            </div>
-            <ModuleMountView
-              scope="chat-action"
-              mod={activeActionMod}
-              sdk={createSdkForModule(
-                activeActionMod.module,
-                activeActionMod.ui.capabilities,
-                activeActionMod.bundle,
-                activeActionMod.ui.shared_context_topics,
-                '/',
-                selectedAgentId ? { agentId: selectedAgentId } : {},
-              )}
-              context={moduleContext}
-              themeSnapshot={themeSnapshot}
-              isCompact={isCompact}
-              routeParams={selectedAgentId ? { agentId: selectedAgentId } : {}}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Main Message Viewport */}
       <div
         ref={scrollContainerRef}
         data-testid="chat-scroll-viewport"
@@ -639,7 +648,12 @@ export function ChatScreen({
               {models.length === 0 ? t('noModelsHint') : t('newAgentBlurb')}
             </p>
             {models.length === 0 && (
-              <Button variant="tonal" onClick={onOpenSettings}>
+              <Button
+                variant="tonal"
+                onClick={() =>
+                  void sdk.navigation.navigateModule('ride-std', 'ride-std-workspace', '/models')
+                }
+              >
                 {t('configureModels')}
               </Button>
             )}
@@ -680,7 +694,7 @@ export function ChatScreen({
                       onToggleActivity={handleToggleActivity}
                       findQuery={findQuery}
                       isActiveMatch={isActiveMatch}
-                      onPreviewImage={onPreviewImage}
+                      onPreviewImage={(src, alt) => void sdk.ui.previewImage?.(src, alt)}
                     />
                   ) : (
                     <div className="mx-auto max-w-[760px] py-3.5 text-xs text-muted-foreground">
@@ -694,7 +708,6 @@ export function ChatScreen({
         )}
       </div>
 
-      {/* Bottom area: Inbox + Scroll-to-bottom anchor + Floating Glass Composer */}
       <div className="relative px-4 pt-1 pb-3 shrink-0">
         {showScrollBottom && (
           <div className="mx-auto flex w-full max-w-[760px] justify-end pb-2">
@@ -735,27 +748,37 @@ export function ChatScreen({
           onRemoveAttachment={(id) =>
             setAttachments((prev) => prev.filter((item) => item.id !== id))
           }
-          onPreviewImage={onPreviewImage}
+          onPreviewImage={(src, alt) => void sdk.ui.previewImage?.(src, alt)}
           onSend={handleSend}
           onInterrupt={async () => {
-            await bridge.interrupt?.();
+            if (selectedAgentId) {
+              await rpc({ op: 'interrupt', agent_id: selectedAgentId });
+            }
           }}
           onWithdraw={handleWithdraw}
           onRunSlash={async (line) => {
-            if (selectedAgentId) await bridge.runSlash?.(selectedAgentId, line);
+            if (selectedAgentId) {
+              await rpc({ op: 'run_slash', agent_id: selectedAgentId, line });
+            }
           }}
-          onResolveSlash={bridge.resolveSlash}
+          onResolveSlash={(line, selected) =>
+            rpc<string | null>({ op: 'resolve_slash', line, selected })
+          }
           busy={liveState.busy}
           models={models}
           selectedModel={effectiveModel}
           selectedEffort={effectiveEffort}
           onSelectModel={(model) => {
             setDraftModel(model);
-            if (selectedAgentId) void bridge.setModel?.(model);
+            if (selectedAgentId) {
+              void rpc({ op: 'set_model', agent_id: selectedAgentId, model });
+            }
           }}
           onSelectEffort={(effort) => {
             setDraftEffort(effort);
-            if (selectedAgentId) void bridge.setEffort?.(effort);
+            if (selectedAgentId) {
+              void rpc({ op: 'set_effort', agent_id: selectedAgentId, effort });
+            }
           }}
           commands={commands}
           uploading={uploading}

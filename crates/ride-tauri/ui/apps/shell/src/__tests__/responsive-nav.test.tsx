@@ -20,7 +20,7 @@ describe('5-breakpoint responsive navigation', () => {
     render(
       <ResponsiveScaffold
         breakpoint="compact"
-        activeNav="chat"
+        activeNav="mod:demo/chat:/index"
         onSelectNav={vi.fn()}
         sidebarExpanded={true}
         onToggleSidebar={vi.fn()}
@@ -44,7 +44,7 @@ describe('5-breakpoint responsive navigation', () => {
     render(
       <ResponsiveScaffold
         breakpoint="medium"
-        activeNav="workspace"
+        activeNav="mod:demo/workspace:/index"
         onSelectNav={vi.fn()}
         sidebarExpanded={true}
         onToggleSidebar={vi.fn()}
@@ -69,7 +69,7 @@ describe('5-breakpoint responsive navigation', () => {
     render(
       <ResponsiveScaffold
         breakpoint="expanded"
-        activeNav="chat"
+        activeNav="mod:demo/chat:/index"
         onSelectNav={vi.fn()}
         sidebarExpanded={true}
         onToggleSidebar={onToggleSidebar}
@@ -126,7 +126,7 @@ describe('5-breakpoint responsive navigation', () => {
       const { container, rerender, unmount } = render(
         <ResponsiveScaffold
           breakpoint="large"
-          activeNav="chat"
+          activeNav="mod:demo/chat:/index"
           onSelectNav={vi.fn()}
           sidebarExpanded={true}
           onToggleSidebar={onToggleSidebar}
@@ -175,7 +175,7 @@ describe('5-breakpoint responsive navigation', () => {
       rerender(
         <ResponsiveScaffold
           breakpoint="compact"
-          activeNav="chat"
+          activeNav="mod:demo/chat:/index"
           onSelectNav={vi.fn()}
           sidebarExpanded={true}
           onToggleSidebar={onToggleSidebar}
@@ -243,7 +243,7 @@ describe('5-breakpoint responsive navigation', () => {
       const { container, rerender, unmount } = render(
         <ResponsiveScaffold
           breakpoint="large"
-          activeNav="chat"
+          activeNav="mod:demo/chat:/index"
           onSelectNav={vi.fn()}
           sidebarExpanded={true}
           onToggleSidebar={vi.fn()}
@@ -280,7 +280,7 @@ describe('5-breakpoint responsive navigation', () => {
       rerender(
         <ResponsiveScaffold
           breakpoint="compact"
-          activeNav="chat"
+          activeNav="mod:demo/chat:/index"
           onSelectNav={vi.fn()}
           sidebarExpanded={true}
           onToggleSidebar={vi.fn()}

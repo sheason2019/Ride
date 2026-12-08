@@ -22,30 +22,24 @@ import {
   ProgressRing,
   useToast,
 } from '@ride/ui';
-import type { SyncedUiModule } from '@ride/sdk';
-import type { AgentView, MachineEntry } from '../../state/legacyTypes';
-import type { HostBridge } from '../../state/hostBridge';
+import type { RideModuleSdk, SlotEntry } from '@ride/sdk';
+import {
+  ACTIVE_AGENT_TOPIC,
+  CHAT_ACTION_SLOT_ID,
+  CLIENT_RPC_TARGET,
+  CLIENT_STREAM_CHANNEL,
+  type AgentView,
+  type ClientSnapshot,
+  type ClientStreamPayload,
+  type MachineEntry,
+} from '../shared/types';
 
-export interface WorkspaceScreenProps {
-  bridge: HostBridge;
-  agents: AgentView[];
-  selectedAgentId: string | null;
-  uiModules: SyncedUiModule[];
-  onSelectAgentAndOpenChat: (agentId: string | null) => Promise<void>;
-  onOpenModuleRoute: (bundle: string, mod: string, routePath: string) => void;
-}
-
-export function WorkspaceScreen({
-  bridge,
-  agents,
-  selectedAgentId,
-  uiModules,
-  onSelectAgentAndOpenChat,
-  onOpenModuleRoute,
-}: WorkspaceScreenProps) {
-  const { t } = useTranslation();
+export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
+  const { t, i18n } = useTranslation();
   const { showToast } = useToast();
 
+  const [agents, setAgents] = useState<AgentView[]>([]);
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [expandedParents, setExpandedParents] = useState<Record<string, boolean>>({});
   const [deleteTarget, setDeleteTarget] = useState<AgentView | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -53,14 +47,73 @@ export function WorkspaceScreen({
   const [machines, setMachines] = useState<MachineEntry[]>([]);
   const [machinesLoading, setMachinesLoading] = useState(false);
   const [machinesError, setMachinesError] = useState<string | null>(null);
+  const [actionSlots, setActionSlots] = useState<SlotEntry[]>([]);
 
-  const personaMod = useMemo(
-    () =>
-      uiModules.find(
-        (m) => m.module === 'ride-std-persona' || m.ui.routes.some((r) => r.path === '/persona'),
-      ),
-    [uiModules],
-  );
+  const loadMachines = useCallback(async () => {
+    setMachinesLoading(true);
+    setMachinesError(null);
+    try {
+      const reply = await sdk.ext.http<{ machines?: MachineEntry[] }>({
+        bundle: 'ride-std',
+        module: 'ride-std-dispatch-server',
+        method: 'GET',
+        path: '/machines',
+      });
+      if (reply.status >= 200 && reply.status < 300) {
+        const list = Array.isArray(reply.body?.machines) ? reply.body.machines : [];
+        setMachines(list);
+      } else {
+        setMachines([]);
+      }
+    } catch (err) {
+      setMachinesError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMachinesLoading(false);
+    }
+  }, [sdk]);
+
+  useEffect(() => {
+    let alive = true;
+    void sdk.rpc
+      .call<ClientSnapshot>({ ...CLIENT_RPC_TARGET, request: { op: 'snapshot' } })
+      .then((snap) => {
+        if (!alive || !snap) return;
+        setAgents(snap.agents ?? []);
+        setSelectedAgentId(snap.selected ?? null);
+      })
+      .catch(() => {});
+
+    void sdk.slots
+      ?.list(CHAT_ACTION_SLOT_ID)
+      .then((entries) => {
+        if (alive) setActionSlots(entries);
+      })
+      .catch(() => {});
+
+    const unsubStream = sdk.stream?.subscribe<ClientStreamPayload>(
+      { ...CLIENT_RPC_TARGET, channel: CLIENT_STREAM_CHANNEL },
+      (ev) => {
+        if (!alive || !ev.payload) return;
+        if (ev.payload.type === 'agents') {
+          setAgents(ev.payload.data ?? []);
+        } else if (ev.payload.type === 'conversation_step') {
+          setSelectedAgentId(ev.payload.selected ?? null);
+        }
+      },
+    );
+
+    const unsubTopic = sdk.topics.subscribe<string | null>(ACTIVE_AGENT_TOPIC, (id) => {
+      if (alive) setSelectedAgentId(id ?? null);
+    });
+
+    void loadMachines();
+
+    return () => {
+      alive = false;
+      unsubStream?.();
+      unsubTopic();
+    };
+  }, [sdk, loadMachines]);
 
   const { roots, childrenByParent } = useMemo(() => {
     const byId = new Map(agents.map((a) => [a.id, a]));
@@ -78,40 +131,31 @@ export function WorkspaceScreen({
     return { roots: rootList, childrenByParent: childMap };
   }, [agents]);
 
-  const loadMachines = useCallback(async () => {
-    if (!bridge.extHttp) return;
-    setMachinesLoading(true);
-    setMachinesError(null);
-    try {
-      const reply = await bridge.extHttp<{ machines?: MachineEntry[] }>(
-        'machines',
-        'GET',
-        '/machines',
-      );
-      if (reply.status >= 200 && reply.status < 300) {
-        const list = Array.isArray(reply.body?.machines) ? reply.body.machines : [];
-        setMachines(list);
-      } else {
-        setMachines([]);
-      }
-    } catch (err) {
-      setMachinesError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setMachinesLoading(false);
+  const selectAndOpenChat = async (agentId: string | null) => {
+    if (agentId) {
+      await sdk.rpc.call({
+        ...CLIENT_RPC_TARGET,
+        request: { op: 'select', agent_id: agentId },
+      });
+    } else {
+      await sdk.rpc.call({ ...CLIENT_RPC_TARGET, request: { op: 'unselect' } });
     }
-  }, [bridge]);
-
-  useEffect(() => {
-    void loadMachines();
-  }, [loadMachines]);
+    setSelectedAgentId(agentId);
+    await sdk.topics.publish(ACTIVE_AGENT_TOPIC, agentId).catch(() => {});
+    await sdk.navigation.navigateModule('ride-std', 'ride-std-chat', '/chat');
+  };
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
     setDeleting(true);
     try {
-      await bridge.deleteAgent?.(deleteTarget.id);
+      await sdk.rpc.call({
+        ...CLIENT_RPC_TARGET,
+        request: { op: 'delete_agent', id: deleteTarget.id },
+      });
       if (selectedAgentId === deleteTarget.id) {
-        await onSelectAgentAndOpenChat(null);
+        setSelectedAgentId(null);
+        await sdk.topics.publish(ACTIVE_AGENT_TOPIC, null).catch(() => {});
       }
       setDeleteTarget(null);
     } catch (err) {
@@ -119,6 +163,12 @@ export function WorkspaceScreen({
     } finally {
       setDeleting(false);
     }
+  };
+
+  const slotTitle = (slot: SlotEntry) => {
+    const lang = (i18n?.language ?? 'en').toLowerCase();
+    const base = lang.split(/[-_]/)[0];
+    return slot.title_i18n?.[lang] ?? slot.title_i18n?.[base] ?? slot.title;
   };
 
   const renderAgentRow = (agent: AgentView, depth: number) => {
@@ -131,7 +181,7 @@ export function WorkspaceScreen({
         <ListItem
           selected={isSelected}
           data-testid={`workspace-agent-${agent.id}`}
-          onPress={() => void onSelectAgentAndOpenChat(agent.id)}
+          onPress={() => void selectAndOpenChat(agent.id)}
           style={{ paddingLeft: `${12 + depth * 22}px` }}
           leading={
             <div className="flex items-center gap-1">
@@ -166,22 +216,23 @@ export function WorkspaceScreen({
             .join(' · ')}
           trailing={
             <div className="flex items-center gap-1">
-              {personaMod && (
+              {actionSlots.map((slot) => (
                 <IconButton
-                  label={t('agentSelf')}
-                  data-testid={`open-persona-${agent.id}`}
+                  key={`${slot.bundle}/${slot.module}:${slot.route}`}
+                  label={slotTitle(slot)}
+                  data-testid={`open-slot-${slot.module}-${agent.id}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    void onSelectAgentAndOpenChat(agent.id).then(() => {
-                      const route = personaMod.ui.routes[0]?.path ?? '/persona';
-                      onOpenModuleRoute(personaMod.bundle, personaMod.module, route);
+                    void sdk.topics.publish(ACTIVE_AGENT_TOPIC, agent.id).catch(() => {});
+                    void sdk.navigation.navigateModule(slot.bundle, slot.module, slot.route, {
+                      agentId: agent.id,
                     });
                   }}
                   className="size-8 rounded-lg"
                 >
                   <User size={15} />
                 </IconButton>
-              )}
+              ))}
               <IconButton
                 label={t('deleteAgent')}
                 data-testid={`delete-agent-${agent.id}`}
@@ -216,14 +267,13 @@ export function WorkspaceScreen({
           <Button
             variant="filled"
             data-testid="workspace-new-chat-btn"
-            onClick={() => void onSelectAgentAndOpenChat(null)}
+            onClick={() => void selectAndOpenChat(null)}
           >
             <Plus size={16} />
             <span>{t('newAgent')}</span>
           </Button>
         </div>
 
-        {/* Agents & Subagent Tree */}
         <Card variant="vellum" className="flex flex-col gap-2.5 p-5">
           <div className="flex items-center justify-between">
             <h2 className="m-0 text-sm font-semibold text-foreground">
@@ -244,7 +294,6 @@ export function WorkspaceScreen({
           )}
         </Card>
 
-        {/* Machine Nodes */}
         <Card variant="vellum" className="flex flex-col gap-3 p-5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">

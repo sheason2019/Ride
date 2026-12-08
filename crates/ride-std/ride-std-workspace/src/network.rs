@@ -6,12 +6,17 @@ pub(crate) const LINK_GONE: &str = "link-gone";
 pub(crate) const LINK_ERROR: &str = "link-error";
 
 pub(crate) fn is_slice(name: &str) -> bool {
-    name.starts_with("ride-std::core::") || name.starts_with("ride-std::agent::")
+    name.starts_with("ride-std::core::")
+        || name.starts_with("ride-std::agent::")
+        || name == "kernel::ext_http"
+        || name == "kernel::module_rpc"
 }
 
 pub(crate) async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
     let request = ctx.get_value("request").unwrap_or_default();
     match channel {
+        "kernel::ext_http" => crate::module_api::handle_ext_http(ctx).await,
+        "kernel::module_rpc" => crate::module_api::handle_module_rpc(ctx).await,
         "ride-std::core::ext-config" => {
             let answer = crate::ext_host::ext_config(request).await?;
             ctx.set_value("response", answer.as_slice());

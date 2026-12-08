@@ -11,7 +11,7 @@ import { ArrowUp, Cpu, ImagePlus, Square, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Chip, IconButton, PopupMenu, cn } from '@ride/ui';
 import { mediaAssetUrl } from '@ride/sdk';
-import type { ModelView, SlashCommand } from '../../state/legacyTypes';
+import type { ModelView, SlashCommand } from '../shared/types';
 
 export interface ComposerAttachment {
   id: string;

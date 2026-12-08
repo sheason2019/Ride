@@ -28,20 +28,39 @@ pub(crate) async fn instruction(ctx: &Context) -> Result<(), String> {
     Ok(())
 }
 
-/// `ride-std::ext::http`: the listing as the `machines` module's endpoint.
-pub(crate) async fn http(ctx: &Context) -> Result<(), String> {
+/// `ride-std::ext::http` / `kernel::ext_http`: the listing as the `machines` /
+/// `ride-std-dispatch-server` endpoint.
+pub(crate) async fn http(ctx: &Context, point_to_point: bool) -> Result<(), String> {
     let raw = ctx.get_value("request").unwrap_or_default();
     let request: ExtHttpRequest = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
-    if request.module != "machines" {
+    if !point_to_point && request.module != "machines" {
         return ctx.next().await;
     }
-    let response = ExtHttpResponse {
-        status: 200,
-        content_type: "application/json".into(),
-        body: serde_json::to_vec(&json!({ "machines": machines::list() }))
-            .map_err(|err| err.to_string())?,
+    let response = if request.method.eq_ignore_ascii_case("GET")
+        && (request.path == "/machines" || request.path == "/" || !point_to_point)
+    {
+        ExtHttpResponse {
+            status: 200,
+            content_type: "application/json".into(),
+            body: serde_json::to_vec(&json!({ "machines": machines::list() }))
+                .map_err(|err| err.to_string())?,
+        }
+    } else {
+        ExtHttpResponse {
+            status: 404,
+            content_type: "application/json".into(),
+            body: serde_json::to_vec(&json!({ "error": "machines route not found" }))
+                .map_err(|err| err.to_string())?,
+        }
     };
     let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
+    ctx.set_value("response", bytes.as_slice());
+    Ok(())
+}
+
+pub(crate) fn rpc(ctx: &Context) -> Result<(), String> {
+    let bytes = serde_json::to_vec(&json!({ "machines": machines::list() }))
+        .map_err(|err| err.to_string())?;
     ctx.set_value("response", bytes.as_slice());
     Ok(())
 }

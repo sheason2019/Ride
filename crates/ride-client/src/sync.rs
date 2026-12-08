@@ -589,17 +589,16 @@ impl Client {
                         &entry.manifest.name,
                     )
                 });
+                let mut capabilities = entry.manifest.capabilities.clone();
+                if let Some(ui) = entry.manifest.ui.as_ref() {
+                    capabilities.extend(ui.capabilities.iter().cloned());
+                }
                 SyncedClientModule {
                     bundle: entry.bundle.clone(),
                     version: entry.version.clone(),
                     module: entry.manifest.name.clone(),
                     sha256: entry.sha256.clone(),
-                    capabilities: entry
-                        .manifest
-                        .ui
-                        .as_ref()
-                        .map(|ui| ui.capabilities.clone())
-                        .unwrap_or_default(),
+                    capabilities,
                     sandbox_dir,
                 }
             })
@@ -648,11 +647,10 @@ pub(crate) fn modules_from_override_dir(
     let mut clients = Vec::new();
     let mut uis = Vec::new();
     for module in manifest.modules {
-        let capabilities = module
-            .ui
-            .as_ref()
-            .map(|ui| ui.capabilities.clone())
-            .unwrap_or_default();
+        let mut capabilities = module.capabilities.clone();
+        if let Some(ui) = module.ui.as_ref() {
+            capabilities.extend(ui.capabilities.iter().cloned());
+        }
         if module.target == ModuleTarget::Client {
             let sandbox_dir = bus
                 .module_sandbox_for(&manifest.name, &module.name)

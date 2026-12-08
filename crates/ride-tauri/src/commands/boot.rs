@@ -1,8 +1,11 @@
-use ride_std_client_adapter::Client;
+use ride_client::Client;
 use serde::Serialize;
+use tauri::ipc::{Channel, Response};
 use tauri::{State, WebviewWindow};
+use tokio::sync::watch;
 
 use crate::error::Failure;
+use crate::events::spawn_host_event_stream;
 use crate::prefs::{self, PrefsSnapshot};
 
 use super::{BootStatus, HostState};
@@ -48,6 +51,18 @@ pub async fn boot_start(
     token: Option<String>,
 ) -> Result<BootStatus, Failure> {
     connect_client(&state, url, token).await
+}
+
+#[tauri::command]
+pub async fn subscribe_host_events(
+    state: State<'_, HostState>,
+    on_event: Channel<Response>,
+) -> Result<(), Failure> {
+    let client = state.client()?;
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let handles = spawn_host_event_stream(client, on_event, stop_rx);
+    state.set_event_stream(stop_tx, handles);
+    Ok(())
 }
 
 #[tauri::command]

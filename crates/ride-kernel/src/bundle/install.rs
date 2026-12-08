@@ -332,13 +332,14 @@ impl ModuleLoader {
         let manifest = self.installed_manifest(&dirs)?;
         if !enabled {
             let report = self.report(&manifest, false, Vec::new(), Vec::new());
-            // Every module of the bundle serving this target comes off the
+            // Every WASM module of the bundle serving this target comes off the
             // table: a bundle is its modules, not the one module that happens
-            // to share the bundle's name.
+            // to share the bundle's name. UI-only modules (`wasm: None`) are
+            // never mounted on the WASM bus.
             for module in manifest
                 .modules
                 .iter()
-                .filter(|module| module.target == self.context.target)
+                .filter(|module| module.target == self.context.target && module.wasm.is_some())
             {
                 bus.unmount(&module.name).await?;
             }

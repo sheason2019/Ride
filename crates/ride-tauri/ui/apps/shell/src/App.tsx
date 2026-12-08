@@ -2,29 +2,40 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, LazyMotion, MotionConfig } from 'motion/react';
 import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
-import { ToastProvider, TooltipProvider, VIEW_SWITCH_TRANSITION, useToast } from '@ride/ui';
+import {
+  Sheet,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+  ToastProvider,
+  TooltipProvider,
+  VIEW_SWITCH_TRANSITION,
+  useToast,
+} from '@ride/ui';
 
 const loadMotionFeatures = () => import('./lib/motionFeatures').then((mod) => mod.default);
 import {
   createHostModuleSdk,
   detectPlatform,
+  type HostSlotAdapter,
   type RideModuleContext,
   type RideModuleSdk,
   type RideThemeSnapshot,
   type SandboxShortcutEvent,
+  type SlotEntry,
 } from '@ride/sdk';
 import { CommandPalette } from './components/CommandPalette';
 import { ImageLightbox, type LightboxImage } from './components/ImageLightbox';
 import { ResponsiveScaffold } from './layout/ResponsiveScaffold';
 import { L2SandboxHost } from './microfrontends/L2SandboxHost';
+import { ModuleMountView } from './microfrontends/ModuleMountView';
+import { collectSortedSlotEntries, ModuleSlotHost } from './microfrontends/ModuleSlotHost';
 import {
   SandboxPoolContext,
   SandboxPoolManager,
   withEmbeddedInsets,
 } from './microfrontends/SandboxPoolManager';
-import { ChatScreen } from './modules/chat/ChatScreen';
 import { SettingsScreen, type SettingsTabId } from './modules/settings/SettingsScreen';
-import { WorkspaceScreen } from './modules/workspace/WorkspaceScreen';
 import { DaemonScreen } from './screens/DaemonScreen';
 import { EmptyWorkspaceScreen } from './screens/EmptyWorkspaceScreen';
 import type { HostBridge } from './state/hostBridge';
@@ -40,6 +51,15 @@ import { useHostShell } from './state/useHostShell';
 import { useTheme } from './state/useTheme';
 import { useViewportInsets } from './state/useViewportInsets';
 
+interface ActiveSlotDrawer {
+  slotId: string;
+  bundle?: string;
+  module?: string;
+  route?: string;
+  params: Record<string, unknown>;
+  title?: string;
+}
+
 function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const { t, i18n } = useTranslation();
   const { showToast } = useToast();
@@ -51,6 +71,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   insetsRef.current = insets;
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
+  const [activeSlotDrawer, setActiveSlotDrawer] = useState<ActiveSlotDrawer | null>(null);
   const [requestedSettingsTab, setRequestedSettingsTab] = useState<
     { tab: SettingsTabId; seq: number } | undefined
   >(undefined);
@@ -93,6 +114,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   useEffect(() => {
     if (showDaemonScreen) {
       setCommandPaletteOpen(false);
+      setActiveSlotDrawer(null);
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
@@ -110,6 +132,10 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     win.__RIDE_HANDLE_BACK__ = () => {
       if (lightboxImage) {
         setLightboxImage(null);
+        return true;
+      }
+      if (activeSlotDrawer) {
+        setActiveSlotDrawer(null);
         return true;
       }
       if (commandPaletteOpen) {
@@ -132,7 +158,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     return () => {
       delete win.__RIDE_HANDLE_BACK__;
     };
-  }, [lightboxImage, commandPaletteOpen, showDaemonScreen, shell]);
+  }, [lightboxImage, activeSlotDrawer, commandPaletteOpen, showDaemonScreen, shell]);
 
   const themeSnapshot: RideThemeSnapshot = useMemo(
     () => ({
@@ -195,12 +221,14 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       prevDaemonUrlRef.current = shell.url;
       poolManager.resetForDaemonSwitch();
       setModuleRouteParams({});
+      setActiveSlotDrawer(null);
     }
   }, [poolManager, shell.url]);
 
   useEffect(() => {
     if (!shell.connectionReady) {
       poolManager.resetForDaemonSwitch();
+      setActiveSlotDrawer(null);
     }
   }, [poolManager, shell.connectionReady]);
 
@@ -225,6 +253,36 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     for (const cb of contextListenersRef.current) cb(moduleContext);
   }, [moduleContext]);
 
+  const slotAdapter: HostSlotAdapter = useMemo(
+    () => ({
+      list: async (slotId: string): Promise<SlotEntry[]> =>
+        collectSortedSlotEntries(shell.uiModules, slotId).map(({ mod, slot, order }) => ({
+          bundle: mod.bundle,
+          module: mod.module,
+          slot_id: slot.slot_id,
+          title: slot.title,
+          title_i18n: slot.title_i18n,
+          icon: slot.icon,
+          route: slot.route,
+          order,
+        })),
+      open: async (opts) => {
+        setActiveSlotDrawer({
+          slotId: opts.slotId,
+          bundle: opts.bundle,
+          module: opts.module,
+          route: opts.route,
+          params: opts.params ?? {},
+          title: opts.title,
+        });
+      },
+      close: async (slotId) => {
+        setActiveSlotDrawer((prev) => (!slotId || prev?.slotId === slotId ? null : prev));
+      },
+    }),
+    [shell.uiModules],
+  );
+
   const navigateModule = useCallback(
     async (
       bundle: string,
@@ -242,7 +300,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         targetAppPath,
         shell.sidebarRoutes,
         shell.settingsRoutes,
-        shell.legacyBridgeActive,
         shell.defaultNav,
       );
       shell.enterWorkspace();
@@ -278,6 +335,14 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         sharedContextTopics,
         moduleExtHttp: shell.bridge.moduleExtHttp,
         moduleRpc: shell.bridge.moduleRpc,
+        moduleStreamSubscribe: shell.bridge.moduleStreamSubscribe,
+        moduleStreamUnsubscribe: shell.bridge.moduleStreamUnsubscribe,
+        slots: slotAdapter,
+        media: {
+          uploadPath: shell.bridge.uploadMediaPath,
+          size: shell.bridge.mediaSize,
+          streamInfo: shell.bridge.mediaStreamInfo,
+        },
         storage:
           shell.bridge.moduleStorageGet &&
           shell.bridge.moduleStorageSet &&
@@ -318,7 +383,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
             targetRoute,
             shell.sidebarRoutes,
             shell.settingsRoutes,
-            shell.legacyBridgeActive,
             shell.defaultNav,
           );
           if (!resolved || resolved.kind === 'daemon' || !shell.connectionReady) {
@@ -342,6 +406,10 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           }
         },
         toast: (msg, sev) => showToast(msg, sev),
+        pickFiles: shell.bridge.pickFiles,
+        previewImage: async (src, alt) => {
+          setLightboxImage({ src, alt });
+        },
         getSafeAreaInsets: () => ({
           top: insetsRef.current.top,
           right: insetsRef.current.right,
@@ -351,7 +419,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         platform: detectPlatform(),
         locale: i18n.language,
       }),
-    [shell, poolManager, navigateModule, openSettingsTab, showToast, i18n.language],
+    [shell, poolManager, slotAdapter, navigateModule, openSettingsTab, showToast, i18n.language],
   );
 
   const daemonLabel = shell.remoteUrl || t('daemonLocal');
@@ -380,16 +448,37 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     };
   }, [shell.activeNav, shell.sidebarRoutes, shell.uiModules, moduleRouteParams]);
 
+  const activeSlotTarget = useMemo(() => {
+    if (!activeSlotDrawer) return null;
+    const entries = collectSortedSlotEntries(shell.uiModules, activeSlotDrawer.slotId);
+    if (activeSlotDrawer.bundle && activeSlotDrawer.module) {
+      const match = entries.find(
+        (e) => e.mod.bundle === activeSlotDrawer.bundle && e.mod.module === activeSlotDrawer.module,
+      );
+      if (match) return match;
+    }
+    return entries[0] ?? null;
+  }, [activeSlotDrawer, shell.uiModules]);
+
   const poolContextValue = useMemo(
     () => ({
       manager: poolManager,
       uiModules: shell.uiModules,
       createSdkForModule,
+      moduleStreamSubscribe: shell.bridge.moduleStreamSubscribe,
+      moduleStreamUnsubscribe: shell.bridge.moduleStreamUnsubscribe,
+      slots: slotAdapter,
+      media: {
+        uploadPath: shell.bridge.uploadMediaPath,
+        size: shell.bridge.mediaSize,
+        streamInfo: shell.bridge.mediaStreamInfo,
+      },
+      onPreviewImage: (src: string, alt?: string) => setLightboxImage({ src, alt }),
       onShortcut: (shortcut: SandboxShortcutEvent) => {
         handleGlobalShortcut(shortcut);
       },
     }),
-    [poolManager, shell.uiModules, createSdkForModule, handleGlobalShortcut],
+    [poolManager, shell.uiModules, shell.bridge, createSdkForModule, slotAdapter, handleGlobalShortcut],
   );
 
   return (
@@ -465,13 +554,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 daemonLabel={daemonLabel}
                 daemonReady={shell.ready}
                 connectionReady={shell.connectionReady}
-                engineReady={shell.engineReady}
-                legacyBridgeActive={shell.legacyBridgeActive}
                 onOpenDaemonPage={shell.openDaemonPage}
                 uiModules={shell.uiModules}
-                agents={shell.agents}
-                selectedAgentId={shell.selectedAgentId}
-                onSelectAgent={shell.selectAgent}
                 onOpenCommandPalette={() => setCommandPaletteOpen(true)}
               >
                 <div
@@ -483,52 +567,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                       daemonLabel={daemonLabel}
                       onManageBundles={() => openSettingsTab('bundles')}
                       onOpenDaemonPage={shell.openDaemonPage}
-                    />
-                  )}
-
-                  {shell.legacyBridgeActive && shell.activeNav === 'chat' && (
-                    <ChatScreen
-                      bridge={shell.bridge}
-                      agents={shell.agents}
-                      models={shell.models}
-                      commands={shell.commands}
-                      selectedAgentId={shell.selectedAgentId}
-                      liveState={shell.liveState}
-                      conversationTick={shell.conversationTick}
-                      uiModules={shell.uiModules}
-                      themeSnapshot={themeSnapshot}
-                      isCompact={breakpoint === 'compact'}
-                      onSelectAgent={shell.selectAgent}
-                      onOpenSettings={() => shell.setActiveNav('settings')}
-                      onPreviewImage={(src, alt) => setLightboxImage({ src, alt })}
-                      overlayBlocked={Boolean(lightboxImage || commandPaletteOpen)}
-                      createSdkForModule={createSdkForModule}
-                      moduleContext={moduleContext}
-                    />
-                  )}
-
-                  {shell.legacyBridgeActive && shell.activeNav === 'workspace' && (
-                    <WorkspaceScreen
-                      bridge={shell.bridge}
-                      agents={shell.agents}
-                      selectedAgentId={shell.selectedAgentId}
-                      uiModules={shell.uiModules}
-                      onSelectAgentAndOpenChat={async (id) => {
-                        await shell.selectAgent(id);
-                        shell.setActiveNav('chat');
-                      }}
-                      onOpenModuleRoute={(bundle, mod) => {
-                        const matched = shell.sidebarRoutes.find(
-                          (r) => r.bundle === bundle && r.module === mod,
-                        );
-                        if (matched) {
-                          shell.setActiveNav(
-                            makeModuleRouteKey(matched.bundle, matched.module, matched.path),
-                          );
-                        } else {
-                          shell.setActiveNav(shell.defaultNav);
-                        }
-                      }}
                     />
                   )}
 
@@ -550,7 +588,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                       isCompact={breakpoint === 'compact'}
                       createSdkForModule={createSdkForModule}
                       moduleContext={moduleContext}
-                      legacyBridgeActive={shell.legacyBridgeActive}
                       requestedTab={requestedSettingsTab?.tab}
                     />
                   )}
@@ -558,7 +595,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                   <div
                     className={
                       activeModuleView
-                        ? 'flex min-h-0 flex-1 flex-col overflow-y-auto p-4 sm:p-6'
+                        ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
                         : 'hidden'
                     }
                   >
@@ -595,15 +632,62 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
             <CommandPalette
               open={commandPaletteOpen}
               onOpenChange={setCommandPaletteOpen}
-              agents={shell.agents}
               uiModules={shell.uiModules}
-              legacyBridgeActive={shell.legacyBridgeActive}
-              onSelectAgent={shell.selectAgent}
               onSelectNav={shell.setActiveNav}
               onSelectSettingsTab={openSettingsTab}
               onChangeTheme={(theme) => void shell.setTheme(theme)}
               onOpenDaemonPage={shell.openDaemonPage}
             />
+
+            <Sheet
+              open={Boolean(activeSlotDrawer)}
+              onOpenChange={(open) => {
+                if (!open) setActiveSlotDrawer(null);
+              }}
+            >
+              <SheetContent
+                side={breakpoint === 'compact' ? 'bottom' : 'right'}
+                className="flex w-full flex-col gap-3 sm:max-w-[460px]"
+              >
+                <SheetHeader>
+                  <SheetTitle>
+                    {activeSlotDrawer?.title ??
+                      activeSlotTarget?.slot.title ??
+                      activeSlotDrawer?.slotId ??
+                      ''}
+                  </SheetTitle>
+                </SheetHeader>
+                {activeSlotDrawer && activeSlotTarget ? (
+                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                    <ModuleMountView
+                      scope={`slot-drawer:${activeSlotDrawer.slotId}`}
+                      mod={activeSlotTarget.mod}
+                      sdk={createSdkForModule(
+                        activeSlotTarget.mod.module,
+                        activeSlotTarget.mod.ui.capabilities,
+                        activeSlotTarget.mod.bundle,
+                        activeSlotTarget.mod.ui.shared_context_topics,
+                        activeSlotDrawer.route ?? activeSlotTarget.slot.route,
+                        activeSlotDrawer.params,
+                      )}
+                      context={moduleContext}
+                      themeSnapshot={themeSnapshot}
+                      isCompact={breakpoint === 'compact'}
+                      subPath={activeSlotDrawer.route ?? activeSlotTarget.slot.route}
+                      routeParams={activeSlotDrawer.params}
+                    />
+                  </div>
+                ) : activeSlotDrawer ? (
+                  <ModuleSlotHost
+                    slotId={activeSlotDrawer.slotId}
+                    slotParams={activeSlotDrawer.params}
+                    context={moduleContext}
+                    themeSnapshot={themeSnapshot}
+                    isCompact={breakpoint === 'compact'}
+                  />
+                ) : null}
+              </SheetContent>
+            </Sheet>
 
             <ImageLightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />
           </>

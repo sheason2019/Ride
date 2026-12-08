@@ -52,7 +52,9 @@ impl exports::ride::kernel::ride_network_guest::Guest for DispatchComponent {
             "ride-std::ext::tool-execute" => server::execute(ctx).await,
             "ride-std::ext::compaction-facts" => server::facts(ctx).await,
             "ride-std::ext::instruction" => listing::instruction(ctx).await,
-            "ride-std::ext::http" => listing::http(ctx).await,
+            "ride-std::ext::http" => listing::http(ctx, false).await,
+            "kernel::ext_http" => listing::http(ctx, true).await,
+            "kernel::module_rpc" => listing::rpc(ctx),
             machines::JOIN => {
                 machines::joined(&peer(), &request());
                 Ok(())

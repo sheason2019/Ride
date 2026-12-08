@@ -29,7 +29,9 @@
         "ride-std::ext::instruction",
         "ride-std::ext::tool-catalog",
         "ride-std::ext::tool-execute",
-        "ride-std::ext::http"
+        "ride-std::ext::http",
+        "kernel::ext_http",
+        "kernel::module_rpc"
       ],
       "ui": {
         "trust": "trusted",
@@ -37,15 +39,36 @@
         "assets": "ui",
         "entry": "ui/entry.js",
         "capabilities": [
-          "agent.read",
-          "ext_http:persona",
+          "context.read",
+          "ext_http:self",
+          "module_rpc:self",
+          "storage:self",
+          "topic:read:ride-std.active-agent",
           "ui.toast"
+        ],
+        "shared_context_topics": [
+          "ride-std.active-agent"
+        ],
+        "slots": [
+          {
+            "slot_id": "ride-std.chat.action",
+            "title": "Persona",
+            "title_i18n": {
+              "zh": "人设"
+            },
+            "icon": "user",
+            "route": "/persona",
+            "order": 10
+          }
         ],
         "routes": [
           {
             "path": "/persona",
             "title": "Persona",
-            "placement": "agent_action",
+            "title_i18n": {
+              "zh": "人设"
+            },
+            "placement": "hidden",
             "icon": "user"
           }
         ]

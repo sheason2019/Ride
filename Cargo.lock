@@ -4774,7 +4774,6 @@ dependencies = [
  "futures",
  "ride-client",
  "ride-kernel",
- "ride-std-client-adapter",
  "serde",
  "serde_json",
  "tauri",

@@ -6,23 +6,26 @@ import i18n from '../i18n';
 import { ToastProvider } from '@ride/ui';
 import type {
   BundleView,
+  ModuleStreamEvent,
   RideModuleContext,
   RideModuleSdk,
   SyncedUiModule,
 } from '@ride/sdk';
+import type { HostBridge } from '../state/hostBridge';
+import { SettingsScreen } from '../modules/settings/SettingsScreen';
+import { ChatRow } from '../../../../../../ride-std/ui/src/chat/ChatRow';
+import { ChatApp } from '../../../../../../ride-std/ui/src/chat/ChatApp';
+import { WorkspaceApp } from '../../../../../../ride-std/ui/src/workspace/WorkspaceApp';
+import { ModelsApp } from '../../../../../../ride-std/ui/src/models/ModelsApp';
 import type {
   AgentView,
+  ClientSnapshot,
+  ClientStreamPayload,
   ConfigDocument,
-  LiveState,
   ModelView,
   PromptView,
   SlashCommand,
-} from '../state/legacyTypes';
-import type { HostBridge } from '../state/hostBridge';
-import { ChatRow } from '../modules/chat/ChatRow';
-import { ChatScreen } from '../modules/chat/ChatScreen';
-import { WorkspaceScreen } from '../modules/workspace/WorkspaceScreen';
-import { SettingsScreen } from '../modules/settings/SettingsScreen';
+} from '../../../../../../ride-std/ui/src/shared/types';
 
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   return {
@@ -38,40 +41,27 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
     prefsSave: vi.fn().mockResolvedValue(undefined),
     bootStart: vi.fn().mockResolvedValue({
       ready: true,
-      engine_ready: true,
+      connection_ready: true,
+      ui_module_count: 1,
       url: 'http://127.0.0.1:17433',
-      selected: null,
-      bundle_sync: { phase: 'ready', has_engine: true, module_count: 1 },
+      bundle_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
     }),
     daemonSwitch: vi.fn().mockResolvedValue({
       ready: true,
-      engine_ready: true,
+      connection_ready: true,
+      ui_module_count: 1,
       url: 'http://127.0.0.1:17433',
-      selected: null,
-      bundle_sync: { phase: 'ready', has_engine: true, module_count: 1 },
+      bundle_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
     }),
     daemonForget: vi.fn().mockResolvedValue([]),
     bundleInstallUrl: vi.fn().mockResolvedValue({ name: 'x', version: '0.1.0', enabled: true, pending: [] }),
     bundleInstallBytes: vi.fn().mockResolvedValue({ name: 'x', version: '0.1.0', enabled: true, pending: [] }),
     bundleSetEnabled: vi.fn().mockResolvedValue({ name: 'x', version: '0.1.0', enabled: true, pending: [] }),
     bundlesList: vi.fn().mockResolvedValue([]),
-    syncBundles: vi.fn().mockResolvedValue(true),
+    uiModulesList: vi.fn().mockResolvedValue([]),
+    syncBundles: vi.fn().mockResolvedValue({ phase: 'ready', module_count: 1, ui_module_count: 1 }),
     subscribeHostEvents: vi.fn().mockResolvedValue(undefined),
     pickBundleZip: vi.fn().mockResolvedValue(null),
-    sendChat: vi.fn().mockResolvedValue(undefined),
-    interrupt: vi.fn().mockResolvedValue(undefined),
-    withdraw: vi.fn().mockResolvedValue({ text: 'last user line' }),
-    runSlash: vi.fn().mockResolvedValue(undefined),
-    uploadMediaBytes: vi.fn().mockResolvedValue('asset:images/pasted.png'),
-    deleteAgent: vi.fn().mockResolvedValue(['agent-2']),
-    extHttp: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: { machines: [] } }),
-    meta: vi.fn().mockResolvedValue({
-      efforts: ['low', 'medium', 'high'],
-      api_types: ['openai-responses', 'anthropic'],
-      default_api_type: 'openai-responses',
-    }),
-    getConfig: vi.fn().mockResolvedValue({ providers: {}, models: {}, defaults: {} }),
-    saveConfig: vi.fn().mockResolvedValue([]),
     ...overrides,
   };
 }
@@ -79,7 +69,7 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
 const dummyContext: RideModuleContext = {
   daemonUrl: 'http://127.0.0.1:17433',
   daemonConnected: true,
-  moduleIdentity: { bundle: 'ride-std', module: 'chat' },
+  moduleIdentity: { bundle: 'ride-std', module: 'ride-std-chat' },
   routePath: '/',
   routeParams: {},
   theme: 'light',
@@ -87,44 +77,59 @@ const dummyContext: RideModuleContext = {
   nativeVibrancy: false,
 };
 
-const dummySdk = (): RideModuleSdk => ({
-  ext: { http: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: {} }) },
-  rpc: { call: vi.fn().mockResolvedValue({}) },
-  storage: {
-    get: vi.fn().mockResolvedValue(null),
-    set: vi.fn().mockResolvedValue(undefined),
-    remove: vi.fn().mockResolvedValue(undefined),
-    keys: vi.fn().mockResolvedValue([]),
-  },
-  topics: {
-    get: vi.fn().mockResolvedValue(undefined),
-    publish: vi.fn().mockResolvedValue(undefined),
-    subscribe: () => () => {},
-  },
-  context: {
-    get: vi.fn().mockResolvedValue(dummyContext),
-    subscribe: () => () => {},
-  },
-  theme: { getSnapshot: () => ({ mode: 'light', tokens: {} }), onChange: () => () => {} },
-  navigation: {
-    getSubPath: () => '/',
-    pushSubPath: vi.fn(),
-    navigateApp: vi.fn().mockResolvedValue(undefined),
-    navigateModule: vi.fn().mockResolvedValue(undefined),
-    goBack: vi.fn().mockResolvedValue(undefined),
-  },
-  ui: {
-    toast: vi.fn(),
-    copyText: vi.fn().mockResolvedValue(undefined),
-    openUrl: vi.fn().mockResolvedValue(undefined),
-    pickFiles: vi.fn().mockResolvedValue([]),
-  },
-  layout: {
-    getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
-    getPlatform: () => 'macos',
-    getLocale: () => 'en',
-  },
-});
+function makeSdk(overrides: Partial<RideModuleSdk> = {}): RideModuleSdk {
+  return {
+    ext: { http: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: {} }) },
+    rpc: { call: vi.fn().mockResolvedValue({}) },
+    stream: { subscribe: () => () => {} },
+    storage: {
+      get: vi.fn().mockResolvedValue(null),
+      set: vi.fn().mockResolvedValue(undefined),
+      remove: vi.fn().mockResolvedValue(undefined),
+      keys: vi.fn().mockResolvedValue([]),
+    },
+    topics: {
+      get: vi.fn().mockResolvedValue(undefined),
+      publish: vi.fn().mockResolvedValue(undefined),
+      subscribe: () => () => {},
+    },
+    slots: {
+      list: vi.fn().mockResolvedValue([]),
+      open: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    },
+    context: {
+      get: vi.fn().mockResolvedValue(dummyContext),
+      subscribe: () => () => {},
+    },
+    theme: { getSnapshot: () => ({ mode: 'light', tokens: {} }), onChange: () => () => {} },
+    navigation: {
+      getSubPath: () => '/',
+      pushSubPath: vi.fn(),
+      navigateApp: vi.fn().mockResolvedValue(undefined),
+      navigateModule: vi.fn().mockResolvedValue(undefined),
+      goBack: vi.fn().mockResolvedValue(undefined),
+    },
+    ui: {
+      toast: vi.fn(),
+      copyText: vi.fn().mockResolvedValue(undefined),
+      openUrl: vi.fn().mockResolvedValue(undefined),
+      pickFiles: vi.fn().mockResolvedValue([]),
+      previewImage: vi.fn().mockResolvedValue(undefined),
+    },
+    media: {
+      uploadPath: vi.fn().mockResolvedValue('asset:images/path.png'),
+      size: vi.fn().mockResolvedValue([640, 480]),
+      streamInfo: vi.fn().mockResolvedValue(null),
+    },
+    layout: {
+      getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+      getPlatform: () => 'macos',
+      getLocale: () => 'en',
+    },
+    ...overrides,
+  };
+}
 
 const sampleAgents: AgentView[] = [
   {
@@ -189,8 +194,8 @@ const sampleCommands: SlashCommand[] = [
   },
 ];
 
-describe('Chat, Workspace & Settings core modules', () => {
-  it('lazily fetches viewport + trailing rows via @tanstack/react-virtual, merges Thinking+Tool, and handles Composer paste/slash/withdraw/interrupt', async () => {
+describe('Chat, Workspace, Models & Settings modules', () => {
+  it('lazily fetches viewport + trailing rows via @tanstack/react-virtual, merges Thinking+Tool, handles Composer paste/slash/withdraw/interrupt, and opens generic chat.action slots', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
 
@@ -229,61 +234,94 @@ describe('Chat, Workspace & Settings core modules', () => {
       sender: null,
     };
 
-    const promptAt = vi.fn().mockImplementation(async (_agentId: string, index: number) => {
-      if (index === 29) return rowAt29;
-      return {
-        id: `row-${index}`,
-        role: index % 2 === 0 ? 'User' : 'Assistant',
-        status: 'Complete',
-        parts: [{ Content: { text: `Message #${index}`, image_sizes: [] } }],
-        images: [],
-        sender: null,
-      } satisfies PromptView;
-    });
-
-    const liveState: LiveState = {
-      busy: false,
-      state_label: null,
-      started: true,
-      row_count: 30,
-      inbox: [{ text: 'queued follow-up', media: [] }],
+    const snapshot: ClientSnapshot = {
+      agents: sampleAgents,
+      models: sampleModels,
+      commands: sampleCommands,
+      selected: 'agent-1',
+      live_state: {
+        busy: false,
+        state_label: null,
+        started: true,
+        row_count: 30,
+        inbox: [{ text: 'queued follow-up', media: [] }],
+      },
     };
 
-    const bridge = makeBridge({
-      rowCount: vi.fn().mockResolvedValue(30),
-      promptAt,
+    let streamHandler: ((ev: ModuleStreamEvent<ClientStreamPayload>) => void) | null = null;
+    const promptAtIndices: number[] = [];
+    const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+      if (request.op === 'snapshot') return snapshot;
+      if (request.op === 'prompt_at') {
+        const idx = Number(request.index);
+        promptAtIndices.push(idx);
+        if (idx === 29) return rowAt29;
+        return {
+          id: `row-${idx}`,
+          role: idx % 2 === 0 ? 'User' : 'Assistant',
+          status: 'Complete',
+          parts: [{ Content: { text: `Message #${idx}`, image_sizes: [] } }],
+          images: [],
+          sender: null,
+        } satisfies PromptView;
+      }
+      if (request.op === 'withdraw') return { text: 'queued follow-up' };
+      if (request.op === 'upload_media_bytes') return { handle: 'asset:images/pasted.png' };
+      return null;
     });
 
-    const { rerender } = render(
+    const openSlot = vi.fn().mockResolvedValue(undefined);
+    const sdk = makeSdk({
+      rpc: { call: rpcCall },
+      stream: {
+        subscribe: (_target, onEvent) => {
+          streamHandler = onEvent as (ev: ModuleStreamEvent<ClientStreamPayload>) => void;
+          return () => {};
+        },
+      },
+      slots: {
+        list: vi.fn().mockResolvedValue([
+          {
+            bundle: 'ride-std',
+            module: 'ride-std-persona',
+            slot_id: 'ride-std.chat.action',
+            title: 'Persona',
+            route: '/persona',
+            order: 10,
+          },
+        ]),
+        open: openSlot,
+        close: vi.fn().mockResolvedValue(undefined),
+      },
+    });
+
+    render(
       <ToastProvider>
         <div style={{ height: '600px', display: 'flex' }}>
-          <ChatScreen
-            bridge={bridge}
-            agents={sampleAgents}
-            models={sampleModels}
-            commands={sampleCommands}
-            selectedAgentId="agent-1"
-            liveState={liveState}
-            conversationTick={{ seq: 1, step: { kind: 'whole' } }}
-            uiModules={[]}
-            themeSnapshot={{ mode: 'light', tokens: {} }}
-            isCompact={false}
-            onSelectAgent={vi.fn().mockResolvedValue(undefined)}
-            onOpenSettings={vi.fn()}
-            createSdkForModule={dummySdk}
-            moduleContext={dummyContext}
-          />
+          <ChatApp sdk={sdk} />
         </div>
       </ToastProvider>,
     );
 
     // Wait for trailing active row (29) to be fetched lazily; middle rows are NOT fetched eagerly
     await waitFor(() => {
-      expect(promptAt).toHaveBeenCalledWith('agent-1', 29);
+      expect(promptAtIndices).toContain(29);
     });
-    expect(promptAt.mock.calls.length).toBeLessThan(15);
+    expect(promptAtIndices.length).toBeLessThan(15);
     expect(screen.getByTestId('chat-header')).not.toHaveAttribute('data-tauri-drag-region');
     expect(screen.getByTestId('chat-find-btn')).not.toHaveAttribute('data-tauri-drag-region');
+
+    // Generic slot action button opens slot drawer with active agentId
+    const slotBtn = await screen.findByTestId('chat-slot-action-ride-std-persona');
+    await user.click(slotBtn);
+    expect(openSlot).toHaveBeenCalledWith({
+      slotId: 'ride-std.chat.action',
+      bundle: 'ride-std',
+      module: 'ride-std-persona',
+      route: '/persona',
+      params: { agentId: 'agent-1' },
+      title: 'Persona',
+    });
 
     // Slash completion in Composer
     const textarea = screen.getByTestId('composer-input') as HTMLTextAreaElement;
@@ -298,12 +336,16 @@ describe('Chat, Workspace & Settings core modules', () => {
     await user.clear(textarea);
     await user.keyboard('{ArrowUp}');
     await waitFor(() => {
-      expect(bridge.withdraw).toHaveBeenCalled();
+      expect(rpcCall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request: { op: 'withdraw', agent_id: 'agent-1' },
+        }),
+      );
       expect(textarea.value).toBe('queued follow-up');
     });
     await user.clear(textarea);
 
-    // Clipboard image paste -> uploadMediaBytes + preview chip
+    // Clipboard image paste -> upload_media_bytes + preview chip
     const png = new File([new Uint8Array([137, 80, 78, 71])], 'paste.png', { type: 'image/png' });
     if (typeof png.arrayBuffer !== 'function') {
       Object.defineProperty(png, 'arrayBuffer', {
@@ -320,83 +362,89 @@ describe('Chat, Workspace & Settings core modules', () => {
     });
     fireEvent(textarea, pasteEvent);
     await waitFor(() => {
-      expect(bridge.uploadMediaBytes).toHaveBeenCalledWith('agent-1', expect.any(Uint8Array));
       expect(screen.getByAltText('paste.png')).toHaveAttribute(
         'src',
         'ride-media://agent-1/images/pasted.png',
       );
     });
 
-    // Send message with attached image
+    // Send message with attached image via rpc
     await user.type(textarea, 'Look at this screenshot');
     await user.click(screen.getByTestId('send-btn'));
     await waitFor(() => {
-      expect(bridge.sendChat).toHaveBeenCalledWith(
-        'agent-1',
-        'Look at this screenshot',
-        ['asset:images/pasted.png'],
+      expect(rpcCall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request: {
+            op: 'send_chat',
+            agent_id: 'agent-1',
+            text: 'Look at this screenshot',
+            media: ['asset:images/pasted.png'],
+          },
+        }),
       );
     });
 
-    // Busy state exposes interrupt button
-    rerender(
-      <ToastProvider>
-        <div style={{ height: '600px', display: 'flex' }}>
-          <ChatScreen
-            bridge={bridge}
-            agents={sampleAgents}
-            models={sampleModels}
-            commands={sampleCommands}
-            selectedAgentId="agent-1"
-            liveState={{ ...liveState, busy: true }}
-            conversationTick={{ seq: 2, step: { kind: 'live' } }}
-            uiModules={[]}
-            themeSnapshot={{ mode: 'light', tokens: {} }}
-            isCompact={false}
-            onSelectAgent={vi.fn().mockResolvedValue(undefined)}
-            onOpenSettings={vi.fn()}
-            createSdkForModule={dummySdk}
-            moduleContext={dummyContext}
-          />
-        </div>
-      </ToastProvider>,
+    // Busy stream state exposes interrupt button
+    act(() => {
+      streamHandler?.({
+        subscription_id: 's1',
+        bundle: 'ride-std',
+        module: 'ride-std-client',
+        channel: 'client-events',
+        payload: {
+          type: 'conversation_step',
+          selected: 'agent-1',
+          live: { ...snapshot.live_state, busy: true },
+          step: { kind: 'live' },
+        },
+      });
+    });
+    const interruptBtn = await screen.findByTestId('interrupt-btn');
+    await user.click(interruptBtn);
+    expect(rpcCall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        request: { op: 'interrupt', agent_id: 'agent-1' },
+      }),
     );
-    await user.click(screen.getByTestId('interrupt-btn'));
-    expect(bridge.interrupt).toHaveBeenCalled();
   });
 
-  it('renders Workspace agent hierarchy, subagent tree, and machines ext_http list', async () => {
+  it('renders Workspace agent hierarchy, subagent tree, and machines ext.http list in L2 WorkspaceApp', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
-    const bridge = makeBridge({
-      extHttp: vi.fn().mockResolvedValue({
-        status: 200,
-        headers: {},
-        body: {
-          machines: [
-            { id: 'mac-mini', name: 'Build Node', os: 'macos', online: true, host: '10.0.0.5' },
-          ],
-        },
-      }),
+    const sdk = makeSdk({
+      rpc: {
+        call: vi.fn().mockResolvedValue({
+          agents: sampleAgents,
+          models: sampleModels,
+          commands: [],
+          selected: 'agent-1',
+          live_state: { busy: false, state_label: null, started: false, row_count: 0, inbox: [] },
+        } satisfies ClientSnapshot),
+      },
+      ext: {
+        http: vi.fn().mockResolvedValue({
+          status: 200,
+          headers: {},
+          body: {
+            machines: [
+              { id: 'mac-mini', name: 'Build Node', os: 'macos', online: true, host: '10.0.0.5' },
+            ],
+          },
+        }),
+      },
     });
 
     render(
       <ToastProvider>
-        <WorkspaceScreen
-          bridge={bridge}
-          agents={sampleAgents}
-          selectedAgentId="agent-1"
-          uiModules={[]}
-          onSelectAgentAndOpenChat={vi.fn().mockResolvedValue(undefined)}
-          onOpenModuleRoute={vi.fn()}
-        />
+        <WorkspaceApp sdk={sdk} />
       </ToastProvider>,
     );
 
     expect(screen.getByTestId('workspace-header')).not.toHaveAttribute('data-tauri-drag-region');
     expect(screen.getByTestId('workspace-new-chat-btn')).not.toHaveAttribute('data-tauri-drag-region');
-    expect(screen.getByTestId('workspace-agent-agent-1')).toBeInTheDocument();
-    // Subagent tree starts expanded, can be collapsed and re-expanded
+    await waitFor(() => {
+      expect(screen.getByTestId('workspace-agent-agent-1')).toBeInTheDocument();
+    });
     expect(screen.getByTestId('workspace-agent-agent-2')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Collapse' }));
     expect(screen.queryByTestId('workspace-agent-agent-2')).not.toBeInTheDocument();
@@ -408,7 +456,7 @@ describe('Chat, Workspace & Settings core modules', () => {
     });
   });
 
-  it('switches Settings M3 segmented tabs, validates ModelsTab config, and renders backend-only modules in BundlesTab', async () => {
+  it('validates L2 ModelsApp config over sdk.ext.http and renders dynamic settings_tab & BundlesTab in purified SettingsScreen', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
 
@@ -426,31 +474,62 @@ describe('Chat, Workspace & Settings core modules', () => {
       model: 'gpt-5',
     };
 
+    const modelsHttp = vi.fn().mockImplementation(async ({ method, path: reqPath }) => {
+      if (method === 'GET' && reqPath === '/meta') {
+        return {
+          status: 200,
+          headers: {},
+          body: {
+            efforts: ['low', 'medium', 'high'],
+            api_types: ['openai-responses', 'anthropic'],
+            default_api_type: 'openai-responses',
+          },
+        };
+      }
+      if (method === 'GET' && reqPath === '/config') {
+        return { status: 200, headers: {}, body: doc };
+      }
+      if (reqPath === '/config/issues') {
+        return { status: 200, headers: {}, body: { issues: [] } };
+      }
+      if (method === 'PUT' && reqPath === '/config') {
+        return { status: 200, headers: {}, body: { issues: [] } };
+      }
+      return { status: 404, headers: {}, body: {} };
+    });
+
+    const modelsSdk = makeSdk({ ext: { http: modelsHttp } });
+
+    render(
+      <ToastProvider>
+        <ModelsApp sdk={modelsSdk} />
+      </ToastProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-models-tab')).toBeInTheDocument();
+      expect(screen.getByDisplayValue('https://api.openai.com/v1')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('save-config-btn'));
+    await waitFor(() => {
+      expect(modelsHttp).toHaveBeenCalledWith(
+        expect.objectContaining({ module: 'self', method: 'PUT', path: '/config' }),
+      );
+    });
+
+    cleanup();
+
     const bundles: BundleView[] = [
       {
-        name: 'ride-std-persona',
+        name: 'ride-std',
         version: '0.1.0',
         enabled: true,
         declared: [],
         approved: [],
         pending: [],
-        modules: ['ride-std-persona'],
+        modules: ['ride-std-persona', 'ride-std-dispatch'],
         essential: false,
         order: 1,
-        source: 'builtin',
-        installed_at: '2026-12-07T00:00:00Z',
-        last_error: null,
-      },
-      {
-        name: 'ride-std-dispatch',
-        version: '0.1.0',
-        enabled: true,
-        declared: [],
-        approved: [],
-        pending: [],
-        modules: ['ride-std-dispatch'],
-        essential: false,
-        order: 2,
         source: 'builtin',
         installed_at: '2026-12-07T00:00:00Z',
         last_error: null,
@@ -459,31 +538,27 @@ describe('Chat, Workspace & Settings core modules', () => {
 
     const uiModules: SyncedUiModule[] = [
       {
-        bundle: 'ride-std-persona',
-        module: 'ride-std-persona',
+        bundle: 'ride-std',
+        module: 'ride-std-workspace',
         version: '0.1.0',
         ui: {
           trust: 'trusted',
-          mode: 'esm',
-          assets: 'ui',
-          entry: 'ui/entry.js',
-          capabilities: ['agent.read', 'ext_http:persona'],
-          routes: [{ path: '/persona', title: 'Persona', placement: 'agent_action', icon: 'user' }],
+          mode: 'iframe',
+          assets: 'ui/models',
+          entry: 'ui/models/index.html',
+          capabilities: ['context.read', 'ext_http:self'],
+          routes: [{ path: '/models', title: 'Models', placement: 'settings_tab', order: 10 }],
           dev_url: null,
         },
-        ui_sha256: 'sha-persona',
+        ui_sha256: 'sha-models',
         cache_dir: null,
       },
     ];
 
-    const bridge = makeBridge({
-      getConfig: vi.fn().mockResolvedValue(doc),
-    });
-
     render(
       <ToastProvider>
         <SettingsScreen
-          bridge={bridge}
+          bridge={makeBridge()}
           theme="light"
           onChangeTheme={vi.fn().mockResolvedValue(undefined)}
           locale="en"
@@ -496,7 +571,7 @@ describe('Chat, Workspace & Settings core modules', () => {
           onOpenDaemonPage={vi.fn()}
           themeSnapshot={{ mode: 'light', tokens: {} }}
           isCompact={false}
-          createSdkForModule={dummySdk}
+          createSdkForModule={() => makeSdk()}
           moduleContext={dummyContext}
         />
       </ToastProvider>,
@@ -505,19 +580,13 @@ describe('Chat, Workspace & Settings core modules', () => {
     expect(screen.getByTestId('settings-header')).not.toHaveAttribute('data-tauri-drag-region');
     await user.click(screen.getByRole('radio', { name: 'Models' }));
     await waitFor(() => {
-      expect(screen.getByTestId('settings-models-tab')).toBeInTheDocument();
-      expect(screen.getByDisplayValue('https://api.openai.com/v1')).toBeInTheDocument();
-    });
-    await user.click(screen.getByTestId('save-config-btn'));
-    await waitFor(() => {
-      expect(bridge.saveConfig).toHaveBeenCalled();
+      expect(screen.getByTestId('l2-sandbox-iframe-ride-std-workspace')).toBeInTheDocument();
     });
 
     await user.click(screen.getByRole('radio', { name: 'Bundles' }));
     await waitFor(() => {
-      expect(screen.getByTestId('bundle-card-ride-std-persona')).toBeInTheDocument();
-      expect(screen.getByTestId('bundle-card-ride-std-dispatch')).toBeInTheDocument();
-      expect(screen.getByTestId('headless-modules-ride-std-dispatch')).toBeInTheDocument();
+      expect(screen.getByTestId('bundle-card-ride-std')).toBeInTheDocument();
+      expect(screen.getByTestId('headless-modules-ride-std')).toBeInTheDocument();
     });
   });
 
@@ -598,33 +667,33 @@ describe('Chat, Workspace & Settings core modules', () => {
     };
 
     try {
-      const promptAt = vi.fn().mockResolvedValue(assistantRow);
-      const bridge = makeBridge({ rowCount: vi.fn().mockResolvedValue(1), promptAt });
-      const live: LiveState = { busy: false, state_label: null, started: true, row_count: 1, inbox: [] };
+      const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+        if (request.op === 'snapshot') {
+          return {
+            agents: sampleAgents,
+            models: sampleModels,
+            commands: sampleCommands,
+            selected: 'agent-1',
+            live_state: { busy: false, state_label: null, started: true, row_count: 1, inbox: [] },
+          } satisfies ClientSnapshot;
+        }
+        if (request.op === 'prompt_at') return assistantRow;
+        return null;
+      });
+      const sdk = makeSdk({ rpc: { call: rpcCall } });
 
       const { rerender } = render(
         <ToastProvider>
-          <ChatScreen
-            bridge={bridge}
-            agents={sampleAgents}
-            models={sampleModels}
-            commands={sampleCommands}
-            selectedAgentId="agent-1"
-            liveState={live}
-            conversationTick={{ seq: 1, step: { kind: 'whole' } }}
-            uiModules={[]}
-            themeSnapshot={{ mode: 'light', tokens: {} }}
-            isCompact={false}
-            onSelectAgent={vi.fn().mockResolvedValue(undefined)}
-            onOpenSettings={vi.fn()}
-            createSdkForModule={dummySdk}
-            moduleContext={dummyContext}
-          />
+          <ChatApp sdk={sdk} />
         </ToastProvider>,
       );
 
       await waitFor(() => {
-        expect(promptAt).toHaveBeenCalledWith('agent-1', 0);
+        expect(rpcCall).toHaveBeenCalledWith(
+          expect.objectContaining({
+            request: { op: 'prompt_at', agent_id: 'agent-1', index: 0 },
+          }),
+        );
       });
       await waitFor(() => {
         expect(row0MeasureCount).toBeGreaterThanOrEqual(1);
@@ -635,22 +704,7 @@ describe('Chat, Workspace & Settings core modules', () => {
       await act(async () => {
         rerender(
           <ToastProvider>
-            <ChatScreen
-              bridge={bridge}
-              agents={sampleAgents}
-              models={sampleModels}
-              commands={sampleCommands}
-              selectedAgentId="agent-1"
-              liveState={live}
-              conversationTick={{ seq: 1, step: { kind: 'whole' } }}
-              uiModules={[]}
-              themeSnapshot={{ mode: 'light', tokens: {} }}
-              isCompact={false}
-              onSelectAgent={vi.fn().mockResolvedValue(undefined)}
-              onOpenSettings={vi.fn()}
-              createSdkForModule={dummySdk}
-              moduleContext={dummyContext}
-            />
+            <ChatApp sdk={sdk} />
           </ToastProvider>,
         );
         await Promise.resolve();

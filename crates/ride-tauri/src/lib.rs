@@ -22,7 +22,9 @@ fn start_linux_media_proxy(app_handle: tauri::AppHandle) {
                 let client = handle
                     .try_state::<HostState>()
                     .and_then(|state| state.optional_client())?;
-                let path = client.media_path(&scope, &rel).await.ok()?;
+                let path = commands::media::resolve_media_file(&client, &scope, &rel)
+                    .await
+                    .ok()?;
                 path.is_file().then_some(path)
             })
         });
@@ -91,6 +93,7 @@ pub fn run() {
     .invoke_handler(tauri::generate_handler![
         commands::boot::boot_status,
         commands::boot::boot_start,
+        commands::boot::subscribe_host_events,
         commands::boot::declare_machine,
         commands::boot::prefs_load,
         commands::boot::prefs_save,
@@ -119,39 +122,10 @@ pub fn run() {
         commands::bundles::bundle_remove,
         commands::bundles::bundle_version,
         commands::bundles::ui_modules_list,
-        commands::session::subscribe_host_events,
-        commands::session::select,
-        commands::session::unselect,
-        commands::session::selected,
-        commands::session::open_sub_agent,
-        commands::session::row_count,
-        commands::session::prompt_at,
-        commands::session::watch_row,
-        commands::session::live_state,
-        commands::session::send_chat,
-        commands::session::interrupt,
-        commands::session::compact,
-        commands::session::withdraw,
-        commands::session::run_slash,
-        commands::session::resolve_slash,
-        commands::session::start_agent,
-        commands::session::create_agent,
-        commands::session::get_agent,
-        commands::session::delete_agent,
-        commands::session::set_model,
-        commands::session::set_effort,
-        commands::session::export_agent,
-        commands::session::import_bundle,
-        commands::config::meta,
-        commands::config::get_config,
-        commands::config::save_config,
-        commands::config::reload_config,
-        commands::config::config_issues,
-        commands::config::export_settings,
-        commands::config::import_settings,
-        commands::ext::ext_http,
         commands::ext::module_ext_http,
         commands::ext::module_rpc,
+        commands::ext::module_stream_subscribe,
+        commands::ext::module_stream_unsubscribe,
         commands::storage::module_storage_get,
         commands::storage::module_storage_set,
         commands::storage::module_storage_remove,

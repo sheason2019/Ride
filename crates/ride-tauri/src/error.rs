@@ -1,5 +1,4 @@
 use ride_kernel::{DaemonError, KernelError};
-use ride_std_client_adapter::ClientError;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,137 +61,18 @@ impl From<tauri::Error> for Failure {
     }
 }
 
-impl From<ClientError> for Failure {
-    fn from(err: ClientError) -> Self {
-        match err {
-            ClientError::Unauthorized(message) => Self {
-                code: "unauthorized".into(),
-                message,
-                status: Some(401),
-                detail: None,
-            },
-            ClientError::Transport(message) => Self {
-                code: "transport".into(),
-                message,
-                status: None,
-                detail: None,
-            },
-            ClientError::Api(api) => Self {
-                code: "api".into(),
-                message: api.message,
-                status: Some(api.status),
-                detail: None,
-            },
-            ClientError::Stream(message) => Self {
-                code: "stream".into(),
-                message,
-                status: None,
-                detail: None,
-            },
-            ClientError::Credential(message) => Self {
-                code: "credential".into(),
-                message,
-                status: None,
-                detail: None,
-            },
-            ClientError::InvalidUrl(message) => Self {
-                code: "url".into(),
-                message,
-                status: None,
-                detail: None,
-            },
-            ClientError::InvalidRequest(message) => Self {
-                code: "invalid_request".into(),
-                message,
-                status: Some(400),
-                detail: None,
-            },
-            ClientError::AgentBusy(message) => Self {
-                code: "agent_busy".into(),
-                message,
-                status: Some(409),
-                detail: None,
-            },
-            ClientError::UnknownAgent(message) => Self {
-                code: "unknown_agent".into(),
-                message,
-                status: Some(404),
-                detail: None,
-            },
-            ClientError::UnknownAsset(message) => Self {
-                code: "unknown_asset".into(),
-                message,
-                status: Some(404),
-                detail: None,
-            },
-            ClientError::AgentNameTaken(message) => Self {
-                code: "agent_name_taken".into(),
-                message,
-                status: Some(400),
-                detail: None,
-            },
-            ClientError::UnknownModel(message) => Self {
-                code: "unknown_model".into(),
-                message,
-                status: Some(400),
-                detail: None,
-            },
-            ClientError::NoModel(message) => Self {
-                code: "no_model".into(),
-                message,
-                status: Some(400),
-                detail: None,
-            },
-            ClientError::UnknownRecord(message) => Self {
-                code: "unknown_record".into(),
-                message,
-                status: Some(400),
-                detail: None,
-            },
-            ClientError::UnknownCommand(message) => Self {
-                code: "unknown_command".into(),
-                message,
-                status: Some(400),
-                detail: None,
-            },
-            ClientError::Usage(message) => Self {
-                code: "usage".into(),
-                message,
-                status: Some(400),
-                detail: None,
-            },
-            ClientError::Closed(message) => Self {
-                code: "closed".into(),
-                message,
-                status: None,
-                detail: None,
-            },
-            ClientError::Uninitialized(message) => Self {
-                code: "client_uninitialized".into(),
-                message,
-                status: None,
-                detail: None,
-            },
-            ClientError::Other(err) => Self {
-                code: err.code,
-                message: err.message,
-                status: err.status,
-                detail: err.detail,
-            },
-        }
-    }
-}
-
 impl From<KernelError> for Failure {
     fn from(err: KernelError) -> Self {
-        match err {
-            KernelError::Http { status, message } => Self {
-                code: if status == 403 { "forbidden" } else { "api" }.into(),
-                message,
-                status: Some(status),
-                detail: None,
-            },
-            other => ClientError::from(other).into(),
+        let code = match &err {
+            KernelError::Http { status: 403, .. } => "forbidden".to_string(),
+            KernelError::Http { .. } => "api".to_string(),
+            other => other.code().to_string(),
+        };
+        Self {
+            code,
+            message: err.reason(),
+            status: err.status(),
+            detail: err.detail().map(str::to_string),
         }
     }
 }
@@ -240,37 +120,28 @@ impl From<DaemonError> for Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_std_client_adapter::bindings::ExternalError;
-    use ride_std_client_adapter::view::ApiError as ViewApiError;
 
     #[test]
-    fn client_errors_keep_snake_case_codes() {
-        let mapped: Failure = ClientError::Unauthorized("no token".into()).into();
+    fn kernel_errors_keep_snake_case_codes() {
+        let mapped: Failure = KernelError::Unauthorized("no token".into()).into();
         assert_eq!(mapped.code, "unauthorized");
         assert_eq!(mapped.status, Some(401));
 
-        let mapped: Failure = ClientError::AgentBusy("running".into()).into();
-        assert_eq!(mapped.code, "agent_busy");
-        assert_eq!(mapped.status, Some(409));
+        let mapped: Failure = KernelError::Http {
+            status: 403,
+            message: "denied".into(),
+        }
+        .into();
+        assert_eq!(mapped.code, "forbidden");
+        assert_eq!(mapped.status, Some(403));
 
-        let mapped: Failure = ClientError::Api(ViewApiError {
+        let mapped: Failure = KernelError::Http {
             status: 502,
             message: "bad gateway".into(),
-        })
+        }
         .into();
         assert_eq!(mapped.code, "api");
         assert_eq!(mapped.status, Some(502));
-
-        let mapped: Failure = ClientError::Other(ExternalError {
-            code: "third_party".into(),
-            message: "refused".into(),
-            status: Some(418),
-            detail: Some("peer".into()),
-        })
-        .into();
-        assert_eq!(mapped.code, "third_party");
-        assert_eq!(mapped.status, Some(418));
-        assert_eq!(mapped.detail.as_deref(), Some("peer"));
     }
 
     #[test]

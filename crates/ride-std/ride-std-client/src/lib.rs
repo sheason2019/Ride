@@ -39,8 +39,15 @@ impl exports::ride::kernel::ride_network_guest::Guest for ClientComponent {
         channel: String,
         ctx: &crate::ride::kernel::ride_network_host::Context,
     ) -> Result<(), String> {
-        network::handle(&channel, ctx).await;
-        Ok(())
+        match channel.as_str() {
+            "kernel::module_rpc" => client::rpc_bridge::handle_rpc(ctx).await,
+            "kernel::ext_http" => client::rpc_bridge::handle_ext_http(ctx).await,
+            client::rpc_bridge::STREAM_CHANNEL => client::rpc_bridge::handle_stream(ctx).await,
+            _ => {
+                network::handle(&channel, ctx).await;
+                Ok(())
+            }
+        }
     }
 }
 
@@ -53,6 +60,7 @@ impl exports::ride::kernel::ride_module_guest::Guest for ClientComponent {
     }
 
     async fn teardown() -> Result<(), String> {
+        client::rpc_bridge::cancel_all_subscriptions();
         Ok(())
     }
 }

@@ -59,7 +59,9 @@ impl exports::ride::kernel::ride_network_guest::Guest for PersonaComponent {
             "ride-std::ext::instruction" => instruction(ctx).await,
             "ride-std::ext::tool-catalog" => catalog(ctx).await,
             "ride-std::ext::tool-execute" => execute(ctx).await,
-            "ride-std::ext::http" => http(ctx).await,
+            "ride-std::ext::http" => http(ctx, false).await,
+            "kernel::ext_http" => http(ctx, true).await,
+            "kernel::module_rpc" => rpc(ctx).await,
             other => Err(format!("ride-std-persona does not listen on `{other}`")),
         }
     }
@@ -490,16 +492,31 @@ async fn update_agent_self(agent_id: &str, body: UpdateSelfBody) -> Result<Agent
     Ok(agent_self_from(view, persona))
 }
 
-async fn http(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+async fn http(
+    ctx: &crate::ride::kernel::ride_network_host::Context,
+    point_to_point: bool,
+) -> Result<(), String> {
     let raw = ctx.get_value("request").unwrap_or_default();
     let request: ExtHttpRequest = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     let is_get = request.method.eq_ignore_ascii_case("GET");
     let is_put = request.method.eq_ignore_ascii_case("PUT");
-    if request.module != "persona"
+    let module_ok = if point_to_point {
+        request.module == "ride-std-persona" || request.module == "persona"
+    } else {
+        request.module == "persona"
+    };
+    if !module_ok
         || (!is_get && !is_put)
         || !request.path.starts_with("/agents/")
         || !request.path.ends_with("/self")
     {
+        if point_to_point {
+            return write_json_http(
+                ctx,
+                404,
+                &serde_json::json!({ "error": "persona route not found" }),
+            );
+        }
         // Not this bundle's route: let the next extension try.
         return ctx.next().await;
     }
@@ -518,17 +535,58 @@ async fn http(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(
             },
         }
     };
-    let body = match answer {
-        Ok(current) => serde_json::to_vec(&current).map_err(|err| err.to_string())?,
-        Err(err) => serde_json::to_vec(&serde_json::json!({ "error": err }))
-            .map_err(|err| err.to_string())?,
-    };
+    match answer {
+        Ok(current) => write_json_http(ctx, status, &current),
+        Err(err) => write_json_http(ctx, status, &serde_json::json!({ "error": err })),
+    }
+}
+
+fn write_json_http<T: serde::Serialize>(
+    ctx: &crate::ride::kernel::ride_network_host::Context,
+    status: u16,
+    value: &T,
+) -> Result<(), String> {
+    let body = serde_json::to_vec(value).map_err(|err| err.to_string())?;
     let response = ExtHttpResponse {
         status,
         content_type: "application/json".into(),
         body,
     };
     let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
+    ctx.set_value("response", bytes.as_slice());
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum PersonaRpc {
+    GetSelf {
+        agent_id: String,
+    },
+    UpdateSelf {
+        agent_id: String,
+        #[serde(flatten)]
+        body: UpdateSelfBody,
+    },
+}
+
+async fn rpc(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+    let raw = ctx.get_value("request").unwrap_or_default();
+    let req: PersonaRpc = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    let out = match req {
+        PersonaRpc::GetSelf { agent_id } => agent_self(&agent_id)
+            .await
+            .and_then(|v| serde_json::to_vec(&v).map_err(|e| e.to_string())),
+        PersonaRpc::UpdateSelf { agent_id, body } => update_agent_self(&agent_id, body)
+            .await
+            .and_then(|v| serde_json::to_vec(&v).map_err(|e| e.to_string())),
+    };
+    let bytes = match out {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            serde_json::to_vec(&serde_json::json!({ "error": err })).map_err(|e| e.to_string())?
+        }
+    };
     ctx.set_value("response", bytes.as_slice());
     Ok(())
 }

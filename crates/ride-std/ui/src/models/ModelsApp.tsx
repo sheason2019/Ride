@@ -17,12 +17,13 @@ import {
   Textarea,
   useToast,
 } from '@ride/ui';
+import type { RideModuleSdk } from '@ride/sdk';
 import type {
   ConfigDocument,
   ConfigModelSpec,
   ConfigProviderSpec,
-} from '../../state/legacyTypes';
-import type { HostBridge } from '../../state/hostBridge';
+  ModelView,
+} from '../shared/types';
 
 interface ModelDraft {
   idKey: string;
@@ -44,8 +45,10 @@ interface ProviderDraft {
   models: ModelDraft[];
 }
 
-export interface ModelsTabProps {
-  bridge: HostBridge;
+interface MetaReply {
+  efforts: string[];
+  api_types: string[];
+  default_api_type: string;
 }
 
 function toDrafts(doc: ConfigDocument, defaultApiType: string): ProviderDraft[] {
@@ -105,7 +108,7 @@ export function validateProviderDrafts(
   return null;
 }
 
-export function ModelsTab({ bridge }: ModelsTabProps) {
+export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
   const { t } = useTranslation();
   const { showToast } = useToast();
 
@@ -114,50 +117,72 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<string[]>([]);
   const [apiTypes, setApiTypes] = useState<string[]>([
-    'anthropic',
-    'openai-responses',
-    'openai-completions',
+    'openai_chat_complete',
+    'openai_responses',
+    'anthropic_messages',
   ]);
-  const [defaultApiType, setDefaultApiType] = useState('anthropic');
-  const [effortChoices, setEffortChoices] = useState<string[]>(['low', 'medium', 'high']);
+  const [defaultApiType, setDefaultApiType] = useState('openai_chat_complete');
+  const [effortChoices, setEffortChoices] = useState<string[]>([
+    'low',
+    'medium',
+    'high',
+    'xhigh',
+    'max',
+  ]);
   const [rawDoc, setRawDoc] = useState<ConfigDocument>({});
   const [providers, setProviders] = useState<ProviderDraft[]>([]);
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
 
-  // Import/Export dialogs
   const [exportText, setExportText] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState('');
   const [importIssues, setImportIssues] = useState<string[]>([]);
+
+  const httpSelf = useCallback(
+    async <Res = unknown,>(
+      method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+      path: string,
+      body?: unknown,
+    ): Promise<Res> => {
+      const reply = await sdk.ext.http<Res & { error?: string }>({
+        module: 'self',
+        method,
+        path,
+        body,
+      });
+      if (reply.status >= 400) {
+        throw new Error(reply.body?.error || `HTTP ${reply.status}`);
+      }
+      return reply.body;
+    },
+    [sdk],
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const [meta, cfg] = await Promise.all([
-        bridge.meta?.() ??
-          Promise.resolve({
-            efforts: ['low', 'medium', 'high'],
-            api_types: ['anthropic', 'openai-responses'],
-            default_api_type: 'anthropic',
-          }),
-        bridge.getConfig?.() ?? Promise.resolve({}),
+        httpSelf<MetaReply>('GET', '/meta'),
+        httpSelf<ConfigDocument>('GET', '/config'),
       ]);
-      setApiTypes(meta.api_types);
-      setDefaultApiType(meta.default_api_type);
-      setEffortChoices(meta.efforts);
-      const doc = (cfg as ConfigDocument) ?? {};
+      if (Array.isArray(meta?.api_types)) setApiTypes(meta.api_types);
+      const fallbackDefault = meta?.default_api_type || 'openai_chat_complete';
+      setDefaultApiType(fallbackDefault);
+      if (Array.isArray(meta?.efforts)) setEffortChoices(meta.efforts);
+      const doc = cfg ?? {};
       setRawDoc(doc);
-      setProviders(toDrafts(doc, meta.default_api_type));
-      const foundIssues =
-        (await bridge.configIssues?.(JSON.stringify(doc)).catch(() => [])) ?? [];
-      setIssues(foundIssues);
+      setProviders(toDrafts(doc, fallbackDefault));
+      const issueRes = await httpSelf<{ issues?: string[] }>('POST', '/config/issues', doc).catch(
+        () => ({ issues: [] }),
+      );
+      setIssues(issueRes.issues ?? []);
     } catch (err) {
       setError(t('loadFailed', { error: err instanceof Error ? err.message : String(err) }));
     } finally {
       setLoading(false);
     }
-  }, [bridge, t]);
+  }, [httpSelf, t]);
 
   useEffect(() => {
     void load();
@@ -200,19 +225,24 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
     setError(null);
     try {
       const nextDoc = buildConfigPayload();
-      const foundIssues =
-        (await bridge.configIssues?.(JSON.stringify(nextDoc)).catch(() => [])) ?? [];
+      const issueRes = await httpSelf<{ issues?: string[] }>(
+        'POST',
+        '/config/issues',
+        nextDoc,
+      ).catch(() => ({ issues: [] }));
+      const foundIssues = issueRes.issues ?? [];
       setIssues(foundIssues);
       if (foundIssues.length > 0) {
         setError(foundIssues.join('; '));
         return;
       }
-      const savedModels = await bridge.saveConfig?.(nextDoc);
+      const saved = await httpSelf<{ models?: ModelView[] }>('PUT', '/config', nextDoc);
+      const savedModels = saved.models ?? [];
       showToast(
         t('savedConfig', {
           summary: t('manyModelsNamed', {
-            count: savedModels?.length ?? 0,
-            names: (savedModels ?? []).map((m) => m.name).join(', '),
+            count: savedModels.length,
+            names: savedModels.map((m) => m.name).join(', '),
           }),
         }),
         'success',
@@ -227,10 +257,8 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
 
   const handleReload = async () => {
     try {
-      const reply = await bridge.reloadConfig?.();
-      if (reply) {
-        showToast(t('reloadedConfig', { summary: reply.summary }), 'success');
-      }
+      const reply = await httpSelf<{ summary: string }>('POST', '/config/reload');
+      showToast(t('reloadedConfig', { summary: reply.summary }), 'success');
       await load();
     } catch (err) {
       showToast(
@@ -242,9 +270,9 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
 
   const handleExport = async () => {
     try {
-      const raw = await bridge.exportSettings?.();
-      if (raw !== undefined) {
-        setExportText(raw);
+      const reply = await httpSelf<{ raw: string }>('GET', '/config/export');
+      if (reply.raw !== undefined) {
+        setExportText(reply.raw);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
@@ -257,13 +285,18 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
       setImportIssues([]);
       return;
     }
-    const found = (await bridge.configIssues?.(raw).catch((e) => [String(e)])) ?? [];
-    setImportIssues(found);
+    try {
+      const parsed = JSON.parse(raw) as ConfigDocument;
+      const res = await httpSelf<{ issues?: string[] }>('POST', '/config/issues', parsed);
+      setImportIssues(res.issues ?? []);
+    } catch (err) {
+      setImportIssues([err instanceof Error ? err.message : String(err)]);
+    }
   };
 
   const handleConfirmImport = async () => {
     try {
-      await bridge.importSettings?.(importText);
+      await httpSelf('POST', '/config/import', { raw: importText });
       setImportOpen(false);
       setImportText('');
       showToast(t('importDone'), 'success');
@@ -283,7 +316,7 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
   }
 
   return (
-    <div data-testid="settings-models-tab" className="flex flex-col gap-4">
+    <div data-testid="settings-models-tab" className="flex flex-col gap-4 p-1">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="text-sm font-semibold text-foreground">{t('models')}</div>
@@ -652,7 +685,6 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
         </Button>
       </div>
 
-      {/* Export Dialog */}
       <Dialog
         open={exportText !== null}
         onOpenChange={(open) => {
@@ -665,7 +697,9 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
             <Button
               variant="tonal"
               onClick={() => {
-                if (exportText) void navigator.clipboard?.writeText(exportText);
+                if (exportText) {
+                  void sdk.ui.copyText(exportText);
+                }
                 showToast(t('errorDetailsCopied'), 'success');
               }}
             >
@@ -680,7 +714,6 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
         <Textarea readOnly value={exportText ?? ''} rows={10} className="font-mono text-xs" />
       </Dialog>
 
-      {/* Import Dialog */}
       <Dialog
         open={importOpen}
         onOpenChange={setImportOpen}

@@ -8,16 +8,17 @@ import {
   getMediaStreamProxy,
   mediaAssetUrl,
   setMediaStreamProxy,
+  type HostEventFrame,
   type RideModuleContext,
   type RideModuleSdk,
   type SyncedUiModule,
 } from '@ride/sdk';
-import type { AgentView, LiveState, ModelView, PromptView } from '../state/legacyTypes';
 import { App } from '../App';
 import { ImageLightbox } from '../components/ImageLightbox';
 import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
-import { ChatScreen } from '../modules/chat/ChatScreen';
 import type { HostBridge } from '../state/hostBridge';
+import { ChatApp } from '../../../../../../ride-std/ui/src/chat/ChatApp';
+import type { ClientSnapshot, PromptView } from '../../../../../../ride-std/ui/src/shared/types';
 
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   return {
@@ -33,94 +34,36 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
     prefsSave: vi.fn().mockResolvedValue(undefined),
     bootStart: vi.fn().mockResolvedValue({
       ready: true,
-      engine_ready: true,
+      connection_ready: true,
+      ui_module_count: 2,
       url: 'http://127.0.0.1:17433',
-      selected: null,
-      bundle_sync: { phase: 'ready', has_engine: true, module_count: 1 },
+      bundle_sync: { phase: 'ready', module_count: 2, ui_module_count: 2 },
     }),
     daemonSwitch: vi.fn().mockResolvedValue({
       ready: true,
-      engine_ready: true,
+      connection_ready: true,
+      ui_module_count: 2,
       url: 'http://127.0.0.1:17433',
-      selected: null,
-      bundle_sync: { phase: 'ready', has_engine: true, module_count: 1 },
+      bundle_sync: { phase: 'ready', module_count: 2, ui_module_count: 2 },
     }),
     daemonForget: vi.fn().mockResolvedValue([]),
     bundleInstallUrl: vi.fn().mockResolvedValue({ name: 'x', version: '0.1.0', enabled: true, pending: [] }),
     bundleInstallBytes: vi.fn().mockResolvedValue({ name: 'x', version: '0.1.0', enabled: true, pending: [] }),
     bundleSetEnabled: vi.fn().mockResolvedValue({ name: 'x', version: '0.1.0', enabled: true, pending: [] }),
     bundlesList: vi.fn().mockResolvedValue([]),
-    syncBundles: vi.fn().mockResolvedValue(true),
+    uiModulesList: vi.fn().mockResolvedValue([]),
+    syncBundles: vi.fn().mockResolvedValue({ phase: 'ready', module_count: 2, ui_module_count: 2 }),
     subscribeHostEvents: vi.fn().mockResolvedValue(undefined),
     pickBundleZip: vi.fn().mockResolvedValue(null),
-    sendChat: vi.fn().mockResolvedValue(undefined),
-    interrupt: vi.fn().mockResolvedValue(undefined),
-    withdraw: vi.fn().mockResolvedValue(undefined),
-    runSlash: vi.fn().mockResolvedValue(undefined),
-    uploadMediaBytes: vi.fn().mockResolvedValue('asset:images/drop.png'),
-    extHttp: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: { machines: [] } }),
-    meta: vi.fn().mockResolvedValue({
-      efforts: ['low', 'medium', 'high'],
-      api_types: ['openai-responses'],
-      default_api_type: 'openai-responses',
-    }),
-    getConfig: vi.fn().mockResolvedValue({ providers: {}, models: {}, defaults: {} }),
-    saveConfig: vi.fn().mockResolvedValue([]),
     ...overrides,
   };
 }
-
-const sampleAgents: AgentView[] = [
-  {
-    id: 'agent-1',
-    name: 'Iris',
-    model: 'claude-4',
-    effort: 'medium',
-    parent_id: null,
-    state: 'Idle',
-    busy: false,
-    failed: null,
-    interrupted: false,
-    state_label: 'idle',
-    status_label: 'Idle',
-    usage_parts: [],
-    time_label: 'now',
-    context_label: null,
-  },
-  {
-    id: 'agent-2',
-    name: 'Reviewer',
-    model: 'claude-4',
-    effort: null,
-    parent_id: null,
-    state: 'Idle',
-    busy: false,
-    failed: null,
-    interrupted: false,
-    state_label: 'idle',
-    status_label: 'Idle',
-    usage_parts: [],
-    time_label: 'now',
-    context_label: null,
-  },
-];
-
-const sampleModels: ModelView[] = [
-  {
-    id: 'claude-4',
-    name: 'claude-4',
-    provider: 'anthropic',
-    default: true,
-    input: ['text', 'image'],
-    effort: ['low', 'medium', 'high'],
-  },
-];
 
 function makeContext(overrides: Partial<RideModuleContext> = {}): RideModuleContext {
   return {
     daemonUrl: 'http://127.0.0.1:17433',
     daemonConnected: true,
-    moduleIdentity: { bundle: 'third-party', module: 'mod-a' },
+    moduleIdentity: { bundle: 'ride-std', module: 'ride-std-chat' },
     routePath: '/',
     routeParams: {},
     theme: 'light',
@@ -130,11 +73,15 @@ function makeContext(overrides: Partial<RideModuleContext> = {}): RideModuleCont
   };
 }
 
-function makeSdk(platform: 'macos' | 'windows' | 'linux' | 'ios' | 'android'): RideModuleSdk {
+function makeSdk(
+  platform: 'macos' | 'windows' | 'linux' | 'ios' | 'android',
+  overrides: Partial<RideModuleSdk> = {},
+): RideModuleSdk {
   const ctx = makeContext();
   return {
     ext: { http: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: {} }) },
     rpc: { call: vi.fn().mockResolvedValue({}) },
+    stream: { subscribe: () => () => {} },
     storage: {
       get: vi.fn().mockResolvedValue(null),
       set: vi.fn().mockResolvedValue(undefined),
@@ -145,6 +92,11 @@ function makeSdk(platform: 'macos' | 'windows' | 'linux' | 'ios' | 'android'): R
       get: vi.fn().mockResolvedValue(undefined),
       publish: vi.fn().mockResolvedValue(undefined),
       subscribe: () => () => {},
+    },
+    slots: {
+      list: vi.fn().mockResolvedValue([]),
+      open: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
     },
     context: {
       get: vi.fn().mockResolvedValue(ctx),
@@ -166,16 +118,23 @@ function makeSdk(platform: 'macos' | 'windows' | 'linux' | 'ios' | 'android'): R
       copyText: vi.fn().mockResolvedValue(undefined),
       openUrl: vi.fn().mockResolvedValue(undefined),
       pickFiles: vi.fn().mockResolvedValue([]),
+      previewImage: vi.fn().mockResolvedValue(undefined),
+    },
+    media: {
+      uploadPath: vi.fn().mockResolvedValue('asset:images/path.png'),
+      size: vi.fn().mockResolvedValue([640, 480]),
+      streamInfo: vi.fn().mockResolvedValue(null),
     },
     layout: {
       getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
       getPlatform: () => platform,
       getLocale: () => 'en',
     },
+    ...overrides,
   };
 }
 
-function makeSandboxMod(module: string): SyncedUiModule {
+function makeSandboxMod(module: string, order = 10, isDefault = false): SyncedUiModule {
   return {
     bundle: 'third-party',
     module,
@@ -186,7 +145,16 @@ function makeSandboxMod(module: string): SyncedUiModule {
       assets: 'ui',
       entry: 'ui/index.html',
       capabilities: ['agent.read'],
-      routes: [{ path: `/${module}`, title: module, placement: 'sidebar', icon: null }],
+      routes: [
+        {
+          path: `/${module}`,
+          title: module,
+          placement: 'sidebar',
+          icon: null,
+          order,
+          is_default: isDefault,
+        },
+      ],
       dev_url: null,
     },
     ui_sha256: `sha-${module}`,
@@ -286,7 +254,7 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('handles drag-and-drop attachment upload, Cmd/Ctrl+F find, and layered Esc close/interrupt in ChatScreen', async () => {
+  it('handles drag-and-drop attachment upload, Cmd/Ctrl+F find, and layered Esc close/interrupt in L2 ChatApp', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     if (!URL.createObjectURL) {
@@ -301,45 +269,88 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
       images: [],
       sender: null,
     };
-    const bridge = makeBridge({
-      rowCount: vi.fn().mockResolvedValue(1),
-      promptAt: vi.fn().mockResolvedValue(row),
-    });
-    const live: LiveState = {
-      busy: true,
-      state_label: 'working',
-      started: true,
-      row_count: 1,
-      inbox: [],
+
+    const snapshot: ClientSnapshot = {
+      agents: [
+        {
+          id: 'agent-1',
+          name: 'Iris',
+          model: 'claude-4',
+          effort: 'medium',
+          parent_id: null,
+          state: 'Answering',
+          busy: true,
+          failed: null,
+          interrupted: false,
+          state_label: 'working',
+          status_label: 'Working',
+          usage_parts: [],
+          time_label: 'now',
+          context_label: null,
+        },
+      ],
+      models: [
+        {
+          id: 'claude-4',
+          name: 'claude-4',
+          provider: 'anthropic',
+          default: true,
+          input: ['text', 'image'],
+          effort: ['low', 'medium', 'high'],
+        },
+      ],
+      commands: [],
+      selected: 'agent-1',
+      live_state: {
+        busy: true,
+        state_label: 'working',
+        started: true,
+        row_count: 1,
+        inbox: [],
+      },
     };
-    const onPreviewImage = vi.fn();
+
+    const interruptCalls: string[] = [];
+    const previewImage = vi.fn().mockResolvedValue(undefined);
+    const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+      if (request.op === 'snapshot') return snapshot;
+      if (request.op === 'prompt_at') return row;
+      if (request.op === 'upload_media_bytes') return { handle: 'asset:images/drop.png' };
+      if (request.op === 'interrupt') {
+        interruptCalls.push(String(request.agent_id));
+        return null;
+      }
+      return null;
+    });
+
+    const sdk = makeSdk('macos', {
+      rpc: { call: rpcCall },
+      ui: {
+        toast: vi.fn(),
+        copyText: vi.fn().mockResolvedValue(undefined),
+        openUrl: vi.fn().mockResolvedValue(undefined),
+        pickFiles: vi.fn().mockResolvedValue([]),
+        previewImage,
+      },
+    });
 
     render(
       <ToastProvider>
         <div style={{ height: '500px', display: 'flex' }}>
-          <ChatScreen
-            bridge={bridge}
-            agents={sampleAgents}
-            models={sampleModels}
-            commands={[]}
-            selectedAgentId="agent-1"
-            liveState={live}
-            conversationTick={{ seq: 1, step: { kind: 'whole' } }}
-            uiModules={[]}
-            themeSnapshot={{ mode: 'light', tokens: {} }}
-            isCompact={false}
-            onSelectAgent={vi.fn().mockResolvedValue(undefined)}
-            onOpenSettings={vi.fn()}
-            onPreviewImage={onPreviewImage}
-            createSdkForModule={() => makeSdk('macos')}
-            moduleContext={makeContext({ routeParams: { agentId: 'agent-1' } })}
-          />
+          <ChatApp sdk={sdk} />
         </div>
       </ToastProvider>,
     );
 
-    // Drag-and-drop file onto chat screen shows overlay then uploads
-    const chatScreen = screen.getByTestId('chat-screen');
+    const chatScreen = await screen.findByTestId('chat-screen');
+    await waitFor(() => {
+      expect(rpcCall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request: { op: 'prompt_at', agent_id: 'agent-1', index: 0 },
+        }),
+      );
+    });
+
     const dropFile = new File([new Uint8Array([1, 2, 3])], 'dropped.png', { type: 'image/png' });
     if (typeof dropFile.arrayBuffer !== 'function') {
       Object.defineProperty(dropFile, 'arrayBuffer', {
@@ -351,52 +362,37 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
     fireEvent.drop(chatScreen, { dataTransfer: { files: [dropFile] } });
 
     await waitFor(() => {
-      expect(bridge.uploadMediaBytes).toHaveBeenCalledWith('agent-1', expect.any(Uint8Array));
       expect(screen.getByAltText('dropped.png')).toBeInTheDocument();
     });
 
-    // Clicking attachment thumbnail triggers lightbox preview callback
     await user.click(screen.getByAltText('dropped.png'));
-    expect(onPreviewImage).toHaveBeenCalledWith(
-      'ride-media://agent-1/images/drop.png',
-      'dropped.png',
-    );
+    expect(previewImage).toHaveBeenCalledWith('ride-media://agent-1/images/drop.png', 'dropped.png');
 
-    // Cmd/Ctrl+F opens find bar; first Esc closes find bar without interrupting; second Esc interrupts busy agent
     fireEvent.keyDown(window, { key: 'f', metaKey: true });
     expect(screen.getByTestId('chat-find-bar')).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('chat-find-bar')).not.toBeInTheDocument();
-    expect(bridge.interrupt).not.toHaveBeenCalled();
+    expect(interruptCalls).toHaveLength(0);
 
     fireEvent.keyDown(window, { key: 'Escape' });
-    expect(bridge.interrupt).toHaveBeenCalledTimes(1);
+    expect(interruptCalls).toEqual(['agent-1']);
   });
 
   it('opens CommandPalette via Cmd/Ctrl+K, drives mobile CSS insets via visualViewport/ride:insets, and unwinds Android predictive back stack', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
+    const uiModules = [makeSandboxMod('chat-mod', 10, true), makeSandboxMod('workspace-mod', 20, false)];
     const bridge = makeBridge({
-      rowCount: vi.fn().mockResolvedValue(0),
-      extHttp: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: { machines: [] } }),
-    });
-    let eventCb: ((frame: { type: string; data: unknown }) => void) | null = null;
-    bridge.subscribeHostEvents = vi.fn().mockImplementation(async (cb) => {
-      eventCb = cb;
+      uiModulesList: vi.fn().mockResolvedValue(uiModules),
+      subscribeHostEvents: vi.fn().mockImplementation(async (_cb: (frame: HostEventFrame) => void) => {}),
     });
 
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
-    });
-
-    act(() => {
-      eventCb?.({
-        type: 'agents',
-        data: sampleAgents,
-      });
+      expect(screen.getByTestId('l2-sandbox-iframe-chat-mod')).toBeInTheDocument();
     });
 
     // Native ride:insets event syncs --safe-area-* and --keyboard-height CSS tokens
@@ -411,19 +407,19 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
     expect(document.documentElement.style.getPropertyValue('--safe-area-bottom')).toBe('34px');
     expect(document.documentElement.style.getPropertyValue('--keyboard-height')).toBe('312px');
 
-    // Cmd/Ctrl+K opens CommandPalette, filters items, and executes navigation
+    // Cmd/Ctrl+K opens CommandPalette, filters dynamic module route, and executes navigation
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     expect(screen.getByTestId('command-palette')).toBeInTheDocument();
 
     const paletteInput = screen.getByTestId('command-palette-input');
-    await user.type(paletteInput, 'Workspace');
-    await user.click(screen.getByTestId('command-item-nav:workspace'));
+    await user.type(paletteInput, 'workspace-mod');
+    await user.click(screen.getByTestId('command-item-mod:third-party/workspace-mod:/workspace-mod'));
     await waitFor(() => {
       expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument();
-      expect(screen.getByTestId('workspace-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('l2-sandbox-iframe-workspace-mod')).toBeInTheDocument();
     });
 
-    // Android predictive back callback unwinds non-chat route -> chat -> returns false at root
+    // Android predictive back callback unwinds non-default route -> default route -> returns false at root
     const win = window as unknown as { __RIDE_HANDLE_BACK__?: () => boolean };
     expect(typeof win.__RIDE_HANDLE_BACK__).toBe('function');
 
@@ -438,7 +434,8 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
       expect(win.__RIDE_HANDLE_BACK__!()).toBe(true);
     });
     await waitFor(() => {
-      expect(screen.getByTestId('chat-screen')).toBeInTheDocument();
+      const chatFrame = screen.getByTestId('l2-sandbox-iframe-chat-mod') as HTMLIFrameElement;
+      expect(chatFrame.style.display).toBe('block');
     });
 
     expect(win.__RIDE_HANDLE_BACK__!()).toBe(false);

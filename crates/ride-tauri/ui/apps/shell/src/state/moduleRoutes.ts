@@ -4,8 +4,6 @@ export type ModuleRouteKey = `mod:${string}/${string}:${string}`;
 export type NavDestination =
   | 'empty'
   | 'settings'
-  | 'chat'
-  | 'workspace'
   | ModuleRouteKey
   | `mod:${string}`;
 
@@ -100,13 +98,6 @@ export function collectSortedModuleRoutes(
   return routes.sort(compareResolvedRoutes);
 }
 
-export function isLegacyRideStdActive(engineReady: boolean, uiModules: SyncedUiModule[]): boolean {
-  if (!engineReady) return false;
-  return !uiModules.some(
-    (m) => m.bundle === 'ride-std' && m.ui.routes.some((r) => r.placement === 'sidebar'),
-  );
-}
-
 export function parseModuleNavKey(nav: NavDestination): {
   bundle: string;
   module: string;
@@ -153,33 +144,23 @@ export function findActiveModuleRoute(
 export function electDefaultRoute(opts: {
   sidebarRoutes: ResolvedModuleRoute[];
   rememberedRoute: NavDestination | null;
-  legacyBridgeActive: boolean;
 }): NavDestination {
-  const { sidebarRoutes, rememberedRoute, legacyBridgeActive } = opts;
+  const { sidebarRoutes, rememberedRoute } = opts;
 
-  if (rememberedRoute) {
-    if (rememberedRoute.startsWith('mod:')) {
-      const exact = findActiveModuleRoute(rememberedRoute, sidebarRoutes);
-      if (exact) return exact.key;
-      const parsed = parseModuleNavKey(rememberedRoute);
-      if (parsed) {
-        const sameMod = sidebarRoutes.find(
-          (r) => r.bundle === parsed.bundle && r.module === parsed.module,
-        );
-        if (sameMod) return sameMod.key;
-      }
-    } else if (
-      legacyBridgeActive &&
-      (rememberedRoute === 'chat' || rememberedRoute === 'workspace')
-    ) {
-      return rememberedRoute;
+  if (rememberedRoute && rememberedRoute.startsWith('mod:')) {
+    const exact = findActiveModuleRoute(rememberedRoute, sidebarRoutes);
+    if (exact) return exact.key;
+    const parsed = parseModuleNavKey(rememberedRoute);
+    if (parsed) {
+      const sameMod = sidebarRoutes.find(
+        (r) => r.bundle === parsed.bundle && r.module === parsed.module,
+      );
+      if (sameMod) return sameMod.key;
     }
   }
 
   const flaggedDefault = sidebarRoutes.find((r) => r.isDefault);
   if (flaggedDefault) return flaggedDefault.key;
-
-  if (legacyBridgeActive) return 'chat';
 
   if (sidebarRoutes.length > 0) return sidebarRoutes[0].key;
 
@@ -190,7 +171,6 @@ export function resolveAppRouteTarget(
   targetRoute: string,
   sidebarRoutes: ResolvedModuleRoute[],
   settingsRoutes: ResolvedModuleRoute[],
-  legacyBridgeActive: boolean,
   defaultNav: NavDestination,
 ):
   | { kind: 'daemon' }
@@ -208,12 +188,6 @@ export function resolveAppRouteTarget(
   }
   if (raw === '/settings/bundles') {
     return { kind: 'nav', nav: 'settings', settingsTab: 'bundles' };
-  }
-  if (legacyBridgeActive && raw === '/chat') {
-    return { kind: 'nav', nav: 'chat' };
-  }
-  if (legacyBridgeActive && raw === '/workspace') {
-    return { kind: 'nav', nav: 'workspace' };
   }
   if (raw.startsWith('/m/')) {
     const rest = raw.slice(3);

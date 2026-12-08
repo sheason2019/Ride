@@ -15,6 +15,7 @@ pub mod conversation;
 pub mod daemon_client;
 pub mod domains;
 pub mod media;
+pub mod rpc_bridge;
 pub mod session;
 
 use crate::client::api_error::ApiError;
@@ -34,7 +35,8 @@ use crate::view::{AgentInfo, ModelEntry};
 use crate::{ClientApiError, ClientError, ExternalError, wit_stream};
 use std::sync::{LazyLock, RwLock};
 
-static CLIENT: LazyLock<RwLock<Option<DaemonClient>>> = LazyLock::new(|| RwLock::new(None));
+pub(crate) static CLIENT: LazyLock<RwLock<Option<DaemonClient>>> =
+    LazyLock::new(|| RwLock::new(None));
 
 fn current_client() -> Result<DaemonClient, ClientError> {
     CLIENT
@@ -94,7 +96,7 @@ fn to_client_error(f: Failure) -> ClientError {
     }
 }
 
-fn from_api_err(err: ApiError) -> ClientError {
+pub(crate) fn from_api_err(err: ApiError) -> ClientError {
     to_client_error(err.failure())
 }
 
@@ -106,7 +108,10 @@ fn invalid_err(msg: impl Into<String>) -> ClientError {
 /// one record read from the copy the persistence module holds, and the results
 /// its calls answered. `None` at an index that holds an absorbed tool-result
 /// record.
-async fn prompt_at(agent_id: String, index: u64) -> Result<Option<PromptView>, ClientError> {
+pub(crate) async fn prompt_at(
+    agent_id: String,
+    index: u64,
+) -> Result<Option<PromptView>, ClientError> {
     let client = current_client()?;
     let agent_id = if agent_id.is_empty() {
         client.selected().unwrap_or_default()
@@ -244,7 +249,7 @@ pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, ClientErro
     Ok(reader)
 }
 
-fn current_conversation(held: Option<&Snapshot>) -> Option<ConversationSnapshot> {
+pub(crate) fn current_conversation(held: Option<&Snapshot>) -> Option<ConversationSnapshot> {
     held.map(|held| ConversationSnapshot {
         agent_id: held.agent_id.clone(),
         doc_id: held.doc_id,
@@ -347,7 +352,7 @@ fn draft_blocks(draft: &MessageDraft) -> Vec<ContentBlock> {
 
 /// The command a submitted line names, its arguments and which side answers
 /// it. `None` when the line is not a command line.
-fn resolve_slash(line: &str, selected: u32) -> Option<SlashAnswer> {
+pub(crate) fn resolve_slash(line: &str, selected: u32) -> Option<SlashAnswer> {
     let (name, args) = slash::parse(line)?;
     let commands = catalog();
     let matched = commands
@@ -422,7 +427,7 @@ async fn run_slash(agent_id: String, line: String) -> Result<(), ClientError> {
 
 /// Start an agent from a draft: create it, stage any local files, then send the
 /// first message. A failed send rolls the new agent back.
-async fn start_agent(
+pub(crate) async fn start_agent(
     req: StartAgentRequest,
 ) -> Result<crate::exports::ride::std_client::view::AgentView, ClientError> {
     let client = current_client()?;
@@ -444,7 +449,7 @@ async fn start_agent(
 
 /// Sends the draft and answers the selected conversation as it stands once
 /// the message is in this client's copy.
-async fn send_chat(
+pub(crate) async fn send_chat(
     agent_id: String,
     draft: MessageDraft,
 ) -> Result<Option<ConversationSnapshot>, ClientError> {

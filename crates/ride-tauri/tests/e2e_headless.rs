@@ -1,11 +1,12 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ride_client::{
-    MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL, ModuleAddress, ScopedHttpRequest, SyncedUiModule,
+    BundleSyncState, Client, MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL, ModuleAddress,
+    ScopedHttpRequest, SyncedUiModule,
 };
 use ride_kernel::RidePaths;
 use ride_kernel::wasm::ModuleUiManifest;
-use ride_std_client_adapter::{Client, CompatBundleSyncState};
 use ride_tauri_lib::commands::HostState;
 use ride_tauri_lib::commands::ext::{dispatch_module_ext_http, dispatch_module_rpc};
 use ride_tauri_lib::protocol::media_proxy::{MediaResolver, start_media_proxy};
@@ -25,21 +26,17 @@ async fn raw_http(port: u16, req: &str) -> String {
 }
 
 #[test]
-fn host_state_tracks_window_dedup_selection_and_suspend_flush() {
+fn host_state_tracks_window_dedup_and_suspend_flush() {
     let state = HostState::default();
     let initial = state.boot_status_snapshot();
     assert!(!initial.ready);
-    assert!(!initial.engine_ready);
-    assert_eq!(initial.bundle_sync, CompatBundleSyncState::Connecting);
+    assert!(!initial.connection_ready);
+    assert_eq!(initial.bundle_sync, BundleSyncState::Connecting);
 
     // Window state deduplication emits only on real (fullscreen, maximized) transitions.
     assert!(state.record_window_state(false, false));
     assert!(!state.record_window_state(false, false));
     assert!(state.record_window_state(true, false));
-
-    // Selection tracks main vs sub-agent without an active client.
-    state.set_selected(Some("agent-main".into()), false);
-    assert_eq!(state.require_selected().unwrap(), "agent-main");
 
     // Flushing without a connected client is a safe no-op.
     state.flush_on_suspend();
@@ -69,8 +66,8 @@ async fn host_state_connects_client_serves_staged_mod_ui_and_flushes() {
             "mode": "esm",
             "assets": "ui/persona",
             "entry": "ui/persona/entry.js",
-            "capabilities": ["agent.read", "ext_http:persona"],
-            "routes": [{ "path": "/persona", "title": "Persona", "placement": "agent_action" }]
+            "capabilities": ["context.read", "ext_http:self"],
+            "routes": [{ "path": "/persona", "title": "Persona", "placement": "hidden" }]
         }"#,
     )
     .unwrap();
@@ -276,14 +273,13 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
     let snap = state.boot_status_snapshot();
     assert!(snap.ready);
     assert!(snap.connection_ready);
-    assert!(!snap.engine_ready);
     assert_eq!(snap.ui_module_count, 1);
 
     let ui_modules = client.current_ui_modules();
     let self_addr = ModuleAddress::new("custom-notes", "notes-mod");
     let other_addr = ModuleAddress::new("other-bundle", "other-mod");
 
-    // Authorized self-scoped HTTP + RPC dispatch end-to-end without ride-std-client.
+    // Authorized self-scoped HTTP + RPC dispatch end-to-end without ride-std.
     let http_reply = dispatch_module_ext_http(
         &client,
         &ui_modules,
@@ -349,6 +345,127 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
     assert_eq!(denied_rpc.status, Some(403));
 
     drop(state);
+    drop(client);
+    drop(hosted);
+    let _ = std::fs::remove_dir_all(&base_tmp);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ride_std_lifecycle_dynamic_ui_modules_rpc_stream_and_disable_fallback() {
+    if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
+        return;
+    }
+    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let staged_dir = workspace.join("target/wasm32-wasip2/release");
+    if !staged_dir.join("bundle.json").is_file()
+        || !staged_dir.join("ride_std_client.wasm").is_file()
+        || !staged_dir.join("ui/chat/index.html").is_file()
+    {
+        // Staged ride-std artifacts aren't built yet when running bare unit tests.
+        return;
+    }
+
+    let base_tmp = std::env::temp_dir().join(format!("ride-tauri-std-{}", uuid::Uuid::new_v4()));
+    let daemon_home = base_tmp.join("daemon");
+    let client_home = base_tmp.join("client");
+    std::fs::create_dir_all(&daemon_home).unwrap();
+    std::fs::create_dir_all(&client_home).unwrap();
+
+    let daemon_paths = RidePaths::new(&daemon_home);
+    let client_paths = RidePaths::new(&client_home);
+    ride_kernel::bundle::seed_bundle_from_dir(&daemon_paths, &staged_dir)
+        .expect("seed staged ride-std");
+
+    let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
+    let hosted = ride_kernel::host::serve_wasm_daemon(
+        None,
+        Some(&cfg),
+        std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+    )
+    .await
+    .expect("daemon starts with ride-std");
+    std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
+
+    let client = Client::with_files(client_paths, format!("http://127.0.0.1:{}", hosted.port));
+    client.sync_bundles().await.expect("ride-std syncs");
+    assert!(client.connection_ready());
+
+    let ui_modules = client.current_ui_modules();
+    let module_names: Vec<&str> = ui_modules.iter().map(|m| m.module.as_str()).collect();
+    assert!(module_names.contains(&"ride-std-chat"), "{module_names:?}");
+    assert!(
+        module_names.contains(&"ride-std-workspace-ui"),
+        "{module_names:?}"
+    );
+    assert!(
+        module_names.contains(&"ride-std-workspace"),
+        "{module_names:?}"
+    );
+    assert!(
+        module_names.contains(&"ride-std-persona"),
+        "{module_names:?}"
+    );
+
+    // Chat module -> ride-std-client scoped RPC + stream subscription.
+    let chat_addr = ModuleAddress::new("ride-std", "ride-std-chat");
+    let client_addr = ModuleAddress::new("ride-std", "ride-std-client");
+    let meta = dispatch_module_rpc(
+        &client,
+        &ui_modules,
+        &chat_addr,
+        &client_addr,
+        None,
+        serde_json::json!({ "op": "meta" }),
+    )
+    .await
+    .expect("chat -> ride-std-client meta RPC");
+    assert!(meta["efforts"].is_array());
+
+    let mut sub = client
+        .subscribe_module_stream(&chat_addr, &client_addr, "ride-std::client::stream", None)
+        .await
+        .expect("subscribe ride-std-client stream");
+    let first_ev = tokio::time::timeout(std::time::Duration::from_secs(5), sub.recv())
+        .await
+        .expect("stream event arrives")
+        .expect("stream stays open");
+    assert_eq!(first_ev.module, "ride-std-client");
+    sub.unsubscribe().await;
+
+    // Workspace module -> ride-std-dispatch-server GET /machines.
+    let workspace_ui = ModuleAddress::new("ride-std", "ride-std-workspace-ui");
+    let dispatch_srv = ModuleAddress::new("ride-std", "ride-std-dispatch-server");
+    let machines_reply = dispatch_module_ext_http(
+        &client,
+        &ui_modules,
+        &workspace_ui,
+        &dispatch_srv,
+        ScopedHttpRequest {
+            method: "GET".into(),
+            path: "/machines".into(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        },
+    )
+    .await
+    .expect("workspace -> dispatch GET /machines");
+    assert_eq!(machines_reply.status, 200);
+    assert!(machines_reply.body["machines"].is_array());
+
+    // Disabling ride-std drops all UI modules cleanly without breaking connection.
+    client
+        .bundles_set_enabled("ride-std", false, &[])
+        .await
+        .expect("disable ride-std");
+    assert!(client.connection_ready());
+    assert!(client.current_ui_modules().is_empty());
+
     drop(client);
     drop(hosted);
     let _ = std::fs::remove_dir_all(&base_tmp);

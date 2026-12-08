@@ -1,19 +1,10 @@
 @import "@ride/tokens/tailwind.css";
-@import "streamdown/styles.css";
-@import "katex/dist/katex.min.css";
 @import "@ride/ui/styles.css";
-@import "./styles/markdown.css";
 
 /* 1. Scan workspace UI package and shell sources, excluding test fixtures */
 @source "../../../packages/ui/src";
 @source "../src";
 @source not "../src/__tests__";
-
-/* 2. Scan streamdown & plugins so all 166+ Tailwind utilities and .sr-only are generated */
-@source "../node_modules/streamdown/dist/*.js";
-@source "../node_modules/@streamdown/code/dist/*.js";
-@source "../node_modules/@streamdown/math/dist/*.js";
-@source "../node_modules/@streamdown/mermaid/dist/*.js";
 
 /* 3-tier Glassmorphism utility classes (never use inside virtualized chat rows) */
 @utility glass-subtle {

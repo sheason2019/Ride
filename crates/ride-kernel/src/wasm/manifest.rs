@@ -196,6 +196,9 @@ pub struct ModuleManifest {
     /// Omitting it inherits the bundle's approved permissions.
     #[serde(default)]
     pub permissions: Option<BundlePermissions>,
+    /// Optional non-UI capabilities declared by this module (e.g. `media:serve`).
+    #[serde(default)]
+    pub capabilities: Vec<String>,
     /// Optional microfrontend UI metadata; omitted for headless/backend-only modules.
     #[serde(default)]
     pub ui: Option<ModuleUiManifest>,
@@ -213,6 +216,7 @@ impl ModuleManifest {
             accepts: Vec::new(),
             listens: Vec::new(),
             permissions: None,
+            capabilities: Vec::new(),
             ui: None,
         }
     }

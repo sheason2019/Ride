@@ -6,8 +6,11 @@ use ride_client::{
 use serde::Serialize;
 use serde_json::Value;
 use tauri::State;
+use tauri::ipc::{Channel, Response};
+use tokio::sync::watch;
 
 use crate::error::Failure;
+use crate::events::encode_frame;
 use crate::protocol::is_safe_segment;
 
 use super::HostState;
@@ -106,34 +109,6 @@ pub async fn dispatch_module_rpc(
         .map_err(Failure::from)
 }
 
-#[tauri::command]
-pub async fn ext_http(
-    state: State<'_, HostState>,
-    module: String,
-    method: String,
-    path: String,
-    query: HashMap<String, String>,
-    body: Option<Value>,
-) -> Result<ExtHttpReplyDto, Failure> {
-    let client = state.client()?;
-    let body_bytes = encode_body(body)?;
-    let query_pairs: Vec<(String, String)> = query.into_iter().collect();
-    let reply = client
-        .ext_http(&module, &method, &path, query_pairs, body_bytes)
-        .await?;
-
-    let mut headers = HashMap::new();
-    if !reply.content_type.is_empty() {
-        headers.insert("content-type".to_string(), reply.content_type.clone());
-    }
-
-    Ok(ExtHttpReplyDto {
-        status: reply.status,
-        headers,
-        body: decode_body(&reply.body),
-    })
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "Tauri command signature maps flat IPC arguments"
@@ -189,6 +164,71 @@ pub async fn module_rpc(
     .await
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri command signature maps flat IPC arguments"
+)]
+#[tauri::command]
+pub async fn module_stream_subscribe(
+    state: State<'_, HostState>,
+    caller_bundle: String,
+    caller_module: String,
+    target_bundle: String,
+    target_module: String,
+    channel: String,
+    filter: Option<Value>,
+    on_event: Channel<Response>,
+) -> Result<String, Failure> {
+    let client = state.client()?;
+    let caller = validate_module_address(&caller_bundle, &caller_module)?;
+    let target = validate_module_address(&target_bundle, &target_module)?;
+    let clean_channel = channel.trim();
+    if clean_channel.is_empty() {
+        return Err(Failure::invalid("stream channel cannot be empty"));
+    }
+    let ui_modules = collect_ui_modules(&client);
+    authorize_ui_call(&ui_modules, &caller, &target, "module_stream")?;
+
+    let mut sub = client
+        .subscribe_module_stream(&caller, &target, clean_channel, filter)
+        .await?;
+    let stream_id = sub.subscription_id().to_string();
+    let (stop_tx, mut stop_rx) = watch::channel(false);
+    state.insert_module_stream(stream_id.clone(), stop_tx);
+
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = stop_rx.changed() => {
+                    if *stop_rx.borrow() {
+                        break;
+                    }
+                }
+                maybe_ev = sub.recv() => {
+                    let Some(ev) = maybe_ev else {
+                        break;
+                    };
+                    let frame = serde_json::to_value(&ev).unwrap_or(Value::Null);
+                    if on_event.send(Response::new(encode_frame(&frame))).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        sub.unsubscribe().await;
+    });
+
+    Ok(stream_id)
+}
+
+#[tauri::command]
+pub async fn module_stream_unsubscribe(
+    state: State<'_, HostState>,
+    stream_id: String,
+) -> Result<bool, Failure> {
+    Ok(state.stop_module_stream(&stream_id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,8 +258,20 @@ mod tests {
     #[test]
     fn scoped_ipc_capability_checks_enforce_self_and_cross_module_rules() {
         let modules = vec![
-            ui_mod("notes", "notes-ui", &["ext_http:self", "rpc:self"]),
-            ui_mod("suite", "panel-ui", &["ext_http:notes/*", "rpc:notes/api"]),
+            ui_mod(
+                "notes",
+                "notes-ui",
+                &["ext_http:self", "rpc:self", "module_stream:self"],
+            ),
+            ui_mod(
+                "suite",
+                "panel-ui",
+                &[
+                    "ext_http:notes/*",
+                    "rpc:notes/api",
+                    "module_stream:notes/api",
+                ],
+            ),
         ];
         let notes_ui = ModuleAddress::new("notes", "notes-ui");
         let suite_ui = ModuleAddress::new("suite", "panel-ui");
@@ -227,6 +279,7 @@ mod tests {
 
         assert!(authorize_ui_call(&modules, &notes_ui, &notes_ui, "ext_http").is_ok());
         assert!(authorize_ui_call(&modules, &notes_ui, &notes_ui, "module_rpc").is_ok());
+        assert!(authorize_ui_call(&modules, &notes_ui, &notes_ui, "module_stream").is_ok());
 
         let denied = authorize_ui_call(&modules, &notes_ui, &notes_api, "ext_http").unwrap_err();
         assert_eq!(denied.status, Some(403));
@@ -235,8 +288,13 @@ mod tests {
             authorize_ui_call(&modules, &notes_ui, &suite_ui, "module_rpc").unwrap_err();
         assert_eq!(denied_rpc.status, Some(403));
 
+        let denied_stream =
+            authorize_ui_call(&modules, &notes_ui, &notes_api, "module_stream").unwrap_err();
+        assert_eq!(denied_stream.status, Some(403));
+
         assert!(authorize_ui_call(&modules, &suite_ui, &notes_api, "ext_http").is_ok());
         assert!(authorize_ui_call(&modules, &suite_ui, &notes_api, "module_rpc").is_ok());
+        assert!(authorize_ui_call(&modules, &suite_ui, &notes_api, "module_stream").is_ok());
         assert_eq!(
             authorize_ui_call(&modules, &suite_ui, &notes_ui, "module_rpc")
                 .unwrap_err()

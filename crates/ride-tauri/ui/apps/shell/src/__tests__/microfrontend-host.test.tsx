@@ -302,7 +302,7 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
         mode: 'esm',
         assets: 'ui/persona',
         entry: 'ui/persona/entry.js',
-        capabilities: ['context.read', 'ext_http:persona', 'ui.toast'],
+        capabilities: ['context.read', 'ext_http:self', 'ui.toast'],
         routes: [{ path: '/persona', title: 'Persona', placement: 'agent_action', icon: 'user' }],
         dev_url: null,
       },
@@ -374,7 +374,7 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     expect(toast).toHaveBeenCalledWith('Persona updated', 'success');
     expect(http).toHaveBeenCalledWith(
       expect.objectContaining({
-        module: 'persona',
+        module: 'ride-std-persona',
         method: 'PUT',
         path: '/agents/agent-1/self',
       }),

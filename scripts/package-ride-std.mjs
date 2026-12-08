@@ -4,6 +4,7 @@
  * Pure Node.js ESM using built-in modules only.
  */
 
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -12,7 +13,19 @@ import { deflateRawSync } from "node:zlib";
 
 const MODULE_UI_SOURCES = {
   "ride-std-persona": "crates/ride-std/ride-std-persona/ui",
+  "ride-std-chat": "crates/ride-std/ui/dist/chat",
+  "ride-std-workspace-ui": "crates/ride-std/ui/dist/workspace",
+  "ride-std-workspace": "crates/ride-std/ui/dist/models",
 };
+
+function buildModuleUis(root) {
+  const buildScript = path.join(root, "crates/ride-std/ui/build.mjs");
+  if (!fs.existsSync(buildScript)) return;
+  execFileSync(process.execPath, [buildScript], {
+    cwd: root,
+    stdio: "inherit",
+  });
+}
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -168,6 +181,7 @@ function readManifest(root) {
 function stageDir(root, targetDir) {
   const { manifestPath, manifest } = readManifest(root);
   fs.mkdirSync(targetDir, { recursive: true });
+  fs.rmSync(path.join(targetDir, "ui"), { recursive: true, force: true });
   fs.copyFileSync(manifestPath, path.join(targetDir, "bundle.json"));
   for (const { src, arcname } of collectUiFiles(root, manifest)) {
     const dest = path.join(targetDir, arcname);
@@ -251,6 +265,7 @@ function main() {
       root: { type: "string", default: "." },
       "wasm-dir": { type: "string", default: "target/wasm32-wasip2/release" },
       "stage-only": { type: "boolean", default: false },
+      "skip-ui-build": { type: "boolean", default: false },
       "dist-dir": { type: "string", default: "dist" },
       tag: { type: "string", default: "dev" },
       "git-sha": { type: "string", default: "00000000" },
@@ -263,12 +278,15 @@ function main() {
 
   if (values.help) {
     process.stdout.write(
-      "Usage: node scripts/package-ride-std.mjs [--root PATH] [--wasm-dir PATH] [--stage-only] [--dist-dir PATH] [--tag TAG] [--git-sha SHA] [--built-at ISO]\n",
+      "Usage: node scripts/package-ride-std.mjs [--root PATH] [--wasm-dir PATH] [--stage-only] [--skip-ui-build] [--dist-dir PATH] [--tag TAG] [--git-sha SHA] [--built-at ISO]\n",
     );
     return;
   }
 
   const root = path.resolve(values.root);
+  if (!values["skip-ui-build"]) {
+    buildModuleUis(root);
+  }
   const wasmDir = path.resolve(root, values["wasm-dir"]);
   if (values["stage-only"]) {
     stageDir(root, wasmDir);

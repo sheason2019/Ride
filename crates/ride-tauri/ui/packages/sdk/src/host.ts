@@ -13,12 +13,14 @@ import type {
   ExtHttpReply,
   HostEventFrame,
   MediaProxyInfo,
+  ModuleStreamEvent,
   PickedFileMeta,
   PlatformName,
   PrefsSnapshot,
   RideModuleContext,
   RideModuleSdk,
   RideThemeSnapshot,
+  SlotEntry,
   SyncedUiModule,
   SystemInsets,
 } from './types';
@@ -57,6 +59,7 @@ export function mediaAssetUrl(
   scope: string,
   handleOrUrl: string,
   platform: PlatformName = detectPlatform(),
+  proxyOverride?: MediaProxyInfo | null,
 ): string {
   if (
     handleOrUrl.startsWith('data:') ||
@@ -70,9 +73,10 @@ export function mediaAssetUrl(
   const cleanRel = handleOrUrl.startsWith('asset:')
     ? handleOrUrl.slice('asset:'.length).replace(/^\/+/, '')
     : handleOrUrl.replace(/^\/+/, '');
-  if (platform === 'linux' && activeMediaProxy) {
-    const base = activeMediaProxy.base_url.replace(/\/+$/, '');
-    return `${base}/${encodeURIComponent(scope)}/${cleanRel}?token=${encodeURIComponent(activeMediaProxy.token)}`;
+  const proxy = proxyOverride !== undefined ? proxyOverride : activeMediaProxy;
+  if (platform === 'linux' && proxy) {
+    const base = proxy.base_url.replace(/\/+$/, '');
+    return `${base}/${encodeURIComponent(scope)}/${cleanRel}?token=${encodeURIComponent(proxy.token)}`;
   }
   if (useHttpsCustomScheme(platform)) {
     return `https://ride-media.localhost/${encodeURIComponent(scope)}/${cleanRel}`;
@@ -116,7 +120,8 @@ export function resolveL2ModuleEntry(
   const rel = entryRelToAssets(mod.ui.assets, mod.ui.entry);
   if (mod.ui.mode === 'esm') {
     const iframeSrc = modAssetUrl(mod.bundle, mod.module, L2_ESM_WRAPPER_HTML, platform);
-    const entryUrl = isDev && mod.ui.dev_url ? mod.ui.dev_url : modAssetUrl(mod.bundle, mod.module, rel, platform);
+    const entryUrl =
+      isDev && mod.ui.dev_url ? mod.ui.dev_url : modAssetUrl(mod.bundle, mod.module, rel, platform);
     return {
       iframeSrc,
       entryRelPath: rel,
@@ -196,7 +201,7 @@ export const hostApi = {
   syncBundles: async (onProgress: (state: BundleSyncState) => void) => {
     const channel = new Channel<BundleSyncState>();
     channel.onmessage = onProgress;
-    return invoke<boolean>('sync_bundles', { onProgress: channel });
+    return invoke<BundleSyncState>('sync_bundles', { onProgress: channel });
   },
   bundlesList: () => invoke<BundleView[]>('bundles_list'),
   uiModulesList: () => invoke<SyncedUiModule[]>('ui_modules_list'),
@@ -258,6 +263,31 @@ export const hostApi = {
       channel: channel ?? null,
       request,
     }),
+  moduleStreamSubscribe: async <T = unknown>(
+    callerBundle: string,
+    callerModule: string,
+    targetBundle: string,
+    targetModule: string,
+    channelName: string,
+    onEvent: (event: ModuleStreamEvent<T>) => void,
+    filter?: unknown,
+  ): Promise<string> => {
+    const channel = new Channel<ArrayBuffer>();
+    channel.onmessage = (raw) => {
+      onEvent(decodeHostEventPayload<ModuleStreamEvent<T>>(raw));
+    };
+    return invoke<string>('module_stream_subscribe', {
+      callerBundle,
+      callerModule,
+      targetBundle,
+      targetModule,
+      channel: channelName,
+      filter: filter ?? null,
+      onEvent: channel,
+    });
+  },
+  moduleStreamUnsubscribe: (streamId: string) =>
+    invoke<boolean>('module_stream_unsubscribe', { streamId }),
 
   moduleStorageGet: (bundle: string, module: string, key: string) =>
     invoke<string | null>('module_storage_get', { bundle, module, key }),
@@ -268,16 +298,41 @@ export const hostApi = {
   moduleStorageKeys: (bundle: string, module: string) =>
     invoke<string[]>('module_storage_keys', { bundle, module }),
 
-  uploadMediaBytes: (scope: string, bytes: Uint8Array) =>
-    invoke<string>('upload_media_bytes', { scope, bytes: Array.from(bytes) }),
-  uploadMediaPath: (scope: string, path: string) =>
-    invoke<string>('upload_media_path', { scope, path }),
+  uploadMediaBytes: (scope: string, bytes: Uint8Array, bundle?: string, module?: string) =>
+    invoke<string>('upload_media_bytes', {
+      scope,
+      bytes: Array.from(bytes),
+      bundle: bundle ?? null,
+      module: module ?? null,
+    }),
+  uploadMediaPath: (scope: string, path: string, bundle?: string, module?: string) =>
+    invoke<string>('upload_media_path', {
+      scope,
+      path,
+      bundle: bundle ?? null,
+      module: module ?? null,
+    }),
   mediaStreamInfo: () => invoke<MediaProxyInfo | null>('media_stream_info'),
-  mediaSize: (scope: string, path: string) =>
-    invoke<[number, number] | null>('media_size', { scope, path }),
-  mediaPath: (scope: string, path: string) =>
-    invoke<string>('media_path', { scope, path }),
-  mediaOk: (path: string) => invoke<boolean>('media_ok', { path }),
+  mediaSize: (scope: string, path: string, bundle?: string, module?: string) =>
+    invoke<[number, number] | null>('media_size', {
+      scope,
+      path,
+      bundle: bundle ?? null,
+      module: module ?? null,
+    }),
+  mediaPath: (scope: string, path: string, bundle?: string, module?: string) =>
+    invoke<string>('media_path', {
+      scope,
+      path,
+      bundle: bundle ?? null,
+      module: module ?? null,
+    }),
+  mediaOk: (path: string, bundle?: string, module?: string) =>
+    invoke<boolean>('media_ok', {
+      path,
+      bundle: bundle ?? null,
+      module: module ?? null,
+    }),
 };
 
 export interface HostStorageAdapter {
@@ -285,6 +340,19 @@ export interface HostStorageAdapter {
   set: (bundle: string, module: string, key: string, value: string) => Promise<void>;
   remove: (bundle: string, module: string, key: string) => Promise<void>;
   keys: (bundle: string, module: string) => Promise<string[]>;
+}
+
+export interface HostSlotAdapter {
+  list: (slotId: string) => Promise<SlotEntry[]>;
+  open: (opts: {
+    slotId: string;
+    bundle?: string;
+    module?: string;
+    route?: string;
+    params?: Record<string, unknown>;
+    title?: string;
+  }) => Promise<void>;
+  close: (slotId?: string) => Promise<void>;
 }
 
 export function createHostModuleSdk(opts: {
@@ -310,7 +378,33 @@ export function createHostModuleSdk(opts: {
     request: unknown,
     channel?: string | null,
   ) => Promise<Res>;
+  moduleStreamSubscribe?: <T = unknown>(
+    callerBundle: string,
+    callerModule: string,
+    targetBundle: string,
+    targetModule: string,
+    channel: string,
+    onEvent: (event: ModuleStreamEvent<T>) => void,
+    filter?: unknown,
+  ) => Promise<string>;
+  moduleStreamUnsubscribe?: (streamId: string) => Promise<boolean>;
   storage?: HostStorageAdapter;
+  slots?: HostSlotAdapter;
+  media?: {
+    uploadPath?: (
+      scope: string,
+      path: string,
+      bundle?: string,
+      module?: string,
+    ) => Promise<string>;
+    size?: (
+      scope: string,
+      path: string,
+      bundle?: string,
+      module?: string,
+    ) => Promise<[number, number] | null>;
+    streamInfo?: () => Promise<MediaProxyInfo | null>;
+  };
   topicBroker?: TopicBroker;
   getContext: () => Promise<RideModuleContext>;
   subscribeContext: (cb: (ctx: RideModuleContext) => void) => () => void;
@@ -327,6 +421,7 @@ export function createHostModuleSdk(opts: {
   toast: (message: string, severity?: 'info' | 'success' | 'warning' | 'error') => void;
   openUrl?: (url: string) => Promise<void>;
   pickFiles?: (opts?: { multiple?: boolean; accept?: string[] }) => Promise<PickedFileMeta[]>;
+  previewImage?: (src: string, alt?: string) => Promise<void>;
   getSafeAreaInsets?: () => { top: number; right: number; bottom: number; left: number };
   platform: PlatformName;
   locale: string;
@@ -334,6 +429,8 @@ export function createHostModuleSdk(opts: {
   let subPath = '/';
   const doModuleExtHttp = opts.moduleExtHttp ?? hostApi.moduleExtHttp;
   const doModuleRpc = opts.moduleRpc ?? hostApi.moduleRpc;
+  const doStreamSubscribe = opts.moduleStreamSubscribe ?? hostApi.moduleStreamSubscribe;
+  const doStreamUnsubscribe = opts.moduleStreamUnsubscribe ?? hostApi.moduleStreamUnsubscribe;
   const storageAdapter: HostStorageAdapter = opts.storage ?? {
     get: hostApi.moduleStorageGet,
     set: hostApi.moduleStorageSet,
@@ -388,6 +485,77 @@ export function createHostModuleSdk(opts: {
           req.request,
           req.channel ?? null,
         );
+      },
+    },
+    stream: {
+      subscribe: <T = unknown>(
+        req: { bundle?: string; module?: string; channel: string; filter?: unknown },
+        cb: (event: ModuleStreamEvent<T>) => void,
+      ) => {
+        assertCapability('module:streamSubscribe', req);
+        const target = parseModuleTarget(req, caller);
+        const targetBundle = target.bundle ?? opts.bundleId;
+        const targetModule = target.module === 'self' ? opts.moduleId : target.module;
+        let disposed = false;
+        let streamId: string | null = null;
+        void doStreamSubscribe<T>(
+          opts.bundleId,
+          opts.moduleId,
+          targetBundle,
+          targetModule,
+          req.channel,
+          (ev) => {
+            if (!disposed) cb(ev);
+          },
+          req.filter,
+        )
+          .then((id) => {
+            if (disposed) {
+              void doStreamUnsubscribe(id).catch(() => {});
+            } else {
+              streamId = id;
+            }
+          })
+          .catch(() => {});
+        return () => {
+          disposed = true;
+          if (streamId) {
+            const id = streamId;
+            streamId = null;
+            void doStreamUnsubscribe(id).catch(() => {});
+          }
+        };
+      },
+    },
+    slots: {
+      list: async (slotId) => {
+        assertCapability('slots:list', { slotId });
+        return opts.slots ? opts.slots.list(slotId) : [];
+      },
+      open: async (slotOpts) => {
+        assertCapability('slots:open', slotOpts);
+        await opts.slots?.open(slotOpts);
+      },
+      close: async (slotId) => {
+        assertCapability('slots:close', { slotId });
+        await opts.slots?.close(slotId);
+      },
+    },
+    media: {
+      uploadPath: async (scope, path, target) => {
+        assertCapability('media:uploadPath', { scope, path, ...target });
+        const doUpload = opts.media?.uploadPath ?? hostApi.uploadMediaPath;
+        return doUpload(scope, path, target?.bundle, target?.module);
+      },
+      size: async (scope, path, target) => {
+        const doSize = opts.media?.size ?? hostApi.mediaSize;
+        return doSize(scope, path, target?.bundle, target?.module);
+      },
+      streamInfo: async () => {
+        if (opts.media?.streamInfo) {
+          return opts.media.streamInfo();
+        }
+        return isTauriEnvironment() ? hostApi.mediaStreamInfo() : activeMediaProxy;
       },
     },
     storage: {
@@ -487,6 +655,10 @@ export function createHostModuleSdk(opts: {
       pickFiles: async (pickOpts) => {
         assertCapability('ui:pickFiles', pickOpts);
         return opts.pickFiles ? opts.pickFiles(pickOpts) : [];
+      },
+      previewImage: async (src, alt) => {
+        assertCapability('ui:previewImage', { src, alt });
+        await opts.previewImage?.(src, alt);
       },
     },
     layout: {

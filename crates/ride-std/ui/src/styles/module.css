@@ -1,0 +1,158 @@
+@import "../../../../ride-tauri/ui/apps/shell/node_modules/tailwindcss/index.css";
+@import "../../../../ride-tauri/ui/apps/shell/node_modules/tw-animate-css/dist/tw-animate.css";
+@import "../../../../ride-tauri/ui/apps/shell/node_modules/shadcn/dist/tailwind.css";
+@import "../../../../ride-tauri/ui/packages/tokens/src/theme.css";
+@import "../../../../ride-tauri/ui/apps/shell/node_modules/streamdown/styles.css";
+@import "../../../../ride-tauri/ui/apps/shell/node_modules/katex/dist/katex.min.css";
+@import "../../../../ride-tauri/ui/packages/ui/src/styles/ui.css";
+@import "./markdown.css";
+
+@source "../../../../ride-tauri/ui/packages/ui/src";
+@source "../src";
+@source "../../../../ride-tauri/ui/apps/shell/node_modules/streamdown/dist/*.js";
+@source "../../../../ride-tauri/ui/apps/shell/node_modules/@streamdown/code/dist/*.js";
+@source "../../../../ride-tauri/ui/apps/shell/node_modules/@streamdown/math/dist/*.js";
+@source "../../../../ride-tauri/ui/apps/shell/node_modules/@streamdown/mermaid/dist/*.js";
+
+@utility glass-subtle {
+  background-color: var(--glass-subtle-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-subtle-border);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  backdrop-filter: blur(22px) saturate(150%);
+}
+
+@utility glass-surface {
+  background-color: var(--glass-surface-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-surface-border);
+  box-shadow: var(--glass-surface-shadow);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
+}
+
+@utility glass-elevated {
+  background-color: var(--glass-elevated-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-elevated-border);
+  box-shadow: var(--glass-elevated-shadow);
+  -webkit-backdrop-filter: blur(32px) saturate(180%);
+  backdrop-filter: blur(32px) saturate(180%);
+}
+
+@utility glass-pane-canvas {
+  background-color: var(--glass-pane-canvas-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-pane-canvas-border);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  backdrop-filter: blur(18px) saturate(145%);
+}
+
+@utility glass-pane-cobalt {
+  background-color: var(--glass-pane-cobalt-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-pane-cobalt-border);
+  -webkit-backdrop-filter: blur(24px) saturate(165%);
+  backdrop-filter: blur(24px) saturate(165%);
+}
+
+@utility glass-pane-vellum {
+  background-color: var(--glass-pane-vellum-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-pane-vellum-border);
+  box-shadow: var(--glass-pane-vellum-shadow);
+  -webkit-backdrop-filter: blur(22px) saturate(155%);
+  backdrop-filter: blur(22px) saturate(155%);
+}
+
+@utility glass-pane-card {
+  background-color: var(--glass-pane-card-bg);
+  background-clip: padding-box;
+  border: none;
+  box-shadow: var(--glass-pane-card-shadow);
+  -webkit-backdrop-filter: var(--glass-pane-card-backdrop, blur(28px) saturate(165%));
+  backdrop-filter: var(--glass-pane-card-backdrop, blur(28px) saturate(165%));
+}
+
+@utility glass-pane-amber {
+  background-color: var(--glass-pane-amber-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-pane-amber-border);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
+}
+
+@utility glass-pane-emerald {
+  background-color: var(--glass-pane-emerald-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-pane-emerald-border);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
+}
+
+@utility glass-pane-amethyst {
+  background-color: var(--glass-pane-amethyst-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-pane-amethyst-border);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
+}
+
+@utility glass-pane-rose {
+  background-color: var(--glass-pane-rose-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-pane-rose-border);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
+}
+
+@utility glass-pane-elevated {
+  background-color: var(--glass-elevated-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-elevated-border);
+  box-shadow: var(--glass-elevated-shadow);
+  -webkit-backdrop-filter: blur(32px) saturate(185%);
+  backdrop-filter: blur(32px) saturate(185%);
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    border-color: var(--border);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    background-color: transparent;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(120 130 155 / 0.28) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    border-radius: 9999px;
+    background-color: rgb(120 130 155 / 0.28);
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: rgb(120 130 155 / 0.48);
+  }
+}

@@ -1,4 +1,4 @@
-use ride_std_client_adapter::Client;
+use ride_client::Client;
 use tauri::State;
 
 use crate::error::Failure;

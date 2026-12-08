@@ -115,6 +115,8 @@ function createGuestSdk(port, data) {
   const themeListeners = new Set();
   const contextListeners = new Set();
   const topicListeners = new Map();
+  const streamListeners = new Map();
+  let nextStreamSeq = 1;
 
   applyTokens(currentTheme, data.nativeVibrancy ?? currentContext?.nativeVibrancy);
   if (document.documentElement) {
@@ -156,6 +158,9 @@ function createGuestSdk(port, data) {
       if (set) {
         for (const cb of set) cb(payload.value);
       }
+    } else if (payload.type === 'ride:stream') {
+      const cb = streamListeners.get(payload.streamId);
+      if (cb) cb(payload.event);
     }
   };
 
@@ -192,6 +197,29 @@ function createGuestSdk(port, data) {
     },
     rpc: {
       call: (opts) => call('module:rpc', opts),
+    },
+    stream: {
+      subscribe: (opts, cb) => {
+        const localId = `stream-${nextStreamSeq++}`;
+        streamListeners.set(localId, cb);
+        call('module:streamSubscribe', { ...opts, localId }).catch(() => {});
+        return () => {
+          streamListeners.delete(localId);
+          void call('module:streamUnsubscribe', { localId }).catch(() => {});
+        };
+      },
+    },
+    slots: {
+      list: (slotId) => call('slots:list', { slotId }),
+      open: (opts) => call('slots:open', opts),
+      close: (slotId) => call('slots:close', { slotId }),
+    },
+    media: {
+      uploadPath: (scope, path, target) =>
+        call('media:uploadPath', { scope, path, ...(target || {}) }),
+      size: (scope, path, target) =>
+        call('media:size', { scope, path, ...(target || {}) }),
+      streamInfo: () => call('media:streamInfo', {}),
     },
     storage: {
       get: (key) => call('storage:get', { key }),
@@ -256,6 +284,7 @@ function createGuestSdk(port, data) {
       copyText: (text) => call('ui:copyText', { text }),
       openUrl: (url) => call('ui:openUrl', { url }),
       pickFiles: (opts) => call('ui:pickFiles', opts),
+      previewImage: (src, alt) => call('ui:previewImage', { src, alt }),
     },
     layout: {
       getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),

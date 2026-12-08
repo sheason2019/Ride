@@ -15,9 +15,8 @@ import type { HostBridge } from '../../state/hostBridge';
 import { collectSortedModuleRoutes, resolveLocalizedTitle } from '../../state/moduleRoutes';
 import { ModuleMountView } from '../../microfrontends/ModuleMountView';
 import { BundlesTab } from './BundlesTab';
-import { ModelsTab } from './ModelsTab';
 
-export type SettingsTabId = 'general' | 'models' | 'bundles' | 'daemon' | `ext:${string}`;
+export type SettingsTabId = 'general' | 'bundles' | 'daemon' | `ext:${string}`;
 
 export interface SettingsScreenProps {
   bridge: HostBridge;
@@ -42,7 +41,6 @@ export interface SettingsScreenProps {
     routeParams?: Record<string, unknown>,
   ) => RideModuleSdk;
   moduleContext: RideModuleContext;
-  legacyBridgeActive?: boolean;
   requestedTab?: SettingsTabId;
 }
 
@@ -62,7 +60,6 @@ export function SettingsScreen({
   isCompact,
   createSdkForModule,
   moduleContext,
-  legacyBridgeActive = true,
   requestedTab,
 }: SettingsScreenProps) {
   const { t, i18n } = useTranslation();
@@ -74,12 +71,6 @@ export function SettingsScreen({
     }
   }, [requestedTab]);
 
-  useEffect(() => {
-    if (!legacyBridgeActive && activeTab === 'models') {
-      setActiveTab('general');
-    }
-  }, [legacyBridgeActive, activeTab]);
-
   const settingsTabs = useMemo(() => {
     const extTabs = collectSortedModuleRoutes(uiModules, 'settings_tab').map((r) => ({
       value: r.settingsTabKey as SettingsTabId,
@@ -90,16 +81,22 @@ export function SettingsScreen({
     return {
       options: [
         { value: 'general' as SettingsTabId, label: t('appearance') },
-        ...(legacyBridgeActive
-          ? [{ value: 'models' as SettingsTabId, label: t('models') }]
-          : []),
         { value: 'bundles' as SettingsTabId, label: t('bundlesTitle') },
         { value: 'daemon' as SettingsTabId, label: t('navDaemon') },
         ...extTabs.map((item) => ({ value: item.value, label: item.label })),
       ],
       extTabs,
     };
-  }, [t, i18n.language, uiModules, legacyBridgeActive]);
+  }, [t, i18n.language, uiModules]);
+
+  useEffect(() => {
+    if (
+      activeTab.startsWith('ext:') &&
+      !settingsTabs.extTabs.some((item) => item.value === activeTab)
+    ) {
+      setActiveTab('general');
+    }
+  }, [activeTab, settingsTabs.extTabs]);
 
   const activeExt = settingsTabs.extTabs.find((item) => item.value === activeTab);
 
@@ -162,8 +159,6 @@ export function SettingsScreen({
             </Card>
           </div>
         )}
-
-        {legacyBridgeActive && activeTab === 'models' && <ModelsTab bridge={bridge} />}
 
         {activeTab === 'bundles' && (
           <BundlesTab

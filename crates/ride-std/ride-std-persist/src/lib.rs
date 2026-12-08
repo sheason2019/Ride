@@ -166,8 +166,9 @@ async fn route(
             Ok(())
         }
         channels::CORE_EXT_STATE => {
-            let request: channels::ExtStateRequest =
+            let mut request: channels::ExtStateRequest =
                 serde_json::from_str(&frame).map_err(|err| err.to_string())?;
+            scope_ext_request(ctx, &mut request)?;
             let value_json = server::ext_state(request)
                 .await
                 .map_err(|err| err.message)?;
@@ -201,6 +202,49 @@ async fn route(
         }
         other => Err(format!("ride-std-persist does not listen on `{other}`")),
     }
+}
+
+fn scope_ext_namespace_parts(
+    bundle: Option<&str>,
+    module: Option<&str>,
+    namespace: &str,
+) -> Result<String, String> {
+    let bundle = bundle
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "ext_state requires host-stamped caller_bundle".to_string())?;
+    let module = module
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "ext_state requires host-stamped caller_module".to_string())?;
+    let trimmed = namespace.trim();
+    if trimmed.is_empty() {
+        return Err("ext_state namespace must not be empty".to_string());
+    }
+    Ok(format!("{bundle}/{module}::{trimmed}"))
+}
+
+fn scope_ext_request(
+    ctx: &crate::ride::kernel::ride_network_host::Context,
+    request: &mut channels::ExtStateRequest,
+) -> Result<(), String> {
+    let bundle = ctx
+        .get_value("caller_bundle")
+        .and_then(|bytes| String::from_utf8(bytes).ok());
+    let module = ctx
+        .get_value("caller_module")
+        .and_then(|bytes| String::from_utf8(bytes).ok());
+    match request {
+        channels::ExtStateRequest::Get(key) => {
+            key.namespace =
+                scope_ext_namespace_parts(bundle.as_deref(), module.as_deref(), &key.namespace)?;
+        }
+        channels::ExtStateRequest::Set(write) => {
+            write.namespace =
+                scope_ext_namespace_parts(bundle.as_deref(), module.as_deref(), &write.namespace)?;
+        }
+    }
+    Ok(())
 }
 
 fn response<T: serde::Serialize>(answer: &T) -> Vec<u8> {
@@ -237,3 +281,21 @@ async fn agent_events(peer: &str, frame: &str) {
 }
 
 export!(PersistComponent);
+
+#[cfg(test)]
+mod tests {
+    use super::scope_ext_namespace_parts;
+
+    #[test]
+    fn caller_identity_prefixes_and_isolates_ext_state_namespaces() {
+        let a = scope_ext_namespace_parts(Some("ride-std"), Some("ride-std-persona"), "persona")
+            .unwrap();
+        let b =
+            scope_ext_namespace_parts(Some("third-party"), Some("evil-mod"), "persona").unwrap();
+        assert_ne!(a, b);
+        assert!(a.starts_with("ride-std/ride-std-persona::"));
+        assert!(scope_ext_namespace_parts(None, Some("m"), "persona").is_err());
+        assert!(scope_ext_namespace_parts(Some("b"), Some(""), "persona").is_err());
+        assert!(scope_ext_namespace_parts(Some("b"), Some("m"), "  ").is_err());
+    }
+}

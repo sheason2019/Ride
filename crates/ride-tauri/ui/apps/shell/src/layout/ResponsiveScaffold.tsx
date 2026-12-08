@@ -11,7 +11,6 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
-  Plus,
   Puzzle,
   Search,
   Server,
@@ -22,9 +21,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
-  Button,
   IconButton,
-  ProgressRing,
   Sheet,
   SheetContent,
   SheetHeader,
@@ -35,13 +32,11 @@ import {
   cn,
 } from '@ride/ui';
 import type { SyncedUiModule } from '@ride/sdk';
-import type { AgentView } from '../state/legacyTypes';
 import type { ThemePreference } from '@ride/tokens';
 import { LocaleMenu, ThemeMenu } from '../components/PreferenceMenus';
 import type { LocalePreference } from '../i18n';
 import {
   collectSortedModuleRoutes,
-  isLegacyRideStdActive,
   resolveLocalizedTitle,
   type NavDestination,
 } from '../state/moduleRoutes';
@@ -101,13 +96,8 @@ export interface ResponsiveScaffoldProps {
   daemonLabel: string;
   daemonReady?: boolean;
   connectionReady?: boolean;
-  engineReady?: boolean;
-  legacyBridgeActive?: boolean;
   onOpenDaemonPage: () => void;
   uiModules?: SyncedUiModule[];
-  agents?: AgentView[];
-  selectedAgentId?: string | null;
-  onSelectAgent?: (agentId: string | null) => Promise<void>;
   onOpenCommandPalette?: () => void;
   children: ReactNode;
 }
@@ -125,13 +115,8 @@ export function ResponsiveScaffold({
   daemonLabel,
   daemonReady = true,
   connectionReady,
-  engineReady = true,
-  legacyBridgeActive,
   onOpenDaemonPage,
   uiModules = [],
-  agents = [],
-  selectedAgentId = null,
-  onSelectAgent,
   onOpenCommandPalette,
   children,
 }: ResponsiveScaffoldProps) {
@@ -141,7 +126,6 @@ export function ResponsiveScaffold({
   const railExpanded = canExpandRail && sidebarExpanded;
   const { isMacOverlay, isCustomChrome, windowState } = useDesktopWindowChrome();
   const isConnected = connectionReady ?? daemonReady;
-  const showLegacyBridge = legacyBridgeActive ?? isLegacyRideStdActive(engineReady, uiModules);
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
@@ -168,47 +152,9 @@ export function ResponsiveScaffold({
   );
 
   const navItems: Array<{ id: NavDestination; label: string; icon: ReactNode }> = [
-    ...(showLegacyBridge
-      ? [
-          {
-            id: 'chat' as NavDestination,
-            label: t('navChat'),
-            icon: <MessageSquare size={18} strokeWidth={1.75} />,
-          },
-          {
-            id: 'workspace' as NavDestination,
-            label: t('navWorkspace'),
-            icon: <LayoutGrid size={18} strokeWidth={1.75} />,
-          },
-        ]
-      : []),
     ...sidebarModuleRoutes,
     { id: 'settings', label: t('navSettings'), icon: <Settings size={18} strokeWidth={1.75} /> },
   ];
-
-  const orderedAgents = useMemo(() => {
-    const byId = new Map(agents.map((a) => [a.id, a]));
-    const childrenMap = new Map<string, AgentView[]>();
-    const roots: AgentView[] = [];
-    for (const a of agents) {
-      if (a.parent_id && byId.has(a.parent_id)) {
-        const list = childrenMap.get(a.parent_id) ?? [];
-        list.push(a);
-        childrenMap.set(a.parent_id, list);
-      } else {
-        roots.push(a);
-      }
-    }
-    const flat: Array<{ agent: AgentView; depth: number }> = [];
-    const walk = (node: AgentView, depth: number) => {
-      flat.push({ agent: node, depth });
-      for (const child of childrenMap.get(node.id) ?? []) {
-        walk(child, depth + 1);
-      }
-    };
-    for (const root of roots) walk(root, 0);
-    return flat;
-  }, [agents]);
 
   const ThemeIcon = theme === 'dark' ? Moon : theme === 'light' ? Sun : Monitor;
 
@@ -240,7 +186,6 @@ export function ResponsiveScaffold({
           >
             {isMacOverlay && !windowState.fullscreen && <MacTrafficLightSpacer />}
 
-            {/* Header */}
             <div
               data-testid="rail-header"
               className={cn(
@@ -280,69 +225,48 @@ export function ResponsiveScaffold({
               )}
             </div>
 
-            {/* Quick actions */}
-            {(showLegacyBridge || onOpenCommandPalette) && (
+            {onOpenCommandPalette && (
               <div className={cn('mt-2 flex flex-col gap-1.5 px-2.5 shrink-0', !railExpanded && 'items-center')}>
                 {railExpanded ? (
-                  <div className="flex items-center gap-1.5">
-                    {showLegacyBridge && (
-                      <Button
-                        variant="glass"
-                        size="sm"
-                        className="flex-1 justify-start rounded-xl px-3"
-                        onClick={() => {
-                          void onSelectAgent?.(null);
-                          onSelectNav('chat');
-                        }}
-                      >
-                        <Plus className="size-4 text-primary" />
-                        <span className="truncate">{t('newAgent')}</span>
-                      </Button>
-                    )}
-                    {onOpenCommandPalette && (
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <IconButton
-                              label={t('commandPaletteTitle')}
-                              variant="glass"
-                              onClick={onOpenCommandPalette}
-                              className={cn(
-                                'h-8 rounded-xl',
-                                showLegacyBridge ? 'size-8' : 'w-full px-3',
-                              )}
-                            >
-                              <Search size={15} />
-                            </IconButton>
-                          }
-                        />
-                        <TooltipContent side="right">⌘K</TooltipContent>
-                      </Tooltip>
-                    )}
-                  </div>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <IconButton
+                          label={t('commandPaletteTitle')}
+                          variant="glass"
+                          onClick={onOpenCommandPalette}
+                          className="h-8 w-full justify-between rounded-xl px-3"
+                        >
+                          <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                            <Search size={14} />
+                            <span>{t('commandPaletteTitle')}</span>
+                          </span>
+                          <span className="font-mono text-[11px] text-muted-foreground">⌘K</span>
+                        </IconButton>
+                      }
+                    />
+                    <TooltipContent side="right">⌘K</TooltipContent>
+                  </Tooltip>
                 ) : (
-                  onOpenCommandPalette && (
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <IconButton
-                            label={t('commandPaletteTitle')}
-                            variant="glass"
-                            onClick={onOpenCommandPalette}
-                            className="size-9 rounded-xl"
-                          >
-                            <Search size={16} />
-                          </IconButton>
-                        }
-                      />
-                      <TooltipContent side="right">⌘K</TooltipContent>
-                    </Tooltip>
-                  )
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <IconButton
+                          label={t('commandPaletteTitle')}
+                          variant="glass"
+                          onClick={onOpenCommandPalette}
+                          className="size-9 rounded-xl"
+                        >
+                          <Search size={16} />
+                        </IconButton>
+                      }
+                    />
+                    <TooltipContent side="right">⌘K</TooltipContent>
+                  </Tooltip>
                 )}
               </div>
             )}
 
-            {/* Primary navigation */}
             <nav className="mt-3 flex shrink-0 flex-col gap-1 px-2.5">
               {navItems.map((item) => {
                 const active = item.id === activeNav;
@@ -370,53 +294,8 @@ export function ResponsiveScaffold({
               })}
             </nav>
 
-            {/* Agent / Session Tree */}
-            {showLegacyBridge && railExpanded && orderedAgents.length > 0 && (
-              <div className="mt-4 flex min-h-0 flex-1 flex-col px-2.5">
-                <div className="px-2 pb-1.5 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-                  {t('agents')}
-                </div>
-                <div className="flex flex-1 flex-col gap-0.5 overflow-y-auto pr-0.5">
-                  {orderedAgents.map(({ agent, depth }) => {
-                    const isSelected = activeNav === 'chat' && agent.id === selectedAgentId;
-                    return (
-                      <button
-                        key={agent.id}
-                        type="button"
-                        onClick={() => {
-                          void onSelectAgent?.(agent.id).then(() => onSelectNav('chat'));
-                        }}
-                        style={{ paddingLeft: `${10 + depth * 14}px` }}
-                        className={cn(
-                          'flex h-8 w-full shrink-0 items-center gap-2 rounded-lg pr-2 text-left text-xs transition-colors outline-none cursor-pointer focus-visible:ring-[2px] focus-visible:ring-ring/40',
-                          isSelected
-                            ? 'bg-accent text-foreground font-medium'
-                            : 'text-muted-foreground hover:bg-accent/55 hover:text-foreground',
-                        )}
-                      >
-                        {agent.busy ? (
-                          <ProgressRing size={13} className="shrink-0" />
-                        ) : (
-                          <Bot
-                            size={13}
-                            className={cn(
-                              'shrink-0',
-                              agent.failed ? 'text-destructive' : 'opacity-70',
-                            )}
-                          />
-                        )}
-                        <span className="flex-1 truncate">{agent.name}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-            {(!showLegacyBridge || !railExpanded || orderedAgents.length === 0) && (
-              <div className="flex-1" />
-            )}
+            <div className="flex-1" />
 
-            {/* Bottom footer: Daemon (Tier-1 jump) + compact Theme/Locale menus */}
             <div className={cn('mt-2 flex shrink-0 flex-col gap-1.5 px-2.5', !railExpanded && 'items-center')}>
               <button
                 type="button"
@@ -564,43 +443,29 @@ export function ResponsiveScaffold({
                 <SheetHeader>
                   <SheetTitle>Ride</SheetTitle>
                 </SheetHeader>
-                {showLegacyBridge && (
-                  <Button
-                    variant="glass"
-                    size="sm"
-                    className="justify-start rounded-xl"
-                    onClick={() => {
-                      setMobileDrawerOpen(false);
-                      void onSelectAgent?.(null);
-                      onSelectNav('chat');
-                    }}
-                  >
-                    <Plus className="size-4 text-primary" />
-                    <span>{t('newAgent')}</span>
-                  </Button>
-                )}
                 <div className="flex flex-1 flex-col gap-1 overflow-y-auto">
-                  {showLegacyBridge &&
-                    orderedAgents.map(({ agent, depth }) => (
-                    <button
-                      key={agent.id}
-                      type="button"
-                      style={{ paddingLeft: `${10 + depth * 12}px` }}
-                      onClick={() => {
-                        setMobileDrawerOpen(false);
-                        void onSelectAgent?.(agent.id).then(() => onSelectNav('chat'));
-                      }}
-                      className={cn(
-                        'flex h-9 items-center gap-2 rounded-xl pr-2 text-left text-sm',
-                        agent.id === selectedAgentId
-                          ? 'bg-primary/14 font-medium text-primary'
-                          : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
-                      )}
-                    >
-                      <Bot size={14} className="shrink-0" />
-                      <span className="truncate">{agent.name}</span>
-                    </button>
-                  ))}
+                  {navItems.map((item) => {
+                    const active = item.id === activeNav;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setMobileDrawerOpen(false);
+                          onSelectNav(item.id);
+                        }}
+                        className={cn(
+                          'flex h-9 items-center gap-2.5 rounded-xl px-3 text-left text-sm',
+                          active
+                            ? 'bg-primary/14 font-medium text-primary'
+                            : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                        )}
+                      >
+                        {item.icon}
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
                 <div className="flex items-center justify-between border-t border-border pt-3">
                   <ThemeMenu theme={theme} onChangeTheme={onChangeTheme} />
