@@ -26,8 +26,14 @@ export function Dialog({
   children,
   dismissible = true,
 }: DialogProps) {
-  const handleOpenChange = (next: boolean) => {
-    if (!next && !dismissible) return;
+  const handleOpenChange: NonNullable<BaseDialog.Root.Props['onOpenChange']> = (
+    next,
+    eventDetails,
+  ) => {
+    if (!next && !dismissible) {
+      eventDetails.cancel();
+      return;
+    }
     onOpenChange?.(next);
   };
 
@@ -75,7 +81,7 @@ export function DialogOverlay({ className, ...props }: BaseDialog.Backdrop.Props
     <BaseDialog.Backdrop
       data-slot="dialog-overlay"
       className={cn(
-        'fixed inset-0 z-50 bg-black/32 backdrop-blur-xs transition-opacity duration-[180ms] ease-[var(--ease-out-quint)] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0 data-[ending-style]:duration-[120ms]',
+        'fixed inset-0 z-50 bg-black/32 backdrop-blur-xs transition-opacity duration-[180ms] ease-[var(--ease-out-quint)] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0 data-[ending-style]:duration-[130ms] motion-reduce:transition-none',
         className,
       )}
       {...props}
@@ -95,7 +101,7 @@ export function DialogContent({
       <BaseDialog.Popup
         data-slot="dialog-content"
         className={cn(
-          'glass-pane-elevated fixed top-1/2 left-1/2 z-50 grid w-full max-w-[min(560px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-2xl p-6 text-foreground outline-none max-h-[calc(100vh-3rem)] overflow-y-auto transition-[scale,opacity] duration-[200ms] ease-[var(--ease-out-quint)] data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[ending-style]:duration-[130ms]',
+          'glass-pane-elevated fixed top-1/2 left-1/2 z-50 grid w-full max-w-[min(560px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-2xl border-0 p-6 text-foreground outline-none max-h-[calc(100vh-3rem)] overflow-y-auto [transform:translate3d(0,0,0)_scale(1)] transition-[transform,opacity] duration-[200ms] ease-[var(--ease-out-quint)] data-[starting-style]:[transform:translate3d(0,8px,0)_scale(0.96)] data-[starting-style]:opacity-0 data-[ending-style]:[transform:translate3d(0,6px,0)_scale(0.96)] data-[ending-style]:opacity-0 data-[ending-style]:duration-[140ms] motion-reduce:transition-none motion-reduce:data-[starting-style]:[transform:none] motion-reduce:data-[ending-style]:[transform:none]',
           className,
         )}
         {...props}

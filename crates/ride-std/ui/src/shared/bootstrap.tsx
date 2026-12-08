@@ -9,7 +9,7 @@ import {
   type RideModuleContext,
   type RideModuleSdk,
 } from '@ride/sdk';
-import { ToastProvider, TooltipProvider } from '@ride/ui';
+import { RideMotionProvider, ToastProvider, TooltipProvider } from '@ride/ui';
 import en from '../i18n/en.json';
 import zh from '../i18n/zh.json';
 
@@ -55,9 +55,11 @@ export async function mountRideModule(
 
   createRoot(rootEl).render(
     <StrictMode>
-      <TooltipProvider>
-        <ToastProvider>{render(sdk, initialCtx)}</ToastProvider>
-      </TooltipProvider>
+      <RideMotionProvider>
+        <TooltipProvider>
+          <ToastProvider>{render(sdk, initialCtx)}</ToastProvider>
+        </TooltipProvider>
+      </RideMotionProvider>
     </StrictMode>,
   );
 }

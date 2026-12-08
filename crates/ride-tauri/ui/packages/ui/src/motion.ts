@@ -51,6 +51,43 @@ export const VIEW_SWITCH_TRANSITION = {
   } satisfies Transition,
 } as const;
 
+export const TOAST_MOTION = {
+  initial: { opacity: 0, y: -14, scale: 0.96 },
+  animate: {
+    opacity: 1,
+    y: 0,
+    scale: 1,
+    transition: {
+      duration: 0.22,
+      ease: EASE_OUT_QUINT,
+    } satisfies Transition,
+  },
+  exit: {
+    opacity: 0,
+    y: -10,
+    scale: 0.97,
+    transition: {
+      duration: 0.14,
+      ease: EASE_OUT_QUINT,
+    } satisfies Transition,
+  },
+  layout: {
+    duration: 0.2,
+    ease: EASE_OUT_QUINT,
+  } satisfies Transition,
+  reduced: {
+    initial: { opacity: 0 },
+    animate: {
+      opacity: 1,
+      transition: { duration: 0.08 } satisfies Transition,
+    },
+    exit: {
+      opacity: 0,
+      transition: { duration: 0.08 } satisfies Transition,
+    },
+  },
+} as const;
+
 export const rideMotion = {
   snap: SPRING_SNAP,
   selection: SPRING_SELECT,
@@ -59,4 +96,6 @@ export const rideMotion = {
   drillEnter: DRILL_DOWN_TRANSITION.enter,
   drillExit: DRILL_DOWN_TRANSITION.exit,
   stage: VIEW_SWITCH_TRANSITION.enter,
+  toastEnter: TOAST_MOTION.animate.transition,
+  toastExit: TOAST_MOTION.exit.transition,
 } as const;

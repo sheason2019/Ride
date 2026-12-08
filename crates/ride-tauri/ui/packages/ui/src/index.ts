@@ -6,9 +6,11 @@ export {
   SPRING_DISCLOSURE,
   SPRING_SELECT,
   SPRING_SNAP,
+  TOAST_MOTION,
   VIEW_SWITCH_TRANSITION,
   rideMotion,
 } from './motion';
+export { RideMotionProvider } from './components/MotionProvider';
 
 export {
   Button,
