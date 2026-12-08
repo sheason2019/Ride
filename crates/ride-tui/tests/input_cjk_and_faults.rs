@@ -28,6 +28,7 @@ async fn input_ime_capture_cjk_clipping_cursor_offset_and_overlay_clear() {
     let cache = TempDir::new().unwrap();
     let mut host = make_host(client, cache.path());
     host.sync_from_client();
+    host.enter_workspace();
 
     let module = synced_module(
         "cjk-bundle",
@@ -163,6 +164,7 @@ async fn sandbox_fault_isolation_and_hot_reload_recovery() {
     };
     let mut host = make_host_with_limits(client, cache.path(), limits);
     host.sync_from_client();
+    host.enter_workspace();
     let area = Rect::new(0, 0, 90, 24);
 
     let module = synced_module(

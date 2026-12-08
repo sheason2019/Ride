@@ -1,31 +1,47 @@
-//! Layer 1: Standalone full-screen Daemon & Bundle management screen.
+//! Layer 1: Centered two-step Daemon & Bundle management screen.
 //!
-//! Shown exclusively when `!connection_ready || daemon_page_open`. Completely
-//! bundle-agnostic: relies only on `ConnectionState` and `Client::bundles_*`.
+//! Page 1 (`List`): Daemon Manager list (Local Daemon + saved remote daemons).
+//! Page 2 (`Detail`): Selected Daemon status, auth, installed bundles, and Enter Workspace CTA.
+
+use std::collections::HashMap;
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Style;
-use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::layout::Rect;
 use ride_client::{BundleSyncState, ConnectionState};
-use ride_kernel::bundle::{BundleReport, BundleSource, BundleView, permission_name};
+use ride_kernel::DaemonEntry;
+use ride_kernel::bundle::{BundleReport, BundleView, permission_name};
 use ride_tui_widgets::editor::Editor;
-use ride_tui_widgets::text::truncate_to_display_width;
-use ride_tui_widgets::theme::{
-    BG, BORDER_FG, CODE_FG, ERROR_FG, MUTED_FG, RIDE_ORANGE, TOOL_WARN_FG,
-};
 
-use super::daemon_forms::{
-    Panel, PanelOutcome, handle_panel_key, paste_into_panel, render_bundle_list, render_panel,
-};
+use super::daemon_forms::{Panel, PanelOutcome, handle_panel_key, paste_into_panel};
+use super::daemon_views::render_daemon_screen;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaemonSubView {
+    List,
+    Detail,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedDaemon {
+    pub url: String,
+    pub has_token: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DaemonAction {
     None,
-    LeaveToWorkspace,
+    EnterWorkspace,
     Quit,
+    SelectDaemon {
+        url: String,
+        is_local: bool,
+    },
+    AddDaemon {
+        url: String,
+        secret: Option<String>,
+    },
+    ForgetDaemon(String),
     Connect {
         url: String,
         secret: Option<String>,
@@ -46,53 +62,124 @@ pub enum DaemonAction {
 
 #[derive(Debug)]
 pub struct DaemonScreen {
-    url: String,
-    conn_state: ConnectionState,
-    sync_state: BundleSyncState,
-    tui_module_count: usize,
-    bundles: Vec<BundleView>,
-    selected: usize,
-    panel: Option<Panel>,
-    busy: Option<String>,
-    notice: Option<(bool, String)>,
+    pub(super) sub_view: DaemonSubView,
+    pub(super) local_url: String,
+    pub(super) active_url: String,
+    pub(super) active_is_local: bool,
+    pub(super) saved_daemons: Vec<SavedDaemon>,
+    pub(super) list_cursor: usize,
+    pub(super) detail_is_local: bool,
+    pub(super) detail_url: String,
+    pub(super) detail_cursor: usize,
+    pub(super) conn_state: ConnectionState,
+    pub(super) sync_state: BundleSyncState,
+    pub(super) tui_module_count: usize,
+    pub(super) tui_counts_by_bundle: HashMap<String, usize>,
+    pub(super) bundles: Vec<BundleView>,
+    pub(super) panel: Option<Panel>,
+    pub(super) busy: Option<String>,
+    pub(super) notice: Option<(bool, String)>,
+    pub(super) home_path: String,
+    pub(super) log_path: String,
 }
 
 impl Default for DaemonScreen {
     fn default() -> Self {
+        let local_url = ride_kernel::local_url(ride_kernel::DEFAULT_PORT);
         Self {
-            url: ride_kernel::local_url(ride_kernel::DEFAULT_PORT),
+            sub_view: DaemonSubView::List,
+            local_url: local_url.clone(),
+            active_url: local_url.clone(),
+            active_is_local: true,
+            saved_daemons: Vec::new(),
+            list_cursor: 0,
+            detail_is_local: true,
+            detail_url: local_url,
+            detail_cursor: 0,
             conn_state: ConnectionState::Disconnected,
             sync_state: BundleSyncState::Connecting,
             tui_module_count: 0,
+            tui_counts_by_bundle: HashMap::new(),
             bundles: Vec::new(),
-            selected: 0,
             panel: None,
             busy: None,
             notice: None,
+            home_path: String::new(),
+            log_path: String::new(),
         }
     }
 }
 
 impl DaemonScreen {
+    pub fn sub_view(&self) -> DaemonSubView {
+        self.sub_view
+    }
+
+    pub fn open_detail(&mut self) {
+        self.sub_view = DaemonSubView::Detail;
+        self.detail_is_local = self.active_is_local;
+        self.detail_url = self.active_url.clone();
+        self.detail_cursor = 0;
+        self.panel = None;
+        self.busy = None;
+        self.notice = None;
+    }
+
+    pub fn set_paths(&mut self, home_path: impl Into<String>, log_path: impl Into<String>) {
+        self.home_path = home_path.into();
+        self.log_path = log_path.into();
+    }
+
     pub fn set_connection(
         &mut self,
         url: impl Into<String>,
+        is_local: bool,
         conn_state: ConnectionState,
         sync_state: BundleSyncState,
         tui_module_count: usize,
+        tui_counts_by_bundle: HashMap<String, usize>,
     ) {
-        self.url = url.into();
+        let url = url.into();
+        if is_local {
+            self.local_url = url.clone();
+        }
+        self.active_url = url;
+        self.active_is_local = is_local;
+        if self.detail_is_local && is_local {
+            self.detail_url = self.active_url.clone();
+        }
         self.conn_state = conn_state;
         self.sync_state = sync_state;
         self.tui_module_count = tui_module_count;
+        self.tui_counts_by_bundle = tui_counts_by_bundle;
+    }
+
+    pub fn set_saved_daemons(&mut self, entries: Vec<DaemonEntry>) {
+        self.saved_daemons = entries
+            .into_iter()
+            .filter(|e| e.url != self.local_url)
+            .map(|e| SavedDaemon {
+                has_token: !e.token.trim().is_empty(),
+                url: e.url,
+            })
+            .collect();
+        let max_idx = self.saved_daemons.len() + 1;
+        if self.list_cursor > max_idx {
+            self.list_cursor = max_idx;
+        }
     }
 
     pub fn set_bundles(&mut self, bundles: Vec<BundleView>) {
         self.bundles = bundles;
-        let max_idx = self.bundles.len();
-        if self.selected > max_idx {
-            self.selected = max_idx;
+        let max_idx = self.bundles.len() + 1;
+        if self.detail_cursor > max_idx {
+            self.detail_cursor = max_idx;
         }
+    }
+
+    pub fn detail_matches_active(&self) -> bool {
+        (self.detail_is_local && self.active_is_local)
+            || (!self.detail_is_local && self.detail_url == self.active_url)
     }
 
     pub fn begin_busy(&mut self, label: impl Into<String>) {
@@ -113,6 +200,9 @@ impl DaemonScreen {
 
     pub fn prompt_secret(&mut self, url: String, error: Option<String>) {
         self.busy = None;
+        self.sub_view = DaemonSubView::Detail;
+        self.detail_is_local = false;
+        self.detail_url = url.clone();
         self.panel = Some(Panel::AuthSecret {
             url,
             secret: String::new(),
@@ -123,7 +213,7 @@ impl DaemonScreen {
     pub fn apply_report(&mut self, report: BundleReport) {
         self.busy = None;
         if let Some(pos) = self.bundles.iter().position(|b| b.name == report.name) {
-            self.selected = pos;
+            self.detail_cursor = pos + 1;
         }
         if !report.pending.is_empty() {
             let names: Vec<&str> = report.pending.iter().map(|p| permission_name(*p)).collect();
@@ -163,326 +253,150 @@ impl DaemonScreen {
 
     pub fn handle_key(&mut self, key: KeyEvent, connection_ready: bool) -> DaemonAction {
         if let Some(panel) = &mut self.panel {
-            match handle_panel_key(panel, key) {
-                PanelOutcome::Stay => return DaemonAction::None,
-                PanelOutcome::Close => {
-                    self.panel = None;
-                    return DaemonAction::None;
-                }
-                PanelOutcome::Connect { url, secret } => {
-                    self.panel = None;
-                    self.begin_busy(format!("connecting to {url}…"));
-                    return DaemonAction::Connect { url, secret };
-                }
-                PanelOutcome::Install(spec) => {
-                    self.panel = None;
-                    self.begin_busy(format!("installing {spec}…"));
-                    return DaemonAction::Install(spec);
-                }
-                PanelOutcome::Approve { bundle, perms } => {
-                    self.panel = None;
-                    self.begin_busy(format!("approving {bundle}…"));
-                    return DaemonAction::Enable {
-                        bundle,
-                        approve: perms,
-                    };
-                }
-                PanelOutcome::Disable(bundle) => {
-                    self.panel = None;
-                    self.begin_busy(format!("disabling {bundle}…"));
-                    return DaemonAction::Disable(bundle);
-                }
-                PanelOutcome::Remove { bundle, purge } => {
-                    self.panel = None;
-                    self.begin_busy(format!("removing {bundle}…"));
-                    return DaemonAction::Remove { bundle, purge };
-                }
-            }
+            let outcome = handle_panel_key(panel, key);
+            return self.handle_panel_outcome(outcome);
         }
 
         if self.busy.is_some() {
-            return if key.code == KeyCode::Esc && connection_ready {
-                DaemonAction::LeaveToWorkspace
-            } else {
-                DaemonAction::None
-            };
+            if self.sub_view == DaemonSubView::Detail
+                && matches!(key.code, KeyCode::Esc | KeyCode::Backspace)
+            {
+                self.sub_view = DaemonSubView::List;
+                self.busy = None;
+                self.notice = None;
+            }
+            return DaemonAction::None;
         }
 
-        self.handle_list_key(key, connection_ready)
+        match self.sub_view {
+            DaemonSubView::List => self.handle_list_key(key),
+            DaemonSubView::Detail => self.handle_detail_key(key, connection_ready),
+        }
     }
 
-    fn handle_list_key(&mut self, key: KeyEvent, connection_ready: bool) -> DaemonAction {
-        let total = self.bundles.len() + 1;
+    fn handle_panel_outcome(&mut self, outcome: PanelOutcome) -> DaemonAction {
+        match outcome {
+            PanelOutcome::Stay => DaemonAction::None,
+            PanelOutcome::Close => {
+                self.panel = None;
+                DaemonAction::None
+            }
+            PanelOutcome::AddDaemon { url, secret } => {
+                self.panel = None;
+                self.sub_view = DaemonSubView::Detail;
+                self.detail_is_local = false;
+                self.detail_url = url.clone();
+                self.detail_cursor = 0;
+                self.begin_busy(format!("connecting to {url}…"));
+                DaemonAction::AddDaemon { url, secret }
+            }
+            PanelOutcome::Connect { url, secret } => {
+                self.panel = None;
+                self.detail_is_local = url == self.local_url;
+                self.detail_url = url.clone();
+                self.begin_busy(format!("connecting to {url}…"));
+                DaemonAction::Connect { url, secret }
+            }
+            PanelOutcome::Install(spec) => {
+                self.panel = None;
+                self.begin_busy(format!("installing {spec}…"));
+                DaemonAction::Install(spec)
+            }
+            PanelOutcome::Approve { bundle, perms } => {
+                self.panel = None;
+                self.begin_busy(format!("approving {bundle}…"));
+                DaemonAction::Enable {
+                    bundle,
+                    approve: perms,
+                }
+            }
+            PanelOutcome::Disable(bundle) => {
+                self.panel = None;
+                self.begin_busy(format!("disabling {bundle}…"));
+                DaemonAction::Disable(bundle)
+            }
+            PanelOutcome::Remove { bundle, purge } => {
+                self.panel = None;
+                self.begin_busy(format!("removing {bundle}…"));
+                DaemonAction::Remove { bundle, purge }
+            }
+        }
+    }
+
+    fn handle_list_key(&mut self, key: KeyEvent) -> DaemonAction {
+        let total = self.saved_daemons.len() + 2; // Local + saved + "+ Add remote daemon…"
         match key.code {
-            KeyCode::Esc if connection_ready => DaemonAction::LeaveToWorkspace,
             KeyCode::Char('q' | 'Q') => DaemonAction::Quit,
-            KeyCode::Up => {
-                self.selected = if self.selected == 0 {
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.list_cursor = if self.list_cursor == 0 {
                     total - 1
                 } else {
-                    self.selected - 1
+                    self.list_cursor - 1
                 };
                 DaemonAction::None
             }
-            KeyCode::Down => {
-                self.selected = (self.selected + 1) % total;
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.list_cursor = (self.list_cursor + 1) % total;
                 DaemonAction::None
             }
-            KeyCode::Char('c' | 'C') => {
-                let mut editor = Editor::new();
-                editor.set_text(self.url.clone());
-                self.panel = Some(Panel::ConnectUrl {
-                    editor,
-                    error: None,
+            KeyCode::Char('a' | 'A' | 'n' | 'N') => {
+                self.open_add_daemon_panel();
+                DaemonAction::None
+            }
+            KeyCode::Char('s' | 'S') => {
+                self.panel = Some(Panel::Settings {
+                    home: self.home_path.clone(),
+                    log_path: self.log_path.clone(),
+                    default_port: ride_kernel::DEFAULT_PORT,
                 });
                 DaemonAction::None
             }
-            KeyCode::Char('t' | 'T') => {
-                self.panel = Some(Panel::AuthSecret {
-                    url: self.url.clone(),
-                    secret: String::new(),
-                    error: None,
-                });
-                DaemonAction::None
-            }
-            KeyCode::Char('r' | 'R') => {
-                if connection_ready {
-                    self.begin_busy("refreshing bundles…");
-                    DaemonAction::RefreshBundles
+            KeyCode::Char('d' | 'D' | 'x' | 'X') => {
+                if self.list_cursor == 0 {
+                    self.notice = Some((false, "local daemon cannot be removed".to_string()));
+                    DaemonAction::None
+                } else if let Some(saved) = self.saved_daemons.get(self.list_cursor - 1) {
+                    let url = saved.url.clone();
+                    self.notice = Some((false, format!("removed {url}")));
+                    DaemonAction::ForgetDaemon(url)
                 } else {
-                    self.begin_busy(format!("reconnecting to {}…", self.url));
-                    DaemonAction::Connect {
-                        url: self.url.clone(),
-                        secret: None,
-                    }
+                    DaemonAction::None
                 }
             }
-            KeyCode::Char('i' | 'I') => {
-                self.panel = Some(Panel::Install {
-                    editor: Editor::new(),
-                    error: None,
-                });
-                DaemonAction::None
+            KeyCode::Enter => {
+                if self.list_cursor == total - 1 {
+                    self.open_add_daemon_panel();
+                    return DaemonAction::None;
+                }
+                let is_local = self.list_cursor == 0;
+                let url = if is_local {
+                    self.local_url.clone()
+                } else if let Some(saved) = self.saved_daemons.get(self.list_cursor - 1) {
+                    saved.url.clone()
+                } else {
+                    return DaemonAction::None;
+                };
+                self.sub_view = DaemonSubView::Detail;
+                self.detail_is_local = is_local;
+                self.detail_url = url.clone();
+                self.detail_cursor = 0;
+                self.notice = None;
+                DaemonAction::SelectDaemon { url, is_local }
             }
-            KeyCode::Enter | KeyCode::Char(' ') => self.activate_selected(),
-            KeyCode::Char('a' | 'A') => self.open_approve(),
-            KeyCode::Char('u' | 'U') => self.start_upgrade(),
-            KeyCode::Char('d' | 'D') => self.open_remove(),
             _ => DaemonAction::None,
         }
     }
 
-    fn activate_selected(&mut self) -> DaemonAction {
-        let Some(view) = self.bundles.get(self.selected).cloned() else {
-            self.panel = Some(Panel::Install {
-                editor: Editor::new(),
-                error: None,
-            });
-            return DaemonAction::None;
-        };
-        if !view.pending.is_empty() {
-            return self.open_approve();
-        }
-        if view.enabled {
-            if view.essential {
-                self.panel = Some(Panel::ConfirmDisable {
-                    bundle: view.name,
-                    confirm: false,
-                });
-                DaemonAction::None
-            } else {
-                self.begin_busy(format!("disabling {}…", view.name));
-                DaemonAction::Disable(view.name)
-            }
-        } else {
-            self.begin_busy(format!("enabling {}…", view.name));
-            DaemonAction::Enable {
-                bundle: view.name,
-                approve: Vec::new(),
-            }
-        }
-    }
-
-    fn open_approve(&mut self) -> DaemonAction {
-        let Some(view) = self.bundles.get(self.selected).cloned() else {
-            return DaemonAction::None;
-        };
-        if view.pending.is_empty() {
-            self.notice = Some((false, format!("{} has no pending permissions", view.name)));
-            return DaemonAction::None;
-        }
-        self.panel = Some(Panel::Approve {
-            bundle: view.name,
-            version: view.version,
-            checked: vec![true; view.pending.len()],
-            pending: view.pending,
-            cursor: 0,
+    fn open_add_daemon_panel(&mut self) {
+        self.panel = Some(Panel::AddDaemon {
+            url_editor: Editor::new(),
+            secret: String::new(),
+            focus_secret: false,
             error: None,
         });
-        DaemonAction::None
-    }
-
-    fn start_upgrade(&mut self) -> DaemonAction {
-        let Some(view) = self.bundles.get(self.selected) else {
-            return DaemonAction::None;
-        };
-        if matches!(view.source, BundleSource::Remote { .. }) {
-            let name = view.name.clone();
-            self.begin_busy(format!("upgrading {name}…"));
-            DaemonAction::Upgrade(name)
-        } else {
-            self.notice = Some((
-                false,
-                format!(
-                    "{} was installed locally; no remote source to upgrade",
-                    view.name
-                ),
-            ));
-            DaemonAction::None
-        }
-    }
-
-    fn open_remove(&mut self) -> DaemonAction {
-        let Some(view) = self.bundles.get(self.selected) else {
-            return DaemonAction::None;
-        };
-        self.panel = Some(Panel::ConfirmRemove {
-            bundle: view.name.clone(),
-            essential: view.essential,
-            choice: 0,
-        });
-        DaemonAction::None
     }
 
     pub fn render(&self, frame: &mut Frame, area: Rect) {
-        let w = area.width.max(1) as usize;
-        let panel_lines = self
-            .panel
-            .as_ref()
-            .map(|p| render_panel(p, w))
-            .unwrap_or_default();
-        let notice_h = u16::from(self.notice.is_some() || self.busy.is_some());
-        let panel_h = panel_lines.len() as u16;
-        let header_h = 3u16.min(area.height);
-        let footer_h = 1u16.min(area.height.saturating_sub(header_h));
-
-        let [head_rect, list_rect, notice_rect, panel_rect, foot_rect] = Layout::vertical([
-            Constraint::Length(header_h),
-            Constraint::Fill(1),
-            Constraint::Length(notice_h),
-            Constraint::Length(panel_h),
-            Constraint::Length(footer_h),
-        ])
-        .areas(area);
-
-        self.render_header(frame, head_rect);
-        render_bundle_list(&self.bundles, self.selected, frame, list_rect);
-        self.render_notice(frame, notice_rect);
-        if panel_h > 0 {
-            frame.render_widget(
-                Paragraph::new(panel_lines).style(Style::new().bg(BG)),
-                panel_rect,
-            );
-        }
-        self.render_footer(frame, foot_rect);
-    }
-
-    fn render_header(&self, frame: &mut Frame, area: Rect) {
-        let w = area.width.max(1) as usize;
-        let (badge, color) = match &self.conn_state {
-            ConnectionState::Connected { module_count, .. } => (
-                format!(
-                    "● CONNECTED ({module_count} mods, {} TUI)",
-                    self.tui_module_count
-                ),
-                CODE_FG,
-            ),
-            ConnectionState::Syncing => ("◐ SYNCING".to_string(), RIDE_ORANGE),
-            ConnectionState::Connecting => ("○ CONNECTING".to_string(), TOOL_WARN_FG),
-            ConnectionState::Disconnected => ("○ DISCONNECTED".to_string(), MUTED_FG),
-            ConnectionState::Error { message } => (format!("! ERROR: {message}"), ERROR_FG),
-        };
-        let sync_label = match &self.sync_state {
-            BundleSyncState::Downloading {
-                completed,
-                total,
-                current,
-                ..
-            } => {
-                format!("downloading {completed}/{total}: {current}")
-            }
-            BundleSyncState::Mounting {
-                completed,
-                total,
-                current,
-            } => {
-                format!("mounting {completed}/{total}: {current}")
-            }
-            BundleSyncState::FetchingManifest => "fetching bundle manifest…".to_string(),
-            BundleSyncState::Error { message } => message.clone(),
-            _ => String::new(),
-        };
-        let lines = vec![
-            Line::from(vec![
-                Span::styled(
-                    " Ride Daemon & Bundle Manager ",
-                    Style::new().fg(RIDE_ORANGE).bold(),
-                ),
-                Span::styled(
-                    truncate_to_display_width(&format!("│ {}", self.url), w.saturating_sub(30)),
-                    Style::new().fg(MUTED_FG),
-                ),
-            ]),
-            Line::from(Span::styled(
-                truncate_to_display_width(&format!(" {badge}  {sync_label}"), w),
-                Style::new().fg(color),
-            )),
-            Line::from(Span::styled("─".repeat(w), Style::new().fg(BORDER_FG))),
-        ];
-        frame.render_widget(Paragraph::new(lines).style(Style::new().bg(BG)), area);
-    }
-
-    fn render_notice(&self, frame: &mut Frame, area: Rect) {
-        if area.height == 0 {
-            return;
-        }
-        let w = area.width.max(1) as usize;
-        let (msg, color) = if let Some(label) = &self.busy {
-            (format!(" … {label}"), RIDE_ORANGE)
-        } else if let Some((is_err, text)) = &self.notice {
-            (format!(" {text}"), if *is_err { ERROR_FG } else { CODE_FG })
-        } else {
-            return;
-        };
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                truncate_to_display_width(&msg, w),
-                Style::new().fg(color).bg(BG),
-            ))),
-            area,
-        );
-    }
-
-    fn render_footer(&self, frame: &mut Frame, area: Rect) {
-        if area.height == 0 {
-            return;
-        }
-        let w = area.width.max(1) as usize;
-        let back = if self.conn_state.is_ready() {
-            "Esc workspace · "
-        } else {
-            ""
-        };
-        let hint = format!(
-            " {back}c url · t auth · r refresh · i install · Enter toggle · a approve · u upgrade · d remove · q quit"
-        );
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                truncate_to_display_width(&hint, w),
-                Style::new().fg(MUTED_FG).bg(BG),
-            )))
-            .style(Style::new().bg(BG)),
-            area,
-        );
+        render_daemon_screen(self, frame, area);
     }
 }

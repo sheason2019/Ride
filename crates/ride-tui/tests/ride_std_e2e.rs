@@ -354,6 +354,20 @@ async fn bench_200x50_incremental_frames(host: &mut TuiAppHost) {
     );
 }
 
+async fn enter_workspace_via_layer1(host: &mut TuiAppHost, w: u16, h: u16, expected_detail: &str) {
+    let area = Rect::new(0, 0, w, h);
+    let list =
+        wait_for_screen_contains(host, w, h, "Ride · Daemon Manager", Duration::from_secs(5)).await;
+    assert!(list.contains("Local Daemon"), "{list}");
+    host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
+        .await;
+    let detail =
+        wait_for_screen_contains(host, w, h, expected_detail, Duration::from_secs(5)).await;
+    assert!(detail.contains("Enter Workspace"), "{detail}");
+    host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
+        .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_daemon_ride_std_e2e_flows_and_latency() {
     let bundle_dir = staged_bundle_dir();
@@ -390,6 +404,7 @@ async fn real_daemon_ride_std_e2e_flows_and_latency() {
 
     let mut host = make_host(client.clone(), cache.path());
     let area = Rect::new(0, 0, 120, 36);
+    enter_workspace_via_layer1(&mut host, 120, 36, "(4 TUI views)").await;
     verify_chat_and_workspace(&mut host, area).await;
     verify_models_and_persona_modals(&mut host, area).await;
     bench_200x50_incremental_frames(&mut host).await;
@@ -440,6 +455,7 @@ async fn disabling_ride_std_falls_back_to_empty_workspace_screen() {
     .await;
 
     let mut host = make_host(client.clone(), cache.path());
+    enter_workspace_via_layer1(&mut host, 100, 30, "ride-std").await;
     let chat =
         wait_for_screen_contains(&mut host, 100, 30, "[F2 Agents]", Duration::from_secs(10)).await;
     assert!(chat.contains("[F4 Persona]"), "{chat}");
@@ -465,6 +481,10 @@ async fn disabling_ride_std_falls_back_to_empty_workspace_screen() {
     assert!(
         empty.contains("No TUI modules are enabled in this workspace"),
         "{empty}"
+    );
+    assert!(
+        empty.contains("Enter / Esc / Ctrl+D Back to Daemon Detail · q Quit"),
+        "expected EmptyWorkspaceScreen footer:\n{empty}"
     );
 
     drop(daemon);

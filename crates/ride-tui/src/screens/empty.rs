@@ -5,7 +5,7 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ride_tui_widgets::text::truncate_to_display_width;
 use ride_tui_widgets::theme::{BG, BORDER_FG, MUTED_FG, RIDE_ORANGE, TEXT_FG};
 
@@ -22,7 +22,9 @@ pub struct EmptyWorkspaceScreen;
 impl EmptyWorkspaceScreen {
     pub fn handle_key(&self, key: KeyEvent) -> EmptyAction {
         match key.code {
-            KeyCode::Enter | KeyCode::Char('b' | 'B' | 'd' | 'D') => EmptyAction::OpenDaemonScreen,
+            KeyCode::Enter | KeyCode::Esc | KeyCode::Char('b' | 'B' | 'd' | 'D') => {
+                EmptyAction::OpenDaemonScreen
+            }
             KeyCode::Char('q' | 'Q') => EmptyAction::Quit,
             _ => EmptyAction::None,
         }
@@ -30,11 +32,13 @@ impl EmptyWorkspaceScreen {
 
     pub fn render(&self, frame: &mut Frame, area: Rect, url: &str, module_count: usize) {
         frame.render_widget(Clear, area);
+        frame.render_widget(Block::default().style(Style::new().bg(BG)), area);
+
         let footer_h = u16::from(area.height > 1);
         let [body_area, foot_area] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(footer_h)]).areas(area);
 
-        let card_w = body_area.width.saturating_sub(4).min(64);
+        let card_w = body_area.width.saturating_sub(4).min(68);
         let card_h = body_area.height.saturating_sub(2).min(9);
         let [_, vmid, _] = Layout::vertical([
             Constraint::Fill(1),
@@ -61,8 +65,11 @@ impl EmptyWorkspaceScreen {
             )),
             Line::from(""),
             Line::from(vec![
-                Span::styled("[Ctrl+D / Enter]", Style::new().fg(RIDE_ORANGE).bold()),
-                Span::styled(" Open Daemon & Bundle Manager   ", Style::new().fg(TEXT_FG)),
+                Span::styled(
+                    "[Enter / Esc / Ctrl+D]",
+                    Style::new().fg(RIDE_ORANGE).bold(),
+                ),
+                Span::styled(" Back to Daemon Detail   ", Style::new().fg(TEXT_FG)),
                 Span::styled("[q]", Style::new().fg(MUTED_FG)),
                 Span::styled(" Quit", Style::new().fg(MUTED_FG)),
             ]),
@@ -70,8 +77,9 @@ impl EmptyWorkspaceScreen {
         let block = Block::default()
             .title(" Ride Workspace (0 TUI views) ")
             .borders(Borders::ALL)
-            .border_style(Style::new().fg(BORDER_FG))
-            .style(Style::new().bg(BG));
+            .border_type(BorderType::Rounded)
+            .border_style(Style::new().fg(BORDER_FG).bg(BG))
+            .style(Style::new().bg(BG).fg(TEXT_FG));
         frame.render_widget(
             Paragraph::new(lines)
                 .block(block)
@@ -81,7 +89,7 @@ impl EmptyWorkspaceScreen {
 
         if foot_area.height > 0 {
             let w = foot_area.width.max(1) as usize;
-            let hint = " Ctrl+D / Enter Daemon & Bundles · q Quit";
+            let hint = " Enter / Esc / Ctrl+D Back to Daemon Detail · q Quit";
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
                     truncate_to_display_width(hint, w),
@@ -117,7 +125,8 @@ mod tests {
         let backend = TestBackend::new(100, 24);
         let mut terminal = Terminal::new(backend).unwrap();
 
-        let daemon = DaemonScreen::default();
+        let mut daemon = DaemonScreen::default();
+        daemon.open_detail();
         terminal
             .draw(|frame| daemon.render(frame, frame.area()))
             .unwrap();
@@ -134,11 +143,14 @@ mod tests {
             "missing empty workspace body:\n{text}"
         );
         assert!(
-            last_line.contains("Ctrl+D / Enter Daemon & Bundles · q Quit"),
+            last_line.contains("Enter / Esc / Ctrl+D Back to Daemon Detail · q Quit"),
             "expected EmptyWorkspaceScreen footer on bottom row, got:\n{last_line}"
         );
         assert!(
-            !text.contains("c url") && !text.contains("t auth") && !text.contains("r refresh"),
+            !text.contains("c/Enter workspace")
+                && !text.contains("i install")
+                && !text.contains("a add")
+                && !text.contains("t auth"),
             "DaemonScreen footer leaked into EmptyWorkspaceScreen:\n{text}"
         );
     }

@@ -10,7 +10,6 @@ use crate::host::RidePaths;
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::engine::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use chrono::Utc;
 use ed25519_dalek::pkcs8::{DecodePrivateKey, EncodePrivateKey};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use hmac::{Hmac, KeyInit, Mac};
@@ -562,61 +561,9 @@ fn same_origin(headers: &[(String, String)]) -> bool {
     authority.trim_end_matches('/') == host
 }
 
-/// The most daemons the history keeps, as the GUI's own history does.
-const HISTORY: usize = 10;
-
-/// Where the history lives, beside the daemon's config in its home.
-const FILE: &str = "gui-daemons";
-
-/// One daemon a client has signed into.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct DaemonEntry {
-    url: String,
-    #[serde(default)]
-    token: String,
-    #[serde(default)]
-    last_used: String,
-}
-
-/// The token `url` was last issued, when the home keeps one that is not empty.
-pub fn stored_token(root: &Path, url: &str) -> Option<String> {
-    read_history(root)
-        .ok()?
-        .iter()
-        .find(|entry| entry.url == url)
-        .map(|entry| entry.token.trim().to_string())
-        .filter(|token| !token.is_empty())
-}
-
-/// Notes `url` at the front of the history, `token` its sign-in.
-pub fn remember_token(root: &Path, url: &str, token: &str) -> std::io::Result<()> {
-    let held = read_history(root)?;
-    let mut next = vec![DaemonEntry {
-        url: url.to_string(),
-        token: token.trim().to_string(),
-        last_used: Utc::now().to_rfc3339(),
-    }];
-    next.extend(held.into_iter().filter(|entry| entry.url != url));
-    next.truncate(HISTORY);
-    std::fs::create_dir_all(root)?;
-    std::fs::write(
-        root.join(FILE),
-        serde_json::to_string(&next).map_err(corrupt)?,
-    )
-}
-
-fn read_history(root: &Path) -> std::io::Result<Vec<DaemonEntry>> {
-    let text = match std::fs::read_to_string(root.join(FILE)) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(err),
-    };
-    serde_json::from_str(&text).map_err(corrupt)
-}
-
-fn corrupt(err: serde_json::Error) -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::InvalidData, err)
-}
+pub use super::auth_store::{
+    DaemonEntry, forget_daemon, list_daemons, remember_daemon, remember_token, stored_token,
+};
 
 #[cfg(test)]
 mod tests {
@@ -661,18 +608,6 @@ mod tests {
         let other = stretch.key("wrong horse battery").unwrap();
         assert!(!proves(&other, "n1", &answer));
         assert!(!proves(&key, "n1", "not base64!"));
-    }
-
-    #[test]
-    fn a_remembered_token_is_answered_and_moves_first() {
-        let root = std::env::temp_dir().join(format!("ride-store-{}", uuid::Uuid::new_v4()));
-        remember_token(&root, "https://one", "t1").unwrap();
-        remember_token(&root, "https://two", "t2").unwrap();
-        remember_token(&root, "https://one", "t3").unwrap();
-        assert_eq!(stored_token(&root, "https://one").as_deref(), Some("t3"));
-        assert_eq!(stored_token(&root, "https://two").as_deref(), Some("t2"));
-        assert_eq!(stored_token(&root, "https://none"), None);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

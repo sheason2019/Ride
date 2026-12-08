@@ -5,6 +5,7 @@
 //! ([`host::boot_client_orchestrator`]).
 
 pub mod auth;
+mod auth_store;
 pub mod build_info;
 pub mod bundle;
 pub mod host;
@@ -16,8 +17,9 @@ pub mod transport;
 pub mod wasm;
 
 pub use auth::{
-    ACCESS_TTL, AuthGate, ClientCredential, CredentialError, SESSION_COOKIE, Stretch, TokenIssuer,
-    proof, remember_token, session_cookie, stored_token,
+    ACCESS_TTL, AuthGate, ClientCredential, CredentialError, DaemonEntry, SESSION_COOKIE, Stretch,
+    TokenIssuer, forget_daemon, list_daemons, proof, remember_daemon, remember_token,
+    session_cookie, stored_token,
 };
 pub use build_info::{BUILD_INFO, BUILD_VERSION_LONG, BuildInfo};
 

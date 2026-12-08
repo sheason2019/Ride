@@ -1,23 +1,19 @@
-//! Inline sub-panels for Layer 1 [`super::DaemonScreen`] (URL connect,
-//! token/`RIDE_SECRET` auth, bundle install, permission approval, disable/remove).
+//! Inline sub-panels for Layer 1 [`super::DaemonScreen`] (add remote daemon,
+//! URL edit, token/`RIDE_SECRET` auth, settings, bundle install/approve/disable/remove).
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::Frame;
-use ratatui::layout::Rect;
-use ratatui::style::Style;
-use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
 use ride_kernel::DangerousPermission;
-use ride_kernel::bundle::{BundleView, describe_permission, permission_name};
+use ride_kernel::bundle::permission_name;
 use ride_tui_widgets::editor::Editor;
-use ride_tui_widgets::text::truncate_to_display_width;
-use ride_tui_widgets::theme::{
-    BG, CODE_FG, ERROR_FG, MUTED_FG, RIDE_ORANGE, TEXT_FG, TOOL_WARN_FG,
-};
-use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Clone)]
 pub enum Panel {
+    AddDaemon {
+        url_editor: Editor,
+        secret: String,
+        focus_secret: bool,
+        error: Option<String>,
+    },
     ConnectUrl {
         editor: Editor,
         error: Option<String>,
@@ -26,6 +22,11 @@ pub enum Panel {
         url: String,
         secret: String,
         error: Option<String>,
+    },
+    Settings {
+        home: String,
+        log_path: String,
+        default_port: u16,
     },
     Install {
         editor: Editor,
@@ -46,13 +47,14 @@ pub enum Panel {
     ConfirmRemove {
         bundle: String,
         essential: bool,
-        choice: usize, // 0=cancel, 1=keep data, 2=purge data
+        choice: usize,
     },
 }
 
 pub enum PanelOutcome {
     Stay,
     Close,
+    AddDaemon { url: String, secret: Option<String> },
     Connect { url: String, secret: Option<String> },
     Install(String),
     Approve { bundle: String, perms: Vec<String> },
@@ -62,6 +64,12 @@ pub enum PanelOutcome {
 
 pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
     match panel {
+        Panel::AddDaemon {
+            url_editor,
+            secret,
+            focus_secret,
+            error,
+        } => handle_add_daemon_key(url_editor, secret, focus_secret, error, key),
         Panel::ConnectUrl { editor, error } => {
             *error = None;
             if key.code == KeyCode::Esc {
@@ -81,7 +89,6 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
         }
         Panel::AuthSecret { url, secret, error } => {
             *error = None;
-            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
             match key.code {
                 KeyCode::Esc => PanelOutcome::Close,
                 KeyCode::Enter if !secret.is_empty() => PanelOutcome::Connect {
@@ -92,21 +99,18 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
                     *error = Some("enter a token or RIDE_SECRET".to_string());
                     PanelOutcome::Stay
                 }
-                KeyCode::Backspace => {
-                    secret.pop();
+                _ => {
+                    edit_secret(secret, key);
                     PanelOutcome::Stay
                 }
-                KeyCode::Char('u' | 'w') if ctrl => {
-                    secret.clear();
-                    PanelOutcome::Stay
-                }
-                KeyCode::Char(c) if !ctrl => {
-                    secret.push(c);
-                    PanelOutcome::Stay
-                }
-                _ => PanelOutcome::Stay,
             }
         }
+        Panel::Settings { .. } => match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('s' | 'S' | 'q' | 'Q') => {
+                PanelOutcome::Close
+            }
+            _ => PanelOutcome::Stay,
+        },
         Panel::Install { editor, error } => {
             *error = None;
             if key.code == KeyCode::Esc {
@@ -167,6 +171,44 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
     }
 }
 
+fn handle_add_daemon_key(
+    url_editor: &mut Editor,
+    secret: &mut String,
+    focus_secret: &mut bool,
+    error: &mut Option<String>,
+    key: KeyEvent,
+) -> PanelOutcome {
+    *error = None;
+    match key.code {
+        KeyCode::Esc => PanelOutcome::Close,
+        KeyCode::Tab | KeyCode::BackTab | KeyCode::Up | KeyCode::Down => {
+            *focus_secret = !*focus_secret;
+            PanelOutcome::Stay
+        }
+        KeyCode::Enter => match ride_kernel::daemon_url(&url_editor.input) {
+            Ok(url) => {
+                let tok = secret.trim().to_string();
+                PanelOutcome::AddDaemon {
+                    url,
+                    secret: (!tok.is_empty()).then_some(tok),
+                }
+            }
+            Err(msg) => {
+                *error = Some(msg);
+                PanelOutcome::Stay
+            }
+        },
+        _ => {
+            if *focus_secret {
+                edit_secret(secret, key);
+            } else {
+                edit_line(url_editor, key);
+            }
+            PanelOutcome::Stay
+        }
+    }
+}
+
 fn handle_approve_key(
     bundle: &str,
     pending: &[DangerousPermission],
@@ -219,6 +261,19 @@ pub fn paste_into_panel(panel: &mut Panel, text: &str) {
         .filter(|c| !matches!(c, '\n' | '\r'))
         .collect();
     match panel {
+        Panel::AddDaemon {
+            url_editor,
+            secret,
+            focus_secret,
+            error,
+        } => {
+            if *focus_secret {
+                secret.push_str(&single_line);
+            } else {
+                url_editor.insert(&single_line);
+            }
+            *error = None;
+        }
         Panel::ConnectUrl { editor, error } | Panel::Install { editor, error } => {
             editor.insert(&single_line);
             *error = None;
@@ -227,6 +282,21 @@ pub fn paste_into_panel(panel: &mut Panel, text: &str) {
             secret.push_str(&single_line);
             *error = None;
         }
+        Panel::Settings { .. }
+        | Panel::Approve { .. }
+        | Panel::ConfirmDisable { .. }
+        | Panel::ConfirmRemove { .. } => {}
+    }
+}
+
+fn edit_secret(secret: &mut String, key: KeyEvent) {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Backspace => {
+            secret.pop();
+        }
+        KeyCode::Char('u' | 'w') if ctrl => secret.clear(),
+        KeyCode::Char(c) if !ctrl => secret.push(c),
         _ => {}
     }
 }
@@ -246,231 +316,4 @@ fn edit_line(editor: &mut Editor, key: KeyEvent) {
         KeyCode::Char(c) if !ctrl => editor.insert(&c.to_string()),
         _ => {}
     }
-}
-
-pub fn render_panel(panel: &Panel, width: usize) -> Vec<Line<'static>> {
-    let w = width.max(1);
-    let accent = Style::new().fg(RIDE_ORANGE).bg(BG).bold();
-    let warn = Style::new().fg(TOOL_WARN_FG).bg(BG);
-    let err_style = Style::new().fg(ERROR_FG).bg(BG);
-    let text = Style::new().fg(TEXT_FG).bg(BG);
-    let muted = Style::new().fg(MUTED_FG).bg(BG);
-
-    let rule = |title: &str| {
-        let head = format!("─ {title} ");
-        let fill = "─".repeat(w.saturating_sub(head.width()));
-        Line::from(Span::styled(format!("{head}{fill}"), accent))
-    };
-
-    match panel {
-        Panel::ConnectUrl { editor, error } => {
-            let mut val = editor.input.clone();
-            val.insert(editor.cursor_byte(), '▏');
-            render_text_panel(
-                &rule("Connect Daemon URL"),
-                error.as_deref(),
-                &format!(" URL: {val}"),
-                " Enter connect · Ctrl+U clear · Esc cancel",
-                w,
-            )
-        }
-        Panel::AuthSecret { url, secret, error } => {
-            let masked = "•".repeat(secret.chars().count());
-            render_text_panel(
-                &rule(&format!("Auth for {url}")),
-                error.as_deref(),
-                &format!(" Secret/Token: {masked}▏"),
-                " Enter authenticate · Ctrl+U clear · Esc cancel",
-                w,
-            )
-        }
-        Panel::Install { editor, error } => {
-            let mut val = editor.input.clone();
-            val.insert(editor.cursor_byte(), '▏');
-            render_text_panel(
-                &rule("Install Bundle"),
-                error.as_deref(),
-                &format!(" Source: {val}"),
-                " Enter install (.zip path, owner/repo, or URL) · Esc cancel",
-                w,
-            )
-        }
-        Panel::Approve {
-            bundle,
-            version,
-            pending,
-            checked,
-            cursor,
-            error,
-        } => render_approve_panel(
-            &rule(&format!("Approve {bundle} v{version}")),
-            pending,
-            checked,
-            *cursor,
-            error.as_deref(),
-            w,
-        ),
-        Panel::ConfirmDisable { bundle, confirm } => {
-            let mut out = vec![rule(&format!("Disable {bundle}?"))];
-            out.push(Line::from(Span::styled(
-                truncate_to_display_width(
-                    " This is an essential platform bundle; disabling stops its services.",
-                    w,
-                ),
-                warn,
-            )));
-            let label = if *confirm {
-                " [Cancel]  > Disable <"
-            } else {
-                " > Cancel <  [Disable]"
-            };
-            out.push(Line::from(Span::styled(label, text)));
-            out
-        }
-        Panel::ConfirmRemove {
-            bundle,
-            essential,
-            choice,
-        } => {
-            let mut out = vec![rule(&format!("Uninstall {bundle}"))];
-            if *essential {
-                out.push(Line::from(Span::styled(
-                    truncate_to_display_width(
-                        " Essential bundle: removing it stops core capabilities.",
-                        w,
-                    ),
-                    err_style,
-                )));
-            }
-            for (idx, label) in ["Cancel", "Uninstall (keep data)", "Uninstall & purge data"]
-                .iter()
-                .enumerate()
-            {
-                let prefix = if idx == *choice { "› " } else { "  " };
-                let style = if idx == *choice { accent } else { muted };
-                out.push(Line::from(Span::styled(format!("{prefix}{label}"), style)));
-            }
-            out
-        }
-    }
-}
-
-fn render_text_panel(
-    header: &Line<'static>,
-    error: Option<&str>,
-    field: &str,
-    hint: &str,
-    w: usize,
-) -> Vec<Line<'static>> {
-    let mut out = vec![header.clone()];
-    if let Some(msg) = error {
-        out.push(Line::from(Span::styled(
-            truncate_to_display_width(&format!(" {msg}"), w),
-            Style::new().fg(ERROR_FG).bg(BG),
-        )));
-    }
-    out.push(Line::from(Span::styled(
-        truncate_to_display_width(field, w),
-        Style::new().fg(TEXT_FG).bg(BG),
-    )));
-    out.push(Line::from(Span::styled(
-        truncate_to_display_width(hint, w),
-        Style::new().fg(MUTED_FG).bg(BG),
-    )));
-    out
-}
-
-fn render_approve_panel(
-    header: &Line<'static>,
-    pending: &[DangerousPermission],
-    checked: &[bool],
-    cursor: usize,
-    error: Option<&str>,
-    w: usize,
-) -> Vec<Line<'static>> {
-    let accent = Style::new().fg(RIDE_ORANGE).bg(BG).bold();
-    let warn = Style::new().fg(TOOL_WARN_FG).bg(BG);
-    let text = Style::new().fg(TEXT_FG).bg(BG);
-    let muted = Style::new().fg(MUTED_FG).bg(BG);
-    let mut out = vec![header.clone()];
-    for (i, perm) in pending.iter().enumerate() {
-        let mark = if i == cursor { "› " } else { "  " };
-        let box_str = if checked[i] { "[x]" } else { "[ ]" };
-        out.push(Line::from(vec![
-            Span::styled(mark, accent),
-            Span::styled(
-                format!("{box_str} {} ", permission_name(*perm)),
-                if i == cursor { text } else { warn },
-            ),
-            Span::styled(describe_permission(*perm), muted),
-        ]));
-    }
-    if let Some(msg) = error {
-        out.push(Line::from(Span::styled(
-            truncate_to_display_width(&format!(" {msg}"), w),
-            Style::new().fg(ERROR_FG).bg(BG),
-        )));
-    }
-    out.push(Line::from(Span::styled(
-        truncate_to_display_width(" Space toggle · Enter approve & enable · Esc cancel", w),
-        muted,
-    )));
-    out
-}
-
-pub(super) fn render_bundle_list(
-    bundles: &[BundleView],
-    selected_idx: usize,
-    frame: &mut Frame,
-    area: Rect,
-) {
-    let w = area.width.max(1) as usize;
-    let mut lines = Vec::new();
-    for (idx, b) in bundles.iter().enumerate() {
-        let selected = idx == selected_idx;
-        let cursor = if selected { "› " } else { "  " };
-        let status = if !b.pending.is_empty() {
-            ("[PENDING]", TOOL_WARN_FG)
-        } else if b.enabled {
-            ("[ON]", CODE_FG)
-        } else {
-            ("[OFF]", MUTED_FG)
-        };
-        let tag = if b.essential { " essential" } else { "" };
-        let row_text = format!(
-            "{cursor}{} {:<22} v{:<8}{} ({} mods)",
-            status.0,
-            b.name,
-            b.version,
-            tag,
-            b.modules.len()
-        );
-        lines.push(Line::from(Span::styled(
-            truncate_to_display_width(&row_text, w),
-            Style::new()
-                .fg(if selected { TEXT_FG } else { status.1 })
-                .bg(BG),
-        )));
-        if let Some(err) = &b.last_error {
-            lines.push(Line::from(Span::styled(
-                truncate_to_display_width(&format!("    error: {err}"), w),
-                Style::new().fg(ERROR_FG).bg(BG),
-            )));
-        }
-    }
-    let install_selected = selected_idx == bundles.len();
-    lines.push(Line::from(Span::styled(
-        format!(
-            "{}+ Install new bundle…",
-            if install_selected { "› " } else { "  " }
-        ),
-        Style::new()
-            .fg(if install_selected {
-                RIDE_ORANGE
-            } else {
-                MUTED_FG
-            })
-            .bg(BG),
-    )));
-    frame.render_widget(Paragraph::new(lines).style(Style::new().bg(BG)), area);
 }

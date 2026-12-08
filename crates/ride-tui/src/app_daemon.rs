@@ -23,6 +23,7 @@ pub(crate) enum DaemonJobResult {
     BundleRemoved(Result<String, String>),
     Connected {
         url: String,
+        is_local: bool,
         result: Result<Option<Client>, String>,
         need_secret: bool,
     },
@@ -41,21 +42,71 @@ impl TuiAppHost {
     pub(crate) fn apply_daemon_action(&mut self, action: DaemonAction) -> bool {
         match action {
             DaemonAction::None => false,
-            DaemonAction::LeaveToWorkspace => {
+            DaemonAction::EnterWorkspace => {
                 if self.client.connection_ready() {
-                    self.daemon_page_open = false;
+                    self.enter_workspace();
                 }
                 false
             }
             DaemonAction::Quit => true,
+            DaemonAction::SelectDaemon { url, is_local } => {
+                let already_here = (is_local && self.active_is_local)
+                    || (!is_local && !self.active_is_local && self.client.url() == url);
+                if already_here {
+                    if self.client.connection_ready() {
+                        self.enqueue_refresh_bundles();
+                    }
+                    return false;
+                }
+                let paths = self.paths.clone();
+                let target = if is_local {
+                    ride_kernel::Daemon::running_url(&paths).unwrap_or(url)
+                } else {
+                    url
+                };
+                self.daemon_screen
+                    .begin_busy(format!("connecting to {target}…"));
+                self.jobs.push(Box::pin(connect_daemon_job(
+                    paths, target, None, is_local, false,
+                )));
+                false
+            }
+            DaemonAction::AddDaemon { url, secret } => {
+                let _ =
+                    ride_kernel::auth::remember_daemon(self.paths.root(), &url, secret.as_deref());
+                self.daemon_screen
+                    .set_saved_daemons(ride_kernel::auth::list_daemons(self.paths.root()));
+                let paths = self.paths.clone();
+                self.jobs.push(Box::pin(connect_daemon_job(
+                    paths, url, secret, false, true,
+                )));
+                false
+            }
+            DaemonAction::ForgetDaemon(url) => {
+                let _ = ride_kernel::auth::forget_daemon(self.paths.root(), &url);
+                self.daemon_screen
+                    .set_saved_daemons(ride_kernel::auth::list_daemons(self.paths.root()));
+                if !self.active_is_local && self.client.url() == url {
+                    let paths = self.paths.clone();
+                    let local_url = ride_kernel::Daemon::running_url(&paths)
+                        .unwrap_or_else(|| ride_kernel::local_url(ride_kernel::DEFAULT_PORT));
+                    self.jobs.push(Box::pin(connect_daemon_job(
+                        paths, local_url, None, true, false,
+                    )));
+                }
+                false
+            }
             DaemonAction::RefreshBundles => {
                 self.enqueue_refresh_bundles();
                 false
             }
             DaemonAction::Connect { url, secret } => {
-                let paths = self.client.paths().clone();
-                self.jobs
-                    .push(Box::pin(connect_daemon_job(paths, url, secret)));
+                let paths = self.paths.clone();
+                let is_local = self.active_is_local && url == self.client.url();
+                let remember = !is_local;
+                self.jobs.push(Box::pin(connect_daemon_job(
+                    paths, url, secret, is_local, remember,
+                )));
                 false
             }
             DaemonAction::Install(spec) => {
@@ -135,21 +186,27 @@ impl TuiAppHost {
             }
             DaemonJobResult::Connected {
                 url,
+                is_local,
                 result: Ok(Some(new_client)),
                 ..
             } => {
+                self.active_is_local = is_local;
                 self.replace_client(new_client);
+                self.daemon_screen
+                    .set_saved_daemons(ride_kernel::auth::list_daemons(self.paths.root()));
                 self.daemon_screen.finish_ok(format!("connected to {url}"));
                 self.enqueue_refresh_bundles();
             }
             DaemonJobResult::Connected {
                 url,
+                is_local: _,
                 result: Ok(None),
                 need_secret: true,
             } => {
                 self.daemon_screen.prompt_secret(url, None);
             }
             DaemonJobResult::Connected {
+                is_local: _,
                 result: Ok(None),
                 need_secret: false,
                 ..
@@ -159,6 +216,7 @@ impl TuiAppHost {
             }
             DaemonJobResult::Connected {
                 url,
+                is_local: _,
                 result: Err(err),
                 need_secret,
             } => {
@@ -191,6 +249,8 @@ async fn connect_daemon_job(
     paths: ride_kernel::RidePaths,
     url: String,
     secret: Option<String>,
+    is_local: bool,
+    remember_on_success: bool,
 ) -> DaemonJobResult {
     let secret = secret.or_else(|| std::env::var("RIDE_SECRET").ok().filter(|s| !s.is_empty()));
     if let Some(sec) = secret {
@@ -201,12 +261,14 @@ async fn connect_daemon_job(
                 let _ = client.sync_bundles().await;
                 DaemonJobResult::Connected {
                     url,
+                    is_local,
                     result: Ok(Some(client)),
                     need_secret: false,
                 }
             }
             Err(err) => DaemonJobResult::Connected {
                 url,
+                is_local,
                 result: Err(err.to_string()),
                 need_secret: true,
             },
@@ -222,27 +284,34 @@ async fn connect_daemon_job(
                 let _ = client.sync_bundles().await;
                 return DaemonJobResult::Connected {
                     url,
+                    is_local,
                     result: Ok(Some(client)),
                     need_secret: false,
                 };
             }
             DaemonJobResult::Connected {
                 url,
+                is_local,
                 result: Ok(None),
                 need_secret: true,
             }
         }
         Ok(()) => {
+            if remember_on_success {
+                let _ = ride_kernel::auth::remember_daemon(paths.root(), &url, None);
+            }
             let client = Client::with_files(paths, url.clone());
             let _ = client.sync_bundles().await;
             DaemonJobResult::Connected {
                 url,
+                is_local,
                 result: Ok(Some(client)),
                 need_secret: false,
             }
         }
         Err(err) => DaemonJobResult::Connected {
             url,
+            is_local,
             result: Err(err.to_string()),
             need_secret: false,
         },
