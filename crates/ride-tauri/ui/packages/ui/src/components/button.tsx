@@ -25,7 +25,7 @@ const buttonVariants = cva(
         glass: 'glass-surface text-foreground hover:bg-accent/65',
         cobalt: 'glass-pane-cobalt text-primary hover:brightness-105',
         'glass-primary':
-          'bg-primary/90 text-primary-foreground border border-white/25 shadow-sm backdrop-blur-md hover:bg-primary',
+          'bg-primary/90 text-primary-foreground shadow-sm backdrop-blur-md hover:bg-primary',
       },
       size: {
         xs: 'h-7 gap-1 rounded-lg px-2.5 text-xs',

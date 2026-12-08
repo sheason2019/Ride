@@ -92,7 +92,7 @@ const ADD_FORM_TRANSITION = {
 } as const;
 
 const ADD_FORM_GLASS_FIELD_CLASS =
-  '[&>[data-invalid]]:border-foreground/[0.10] [&>[data-invalid]]:bg-white/35 dark:[&>[data-invalid]]:bg-white/[0.05] [&>[data-invalid]]:shadow-[inset_0_1px_0_rgb(255_255_255/0.40)] dark:[&>[data-invalid]]:shadow-[inset_0_1px_0_rgb(255_255_255/0.06)]';
+  '[&>[data-invalid]]:border-foreground/[0.10] [&>[data-invalid]]:bg-white/35 dark:[&>[data-invalid]]:bg-white/[0.05]';
 
 function formatEndpoint(rawUrl: string): string {
   if (!rawUrl) return '127.0.0.1';

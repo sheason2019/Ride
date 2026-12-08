@@ -154,7 +154,9 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(tokensCss).toContain('--glass-surface-bg');
     expect(tokensCss).toContain('--glass-elevated-bg');
     expect(tokensCss).toContain('--glass-lead-line');
-    expect(tokensCss).toContain('--glass-specular-top');
+    expect(tokensCss).not.toContain('--glass-specular');
+    expect(tokensCss).not.toMatch(/--glass-[a-z-]+-highlight/);
+    expect(tokensCss).not.toMatch(/--glass-pane-[a-z-]+-tint/);
     for (const pane of ['canvas', 'cobalt', 'vellum', 'amber', 'emerald', 'amethyst', 'rose']) {
       expect(tokensCss).toContain(`--glass-pane-${pane}-bg`);
     }
@@ -162,7 +164,6 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(tokensCss).toContain('--glass-pane-card-shadow');
     expect(tokensCss).toContain('--glass-pane-card-backdrop');
     expect(tokensCss).toContain('--glass-pane-card-fallback');
-    expect(tokensCss).toContain('--glass-pane-elevated-tint');
     expect(tokensCss).toContain('--md-sys-typescale-mono-font: var(--md-ref-typeface-mono);');
 
     const glassCss = fs.readFileSync(
@@ -265,7 +266,29 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       expect(m![0]).not.toContain('backdrop-filter');
       expect(m![0]).not.toContain('box-shadow');
       expect(m![0]).not.toContain('border:');
+      expect(m![0]).not.toContain('background-image');
     }
+
+    // Global Cathedral Stained Glass rule: zero glossy highlights, specular edges, or tint gradients
+    expect(indexCss).not.toContain('inset 0 1px 0');
+    expect(indexCss).not.toMatch(/--glass-[a-z-]+-highlight/);
+    expect(indexCss).not.toMatch(/--glass-pane-[a-z-]+-tint/);
+    expect(glassCss).not.toContain('inset 0 1px 0');
+    expect(glassCss).not.toMatch(/--glass-[a-z-]+-highlight/);
+    expect(glassCss).not.toMatch(/--glass-pane-[a-z-]+-tint/);
+
+    const buttonTsx = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../../../packages/ui/src/components/button.tsx'),
+      'utf8',
+    );
+    expect(buttonTsx).not.toContain('border-white/');
+    expect(buttonTsx).not.toContain('inset_0_1px_0');
+
+    const daemonScreenTsx = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../screens/DaemonScreen.tsx'),
+      'utf8',
+    );
+    expect(daemonScreenTsx).not.toContain('inset_0_1px_0');
   });
 
   it('emits full shadcn + glass + md-sys tokens in L2 snapshot and applies .dark on target root', () => {
