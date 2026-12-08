@@ -781,4 +781,58 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
     });
   });
+
+  it('keeps active/embedded server row resting background uniform without permanent highlight tint while preserving status indicator', async () => {
+    await i18n.changeLanguage('zh');
+    const bridge = makeBridge({
+      prefsLoad: vi.fn().mockResolvedValue({
+        sidebar: 'shown',
+        sidebar_mode: '',
+        theme: 'light',
+        locale: 'zh',
+        daemons: [{ url: 'http://203.0.113.10:17433', token: '', last_used: '2026-12-08T00:00:00Z' }],
+        current: '',
+        token: '',
+      }),
+      bootStart: vi.fn().mockResolvedValue({
+        ready: true,
+        engine_ready: false,
+        url: 'http://127.0.0.1:17433',
+        selected: null,
+        bundle_sync: {
+          phase: 'error',
+          message: 'client bundle ABI mismatch',
+        },
+      }),
+    });
+
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+
+    const addBtn = screen.getByTestId('daemon-add-connection-btn');
+    const localBtn = screen.getByTestId('daemon-item-__local__');
+    const localRow = localBtn.parentElement!;
+    const remoteBtn = screen.getByTestId('daemon-item-http://203.0.113.10:17433');
+    const remoteRow = remoteBtn.parentElement!;
+
+    // Active embedded row still shows its amber status dot and status text
+    expect(localBtn).toHaveTextContent('本机');
+    expect(localBtn).toHaveTextContent('需要更新');
+    expect(localBtn.querySelector('.bg-amber-500')).not.toBeNull();
+
+    // All rows share the same neutral hover/active/focus-visible styling without any permanent active background tint
+    for (const el of [addBtn, localRow, localBtn, remoteRow, remoteBtn]) {
+      expect(el.className).not.toMatch(/bg-primary/);
+    }
+    expect(localRow.className).toContain('hover:bg-foreground/[0.035]');
+    expect(localRow.className).toContain('active:bg-foreground/[0.06]');
+    expect(remoteRow.className).toContain('hover:bg-foreground/[0.035]');
+    expect(remoteRow.className).toContain('active:bg-foreground/[0.06]');
+    expect(localBtn.className).toContain('focus-visible:ring-2');
+    expect(localBtn.className).toContain('outline-none');
+    expect(document.activeElement).toBe(document.body);
+  });
 });

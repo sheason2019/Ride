@@ -417,7 +417,7 @@ export function DaemonScreen({
                     aria-expanded={addOpen}
                     disabled={switchingUrl !== null}
                     onClick={toggleAddForm}
-                    className="group flex min-h-[58px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-foreground/[0.035] outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                    className="group flex min-h-[58px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-foreground/[0.035] active:bg-foreground/[0.06] outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
                   >
                     <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground transition-colors group-hover:text-foreground">
                       <Plus size={15} />
@@ -518,11 +518,8 @@ export function DaemonScreen({
                     <div
                       key={item.key}
                       className={cn(
-                        'group relative flex min-h-[58px] items-center transition-colors',
+                        'group relative flex min-h-[58px] items-center transition-colors hover:bg-foreground/[0.035] active:bg-foreground/[0.06]',
                         canForget && 'pr-4',
-                        isSelected
-                          ? 'bg-primary/[0.075] dark:bg-primary/[0.11] hover:bg-primary/[0.10] dark:hover:bg-primary/[0.14]'
-                          : 'hover:bg-foreground/[0.035]',
                       )}
                     >
                       <button
