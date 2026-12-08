@@ -36,7 +36,10 @@ import { DesktopWindowControls, useDesktopWindowChrome } from '../layout/Desktop
 import { useBundleManager } from '../modules/settings/useBundleManager';
 import type { HostBridge } from '../state/hostBridge';
 import { formatFailureSummary } from '../state/hostFailure';
-import { DaemonExtensionsSection } from './daemon/DaemonExtensionsSection';
+import {
+  DaemonExtensionsSection,
+  isRideStdIncompatibleError,
+} from './daemon/DaemonExtensionsSection';
 import { DaemonStatusStrip } from './daemon/DaemonStatusStrip';
 
 export interface DaemonScreenProps {
@@ -146,10 +149,9 @@ export function DaemonScreen({
   const [installOpen, setInstallOpen] = useState(false);
   const installInputRef = useRef<HTMLInputElement | null>(null);
 
-  const rideStdBundle = useMemo(
-    () =>
-      bundles.find((b) => b.name === 'ride-std' || b.modules.includes('ride-std-client')) ?? null,
-    [bundles],
+  const isRideStdIncompatible = useMemo(
+    () => isRideStdIncompatibleError(ready, bundleSync),
+    [ready, bundleSync],
   );
 
   const syncProgress = useMemo(() => {
@@ -211,9 +213,12 @@ export function DaemonScreen({
       ? t('daemonStatusReady')
       : syncProgress
         ? t('daemonStatusSyncing')
-        : bundleSync.phase === 'error'
+        : isRideStdIncompatible
           ? t('daemonStatusNeedsUpdate')
-          : t('daemonStatusNeedsEngine');
+          : t('daemonStatusConnected');
+
+  const showDaemonStatusPane =
+    !ready || Boolean(syncProgress) || (bundleSync.phase === 'error' && !isRideStdIncompatible);
 
   const workspaceActionLabel = hasEnteredWorkspace
     ? t('returnToWorkspace')
@@ -326,31 +331,6 @@ export function DaemonScreen({
       await onForgetDaemon(target);
       await onSwitchDaemon('', null);
       backToList();
-    });
-  };
-
-  const handleEnableEngineBundle = () => {
-    if (!rideStdBundle) return;
-    const target = rideStdBundle;
-    void runAction(async () => {
-      const approved = Array.from(new Set([...target.approved, ...target.pending]));
-      await bridge.bundleSetEnabled(target.name, true, approved);
-      showToast(t('bundleEnabledNotice', { name: target.name }), 'success');
-      await onRefreshBundles();
-    });
-  };
-
-  const handleUpgradeEngineBundle = () => {
-    if (!rideStdBundle || !bridge.bundleUpgrade) return;
-    const target = rideStdBundle;
-    void runAction(async () => {
-      const report = await bridge.bundleUpgrade!(target.name, target.approved);
-      if (report?.warnings?.some((w) => w.includes('up to date'))) {
-        showToast(t('bundleAlreadyUpToDate', { name: target.name }), 'info');
-      } else {
-        showToast(t('bundleUpgradedNotice', { name: target.name }), 'success');
-      }
-      await onRefreshBundles();
     });
   };
 
@@ -760,7 +740,7 @@ export function DaemonScreen({
                 </header>
 
                 <AnimatePresence initial={false}>
-                  {!(ready && engineReady) && (
+                  {showDaemonStatusPane && (
                     <m.div
                       key="daemon-status-pane"
                       initial={{ height: 0, opacity: 0 }}
@@ -779,14 +759,11 @@ export function DaemonScreen({
                       <DaemonStatusStrip
                         booting={booting}
                         ready={ready}
-                        engineReady={engineReady}
                         url={url}
                         remoteUrl={remoteUrl}
                         error={error}
                         bundleSync={bundleSync}
                         syncProgress={syncProgress}
-                        rideStdBundle={rideStdBundle}
-                        canUpgrade={Boolean(bridge.bundleUpgrade)}
                         actionBusy={actionBusy}
                         selectedDaemonKey={selectedDaemonKey}
                         onRetryBoot={() => runAction(onRetryBoot)}
@@ -796,12 +773,6 @@ export function DaemonScreen({
                             await onSwitchDaemon('', null);
                           })
                         }
-                        onEnableEngineBundle={handleEnableEngineBundle}
-                        onUpgradeEngineBundle={handleUpgradeEngineBundle}
-                        onOpenInstallBar={() => {
-                          setInstallOpen(true);
-                          setTimeout(() => installInputRef.current?.focus(), 40);
-                        }}
                       />
                     </m.div>
                   )}
@@ -814,6 +785,7 @@ export function DaemonScreen({
                 bundleSync={bundleSync}
                 canUpgrade={Boolean(bridge.bundleUpgrade)}
                 canRemove={Boolean(bridge.bundleRemove)}
+                actionBusy={actionBusy}
                 installOpen={installOpen}
                 onToggleInstallOpen={() => {
                   setInstallOpen((prev) => {
@@ -825,6 +797,7 @@ export function DaemonScreen({
                 installInputRef={installInputRef}
                 manager={mgr}
                 onRefreshBundles={onRefreshBundles}
+                onRetrySync={() => runAction(onRetrySync)}
               />
             </m.section>
           )}
