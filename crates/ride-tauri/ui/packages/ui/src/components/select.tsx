@@ -46,7 +46,7 @@ export function SelectContent({
         <BaseSelect.Popup
           data-slot="select-content"
           className={cn(
-            'glass-elevated relative z-60 min-w-[var(--anchor-width)] max-h-72 overflow-y-auto rounded-2xl p-1 text-popover-foreground outline-none data-[open]:animate-in data-[closed]:animate-out data-[closed]:fade-out-0 data-[open]:fade-in-0 data-[closed]:zoom-out-95 data-[open]:zoom-in-95',
+            'glass-pane-elevated relative z-60 min-w-[var(--anchor-width)] max-h-72 overflow-y-auto rounded-2xl p-1 text-popover-foreground outline-none data-[open]:animate-in data-[closed]:animate-out data-[closed]:fade-out-0 data-[open]:fade-in-0 data-[closed]:zoom-out-95 data-[open]:zoom-in-95',
             className,
           )}
           {...props}

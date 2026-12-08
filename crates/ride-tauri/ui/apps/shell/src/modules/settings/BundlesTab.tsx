@@ -46,7 +46,7 @@ export function BundlesTab({
       </div>
 
       {/* Install row */}
-      <Card variant="glass" className="flex flex-wrap items-center gap-2 p-4">
+      <Card variant="cobalt" className="flex flex-wrap items-center gap-2 p-4">
         <TextField
           placeholder={t('bundleInstallSpecHint')}
           aria-label={t('bundleInstallSpecLabel')}
@@ -73,7 +73,7 @@ export function BundlesTab({
       </Card>
 
       {bundles.length === 0 ? (
-        <Card variant="glass" className="text-sm text-muted-foreground">
+        <Card variant="vellum" className="text-sm text-muted-foreground">
           {t('bundlesEmpty')}
         </Card>
       ) : (
@@ -84,7 +84,7 @@ export function BundlesTab({
           return (
             <Card
               key={bundle.name}
-              variant="glass"
+              variant="vellum"
               data-testid={`bundle-card-${bundle.name}`}
               className="flex flex-col gap-2.5 p-5"
             >
@@ -157,7 +157,7 @@ export function BundlesTab({
               {headlessModules.length > 0 && (
                 <div
                   data-testid={`headless-modules-${bundle.name}`}
-                  className="glass-subtle flex flex-col gap-1.5 rounded-xl px-3 py-2"
+                  className="glass-pane-amethyst flex flex-col gap-1.5 rounded-xl px-3 py-2"
                 >
                   <div className="text-xs text-muted-foreground">{t('bundleModules')} (headless)</div>
                   <div className="flex flex-wrap gap-1.5">

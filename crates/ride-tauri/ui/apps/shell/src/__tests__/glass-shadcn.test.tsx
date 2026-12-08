@@ -35,7 +35,7 @@ import {
 } from '@ride/ui';
 import { getThemeTokenSnapshot } from '@ride/tokens';
 import { applyThemeTokenSnapshot } from '@ride/sdk';
-import { useTheme } from '../state/useTheme';
+import { syncNativeWindowTheme, useTheme } from '../state/useTheme';
 import { ModelsTab } from '../modules/settings/ModelsTab';
 import { BundlesTab } from '../modules/settings/BundlesTab';
 import type { HostBridge } from '../state/hostBridge';
@@ -151,6 +151,12 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(tokensCss).toMatch(/html\s*\{[^}]*font-size:\s*100%/);
     expect(tokensCss).toContain('--glass-surface-bg');
     expect(tokensCss).toContain('--glass-elevated-bg');
+    expect(tokensCss).toContain('--glass-lead-line');
+    expect(tokensCss).toContain('--glass-specular-top');
+    for (const pane of ['canvas', 'cobalt', 'vellum', 'amber', 'emerald', 'amethyst', 'rose']) {
+      expect(tokensCss).toContain(`--glass-pane-${pane}-bg`);
+    }
+    expect(tokensCss).toContain('--glass-pane-elevated-tint');
     expect(tokensCss).toContain('--md-sys-typescale-mono-font: var(--md-ref-typeface-mono);');
 
     const glassCss = fs.readFileSync(
@@ -158,8 +164,13 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       'utf8',
     );
     expect(glassCss).toContain('.ride-ambient-canvas');
+    expect(glassCss).toContain(':root[data-native-vibrancy="true"]');
+    expect(glassCss).toContain('background: transparent !important;');
     expect(glassCss).toContain('@supports not ((backdrop-filter: blur(1px))');
     expect(glassCss).toContain('prefers-reduced-transparency: reduce');
+    expect(glassCss).toContain('.glass-pane-vellum');
+    expect(glassCss).toContain('.glass-pane-cobalt');
+    expect(glassCss).toContain('.glass-pane-elevated');
     expect(glassCss).toContain('prefers-reduced-motion: reduce');
     expect(glassCss).toContain('.ride-l1-module-host');
 
@@ -172,6 +183,19 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(indexCss).toContain('@utility glass-subtle');
     expect(indexCss).toContain('@utility glass-surface');
     expect(indexCss).toContain('@utility glass-elevated');
+    for (const pane of [
+      'canvas',
+      'cobalt',
+      'sapphire',
+      'vellum',
+      'amber',
+      'emerald',
+      'amethyst',
+      'rose',
+      'elevated',
+    ]) {
+      expect(indexCss).toContain(`@utility glass-pane-${pane}`);
+    }
   });
 
   it('emits full shadcn + glass + md-sys tokens in L2 snapshot and applies .dark on target root', () => {
@@ -185,6 +209,13 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       '--glass-subtle-bg',
       '--glass-surface-bg',
       '--glass-elevated-bg',
+      '--glass-lead-line',
+      '--glass-pane-vellum-bg',
+      '--glass-pane-cobalt-bg',
+      '--glass-pane-emerald-bg',
+      '--glass-pane-amber-bg',
+      '--glass-pane-amethyst-bg',
+      '--glass-pane-rose-bg',
       '--md-sys-color-surface',
       '--md-sys-typescale-mono-font',
       '--inset-top',
@@ -279,5 +310,45 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       expect(screen.getByRole('switch')).toHaveAttribute('data-slot', 'switch');
     });
     expect(document.querySelector('input[type="checkbox"]:not([aria-hidden="true"])')).toBeNull();
+  });
+
+  it('handles native vibrancy init flag and syncNativeWindowTheme safely across environments', async () => {
+    const themeInitScript = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../public/theme-init.js'),
+      'utf8',
+    );
+    const win = window as unknown as {
+      __RIDE_NATIVE_VIBRANCY__?: boolean;
+      __TAURI_INTERNALS__?: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
+    };
+
+    delete win.__RIDE_NATIVE_VIBRANCY__;
+    delete win.__TAURI_INTERNALS__;
+    delete document.documentElement.dataset.nativeVibrancy;
+
+    // Non-Tauri browser fallback: data-native-vibrancy stays absent and syncNativeWindowTheme is a no-op
+    (0, eval)(themeInitScript);
+    expect(document.documentElement.dataset.nativeVibrancy).toBeUndefined();
+    expect(() => syncNativeWindowTheme('dark')).not.toThrow();
+
+    // Native vibrancy injected by Rust (macOS / Windows Tauri desktop)
+    win.__RIDE_NATIVE_VIBRANCY__ = true;
+    (0, eval)(themeInitScript);
+    expect(document.documentElement.dataset.nativeVibrancy).toBe('true');
+
+    // Mock Tauri invoke and verify window_set_theme is invoked cleanly (and errors are swallowed)
+    const invokeSpy = vi.fn().mockResolvedValue(null);
+    win.__TAURI_INTERNALS__ = { invoke: invokeSpy };
+    syncNativeWindowTheme('light');
+    expect(invokeSpy).toHaveBeenCalledWith('window_set_theme', { theme: 'light' }, undefined);
+
+    const rejectingSpy = vi.fn().mockRejectedValue(new Error('unsupported'));
+    win.__TAURI_INTERNALS__ = { invoke: rejectingSpy };
+    expect(() => syncNativeWindowTheme('system')).not.toThrow();
+    await Promise.resolve();
+
+    delete win.__RIDE_NATIVE_VIBRANCY__;
+    delete win.__TAURI_INTERNALS__;
+    delete document.documentElement.dataset.nativeVibrancy;
   });
 });

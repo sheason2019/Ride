@@ -90,7 +90,7 @@ export function DesktopTitlebar({ windowState }: { windowState: DesktopWindowSta
     <header
       data-testid="desktop-titlebar"
       data-tauri-drag-region
-      className="glass-surface z-30 flex h-9 shrink-0 items-center justify-between border-x-0 border-t-0 px-3 select-none"
+      className="glass-pane-cobalt z-30 flex h-9 shrink-0 items-center justify-between border-x-0 border-t-0 px-3 select-none"
     >
       <span
         data-tauri-drag-region

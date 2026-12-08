@@ -166,7 +166,7 @@ export function ResponsiveScaffold({
             data-testid="navigation-rail"
             data-expanded={railExpanded ? 'true' : 'false'}
             className={cn(
-              'glass-subtle relative z-20 flex shrink-0 flex-col border-y-0 border-l-0 transition-[width] duration-200 ease-out overflow-hidden',
+              'glass-pane-cobalt relative z-20 flex shrink-0 flex-col border-y-0 border-l-0 transition-[width] duration-200 ease-out overflow-hidden',
               railExpanded ? 'w-[268px]' : 'w-[68px]',
             )}
             style={{
@@ -348,7 +348,7 @@ export function ResponsiveScaffold({
                 data-testid="daemon-switch-btn"
                 title={railExpanded ? undefined : daemonLabel}
                 className={cn(
-                  'glass-surface relative flex items-center rounded-xl text-xs font-medium text-foreground transition-colors hover:bg-accent/65 outline-none cursor-pointer focus-visible:ring-[3px] focus-visible:ring-ring/40',
+                  'glass-pane-vellum relative flex items-center rounded-xl text-xs font-medium text-foreground transition-colors hover:bg-accent/65 outline-none cursor-pointer focus-visible:ring-[3px] focus-visible:ring-ring/40',
                   railExpanded ? 'h-9 w-full justify-start gap-2 px-3' : 'size-10 justify-center',
                 )}
               >
@@ -379,7 +379,7 @@ export function ResponsiveScaffold({
         )}
 
         <main
-          className={cn('flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden')}
+          className={cn('glass-pane-vellum flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-0')}
           style={{
             paddingTop: isCompact
               ? 'var(--inset-top, 0px)'
@@ -392,7 +392,7 @@ export function ResponsiveScaffold({
           }}
         >
           {isCompact && (
-            <header className="glass-subtle flex h-12 shrink-0 items-center justify-between border-x-0 border-t-0 px-3">
+            <header className="glass-pane-cobalt flex h-12 shrink-0 items-center justify-between border-x-0 border-t-0 px-3">
               <div className="flex items-center gap-2">
                 <IconButton
                   label={t('expandSidebar')}
@@ -435,7 +435,7 @@ export function ResponsiveScaffold({
             <nav
               aria-label="Primary navigation"
               data-testid="navigation-bar"
-              className="glass-surface mx-3 mb-[calc(10px+var(--inset-bottom,0px))] flex shrink-0 items-center justify-around rounded-[24px] px-2 py-1.5"
+              className="glass-pane-elevated mx-3 mb-[calc(10px+var(--inset-bottom,0px))] flex shrink-0 items-center justify-around rounded-[24px] px-2 py-1.5"
             >
               {navItems.map((item) => {
                 const active = item.id === activeNav;

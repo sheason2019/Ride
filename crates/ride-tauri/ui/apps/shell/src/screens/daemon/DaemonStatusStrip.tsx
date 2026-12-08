@@ -85,7 +85,7 @@ export function DaemonStatusStrip({
     return (
       <div
         data-testid="daemon-status-banner"
-        className="flex flex-col gap-2 rounded-lg border border-border/70 bg-foreground/[0.025] px-3.5 py-2.5"
+        className="glass-pane-cobalt flex flex-col gap-2 rounded-xl px-3.5 py-2.5"
       >
         <div className="flex items-center gap-2.5 text-xs font-medium text-foreground">
           <ProgressRing size={14} label={t('startingRide')} />
@@ -97,14 +97,26 @@ export function DaemonStatusStrip({
   }
 
   if (!ready) {
+    const hasError = Boolean(error);
     return (
       <div
         data-testid="daemon-status-banner"
-        className="flex flex-col gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.06] px-3.5 py-2"
+        className={
+          hasError
+            ? 'glass-pane-rose flex flex-col gap-2 rounded-xl px-3.5 py-2'
+            : 'glass-pane-amber flex flex-col gap-2 rounded-xl px-3.5 py-2'
+        }
       >
         <div className="flex min-h-[24px] flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-2 text-xs text-foreground">
-            <AlertCircle size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
+            <AlertCircle
+              size={14}
+              className={
+                hasError
+                  ? 'shrink-0 text-rose-600 dark:text-rose-400'
+                  : 'shrink-0 text-amber-600 dark:text-amber-400'
+              }
+            />
             <span className="truncate font-medium">{t('daemonDisconnectedTitle')}</span>
             {error && (
               <span className="hidden truncate text-muted-foreground sm:inline">
@@ -179,7 +191,7 @@ export function DaemonStatusStrip({
     return (
       <div
         data-testid="daemon-status-banner"
-        className="flex flex-col gap-2 rounded-lg border border-border/70 bg-foreground/[0.025] px-3.5 py-2.5"
+        className="glass-pane-cobalt flex flex-col gap-2 rounded-xl px-3.5 py-2.5"
       >
         <div className="flex items-center justify-between gap-2 text-xs">
           <div className="flex min-w-0 items-center gap-2 font-medium text-foreground">
@@ -202,11 +214,22 @@ export function DaemonStatusStrip({
     return (
       <div
         data-testid="daemon-status-banner"
-        className="flex flex-col gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.06] px-3.5 py-2"
+        className={
+          isAbiMismatch
+            ? 'glass-pane-amber flex flex-col gap-2 rounded-xl px-3.5 py-2'
+            : 'glass-pane-rose flex flex-col gap-2 rounded-xl px-3.5 py-2'
+        }
       >
         <div className="flex min-h-[24px] flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-2 text-xs text-foreground">
-            <AlertCircle size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
+            <AlertCircle
+              size={14}
+              className={
+                isAbiMismatch
+                  ? 'shrink-0 text-amber-600 dark:text-amber-400'
+                  : 'shrink-0 text-rose-600 dark:text-rose-400'
+              }
+            />
             <span className="truncate font-medium">
               {isAbiMismatch ? t('daemonIncompatibleEngineTitle') : t('bundleSyncFailed')}
             </span>
@@ -270,7 +293,7 @@ export function DaemonStatusStrip({
   return (
     <div
       data-testid="daemon-status-banner"
-      className="flex min-h-[40px] flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.06] px-3.5 py-2"
+      className="glass-pane-amber flex min-h-[40px] flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2"
     >
       <div className="flex min-w-0 flex-1 items-center gap-2 text-xs font-medium text-foreground">
         <AlertCircle size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />

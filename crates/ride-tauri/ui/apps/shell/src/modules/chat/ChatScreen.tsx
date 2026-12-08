@@ -444,7 +444,7 @@ export function ChatScreen({
       {screenDragging && (
         <div
           data-testid="chat-drop-overlay"
-          className="glass-surface pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-primary text-sm font-medium text-primary"
+          className="glass-pane-cobalt pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-primary text-sm font-medium text-primary"
         >
           {t('dropFilesHere')}
         </div>
@@ -452,7 +452,7 @@ export function ChatScreen({
 
       {/* Floating Glass Chat Header */}
       <div className="px-4 pt-2 pb-1 shrink-0">
-        <div className="glass-surface mx-auto flex w-full max-w-[760px] flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2">
+        <div className="glass-pane-vellum mx-auto flex w-full max-w-[760px] flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2">
           <div className="flex min-w-0 items-center gap-2">
             <span
               data-testid="chat-header-title"
@@ -513,7 +513,7 @@ export function ChatScreen({
         <div className="px-4 pt-1 shrink-0">
           <div
             data-testid="chat-find-bar"
-            className="glass-elevated mx-auto flex w-full max-w-[760px] items-center gap-2 rounded-2xl px-3 py-1.5"
+            className="glass-pane-elevated mx-auto flex w-full max-w-[760px] items-center gap-2 rounded-2xl px-3 py-1.5"
           >
             <TextField
               ref={findInputRef}
@@ -566,7 +566,7 @@ export function ChatScreen({
         <div className="px-4 pt-1 shrink-0">
           <div
             data-testid={`agent-action-panel-${activeActionMod.module}`}
-            className="glass-surface mx-auto flex max-h-[420px] w-full max-w-[760px] flex-col gap-2.5 overflow-auto rounded-2xl p-3.5"
+            className="glass-pane-amethyst mx-auto flex max-h-[420px] w-full max-w-[760px] flex-col gap-2.5 overflow-auto rounded-2xl p-3.5"
           >
             <div className="flex items-center justify-between">
               <span className="text-sm font-semibold">
@@ -611,7 +611,7 @@ export function ChatScreen({
             data-testid="new-chat-empty-state"
             className="mx-auto flex max-w-[760px] flex-col items-center gap-3 py-16 text-center"
           >
-            <div className="glass-surface flex size-14 items-center justify-center rounded-2xl text-primary">
+            <div className="glass-pane-cobalt flex size-14 items-center justify-center rounded-2xl text-primary">
               <Sparkles size={24} />
             </div>
             <h2 className="m-0 text-xl font-semibold tracking-tight text-foreground">
@@ -701,7 +701,7 @@ export function ChatScreen({
         {liveState.inbox.length > 0 && (
           <div
             data-testid="inbox-banner"
-            className="glass-subtle mx-auto mb-1.5 flex w-full max-w-[760px] items-center justify-between rounded-xl px-3.5 py-1.5 text-xs text-muted-foreground"
+            className="glass-pane-amber mx-auto mb-1.5 flex w-full max-w-[760px] items-center justify-between rounded-xl px-3.5 py-1.5 text-xs text-foreground/85"
           >
             <span>{t('inboxTitle', { count: liveState.inbox.length })}</span>
             <span>{t('inboxHint')}</span>

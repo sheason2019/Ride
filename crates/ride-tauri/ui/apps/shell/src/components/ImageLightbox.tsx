@@ -72,7 +72,7 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
 
       <div
         onClick={(e) => e.stopPropagation()}
-        className="glass-elevated fixed bottom-[calc(20px+var(--inset-bottom,0px))] left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full px-2.5 py-1.5 text-foreground"
+        className="glass-pane-elevated fixed bottom-[calc(20px+var(--inset-bottom,0px))] left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full px-2.5 py-1.5 text-foreground"
       >
         <IconButton
           label={t('zoomOut')}

@@ -50,7 +50,7 @@ export function DaemonAppSettingsButton({
         right: 'calc(20px + var(--inset-right, 0px))',
         bottom: 'calc(20px + var(--inset-bottom, 0px))',
       }}
-      className="glass-surface ride-pressable fixed z-30 flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground cursor-pointer outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+      className="glass-pane-elevated ride-pressable fixed z-30 flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground cursor-pointer outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
     >
       <Settings size={16} strokeWidth={1.75} />
     </button>

@@ -360,14 +360,14 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
       )}
 
       {providers.length === 0 ? (
-        <Card variant="glass" className="text-sm text-muted-foreground">
+        <Card variant="vellum" className="text-sm text-muted-foreground">
           {t('noProviders')}
         </Card>
       ) : (
         providers.map((provider, pIdx) => {
           const revealed = Boolean(revealedKeys[provider.idKey]);
           return (
-            <Card key={provider.idKey} variant="glass" className="flex flex-col gap-3 p-5">
+            <Card key={provider.idKey} variant="vellum" className="flex flex-col gap-3 p-5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-sm font-semibold text-foreground">
                   {provider.name || t('untitledProvider')}
@@ -490,7 +490,7 @@ export function ModelsTab({ bridge }: ModelsTabProps) {
               {provider.models.map((m, mIdx) => (
                 <div
                   key={m.idKey}
-                  className="glass-subtle flex flex-col gap-2.5 rounded-xl p-3"
+                  className="glass-pane-amethyst flex flex-col gap-2.5 rounded-xl p-3"
                 >
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-4 sm:items-end">
                     <TextField

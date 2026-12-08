@@ -100,7 +100,7 @@ export function SettingsScreen({
 
         {activeTab === 'general' && (
           <div data-testid="settings-general-tab" className="flex flex-col gap-3.5">
-            <Card variant="glass" className="flex flex-col gap-3.5 p-5">
+            <Card variant="vellum" className="flex flex-col gap-3.5 p-5">
               <div>
                 <div className="text-sm font-semibold text-foreground">{t('colorTheme')}</div>
                 <div className="mt-0.5 text-xs text-muted-foreground">
@@ -119,7 +119,7 @@ export function SettingsScreen({
               />
             </Card>
 
-            <Card variant="glass" className="flex flex-col gap-3.5 p-5">
+            <Card variant="vellum" className="flex flex-col gap-3.5 p-5">
               <div>
                 <div className="text-sm font-semibold text-foreground">{t('language')}</div>
                 <div className="mt-0.5 text-xs text-muted-foreground">
@@ -153,7 +153,7 @@ export function SettingsScreen({
 
         {activeTab === 'daemon' && (
           <Card
-            variant="glass"
+            variant="cobalt"
             data-testid="settings-daemon-tab"
             className="flex flex-col gap-4 p-5"
           >

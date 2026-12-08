@@ -23,7 +23,7 @@ export function DropdownMenuContent({
         <BaseMenu.Popup
           data-slot="dropdown-menu-content"
           className={cn(
-            'glass-elevated z-60 min-w-44 max-w-80 origin-[var(--transform-origin)] overflow-hidden rounded-xl p-1.5 text-popover-foreground outline-none transition-[scale,opacity] duration-[170ms] ease-[var(--ease-out-quint)] data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[ending-style]:duration-[110ms]',
+            'glass-pane-elevated z-60 min-w-44 max-w-80 origin-[var(--transform-origin)] overflow-hidden rounded-xl p-1.5 text-popover-foreground outline-none transition-[scale,opacity] duration-[170ms] ease-[var(--ease-out-quint)] data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[ending-style]:duration-[110ms]',
             className,
           )}
           {...props}

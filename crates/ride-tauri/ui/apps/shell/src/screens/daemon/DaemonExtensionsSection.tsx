@@ -82,7 +82,7 @@ export function DaemonExtensionsSection({
       </div>
 
       {!ready ? (
-        <div className="border-y border-border/70 py-6 text-xs text-muted-foreground">
+        <div className="glass-pane-vellum rounded-xl px-4 py-6 text-xs text-muted-foreground">
           {t('daemonConnectBundlesHint')}
         </div>
       ) : (
@@ -94,7 +94,7 @@ export function DaemonExtensionsSection({
                 initial={{ opacity: 0, y: -6 }}
                 animate={{ opacity: 1, y: 0, transition: SPRING_DISCLOSURE.enter }}
                 exit={{ opacity: 0, y: -4, transition: SPRING_DISCLOSURE.exit }}
-                className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-foreground/[0.02] p-2.5"
+                className="glass-pane-cobalt mb-3 flex flex-wrap items-center gap-2 rounded-xl p-2.5"
               >
                 <TextField
                   ref={installInputRef}
@@ -132,7 +132,7 @@ export function DaemonExtensionsSection({
             )}
           </AnimatePresence>
 
-          <div className="divide-y divide-border/70 border-y border-border/70">
+          <div className="glass-pane-vellum divide-y divide-border/60 overflow-hidden rounded-xl">
             {bundles.length === 0 ? (
               <div className="py-7 text-center text-xs text-muted-foreground">
                 {t('bundlesEmpty')}
@@ -160,7 +160,7 @@ export function DaemonExtensionsSection({
                     data-testid={`daemon-bundle-row-${bundle.name}`}
                     className="flex flex-col"
                   >
-                    <div className="ride-interactive-row flex min-h-[52px] items-center justify-between gap-3 px-2 py-2 hover:bg-foreground/[0.03]">
+                    <div className="ride-interactive-row flex min-h-[52px] items-center justify-between gap-3 px-3.5 py-2 hover:bg-foreground/[0.03]">
                       <button
                         type="button"
                         aria-expanded={isExpanded}
@@ -243,7 +243,7 @@ export function DaemonExtensionsSection({
                           initial={{ opacity: 0, y: -4 }}
                           animate={{ opacity: 1, y: 0, transition: SPRING_DISCLOSURE.enter }}
                           exit={{ opacity: 0, y: -4, transition: SPRING_DISCLOSURE.exit }}
-                          className="flex flex-col gap-2 pr-2 pb-3.5 pl-9 text-xs"
+                          className="glass-pane-amethyst mx-2.5 mb-2.5 flex flex-col gap-2 rounded-lg px-3.5 py-2.5 text-xs"
                         >
                           {bundle.last_error && (
                             <div className="text-destructive">{bundle.last_error}</div>

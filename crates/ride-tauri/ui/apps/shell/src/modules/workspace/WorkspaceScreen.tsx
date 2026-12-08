@@ -220,7 +220,7 @@ export function WorkspaceScreen({
         </div>
 
         {/* Agents & Subagent Tree */}
-        <Card variant="glass" className="flex flex-col gap-2.5 p-5">
+        <Card variant="vellum" className="flex flex-col gap-2.5 p-5">
           <div className="flex items-center justify-between">
             <h2 className="m-0 text-sm font-semibold text-foreground">
               {`${t('agents')} (${agents.length})`}
@@ -241,7 +241,7 @@ export function WorkspaceScreen({
         </Card>
 
         {/* Machine Nodes */}
-        <Card variant="glass" className="flex flex-col gap-3 p-5">
+        <Card variant="vellum" className="flex flex-col gap-3 p-5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Monitor size={17} className="text-primary" />
@@ -270,7 +270,7 @@ export function WorkspaceScreen({
                 <div
                   key={m.id}
                   data-testid={`machine-item-${m.id}`}
-                  className="glass-subtle flex items-center justify-between rounded-xl px-3.5 py-2.5"
+                  className="glass-pane-amethyst flex items-center justify-between rounded-xl px-3.5 py-2.5"
                 >
                   <div>
                     <div className="text-sm font-medium text-foreground">

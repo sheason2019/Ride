@@ -366,7 +366,7 @@ export function DaemonScreen({
               <div
                 role="listbox"
                 aria-label={t('daemonConnectionsTitle')}
-                className="glass-subtle divide-y divide-border/60 overflow-hidden rounded-xl border border-border/65"
+                className="glass-pane-vellum divide-y divide-border/60 overflow-hidden rounded-xl"
               >
                 {daemonItems.map((item) => {
                   const isSelected = item.url === remoteUrl;
@@ -375,7 +375,12 @@ export function DaemonScreen({
                   return (
                     <div
                       key={item.key}
-                      className="group relative flex min-h-[58px] items-center transition-colors hover:bg-foreground/[0.03]"
+                      className={cn(
+                        'group relative flex min-h-[58px] items-center transition-colors',
+                        isSelected
+                          ? 'bg-primary/[0.075] dark:bg-primary/[0.11] hover:bg-primary/[0.10] dark:hover:bg-primary/[0.14]'
+                          : 'hover:bg-foreground/[0.035]',
+                      )}
                     >
                       <button
                         type="button"
@@ -483,7 +488,7 @@ export function DaemonScreen({
                   )}
                   {engineReady ? (
                     <Button
-                      variant="filled"
+                      variant="cobalt"
                       size="sm"
                       data-testid="daemon-enter-workspace-btn"
                       className="h-8 rounded-lg"
@@ -494,7 +499,7 @@ export function DaemonScreen({
                     </Button>
                   ) : (
                     <Button
-                      variant="filled"
+                      variant="cobalt"
                       size="sm"
                       disabled={actionBusy || booting}
                       className="h-8 rounded-lg"
@@ -509,14 +514,23 @@ export function DaemonScreen({
 
               <header
                 data-testid="daemon-header"
-                className="flex flex-wrap items-start justify-between gap-4"
+                className="glass-pane-vellum flex flex-wrap items-start justify-between gap-4 rounded-xl px-4 py-3.5"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2.5">
                     <h1 className="m-0 truncate text-[22px] leading-snug font-medium tracking-tight text-foreground">
                       {selectedDaemonName}
                     </h1>
-                    <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <span
+                      className={cn(
+                        'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium text-foreground/85',
+                        activeDotTone === 'green'
+                          ? 'glass-pane-emerald'
+                          : activeDotTone === 'slate'
+                            ? 'glass-pane-canvas'
+                            : 'glass-pane-amber',
+                      )}
+                    >
                       {renderStatusDot(activeDotTone)}
                       <span>{activeStatusShort}</span>
                     </span>

@@ -10,7 +10,7 @@ export const SheetClose = BaseDialog.Close;
 export const SheetPortal = BaseDialog.Portal;
 
 const sheetVariants = cva(
-  'glass-elevated fixed z-50 flex flex-col gap-4 p-5 text-foreground outline-none transition ease-in-out data-[open]:animate-in data-[closed]:animate-out',
+  'glass-pane-elevated fixed z-50 flex flex-col gap-4 p-5 text-foreground outline-none transition ease-in-out data-[open]:animate-in data-[closed]:animate-out',
   {
     variants: {
       side: {

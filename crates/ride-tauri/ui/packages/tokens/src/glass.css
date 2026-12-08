@@ -1,4 +1,4 @@
-/* Ride Glassmorphism Canvas, Fallbacks, Accessibility & L1 Microfrontend Scope */
+/* Ride Cathedral Stained Glass Canvas, Vibrancy Transparency, Fallbacks & L1 Microfrontend Scope */
 
 .ride-ambient-canvas {
   position: fixed;
@@ -7,30 +7,135 @@
   pointer-events: none;
   background-color: var(--background);
   background-image:
-    radial-gradient(62% 54% at 14% 8%, var(--ride-ambient-glow-1), transparent 72%),
-    radial-gradient(56% 48% at 88% 92%, var(--ride-ambient-glow-2), transparent 74%);
+    radial-gradient(64% 56% at 14% 10%, var(--ride-caustic-cobalt), transparent 72%),
+    radial-gradient(54% 48% at 88% 88%, var(--ride-caustic-amber), transparent 74%),
+    radial-gradient(46% 42% at 82% 18%, var(--ride-caustic-amethyst), transparent 76%);
+}
+
+/* Native OS Vibrancy (macOS NSVisualEffectView / Windows Mica): keep root transparent so blurred wallpaper breathes through */
+:root[data-native-vibrancy="true"],
+:root[data-native-vibrancy="true"] body,
+:root[data-native-vibrancy="true"] #root {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+:root[data-native-vibrancy="true"] .ride-ambient-canvas {
+  background-color: transparent;
+  background-image:
+    radial-gradient(60% 52% at 14% 10%, var(--ride-caustic-vibrant-cobalt), transparent 72%),
+    radial-gradient(52% 46% at 88% 88%, var(--ride-caustic-vibrant-amber), transparent 74%),
+    radial-gradient(44% 40% at 82% 18%, var(--ride-caustic-vibrant-amethyst), transparent 76%);
 }
 
 /* Fallback for webviews without backdrop-filter support */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .glass-subtle,
   .glass-surface,
-  .glass-elevated {
+  .glass-elevated,
+  .glass-pane-canvas,
+  .glass-pane-cobalt,
+  .glass-pane-sapphire,
+  .glass-pane-vellum,
+  .glass-pane-amber,
+  .glass-pane-emerald,
+  .glass-pane-amethyst,
+  .glass-pane-rose,
+  .glass-pane-elevated {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
-    background-color: var(--glass-fallback-bg);
+    background-image: none !important;
+  }
+
+  .glass-subtle,
+  .glass-surface,
+  .glass-elevated,
+  .glass-pane-elevated {
+    background-color: var(--glass-fallback-bg) !important;
+  }
+  .glass-pane-canvas {
+    background-color: var(--glass-pane-canvas-fallback) !important;
+  }
+  .glass-pane-cobalt,
+  .glass-pane-sapphire {
+    background-color: var(--glass-pane-cobalt-fallback) !important;
+  }
+  .glass-pane-vellum {
+    background-color: var(--glass-pane-vellum-fallback) !important;
+  }
+  .glass-pane-amber {
+    background-color: var(--glass-pane-amber-fallback) !important;
+  }
+  .glass-pane-emerald {
+    background-color: var(--glass-pane-emerald-fallback) !important;
+  }
+  .glass-pane-amethyst {
+    background-color: var(--glass-pane-amethyst-fallback) !important;
+  }
+  .glass-pane-rose {
+    background-color: var(--glass-pane-rose-fallback) !important;
   }
 }
 
 /* Respect macOS / iOS Reduce Transparency */
 @media (prefers-reduced-transparency: reduce) {
+  :root[data-native-vibrancy="true"],
+  :root[data-native-vibrancy="true"] body,
+  :root[data-native-vibrancy="true"] #root {
+    background-color: var(--background) !important;
+  }
+
+  :root[data-native-vibrancy="true"] .ride-ambient-canvas,
+  .ride-ambient-canvas {
+    background-color: var(--background) !important;
+    background-image: none !important;
+  }
+
   .glass-subtle,
   .glass-surface,
-  .glass-elevated {
+  .glass-elevated,
+  .glass-pane-canvas,
+  .glass-pane-cobalt,
+  .glass-pane-sapphire,
+  .glass-pane-vellum,
+  .glass-pane-amber,
+  .glass-pane-emerald,
+  .glass-pane-amethyst,
+  .glass-pane-rose,
+  .glass-pane-elevated {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
-    background-color: var(--glass-fallback-bg);
-    border-color: var(--border);
+    background-image: none !important;
+    border-color: var(--border) !important;
+  }
+
+  .glass-subtle,
+  .glass-surface,
+  .glass-elevated,
+  .glass-pane-elevated {
+    background-color: var(--glass-fallback-bg) !important;
+  }
+  .glass-pane-canvas {
+    background-color: var(--glass-pane-canvas-fallback) !important;
+  }
+  .glass-pane-cobalt,
+  .glass-pane-sapphire {
+    background-color: var(--glass-pane-cobalt-fallback) !important;
+  }
+  .glass-pane-vellum {
+    background-color: var(--glass-pane-vellum-fallback) !important;
+  }
+  .glass-pane-amber {
+    background-color: var(--glass-pane-amber-fallback) !important;
+  }
+  .glass-pane-emerald {
+    background-color: var(--glass-pane-emerald-fallback) !important;
+  }
+  .glass-pane-amethyst {
+    background-color: var(--glass-pane-amethyst-fallback) !important;
+  }
+  .glass-pane-rose {
+    background-color: var(--glass-pane-rose-fallback) !important;
   }
 }
 

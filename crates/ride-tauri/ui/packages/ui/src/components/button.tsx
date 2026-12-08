@@ -23,6 +23,7 @@ const buttonVariants = cva(
         text: 'text-primary hover:bg-primary/10',
         link: 'text-primary underline-offset-4 hover:underline',
         glass: 'glass-surface text-foreground hover:bg-accent/65',
+        cobalt: 'glass-pane-cobalt text-primary hover:brightness-105',
         'glass-primary':
           'bg-primary/90 text-primary-foreground border border-white/25 shadow-sm backdrop-blur-md hover:bg-primary',
       },
