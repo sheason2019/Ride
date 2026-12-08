@@ -13,6 +13,10 @@ interface DialogMotionContextValue {
 
 const DialogMotionContext = createContext<DialogMotionContextValue>({ isOpen: false });
 
+function preserveGpuTransform(_latest: unknown, generated: string): string {
+  return generated && generated !== 'none' ? `${generated} translateZ(0)` : 'translateZ(0)';
+}
+
 export interface DialogProps {
   open?: boolean;
   defaultOpen?: boolean;
@@ -118,6 +122,7 @@ export function DialogOverlay({ className, ...props }: BaseDialog.Backdrop.Props
             ? DIALOG_MOTION.reduced.overlayExit
             : DIALOG_MOTION.overlay.exit
         }
+        style={{ transform: 'translateZ(0)' }}
         className={cn('pointer-events-none absolute inset-0 bg-black/32 backdrop-blur-xs', className)}
       />
     </BaseDialog.Backdrop>
@@ -150,33 +155,34 @@ export function DialogContent({
               placement === 'top' ? 'items-start pt-[14vh]' : 'items-center',
             )}
           >
-            <m.div
-              data-slot="dialog-motion"
-              initial={
-                shouldReduceMotion
-                  ? DIALOG_MOTION.reduced.popupInitial
-                  : DIALOG_MOTION.popup.initial
-              }
-              animate={
-                shouldReduceMotion
-                  ? DIALOG_MOTION.reduced.popupAnimate
-                  : DIALOG_MOTION.popup.animate
-              }
-              exit={
-                shouldReduceMotion
-                  ? DIALOG_MOTION.reduced.popupExit
-                  : DIALOG_MOTION.popup.exit
-              }
-              className="pointer-events-none flex w-full justify-center"
+            <BaseDialog.Popup
+              data-slot="dialog-content"
+              hidden={false}
+              className="pointer-events-none flex w-full justify-center outline-none data-[closed]:pointer-events-none"
+              {...props}
             >
-              <BaseDialog.Popup
-                data-slot="dialog-content"
-                hidden={false}
+              <m.div
+                data-slot="dialog-motion"
+                initial={
+                  shouldReduceMotion
+                    ? DIALOG_MOTION.reduced.popupInitial
+                    : DIALOG_MOTION.popup.initial
+                }
+                animate={
+                  shouldReduceMotion
+                    ? DIALOG_MOTION.reduced.popupAnimate
+                    : DIALOG_MOTION.popup.animate
+                }
+                exit={
+                  shouldReduceMotion
+                    ? DIALOG_MOTION.reduced.popupExit
+                    : DIALOG_MOTION.popup.exit
+                }
+                transformTemplate={preserveGpuTransform}
                 className={cn(
-                  'glass-pane-elevated pointer-events-auto relative grid w-full max-w-[min(560px,calc(100vw-2rem))] gap-4 rounded-2xl border-0 p-6 text-foreground outline-none max-h-[calc(100vh-3rem)] overflow-y-auto data-[closed]:pointer-events-none',
+                  'glass-pane-elevated pointer-events-auto relative grid w-full max-w-[min(560px,calc(100vw-2rem))] gap-4 rounded-2xl border-0 p-6 text-foreground outline-none max-h-[calc(100vh-3rem)] overflow-y-auto',
                   className,
                 )}
-                {...props}
               >
                 {children}
                 {showCloseButton && (
@@ -187,8 +193,8 @@ export function DialogContent({
                     <X className="size-4" />
                   </BaseDialog.Close>
                 )}
-              </BaseDialog.Popup>
-            </m.div>
+              </m.div>
+            </BaseDialog.Popup>
           </div>
         )}
       </AnimatePresence>

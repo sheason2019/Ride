@@ -399,7 +399,8 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
 
     await user.click(screen.getByTestId('bundle-incompatible-btn-custom-notes'));
     const dialog = await screen.findByRole('dialog');
-    expect(dialog.className).toContain('glass-pane-elevated');
+    const dialogSurface = dialog.querySelector('[data-slot="dialog-motion"]') as HTMLElement;
+    expect(dialogSurface.className).toContain('glass-pane-elevated');
     expect(dialog).toHaveTextContent('custom-notes is incompatible');
     expect(dialog).toHaveTextContent('custom-notes on this daemon is incompatible with this client');
     expect(within(dialog).getByTestId('daemon-upgrade-bundle-btn')).toHaveTextContent(

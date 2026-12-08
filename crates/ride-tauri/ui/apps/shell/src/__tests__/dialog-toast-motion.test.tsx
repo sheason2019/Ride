@@ -138,19 +138,33 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
     expect(viewport.className).toContain('justify-center');
     expect(viewport.className).toContain('pointer-events-none');
 
-    // Verify Stained Glass styling (zero specular highlights, border-0)
-    expect(popup.className).toContain('glass-pane-elevated');
-    expect(popup.className).toContain('border-0');
-    expect(popup.className).toContain('pointer-events-auto');
-    expect(popup.className).not.toContain('inset_0_1px_0');
-    expect(popup.className).not.toContain('-translate-x-1/2');
-    expect(popup.className).not.toContain('-translate-y-1/2');
+    // Verify Stained Glass styling lives directly on the animating m.div (never behind a Backdrop Root ancestor)
+    expect(popup.className).not.toContain('glass-pane-elevated');
+    expect(popup.contains(motionEl)).toBe(true);
+    expect(motionEl.className).toContain('glass-pane-elevated');
+    expect(motionEl.className).toContain('border-0');
+    expect(motionEl.className).toContain('pointer-events-auto');
+    expect(motionEl.className).not.toContain('inset_0_1px_0');
+    expect(motionEl.className).not.toContain('-translate-x-1/2');
+    expect(motionEl.className).not.toContain('-translate-y-1/2');
 
-    // Enter animation settles to full opacity and identity transform on dedicated Motion nodes
+    // Verify no ancestor of dialog-motion creates a Backdrop Root
+    let ancestor: HTMLElement | null = motionEl.parentElement;
+    while (ancestor && ancestor !== document.body) {
+      const s = getComputedStyle(ancestor);
+      expect(s.opacity === '' || s.opacity === '1').toBe(true);
+      expect(s.transform === '' || s.transform === 'none').toBe(true);
+      expect(s.filter === '' || s.filter === 'none').toBe(true);
+      expect(s.isolation === '' || s.isolation === 'auto').toBe(true);
+      ancestor = ancestor.parentElement;
+    }
+
+    // Enter animation settles to full opacity and keeps GPU translateZ(0) transform
     await waitFor(() => {
       expect(motionEl.style.opacity).toBe('1');
       expect(overlayBackdrop.style.opacity).toBe('1');
     });
+    expect(motionEl.style.transform).toContain('translateZ(0)');
 
     // Verify DIALOG_MOTION constants
     expect(DIALOG_MOTION.popup.initial).toEqual({ opacity: 0, y: 14, scale: 0.94 });
@@ -268,11 +282,15 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
 
     await user.click(screen.getByRole('button', { name: 'Open Command' }));
     const popup = await screen.findByRole('dialog');
+    const motionEl = popup.querySelector('[data-slot="dialog-motion"]') as HTMLElement;
     const viewport = document.querySelector('[data-slot="dialog-viewport"]') as HTMLElement;
     expect(viewport.className).toContain('items-start');
     expect(viewport.className).toContain('pt-[14vh]');
-    expect(popup.className).not.toContain('translate-y-0');
-    expect(popup.className).not.toContain('-translate-y-1/2');
+    expect(motionEl.className).toContain('max-w-xl');
+    expect(motionEl.className).toContain('overflow-hidden');
+    expect(motionEl.className).toContain('p-0');
+    expect(motionEl.className).not.toContain('translate-y-0');
+    expect(motionEl.className).not.toContain('-translate-y-1/2');
   });
 
   it('keeps CommandPalette mounted during exit animation rather than unmounting immediately', async () => {

@@ -793,7 +793,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         'true',
       );
       const dialog = await screen.findByRole('dialog');
-      expect(dialog.className).toContain('glass-pane-elevated');
+      const dialogSurface = dialog.querySelector('[data-slot="dialog-motion"]') as HTMLElement;
+      expect(dialogSurface.className).toContain('glass-pane-elevated');
       expect(dialog).toHaveTextContent('ride-std 版本不兼容');
       expect(dialog).toHaveTextContent('当前 Daemon 上的 ride-std 版本与客户端不兼容');
 
