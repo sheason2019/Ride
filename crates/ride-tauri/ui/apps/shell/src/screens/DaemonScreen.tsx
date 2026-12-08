@@ -359,9 +359,17 @@ export function DaemonScreen({
               exit="exit"
               className="mx-auto flex min-h-full w-full max-w-[460px] flex-col justify-center px-6 py-10"
             >
-              <h1 className="m-0 mb-5 px-1 text-[22px] font-medium tracking-tight text-foreground">
-                Daemon
-              </h1>
+              <div className="mb-5 flex items-center gap-2.5 px-1">
+                <img
+                  src="/ride-mark.png"
+                  alt=""
+                  aria-hidden="true"
+                  className="size-7 shrink-0 rounded-lg bg-white object-cover shadow-xs ring-1 ring-border/70"
+                />
+                <h1 className="m-0 text-[22px] font-medium tracking-tight text-foreground">
+                  Daemon
+                </h1>
+              </div>
 
               <div
                 role="listbox"

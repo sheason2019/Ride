@@ -187,8 +187,14 @@ export function ResponsiveScaffold({
               )}
             >
               {railExpanded && (
-                <span className="px-1 text-base font-semibold tracking-tight text-foreground">
-                  Ride
+                <span className="flex items-center gap-2 px-1 text-base font-semibold tracking-tight text-foreground">
+                  <img
+                    src="/ride-mark.png"
+                    alt=""
+                    aria-hidden="true"
+                    className="size-5 shrink-0 rounded-md bg-white object-cover ring-1 ring-border/70"
+                  />
+                  <span>Ride</span>
                 </span>
               )}
               {canExpandRail && (
@@ -401,7 +407,15 @@ export function ResponsiveScaffold({
                 >
                   <Menu size={18} />
                 </IconButton>
-                <span className="text-base font-semibold tracking-tight">Ride</span>
+                <span className="flex items-center gap-1.5 text-base font-semibold tracking-tight">
+                  <img
+                    src="/ride-mark.png"
+                    alt=""
+                    aria-hidden="true"
+                    className="size-5 shrink-0 rounded-md bg-white object-cover ring-1 ring-border/70"
+                  />
+                  <span>Ride</span>
+                </span>
               </div>
               <div className="flex items-center gap-1">
                 <IconButton
