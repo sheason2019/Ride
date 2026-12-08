@@ -374,7 +374,7 @@ export function DaemonScreen({
         <div
           data-tauri-drag-region
           data-testid="daemon-drag-region"
-          className="flex h-[38px] w-full shrink-0 items-center justify-end px-3 select-none"
+          className="absolute inset-x-0 top-0 z-20 flex h-[38px] items-center justify-end px-3 select-none"
           style={{ paddingTop: 'var(--inset-top, 0px)' }}
         >
           {isCustomChrome && <DesktopWindowControls windowState={windowState} />}
@@ -395,14 +395,16 @@ export function DaemonScreen({
               initial="initial"
               animate="animate"
               exit="exit"
-              className="mx-auto flex min-h-full w-full max-w-[460px] flex-col justify-center px-6 py-10"
+              className="mx-auto grid min-h-full w-full max-w-[460px] grid-rows-[1fr_auto_1fr] px-6 py-12"
             >
-              <h1
-                data-testid="daemon-list-title"
-                className="mb-6 text-center text-[22px] font-medium tracking-tight text-foreground"
-              >
-                {t('daemonConnectionsTitle')}
-              </h1>
+              <div className="flex flex-col items-center justify-end pb-5">
+                <h1
+                  data-testid="daemon-list-title"
+                  className="text-center text-[22px] font-medium tracking-tight text-foreground"
+                >
+                  {t('daemonConnectionsTitle')}
+                </h1>
+              </div>
 
               <div
                 role="region"
@@ -585,6 +587,8 @@ export function DaemonScreen({
                   );
                 })}
               </div>
+
+              <div className="flex flex-col items-center justify-start pt-4" />
             </m.section>
           ) : (
             <m.section
@@ -595,7 +599,7 @@ export function DaemonScreen({
               initial="initial"
               animate="animate"
               exit="exit"
-              className="mx-auto flex w-full max-w-[620px] flex-col gap-7 px-5 pt-3 pb-20 sm:px-8 sm:pt-6"
+              className="mx-auto flex w-full max-w-[620px] flex-col gap-7 px-5 pt-12 pb-20 sm:px-8 sm:pt-14"
             >
               <nav className="flex items-center justify-between gap-3">
                 <Button

@@ -139,12 +139,25 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     // Lists local and remote daemons + add server as first row inside glass card + centered title without Ride icon
     const listView = screen.getByTestId('daemon-list-view');
     expect(listView.querySelector('img')).toBeNull();
+    expect(listView.className).toContain('grid');
+    expect(listView.className).toContain('grid-rows-[1fr_auto_1fr]');
+    expect(listView.className).toContain('min-h-full');
+    expect(listView.className).toContain('py-12');
+
     const listTitle = screen.getByTestId('daemon-list-title');
     expect(listTitle).toHaveTextContent('Select Server');
     expect(listTitle.className).toContain('text-center');
 
     const serverCard = screen.getByTestId('daemon-server-card');
     expect(serverCard.className).toContain('glass-pane-card');
+
+    // Symmetric 3-row centering structure: title row (justify-end), card row (auto), bottom counterweight row (justify-start)
+    expect(listView.children).toHaveLength(3);
+    expect(listView.children[0].contains(listTitle)).toBe(true);
+    expect(listView.children[0].className).toContain('justify-end');
+    expect(listView.children[1]).toBe(serverCard);
+    expect(listView.children[2].className).toContain('justify-start');
+
     const addBtn = screen.getByTestId('daemon-add-connection-btn');
     expect(addBtn).toHaveTextContent('Add Server');
     expect(serverCard.firstElementChild?.contains(addBtn)).toBe(true);
@@ -747,13 +760,20 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
     });
 
-    // Tier-1 list view: ONLY the dedicated h-[38px] top drag strip has data-tauri-drag-region
+    // Tier-1 list view: ONLY the dedicated overlaid h-[38px] top drag strip has data-tauri-drag-region
     const topStrip = screen.getByTestId('daemon-drag-region');
     expect(topStrip).toHaveAttribute('data-tauri-drag-region');
+    expect(topStrip.className).toContain('absolute');
+    expect(topStrip.className).toContain('inset-x-0');
+    expect(topStrip.className).toContain('top-0');
+    expect(topStrip.className).toContain('z-20');
     expect(topStrip.className).toContain('h-[38px]');
     expect(container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(1);
 
     // Main frame, canvas, list view, and interactive controls MUST NOT have data-tauri-drag-region
+    const canvas = container.querySelector('.ride-ambient-canvas');
+    expect(canvas).not.toBeNull();
+    expect(canvas).not.toHaveAttribute('data-tauri-drag-region');
     expect(screen.getByTestId('daemon-screen')).not.toHaveAttribute('data-tauri-drag-region');
     expect(screen.getByTestId('daemon-list-view')).not.toHaveAttribute('data-tauri-drag-region');
     const localRow = screen.getByTestId('daemon-item-__local__');
@@ -765,14 +785,16 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       'data-tauri-drag-region',
     );
 
-    // Drill into detail view: still ONLY the top h-[38px] strip has data-tauri-drag-region
+    // Drill into detail view: still ONLY the top h-[38px] strip has data-tauri-drag-region, and detail view clears it safely
     await user.click(localRow);
     await waitFor(() => {
       expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
     });
     expect(screen.getByTestId('daemon-drag-region')).toHaveAttribute('data-tauri-drag-region');
     expect(container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(1);
-    expect(screen.getByTestId('daemon-detail-view')).not.toHaveAttribute('data-tauri-drag-region');
+    const detailView = screen.getByTestId('daemon-detail-view');
+    expect(detailView).not.toHaveAttribute('data-tauri-drag-region');
+    expect(detailView.className).toContain('pt-12');
     expect(screen.getByTestId('daemon-header')).not.toHaveAttribute('data-tauri-drag-region');
     expect(screen.getByTestId('daemon-back-btn')).not.toHaveAttribute('data-tauri-drag-region');
 
