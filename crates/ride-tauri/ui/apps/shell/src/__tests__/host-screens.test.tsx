@@ -398,12 +398,29 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     // Healthy state: status banner hidden; summary shows 14 个模块; raw WASM module wall is hidden by default
     expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
-    expect(screen.getByTestId('daemon-bundle-row-ride-std')).toHaveTextContent('14 个模块');
+    const bundleRow = screen.getByTestId('daemon-bundle-row-ride-std');
+    const toggleBtn = screen.getByTestId('daemon-bundle-toggle-ride-std');
+    const rowHeader = toggleBtn.parentElement!;
+    expect(bundleRow).toHaveTextContent('14 个模块');
     expect(screen.queryByTestId('daemon-bundle-details-ride-std')).not.toBeInTheDocument();
     expect(screen.queryByText(/ride-std-instructions/)).not.toBeInTheDocument();
 
+    // Accordion trigger stretches full row height & left-to-middle width with zero outer padding dead zones
+    expect(rowHeader.className).toContain('items-stretch');
+    expect(rowHeader.className).not.toMatch(/\b(px-4|py-2\.5|gap-3)\b/);
+    expect(toggleBtn.className).toContain('min-h-[52px]');
+    expect(toggleBtn.className).toContain('flex-1');
+    expect(toggleBtn.className).toContain('pl-4');
+    expect(toggleBtn.className).toContain('py-2.5');
+    expect(toggleBtn.className).toContain('cursor-pointer');
+    expect(toggleBtn.className).toContain('text-left');
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    const disableBtn = within(bundleRow).getByRole('button', { name: '停用' });
+    expect(toggleBtn.contains(disableBtn)).toBe(false);
+
     // Clicking the bundle row smoothly discloses semantic <ul>/<li> lists for permissions + internal WASM modules
-    await user.click(screen.getByTestId('daemon-bundle-toggle-ride-std'));
+    await user.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
     await waitFor(() => {
       expect(screen.getByTestId('daemon-bundle-details-ride-std')).toBeInTheDocument();
     });
@@ -423,6 +440,13 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     const modItems = within(modsList).getAllByRole('listitem');
     expect(modItems).toHaveLength(14);
     expect(modItems.map((li) => li.textContent)).toContain('ride-std-instructions');
+
+    // Clicking the toggle button again collapses the row cleanly
+    await user.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    await waitFor(() => {
+      expect(screen.queryByTestId('daemon-bundle-details-ride-std')).not.toBeInTheDocument();
+    });
   });
 
   it('stays on standalone Daemon management page when initial daemon boot fails and recovers on Retry in Detail view', async () => {
@@ -734,6 +758,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       const incompatibleBtn = screen.getByTestId('bundle-incompatible-btn-ride-std');
       expect(incompatibleBtn).toHaveAccessibleName('查看 ride-std 不兼容详情');
       expect(incompatibleBtn.className).toContain('hover:bg-amber-500/12');
+      expect(screen.getByTestId('daemon-bundle-toggle-ride-std').contains(incompatibleBtn)).toBe(false);
 
       expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
       expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
@@ -751,8 +776,12 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       );
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
-      // Clicking the interactive amber Incompatible button opens the Stained Glass Dialog
+      // Clicking the interactive amber Incompatible button opens the Stained Glass Dialog without toggling the accordion
       await user.click(incompatibleBtn);
+      expect(screen.getByTestId('daemon-bundle-toggle-ride-std')).toHaveAttribute(
+        'aria-expanded',
+        'true',
+      );
       const dialog = await screen.findByRole('dialog');
       expect(dialog.className).toContain('glass-pane-elevated');
       expect(dialog).toHaveTextContent('ride-std 版本不兼容');
