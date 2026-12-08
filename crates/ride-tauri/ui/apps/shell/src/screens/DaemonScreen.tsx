@@ -438,7 +438,7 @@ export function DaemonScreen({
                       size={15}
                       aria-hidden="true"
                       className={cn(
-                        'shrink-0 text-muted-foreground/70 transition-transform duration-200 ease-out motion-reduce:transition-none group-hover:text-foreground',
+                        'shrink-0 text-muted-foreground transition-transform duration-200 ease-out motion-reduce:transition-none group-hover:text-foreground',
                         addOpen && 'rotate-90 text-foreground',
                       )}
                     />
@@ -624,7 +624,7 @@ export function DaemonScreen({
                         <ChevronRight
                           size={15}
                           aria-hidden="true"
-                          className="shrink-0 text-muted-foreground/70 transition-colors duration-150 group-hover:text-foreground"
+                          className="shrink-0 text-muted-foreground transition-colors duration-150 group-hover:text-foreground"
                         />
                       </button>
 

@@ -26,6 +26,9 @@ describe('M3 tokens & theme switching', () => {
     expect(LIGHT_TOKENS['--ride-semantic-success']).toBe('#1B6B3A');
     expect(DARK_TOKENS['--ride-semantic-success']).toBe('#7FD9A1');
     const snap = getThemeTokenSnapshot('dark');
+    expect(DARK_TOKENS['--foreground']).toBe('#eef2fb');
+    expect(DARK_TOKENS['--muted-foreground']).toBe('#b8c2d8');
+    expect(snap['--muted-foreground']).toBe('#b8c2d8');
     expect(snap['--md-sys-color-surface']).toBe(DARK_TOKENS['--md-sys-color-surface']);
     expect(STATIC_TOKENS['--font-mono']).toBeTruthy();
     expect(snap['--md-sys-color-primary-container']).toBeUndefined();

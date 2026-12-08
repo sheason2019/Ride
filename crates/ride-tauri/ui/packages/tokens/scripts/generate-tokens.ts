@@ -47,7 +47,7 @@ const LIGHT_VARS: Array<[string, string]> = [
   ['--secondary', '#e7ecf7'],
   ['--secondary-foreground', '#27324a'],
   ['--muted', '#eceff8'],
-  ['--muted-foreground', '#52596e'],
+  ['--muted-foreground', '#4a5268'],
   ['--accent', 'rgb(37 99 235 / 0.08)'],
   ['--accent-foreground', '#1d4ed8'],
   ['--destructive', '#dc2626'],
@@ -147,32 +147,32 @@ const LIGHT_VARS: Array<[string, string]> = [
 
 const DARK_VARS: Array<[string, string]> = [
   ['--background', '#0a0d14'],
-  ['--foreground', '#e6eaf5'],
-  ['--card', 'rgb(22 27 42 / 0.70)'],
-  ['--card-foreground', '#e6eaf5'],
-  ['--popover', 'rgb(20 25 38 / 0.86)'],
-  ['--popover-foreground', '#e6eaf5'],
+  ['--foreground', '#eef2fb'],
+  ['--card', 'rgb(20 26 42 / 0.74)'],
+  ['--card-foreground', '#eef2fb'],
+  ['--popover', 'rgb(18 23 36 / 0.88)'],
+  ['--popover-foreground', '#eef2fb'],
   ['--primary', '#60a5fa'],
   ['--primary-foreground', '#09152b'],
   ['--secondary', '#1b2234'],
-  ['--secondary-foreground', '#d5ddf0'],
+  ['--secondary-foreground', '#dbe3f5'],
   ['--muted', '#161c2c'],
-  ['--muted-foreground', '#94a0bc'],
-  ['--accent', 'rgb(96 165 250 / 0.14)'],
+  ['--muted-foreground', '#b8c2d8'],
+  ['--accent', 'rgb(96 165 250 / 0.16)'],
   ['--accent-foreground', '#bfdbfe'],
   ['--destructive', '#f87171'],
   ['--destructive-foreground', '#1e0808'],
-  ['--border', 'rgb(255 255 255 / 0.10)'],
+  ['--border', 'rgb(255 255 255 / 0.11)'],
   ['--input', 'rgb(20 26 42 / 0.85)'],
   ['--ring', 'rgb(96 165 250 / 0.50)'],
 
-  ['--sidebar', 'rgb(16 25 44 / 0.46)'],
-  ['--sidebar-foreground', '#e6eaf5'],
+  ['--sidebar', 'rgb(16 25 44 / 0.52)'],
+  ['--sidebar-foreground', '#eef2fb'],
   ['--sidebar-primary', '#60a5fa'],
   ['--sidebar-primary-foreground', '#09152b'],
-  ['--sidebar-accent', 'rgb(96 165 250 / 0.14)'],
+  ['--sidebar-accent', 'rgb(96 165 250 / 0.16)'],
   ['--sidebar-accent-foreground', '#dbeafe'],
-  ['--sidebar-border', 'rgb(147 197 253 / 0.12)'],
+  ['--sidebar-border', 'rgb(147 197 253 / 0.14)'],
   ['--sidebar-ring', 'rgb(96 165 250 / 0.45)'],
 
   ['--ride-caustic-cobalt', 'rgb(59 130 246 / 0.12)'],
@@ -182,51 +182,51 @@ const DARK_VARS: Array<[string, string]> = [
   ['--ride-caustic-vibrant-amber', 'rgb(245 158 11 / 0.085)'],
   ['--ride-caustic-vibrant-amethyst', 'rgb(139 92 246 / 0.095)'],
 
-  ['--glass-lead-line', 'rgb(255 255 255 / 0.11)'],
-  ['--glass-lead-line-subtle', 'rgb(255 255 255 / 0.075)'],
+  ['--glass-lead-line', 'rgb(255 255 255 / 0.12)'],
+  ['--glass-lead-line-subtle', 'rgb(255 255 255 / 0.08)'],
 
-  ['--glass-subtle-bg', 'rgb(17 21 34 / 0.54)'],
-  ['--glass-subtle-border', 'rgb(255 255 255 / 0.075)'],
-  ['--glass-surface-bg', 'rgb(24 29 46 / 0.64)'],
-  ['--glass-surface-border', 'rgb(255 255 255 / 0.10)'],
+  ['--glass-subtle-bg', 'rgb(17 21 34 / 0.60)'],
+  ['--glass-subtle-border', 'rgb(255 255 255 / 0.085)'],
+  ['--glass-surface-bg', 'rgb(22 27 44 / 0.70)'],
+  ['--glass-surface-border', 'rgb(255 255 255 / 0.11)'],
   ['--glass-surface-shadow', '0 1px 2px rgb(0 0 0 / 0.28), 0 12px 28px -6px rgb(0 0 0 / 0.36)'],
-  ['--glass-elevated-bg', 'rgb(20 25 39 / 0.78)'],
-  ['--glass-elevated-border', 'rgb(255 255 255 / 0.14)'],
+  ['--glass-elevated-bg', 'rgb(18 23 36 / 0.84)'],
+  ['--glass-elevated-border', 'rgb(255 255 255 / 0.15)'],
   ['--glass-elevated-shadow', '0 8px 20px rgb(0 0 0 / 0.36), 0 24px 52px -10px rgb(0 0 0 / 0.48)'],
   ['--glass-fallback-bg', '#141926'],
 
-  ['--glass-pane-canvas-bg', 'rgb(12 16 26 / 0.22)'],
-  ['--glass-pane-canvas-border', 'rgb(255 255 255 / 0.075)'],
+  ['--glass-pane-canvas-bg', 'rgb(12 16 26 / 0.26)'],
+  ['--glass-pane-canvas-border', 'rgb(255 255 255 / 0.085)'],
   ['--glass-pane-canvas-fallback', '#0a0d14'],
 
-  ['--glass-pane-cobalt-bg', 'rgb(16 25 44 / 0.44)'],
-  ['--glass-pane-cobalt-border', 'rgb(147 197 253 / 0.14)'],
+  ['--glass-pane-cobalt-bg', 'rgb(18 32 60 / 0.56)'],
+  ['--glass-pane-cobalt-border', 'rgb(147 197 253 / 0.18)'],
   ['--glass-pane-cobalt-fallback', '#111a2e'],
 
-  ['--glass-pane-vellum-bg', 'rgb(18 22 34 / 0.56)'],
-  ['--glass-pane-vellum-border', 'rgb(255 255 255 / 0.10)'],
+  ['--glass-pane-vellum-bg', 'rgb(18 22 34 / 0.64)'],
+  ['--glass-pane-vellum-border', 'rgb(255 255 255 / 0.11)'],
   ['--glass-pane-vellum-shadow', '0 1px 2px rgb(0 0 0 / 0.28), 0 14px 32px -10px rgb(0 0 0 / 0.42)'],
   ['--glass-pane-vellum-fallback', '#131826'],
 
-  ['--glass-pane-card-bg', 'rgb(24 30 48 / 0.64)'],
+  ['--glass-pane-card-bg', 'rgb(20 26 42 / 0.72)'],
   ['--glass-pane-card-shadow', '0 14px 38px -10px rgb(0 0 0 / 0.48), 0 2px 10px -2px rgb(0 0 0 / 0.28)'],
   ['--glass-pane-card-backdrop', 'blur(24px) saturate(160%)'],
   ['--glass-pane-card-fallback', '#141926'],
 
-  ['--glass-pane-amber-bg', 'rgb(64 40 12 / 0.62)'],
-  ['--glass-pane-amber-border', 'rgb(251 191 36 / 0.24)'],
+  ['--glass-pane-amber-bg', 'rgb(64 40 12 / 0.68)'],
+  ['--glass-pane-amber-border', 'rgb(251 191 36 / 0.26)'],
   ['--glass-pane-amber-fallback', '#291d0e'],
 
-  ['--glass-pane-emerald-bg', 'rgb(13 36 27 / 0.54)'],
-  ['--glass-pane-emerald-border', 'rgb(52 211 153 / 0.22)'],
+  ['--glass-pane-emerald-bg', 'rgb(13 36 27 / 0.60)'],
+  ['--glass-pane-emerald-border', 'rgb(52 211 153 / 0.24)'],
   ['--glass-pane-emerald-fallback', '#0f251c'],
 
-  ['--glass-pane-amethyst-bg', 'rgb(28 21 46 / 0.52)'],
-  ['--glass-pane-amethyst-border', 'rgb(167 139 250 / 0.20)'],
+  ['--glass-pane-amethyst-bg', 'rgb(28 21 46 / 0.58)'],
+  ['--glass-pane-amethyst-border', 'rgb(167 139 250 / 0.22)'],
   ['--glass-pane-amethyst-fallback', '#1c162e'],
 
-  ['--glass-pane-rose-bg', 'rgb(70 19 32 / 0.62)'],
-  ['--glass-pane-rose-border', 'rgb(251 113 133 / 0.24)'],
+  ['--glass-pane-rose-bg', 'rgb(70 19 32 / 0.68)'],
+  ['--glass-pane-rose-border', 'rgb(251 113 133 / 0.26)'],
   ['--glass-pane-rose-fallback', '#2d121a'],
 
   ['--ride-semantic-success', '#7FD9A1'],
@@ -240,12 +240,12 @@ const DARK_VARS: Array<[string, string]> = [
   ['--md-sys-color-on-secondary-container', '#e2eafb'],
   ['--md-sys-color-error', darkChecks.error.toLowerCase()],
   ['--md-sys-color-surface', '#0a0d14'],
-  ['--md-sys-color-on-surface', '#e6eaf5'],
-  ['--md-sys-color-on-surface-variant', '#a6b0c8'],
+  ['--md-sys-color-on-surface', '#eef2fb'],
+  ['--md-sys-color-on-surface-variant', '#bec8de'],
   ['--md-sys-color-surface-container-low', '#121723'],
-  ['--md-sys-color-surface-container', 'rgb(22 27 42 / 0.82)'],
-  ['--md-sys-color-outline', '#7c869e'],
-  ['--md-sys-color-outline-variant', 'rgb(255 255 255 / 0.11)'],
+  ['--md-sys-color-surface-container', 'rgb(22 27 42 / 0.84)'],
+  ['--md-sys-color-outline', '#8e99b2'],
+  ['--md-sys-color-outline-variant', 'rgb(255 255 255 / 0.12)'],
 ];
 
 const STATIC_VARS: Array<[string, string]> = [
@@ -264,10 +264,14 @@ const STATIC_VARS: Array<[string, string]> = [
 
 const lightMap = Object.fromEntries(LIGHT_VARS);
 const darkMap = Object.fromEntries(DARK_VARS);
+assertContrast('light.foreground', lightMap['--foreground'], lightMap['--background'], 4.5);
+assertContrast('light.muted-foreground', lightMap['--muted-foreground'], lightMap['--glass-pane-card-fallback'], 4.5);
 assertContrast('light.md-primary', lightMap['--md-sys-color-on-primary'], lightMap['--md-sys-color-primary'], 4.5);
 assertContrast('light.md-secondary-container', lightMap['--md-sys-color-on-secondary-container'], lightMap['--md-sys-color-secondary-container'], 4.5);
 assertContrast('light.md-surface', lightMap['--md-sys-color-on-surface'], lightMap['--md-sys-color-surface'], 4.5);
 assertContrast('light.error', lightChecks.onError, lightChecks.error, 4.5);
+assertContrast('dark.foreground', darkMap['--foreground'], darkMap['--glass-pane-card-fallback'], 4.5);
+assertContrast('dark.muted-foreground', darkMap['--muted-foreground'], darkMap['--glass-pane-card-fallback'], 4.5);
 assertContrast('dark.md-primary', darkMap['--md-sys-color-on-primary'], darkMap['--md-sys-color-primary'], 4.5);
 assertContrast('dark.md-secondary-container', darkMap['--md-sys-color-on-secondary-container'], darkMap['--md-sys-color-secondary-container'], 4.5);
 assertContrast('dark.md-surface', darkMap['--md-sys-color-on-surface'], darkMap['--md-sys-color-surface'], 4.5);

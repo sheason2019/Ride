@@ -30,7 +30,7 @@ export function Chip({
       data-selected={selected ? 'true' : 'false'}
       aria-pressed={variant === 'filter' ? selected : undefined}
       className={cn(
-        'inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-xs font-medium whitespace-nowrap transition-all duration-150 outline-none select-none cursor-pointer focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-45',
+        'inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-xs font-medium whitespace-nowrap transition-all duration-150 outline-none select-none cursor-pointer focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-55',
         selected
           ? 'border-primary/30 bg-primary/14 text-primary dark:bg-primary/22'
           : 'glass-subtle text-muted-foreground hover:text-foreground',

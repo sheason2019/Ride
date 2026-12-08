@@ -109,7 +109,7 @@ export function DaemonStatusStrip({
                 variant="ghost"
                 size="xs"
                 data-testid="daemon-details-toggle"
-                className="h-7 rounded-lg px-2.5 text-xs text-foreground/75 hover:text-foreground"
+                className="h-7 rounded-lg px-2.5 text-xs text-foreground/85 hover:text-foreground"
                 onClick={() => setDetailsOpen((v) => !v)}
               >
                 {t('technicalDetails')}
@@ -177,7 +177,7 @@ export function DaemonStatusStrip({
               variant="ghost"
               size="xs"
               data-testid="daemon-details-toggle"
-              className="h-7 rounded-lg px-2.5 text-xs text-foreground/75 hover:text-foreground"
+              className="h-7 rounded-lg px-2.5 text-xs text-foreground/85 hover:text-foreground"
               onClick={() => setDetailsOpen((v) => !v)}
             >
               {t('technicalDetails')}

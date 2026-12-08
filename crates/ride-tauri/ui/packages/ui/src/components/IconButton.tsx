@@ -36,7 +36,7 @@ export function IconButton({
       data-variant={variant}
       data-selected={selected ? 'true' : 'false'}
       className={cn(
-        'ride-pressable inline-flex size-9 shrink-0 items-center justify-center rounded-lg outline-none select-none cursor-pointer focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-40',
+        'ride-pressable inline-flex size-9 shrink-0 items-center justify-center rounded-lg outline-none select-none cursor-pointer focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-55',
         variantMap[variant],
         selected && 'bg-secondary text-secondary-foreground',
         className,

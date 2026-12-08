@@ -1,3 +1,5 @@
+#[cfg(desktop)]
+use tauri::Manager;
 use tauri::utils::config::WindowEffectsConfig;
 #[cfg(target_os = "macos")]
 use tauri::window::EffectState;
@@ -39,16 +41,26 @@ pub fn platform_window_effects() -> Option<WindowEffectsConfig> {
 }
 
 #[cfg(desktop)]
+pub fn apply_window_theme(window: &WebviewWindow, theme: Option<&str>) -> Result<(), tauri::Error> {
+    let parsed = theme.and_then(parse_window_theme);
+    window.set_theme(parsed)?;
+    window.app_handle().set_theme(parsed);
+    if let Some(effects) = platform_window_effects() {
+        let _ = window.set_effects(effects);
+    }
+    Ok(())
+}
+
+#[cfg(desktop)]
 pub fn apply_native_window_chrome(window: &WebviewWindow, initial_theme: Option<&str>) {
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     let _ = window.set_decorations(false);
 
     let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-    if let Some(effects) = platform_window_effects() {
+    if initial_theme.is_some() {
+        let _ = apply_window_theme(window, initial_theme);
+    } else if let Some(effects) = platform_window_effects() {
         let _ = window.set_effects(effects);
-    }
-    if let Some(pref) = initial_theme {
-        let _ = window.set_theme(parse_window_theme(pref));
     }
 }
 

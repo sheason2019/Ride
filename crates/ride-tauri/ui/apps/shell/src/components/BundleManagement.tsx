@@ -139,14 +139,14 @@ export function BundleExpandedDetails({
           {permissions.length > 0 ? (
             <ul
               data-testid="bundle-permissions-list"
-              className="m-0 flex list-disc flex-col gap-1 pl-4 leading-relaxed text-foreground/85 marker:text-muted-foreground/70"
+              className="m-0 flex list-disc flex-col gap-1 pl-4 leading-relaxed text-foreground/90 marker:text-muted-foreground"
             >
               {permissions.map((perm) => (
                 <li key={perm}>{describeBundlePermission(t, perm)}</li>
               ))}
             </ul>
           ) : (
-            <div className="text-muted-foreground/80">{t('bundleNoPermissions')}</div>
+            <div className="text-muted-foreground">{t('bundleNoPermissions')}</div>
           )}
         </div>
       )}
@@ -158,7 +158,7 @@ export function BundleExpandedDetails({
           </div>
           <ul
             data-testid="bundle-modules-list"
-            className="m-0 grid list-disc grid-cols-1 gap-x-6 gap-y-1 pl-4 font-mono text-[11px] leading-relaxed text-foreground/80 marker:text-muted-foreground/60 sm:grid-cols-2"
+            className="m-0 grid list-disc grid-cols-1 gap-x-6 gap-y-1 pl-4 font-mono text-[11px] leading-relaxed text-foreground/90 marker:text-muted-foreground sm:grid-cols-2"
           >
             {modules.map((modName) => (
               <li key={modName} className="break-words">

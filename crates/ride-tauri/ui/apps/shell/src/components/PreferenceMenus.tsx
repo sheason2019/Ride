@@ -72,7 +72,7 @@ export function PreferenceRadioGroup<T extends string>({
       <div
         role="radiogroup"
         aria-label={label}
-        className="grid grid-cols-3 gap-0.5 rounded-lg border border-foreground/[0.07] bg-foreground/[0.04] p-0.5"
+        className="grid grid-cols-3 gap-0.5 rounded-lg border border-foreground/[0.08] bg-foreground/[0.05] p-0.5 dark:border-white/[0.10] dark:bg-white/[0.05]"
       >
         {options.map(({ value: optValue, label: optLabel, Icon }) => {
           const selected = value === optValue;
@@ -87,7 +87,7 @@ export function PreferenceRadioGroup<T extends string>({
               className={cn(
                 'inline-flex h-7 items-center justify-center gap-1 rounded-md px-2 text-xs font-medium transition-colors outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-ring/50',
                 selected
-                  ? 'bg-white/70 dark:bg-white/[0.12] text-foreground shadow-xs'
+                  ? 'bg-white/80 dark:bg-white/[0.16] text-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground',
               )}
             >

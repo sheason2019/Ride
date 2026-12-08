@@ -47,6 +47,20 @@ export interface HostShellState {
   defaultNav: NavDestination;
 }
 
+function readInitialThemePreference(): ThemePreference {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem('ride.theme');
+      if (saved === 'light' || saved === 'dark' || saved === 'system') {
+        return saved;
+      }
+    }
+  } catch {
+    // ignore storage errors in restricted contexts
+  }
+  return 'system';
+}
+
 function deriveConnectionReady(status: BootStatus): boolean {
   if (typeof status.connection_ready === 'boolean') {
     return status.connection_ready;
@@ -70,7 +84,7 @@ export function useHostShell(customBridge?: HostBridge) {
   const [uiModules, setUiModules] = useState<SyncedUiModule[]>([]);
   const [bundleSync, setBundleSync] = useState<BundleSyncState>({ phase: 'connecting' });
   const [error, setError] = useState<HostFailure | null>(null);
-  const [theme, setThemeState] = useState<ThemePreference>('system');
+  const [theme, setThemeState] = useState<ThemePreference>(() => readInitialThemePreference());
   const [locale, setLocaleState] = useState<LocalePreference>('system');
   const [sidebarExpanded, setSidebarExpanded] = useState(true);
   const [activeNav, setActiveNavState] = useState<NavDestination>('empty');

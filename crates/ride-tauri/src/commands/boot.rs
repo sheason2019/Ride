@@ -127,7 +127,7 @@ pub fn window_action(window: WebviewWindow, action: String) -> Result<bool, Fail
 pub fn window_set_theme(window: WebviewWindow, theme: String) -> Result<(), Failure> {
     #[cfg(desktop)]
     {
-        window.set_theme(crate::vibrancy::parse_window_theme(&theme))?;
+        crate::vibrancy::apply_window_theme(&window, Some(&theme))?;
     }
     #[cfg(not(desktop))]
     {

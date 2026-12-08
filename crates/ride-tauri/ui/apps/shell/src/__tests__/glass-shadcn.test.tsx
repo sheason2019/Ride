@@ -157,7 +157,10 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(glassCss).toContain('background: transparent !important;');
     expect(glassCss).toContain(':root[data-native-vibrancy="true"] .ride-ambient-canvas');
     expect(glassCss).toContain('linear-gradient(');
-    expect(glassCss).toContain('--glass-pane-vellum-bg: rgb(18 22 34 / 0.28);');
+    expect(glassCss).toContain('--ride-vibrancy-canvas-tint: transparent;');
+    expect(glassCss).toContain('--ride-vibrancy-canvas-tint: rgb(10 14 24 / 0.60);');
+    expect(glassCss).toContain('background-color: var(--ride-vibrancy-canvas-tint, transparent);');
+    expect(glassCss).toContain('--glass-pane-vellum-bg: rgb(18 23 36 / 0.48);');
     expect(glassCss).toContain('--glass-pane-card-bg: rgb(250 251 255 / 0.42);');
     expect(glassCss).toContain('--glass-pane-amber-bg: rgb(254 238 198 / 0.44);');
     expect(glassCss).toContain('--glass-pane-rose-bg: rgb(254 226 232 / 0.44);');
@@ -165,14 +168,15 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       '--glass-pane-card-shadow: 0 10px 32px -8px rgb(15 23 42 / 0.12), 0 2px 8px -2px rgb(15 23 42 / 0.06);',
     );
     expect(glassCss).toContain('--glass-pane-card-backdrop: blur(28px) saturate(165%);');
-    expect(glassCss).toContain('--glass-pane-card-bg: rgb(24 30 48 / 0.40);');
-    expect(glassCss).toContain('--glass-pane-amber-bg: rgb(72 44 12 / 0.42);');
-    expect(glassCss).toContain('--glass-pane-rose-bg: rgb(78 20 34 / 0.44);');
+    expect(glassCss).toContain('--glass-pane-card-bg: rgb(22 28 45 / 0.64);');
+    expect(glassCss).toContain('--glass-pane-amber-bg: rgb(72 44 12 / 0.54);');
+    expect(glassCss).toContain('--glass-pane-rose-bg: rgb(78 20 34 / 0.56);');
     expect(glassCss).toContain(
       '--glass-pane-card-shadow: 0 14px 38px -10px rgb(0 0 0 / 0.48), 0 2px 10px -2px rgb(0 0 0 / 0.28);',
     );
     expect(glassCss).toContain('--glass-pane-card-backdrop: blur(28px) saturate(160%);');
-    expect(glassCss.match(/--glass-pane-card-bg:\s*rgb\(24 30 48 \/ 0\.40\);/g)).toHaveLength(2);
+    expect(glassCss.match(/--glass-pane-card-bg:\s*rgb\(22 28 45 \/ 0\.64\);/g)).toHaveLength(2);
+    expect(glassCss.match(/--ride-vibrancy-canvas-tint:\s*rgb\(10 14 24 \/ 0\.60\);/g)).toHaveLength(2);
     expect(glassCss.match(/--glass-pane-card-backdrop:\s*blur\(28px\) saturate\(160%\);/g)).toHaveLength(2);
     expect(glassCss).not.toContain('0 0 0 1px');
     expect(glassCss).not.toContain('--glass-pane-card-border');
