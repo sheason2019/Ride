@@ -68,15 +68,16 @@ pub async fn open_workspace() -> Result<(), Failure> {
         std::env::var("RIDE_HOME")
             .map_err(|err| failure("internal", format!("RIDE_HOME: {err}")))?,
     );
-    crate::config::set_config_home(home);
+    crate::config::set_config_home(home.clone());
     let config = crate::config::load_config().map_err(|err| failure("internal", err))?;
     let ride = Ride::open(config);
     *STATE.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&ride));
     let bundle_root = PathBuf::from("/bundle");
     std::fs::create_dir_all(&bundle_root)
         .map_err(|err| failure("internal", format!("/bundle: {err}")))?;
-    let agents = crate::agents::Agents::new(bundle_root, ride);
+    let agents = crate::agents::Agents::new(bundle_root.clone(), ride);
     crate::agents::install(Arc::clone(&agents));
+    migrate_legacy_agents(&home, &bundle_root).await;
     let connect_id = crate::ride::kernel::sys::env().connect_id;
     let previous = std::fs::read_to_string(Path::new(BOOT_ID_FILE)).ok();
     if previous.as_deref() != Some(connect_id.as_str()) {
@@ -84,6 +85,91 @@ pub async fn open_workspace() -> Result<(), Failure> {
         let _ = std::fs::write(BOOT_ID_FILE, &connect_id);
     }
     Ok(())
+}
+
+fn copy_dir_if_missing(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let target = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_if_missing(&entry.path(), &target)?;
+        } else if file_type.is_file() && !target.exists() {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// One-time migration from the legacy bundle-shared `bundles/ride-std/data/agents`
+/// directory inside `ride_home` into module-isolated sandboxes.
+async fn migrate_legacy_agents(ride_home: &Path, bundle_root: &Path) {
+    let marker = bundle_root.join(".legacy-agents-migrated");
+    if marker.exists() {
+        return;
+    }
+    let legacy_agents = PathBuf::from(crate::ride::kernel::sys::host_fs_path(
+        &ride_home
+            .join("bundles/ride-std/data/agents")
+            .to_string_lossy(),
+    ));
+    if !legacy_agents.is_dir() {
+        let _ = std::fs::write(&marker, b"1");
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(&legacy_agents) else {
+        return;
+    };
+    let target_agents = bundle_root.join("agents");
+    let mut all_ok = true;
+    for entry in entries.flatten() {
+        let src_dir = entry.path();
+        if !src_dir.is_dir() {
+            continue;
+        }
+        let Some(agent_id) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if agent_id.is_empty()
+            || agent_id == "."
+            || agent_id == ".."
+            || agent_id.contains(['/', '\\'])
+        {
+            continue;
+        }
+        let dst_dir = target_agents.join(&agent_id);
+        let src_agent_json = src_dir.join("agent.json");
+        let dst_agent_json = dst_dir.join("agent.json");
+        if src_agent_json.is_file() && !dst_agent_json.exists() {
+            let _ = std::fs::create_dir_all(&dst_dir);
+            if std::fs::copy(&src_agent_json, &dst_agent_json).is_err() {
+                all_ok = false;
+                continue;
+            }
+            let src_media = src_dir.join("media");
+            if src_media.is_dir()
+                && copy_dir_if_missing(&src_media, &dst_dir.join("media")).is_err()
+            {
+                all_ok = false;
+            }
+            let src_db = src_dir.join("conversation/conversation.db");
+            if src_db.is_file()
+                && let Ok(bytes) = std::fs::read(&src_db)
+                && crate::persist_api::import_snapshot_bytes(&agent_id, &bytes)
+                    .await
+                    .is_err()
+            {
+                all_ok = false;
+            }
+        }
+    }
+    if all_ok {
+        let _ = std::fs::write(&marker, b"1");
+    }
 }
 
 /// Retires held streams with a `stream_gone` frame before dropping state.

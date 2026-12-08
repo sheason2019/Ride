@@ -96,10 +96,10 @@ async fn start(home: &Path, config: Value) -> SocketAddr {
 /// this home starts with no copy of anything: a machine pointed at this
 /// daemon for the first time.
 fn forget_what_was_read(home: &Path) {
-    let cache = RidePaths::new(home.to_path_buf())
-        .bundle_sandbox("ride-std")
-        .join("cache");
-    let _ = std::fs::remove_dir_all(cache);
+    let paths = RidePaths::new(home.to_path_buf());
+    for module in ["ride-std-persist-client", "ride-std-client"] {
+        let _ = std::fs::remove_dir_all(paths.module_sandbox("ride-std", module).join("cache"));
+    }
 }
 
 /// A conversation of `messages` records, written before the client that has to

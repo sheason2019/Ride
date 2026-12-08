@@ -208,6 +208,19 @@ impl ModuleManifest {
         self.listens.push(channel.into());
         self
     }
+
+    /// Whether `emits` permits emitting a bus message onto `channel`.
+    /// WIT interface entries (containing `/`, e.g. `ride:kernel/ride-network-host@0.1.0`)
+    /// govern component imports and never grant arbitrary bus channel emissions.
+    pub fn allows_emit_channel(&self, channel: &str) -> bool {
+        if channel.is_empty() {
+            return false;
+        }
+        self.emits
+            .iter()
+            .filter(|entry| !valid_wit_interface(entry))
+            .any(|pattern| channel_pattern_matches(pattern, channel))
+    }
 }
 
 /// A distributable bundle manifest, loaded from `bundle.json` (never WIT).
@@ -299,7 +312,15 @@ fn validate_module_permissions(
 }
 
 pub(crate) fn validate_module_patterns(module: &ModuleManifest) -> Result<(), String> {
-    for iface in module.emits.iter().chain(&module.accepts) {
+    for entry in &module.emits {
+        if !valid_wit_interface(entry) && !valid_channel_pattern(entry) {
+            return Err(format!(
+                "module `{}` has an invalid emit declaration `{entry}`",
+                module.name
+            ));
+        }
+    }
+    for iface in &module.accepts {
         if !valid_wit_interface(iface) {
             return Err(format!(
                 "module `{}` has an invalid WIT interface `{iface}`",
@@ -308,6 +329,29 @@ pub(crate) fn validate_module_patterns(module: &ModuleManifest) -> Result<(), St
         }
     }
     Ok(())
+}
+
+fn valid_channel_pattern(pattern: &str) -> bool {
+    if pattern.is_empty()
+        || pattern == "*"
+        || pattern.contains('/')
+        || pattern.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        !prefix.is_empty() && !prefix.contains('*')
+    } else {
+        !pattern.contains('*')
+    }
+}
+
+fn channel_pattern_matches(pattern: &str, channel: &str) -> bool {
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        !prefix.is_empty() && channel.starts_with(prefix)
+    } else {
+        pattern == channel
+    }
 }
 
 fn is_safe_manifest_rel(raw: &str) -> bool {
@@ -438,6 +482,7 @@ fn parse_wit_version(version: &str) -> Option<(u64, u64, u64)> {
 #[derive(Debug, Clone)]
 pub struct BundleContext {
     pub bundle_name: String,
+    pub module_name: String,
     pub sandbox_dir: std::path::PathBuf,
     pub permissions: BundlePermissions,
     pub client_auth: Option<crate::auth::ClientCredential>,
@@ -453,12 +498,18 @@ impl BundleContext {
     ) -> Self {
         Self {
             bundle_name: bundle_name.into(),
+            module_name: String::new(),
             sandbox_dir: sandbox_dir.into(),
             permissions,
             client_auth: None,
             paths: crate::host::RidePaths::default(),
             allow_embedded_takeover: false,
         }
+    }
+
+    pub fn with_module_name(mut self, module_name: impl Into<String>) -> Self {
+        self.module_name = module_name.into();
+        self
     }
 
     pub fn with_paths(mut self, paths: crate::host::RidePaths) -> Self {

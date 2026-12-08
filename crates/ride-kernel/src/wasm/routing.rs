@@ -51,16 +51,31 @@ impl Bus {
     /// caller that knows it is continuing a stream — an emit marked `callback`
     /// on its chain — asks for the draining instances, and the ordinary route
     /// never sees them.
-    pub(crate) fn network_steps(
+    pub(crate) fn network_steps_for(
         &self,
         channel: &str,
         callback: bool,
+        target: Option<(&str, &str)>,
     ) -> Result<Vec<Arc<dyn BusModule>>, KernelError> {
+        let matches_target = |module: &dyn BusModule, name: &str| -> bool {
+            match target {
+                Some((target_bundle, target_module)) => {
+                    name == target_module
+                        && module
+                            .bundle_name()
+                            .is_some_and(|bundle| bundle == target_bundle)
+                }
+                None => true,
+            }
+        };
         let table = self.table.read().expect("orchestrator lock");
         let mut steps: Vec<(u8, usize, Arc<dyn BusModule>)> = table
             .modules
             .iter()
-            .filter(|entry| entry.manifest.listens.iter().any(|name| name == channel))
+            .filter(|entry| {
+                entry.manifest.listens.iter().any(|name| name == channel)
+                    && matches_target(entry.module.as_ref(), &entry.manifest.name)
+            })
             .map(|entry| {
                 (
                     phase_rank(entry.manifest.phase),
@@ -77,7 +92,11 @@ impl Bus {
             steps.extend(
                 draining
                     .iter()
-                    .filter(|module| module.manifest().listens.iter().any(|name| name == channel))
+                    .filter(|module| {
+                        let manifest = module.manifest();
+                        manifest.listens.iter().any(|name| name == channel)
+                            && matches_target(module.as_ref(), &manifest.name)
+                    })
                     .map(|module| {
                         (
                             phase_rank(module.manifest().phase),
@@ -89,6 +108,14 @@ impl Bus {
         }
         steps.sort_by_key(|(rank, order, _)| (*rank, *order));
         Ok(steps.into_iter().map(|(_, _, module)| module).collect())
+    }
+
+    pub(crate) fn network_steps(
+        &self,
+        channel: &str,
+        callback: bool,
+    ) -> Result<Vec<Arc<dyn BusModule>>, KernelError> {
+        self.network_steps_for(channel, callback, None)
     }
 
     /// Which way the traffic on `chain_id` goes, read off the marks its
@@ -121,6 +148,20 @@ impl Bus {
         }
     }
 
+    pub(crate) fn target_of(&self, chain_id: u64) -> Option<(String, String)> {
+        let bundle = self
+            .network
+            .get(chain_id, CHAIN_TARGET_BUNDLE)
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .filter(|value| !value.is_empty())?;
+        let module = self
+            .network
+            .get(chain_id, CHAIN_TARGET_MODULE)
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .filter(|value| !value.is_empty())?;
+        Some((bundle, module))
+    }
+
     /// Arm `chain_id` over the listeners `callback` selects: see
     /// [`Bus::network_steps`] for what the flag is and why it is not a
     /// convenience.
@@ -130,11 +171,20 @@ impl Bus {
         channel: &str,
         callback: bool,
     ) -> Result<(), String> {
+        let target = self.target_of(chain_id);
+        let target_ref = target
+            .as_ref()
+            .map(|(bundle, module)| (bundle.as_str(), module.as_str()));
         let steps = self
-            .network_steps(channel, callback)
+            .network_steps_for(channel, callback, target_ref)
             .map_err(|err| err.reason())?;
         if steps.is_empty() {
-            return Err(format!("no listener declares channel `{channel}`"));
+            return match target_ref {
+                Some((bundle, module)) => Err(format!(
+                    "target module `{bundle}::{module}` does not listen on `{channel}`"
+                )),
+                None => Err(format!("no listener declares channel `{channel}`")),
+            };
         }
         self.network
             .begin(chain_id, channel, steps)

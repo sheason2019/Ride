@@ -187,3 +187,27 @@ fn a_manifest_with_another_protocol_is_refused() {
     );
     assert!(manifest.is_err());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn same_bundle_modules_have_isolated_sandboxes_and_collision_free_names() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = RidePaths::new(home.path());
+    let runtime = WasmRuntime::new().expect("wasmtime runtime");
+    let loader =
+        ride_kernel::bundle::LoaderContext::new(runtime, paths.clone(), ModuleTarget::Kernel);
+
+    let ctx_alpha = loader.bundle_context("a.b", "alpha", &[]);
+    let ctx_beta = loader.bundle_context("a.b", "beta", &[]);
+    let ctx_underscore = loader.bundle_context("a_b", "alpha", &[]);
+
+    assert_ne!(ctx_alpha.sandbox_dir, ctx_beta.sandbox_dir);
+    assert_ne!(ctx_alpha.sandbox_dir, ctx_underscore.sandbox_dir);
+    assert_eq!(ctx_alpha.module_name, "alpha");
+    assert_eq!(ctx_beta.module_name, "beta");
+
+    std::fs::create_dir_all(&ctx_alpha.sandbox_dir).unwrap();
+    std::fs::create_dir_all(&ctx_beta.sandbox_dir).unwrap();
+    std::fs::write(ctx_alpha.sandbox_dir.join("secret.txt"), b"alpha-only").unwrap();
+    assert!(!ctx_beta.sandbox_dir.join("secret.txt").exists());
+    assert!(!ctx_underscore.sandbox_dir.join("secret.txt").exists());
+}

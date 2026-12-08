@@ -130,11 +130,9 @@ impl ModuleLoader {
                 continue;
             };
             let perms = manifest.module_permissions(module, &approved);
-            let context = self.context.bundle_context(
-                &manifest.name,
-                self.context.paths.bundle_sandbox(&manifest.name),
-                &perms.dangerous,
-            );
+            let context =
+                self.context
+                    .bundle_context(&manifest.name, &module.name, &perms.dangerous);
             let bytes = std::fs::read(dir.join(wasm))
                 .map_err(|err| format!("{}: {err}", dir.join(wasm).display()))?;
             ordered.push(Arc::new(self.context.runtime.prepare_module(
@@ -276,7 +274,7 @@ impl ModuleLoader {
         // Compile and health-probe every matching module against the staged
         // artifact. The instances that pass are the ones placed on the table
         // after the commit — no second compile and no second `init`.
-        let staged = match self.prepare_bundle_from(&staging, &dirs, &manifest, &approved) {
+        let staged = match self.prepare_bundle_from(&staging, &manifest, &approved) {
             Ok(staged) => staged,
             Err(err) => {
                 let _ = std::fs::remove_dir_all(&staging);
@@ -427,6 +425,22 @@ impl ModuleLoader {
         let _ = std::fs::remove_dir_all(dirs.code());
         if purge {
             let _ = std::fs::remove_dir_all(dirs.data());
+            let encoded_root = self
+                .context
+                .paths
+                .root()
+                .join("bundles")
+                .join(crate::RidePaths::encode_sandbox_segment(name));
+            let _ = std::fs::remove_dir_all(encoded_root.join("modules"));
+            let _ = std::fs::remove_dir_all(self.context.paths.bundle_sandbox(name));
+            if encoded_root != dirs.root
+                && encoded_root
+                    .read_dir()
+                    .map(|mut d| d.next().is_none())
+                    .unwrap_or(false)
+            {
+                let _ = std::fs::remove_dir(&encoded_root);
+            }
         }
         Ok(())
     }
@@ -551,7 +565,7 @@ impl ModuleLoader {
         manifest: &BundleManifest,
         approved: &[DangerousPermission],
     ) -> Result<Vec<Arc<dyn crate::wasm::BusModule>>, String> {
-        self.prepare_bundle_from(&dirs.code(), dirs, manifest, approved)
+        self.prepare_bundle_from(&dirs.code(), manifest, approved)
     }
 
     /// The same preparation from an arbitrary code directory, so an artifact
@@ -560,7 +574,6 @@ impl ModuleLoader {
     fn prepare_bundle_from(
         &self,
         code: &std::path::Path,
-        dirs: &BundleDirs,
         manifest: &BundleManifest,
         approved: &[DangerousPermission],
     ) -> Result<Vec<Arc<dyn crate::wasm::BusModule>>, String> {
@@ -576,7 +589,7 @@ impl ModuleLoader {
             let perms = manifest.module_permissions(module, approved);
             let context =
                 self.context
-                    .bundle_context(&manifest.name, dirs.data(), &perms.dangerous);
+                    .bundle_context(&manifest.name, &module.name, &perms.dangerous);
             let path = code.join(wasm);
             let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
             prepared.push(Arc::new(self.context.runtime.prepare_module(
@@ -739,9 +752,18 @@ impl ModuleLoader {
         }
         std::fs::write(staging.join(archive::MANIFEST), &unpacked.manifest)
             .map_err(|err| format!("{}: {err}", staging.display()))?;
-        let dirs = BundleDirs::new(&self.context.paths, &manifest.name);
-        std::fs::create_dir_all(dirs.data())
-            .map_err(|err| format!("{}: {err}", dirs.data().display()))?;
+        for module in manifest
+            .modules
+            .iter()
+            .filter(|module| module.target == self.context.target)
+        {
+            let sandbox = self
+                .context
+                .paths
+                .module_sandbox(&manifest.name, &module.name);
+            std::fs::create_dir_all(&sandbox)
+                .map_err(|err| format!("{}: {err}", sandbox.display()))?;
+        }
         Ok(staging)
     }
 

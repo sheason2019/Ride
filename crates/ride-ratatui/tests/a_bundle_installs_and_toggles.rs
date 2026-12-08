@@ -85,6 +85,7 @@ fn bundle_zip() -> Vec<u8> {
             "wasm": "hello_bundle.wasm",
             "emits": [
                 "ride:kernel/ride-network-host@0.1.0",
+                "proof",
             ],
             "listens": [HELLO, "proof"],
         }],
@@ -198,7 +199,9 @@ async fn a_bundle_installs_toggles_and_is_removed_keeping_its_data() {
     );
 
     // Data written now must survive the removal at the end.
-    let data = home.path().join("bundles/hello-bundle/data/keep.txt");
+    let data = RidePaths::new(home.path())
+        .module_sandbox("hello-bundle", "hello-bundle")
+        .join("keep.txt");
     std::fs::write(&data, b"kept").expect("data file");
 
     // ---- disable ----
@@ -268,6 +271,7 @@ async fn a_bundle_that_asks_for_a_dangerous_permission_waits_for_approval() {
                 "wasm": "hello_bundle.wasm",
                 "emits": [
                     "ride:kernel/ride-network-host@0.1.0",
+                    "proof",
                 ],
                 "listens": [HELLO, "proof"],
             }],
@@ -347,7 +351,7 @@ async fn a_bundle_that_asks_for_a_permission_is_not_mounted_after_a_restart() {
                 "target": "kernel",
                 "phase": "extension",
                 "wasm": "hello_bundle.wasm",
-                "emits": ["ride:kernel/ride-network-host@0.1.0"],
+                "emits": ["ride:kernel/ride-network-host@0.1.0", "proof"],
                 "listens": [HELLO, "proof"],
             }],
         });

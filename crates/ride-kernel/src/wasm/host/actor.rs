@@ -158,7 +158,8 @@ impl WasmModule {
         let runtime = self.runtime.clone();
         let component = self.component.clone();
         let init_bus = bus.clone();
-        let module_name = self.manifest.name.clone();
+        let module_manifest = self.manifest.clone();
+        let module_name = module_manifest.name.clone();
         let bundle_ctx = self.bundle_ctx.clone();
         let listener_index = self.listener_index;
         let finished = self.finished.clone();
@@ -170,7 +171,13 @@ impl WasmModule {
                 // drained loop releases it when `run_concurrent` returns.
                 let _abort = abort_rx.await.ok().map(AbortOnDrop);
                 let (mut store, instance) = match runtime
-                    .instantiate(&component, init_bus, &bundle_ctx, listener_index)
+                    .instantiate(
+                        &component,
+                        init_bus,
+                        &bundle_ctx,
+                        module_manifest,
+                        listener_index,
+                    )
                     .await
                 {
                     Ok(value) => value,
@@ -380,6 +387,10 @@ async fn invoke_lifecycle_hook(
 impl BusModule for WasmModule {
     fn manifest(&self) -> ModuleManifest {
         self.manifest.clone()
+    }
+
+    fn bundle_name(&self) -> Option<&str> {
+        Some(&self.bundle_ctx.bundle_name)
     }
 
     fn permissions(&self) -> BundlePermissions {

@@ -69,6 +69,11 @@ pub const MODULE_LIFECYCLE_IFACE: &str = "ride:kernel/ride-module-guest@0.1.0";
 pub trait BusModule: Send + Sync + 'static {
     fn manifest(&self) -> ModuleManifest;
 
+    /// Bundle name owning this module, when mounted from a bundle.
+    fn bundle_name(&self) -> Option<&str> {
+        None
+    }
+
     /// Which engine this instance is, when the module is the daemon's own
     fn permissions(&self) -> BundlePermissions {
         BundlePermissions::default()
@@ -144,10 +149,11 @@ pub use manifest::{
 };
 pub(crate) use network::NetworkHub;
 pub use network::{
-    CHAIN_BYTES, CHAIN_CALLBACK, CHAIN_CHANNEL, CHAIN_CONTINUE, CHAIN_OPTIONAL, CHAIN_PEER,
-    CHAIN_REQUEST, CHAIN_TO, DRAIN_TIMEOUT, EGRESS_CHANNEL, LINK_ERROR_CHANNEL, LINK_GONE_CHANNEL,
-    LINK_UP_CHANNEL, ListenerInvocation, MACHINE_JOIN_CHANNEL, MACHINE_LEAVE_CHANNEL,
-    NetworkContext, TEARDOWN_TIMEOUT,
+    CHAIN_BYTES, CHAIN_CALLBACK, CHAIN_CALLER_BUNDLE, CHAIN_CALLER_MODULE, CHAIN_CHANNEL,
+    CHAIN_CONTINUE, CHAIN_OPTIONAL, CHAIN_PEER, CHAIN_REQUEST, CHAIN_TARGET_BUNDLE,
+    CHAIN_TARGET_MODULE, CHAIN_TO, DRAIN_TIMEOUT, EGRESS_CHANNEL, LINK_ERROR_CHANNEL,
+    LINK_GONE_CHANNEL, LINK_UP_CHANNEL, ListenerInvocation, MACHINE_JOIN_CHANNEL,
+    MACHINE_LEAVE_CHANNEL, NetworkContext, TEARDOWN_TIMEOUT,
 };
 pub use routing::Route;
 

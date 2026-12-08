@@ -427,21 +427,22 @@ impl LoaderContext {
         self
     }
 
-    /// The `BundleContext` to prepare every module of one bundle with. Kept in
+    /// The `BundleContext` to prepare one module of a bundle with. Kept in
     /// one place so the disk and override paths cannot drift apart.
     pub fn bundle_context(
         &self,
         name: &str,
-        sandbox: std::path::PathBuf,
+        module_name: &str,
         approved: &[DangerousPermission],
     ) -> crate::wasm::BundleContext {
         let mut ctx = crate::wasm::BundleContext::new(
             name,
-            sandbox,
+            self.paths.module_sandbox(name, module_name),
             BundlePermissions {
                 dangerous: approved.to_vec(),
             },
         )
+        .with_module_name(module_name)
         .with_paths(self.paths.clone())
         .with_embedded_takeover(self.allow_takeover);
         if let Some(credential) = &self.client_auth {

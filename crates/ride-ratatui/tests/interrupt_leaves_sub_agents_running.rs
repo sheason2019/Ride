@@ -107,7 +107,7 @@ fn sub_agent_call() -> String {
 /// the sub-agent it then asks the daemon itself.
 fn sub_agent_id(home: &Path, parent: &str, name: &str) -> Option<String> {
     let agents = RidePaths::new(home)
-        .bundle_sandbox("ride-std")
+        .module_sandbox("ride-std", "ride-std-workspace")
         .join("agents");
     let entries = std::fs::read_dir(&agents).ok()?;
     for entry in entries.flatten() {

@@ -47,6 +47,22 @@ impl Guest for Listener {
             ctx.next().await?;
             ctx.set_value("post", b"after-next");
         }
+        if channel == "undeclared" {
+            ride_network_host::emit("forbidden-channel".to_string(), ctx).await?;
+        }
+        if channel == "spoof" {
+            let inner = Context::new();
+            inner.set_value("caller_bundle", b"evil-bundle");
+            inner.set_value("caller_module", b"evil-mod");
+            inner.set_value("seed", b"from-spoof");
+            ride_network_host::emit("probe".to_string(), &inner).await?;
+            if let Some(bundle) = inner.get_value("caller_bundle") {
+                ctx.set_value("observed_bundle", &bundle);
+            }
+            if let Some(module) = inner.get_value("caller_module") {
+                ctx.set_value("observed_module", &module);
+            }
+        }
         Ok(())
     }
 }

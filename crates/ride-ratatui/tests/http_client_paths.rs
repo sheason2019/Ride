@@ -130,7 +130,7 @@ async fn a_picture_is_kept_as_a_file_the_document_names() {
     // The bytes are the daemon's, under the agent's media directory, by the
     // name the document would give them.
     let kept = RidePaths::new(home.path())
-        .bundle_sandbox("ride-std")
+        .module_sandbox("ride-std", "ride-std-workspace")
         .join("agents")
         .join(&id)
         .join("media")

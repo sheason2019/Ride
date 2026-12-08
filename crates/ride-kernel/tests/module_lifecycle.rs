@@ -76,6 +76,7 @@ fn instance(runtime: &WasmRuntime, name: &str, identity: &str, phase: ModulePhas
     let manifest = ModuleManifest::new(name)
         .with_phase(phase)
         .with_emit(EMIT)
+        .with_emit("proof")
         .with_listen("work")
         .with_listen("slow")
         .with_listen("proof");

@@ -22,7 +22,7 @@ async fn ensure_open(agent_id: &str) -> Result<Arc<HeldDoc>, Failure> {
     if let Some(held) = DOCS.get(agent_id) {
         return Ok(held);
     }
-    let home = agent_home(agent_id)?;
+    let home = agent_home(agent_id).await?;
     let opened = Arc::new(HeldDoc::open(home, PersistPolicy::server())?);
     Ok(DOCS.get_or_insert(agent_id, opened))
 }
@@ -36,6 +36,9 @@ pub(crate) async fn project(event: AgentEvent) -> Result<(), String> {
     if let AgentEvent::AgentDeleted(agent_id) = event {
         DOCS.remove(&agent_id);
         sessions::drop_agent(&agent_id);
+        if plain(&agent_id) {
+            let _ = std::fs::remove_dir_all(PathBuf::from("/bundle/agents").join(&agent_id));
+        }
         return Ok(());
     }
     if matches!(event, AgentEvent::ToolOutput(_)) {
@@ -104,7 +107,7 @@ pub(crate) async fn handle(request: ServerRequest) -> Result<ServerReply, Failur
             Ok(ServerReply::Path(path.display().to_string()))
         }
         ServerRequest::ImportSnapshot(req) => {
-            let home = agent_home(&req.agent_id)?;
+            let home = agent_home(&req.agent_id).await?;
             crate::persist::import_snapshot(&home, std::path::Path::new(&req.path))
                 .map_err(|err| Failure::new("corrupt", err))?;
             Ok(ServerReply::Done)
@@ -148,7 +151,29 @@ fn plain(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\'])
 }
 
-pub(crate) fn agent_home(agent_id: &str) -> Result<PathBuf, Failure> {
+async fn agent_exists_via_api(agent_id: &str) -> bool {
+    use crate::ride::std_agent::api::{ApiReply, ApiRequest, ApiResponse, GetRequest};
+    let Ok(bytes) = serde_json::to_vec(&ApiRequest::Get(GetRequest {
+        id: agent_id.to_string(),
+        open: false,
+    })) else {
+        return false;
+    };
+    let ctx = crate::ride::kernel::ride_network_host::Context::new();
+    ctx.set_value("request", &bytes);
+    ctx.set_value("optional", b"1".as_slice());
+    if crate::ride::kernel::ride_network_host::emit("ride-std::agent::api".to_string(), &ctx)
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    ctx.get_value("response")
+        .and_then(|raw| serde_json::from_slice::<ApiResponse>(&raw).ok())
+        .is_some_and(|resp| matches!(resp, ApiResponse::Ok(ApiReply::View(_))))
+}
+
+pub(crate) async fn agent_home(agent_id: &str) -> Result<PathBuf, Failure> {
     if !plain(agent_id) {
         return Err(Failure::new(
             "unknown_agent",
@@ -160,6 +185,9 @@ pub(crate) fn agent_home(agent_id: &str) -> Result<PathBuf, Failure> {
     }
     let home = PathBuf::from("/bundle/agents").join(agent_id);
     if home.join("agent.json").exists() || crate::persist::db_path(&home).exists() {
+        Ok(home)
+    } else if agent_exists_via_api(agent_id).await {
+        let _ = std::fs::create_dir_all(&home);
         Ok(home)
     } else {
         Err(Failure::new(

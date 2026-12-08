@@ -74,6 +74,7 @@ pub(super) enum NetworkBehavior {
 }
 
 pub(super) struct TestListenerModule {
+    bundle: Option<&'static str>,
     name: &'static str,
     phase: ModulePhase,
     listens: Vec<String>,
@@ -88,6 +89,10 @@ impl BusModule for TestListenerModule {
             manifest = manifest.with_listen(channel);
         }
         manifest
+    }
+
+    fn bundle_name(&self) -> Option<&str> {
+        self.bundle
     }
 
     fn invoke_listener(
@@ -184,11 +189,19 @@ pub(super) fn listener(
     visits: Arc<Mutex<Vec<String>>>,
 ) -> TestListenerModule {
     TestListenerModule {
+        bundle: None,
         name,
         phase,
         listens: listens.iter().map(|name| name.to_string()).collect(),
         behavior,
         visits,
+    }
+}
+
+impl TestListenerModule {
+    pub(super) fn with_bundle(mut self, bundle: &'static str) -> Self {
+        self.bundle = Some(bundle);
+        self
     }
 }
 
@@ -777,6 +790,7 @@ fn listener_module(
             ModuleManifest::new(name)
                 .with_phase(phase)
                 .with_emit("ride:kernel/ride-network-host@0.1.0")
+                .with_emit("selfemit")
                 .with_listen(channel),
             crate::wasm::BundleContext::new(
                 "network-listener",
@@ -888,4 +902,5 @@ async fn a_real_component_listener_continues_the_chain_and_writes_after_next() {
     );
 }
 
+mod acl_test;
 mod drain_test;

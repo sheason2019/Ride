@@ -67,6 +67,19 @@ pub const CHAIN_OPTIONAL: &str = "optional";
 /// in-memory replacement for a temp file on the host.
 pub const CHAIN_BYTES: &str = "bytes";
 
+/// Unforgeable host-stamped caller identity on every bus chain.
+/// Guests cannot write these keys via `Context::set_value`.
+pub const CHAIN_CALLER_BUNDLE: &str = "caller_bundle";
+pub const CHAIN_CALLER_MODULE: &str = "caller_module";
+
+/// Optional point-to-point target `(bundle, module)` stamped for directed routing.
+pub const CHAIN_TARGET_BUNDLE: &str = "target_bundle";
+pub const CHAIN_TARGET_MODULE: &str = "target_module";
+
+pub(crate) fn is_reserved_chain_key(key: &str) -> bool {
+    matches!(key, CHAIN_CALLER_BUNDLE | CHAIN_CALLER_MODULE)
+}
+
 /// The channel only the host's own socket transport listens on, so a guest
 /// emit reaches a wire and nothing else.
 pub const EGRESS_CHANNEL: &str = "egress";

@@ -78,7 +78,40 @@ async fn route(
         channels::SERVER_CHANNEL => {
             let request: channels::ServerRequest =
                 serde_json::from_str(&frame).map_err(|err| err.to_string())?;
-            let answer = match server::handle(request).await {
+            let include_bytes = ctx.get_value("include_bytes").as_deref() == Some(b"1");
+            let mut staging_tmp: Option<std::path::PathBuf> = None;
+            let request = match request {
+                channels::ServerRequest::ImportSnapshot(mut req) => {
+                    if let Some(bytes) = ctx.get_value("bytes") {
+                        let tmp_dir = std::path::PathBuf::from("/bundle/tmp");
+                        std::fs::create_dir_all(&tmp_dir).map_err(|err| err.to_string())?;
+                        let tmp_path =
+                            tmp_dir.join(format!("import-{}.staging", uuid::Uuid::new_v4()));
+                        std::fs::write(&tmp_path, &bytes).map_err(|err| err.to_string())?;
+                        req.path = tmp_path.display().to_string();
+                        staging_tmp = Some(tmp_path);
+                    }
+                    channels::ServerRequest::ImportSnapshot(req)
+                }
+                other => other,
+            };
+            let result = server::handle(request).await;
+            if let Some(tmp_path) = staging_tmp {
+                let _ = std::fs::remove_file(tmp_path);
+            }
+            let answer = match result {
+                Ok(channels::ServerReply::Path(path)) if include_bytes => {
+                    match std::fs::read(&path) {
+                        Ok(bytes) => {
+                            ctx.set_value("bytes", bytes.as_slice());
+                            channels::ServerResponse::Ok(channels::ServerReply::Path(path))
+                        }
+                        Err(err) => channels::ServerResponse::Err(crate::wire::Failure::new(
+                            "io",
+                            format!("{path}: {err}"),
+                        )),
+                    }
+                }
                 Ok(reply) => channels::ServerResponse::Ok(reply),
                 Err(failure) => channels::ServerResponse::Err(failure),
             };

@@ -24,7 +24,8 @@
       },
       "emits": [
         "ride:kernel/sys@0.1.0",
-        "ride:kernel/ride-network-host@0.1.0"
+        "ride:kernel/ride-network-host@0.1.0",
+        "ride-std::ext::instruction"
       ],
       "accepts": [
         "ride:kernel/ride-network-guest@0.1.0",
@@ -46,7 +47,9 @@
       },
       "emits": [
         "ride:kernel/ride-network-host@0.1.0",
-        "ride:kernel/sqlite@0.1.0"
+        "ride:kernel/sqlite@0.1.0",
+        "egress",
+        "ride-std::agent::api"
       ],
       "accepts": [
         "ride:kernel/ride-network-guest@0.1.0",
@@ -75,7 +78,19 @@
       },
       "emits": [
         "ride:kernel/sys@0.1.0",
-        "ride:kernel/ride-network-host@0.1.0"
+        "ride:kernel/ride-network-host@0.1.0",
+        "egress",
+        "ride-std::persist::server",
+        "ride-std::agent::cmd",
+        "ride-std::agent::event",
+        "ride-std::ext::tool-catalog",
+        "ride-std::ext::tool-execute",
+        "ride-std::ext::prompt-ingest",
+        "ride-std::ext::instruction",
+        "ride-std::ext::compaction-facts",
+        "ride-std::ext::config-validate",
+        "ride-std::ext::config-reloaded",
+        "ride-std::ext::http"
       ],
       "accepts": [
         "ride:kernel/ride-network-guest@0.1.0",
@@ -104,7 +119,18 @@
         "dangerous": []
       },
       "emits": [
-        "ride:kernel/ride-network-host@0.1.0"
+        "ride:kernel/ride-network-host@0.1.0",
+        "ride-std::agent::event",
+        "ride-std::agent::make-instruction",
+        "ride-std::agent::resolve-context",
+        "ride-std::agent::resolve-media",
+        "ride-std::agent::externalize-media",
+        "ride-std::ext::tool-catalog",
+        "ride-std::ext::tool-execute",
+        "ride-std::ext::tool-output",
+        "ride-std::ext::compaction-facts",
+        "ride-std::provider::stream",
+        "ride-std::provider::cancel"
       ],
       "accepts": [
         "ride:kernel/ride-network-guest@0.1.0",
@@ -125,7 +151,9 @@
       },
       "emits": [
         "ride:kernel/ride-network-host@0.1.0",
-        "ride:kernel/sqlite@0.1.0"
+        "ride:kernel/sqlite@0.1.0",
+        "egress",
+        "ride-std::persist::event"
       ],
       "accepts": [
         "ride:kernel/ride-network-guest@0.1.0",
@@ -148,7 +176,10 @@
         "dangerous": []
       },
       "emits": [
-        "ride:kernel/ride-network-host@0.1.0"
+        "ride:kernel/ride-network-host@0.1.0",
+        "egress",
+        "ride-std::persist::client",
+        "ride-std::ext::prompt-ingest"
       ],
       "accepts": [
         "ride:std-client/session@0.1.0",
@@ -178,7 +209,9 @@
         ]
       },
       "emits": [
-        "ride:kernel/ride-network-host@0.1.0"
+        "ride:kernel/ride-network-host@0.1.0",
+        "ride-std::ext::provider-request",
+        "ride-std::agent::provider-delta"
       ],
       "accepts": [
         "ride:kernel/ride-network-guest@0.1.0",
@@ -205,7 +238,9 @@
       "emits": [
         "ride:kernel/sys@0.1.0",
         "ride:kernel/process@0.1.0",
-        "ride:kernel/ride-network-host@0.1.0"
+        "ride:kernel/ride-network-host@0.1.0",
+        "egress",
+        "ride-std::ext::tool-output"
       ],
       "accepts": [
         "ride:kernel/ride-network-guest@0.1.0",
@@ -237,7 +272,9 @@
       "emits": [
         "ride:kernel/sys@0.1.0",
         "ride:kernel/process@0.1.0",
-        "ride:kernel/ride-network-host@0.1.0"
+        "ride:kernel/ride-network-host@0.1.0",
+        "egress",
+        "ride-std::ext::tool-output"
       ],
       "accepts": [
         "ride:kernel/ride-network-guest@0.1.0",
@@ -257,7 +294,9 @@
         "dangerous": []
       },
       "emits": [
-        "ride:kernel/ride-network-host@0.1.0"
+        "ride:kernel/ride-network-host@0.1.0",
+        "ride-std::agent::api",
+        "ride-std::persist::server"
       ],
       "accepts": [
         "ride:kernel/ride-network-guest@0.1.0",
@@ -279,7 +318,10 @@
         "dangerous": []
       },
       "emits": [
-        "ride:kernel/ride-network-host@0.1.0"
+        "ride:kernel/ride-network-host@0.1.0",
+        "ride-std::agent::api",
+        "ride-std::core::ext-state",
+        "ride-std::persist::server"
       ],
       "accepts": [
         "ride:kernel/ride-network-guest@0.1.0",
@@ -323,7 +365,10 @@
       },
       "emits": [
         "ride:kernel/process@0.1.0",
-        "ride:kernel/ride-network-host@0.1.0"
+        "ride:kernel/ride-network-host@0.1.0",
+        "ride-std::agent::api",
+        "ride-std::core::ext-config",
+        "ride-std::persist::server"
       ],
       "accepts": [
         "ride:kernel/ride-network-guest@0.1.0",

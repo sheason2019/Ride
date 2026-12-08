@@ -379,7 +379,7 @@ async fn a_swapped_std_serves_the_conversation_and_the_streams_again() {
     // Teardown flushed what the conversation held: `conversation.db` on disk holds
     // the words the client wrote, without anyone asking for a save.
     let db_path = RidePaths::new(home.path())
-        .bundle_sandbox("ride-std")
+        .module_sandbox("ride-std", "ride-std-persist-server")
         .join("agents")
         .join(&id)
         .join("conversation/conversation.db");
@@ -658,7 +658,7 @@ async fn a_turn_in_flight_finishes_before_the_old_instance_retires() {
     // abandoned run interrupted — the restart semantics — so the evidence
     // is the disk, not a read.)
     let db_path = RidePaths::new(home.path())
-        .bundle_sandbox("ride-std")
+        .module_sandbox("ride-std", "ride-std-persist-server")
         .join("agents")
         .join(&id)
         .join("conversation/conversation.db");

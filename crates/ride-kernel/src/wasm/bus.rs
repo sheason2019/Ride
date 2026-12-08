@@ -476,6 +476,20 @@ impl Bus {
         self.deliver_with(channel, peer, value, None).await
     }
 
+    /// Deliver a request directly to one addressed `(bundle, module)` without
+    /// allowing unrelated modules to intercept `channel`.
+    pub async fn deliver_to_module(
+        &self,
+        bundle: &str,
+        module: &str,
+        channel: &str,
+        peer: &str,
+        value: String,
+    ) -> Result<HashMap<String, Vec<u8>>, String> {
+        self.deliver_inner(channel, peer, value, None, Some((bundle, module)))
+            .await
+    }
+
     /// `deliver` with an optional raw byte value carried alongside the request.
     async fn deliver_with(
         &self,
@@ -484,7 +498,34 @@ impl Bus {
         value: String,
         bytes: Option<Vec<u8>>,
     ) -> Result<HashMap<String, Vec<u8>>, String> {
+        self.deliver_inner(channel, peer, value, bytes, None).await
+    }
+
+    async fn deliver_inner(
+        &self,
+        channel: &str,
+        peer: &str,
+        value: String,
+        bytes: Option<Vec<u8>>,
+        target: Option<(&str, &str)>,
+    ) -> Result<HashMap<String, Vec<u8>>, String> {
         let chain = self.network.open();
+        self.network
+            .set(chain, CHAIN_CALLER_BUNDLE.to_string(), b"host".to_vec());
+        self.network
+            .set(chain, CHAIN_CALLER_MODULE.to_string(), b"host".to_vec());
+        if let Some((bundle, module)) = target {
+            self.network.set(
+                chain,
+                CHAIN_TARGET_BUNDLE.to_string(),
+                bundle.as_bytes().to_vec(),
+            );
+            self.network.set(
+                chain,
+                CHAIN_TARGET_MODULE.to_string(),
+                module.as_bytes().to_vec(),
+            );
+        }
         self.network
             .set(chain, CHAIN_PEER.to_string(), peer.as_bytes().to_vec());
         self.network
@@ -516,6 +557,10 @@ impl Bus {
     /// completion, so a single failure is ignored rather than propagated.
     pub async fn broadcast(&self, channel: &str, peer: &str, value: String) {
         let chain = self.network.open();
+        self.network
+            .set(chain, CHAIN_CALLER_BUNDLE.to_string(), b"host".to_vec());
+        self.network
+            .set(chain, CHAIN_CALLER_MODULE.to_string(), b"host".to_vec());
         self.network
             .set(chain, CHAIN_PEER.to_string(), peer.as_bytes().to_vec());
         self.network
@@ -611,9 +656,13 @@ impl Bus {
         channel: &str,
         reaches_draining: bool,
     ) -> Result<bool, String> {
+        let target = self.target_of(chain_id);
+        let target_ref = target
+            .as_ref()
+            .map(|(bundle, module)| (bundle.as_str(), module.as_str()));
         Ok(self.chain_value(chain_id, CHAIN_OPTIONAL).is_some()
             && self
-                .network_steps(channel, reaches_draining)
+                .network_steps_for(channel, reaches_draining, target_ref)
                 .map_err(|err| err.reason())?
                 .is_empty())
     }

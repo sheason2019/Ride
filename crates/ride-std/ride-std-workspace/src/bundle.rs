@@ -106,13 +106,9 @@ pub async fn export_agent(agent_id: &str) -> Result<Vec<u8>, RideError> {
                 usage: "cannot export an Agent while it or a sub-agent is running".into(),
             });
         }
-        // The document is compacted and flushed first, then read from the file
-        // it was written to: a conversation of tens of megabytes is not carried
-        // across the bus just to be base64'd here.
-        let path = crate::persist_api::snapshot_file(&record.id).await?;
-        let bytes = std::fs::read(&path).map_err(|err| {
-            RideError::Io(std::io::Error::new(err.kind(), format!("{path}: {err}")))
-        })?;
+        // The document is compacted and flushed first, then carried back over
+        // chain bytes so workspace and persist never touch each other's sandbox.
+        let bytes = crate::persist_api::snapshot_bytes(&record.id).await?;
         let parent_id = record.parent_id.clone();
         if let Some(children) = by_parent.remove(&record.id) {
             for child in children {
@@ -330,29 +326,15 @@ async fn cleanup(created: &[String]) {
     }
 }
 
-/// Lands one imported conversation under `id`: the bytes go to a staging file
-/// under the agent's own home, then to the module that reads and validates them
-/// before replacing what is there — a bundle's conversation may name a file that
-/// is not a conversation, and that arrival has to be refused without taking the
-/// one already in place.
+/// Lands one imported conversation under `id` by sending the snapshot bytes
+/// directly to `ride-std-persist-server`, so each module keeps its own sandbox.
 async fn land_snapshot(id: &str, conversation: &ConversationBundle) -> Result<(), RideError> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(&conversation.snapshot)
         .map_err(|err| RideError::Usage {
             usage: format!("a bundle's conversation is not base64: {err}"),
         })?;
-    let staging = std::path::PathBuf::from("/bundle/agents")
-        .join(id)
-        .join("conversation")
-        .join("import.staging");
-    if let Some(parent) = staging.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(&staging, &bytes)?;
-    let landed = crate::persist_api::import_snapshot(id, &staging.display().to_string()).await;
-    let _ = std::fs::remove_file(&staging);
-    landed?;
-    Ok(())
+    crate::persist_api::import_snapshot_bytes(id, &bytes).await
 }
 
 /// Every media file `owner` holds, each named in the bundle under `agent/` so

@@ -59,6 +59,7 @@ pub struct HostState {
     group_tracker: Arc<std::sync::Mutex<Option<TaskGroupId>>>,
     onion_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveOnionHop>>>,
     bundle_ctx: BundleContext,
+    module_manifest: ModuleManifest,
     connections: crate::hub::ConnectionHub,
     listener_index: Arc<std::sync::Mutex<Option<ComponentExportIndex>>>,
     table: ResourceTable,
@@ -222,6 +223,7 @@ impl HostState {
     fn new(
         bus: Bus,
         bundle_ctx: BundleContext,
+        module_manifest: ModuleManifest,
         listener_index: Option<ComponentExportIndex>,
         group_tracker: Arc<std::sync::Mutex<Option<TaskGroupId>>>,
         onion_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveOnionHop>>>,
@@ -313,6 +315,7 @@ impl HostState {
             group_tracker,
             onion_hops,
             bundle_ctx,
+            module_manifest,
             connections,
             listener_index: Arc::new(std::sync::Mutex::new(listener_index)),
             table,
@@ -333,6 +336,9 @@ impl bindings::ride::kernel::ride_network_host::HostContext for HostState {
     }
 
     fn set_value(&mut self, self_: Resource<NetworkContext>, key: String, value: Vec<u8>) {
+        if crate::wasm::network::is_reserved_chain_key(&key) {
+            return;
+        }
         self.bus.network.set(u64::from(self_.rep()), key, value);
     }
 
@@ -426,8 +432,35 @@ impl<T: 'static + Send> bindings::ride::kernel::ride_network_host::HostWithStore
         channel: String,
         ctx: Resource<NetworkContext>,
     ) -> Result<(), String> {
-        let bus = accessor.with(|mut access| access.get().bus.clone());
+        let (bus, caller_bundle, caller_module, allowed) = accessor.with(|mut access| {
+            let state = access.get();
+            let caller_bundle = state.bundle_ctx.bundle_name.clone();
+            let caller_module = if state.bundle_ctx.module_name.is_empty() {
+                state.module_manifest.name.clone()
+            } else {
+                state.bundle_ctx.module_name.clone()
+            };
+            let allowed = state.module_manifest.allows_emit_channel(&channel);
+            (state.bus.clone(), caller_bundle, caller_module, allowed)
+        });
+        if !allowed {
+            return Err(format!(
+                "module `{caller_bundle}::{caller_module}` is not permitted to emit on channel `{channel}`"
+            ));
+        }
         let chain_id = u64::from(ctx.rep());
+        // Unforgeable caller identity stamped by the host; `set_value` drops
+        // guest writes to these keys.
+        bus.network.set(
+            chain_id,
+            crate::wasm::network::CHAIN_CALLER_BUNDLE.to_string(),
+            caller_bundle.into_bytes(),
+        );
+        bus.network.set(
+            chain_id,
+            crate::wasm::network::CHAIN_CALLER_MODULE.to_string(),
+            caller_module.into_bytes(),
+        );
         // The context is the chain, so a marker the emitter wrote is a
         // value on it. One rule reads them, and both this and a test go
         // through it.
@@ -440,7 +473,11 @@ impl<T: 'static + Send> bindings::ride::kernel::ride_network_host::HostWithStore
                 // belongs to. Nobody owns the chain, so there is no `next`
                 // to walk; the delivery is done when the last listener has
                 // seen it.
-                let steps = match bus.network_steps(&channel, true) {
+                let target = bus.target_of(chain_id);
+                let target_ref = target
+                    .as_ref()
+                    .map(|(bundle, module)| (bundle.as_str(), module.as_str()));
+                let steps = match bus.network_steps_for(&channel, true, target_ref) {
                     Ok(steps) => steps,
                     Err(err) => return Err(err.reason()),
                 };

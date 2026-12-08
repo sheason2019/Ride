@@ -156,11 +156,9 @@ impl ModuleLoader {
         approved: &[DangerousPermission],
         bytes: &[u8],
     ) -> Result<Arc<dyn crate::wasm::BusModule>, String> {
-        let context = self.context().bundle_context(
-            bundle_name,
-            self.context().paths.bundle_sandbox(bundle_name),
-            approved,
-        );
+        let context = self
+            .context()
+            .bundle_context(bundle_name, &manifest.name, approved);
         Ok(Arc::new(self.context().runtime.prepare_module(
             manifest.clone(),
             context,

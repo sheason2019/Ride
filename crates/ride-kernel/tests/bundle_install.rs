@@ -80,7 +80,7 @@ fn manifest(version: &str, extra_permissions: &[DangerousPermission]) -> String 
             "target": "kernel",
             "phase": "extension",
             "wasm": "hello_bundle.wasm",
-            "emits": [NETWORK_HOST],
+            "emits": [NETWORK_HOST, "proof"],
             "listens": [HELLO, "proof"],
         }],
     })
@@ -155,6 +155,10 @@ impl Harness {
 
     fn bundle_dir(&self, name: &str) -> std::path::PathBuf {
         self.home.path().join(".ride/bundles").join(name)
+    }
+
+    fn module_sandbox(&self, bundle: &str, module: &str) -> std::path::PathBuf {
+        self.loader.context().paths.module_sandbox(bundle, module)
     }
 
     fn state(&self, name: &str) -> ride_kernel::bundle::BundleState {
@@ -312,7 +316,9 @@ async fn disabling_unmounts_and_keeps_the_data_and_the_position() {
         .copied()
         .expect("the module's onion position");
     std::fs::write(
-        harness.bundle_dir("hello-bundle").join("data/keep.txt"),
+        harness
+            .module_sandbox("hello-bundle", "hello-bundle")
+            .join("keep.txt"),
         b"kept",
     )
     .expect("data file");
@@ -329,7 +335,12 @@ async fn disabling_unmounts_and_keeps_the_data_and_the_position() {
     assert!(err.contains("no listener declares channel"), "{err}");
     // Data survives, the position is remembered, and the listing still shows it.
     assert_eq!(
-        std::fs::read(harness.bundle_dir("hello-bundle").join("data/keep.txt")).expect("data kept"),
+        std::fs::read(
+            harness
+                .module_sandbox("hello-bundle", "hello-bundle")
+                .join("keep.txt")
+        )
+        .expect("data kept"),
         b"kept"
     );
     let state = harness.state("hello-bundle");
@@ -451,7 +462,9 @@ async fn removing_deletes_the_code_and_the_record_but_keeps_the_data() {
         .await
         .expect("install succeeds");
     std::fs::write(
-        harness.bundle_dir("hello-bundle").join("data/keep.txt"),
+        harness
+            .module_sandbox("hello-bundle", "hello-bundle")
+            .join("keep.txt"),
         b"kept",
     )
     .expect("data file");
@@ -467,7 +480,12 @@ async fn removing_deletes_the_code_and_the_record_but_keeps_the_data() {
     assert!(!dir.join("code").is_dir(), "the code is gone");
     assert!(!dir.join("state.json").exists(), "the record is gone");
     assert_eq!(
-        std::fs::read(dir.join("data/keep.txt")).expect("data kept"),
+        std::fs::read(
+            harness
+                .module_sandbox("hello-bundle", "hello-bundle")
+                .join("keep.txt")
+        )
+        .expect("data kept"),
         b"kept"
     );
     assert!(harness.loader.list().expect("listing reads").is_empty());
@@ -484,7 +502,9 @@ async fn removing_with_purge_takes_the_data_too() {
         .await
         .expect("install succeeds");
     std::fs::write(
-        harness.bundle_dir("hello-bundle").join("data/keep.txt"),
+        harness
+            .module_sandbox("hello-bundle", "hello-bundle")
+            .join("keep.txt"),
         b"kept",
     )
     .expect("data file");
@@ -494,7 +514,11 @@ async fn removing_with_purge_takes_the_data_too() {
         .await
         .expect("purge succeeds");
     harness.settled("hello-bundle").await;
-    assert!(!harness.bundle_dir("hello-bundle").join("data").is_dir());
+    assert!(
+        !harness
+            .module_sandbox("hello-bundle", "hello-bundle")
+            .is_dir()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -630,7 +654,7 @@ async fn any_bundle_may_be_switched_off_and_removed() {
                     "target": "kernel",
                     "phase": "core",
                     "wasm": "hello_bundle.wasm",
-                    "emits": [NETWORK_HOST],
+                    "emits": [NETWORK_HOST, "proof"],
                 }],
             })
             .to_string()
@@ -876,7 +900,7 @@ mod fix_tests {
                 "target": target,
                 "phase": "extension",
                 "wasm": "hello_bundle.wasm",
-                "emits": [NETWORK_HOST],
+                "emits": [NETWORK_HOST, "proof"],
                 "listens": [HELLO, "proof"],
             }],
         })
@@ -937,12 +961,12 @@ mod fix_tests {
                 {
                     "name": "multi-first", "version": "0.1.0", "target": "kernel",
                     "phase": "extension", "wasm": "hello_bundle.wasm",
-                    "emits": [NETWORK_HOST], "listens": ["proof"]
+                    "emits": [NETWORK_HOST, "proof"], "listens": ["proof"]
                 },
                 {
                     "name": "multi-second", "version": "0.1.0", "target": "kernel",
                     "phase": "extension", "wasm": "hello_bundle.wasm",
-                    "emits": [NETWORK_HOST], "listens": ["proof"]
+                    "emits": [NETWORK_HOST, "proof"], "listens": ["proof"]
                 }
             ],
         })

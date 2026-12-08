@@ -387,7 +387,7 @@ fn pid_at(path: &Path) -> Option<u32> {
 /// disk.
 fn sub_agent_id(home: &Path, parent: &str, name: &str) -> Option<String> {
     let agents = RidePaths::new(home)
-        .bundle_sandbox("ride-std")
+        .module_sandbox("ride-std", "ride-std-workspace")
         .join("agents");
     let entries = std::fs::read_dir(&agents).ok()?;
     for entry in entries.flatten() {

@@ -345,4 +345,26 @@ mod tests {
             .unwrap();
         assert_eq!(epoch, "e1");
     }
+
+    #[test]
+    fn sibling_modules_in_same_bundle_have_isolated_sqlite_databases() {
+        let dir = TempDir::new().unwrap();
+        let paths = crate::RidePaths::new(dir.path());
+        let sandbox_a = paths.module_sandbox("demo-bundle", "mod-a");
+        let sandbox_b = paths.module_sandbox("demo-bundle", "mod-b");
+        assert_ne!(sandbox_a, sandbox_b);
+
+        let conn_a = open_conn(&sandbox_a, "/bundle/state.db").unwrap();
+        conn_a
+            .execute_batch("CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT); INSERT INTO kv VALUES('secret', 'from-a');")
+            .unwrap();
+
+        let conn_b = open_conn(&sandbox_b, "/bundle/state.db").unwrap();
+        let err = conn_b
+            .query_row("SELECT v FROM kv WHERE k = 'secret'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .expect_err("module B must not see module A's sqlite table or rows");
+        assert!(err.to_string().contains("no such table"), "{err}");
+    }
 }

@@ -258,7 +258,7 @@ async fn live_doc(home: &Path, url: &str, agent_id: &str) -> Option<Value> {
 /// The SQLite document the daemon last wrote: what a stopped daemon leaves behind.
 fn snapshot_doc(home: &Path, agent_id: &str) -> Value {
     let path = RidePaths::new(home.to_path_buf())
-        .bundle_sandbox("ride-std")
+        .module_sandbox("ride-std", "ride-std-persist-server")
         .join("agents")
         .join(agent_id)
         .join("conversation/conversation.db");

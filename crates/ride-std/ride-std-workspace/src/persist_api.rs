@@ -8,22 +8,8 @@ use crate::ride::std_persist::types::{
     BootstrapReply, BootstrapRequest, ImportSnapshotRequest, InterruptRequest, ServerReply,
     ServerRequest, ServerResponse,
 };
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 const SERVER: &str = "ride-std::persist::server";
-
-async fn call_raw<Req: Serialize, Resp: DeserializeOwned>(
-    channel: &str,
-    request: &Req,
-) -> Result<Resp, RideError> {
-    let frame = serde_json::to_vec(request)?;
-    let answer = network::call(channel, &frame)
-        .await
-        .map_err(RideError::Bus)?
-        .ok_or_else(|| RideError::Bus(format!("nothing answered on `{channel}`")))?;
-    serde_json::from_slice(&answer).map_err(Into::into)
-}
 
 async fn optional_server(request: &ServerRequest) -> Result<Option<ServerReply>, RideError> {
     let Some(raw) = network::optional_call(SERVER, request)
@@ -38,9 +24,22 @@ async fn optional_server(request: &ServerRequest) -> Result<Option<ServerReply>,
     }
 }
 
-async fn call_server(request: &ServerRequest) -> Result<ServerReply, RideError> {
-    match call_raw::<_, ServerResponse>(SERVER, request).await? {
-        ServerResponse::Ok(reply) => Ok(reply),
+async fn call_server_with_ctx(
+    request: &ServerRequest,
+    configure: impl FnOnce(&crate::ride::kernel::ride_network_host::Context),
+) -> Result<(ServerReply, crate::ride::kernel::ride_network_host::Context), RideError> {
+    let frame = serde_json::to_vec(request)?;
+    let ctx = crate::ride::kernel::ride_network_host::Context::new();
+    ctx.set_value("request", &frame);
+    configure(&ctx);
+    crate::ride::kernel::ride_network_host::emit(SERVER.to_string(), &ctx)
+        .await
+        .map_err(RideError::Bus)?;
+    let answer = ctx
+        .get_value("response")
+        .ok_or_else(|| RideError::Bus(format!("nothing answered on `{SERVER}`")))?;
+    match serde_json::from_slice::<ServerResponse>(&answer)? {
+        ServerResponse::Ok(reply) => Ok((reply, ctx)),
         ServerResponse::Err(failure) => Err(refused(failure)),
     }
 }
@@ -89,20 +88,30 @@ pub(crate) async fn interrupt(agent_id: &str, at: &str) -> Result<(), RideError>
     .map(|_| ())
 }
 
-pub(crate) async fn snapshot_file(agent_id: &str) -> Result<String, RideError> {
-    match call_server(&ServerRequest::SnapshotFile(agent_id.to_string())).await? {
-        ServerReply::Path(path) => Ok(path),
+pub(crate) async fn snapshot_bytes(agent_id: &str) -> Result<Vec<u8>, RideError> {
+    let (reply, ctx) =
+        call_server_with_ctx(&ServerRequest::SnapshotFile(agent_id.to_string()), |ctx| {
+            ctx.set_value("include_bytes", b"1".as_slice())
+        })
+        .await?;
+    match reply {
+        ServerReply::Path(_) => ctx.get_value("bytes").ok_or_else(|| {
+            RideError::Bus("the persistence module returned no snapshot bytes".into())
+        }),
         _ => Err(RideError::Bus(
             "the persistence module named no snapshot file".into(),
         )),
     }
 }
 
-pub(crate) async fn import_snapshot(agent_id: &str, path: &str) -> Result<(), RideError> {
-    call_server(&ServerRequest::ImportSnapshot(ImportSnapshotRequest {
-        agent_id: agent_id.to_string(),
-        path: path.to_string(),
-    }))
+pub(crate) async fn import_snapshot_bytes(agent_id: &str, bytes: &[u8]) -> Result<(), RideError> {
+    call_server_with_ctx(
+        &ServerRequest::ImportSnapshot(ImportSnapshotRequest {
+            agent_id: agent_id.to_string(),
+            path: String::new(),
+        }),
+        |ctx| ctx.set_value("bytes", bytes),
+    )
     .await
     .map(|_| ())
 }

@@ -182,6 +182,7 @@ impl WasmRuntime {
         component: &Component,
         bus: Bus,
         bundle_ctx: &BundleContext,
+        module_manifest: ModuleManifest,
         listener_index: Option<ComponentExportIndex>,
     ) -> Result<(Store<HostState>, Instance), String> {
         let mut linker = Linker::<HostState>::new(&self.engine);
@@ -197,6 +198,7 @@ impl WasmRuntime {
             HostState::new(
                 bus,
                 bundle_ctx.clone(),
+                module_manifest,
                 listener_index,
                 tracker.clone(),
                 onion_hops.clone(),

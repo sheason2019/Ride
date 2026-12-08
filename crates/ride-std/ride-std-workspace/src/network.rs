@@ -56,13 +56,6 @@ pub(crate) async fn emit(channel: &str, to: Option<&str>, frame: String) -> bool
         .is_ok()
 }
 
-pub(crate) async fn call(channel: &str, frame: &[u8]) -> Result<Option<Vec<u8>>, String> {
-    let ctx = Context::new();
-    ctx.set_value("request", frame);
-    ride_network_host::emit(channel.to_string(), &ctx).await?;
-    Ok(ctx.get_value("response"))
-}
-
 pub(crate) async fn optional_call<Req: serde::Serialize>(
     channel: &str,
     request: &Req,

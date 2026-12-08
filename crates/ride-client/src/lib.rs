@@ -320,7 +320,7 @@ impl Client {
         });
         let sandbox_dir = orchestrator
             .bundle_sandbox_for("ride-std-client")
-            .unwrap_or_else(|| paths.bundle_sandbox("ride-std"));
+            .unwrap_or_else(|| paths.module_sandbox("ride-std", "ride-std-client"));
         let inner = Arc::new(ClientInner {
             url,
             paths,

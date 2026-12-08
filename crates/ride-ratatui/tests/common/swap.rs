@@ -41,8 +41,13 @@ pub fn replacement(home: &Path, name: &str) -> Arc<WasmModule> {
         .expect("the component this checkout built");
     let paths = RidePaths::new(home);
     let runtime = WasmRuntime::new().expect("a runtime for the replacement");
-    let context = BundleContext::new("ride-std", paths.bundle_sandbox("ride-std"), permissions)
-        .with_paths(paths);
+    let context = BundleContext::new(
+        "ride-std",
+        paths.module_sandbox("ride-std", name),
+        permissions,
+    )
+    .with_module_name(name)
+    .with_paths(paths);
     Arc::new(
         runtime
             .prepare_module(manifest, context, bytes)

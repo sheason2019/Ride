@@ -418,7 +418,7 @@ async fn a_busy_document_with_nothing_to_resume_comes_back_to_rest() {
     // What a process killed the instant a turn was taken in leaves: a
     // document that says a run is answering, and a history with no record of
     // it at all.
-    let root = RidePaths::new(home.path()).bundle_sandbox("ride-std");
+    let root = RidePaths::new(home.path()).module_sandbox("ride-std", "ride-std-persist-server");
     let path = root
         .join("agents")
         .join(&id)
