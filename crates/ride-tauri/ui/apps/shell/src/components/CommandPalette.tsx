@@ -80,6 +80,12 @@ export function CommandPalette({
         run: () => onSelectNav('workspace'),
       },
       {
+        id: 'nav:daemon',
+        label: t('navDaemon'),
+        icon: <Server className="size-4" />,
+        run: () => onSelectNav('daemon'),
+      },
+      {
         id: 'nav:settings',
         label: t('navSettings'),
         icon: <Settings className="size-4" />,

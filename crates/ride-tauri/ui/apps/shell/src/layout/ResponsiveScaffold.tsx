@@ -64,6 +64,8 @@ export interface ResponsiveScaffoldProps {
   locale: LocalePreference;
   onChangeLocale: (locale: LocalePreference) => void;
   daemonLabel: string;
+  daemonReady?: boolean;
+  engineReady?: boolean;
   onOpenDaemonManager: () => void;
   uiModules?: SyncedUiModule[];
   agents?: AgentView[];
@@ -84,6 +86,8 @@ export function ResponsiveScaffold({
   locale,
   onChangeLocale,
   daemonLabel,
+  daemonReady = true,
+  engineReady = true,
   onOpenDaemonManager,
   uiModules = [],
   agents = [],
@@ -159,6 +163,7 @@ export function ResponsiveScaffold({
   const navItems: Array<{ id: NavDestination; label: string; icon: ReactNode }> = [
     { id: 'chat', label: t('navChat'), icon: <MessageSquare size={18} strokeWidth={1.75} /> },
     { id: 'workspace', label: t('navWorkspace'), icon: <LayoutGrid size={18} strokeWidth={1.75} /> },
+    { id: 'daemon', label: t('navDaemon'), icon: <Server size={18} strokeWidth={1.75} /> },
     ...sidebarModuleRoutes,
     { id: 'settings', label: t('navSettings'), icon: <Settings size={18} strokeWidth={1.75} /> },
   ];
@@ -502,12 +507,24 @@ export function ResponsiveScaffold({
                 data-testid="daemon-switch-btn"
                 title={railExpanded ? undefined : daemonLabel}
                 className={cn(
-                  'glass-surface flex items-center rounded-xl text-xs font-medium text-foreground transition-colors hover:bg-accent/65 outline-none cursor-pointer focus-visible:ring-[3px] focus-visible:ring-ring/40',
+                  'glass-surface relative flex items-center rounded-xl text-xs font-medium text-foreground transition-colors hover:bg-accent/65 outline-none cursor-pointer focus-visible:ring-[3px] focus-visible:ring-ring/40',
                   railExpanded ? 'h-9 w-full justify-start gap-2 px-3' : 'size-10 justify-center',
                 )}
               >
                 <Server size={15} className="shrink-0 text-primary" />
-                {railExpanded && <span className="truncate">{daemonLabel}</span>}
+                {railExpanded && <span className="flex-1 truncate text-left">{daemonLabel}</span>}
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'size-2 shrink-0 rounded-full',
+                    !daemonReady
+                      ? 'bg-muted-foreground/50'
+                      : engineReady
+                        ? 'bg-emerald-500'
+                        : 'bg-amber-500',
+                    !railExpanded && 'absolute right-2 bottom-2 size-1.5',
+                  )}
+                />
               </button>
 
               {railExpanded && (

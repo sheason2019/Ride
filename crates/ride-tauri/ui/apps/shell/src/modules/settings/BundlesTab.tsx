@@ -14,6 +14,25 @@ import {
 import type { BundleView, SyncedUiModule } from '@ride/sdk';
 import type { HostBridge } from '../../state/hostBridge';
 
+function describePermission(t: (k: string) => string, perm: string): string {
+  switch (perm) {
+    case 'host_fs':
+    case 'HostFs':
+      return t('bundlePermissionHostFs');
+    case 'host_exec':
+    case 'HostExec':
+      return t('bundlePermissionHostExec');
+    case 'host_env':
+    case 'HostEnv':
+      return t('bundlePermissionHostEnv');
+    case 'host_net':
+    case 'HostNet':
+      return t('bundlePermissionHostNet');
+    default:
+      return perm;
+  }
+}
+
 export interface BundlesTabProps {
   bridge: HostBridge;
   bundles: BundleView[];
@@ -59,6 +78,29 @@ export function BundlesTab({
     return map;
   }, [uiModules]);
 
+  const promptPendingApproval = (report: {
+    name: string;
+    version: string;
+    pending: string[];
+  }) => {
+    if (report.pending && report.pending.length > 0) {
+      setApprovalBundle({
+        name: report.name,
+        version: report.version,
+        enabled: false,
+        declared: report.pending,
+        approved: [],
+        pending: report.pending,
+        modules: [],
+        essential: false,
+        order: 0,
+        source: null,
+        installed_at: '',
+        last_error: null,
+      });
+    }
+  };
+
   const handleInstallUrl = async () => {
     const spec = specInput.trim();
     if (!spec) return;
@@ -68,6 +110,7 @@ export function BundlesTab({
       setSpecInput('');
       showToast(t('bundleInstalledNotice', { name: report.name }), 'success');
       await onRefreshBundles();
+      promptPendingApproval(report);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -89,6 +132,7 @@ export function BundlesTab({
       if (report) {
         showToast(t('bundleInstalledNotice', { name: report.name }), 'success');
         await onRefreshBundles();
+        promptPendingApproval(report);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
@@ -344,7 +388,7 @@ export function BundlesTab({
         <div className="flex flex-wrap gap-1.5">
           {(approvalBundle?.pending ?? []).map((perm) => (
             <Badge key={perm} variant="glass">
-              {perm}
+              {describePermission(t, perm)}
             </Badge>
           ))}
         </div>

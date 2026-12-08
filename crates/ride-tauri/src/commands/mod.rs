@@ -199,3 +199,42 @@ impl HostState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_state_without_client_reports_unready_boot_status_cleanly() {
+        let state = HostState::default();
+        assert!(state.optional_client().is_none());
+        assert_eq!(
+            state.client().err().map(|err| err.code),
+            Some("client_uninitialized".to_string())
+        );
+
+        let status = state.boot_status_snapshot();
+        assert!(!status.ready);
+        assert!(!status.engine_ready);
+        assert!(status.url.is_empty());
+        assert!(status.selected.is_none());
+        assert_eq!(status.bundle_sync, BundleSyncState::Connecting);
+    }
+
+    #[test]
+    fn host_state_selection_and_window_state_work_without_client() {
+        let state = HostState::default();
+        assert!(state.selected_id().is_none());
+        assert!(state.require_selected().is_err());
+
+        state.set_selected(Some("agent-1".into()), false);
+        assert_eq!(state.selected_id().as_deref(), Some("agent-1"));
+
+        state.set_selected(None, false);
+        assert!(state.selected_id().is_none());
+
+        assert!(state.record_window_state(false, true));
+        assert!(!state.record_window_state(false, true));
+        assert!(state.record_window_state(true, true));
+    }
+}

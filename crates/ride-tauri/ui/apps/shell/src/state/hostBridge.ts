@@ -21,6 +21,7 @@ export interface HostBridge {
   prefsSave(name: string, value: string): Promise<void>;
   bootStart(url?: string | null, token?: string | null): Promise<BootStatus>;
   daemonSwitch(url: string, secret?: string | null): Promise<BootStatus>;
+  daemonReconnect?(): Promise<void>;
   daemonForget(url: string): Promise<PrefsSnapshot['daemons']>;
   bundleInstallUrl(spec: string, approve?: string[]): Promise<BundleReport>;
   bundleInstallBytes(bytes: Uint8Array, approve?: string[]): Promise<BundleReport>;
@@ -151,6 +152,7 @@ export function createBrowserFallbackBridge(): HostBridge {
       };
       return prefs.daemons;
     },
+    async daemonReconnect() {},
     async bundleInstallUrl(spec) {
       return { name: spec, version: '0.1.0', enabled: true, pending: [] };
     },
@@ -282,6 +284,7 @@ export function createTauriBridge(): HostBridge {
     prefsSave: (name, value) => hostApi.prefsSave(name, value),
     bootStart: (url, token) => hostApi.bootStart(url, token),
     daemonSwitch: (url, secret) => hostApi.daemonSwitch(url, secret),
+    daemonReconnect: () => hostApi.daemonReconnect(),
     daemonForget: (url) => hostApi.daemonForget(url),
     bundleInstallUrl: (spec, approve) => hostApi.bundleInstallUrl(spec, approve),
     bundleInstallBytes: (bytes, approve) => hostApi.bundleInstallBytes(bytes, approve),

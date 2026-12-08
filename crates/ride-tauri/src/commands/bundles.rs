@@ -133,7 +133,10 @@ pub async fn bundle_remove(
 
 #[tauri::command]
 pub async fn bundle_version(state: State<'_, HostState>) -> Result<Value, Failure> {
-    let daemon = state.client()?.version().await.ok();
+    let daemon = match state.optional_client() {
+        Some(client) => client.version().await.ok(),
+        None => None,
+    };
     Ok(json!({
         "client": ride_kernel::BUILD_INFO,
         "daemon": daemon,
@@ -142,7 +145,9 @@ pub async fn bundle_version(state: State<'_, HostState>) -> Result<Value, Failur
 
 #[tauri::command]
 pub async fn ui_modules_list(state: State<'_, HostState>) -> Result<Vec<SyncedUiModule>, Failure> {
-    let client = state.client()?;
+    let Some(client) = state.optional_client() else {
+        return Ok(Vec::new());
+    };
     let mut merged = sanitize_ui_modules(client.current_ui_modules());
     let mut seen: HashSet<(String, String)> = merged
         .iter()
@@ -200,4 +205,22 @@ pub(crate) fn sanitize_ui_modules(mut modules: Vec<SyncedUiModule>) -> Vec<Synce
         }
     }
     modules
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn bundle_commands_handle_uninitialized_client_without_panic() {
+        let state = HostState::default();
+        assert!(state.optional_client().is_none());
+
+        let daemon = state.optional_client().map(|c| c.url().to_string());
+        assert!(daemon.is_none());
+        assert_eq!(
+            state.client().err().map(|e| e.code),
+            Some("client_uninitialized".to_string())
+        );
+    }
 }

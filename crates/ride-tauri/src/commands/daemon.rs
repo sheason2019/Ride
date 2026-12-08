@@ -103,3 +103,18 @@ pub fn daemon_is_loopback(url: String) -> bool {
 pub fn daemon_token(url: String) -> Result<Option<String>, Failure> {
     prefs::token_for(&url)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daemon_url_and_loopback_helpers_work_without_client() {
+        assert!(daemon_is_loopback("http://127.0.0.1:17433".into()));
+        assert!(!daemon_is_loopback("https://ride.example.com".into()));
+        assert_eq!(
+            daemon_url("https://ride.example.com/".into()).unwrap(),
+            "https://ride.example.com"
+        );
+    }
+}

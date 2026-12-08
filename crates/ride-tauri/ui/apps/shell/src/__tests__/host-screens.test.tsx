@@ -6,7 +6,6 @@ import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
 import { App } from '../App';
-import { BundleSyncScreen } from '../screens/BundleSyncScreen';
 import type { HostBridge } from '../state/hostBridge';
 import type { HostEventFrame, PrefsSnapshot } from '@ride/sdk';
 
@@ -37,6 +36,7 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       selected: null,
       bundle_sync: { phase: 'ready', has_engine: true, module_count: 2 },
     }),
+    daemonReconnect: vi.fn().mockResolvedValue(undefined),
     daemonForget: vi.fn().mockResolvedValue([]),
     bundleInstallUrl: vi.fn().mockResolvedValue({
       name: 'ride-std',
@@ -50,6 +50,12 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       enabled: true,
       pending: [],
     }),
+    bundleUpgrade: vi.fn().mockResolvedValue({
+      name: 'ride-std',
+      version: '0.2.0',
+      enabled: true,
+      pending: [],
+    }),
     bundleSetEnabled: vi.fn().mockResolvedValue({
       name: 'ride-std',
       version: '0.1.0',
@@ -57,15 +63,70 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       pending: [],
     }),
     bundlesList: vi.fn().mockResolvedValue([]),
-    syncBundles: vi.fn().mockResolvedValue(true),
+    uiModulesList: vi.fn().mockResolvedValue([]),
+    syncBundles: vi.fn().mockResolvedValue(false),
     subscribeHostEvents: vi.fn().mockResolvedValue(undefined),
     pickBundleZip: vi.fn().mockResolvedValue(null),
+    selected: vi.fn().mockResolvedValue(null),
+    liveState: vi.fn().mockResolvedValue({
+      inbox: [],
+      busy: false,
+      state_label: null,
+      started: false,
+      row_count: 0,
+    }),
+    rowCount: vi.fn().mockResolvedValue(0),
+    extHttp: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: { machines: [] } }),
+    meta: vi.fn().mockResolvedValue({
+      efforts: ['low', 'medium', 'high'],
+      api_types: ['anthropic', 'openai-responses'],
+      default_api_type: 'anthropic',
+    }),
+    getConfig: vi.fn().mockResolvedValue({ providers: {} }),
+    configIssues: vi.fn().mockResolvedValue([]),
     ...overrides,
   };
 }
 
-describe('4 host bootstrap screens state flows', () => {
-  it('shows BootScreen error on daemon boot failure and recovers on Retry', async () => {
+describe('Daemon-first startup & graceful degradation without ride-std', () => {
+  it('enters normal shell on Daemon management page when zero ride-std is installed', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    const bridge = makeBridge({
+      prefsLoad: vi.fn().mockResolvedValue({
+        sidebar: 'shown',
+        sidebar_mode: '',
+        theme: 'light',
+        locale: 'zh',
+        daemons: [{ url: 'https://daemon.example', token: 'tok', last_used: '2026-12-07T00:00:00Z' }],
+        current: '',
+        token: '',
+      }),
+    });
+
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('navigation-rail')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
+    });
+
+    // Should NOT show any error alert or blocking screen
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByTestId('daemon-status-banner')).toHaveTextContent('尚未安装 ride-std 扩展包');
+
+    // Daemon connection & bundle install controls are immediately accessible
+    expect(screen.getByTestId('daemon-connections-card')).toBeInTheDocument();
+    expect(screen.getByText('https://daemon.example')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-bundles-tab')).toBeInTheDocument();
+
+    // Switching daemon from Daemon management page works cleanly
+    await user.click(screen.getByText('https://daemon.example'));
+    expect(bridge.daemonSwitch).toHaveBeenCalledWith('https://daemon.example', null);
+  });
+
+  it('allows entering Daemon management page even when initial daemon boot fails and recovers on Retry', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const bootStart = vi
@@ -79,20 +140,67 @@ describe('4 host bootstrap screens state flows', () => {
         bundle_sync: { phase: 'ready', has_engine: false, module_count: 0 },
       });
     const bridge = makeBridge({ bootStart });
+
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('boot-screen')).toBeInTheDocument();
-      expect(screen.getByText('The daemon could not start')).toBeInTheDocument();
+      expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
+      expect(screen.getByText('Not connected to a daemon')).toBeInTheDocument();
     });
+
+    // Daemon connections card stays accessible so user can switch or start local daemon
+    expect(screen.getByTestId('daemon-connections-card')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'retry' }));
     await waitFor(() => {
-      expect(screen.getByTestId('engine-bootstrap-screen')).toBeInTheDocument();
+      expect(screen.getByText('ride-std bundle is not installed yet')).toBeInTheDocument();
+      expect(screen.getByTestId('settings-bundles-tab')).toBeInTheDocument();
     });
   });
 
-  it('transitions from EngineBootstrap install -> permission approval -> ready via DaemonManager', async () => {
+  it('shows calm degraded empty states in Chat, Workspace, and Settings Models when ride-std is absent', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const bridge = makeBridge();
+
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
+    });
+
+    // Navigate to Chat -> calm degraded notice, no Composer or row fetches
+    await user.click(screen.getByRole('button', { name: 'Chat' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('chat-engine-unavailable')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('composer-input')).not.toBeInTheDocument();
+    expect(bridge.rowCount).not.toHaveBeenCalled();
+
+    // Clicking "Go to Daemon Management" returns directly to daemon-screen
+    await user.click(screen.getByRole('button', { name: 'Go to Daemon Management' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
+    });
+
+    // Navigate to Workspace -> calm degraded notice, no extHttp calls fired
+    await user.click(screen.getByRole('button', { name: 'Workspace' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('workspace-engine-unavailable')).toBeInTheDocument();
+    });
+    expect(bridge.extHttp).not.toHaveBeenCalled();
+
+    // Navigate to Settings -> Models -> calm degraded notice, no getConfig calls fired
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    await user.click(screen.getByRole('radio', { name: 'Models' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('models-engine-unavailable')).toBeInTheDocument();
+    });
+    expect(bridge.getConfig).not.toHaveBeenCalled();
+  });
+
+  it('transitions seamlessly from missing ride-std install -> permission approval -> full Chat/Workspace hydration without restart', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
@@ -105,76 +213,77 @@ describe('4 host bootstrap screens state flows', () => {
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('engine-bootstrap-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
     });
 
+    // Install ride-std directly from Daemon management page
     const input = screen.getByLabelText('GitHub repo or bundle URL');
     await user.type(input, 'ride-org/ride-std');
-    await user.click(screen.getByRole('button', { name: 'Install' }));
+    await user.click(screen.getByTestId('bundle-install-url-btn'));
 
+    // Permission approval dialog pops automatically
     await waitFor(() => {
       expect(screen.getByText('Approve ride-std')).toBeInTheDocument();
     });
     await user.click(screen.getByRole('button', { name: 'Approve and enable' }));
     expect(bridge.bundleSetEnabled).toHaveBeenCalledWith('ride-std', true, ['host_fs', 'host_net']);
 
-    // Simulate engine_ready arriving on host event stream
+    // Simulate compatible ride-std sync completing on host event stream
     act(() => {
+      eventCb!({
+        type: 'bundle_sync',
+        data: { phase: 'ready', has_engine: true, module_count: 10 },
+      });
       eventCb!({ type: 'engine_ready', data: true });
-    });
-    await waitFor(() => {
-      expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
+      eventCb!({
+        type: 'models',
+        data: [
+          {
+            id: 'claude-4',
+            name: 'claude-4',
+            provider: 'anthropic',
+            default: true,
+            input: ['text'],
+            effort: ['low', 'medium', 'high'],
+          },
+        ],
+      });
+      eventCb!({
+        type: 'agents',
+        data: [
+          {
+            id: 'agent-1',
+            name: 'Main Assistant',
+            model: 'claude-4',
+            effort: 'medium',
+            parent_id: null,
+            state: 'Idle',
+            busy: false,
+            failed: null,
+            interrupted: false,
+            state_label: 'Idle',
+            status_label: 'Idle',
+            usage_parts: [],
+            time_label: 'now',
+            context_label: null,
+          },
+        ],
+      });
     });
 
-    // Open DaemonManager and switch daemon
-    await user.click(screen.getByTestId('daemon-switch-btn'));
     await waitFor(() => {
-      expect(screen.getByText('https://daemon.example')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-go-chat-btn')).toBeInTheDocument();
     });
-    await user.click(screen.getByText('https://daemon.example'));
-    expect(bridge.daemonSwitch).toHaveBeenCalledWith('https://daemon.example', null);
+
+    // Clicking Open Chat enters full working ChatScreen immediately
+    await user.click(screen.getByTestId('daemon-go-chat-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('chat-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('composer-input')).toBeInTheDocument();
+    });
   });
 
-  it('renders BundleSyncScreen downloading progress and error recovery actions', async () => {
-    await i18n.changeLanguage('en');
-    const user = userEvent.setup();
-    const onRetry = vi.fn();
-    const onBootstrap = vi.fn();
-    const onDaemon = vi.fn();
-
-    const { rerender } = render(
-      <BundleSyncScreen
-        state={{
-          phase: 'downloading',
-          completed: 1,
-          total: 2,
-          current: 'ride-std-client',
-          bytes_done: 512,
-          bytes_total: 1024,
-        }}
-        onRetrySync={onRetry}
-        onOpenDaemonManager={onDaemon}
-        onOpenBootstrap={onBootstrap}
-      />,
-    );
-    expect(screen.getByText('Downloading ride-std-client (1/2)')).toBeInTheDocument();
-
-    rerender(
-      <BundleSyncScreen
-        state={{ phase: 'error', message: 'HTTP 401 unauthorized' }}
-        onRetrySync={onRetry}
-        onOpenDaemonManager={onDaemon}
-        onOpenBootstrap={onBootstrap}
-      />,
-    );
-    expect(screen.getByRole('alert')).toHaveTextContent('HTTP 401 unauthorized');
-    await user.click(screen.getByRole('button', { name: 'retry' }));
-    await user.click(screen.getByRole('button', { name: 'Install bundle…' }));
-    expect(onRetry).toHaveBeenCalledTimes(1);
-    expect(onBootstrap).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps sync-error screen and top-right daemon pill interactive with glass.css applied', async () => {
+  it('lands on Daemon management page with calm upgrade notice on ABI mismatch and keeps glass.css controls interactive', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     const glassCss = fs.readFileSync(
@@ -209,29 +318,53 @@ describe('4 host bootstrap screens state flows', () => {
             message: 'client bundle ABI mismatch: host expects 0.1.0',
           },
         }),
+        bundlesList: vi.fn().mockResolvedValue([
+          {
+            name: 'ride-std',
+            version: '0.0.9',
+            enabled: true,
+            declared: [],
+            approved: [],
+            pending: [],
+            modules: ['ride-std-client'],
+            essential: true,
+            order: 0,
+            source: 'builtin',
+            installed_at: '2026-12-07T00:00:00Z',
+            last_error: null,
+          },
+        ]),
         syncBundles,
       });
 
       const { container } = render(<App bridge={bridge} />);
 
       await waitFor(() => {
-        expect(screen.getByTestId('bundle-sync-screen')).toBeInTheDocument();
-        expect(screen.getByRole('alert')).toHaveTextContent('client bundle ABI mismatch');
+        expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
+        expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
+        expect(screen.getByTestId('daemon-status-banner')).toHaveTextContent(
+          '当前 Daemon 上的 ride-std 版本与客户端不兼容',
+        );
       });
 
-      // Ambient backdrop must be a dedicated empty layer, never wrapping interactive UI
+      // Should NOT render a blocking alert screen
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.getByTestId('daemon-sync-detail')).toHaveTextContent(
+        'client bundle ABI mismatch: host expects 0.1.0',
+      );
+
+      // Ambient backdrop must remain an isolated empty sibling layer, never wrapping interactive UI
       const canvas = container.querySelector('.ride-ambient-canvas');
       expect(canvas).not.toBeNull();
       expect(canvas).toHaveAttribute('aria-hidden', 'true');
-      expect(canvas?.contains(screen.getByTestId('bundle-sync-screen'))).toBe(false);
+      expect(canvas?.contains(screen.getByTestId('daemon-screen'))).toBe(false);
       expect(canvas?.contains(screen.getByTestId('daemon-switch-btn'))).toBe(false);
 
-      const retryBtn = screen.getByRole('button', { name: '重试' });
-      const installBtn = screen.getByRole('button', { name: '安装扩展包…' });
-      const daemonBtn = screen.getByRole('button', { name: '连接 Daemon' });
-      const topDaemonPill = screen.getByTestId('daemon-switch-btn');
+      const upgradeBtn = screen.getByRole('button', { name: '升级 ride-std' });
+      const retrySyncBtn = screen.getByRole('button', { name: '重试同步' });
+      const sidebarDaemonPill = screen.getByTestId('daemon-switch-btn');
 
-      for (const el of [retryBtn, installBtn, daemonBtn, topDaemonPill]) {
+      for (const el of [upgradeBtn, retrySyncBtn, sidebarDaemonPill]) {
         let cur: HTMLElement | null = el;
         while (cur && cur !== document.body) {
           const style = getComputedStyle(cur);
@@ -241,8 +374,8 @@ describe('4 host bootstrap screens state flows', () => {
         }
       }
 
-      // Top-right "本机" pill opens DaemonManager and closes cleanly
-      await user.click(topDaemonPill);
+      // Daemon switcher pill opens DaemonManager dialog and closes cleanly
+      await user.click(sidebarDaemonPill);
       await waitFor(() => {
         expect(screen.getByRole('dialog')).toBeInTheDocument();
       });
@@ -251,27 +384,19 @@ describe('4 host bootstrap screens state flows', () => {
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
       });
 
-      // "连接 Daemon" button opens DaemonManager
-      await user.click(daemonBtn);
-      await waitFor(() => {
-        expect(screen.getByRole('dialog')).toBeInTheDocument();
-      });
-      await user.click(screen.getByRole('button', { name: '取消' }));
-      await waitFor(() => {
-        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-      });
-
-      // "重试" triggers syncBundles and cleanly catches failure without unhandled rejection
-      await user.click(retryBtn);
+      // Retry sync catches rejection cleanly without unhandled rejection
+      await user.click(retrySyncBtn);
       await waitFor(() => {
         expect(syncBundles).toHaveBeenCalledTimes(1);
-        expect(screen.getByRole('alert')).toHaveTextContent('client bundle ABI mismatch (retry)');
+        expect(screen.getByTestId('daemon-sync-detail')).toHaveTextContent(
+          'client bundle ABI mismatch (retry)',
+        );
       });
 
-      // "安装扩展包…" switches to EngineBootstrapScreen
-      await user.click(installBtn);
+      // Upgrade button invokes bundleUpgrade on ride-std
+      await user.click(upgradeBtn);
       await waitFor(() => {
-        expect(screen.getByTestId('engine-bootstrap-screen')).toBeInTheDocument();
+        expect(bridge.bundleUpgrade).toHaveBeenCalledWith('ride-std', []);
       });
     } finally {
       styleEl.remove();

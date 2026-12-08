@@ -1,9 +1,8 @@
-import { useEffect, useState } from 'react';
-import { Globe, Laptop, Plus, Trash2 } from 'lucide-react';
+import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DaemonEntry, HostFailure } from '@ride/sdk';
-import { Button, Dialog, IconButton, List, ListItem, ProgressRing, TextField } from '@ride/ui';
-import { formatFailureSummary } from './BootScreen';
+import { Button, Dialog, ProgressRing } from '@ride/ui';
+import { DaemonConnectionsPanel } from '../components/DaemonConnectionsPanel';
 
 export interface DaemonManagerProps {
   open: boolean;
@@ -12,6 +11,7 @@ export interface DaemonManagerProps {
   daemons: DaemonEntry[];
   onSwitch: (url: string, secret?: string | null) => Promise<HostFailure | null>;
   onForget: (url: string) => Promise<void>;
+  onOpenDaemonPage?: () => void;
 }
 
 export function DaemonManager({
@@ -21,55 +21,18 @@ export function DaemonManager({
   daemons,
   onSwitch,
   onForget,
+  onOpenDaemonPage,
 }: DaemonManagerProps) {
   const { t } = useTranslation();
   const [adding, setAdding] = useState(false);
-  const [urlInput, setUrlInput] = useState(currentRemoteUrl);
-  const [secretInput, setSecretInput] = useState('');
   const [busy, setBusy] = useState(false);
-  const [connectingUrl, setConnectingUrl] = useState<string | null>(null);
-  const [failure, setFailure] = useState<HostFailure | null>(null);
+  const [submitSignal, setSubmitSignal] = useState(0);
+  const [cancelAddSignal, setCancelAddSignal] = useState(0);
 
-  useEffect(() => {
-    if (open) {
-      setAdding(false);
-      setUrlInput(currentRemoteUrl);
-      setSecretInput('');
-      setFailure(null);
-      setConnectingUrl(null);
-    }
-  }, [open, currentRemoteUrl]);
-
-  const handleSwitch = async (target: string) => {
-    if (busy) return;
-    setBusy(true);
-    setConnectingUrl(target);
-    setFailure(null);
-    const err = await onSwitch(target, null);
-    setBusy(false);
-    setConnectingUrl(null);
-    if (!err) {
-      onOpenChange(false);
-      return;
-    }
-    setFailure(err);
-    setUrlInput(target);
-    setSecretInput('');
-    setAdding(true);
-  };
-
-  const handleConnect = async () => {
-    if (busy) return;
-    setBusy(true);
-    setFailure(null);
-    const err = await onSwitch(urlInput, secretInput);
-    setBusy(false);
-    if (!err) {
-      onOpenChange(false);
-      return;
-    }
-    setFailure(err);
-  };
+  const handleAddingChange = useCallback((nextAdding: boolean, nextBusy: boolean) => {
+    setAdding(nextAdding);
+    setBusy(nextBusy);
+  }, []);
 
   return (
     <Dialog
@@ -79,18 +42,31 @@ export function DaemonManager({
       title={t('connectDaemonTitle')}
       actions={
         !adding ? (
-          <Button variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>
-            {t('cancel')}
-          </Button>
+          <div className="flex w-full items-center justify-between gap-2">
+            {onOpenDaemonPage ? (
+              <Button
+                variant="tonal"
+                disabled={busy}
+                onClick={() => {
+                  onOpenChange(false);
+                  onOpenDaemonPage();
+                }}
+              >
+                {t('openDaemonPage')}
+              </Button>
+            ) : (
+              <span />
+            )}
+            <Button variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>
+              {t('cancel')}
+            </Button>
+          </div>
         ) : (
           <>
             <Button
               variant="ghost"
               disabled={busy}
-              onClick={() => {
-                setAdding(false);
-                setFailure(null);
-              }}
+              onClick={() => setCancelAddSignal((n) => n + 1)}
             >
               {t('back')}
             </Button>
@@ -98,7 +74,7 @@ export function DaemonManager({
               variant="filled"
               disabled={busy}
               leadingIcon={busy ? <ProgressRing size={15} /> : undefined}
-              onClick={handleConnect}
+              onClick={() => setSubmitSignal((n) => n + 1)}
             >
               {t('connect')}
             </Button>
@@ -106,89 +82,17 @@ export function DaemonManager({
         )
       }
     >
-      {!adding ? (
-        <List>
-          <ListItem
-            leading={
-              busy && connectingUrl === '' ? <ProgressRing size={18} /> : <Laptop size={18} />
-            }
-            title={t('daemonLocal')}
-            supporting={t('daemonUrlLocalHint')}
-            selected={currentRemoteUrl === ''}
-            disabled={busy}
-            onPress={() => handleSwitch('')}
-          />
-          {daemons.map((entry) => {
-            const isCurrent = entry.url === currentRemoteUrl;
-            return (
-              <ListItem
-                key={entry.url}
-                leading={
-                  busy && connectingUrl === entry.url ? (
-                    <ProgressRing size={18} />
-                  ) : (
-                    <Globe size={18} />
-                  )
-                }
-                title={entry.url}
-                supporting={entry.token ? t('daemonTokenSaved') : undefined}
-                selected={isCurrent}
-                disabled={busy}
-                onPress={() => handleSwitch(entry.url)}
-                trailing={
-                  !isCurrent ? (
-                    <IconButton
-                      label={t('delete')}
-                      disabled={busy}
-                      onClick={() => void onForget(entry.url)}
-                    >
-                      <Trash2 size={15} />
-                    </IconButton>
-                  ) : undefined
-                }
-              />
-            );
-          })}
-          <ListItem
-            leading={<Plus size={18} />}
-            title={t('daemonNewConnection')}
-            disabled={busy}
-            onPress={() => {
-              setAdding(true);
-              setFailure(null);
-            }}
-          />
-        </List>
-      ) : (
-        <div className="flex flex-col gap-3.5">
-          <TextField
-            label="URL"
-            placeholder="https://ride.example.com"
-            supportingText={t('daemonUrlLocalHint')}
-            value={urlInput}
-            disabled={busy}
-            onChange={(e) => setUrlInput(e.target.value)}
-          />
-          <TextField
-            label={t('daemonSecretHint')}
-            type="password"
-            value={secretInput}
-            disabled={busy}
-            onChange={(e) => setSecretInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void handleConnect();
-            }}
-          />
-          {failure && (
-            <div
-              role="alert"
-              className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
-            >
-              {formatFailureSummary(t, failure)}
-            </div>
-          )}
-        </div>
-      )}
+      <DaemonConnectionsPanel
+        currentRemoteUrl={currentRemoteUrl}
+        daemons={daemons}
+        onSwitch={onSwitch}
+        onForget={onForget}
+        onSwitched={() => onOpenChange(false)}
+        resetTrigger={open}
+        onAddingChange={handleAddingChange}
+        submitSignal={submitSignal}
+        cancelAddSignal={cancelAddSignal}
+      />
     </Dialog>
   );
 }

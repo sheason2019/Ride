@@ -8,6 +8,7 @@ import {
   isTauriEnvironment,
   mediaAssetUrl,
   type AgentView,
+  type BundleSyncState,
   type LiveState,
   type ModelView,
   type PromptView,
@@ -17,6 +18,7 @@ import {
   type SlashCommand,
   type SyncedUiModule,
 } from '@ride/sdk';
+import { EngineRequiredNotice } from '../../components/EngineRequiredNotice';
 import type { HostBridge } from '../../state/hostBridge';
 import type { ConversationTick } from '../../state/useHostShell';
 import { ModuleMountView, type LoadedEsmModule } from '../../microfrontends/ModuleMountView';
@@ -34,8 +36,12 @@ export interface ChatScreenProps {
   uiModules: SyncedUiModule[];
   themeSnapshot: RideThemeSnapshot;
   isCompact: boolean;
+  ready?: boolean;
+  engineReady?: boolean;
+  bundleSync?: BundleSyncState;
   onSelectAgent: (agentId: string | null) => Promise<void>;
   onOpenSettings: () => void;
+  onOpenDaemonPage?: () => void;
   onPreviewImage?: (src: string, alt?: string) => void;
   overlayBlocked?: boolean;
   createSdkForModule: (moduleId: string) => RideModuleSdk;
@@ -56,8 +62,12 @@ export function ChatScreen({
   uiModules,
   themeSnapshot,
   isCompact,
+  ready = true,
+  engineReady = true,
+  bundleSync = { phase: 'ready', has_engine: true, module_count: 0 },
   onSelectAgent,
   onOpenSettings,
+  onOpenDaemonPage,
   onPreviewImage,
   overlayBlocked = false,
   createSdkForModule,
@@ -120,14 +130,14 @@ export function ChatScreen({
     atEndRef.current = true;
     setShowScrollBottom(false);
     setRowCount(liveState.row_count);
-    if (selectedAgentId) {
+    if (engineReady && selectedAgentId) {
       void bridge.rowCount?.().then((count) => {
         if (typeof count === 'number') setRowCount(count);
       });
     } else {
       setRowCount(0);
     }
-  }, [selectedAgentId, bridge]);
+  }, [engineReady, selectedAgentId, bridge]);
 
   // Apply incremental conversation_step updates
   useEffect(() => {
@@ -187,7 +197,7 @@ export function ChatScreen({
 
   // Lazy viewport fetching: only fetch visible rows and the trailing active row
   useEffect(() => {
-    if (!selectedAgentId || rowCount <= 0) return;
+    if (!engineReady || !selectedAgentId || rowCount <= 0) return;
     const indicesToFetch = new Set<number>();
     for (const item of virtualItems) {
       indicesToFetch.add(item.index);
@@ -421,6 +431,18 @@ export function ChatScreen({
       showToast(err instanceof Error ? err.message : String(err), 'error');
     }
   };
+
+  if (!engineReady) {
+    return (
+      <EngineRequiredNotice
+        ready={ready}
+        bundleSync={bundleSync}
+        description={t('chatUnavailableDescription')}
+        onOpenDaemonPage={onOpenDaemonPage ?? onOpenSettings}
+        testId="chat-engine-unavailable"
+      />
+    );
+  }
 
   return (
     <div
