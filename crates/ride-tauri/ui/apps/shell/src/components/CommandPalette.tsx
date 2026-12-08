@@ -20,7 +20,8 @@ import {
   CommandList,
   CommandShortcut,
 } from '@ride/ui';
-import type { AgentView, SyncedUiModule } from '@ride/sdk';
+import type { SyncedUiModule } from '@ride/sdk';
+import type { AgentView } from '../state/legacyTypes';
 import type { ThemePreference } from '@ride/tokens';
 import type { SettingsTabId } from '../modules/settings/SettingsScreen';
 import {

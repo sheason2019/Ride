@@ -13,7 +13,7 @@ import type {
 import type { LocalePreference } from '../../i18n';
 import type { HostBridge } from '../../state/hostBridge';
 import { collectSortedModuleRoutes, resolveLocalizedTitle } from '../../state/moduleRoutes';
-import { ModuleMountView, type LoadedEsmModule } from '../../microfrontends/ModuleMountView';
+import { ModuleMountView } from '../../microfrontends/ModuleMountView';
 import { BundlesTab } from './BundlesTab';
 import { ModelsTab } from './ModelsTab';
 
@@ -37,9 +37,11 @@ export interface SettingsScreenProps {
     moduleId: string,
     capabilities?: string[],
     bundleId?: string,
+    sharedContextTopics?: string[],
+    routePath?: string,
+    routeParams?: Record<string, unknown>,
   ) => RideModuleSdk;
   moduleContext: RideModuleContext;
-  loadL1Module?: (url: string) => Promise<LoadedEsmModule>;
   legacyBridgeActive?: boolean;
   requestedTab?: SettingsTabId;
 }
@@ -60,7 +62,6 @@ export function SettingsScreen({
   isCompact,
   createSdkForModule,
   moduleContext,
-  loadL1Module,
   legacyBridgeActive = true,
   requestedTab,
 }: SettingsScreenProps) {
@@ -200,17 +201,19 @@ export function SettingsScreen({
 
         {activeExt && (
           <ModuleMountView
+            scope="settings"
             mod={activeExt.mod}
             sdk={createSdkForModule(
               activeExt.mod.module,
               activeExt.mod.ui.capabilities,
               activeExt.mod.bundle,
+              activeExt.mod.ui.shared_context_topics,
+              activeExt.route.path,
             )}
             context={moduleContext}
             themeSnapshot={themeSnapshot}
             isCompact={isCompact}
             subPath={activeExt.route.path}
-            loadL1Module={loadL1Module}
           />
         )}
       </div>

@@ -4,19 +4,17 @@ import type {
   RideThemeSnapshot,
   SyncedUiModule,
 } from '@ride/sdk';
-import { L1ModuleHost, type LoadedEsmModule } from './L1ModuleHost';
 import { L2SandboxHost } from './L2SandboxHost';
-
-export type { LoadedEsmModule };
 
 export interface ModuleMountViewProps {
   mod: SyncedUiModule;
-  sdk: RideModuleSdk;
+  sdk?: RideModuleSdk;
   context: RideModuleContext;
   themeSnapshot: RideThemeSnapshot;
   isCompact: boolean;
   subPath?: string;
-  loadL1Module?: (url: string) => Promise<LoadedEsmModule>;
+  routeParams?: Record<string, unknown>;
+  scope?: string;
 }
 
 export function ModuleMountView({
@@ -26,18 +24,9 @@ export function ModuleMountView({
   themeSnapshot,
   isCompact,
   subPath,
-  loadL1Module,
+  routeParams,
+  scope = 'module',
 }: ModuleMountViewProps) {
-  if (mod.ui.trust === 'trusted' && mod.ui.mode === 'esm') {
-    return (
-      <L1ModuleHost
-        mod={mod}
-        sdk={sdk}
-        subPath={subPath}
-        loadModule={loadL1Module}
-      />
-    );
-  }
   return (
     <L2SandboxHost
       mod={mod}
@@ -46,6 +35,8 @@ export function ModuleMountView({
       themeSnapshot={themeSnapshot}
       isCompact={isCompact}
       subPath={subPath}
+      routeParams={routeParams}
+      scope={scope}
     />
   );
 }

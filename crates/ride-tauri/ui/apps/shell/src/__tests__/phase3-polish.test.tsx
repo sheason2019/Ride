@@ -8,14 +8,11 @@ import {
   getMediaStreamProxy,
   mediaAssetUrl,
   setMediaStreamProxy,
-  type AgentView,
-  type LiveState,
-  type ModelView,
-  type PromptView,
   type RideModuleContext,
   type RideModuleSdk,
   type SyncedUiModule,
 } from '@ride/sdk';
+import type { AgentView, LiveState, ModelView, PromptView } from '../state/legacyTypes';
 import { App } from '../App';
 import { ImageLightbox } from '../components/ImageLightbox';
 import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
@@ -119,14 +116,36 @@ const sampleModels: ModelView[] = [
   },
 ];
 
-function makeSdk(platform: 'macos' | 'windows' | 'linux' | 'ios' | 'android'): RideModuleSdk {
-  const ctx: RideModuleContext = {
-    agentId: 'agent-1',
+function makeContext(overrides: Partial<RideModuleContext> = {}): RideModuleContext {
+  return {
     daemonUrl: 'http://127.0.0.1:17433',
-    engineReady: true,
+    daemonConnected: true,
+    moduleIdentity: { bundle: 'third-party', module: 'mod-a' },
+    routePath: '/',
+    routeParams: {},
+    theme: 'light',
+    locale: 'en',
+    nativeVibrancy: false,
+    ...overrides,
   };
+}
+
+function makeSdk(platform: 'macos' | 'windows' | 'linux' | 'ios' | 'android'): RideModuleSdk {
+  const ctx = makeContext();
   return {
     ext: { http: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: {} }) },
+    rpc: { call: vi.fn().mockResolvedValue({}) },
+    storage: {
+      get: vi.fn().mockResolvedValue(null),
+      set: vi.fn().mockResolvedValue(undefined),
+      remove: vi.fn().mockResolvedValue(undefined),
+      keys: vi.fn().mockResolvedValue([]),
+    },
+    topics: {
+      get: vi.fn().mockResolvedValue(undefined),
+      publish: vi.fn().mockResolvedValue(undefined),
+      subscribe: () => () => {},
+    },
     context: {
       get: vi.fn().mockResolvedValue(ctx),
       subscribe: () => () => {},
@@ -139,6 +158,7 @@ function makeSdk(platform: 'macos' | 'windows' | 'linux' | 'ios' | 'android'): R
       getSubPath: () => '/',
       pushSubPath: vi.fn(),
       navigateApp: vi.fn().mockResolvedValue(undefined),
+      navigateModule: vi.fn().mockResolvedValue(undefined),
       goBack: vi.fn().mockResolvedValue(undefined),
     },
     ui: {
@@ -205,11 +225,7 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
 
   it('enforces strict LRU=1 eviction for mobile (iOS/Android) L2SandboxHost iframes', async () => {
     const sdk = makeSdk('android');
-    const ctx: RideModuleContext = {
-      agentId: 'agent-1',
-      daemonUrl: 'http://127.0.0.1:17433',
-      engineReady: true,
-    };
+    const ctx = makeContext();
     const modA = makeSandboxMod('mod-a');
     const modB = makeSandboxMod('mod-b');
 
@@ -316,7 +332,7 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
             onOpenSettings={vi.fn()}
             onPreviewImage={onPreviewImage}
             createSdkForModule={() => makeSdk('macos')}
-            moduleContext={{ agentId: 'agent-1', daemonUrl: 'http://127.0.0.1:17433', engineReady: true }}
+            moduleContext={makeContext({ routeParams: { agentId: 'agent-1' } })}
           />
         </div>
       </ToastProvider>,

@@ -7,19 +7,21 @@ import { Badge, Button, IconButton, ProgressRing, TextField, useToast } from '@r
 import {
   isTauriEnvironment,
   mediaAssetUrl,
-  type AgentView,
-  type LiveState,
-  type ModelView,
-  type PromptView,
   type RideModuleContext,
   type RideModuleSdk,
   type RideThemeSnapshot,
-  type SlashCommand,
   type SyncedUiModule,
 } from '@ride/sdk';
 import type { HostBridge } from '../../state/hostBridge';
+import type {
+  AgentView,
+  LiveState,
+  ModelView,
+  PromptView,
+  SlashCommand,
+} from '../../state/legacyTypes';
 import type { ConversationTick } from '../../state/useHostShell';
-import { ModuleMountView, type LoadedEsmModule } from '../../microfrontends/ModuleMountView';
+import { ModuleMountView } from '../../microfrontends/ModuleMountView';
 import { ChatRow, promptRowMatchesQuery } from './ChatRow';
 import { Composer, type ComposerAttachment } from './Composer';
 
@@ -42,9 +44,11 @@ export interface ChatScreenProps {
     moduleId: string,
     capabilities?: string[],
     bundleId?: string,
+    sharedContextTopics?: string[],
+    routePath?: string,
+    routeParams?: Record<string, unknown>,
   ) => RideModuleSdk;
   moduleContext: RideModuleContext;
-  loadL1Module?: (url: string) => Promise<LoadedEsmModule>;
 }
 
 const DEFAULT_ESTIMATED_ROW_HEIGHT = 120;
@@ -66,7 +70,6 @@ export function ChatScreen({
   overlayBlocked = false,
   createSdkForModule,
   moduleContext,
-  loadL1Module,
 }: ChatScreenProps) {
   const { t } = useTranslation();
   const { showToast } = useToast();
@@ -589,16 +592,20 @@ export function ChatScreen({
               </IconButton>
             </div>
             <ModuleMountView
+              scope="chat-action"
               mod={activeActionMod}
               sdk={createSdkForModule(
                 activeActionMod.module,
                 activeActionMod.ui.capabilities,
                 activeActionMod.bundle,
+                activeActionMod.ui.shared_context_topics,
+                '/',
+                selectedAgentId ? { agentId: selectedAgentId } : {},
               )}
               context={moduleContext}
               themeSnapshot={themeSnapshot}
               isCompact={isCompact}
-              loadL1Module={loadL1Module}
+              routeParams={selectedAgentId ? { agentId: selectedAgentId } : {}}
             />
           </div>
         </div>

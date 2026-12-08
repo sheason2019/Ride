@@ -1,26 +1,29 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { isCapabilityAllowed, requiredCapability } from './sandbox';
+import {
+  isCapabilityAllowed,
+  parseModuleTarget,
+  requiredCapability,
+  type TopicBroker,
+} from './sandbox';
 import type {
-  AgentView,
   BootStatus,
   BundleReport,
   BundleSyncState,
   BundleView,
   ExtHttpReply,
   HostEventFrame,
-  LiveState,
   MediaProxyInfo,
-  ModelView,
   PickedFileMeta,
   PlatformName,
   PrefsSnapshot,
-  PromptView,
   RideModuleContext,
   RideModuleSdk,
   RideThemeSnapshot,
   SyncedUiModule,
   SystemInsets,
 } from './types';
+
+export const L2_ESM_WRAPPER_HTML = '__ride_l2_esm__.html';
 
 export function isTauriEnvironment(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -101,21 +104,61 @@ export function entryRelToAssets(assets: string, entry: string): string {
   return normEntry;
 }
 
+export function resolveL2ModuleEntry(
+  mod: SyncedUiModule,
+  platform: PlatformName = detectPlatform(),
+): {
+  iframeSrc: string;
+  entryRelPath?: string;
+  entryUrl?: string;
+} {
+  const isDev = Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV);
+  const rel = entryRelToAssets(mod.ui.assets, mod.ui.entry);
+  if (mod.ui.mode === 'esm') {
+    const iframeSrc = modAssetUrl(mod.bundle, mod.module, L2_ESM_WRAPPER_HTML, platform);
+    const entryUrl = isDev && mod.ui.dev_url ? mod.ui.dev_url : modAssetUrl(mod.bundle, mod.module, rel, platform);
+    return {
+      iframeSrc,
+      entryRelPath: rel,
+      entryUrl,
+    };
+  }
+  if (isDev && mod.ui.dev_url) {
+    return { iframeSrc: mod.ui.dev_url };
+  }
+  return {
+    iframeSrc: modAssetUrl(mod.bundle, mod.module, rel, platform),
+  };
+}
+
 const decoder = new TextDecoder();
 
-export function decodeHostEventPayload(
-  payload: ArrayBuffer | Uint8Array | string | HostEventFrame,
-): HostEventFrame {
+export function decodeHostEventPayload<Frame = HostEventFrame>(
+  payload: ArrayBuffer | Uint8Array | string | Frame,
+): Frame {
   if (typeof payload === 'string') {
-    return JSON.parse(payload) as HostEventFrame;
+    return JSON.parse(payload) as Frame;
   }
   if (payload instanceof ArrayBuffer) {
-    return JSON.parse(decoder.decode(new Uint8Array(payload))) as HostEventFrame;
+    return JSON.parse(decoder.decode(new Uint8Array(payload))) as Frame;
   }
   if (payload instanceof Uint8Array) {
-    return JSON.parse(decoder.decode(payload)) as HostEventFrame;
+    return JSON.parse(decoder.decode(payload)) as Frame;
   }
   return payload;
+}
+
+function encodeStorageValue(value: unknown): string {
+  return value === undefined ? 'null' : JSON.stringify(value);
+}
+
+function decodeStorageValue<T>(raw: string | null): T | null {
+  if (raw === null || raw === undefined) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return raw as unknown as T;
+  }
 }
 
 export const hostApi = {
@@ -171,66 +214,14 @@ export const hostApi = {
     invoke<unknown>('bundle_remove', { name, purge }),
   bundleVersion: () => invoke<{ client: unknown; daemon: unknown }>('bundle_version'),
 
-  subscribeHostEvents: async (onFrame: (frame: HostEventFrame) => void) => {
+  subscribeHostEvents: async <Frame = HostEventFrame>(onFrame: (frame: Frame) => void) => {
     const channel = new Channel<ArrayBuffer>();
     channel.onmessage = (raw) => {
-      onFrame(decodeHostEventPayload(raw));
+      onFrame(decodeHostEventPayload<Frame>(raw));
     };
     await invoke<void>('subscribe_host_events', { onEvent: channel });
   },
-  select: (agentId: string) => invoke<void>('select', { agentId }),
-  unselect: () => invoke<void>('unselect'),
-  selected: () => invoke<string | null>('selected'),
-  openSubAgent: (agentId: string) => invoke<AgentView>('open_sub_agent', { agentId }),
-  rowCount: () => invoke<number>('row_count'),
-  promptAt: (agentId: string, index: number) =>
-    invoke<PromptView | null>('prompt_at', { agentId, index }),
-  watchRow: async (agentId: string, index: number, onTick: () => void) => {
-    const channel = new Channel<null>();
-    channel.onmessage = () => onTick();
-    await invoke<void>('watch_row', { agentId, index, onTick: channel });
-  },
-  liveState: () => invoke<LiveState>('live_state'),
-  sendChat: (agentId: string, text: string, mediaHandles: string[] = []) =>
-    invoke<void>('send_chat', { agentId, text, mediaHandles }),
-  interrupt: () => invoke<void>('interrupt'),
-  compact: () => invoke<void>('compact'),
-  withdraw: () => invoke<unknown>('withdraw'),
-  runSlash: (agentId: string, line: string) => invoke<void>('run_slash', { agentId, line }),
-  resolveSlash: (line: string, selected: number) =>
-    invoke<string | null>('resolve_slash', { line, selected }),
 
-  startAgent: (
-    name: string,
-    model: string | null,
-    effort: string | null,
-    text: string,
-    mediaHandles: string[] = [],
-  ) => invoke<AgentView>('start_agent', { name, model, effort, text, mediaHandles }),
-  createAgent: (name: string, model: string | null, effort: string | null) =>
-    invoke<AgentView>('create_agent', { name, model, effort }),
-  getAgent: (id: string) => invoke<AgentView>('get_agent', { id }),
-  deleteAgent: (id: string) => invoke<string[]>('delete_agent', { id }),
-  setModel: (model: string) => invoke<void>('set_model', { model }),
-  setEffort: (effort: string | null) => invoke<void>('set_effort', { effort }),
-  exportAgent: (id: string, path: string) => invoke<void>('export_agent', { id, path }),
-  importBundle: (path: string) => invoke<unknown>('import_bundle', { path }),
-
-  meta: () => invoke<{ efforts: string[]; api_types: string[]; default_api_type: string }>('meta'),
-  getConfig: () => invoke<unknown>('get_config'),
-  saveConfig: (patch: unknown) => invoke<ModelView[]>('save_config', { patch }),
-  reloadConfig: () => invoke<{ models: ModelView[]; summary: string }>('reload_config'),
-  configIssues: (raw: string) => invoke<string[]>('config_issues', { raw }),
-  exportSettings: () => invoke<string>('export_settings'),
-  importSettings: (raw: string) => invoke<ModelView[]>('import_settings', { raw }),
-
-  extHttp: <Res = unknown>(
-    module: string,
-    method: string,
-    path: string,
-    query: Record<string, string> = {},
-    body?: unknown,
-  ) => invoke<ExtHttpReply<Res>>('ext_http', { module, method, path, query, body }),
   moduleExtHttp: <Res = unknown>(
     callerBundle: string,
     callerModule: string,
@@ -268,6 +259,15 @@ export const hostApi = {
       request,
     }),
 
+  moduleStorageGet: (bundle: string, module: string, key: string) =>
+    invoke<string | null>('module_storage_get', { bundle, module, key }),
+  moduleStorageSet: (bundle: string, module: string, key: string, value: string) =>
+    invoke<void>('module_storage_set', { bundle, module, key, value }),
+  moduleStorageRemove: (bundle: string, module: string, key: string) =>
+    invoke<void>('module_storage_remove', { bundle, module, key }),
+  moduleStorageKeys: (bundle: string, module: string) =>
+    invoke<string[]>('module_storage_keys', { bundle, module }),
+
   uploadMediaBytes: (scope: string, bytes: Uint8Array) =>
     invoke<string>('upload_media_bytes', { scope, bytes: Array.from(bytes) }),
   uploadMediaPath: (scope: string, path: string) =>
@@ -280,34 +280,18 @@ export const hostApi = {
   mediaOk: (path: string) => invoke<boolean>('media_ok', { path }),
 };
 
-export interface RideSharedRuntime {
-  React: unknown;
-  ReactDOM: unknown;
-  jsxRuntime: unknown;
-  ui: unknown;
-  tokens: unknown;
-}
-
-export function registerSharedRuntime(shared: RideSharedRuntime): void {
-  (globalThis as Record<string, unknown>).__RIDE_SHARED__ = shared;
-}
-
-export function getSharedRuntime(): RideSharedRuntime | undefined {
-  return (globalThis as Record<string, unknown>).__RIDE_SHARED__ as RideSharedRuntime | undefined;
+export interface HostStorageAdapter {
+  get: (bundle: string, module: string, key: string) => Promise<string | null>;
+  set: (bundle: string, module: string, key: string, value: string) => Promise<void>;
+  remove: (bundle: string, module: string, key: string) => Promise<void>;
+  keys: (bundle: string, module: string) => Promise<string[]>;
 }
 
 export function createHostModuleSdk(opts: {
   moduleId: string;
-  bundleId?: string;
+  bundleId: string;
   capabilities?: string[];
-  legacyEngineActive?: boolean;
-  extHttp?: <Res = unknown>(
-    module: string,
-    method: string,
-    path: string,
-    query?: Record<string, string>,
-    body?: unknown,
-  ) => Promise<ExtHttpReply<Res>>;
+  sharedContextTopics?: string[];
   moduleExtHttp?: <Res = unknown>(
     callerBundle: string,
     callerModule: string,
@@ -318,11 +302,27 @@ export function createHostModuleSdk(opts: {
     query?: Record<string, string>,
     body?: unknown,
   ) => Promise<ExtHttpReply<Res>>;
+  moduleRpc?: <Res = unknown>(
+    callerBundle: string,
+    callerModule: string,
+    targetBundle: string,
+    targetModule: string,
+    request: unknown,
+    channel?: string | null,
+  ) => Promise<Res>;
+  storage?: HostStorageAdapter;
+  topicBroker?: TopicBroker;
   getContext: () => Promise<RideModuleContext>;
   subscribeContext: (cb: (ctx: RideModuleContext) => void) => () => void;
   getThemeSnapshot: () => RideThemeSnapshot;
   onThemeChange: (cb: (snapshot: RideThemeSnapshot) => void) => () => void;
   navigateApp: (route: string) => Promise<void>;
+  navigateModule?: (
+    bundle: string,
+    module: string,
+    path: string,
+    params: Record<string, unknown>,
+  ) => Promise<void>;
   goBack?: () => Promise<void>;
   toast: (message: string, severity?: 'info' | 'success' | 'warning' | 'error') => void;
   openUrl?: (url: string) => Promise<void>;
@@ -332,10 +332,21 @@ export function createHostModuleSdk(opts: {
   locale: string;
 }): RideModuleSdk {
   let subPath = '/';
-  const doExtHttp = opts.extHttp ?? hostApi.extHttp;
   const doModuleExtHttp = opts.moduleExtHttp ?? hostApi.moduleExtHttp;
+  const doModuleRpc = opts.moduleRpc ?? hostApi.moduleRpc;
+  const storageAdapter: HostStorageAdapter = opts.storage ?? {
+    get: hostApi.moduleStorageGet,
+    set: hostApi.moduleStorageSet,
+    remove: hostApi.moduleStorageRemove,
+    keys: hostApi.moduleStorageKeys,
+  };
   const allowed = opts.capabilities ? new Set(opts.capabilities) : null;
-  const caller = { bundle: opts.bundleId, module: opts.moduleId };
+  const caller = {
+    bundle: opts.bundleId,
+    module: opts.moduleId,
+    sharedContextTopics: opts.sharedContextTopics,
+  };
+
   const assertCapability = (kind: string, payload?: unknown) => {
     if (!allowed) return;
     if (!isCapabilityAllowed(allowed, kind, payload, caller)) {
@@ -343,35 +354,79 @@ export function createHostModuleSdk(opts: {
       throw new Error(`capability denied (${missing}) for module ${opts.moduleId}`);
     }
   };
+
   return {
     ext: {
       http: async (req) => {
         assertCapability('ext:http', req);
-        const rawMod = req.module?.trim() ?? '';
-        const slashIdx = rawMod.indexOf('/');
-        const parsedBundle = slashIdx > 0 ? rawMod.slice(0, slashIdx) : '';
-        const parsedModule = slashIdx > 0 ? rawMod.slice(slashIdx + 1) : rawMod;
-        const targetModule =
-          !parsedModule || parsedModule === 'self' ? opts.moduleId : parsedModule;
-        const targetBundle = req.bundle?.trim() || parsedBundle || opts.bundleId;
-        if (
-          (opts.moduleExtHttp || !opts.extHttp) &&
-          opts.bundleId &&
-          targetBundle &&
-          (req.bundle || parsedBundle || !opts.legacyEngineActive)
-        ) {
-          return doModuleExtHttp(
-            opts.bundleId,
-            opts.moduleId,
-            targetBundle,
-            targetModule,
-            req.method,
-            req.path,
-            req.query ?? {},
-            req.body,
-          );
-        }
-        return doExtHttp(targetModule, req.method, req.path, req.query ?? {}, req.body);
+        const target = parseModuleTarget(req, caller);
+        const targetBundle = target.bundle ?? opts.bundleId;
+        const targetModule = target.module === 'self' ? opts.moduleId : target.module;
+        return doModuleExtHttp(
+          opts.bundleId,
+          opts.moduleId,
+          targetBundle,
+          targetModule,
+          req.method,
+          req.path,
+          req.query ?? {},
+          req.body,
+        );
+      },
+    },
+    rpc: {
+      call: async (req) => {
+        assertCapability('module:rpc', req);
+        const target = parseModuleTarget(req, caller);
+        const targetBundle = target.bundle ?? opts.bundleId;
+        const targetModule = target.module === 'self' ? opts.moduleId : target.module;
+        return doModuleRpc(
+          opts.bundleId,
+          opts.moduleId,
+          targetBundle,
+          targetModule,
+          req.request,
+          req.channel ?? null,
+        );
+      },
+    },
+    storage: {
+      get: async <T = unknown>(key: string) => {
+        assertCapability('storage:get', { key });
+        const raw = await storageAdapter.get(opts.bundleId, opts.moduleId, key);
+        return decodeStorageValue<T>(raw);
+      },
+      set: async (key, value) => {
+        assertCapability('storage:set', { key });
+        await storageAdapter.set(
+          opts.bundleId,
+          opts.moduleId,
+          key,
+          encodeStorageValue(value),
+        );
+      },
+      remove: async (key) => {
+        assertCapability('storage:remove', { key });
+        await storageAdapter.remove(opts.bundleId, opts.moduleId, key);
+      },
+      keys: async () => {
+        assertCapability('storage:keys', {});
+        return storageAdapter.keys(opts.bundleId, opts.moduleId);
+      },
+    },
+    topics: {
+      get: async <T = unknown>(topic: string) => {
+        assertCapability('topics:get', { topic });
+        return opts.topicBroker?.get(topic) as T | undefined;
+      },
+      publish: async (topic, value) => {
+        assertCapability('topics:publish', { topic });
+        opts.topicBroker?.publish(topic, value);
+      },
+      subscribe: <T = unknown>(topic: string, cb: (value: T) => void) => {
+        assertCapability('topics:subscribe', { topic });
+        if (!opts.topicBroker) return () => {};
+        return opts.topicBroker.subscribe(topic, (_t, val) => cb(val as T));
       },
     },
     context: {
@@ -393,6 +448,15 @@ export function createHostModuleSdk(opts: {
       navigateApp: async (route) => {
         assertCapability('navigation:navigateApp', { targetRoute: route });
         return opts.navigateApp(route);
+      },
+      navigateModule: async (bundle, module, path = '/', params = {}) => {
+        assertCapability('navigation:navigateModule', { bundle, module, path, params });
+        if (opts.navigateModule) {
+          return opts.navigateModule(bundle, module, path, params);
+        }
+        const clean = path.startsWith('/') ? path : `/${path}`;
+        const encoded = `/m/${encodeURIComponent(bundle)}/${encodeURIComponent(module)}${clean === '/' ? '' : clean}`;
+        return opts.navigateApp(encoded);
       },
       goBack: async () => {
         assertCapability('navigation:goBack');

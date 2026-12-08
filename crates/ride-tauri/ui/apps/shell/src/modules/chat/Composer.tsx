@@ -10,7 +10,8 @@ import {
 import { ArrowUp, Cpu, ImagePlus, Square, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Chip, IconButton, PopupMenu, cn } from '@ride/ui';
-import { mediaAssetUrl, type ModelView, type SlashCommand } from '@ride/sdk';
+import { mediaAssetUrl } from '@ride/sdk';
+import type { ModelView, SlashCommand } from '../../state/legacyTypes';
 
 export interface ComposerAttachment {
   id: string;

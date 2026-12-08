@@ -7,9 +7,325 @@ use ride_kernel::wasm::BundleManifest;
 use tauri::http::{Request, Response};
 
 use super::{
-    allowed_origin, is_safe_segment, parse_scheme_target, resolve_confined_file,
+    allowed_origin, is_safe_segment, options_preflight, parse_scheme_target, resolve_confined_file,
     serve_file_with_range, status_response,
 };
+use tauri::http::{HeaderValue, StatusCode, header};
+
+pub const L2_ESM_WRAPPER_HTML: &str = "__ride_l2_esm__.html";
+pub const L2_ESM_WRAPPER_JS: &str = "__ride_l2_esm__.js";
+
+const L2_ESM_WRAPPER_HTML_BODY: &str = r#"<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        color: var(--foreground, inherit);
+        font-family: var(--font-sans, system-ui, sans-serif);
+      }
+      #ride-module-root {
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+      }
+    </style>
+    <script type="module" src="./__ride_l2_esm__.js"></script>
+  </head>
+  <body>
+    <div id="ride-module-root"></div>
+  </body>
+</html>
+"#;
+
+const L2_ESM_WRAPPER_JS_BODY: &str = r#"function applyTokens(snapshot, nativeVibrancy) {
+  const root = document.documentElement;
+  if (!root || !snapshot) return;
+  root.setAttribute('data-theme', snapshot.mode);
+  root.classList.toggle('dark', snapshot.mode === 'dark');
+  const vibrant = Boolean(snapshot.nativeVibrancy ?? nativeVibrancy);
+  if (vibrant) {
+    root.dataset.nativeVibrancy = 'true';
+  } else {
+    delete root.dataset.nativeVibrancy;
+  }
+  root.style.background = 'transparent';
+  root.style.backgroundColor = 'transparent';
+  if (document.body) {
+    document.body.style.background = 'transparent';
+    document.body.style.backgroundColor = 'transparent';
+  }
+  const tokens = snapshot.tokens || {};
+  for (const [k, v] of Object.entries(tokens)) {
+    root.style.setProperty(k, v);
+  }
+}
+
+function isSafeEntryRelPath(raw) {
+  if (typeof raw !== 'string') return false;
+  let trimmed = raw.trim().replace(/\\/g, '/');
+  while (trimmed.startsWith('./')) {
+    trimmed = trimmed.slice(2);
+  }
+  if (!trimmed || trimmed.startsWith('/') || trimmed.includes('\0') || trimmed.includes(':')) {
+    return false;
+  }
+  const parts = trimmed.split('/');
+  if (parts.some((p) => !p || p === '.' || p === '..')) return false;
+  return trimmed.endsWith('.js') || trimmed.endsWith('.mjs');
+}
+
+function matchesTopicPattern(pattern, topic) {
+  if (pattern === '*') return true;
+  if (pattern.endsWith('*')) {
+    return topic.startsWith(pattern.slice(0, -1));
+  }
+  return pattern === topic;
+}
+
+function canReadTopic(declared, sharedTopics, topic) {
+  if (Array.isArray(sharedTopics) && sharedTopics.length > 0) {
+    if (!sharedTopics.some((p) => matchesTopicPattern(p, topic))) return false;
+  }
+  for (const cap of declared) {
+    if (cap === '*' || cap === 'topic:*' || cap === 'topic:read:*') return true;
+    if (cap.startsWith('topic:read:') && matchesTopicPattern(cap.slice('topic:read:'.length), topic)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function createGuestSdk(port, data) {
+  let nextId = 1;
+  let currentTheme = data.themeSnapshot;
+  let currentContext = data.context;
+  let currentLocale = data.locale || 'en';
+  let subPath = data.subPath || '/';
+  const declared = new Set(Array.isArray(data.capabilities) ? data.capabilities : []);
+  const sharedTopics = Array.isArray(data.sharedContextTopics) ? data.sharedContextTopics : [];
+  const pending = new Map();
+  const themeListeners = new Set();
+  const contextListeners = new Set();
+  const topicListeners = new Map();
+
+  applyTokens(currentTheme, data.nativeVibrancy ?? currentContext?.nativeVibrancy);
+  if (document.documentElement) {
+    document.documentElement.lang = currentLocale;
+  }
+
+  port.onmessage = (msg) => {
+    const payload = msg.data;
+    if (!payload) return;
+    if (typeof payload.id === 'number') {
+      const entry = pending.get(payload.id);
+      if (!entry) return;
+      pending.delete(payload.id);
+      if (payload.ok) {
+        entry.resolve(payload.result);
+      } else {
+        entry.reject(new Error(payload.error || 'sandbox rpc failed'));
+      }
+      return;
+    }
+    if (payload.type === 'ride:theme') {
+      currentTheme = payload.snapshot;
+      applyTokens(currentTheme, currentContext?.nativeVibrancy);
+      for (const cb of themeListeners) cb(currentTheme);
+    } else if (payload.type === 'ride:context') {
+      currentContext = payload.context;
+      if (currentContext?.locale) {
+        currentLocale = currentContext.locale;
+        if (document.documentElement) document.documentElement.lang = currentLocale;
+      }
+      for (const cb of contextListeners) cb(currentContext);
+    } else if (payload.type === 'ride:locale') {
+      currentLocale = payload.locale || currentLocale;
+      if (document.documentElement) document.documentElement.lang = currentLocale;
+    } else if (payload.type === 'ride:subpath') {
+      subPath = payload.subPath || '/';
+    } else if (payload.type === 'ride:topic') {
+      const set = topicListeners.get(payload.topic);
+      if (set) {
+        for (const cb of set) cb(payload.value);
+      }
+    }
+  };
+
+  window.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+      const k = (e.key || '').toLowerCase();
+      if (k === 'k' || e.key === ',' || k === 'b') {
+        e.preventDefault();
+        port.postMessage({
+          type: 'ride:shortcut',
+          shortcut: {
+            key: e.key,
+            code: e.code,
+            metaKey: Boolean(e.metaKey),
+            ctrlKey: Boolean(e.ctrlKey),
+            shiftKey: Boolean(e.shiftKey),
+            altKey: Boolean(e.altKey),
+          },
+        });
+      }
+    }
+  });
+
+  const call = (kind, payload) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      port.postMessage({ id, kind, payload });
+    });
+
+  return {
+    ext: {
+      http: (opts) => call('ext:http', opts),
+    },
+    rpc: {
+      call: (opts) => call('module:rpc', opts),
+    },
+    storage: {
+      get: (key) => call('storage:get', { key }),
+      set: (key, value) => call('storage:set', { key, value }),
+      remove: (key) => call('storage:remove', { key }),
+      keys: () => call('storage:keys', {}),
+    },
+    topics: {
+      get: (topic) => call('topics:get', { topic }),
+      publish: (topic, value) => call('topics:publish', { topic, value }),
+      subscribe: (topic, cb) => {
+        if (!canReadTopic(declared, sharedTopics, topic)) {
+          throw new Error(`capability denied (topic:read:${topic}) for module ${data.module}`);
+        }
+        let set = topicListeners.get(topic);
+        if (!set) {
+          set = new Set();
+          topicListeners.set(topic, set);
+        }
+        set.add(cb);
+        void call('topics:subscribe', { topic }).catch(() => {});
+        return () => {
+          const current = topicListeners.get(topic);
+          if (!current) return;
+          current.delete(cb);
+          if (current.size === 0) {
+            topicListeners.delete(topic);
+            void call('topics:unsubscribe', { topic }).catch(() => {});
+          }
+        };
+      },
+    },
+    context: {
+      get: () => call('context:get'),
+      subscribe: (cb) => {
+        contextListeners.add(cb);
+        cb(currentContext);
+        return () => contextListeners.delete(cb);
+      },
+    },
+    theme: {
+      getSnapshot: () => currentTheme,
+      onChange: (cb) => {
+        themeListeners.add(cb);
+        return () => themeListeners.delete(cb);
+      },
+    },
+    navigation: {
+      getSubPath: () => subPath,
+      pushSubPath: (next) => {
+        subPath = next;
+      },
+      navigateApp: (targetRoute) => call('navigation:navigateApp', { targetRoute }),
+      navigateModule: (bundle, module, path, params) =>
+        call('navigation:navigateModule', { bundle, module, path, params }),
+      goBack: () => call('navigation:goBack'),
+    },
+    ui: {
+      toast: (message, severity) => {
+        void call('ui:toast', { message, severity });
+      },
+      copyText: (text) => call('ui:copyText', { text }),
+      openUrl: (url) => call('ui:openUrl', { url }),
+      pickFiles: (opts) => call('ui:pickFiles', opts),
+    },
+    layout: {
+      getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+      getPlatform: () => data.platform,
+      getLocale: () => currentLocale,
+    },
+  };
+}
+
+let mountedCleanup = null;
+
+window.addEventListener('message', async function onInit(event) {
+  const data = event.data;
+  if (!data || data.type !== 'ride:init' || !event.ports || event.ports.length === 0) {
+    return;
+  }
+  window.removeEventListener('message', onInit);
+  const port = event.ports[0];
+  const sdk = createGuestSdk(port, data);
+  const root = document.getElementById('ride-module-root');
+  if (!root) return;
+  try {
+    let resolvedUrl = null;
+    if (typeof data.entryUrl === 'string' && data.entryUrl.startsWith('http://localhost:')) {
+      resolvedUrl = data.entryUrl;
+    } else if (isSafeEntryRelPath(data.entryRelPath)) {
+      resolvedUrl = new URL(data.entryRelPath, import.meta.url).href;
+    }
+    if (!resolvedUrl) {
+      throw new Error(`Invalid ESM module entry for ${data.bundle}/${data.module}`);
+    }
+    const loaded = await import(resolvedUrl);
+    if (typeof loaded?.mount !== 'function') {
+      throw new Error(`Module ${data.module} entry does not export mount(container, sdk)`);
+    }
+    if (typeof mountedCleanup === 'function') {
+      mountedCleanup();
+    }
+    mountedCleanup = loaded.mount(root, sdk);
+  } catch (err) {
+    root.textContent = err instanceof Error ? err.message : String(err);
+  }
+});
+"#;
+
+fn serve_synthetic_response(
+    request: &Request<Vec<u8>>,
+    content_type: &str,
+    body: &'static [u8],
+    extra_headers: &[(&str, &str)],
+) -> Response<Vec<u8>> {
+    let origin = allowed_origin(request.headers());
+    if request.method() == tauri::http::Method::OPTIONS {
+        return options_preflight(origin);
+    }
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_LENGTH, body.len().to_string())
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
+        .header("X-Content-Type-Options", "nosniff");
+    for (name, value) in extra_headers {
+        if let Ok(val) = HeaderValue::from_str(value) {
+            builder = builder.header(*name, val);
+        }
+    }
+    builder
+        .body(body.to_vec())
+        .unwrap_or_else(|_| status_response(StatusCode::INTERNAL_SERVER_ERROR, origin))
+}
 
 pub fn build_l2_html_csp(bundle: &str, module: Option<&str>) -> String {
     let prefix = match module {
@@ -183,6 +499,23 @@ pub fn serve_mod_from_root(
     } else {
         rel_path
     };
+    if module.is_some() && rel == L2_ESM_WRAPPER_HTML {
+        let csp = build_l2_html_csp(bundle, module);
+        return serve_synthetic_response(
+            request,
+            "text/html; charset=utf-8",
+            L2_ESM_WRAPPER_HTML_BODY.as_bytes(),
+            &[("Content-Security-Policy", csp.as_str())],
+        );
+    }
+    if module.is_some() && rel == L2_ESM_WRAPPER_JS {
+        return serve_synthetic_response(
+            request,
+            "text/javascript; charset=utf-8",
+            L2_ESM_WRAPPER_JS_BODY.as_bytes(),
+            &[],
+        );
+    }
     let file_path = match resolve_confined_file(root, rel) {
         Ok(path) => path,
         Err(status) => return status_response(status, origin),
@@ -442,6 +775,85 @@ mod tests {
             "csp={csp_b}"
         );
         assert!(!csp_b.contains("mod-a"), "csp={csp_b}");
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn mod_scheme_serves_l2_esm_wrapper_with_strict_per_module_csp() {
+        use ride_kernel::wasm::{ModuleUiManifest, ModuleUiMode, ModuleUiTrust};
+
+        let home = temp_bundle_root();
+        let paths = RidePaths::new(&home);
+        let sha = "c".repeat(64);
+        let cache_dir = paths.client_ui_cache().join(&sha);
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::write(cache_dir.join(".ui-ready"), b"1").unwrap();
+        std::fs::write(
+            cache_dir.join("entry.js"),
+            "export function mount() { return () => {}; }",
+        )
+        .unwrap();
+
+        let synced = vec![SyncedUiModule {
+            bundle: "ride-std".into(),
+            version: "0.1.0".into(),
+            module: "ride-std-persona".into(),
+            ui: ModuleUiManifest {
+                trust: ModuleUiTrust::Trusted,
+                mode: ModuleUiMode::Esm,
+                assets: "ui/persona".into(),
+                entry: "ui/persona/entry.js".into(),
+                routes: Vec::new(),
+                slots: Vec::new(),
+                shared_context_topics: Vec::new(),
+                capabilities: Vec::new(),
+                dev_url: None,
+            },
+            ui_sha256: Some(sha),
+            cache_dir: Some(cache_dir),
+        }];
+
+        let html_req = Request::builder()
+            .uri("ride-mod://ride-std/ride-std-persona/__ride_l2_esm__.html")
+            .header("Origin", "tauri://localhost")
+            .body(Vec::new())
+            .unwrap();
+        let html_res = handle_mod_request_with_modules(&paths, &synced, &html_req);
+        assert_eq!(html_res.status(), StatusCode::OK);
+        assert_eq!(
+            html_res.headers().get("content-type").unwrap(),
+            "text/html; charset=utf-8"
+        );
+        let csp = html_res
+            .headers()
+            .get("content-security-policy")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("connect-src 'none'"), "csp={csp}");
+        assert!(
+            csp.contains("script-src ride-mod://ride-std/ride-std-persona/ https://ride-mod.localhost/ride-std/ride-std-persona/;"),
+            "csp={csp}"
+        );
+        let body = String::from_utf8_lossy(html_res.body());
+        assert!(body.contains("background: transparent"));
+        assert!(body.contains("./__ride_l2_esm__.js"));
+
+        let js_req = Request::builder()
+            .uri("ride-mod://ride-std/ride-std-persona/__ride_l2_esm__.js")
+            .header("Origin", "tauri://localhost")
+            .body(Vec::new())
+            .unwrap();
+        let js_res = handle_mod_request_with_modules(&paths, &synced, &js_req);
+        assert_eq!(js_res.status(), StatusCode::OK);
+        assert_eq!(
+            js_res.headers().get("content-type").unwrap(),
+            "text/javascript; charset=utf-8"
+        );
+        let js_body = String::from_utf8_lossy(js_res.body());
+        assert!(js_body.contains("ride:init"));
+        assert!(js_body.contains("ride:shortcut"));
 
         let _ = std::fs::remove_dir_all(&home);
     }

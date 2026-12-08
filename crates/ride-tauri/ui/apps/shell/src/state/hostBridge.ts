@@ -1,26 +1,29 @@
+import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { hostApi, isTauriEnvironment } from '@ride/sdk';
 import type {
-  AgentView,
-  BootStatus,
   BundleReport,
   BundleView,
   ExtHttpReply,
-  HostEventFrame,
   HostFailure,
-  LiveState,
   MediaProxyInfo,
-  ModelView,
   PrefsSnapshot,
-  PromptView,
   SyncedUiModule,
 } from '@ride/sdk';
+import type {
+  AgentView,
+  LegacyBootStatus,
+  LegacyHostEventFrame,
+  LiveState,
+  ModelView,
+  PromptView,
+} from './legacyTypes';
 
 export interface HostBridge {
   prefsLoad(): Promise<PrefsSnapshot>;
   prefsSave(name: string, value: string): Promise<void>;
-  bootStart(url?: string | null, token?: string | null): Promise<BootStatus>;
-  daemonSwitch(url: string, secret?: string | null): Promise<BootStatus>;
+  bootStart(url?: string | null, token?: string | null): Promise<LegacyBootStatus>;
+  daemonSwitch(url: string, secret?: string | null): Promise<LegacyBootStatus>;
   daemonReconnect?(): Promise<void>;
   daemonForget(url: string): Promise<PrefsSnapshot['daemons']>;
   bundleInstallUrl(spec: string, approve?: string[]): Promise<BundleReport>;
@@ -33,10 +36,10 @@ export interface HostBridge {
   bundlesList(): Promise<BundleView[]>;
   uiModulesList?(): Promise<SyncedUiModule[]>;
   syncBundles(): Promise<boolean>;
-  subscribeHostEvents(onFrame: (frame: HostEventFrame) => void): Promise<void>;
+  subscribeHostEvents(onFrame: (frame: LegacyHostEventFrame) => void): Promise<void>;
   pickBundleZip(): Promise<{ path?: string; bytes?: Uint8Array } | null>;
 
-  // Session & Chat
+  // Transitional Session & Chat (retired in Phase 5)
   select?(agentId: string): Promise<void>;
   unselect?(): Promise<void>;
   selected?(): Promise<string | null>;
@@ -68,7 +71,7 @@ export interface HostBridge {
   uploadMediaPath?(scope: string, path: string): Promise<string>;
   mediaStreamInfo?(): Promise<MediaProxyInfo | null>;
 
-  // Config & Extensions
+  // Transitional Config & Extensions
   meta?(): Promise<{ efforts: string[]; api_types: string[]; default_api_type: string }>;
   getConfig?(): Promise<unknown>;
   saveConfig?(patch: unknown): Promise<ModelView[]>;
@@ -103,6 +106,10 @@ export interface HostBridge {
     request: unknown,
     channel?: string | null,
   ): Promise<Res>;
+  moduleStorageGet?(bundle: string, module: string, key: string): Promise<string | null>;
+  moduleStorageSet?(bundle: string, module: string, key: string, value: string): Promise<void>;
+  moduleStorageRemove?(bundle: string, module: string, key: string): Promise<void>;
+  moduleStorageKeys?(bundle: string, module: string): Promise<string[]>;
 }
 
 const DEFAULT_PREFS: PrefsSnapshot = {
@@ -119,6 +126,16 @@ export function createBrowserFallbackBridge(): HostBridge {
   let prefs = { ...DEFAULT_PREFS };
   let selectedId: string | null = null;
   let configDoc: Record<string, unknown> = { providers: {} };
+  const moduleStores = new Map<string, Map<string, string>>();
+  const getStore = (bundle: string, mod: string) => {
+    const scope = `${bundle}/${mod}`;
+    let map = moduleStores.get(scope);
+    if (!map) {
+      map = new Map<string, string>();
+      moduleStores.set(scope, map);
+    }
+    return map;
+  };
   return {
     async prefsLoad() {
       return { ...prefs };
@@ -299,6 +316,18 @@ export function createBrowserFallbackBridge(): HostBridge {
     async moduleRpc() {
       return null as never;
     },
+    async moduleStorageGet(bundle, mod, key) {
+      return getStore(bundle, mod).get(key) ?? null;
+    },
+    async moduleStorageSet(bundle, mod, key, value) {
+      getStore(bundle, mod).set(key, value);
+    },
+    async moduleStorageRemove(bundle, mod, key) {
+      getStore(bundle, mod).delete(key);
+    },
+    async moduleStorageKeys(bundle, mod) {
+      return Array.from(getStore(bundle, mod).keys());
+    },
   };
 }
 
@@ -306,8 +335,9 @@ export function createTauriBridge(): HostBridge {
   return {
     prefsLoad: () => hostApi.prefsLoad(),
     prefsSave: (name, value) => hostApi.prefsSave(name, value),
-    bootStart: (url, token) => hostApi.bootStart(url, token),
-    daemonSwitch: (url, secret) => hostApi.daemonSwitch(url, secret),
+    bootStart: (url, token) => hostApi.bootStart(url, token) as Promise<LegacyBootStatus>,
+    daemonSwitch: (url, secret) =>
+      hostApi.daemonSwitch(url, secret) as Promise<LegacyBootStatus>,
     daemonReconnect: () => hostApi.daemonReconnect(),
     daemonForget: (url) => hostApi.daemonForget(url),
     bundleInstallUrl: (spec, approve) => hostApi.bundleInstallUrl(spec, approve),
@@ -320,7 +350,7 @@ export function createTauriBridge(): HostBridge {
     bundlesList: () => hostApi.bundlesList(),
     uiModulesList: () => hostApi.uiModulesList(),
     syncBundles: () => hostApi.syncBundles(() => {}),
-    subscribeHostEvents: (onFrame) => hostApi.subscribeHostEvents(onFrame),
+    subscribeHostEvents: (onFrame) => hostApi.subscribeHostEvents<LegacyHostEventFrame>(onFrame),
     async pickBundleZip() {
       const selected = await open({
         multiple: false,
@@ -329,36 +359,38 @@ export function createTauriBridge(): HostBridge {
       if (!selected || Array.isArray(selected)) return null;
       return { path: selected };
     },
-    select: (agentId) => hostApi.select(agentId),
-    unselect: () => hostApi.unselect(),
-    selected: () => hostApi.selected(),
-    openSubAgent: (agentId) => hostApi.openSubAgent(agentId),
-    rowCount: () => hostApi.rowCount(),
-    promptAt: (agentId, index) => hostApi.promptAt(agentId, index),
-    liveState: () => hostApi.liveState(),
-    sendChat: (agentId, text, mediaHandles) => hostApi.sendChat(agentId, text, mediaHandles),
-    interrupt: () => hostApi.interrupt(),
-    compact: () => hostApi.compact(),
-    withdraw: () => hostApi.withdraw(),
-    runSlash: (agentId, line) => hostApi.runSlash(agentId, line),
-    resolveSlash: (line, selected) => hostApi.resolveSlash(line, selected),
-    startAgent: (name, model, effort, text, mediaHandles) =>
-      hostApi.startAgent(name, model, effort, text, mediaHandles),
-    createAgent: (name, model, effort) => hostApi.createAgent(name, model, effort),
-    getAgent: (id) => hostApi.getAgent(id),
-    deleteAgent: (id) => hostApi.deleteAgent(id),
-    setModel: (model) => hostApi.setModel(model),
-    setEffort: (effort) => hostApi.setEffort(effort),
+    select: (agentId) => invoke<void>('select', { agentId }),
+    unselect: () => invoke<void>('unselect'),
+    selected: () => invoke<string | null>('selected'),
+    openSubAgent: (agentId) => invoke<AgentView>('open_sub_agent', { agentId }),
+    rowCount: () => invoke<number>('row_count'),
+    promptAt: (agentId, index) => invoke<PromptView | null>('prompt_at', { agentId, index }),
+    liveState: () => invoke<LiveState>('live_state'),
+    sendChat: (agentId, text, mediaHandles = []) =>
+      invoke<void>('send_chat', { agentId, text, mediaHandles }),
+    interrupt: () => invoke<void>('interrupt'),
+    compact: () => invoke<void>('compact'),
+    withdraw: () => invoke<unknown>('withdraw'),
+    runSlash: (agentId, line) => invoke<void>('run_slash', { agentId, line }),
+    resolveSlash: (line, selected) => invoke<string | null>('resolve_slash', { line, selected }),
+    startAgent: (name, model, effort, text, mediaHandles = []) =>
+      invoke<AgentView>('start_agent', { name, model, effort, text, mediaHandles }),
+    createAgent: (name, model, effort) => invoke<AgentView>('create_agent', { name, model, effort }),
+    getAgent: (id) => invoke<AgentView>('get_agent', { id }),
+    deleteAgent: (id) => invoke<string[]>('delete_agent', { id }),
+    setModel: (model) => invoke<void>('set_model', { model }),
+    setEffort: (effort) => invoke<void>('set_effort', { effort }),
     uploadMediaBytes: (scope, bytes) => hostApi.uploadMediaBytes(scope, bytes),
     uploadMediaPath: (scope, path) => hostApi.uploadMediaPath(scope, path),
     mediaStreamInfo: () => hostApi.mediaStreamInfo(),
-    meta: () => hostApi.meta(),
-    getConfig: () => hostApi.getConfig(),
-    saveConfig: (patch) => hostApi.saveConfig(patch),
-    reloadConfig: () => hostApi.reloadConfig(),
-    configIssues: (raw) => hostApi.configIssues(raw),
-    exportSettings: () => hostApi.exportSettings(),
-    importSettings: (raw) => hostApi.importSettings(raw),
+    meta: () =>
+      invoke<{ efforts: string[]; api_types: string[]; default_api_type: string }>('meta'),
+    getConfig: () => invoke<unknown>('get_config'),
+    saveConfig: (patch) => invoke<ModelView[]>('save_config', { patch }),
+    reloadConfig: () => invoke<{ models: ModelView[]; summary: string }>('reload_config'),
+    configIssues: (raw) => invoke<string[]>('config_issues', { raw }),
+    exportSettings: () => invoke<string>('export_settings'),
+    importSettings: (raw) => invoke<ModelView[]>('import_settings', { raw }),
     async pickExportPath(defaultName) {
       return await save({
         defaultPath: defaultName,
@@ -373,8 +405,13 @@ export function createTauriBridge(): HostBridge {
       if (!selected || Array.isArray(selected)) return null;
       return selected;
     },
-    extHttp: (module, method, path, query, body) =>
-      hostApi.extHttp(module, method, path, query, body),
+    extHttp: <Res = unknown>(
+      module: string,
+      method: string,
+      path: string,
+      query: Record<string, string> = {},
+      body?: unknown,
+    ) => invoke<ExtHttpReply<Res>>('ext_http', { module, method, path, query, body }),
     moduleExtHttp: (
       callerBundle,
       callerModule,
@@ -382,7 +419,7 @@ export function createTauriBridge(): HostBridge {
       targetModule,
       method,
       path,
-      query,
+      query = {},
       body,
     ) =>
       hostApi.moduleExtHttp(
@@ -397,6 +434,11 @@ export function createTauriBridge(): HostBridge {
       ),
     moduleRpc: (callerBundle, callerModule, targetBundle, targetModule, request, channel) =>
       hostApi.moduleRpc(callerBundle, callerModule, targetBundle, targetModule, request, channel),
+    moduleStorageGet: (bundle, mod, key) => hostApi.moduleStorageGet(bundle, mod, key),
+    moduleStorageSet: (bundle, mod, key, value) =>
+      hostApi.moduleStorageSet(bundle, mod, key, value),
+    moduleStorageRemove: (bundle, mod, key) => hostApi.moduleStorageRemove(bundle, mod, key),
+    moduleStorageKeys: (bundle, mod) => hostApi.moduleStorageKeys(bundle, mod),
   };
 }
 

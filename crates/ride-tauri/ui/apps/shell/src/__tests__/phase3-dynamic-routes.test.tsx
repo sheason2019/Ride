@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
@@ -12,6 +12,7 @@ import type {
   RideModuleSdk,
   SyncedUiModule,
 } from '@ride/sdk';
+import { createSandboxClientSdk } from '@ride/sdk';
 
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   const prefs: PrefsSnapshot = {
@@ -129,8 +130,25 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const mountedLog: Array<{ url: string; subPath?: string }> = [];
-    let latestSdk: RideModuleSdk | null = null;
+
+    const connectIframe = async (iframe: HTMLIFrameElement): Promise<RideModuleSdk> => {
+      const sdkPromise = createSandboxClientSdk();
+      Object.defineProperty(iframe, 'contentWindow', {
+        configurable: true,
+        value: {
+          postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
+            window.dispatchEvent(
+              new MessageEvent('message', {
+                data,
+                ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
+              }),
+            );
+          },
+        },
+      });
+      fireEvent.load(iframe);
+      return sdkPromise;
+    };
 
     const uiModules: SyncedUiModule[] = [
       {
@@ -217,26 +235,19 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       }),
     });
 
-    const loadL1Module = vi.fn().mockImplementation(async (url: string) => ({
-      mount: (container: HTMLElement, sdk: RideModuleSdk) => {
-        latestSdk = sdk;
-        const subPath = sdk.navigation.getSubPath();
-        mountedLog.push({ url, subPath });
-        container.textContent = `Mounted ${url} @ ${subPath ?? '/'}`;
-        return () => {
-          container.textContent = '';
-        };
-      },
-    }));
+    render(<App bridge={bridge} />);
 
-    render(<App bridge={bridge} loadL1Module={loadL1Module} />);
-
-    // Default election picks beta-bundle's is_default:true route (/index) even though /secondary has smaller order (10)
-    await waitFor(() => {
-      expect(screen.getByTestId('l1-module-root-shared-name')).toHaveTextContent(
-        'Mounted ride-mod://beta-bundle/shared-name/entry.js @ /index',
+    // Default election picks beta-bundle's is_default:true route (/index) inside uniform L2 iframe
+    const betaIframe = await waitFor(() => {
+      const el = screen.getByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement;
+      expect(el.getAttribute('src')).toBe(
+        'ride-mod://beta-bundle/shared-name/__ride_l2_esm__.html',
       );
+      expect(el.getAttribute('sandbox')).toBe('allow-scripts');
+      return el;
     });
+    const latestSdk = await connectIframe(betaIframe);
+    expect(latestSdk.navigation.getSubPath()).toBe('/index');
 
     // Sidebar ordering by (order, bundle, module, path):
     // 1. Beta Second (order 10), 2. Alpha Main (order 30), 3. Beta Default (order 50), 4. Settings
@@ -255,13 +266,15 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     expect(rail).not.toHaveTextContent('对话');
     expect(rail).not.toHaveTextContent('工作区');
 
-    // Navigate to Alpha Main via /m/<bundle>/<module><route.path> SDK navigation (no collision with Beta's /index!)
+    // Navigate to Alpha Main via /m/<bundle>/<module><route.path> SDK navigation over MessageChannel
     await act(async () => {
-      await latestSdk!.navigation.navigateApp('/m/alpha-bundle/shared-name/index');
+      await latestSdk.navigation.navigateApp('/m/alpha-bundle/shared-name/index');
     });
     await waitFor(() => {
-      expect(screen.getByTestId('l1-module-root-shared-name')).toHaveTextContent(
-        'Mounted ride-mod://alpha-bundle/shared-name/entry.js @ /index',
+      const frames = screen.getAllByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement[];
+      const visible = frames.find((f) => f.style.display === 'block');
+      expect(visible?.getAttribute('src')).toBe(
+        'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html',
       );
     });
 
@@ -277,20 +290,25 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       screen.getByTestId('command-item-ext:alpha-bundle/shared-name:/prefs'),
     ).toHaveTextContent('阿尔法设置');
 
-    // Selecting dynamic settings_tab item opens Settings straight to that extension tab
+    // Selecting dynamic settings_tab item opens Settings straight to that extension tab in L2 iframe
     await user.click(screen.getByTestId('command-item-ext:alpha-bundle/shared-name:/prefs'));
     await waitFor(() => {
       expect(screen.getByTestId('settings-screen')).toBeInTheDocument();
-      expect(screen.getByTestId('l1-module-root-shared-name')).toHaveTextContent(
-        'Mounted ride-mod://alpha-bundle/shared-name/entry.js @ /prefs',
+      const settingsHost = screen.getByTestId('l2-sandbox-host-settings');
+      const iframe = within(settingsHost).getByTestId('l2-sandbox-iframe-shared-name');
+      expect(iframe.getAttribute('src')).toBe(
+        'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html',
       );
     });
 
     // Navigate back to Alpha Main so it's the remembered route, then update uiModules keeping alpha-bundle enabled
     await user.click(within(rail).getByRole('button', { name: '阿尔法主页' }));
     await waitFor(() => {
-      expect(screen.getByTestId('l1-module-root-shared-name')).toHaveTextContent(
-        'Mounted ride-mod://alpha-bundle/shared-name/entry.js @ /index',
+      const mainHost = screen.getByTestId('l2-sandbox-host-main');
+      const frames = within(mainHost).getAllByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement[];
+      const visible = frames.find((f) => f.style.display === 'block');
+      expect(visible?.getAttribute('src')).toBe(
+        'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html',
       );
     });
 
@@ -299,8 +317,11 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       eventCb!({ type: 'ui_modules', data: [...uiModules] });
     });
     await waitFor(() => {
-      expect(screen.getByTestId('l1-module-root-shared-name')).toHaveTextContent(
-        'Mounted ride-mod://alpha-bundle/shared-name/entry.js @ /index',
+      const mainHost = screen.getByTestId('l2-sandbox-host-main');
+      const frames = within(mainHost).getAllByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement[];
+      const visible = frames.find((f) => f.style.display === 'block');
+      expect(visible?.getAttribute('src')).toBe(
+        'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html',
       );
     });
 
@@ -309,8 +330,11 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       eventCb!({ type: 'ui_modules', data: [uiModules[1]] });
     });
     await waitFor(() => {
-      expect(screen.getByTestId('l1-module-root-shared-name')).toHaveTextContent(
-        'Mounted ride-mod://beta-bundle/shared-name/entry.js @ /index',
+      const mainHost = screen.getByTestId('l2-sandbox-host-main');
+      const frames = within(mainHost).getAllByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement[];
+      const visible = frames.find((f) => f.style.display === 'block');
+      expect(visible?.getAttribute('src')).toBe(
+        'ride-mod://beta-bundle/shared-name/__ride_l2_esm__.html',
       );
     });
 

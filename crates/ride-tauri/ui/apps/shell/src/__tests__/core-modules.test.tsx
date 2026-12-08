@@ -5,17 +5,19 @@ import '../i18n';
 import i18n from '../i18n';
 import { ToastProvider } from '@ride/ui';
 import type {
-  AgentView,
   BundleView,
+  RideModuleContext,
+  RideModuleSdk,
+  SyncedUiModule,
+} from '@ride/sdk';
+import type {
+  AgentView,
   ConfigDocument,
   LiveState,
   ModelView,
   PromptView,
-  RideModuleContext,
-  RideModuleSdk,
   SlashCommand,
-  SyncedUiModule,
-} from '@ride/sdk';
+} from '../state/legacyTypes';
 import type { HostBridge } from '../state/hostBridge';
 import { ChatRow } from '../modules/chat/ChatRow';
 import { ChatScreen } from '../modules/chat/ChatScreen';
@@ -74,14 +76,33 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   };
 }
 
+const dummyContext: RideModuleContext = {
+  daemonUrl: 'http://127.0.0.1:17433',
+  daemonConnected: true,
+  moduleIdentity: { bundle: 'ride-std', module: 'chat' },
+  routePath: '/',
+  routeParams: {},
+  theme: 'light',
+  locale: 'en',
+  nativeVibrancy: false,
+};
+
 const dummySdk = (): RideModuleSdk => ({
   ext: { http: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: {} }) },
+  rpc: { call: vi.fn().mockResolvedValue({}) },
+  storage: {
+    get: vi.fn().mockResolvedValue(null),
+    set: vi.fn().mockResolvedValue(undefined),
+    remove: vi.fn().mockResolvedValue(undefined),
+    keys: vi.fn().mockResolvedValue([]),
+  },
+  topics: {
+    get: vi.fn().mockResolvedValue(undefined),
+    publish: vi.fn().mockResolvedValue(undefined),
+    subscribe: () => () => {},
+  },
   context: {
-    get: vi.fn().mockResolvedValue({
-      agentId: 'agent-1',
-      daemonUrl: 'http://127.0.0.1:17433',
-      engineReady: true,
-    }),
+    get: vi.fn().mockResolvedValue(dummyContext),
     subscribe: () => () => {},
   },
   theme: { getSnapshot: () => ({ mode: 'light', tokens: {} }), onChange: () => () => {} },
@@ -89,6 +110,7 @@ const dummySdk = (): RideModuleSdk => ({
     getSubPath: () => '/',
     pushSubPath: vi.fn(),
     navigateApp: vi.fn().mockResolvedValue(undefined),
+    navigateModule: vi.fn().mockResolvedValue(undefined),
     goBack: vi.fn().mockResolvedValue(undefined),
   },
   ui: {
@@ -103,12 +125,6 @@ const dummySdk = (): RideModuleSdk => ({
     getLocale: () => 'en',
   },
 });
-
-const dummyContext: RideModuleContext = {
-  agentId: 'agent-1',
-  daemonUrl: 'http://127.0.0.1:17433',
-  engineReady: true,
-};
 
 const sampleAgents: AgentView[] = [
   {

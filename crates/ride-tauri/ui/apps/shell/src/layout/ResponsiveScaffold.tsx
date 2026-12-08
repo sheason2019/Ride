@@ -34,7 +34,8 @@ import {
   TooltipTrigger,
   cn,
 } from '@ride/ui';
-import type { AgentView, SyncedUiModule } from '@ride/sdk';
+import type { SyncedUiModule } from '@ride/sdk';
+import type { AgentView } from '../state/legacyTypes';
 import type { ThemePreference } from '@ride/tokens';
 import { LocaleMenu, ThemeMenu } from '../components/PreferenceMenus';
 import type { LocalePreference } from '../i18n';

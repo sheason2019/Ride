@@ -4,6 +4,7 @@ import type {
   RideModuleContext,
   RideModuleSdk,
   RideThemeSnapshot,
+  SandboxShortcutEvent,
 } from './types';
 
 export interface SandboxInitPayload {
@@ -11,10 +12,14 @@ export interface SandboxInitPayload {
   bundle: string;
   module: string;
   capabilities: string[];
+  sharedContextTopics?: string[];
+  entryRelPath?: string;
+  entryUrl?: string;
   themeSnapshot: RideThemeSnapshot;
   context: RideModuleContext;
   platform: PlatformName;
   locale: string;
+  nativeVibrancy?: boolean;
   subPath: string;
 }
 
@@ -34,9 +39,10 @@ export interface SandboxRpcResponse {
 export interface CapabilityCaller {
   bundle?: string;
   module?: string;
+  sharedContextTopics?: string[];
 }
 
-function parseExtHttpTarget(
+export function parseModuleTarget(
   payload: unknown,
   caller?: CapabilityCaller,
 ): {
@@ -82,6 +88,93 @@ function parseExtHttpTarget(
   };
 }
 
+function matchesTopicPattern(pattern: string, topic: string): boolean {
+  if (pattern === '*') return true;
+  if (pattern.endsWith('*')) {
+    return topic.startsWith(pattern.slice(0, -1));
+  }
+  return pattern === topic;
+}
+
+function extractTopicName(payload: unknown): string {
+  if (
+    typeof payload === 'object' &&
+    payload !== null &&
+    'topic' in payload &&
+    typeof (payload as { topic?: unknown }).topic === 'string'
+  ) {
+    return (payload as { topic: string }).topic.trim();
+  }
+  return '';
+}
+
+function isTargetCallAllowed(
+  declared: ReadonlySet<string>,
+  prefixes: readonly string[],
+  payload: unknown,
+  caller?: CapabilityCaller,
+): boolean {
+  if (prefixes.some((p) => declared.has(`${p}:*`))) return true;
+  const target = parseModuleTarget(payload, caller);
+  const sameModule =
+    caller?.module !== undefined
+      ? target.module === caller.module
+      : target.rawTarget === 'self';
+  const sameBundle =
+    target.bundle === undefined ||
+    (caller?.bundle !== undefined && target.bundle === caller.bundle);
+  if (sameModule && sameBundle && prefixes.some((p) => declared.has(`${p}:self`))) {
+    return true;
+  }
+  if (
+    target.bundle &&
+    prefixes.some(
+      (p) =>
+        declared.has(`${p}:${target.bundle}/*`) ||
+        declared.has(`${p}:${target.bundle}/${target.module}`),
+    )
+  ) {
+    return true;
+  }
+  const crossBundleMismatch =
+    target.bundle !== undefined &&
+    caller?.bundle !== undefined &&
+    target.bundle !== caller.bundle;
+  if (
+    !crossBundleMismatch &&
+    (target.bundle === undefined || target.bundle === caller?.bundle) &&
+    target.module &&
+    target.module !== 'self' &&
+    prefixes.some((p) => declared.has(`${p}:${target.module}`))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isTopicCallAllowed(
+  declared: ReadonlySet<string>,
+  mode: 'read' | 'write',
+  topic: string,
+  caller?: CapabilityCaller,
+): boolean {
+  if (!topic) return false;
+  const shared = caller?.sharedContextTopics;
+  if (Array.isArray(shared) && shared.length > 0) {
+    if (!shared.some((pattern) => matchesTopicPattern(pattern, topic))) {
+      return false;
+    }
+  }
+  const prefix = `topic:${mode}:`;
+  for (const cap of declared) {
+    if (cap === 'topic:*' || cap === `topic:${mode}:*`) return true;
+    if (cap.startsWith(prefix) && matchesTopicPattern(cap.slice(prefix.length), topic)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function requiredCapability(
   kind: string,
   payload: unknown,
@@ -89,11 +182,30 @@ export function requiredCapability(
 ): string | null {
   switch (kind) {
     case 'ext:http': {
-      const target = parseExtHttpTarget(payload, caller);
+      const target = parseModuleTarget(payload, caller);
       return `ext_http:${target.module}`;
     }
+    case 'module:rpc': {
+      const target = parseModuleTarget(payload, caller);
+      return `rpc:${target.module}`;
+    }
+    case 'storage:get':
+    case 'storage:set':
+    case 'storage:remove':
+    case 'storage:keys':
+      return 'storage:self';
+    case 'topics:get':
+    case 'topics:subscribe':
+    case 'topics:unsubscribe': {
+      const topic = extractTopicName(payload);
+      return `topic:read:${topic || '*'}`;
+    }
+    case 'topics:publish': {
+      const topic = extractTopicName(payload);
+      return `topic:write:${topic || '*'}`;
+    }
     case 'context:get':
-      return 'agent.read';
+      return 'context.read';
     case 'ui:toast':
       return 'ui.toast';
     case 'ui:copyText':
@@ -103,6 +215,7 @@ export function requiredCapability(
     case 'ui:pickFiles':
       return 'ui.pick_files';
     case 'navigation:navigateApp':
+    case 'navigation:navigateModule':
     case 'navigation:goBack':
       return 'navigation';
     default:
@@ -116,51 +229,128 @@ export function isCapabilityAllowed(
   payload: unknown,
   caller?: CapabilityCaller,
 ): boolean {
-  if (declared.has('*')) return true;
+  if (declared.has('*')) {
+    if (
+      (kind === 'topics:get' ||
+        kind === 'topics:subscribe' ||
+        kind === 'topics:publish') &&
+      Array.isArray(caller?.sharedContextTopics) &&
+      caller.sharedContextTopics.length > 0
+    ) {
+      const topic = extractTopicName(payload);
+      return Boolean(
+        topic && caller.sharedContextTopics.some((p) => matchesTopicPattern(p, topic)),
+      );
+    }
+    return true;
+  }
+  if (kind === 'ext:http') {
+    return isTargetCallAllowed(declared, ['ext_http', 'ext.http'], payload, caller);
+  }
+  if (kind === 'module:rpc') {
+    return isTargetCallAllowed(
+      declared,
+      ['rpc', 'module_rpc', 'module.rpc'],
+      payload,
+      caller,
+    );
+  }
+  if (
+    kind === 'storage:get' ||
+    kind === 'storage:set' ||
+    kind === 'storage:remove' ||
+    kind === 'storage:keys'
+  ) {
+    return declared.has('storage:self') || declared.has('storage:*');
+  }
+  if (kind === 'topics:get' || kind === 'topics:subscribe') {
+    return isTopicCallAllowed(declared, 'read', extractTopicName(payload), caller);
+  }
+  if (kind === 'topics:unsubscribe') {
+    return true;
+  }
+  if (kind === 'topics:publish') {
+    return isTopicCallAllowed(declared, 'write', extractTopicName(payload), caller);
+  }
+  if (kind === 'context:get') {
+    return declared.has('context.read') || declared.has('agent.read');
+  }
   const req = requiredCapability(kind, payload, caller);
   if (!req) return true;
-  if (kind === 'ext:http') {
-    if (declared.has('ext_http:*') || declared.has('ext.http:*')) return true;
-    const target = parseExtHttpTarget(payload, caller);
-    const sameModule =
-      caller?.module !== undefined
-        ? target.module === caller.module
-        : target.rawTarget === 'self';
-    const sameBundle =
-      target.bundle === undefined ||
-      (caller?.bundle !== undefined && target.bundle === caller.bundle);
-    if (
-      (declared.has('ext_http:self') || declared.has('ext.http:self')) &&
-      sameModule &&
-      sameBundle
-    ) {
-      return true;
-    }
-    if (
-      target.bundle &&
-      (declared.has(`ext_http:${target.bundle}/*`) ||
-        declared.has(`ext.http:${target.bundle}/*`) ||
-        declared.has(`ext_http:${target.bundle}/${target.module}`) ||
-        declared.has(`ext.http:${target.bundle}/${target.module}`))
-    ) {
-      return true;
-    }
-    const crossBundleMismatch =
-      target.bundle !== undefined &&
-      caller?.bundle !== undefined &&
-      target.bundle !== caller.bundle;
-    if (
-      !crossBundleMismatch &&
-      (target.bundle === undefined || target.bundle === caller?.bundle) &&
-      target.module &&
-      target.module !== 'self' &&
-      (declared.has(`ext.http:${target.module}`) || declared.has(`ext_http:${target.module}`))
-    ) {
-      return true;
-    }
-    return false;
-  }
   return declared.has(req);
+}
+
+/**
+ * Shell-level type-agnostic topic broker gated by `topic:read:<scope>` / `topic:write:<scope>`.
+ */
+export class TopicBroker {
+  private values = new Map<string, unknown>();
+  private listeners = new Map<string, Set<(topic: string, value: unknown) => void>>();
+
+  get(topic: string): unknown {
+    return this.values.get(topic);
+  }
+
+  publish(topic: string, value: unknown): void {
+    this.values.set(topic, value);
+    const set = this.listeners.get(topic);
+    if (set) {
+      for (const cb of set) {
+        cb(topic, value);
+      }
+    }
+  }
+
+  subscribe(topic: string, cb: (topic: string, value: unknown) => void): () => void {
+    let set = this.listeners.get(topic);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(topic, set);
+    }
+    set.add(cb);
+    return () => {
+      const current = this.listeners.get(topic);
+      if (!current) return;
+      current.delete(cb);
+      if (current.size === 0) {
+        this.listeners.delete(topic);
+      }
+    };
+  }
+
+  clear(): void {
+    this.values.clear();
+    this.listeners.clear();
+  }
+}
+
+export interface SandboxChannelHandle {
+  pushTheme: (snapshot: RideThemeSnapshot) => void;
+  pushContext: (context: RideModuleContext) => void;
+  pushLocale: (locale: string) => void;
+  pushSubPath: (subPath: string) => void;
+  pushTopic: (topic: string, value: unknown) => void;
+  dispose: () => void;
+}
+
+function sanitizeTargetPayload(
+  payload: unknown,
+  caller: CapabilityCaller,
+): Record<string, unknown> {
+  const base =
+    typeof payload === 'object' && payload !== null
+      ? { ...(payload as Record<string, unknown>) }
+      : {};
+  delete base.callerBundle;
+  delete base.callerModule;
+  const target = parseModuleTarget(base, caller);
+  base.module = target.module;
+  if (target.bundle !== undefined) {
+    base.bundle = target.bundle;
+  } else {
+    delete base.bundle;
+  }
+  return base;
 }
 
 /**
@@ -172,24 +362,43 @@ export function attachSandboxChannel(opts: {
   bundle: string;
   module: string;
   capabilities: string[];
+  sharedContextTopics?: string[];
+  entryRelPath?: string;
+  entryUrl?: string;
   themeSnapshot: RideThemeSnapshot;
   context: RideModuleContext;
   platform: PlatformName;
   locale: string;
+  nativeVibrancy?: boolean;
   subPath?: string;
+  topicBroker?: TopicBroker;
+  onShortcut?: (shortcut: SandboxShortcutEvent) => void;
   onRequest: (req: SandboxRpcRequest) => Promise<unknown>;
-}): {
-  pushTheme: (snapshot: RideThemeSnapshot) => void;
-  pushContext: (context: RideModuleContext) => void;
-  dispose: () => void;
-} {
+}): SandboxChannelHandle {
   const channel = new MessageChannel();
   const allowed = new Set(opts.capabilities);
-  const caller: CapabilityCaller = { bundle: opts.bundle, module: opts.module };
+  const caller: CapabilityCaller = {
+    bundle: opts.bundle,
+    module: opts.module,
+    sharedContextTopics: opts.sharedContextTopics,
+  };
+  const topicUnsubs = new Map<string, () => void>();
 
-  channel.port1.onmessage = async (event: MessageEvent<SandboxRpcRequest>) => {
-    const req = event.data;
-    if (!req || typeof req.id !== 'number') return;
+  channel.port1.onmessage = async (event: MessageEvent) => {
+    const data = event.data as
+      | SandboxRpcRequest
+      | { type: 'ride:shortcut'; shortcut?: SandboxShortcutEvent }
+      | undefined;
+    if (!data) return;
+
+    if ('type' in data && data.type === 'ride:shortcut' && data.shortcut) {
+      opts.onShortcut?.(data.shortcut);
+      return;
+    }
+
+    if (!('id' in data) || typeof data.id !== 'number') return;
+    const req = data as SandboxRpcRequest;
+
     if (!isCapabilityAllowed(allowed, req.kind, req.payload, caller)) {
       const missing = requiredCapability(req.kind, req.payload, caller) ?? req.kind;
       channel.port1.postMessage({
@@ -199,16 +408,64 @@ export function attachSandboxChannel(opts: {
       } satisfies SandboxRpcResponse);
       return;
     }
+
+    if (opts.topicBroker) {
+      if (req.kind === 'topics:get') {
+        const topic = extractTopicName(req.payload);
+        channel.port1.postMessage({
+          id: req.id,
+          ok: true,
+          result: opts.topicBroker.get(topic),
+        } satisfies SandboxRpcResponse);
+        return;
+      }
+      if (req.kind === 'topics:publish') {
+        const topic = extractTopicName(req.payload);
+        const value =
+          typeof req.payload === 'object' && req.payload !== null
+            ? (req.payload as { value?: unknown }).value
+            : undefined;
+        opts.topicBroker.publish(topic, value);
+        channel.port1.postMessage({
+          id: req.id,
+          ok: true,
+          result: null,
+        } satisfies SandboxRpcResponse);
+        return;
+      }
+      if (req.kind === 'topics:subscribe') {
+        const topic = extractTopicName(req.payload);
+        if (!topicUnsubs.has(topic)) {
+          const unsub = opts.topicBroker.subscribe(topic, (t, val) => {
+            channel.port1.postMessage({ type: 'ride:topic', topic: t, value: val });
+          });
+          topicUnsubs.set(topic, unsub);
+        }
+        channel.port1.postMessage({
+          id: req.id,
+          ok: true,
+          result: null,
+        } satisfies SandboxRpcResponse);
+        return;
+      }
+      if (req.kind === 'topics:unsubscribe') {
+        const topic = extractTopicName(req.payload);
+        topicUnsubs.get(topic)?.();
+        topicUnsubs.delete(topic);
+        channel.port1.postMessage({
+          id: req.id,
+          ok: true,
+          result: null,
+        } satisfies SandboxRpcResponse);
+        return;
+      }
+    }
+
     const sanitizedReq =
-      req.kind === 'ext:http' && typeof req.payload === 'object' && req.payload !== null
-        ? {
-            ...req,
-            payload: {
-              ...(req.payload as Record<string, unknown>),
-              module: parseExtHttpTarget(req.payload, caller).module,
-            },
-          }
+      req.kind === 'ext:http' || req.kind === 'module:rpc'
+        ? { ...req, payload: sanitizeTargetPayload(req.payload, caller) }
         : req;
+
     try {
       const result = await opts.onRequest(sanitizedReq);
       channel.port1.postMessage({ id: req.id, ok: true, result } satisfies SandboxRpcResponse);
@@ -226,10 +483,14 @@ export function attachSandboxChannel(opts: {
     bundle: opts.bundle,
     module: opts.module,
     capabilities: opts.capabilities,
+    sharedContextTopics: opts.sharedContextTopics,
+    entryRelPath: opts.entryRelPath,
+    entryUrl: opts.entryUrl,
     themeSnapshot: opts.themeSnapshot,
     context: opts.context,
     platform: opts.platform,
     locale: opts.locale,
+    nativeVibrancy: opts.nativeVibrancy ?? opts.context.nativeVibrancy,
     subPath: opts.subPath ?? '/',
   };
 
@@ -242,7 +503,25 @@ export function attachSandboxChannel(opts: {
     pushContext(context) {
       channel.port1.postMessage({ type: 'ride:context', context });
     },
+    pushLocale(locale) {
+      channel.port1.postMessage({ type: 'ride:locale', locale });
+    },
+    pushSubPath(subPath) {
+      channel.port1.postMessage({ type: 'ride:subpath', subPath });
+    },
+    pushTopic(topic, value) {
+      channel.port1.postMessage({ type: 'ride:topic', topic, value });
+    },
     dispose() {
+      for (const unsub of topicUnsubs.values()) {
+        unsub();
+      }
+      topicUnsubs.clear();
+      try {
+        channel.port1.postMessage({ type: 'ride:dispose' });
+      } catch {
+        // ignore if port already closed
+      }
       channel.port1.close();
     },
   };
@@ -253,6 +532,13 @@ export function applyThemeTokenSnapshot(snapshot: RideThemeSnapshot, root?: HTML
   if (!target) return;
   target.setAttribute('data-theme', snapshot.mode);
   target.classList.toggle('dark', snapshot.mode === 'dark');
+  if (snapshot.nativeVibrancy) {
+    target.dataset.nativeVibrancy = 'true';
+  } else {
+    delete target.dataset.nativeVibrancy;
+  }
+  target.style.background = 'transparent';
+  target.style.backgroundColor = 'transparent';
   for (const [name, value] of Object.entries(snapshot.tokens)) {
     target.style.setProperty(name, value);
   }
@@ -271,25 +557,70 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
       window.removeEventListener('message', onInit);
       const port = event.ports[0];
       let nextId = 1;
-      let currentTheme = data.themeSnapshot;
+      let currentTheme: RideThemeSnapshot = {
+        ...data.themeSnapshot,
+        nativeVibrancy: data.themeSnapshot.nativeVibrancy ?? data.nativeVibrancy,
+      };
       let currentContext = data.context;
+      let currentLocale = data.locale;
       let subPath = data.subPath || '/';
+      const declared = new Set(data.capabilities);
+      const caller: CapabilityCaller = {
+        bundle: data.bundle,
+        module: data.module,
+        sharedContextTopics: data.sharedContextTopics,
+      };
       const pending = new Map<
         number,
         { resolve: (v: unknown) => void; reject: (err: Error) => void }
       >();
       const themeListeners = new Set<(snap: RideThemeSnapshot) => void>();
       const contextListeners = new Set<(ctx: RideModuleContext) => void>();
+      const topicListeners = new Map<string, Set<(value: unknown) => void>>();
 
       applyThemeTokenSnapshot(currentTheme);
+
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.defaultPrevented) return;
+        if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+          const k = e.key.toLowerCase();
+          if (k === 'k' || e.key === ',' || k === 'b') {
+            e.preventDefault();
+            port.postMessage({
+              type: 'ride:shortcut',
+              shortcut: {
+                key: e.key,
+                code: e.code,
+                metaKey: Boolean(e.metaKey),
+                ctrlKey: Boolean(e.ctrlKey),
+                shiftKey: Boolean(e.shiftKey),
+                altKey: Boolean(e.altKey),
+              } satisfies SandboxShortcutEvent,
+            });
+          }
+        }
+      };
+      if (typeof window !== 'undefined') {
+        window.addEventListener('keydown', onKeyDown);
+      }
 
       port.onmessage = (msg: MessageEvent) => {
         const payload = msg.data as
           | SandboxRpcResponse
           | { type: 'ride:theme'; snapshot: RideThemeSnapshot }
           | { type: 'ride:context'; context: RideModuleContext }
+          | { type: 'ride:locale'; locale: string }
+          | { type: 'ride:subpath'; subPath: string }
+          | { type: 'ride:topic'; topic: string; value: unknown }
+          | { type: 'ride:dispose' }
           | undefined;
         if (!payload) return;
+        if ('type' in payload && payload.type === 'ride:dispose') {
+          if (typeof window !== 'undefined') {
+            window.removeEventListener('keydown', onKeyDown);
+          }
+          return;
+        }
         if ('id' in payload && typeof payload.id === 'number') {
           const entry = pending.get(payload.id);
           if (!entry) return;
@@ -301,13 +632,27 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           }
           return;
         }
-        if ('type' in payload && payload.type === 'ride:theme') {
-          currentTheme = payload.snapshot;
-          applyThemeTokenSnapshot(currentTheme);
-          for (const cb of themeListeners) cb(currentTheme);
-        } else if ('type' in payload && payload.type === 'ride:context') {
-          currentContext = payload.context;
-          for (const cb of contextListeners) cb(currentContext);
+        if ('type' in payload) {
+          if (payload.type === 'ride:theme') {
+            currentTheme = payload.snapshot;
+            applyThemeTokenSnapshot(currentTheme);
+            for (const cb of themeListeners) cb(currentTheme);
+          } else if (payload.type === 'ride:context') {
+            currentContext = payload.context;
+            if (currentContext.locale) {
+              currentLocale = currentContext.locale;
+            }
+            for (const cb of contextListeners) cb(currentContext);
+          } else if (payload.type === 'ride:locale') {
+            currentLocale = payload.locale;
+          } else if (payload.type === 'ride:subpath') {
+            subPath = payload.subPath || '/';
+          } else if (payload.type === 'ride:topic') {
+            const set = topicListeners.get(payload.topic);
+            if (set) {
+              for (const cb of set) cb(payload.value);
+            }
+          }
         }
       };
 
@@ -324,6 +669,42 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
       const sdk: RideModuleSdk = {
         ext: {
           http: (opts) => call('ext:http', opts),
+        },
+        rpc: {
+          call: (opts) => call('module:rpc', opts),
+        },
+        storage: {
+          get: <T = unknown>(key: string) => call<T | null>('storage:get', { key }),
+          set: (key, value) => call('storage:set', { key, value }),
+          remove: (key) => call('storage:remove', { key }),
+          keys: () => call<string[]>('storage:keys', {}),
+        },
+        topics: {
+          get: <T = unknown>(topic: string) => call<T | undefined>('topics:get', { topic }),
+          publish: (topic, value) => call('topics:publish', { topic, value }),
+          subscribe: <T = unknown>(topic: string, cb: (value: T) => void) => {
+            if (!isCapabilityAllowed(declared, 'topics:subscribe', { topic }, caller)) {
+              const missing = requiredCapability('topics:subscribe', { topic }, caller);
+              throw new Error(`capability denied (${missing}) for module ${data.module}`);
+            }
+            let set = topicListeners.get(topic);
+            if (!set) {
+              set = new Set();
+              topicListeners.set(topic, set);
+            }
+            const listener = cb as (value: unknown) => void;
+            set.add(listener);
+            void call('topics:subscribe', { topic }).catch(() => {});
+            return () => {
+              const current = topicListeners.get(topic);
+              if (!current) return;
+              current.delete(listener);
+              if (current.size === 0) {
+                topicListeners.delete(topic);
+                void call('topics:unsubscribe', { topic }).catch(() => {});
+              }
+            };
+          },
         },
         context: {
           get: () => call<RideModuleContext>('context:get'),
@@ -346,6 +727,8 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
             subPath = next;
           },
           navigateApp: (targetRoute) => call('navigation:navigateApp', { targetRoute }),
+          navigateModule: (bundle, module, path = '/', params = {}) =>
+            call('navigation:navigateModule', { bundle, module, path, params }),
           goBack: () => call('navigation:goBack'),
         },
         ui: {
@@ -359,7 +742,7 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
         layout: {
           getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
           getPlatform: () => data.platform,
-          getLocale: () => data.locale,
+          getLocale: () => currentLocale,
         },
       };
       resolve(sdk);
@@ -402,6 +785,14 @@ export class SandboxLruPool<T = unknown> {
     return item;
   }
 
+  peek(key: string): LruSandboxEntry<T> | undefined {
+    return this.entries.find((e) => e.key === key);
+  }
+
+  values(): LruSandboxEntry<T>[] {
+    return [...this.entries];
+  }
+
   put(key: string, value: T, subPath = '/'): LruSandboxEntry<T>[] {
     const idx = this.entries.findIndex((e) => e.key === key);
     if (idx !== -1) {
@@ -414,6 +805,33 @@ export class SandboxLruPool<T = unknown> {
     }
     this.entries.push({ key, value, subPath });
     return this.trim();
+  }
+
+  delete(key: string): boolean {
+    const idx = this.entries.findIndex((e) => e.key === key);
+    if (idx === -1) return false;
+    const [removed] = this.entries.splice(idx, 1);
+    if (removed) {
+      this.onEvict?.(removed);
+    }
+    return true;
+  }
+
+  retain(predicate: (entry: LruSandboxEntry<T>) => boolean): LruSandboxEntry<T>[] {
+    const removed: LruSandboxEntry<T>[] = [];
+    const kept: Array<LruSandboxEntry<T>> = [];
+    for (const entry of this.entries) {
+      if (predicate(entry)) {
+        kept.push(entry);
+      } else {
+        removed.push(entry);
+      }
+    }
+    this.entries = kept;
+    for (const item of removed) {
+      this.onEvict?.(item);
+    }
+    return removed;
   }
 
   updateSubPath(key: string, subPath: string): void {

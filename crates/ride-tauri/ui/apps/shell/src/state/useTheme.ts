@@ -14,6 +14,19 @@ export function resolveThemeMode(pref: ThemePreference): ResolvedThemeMode {
   return 'light';
 }
 
+export function detectNativeVibrancy(): boolean {
+  if (typeof window === 'undefined') return false;
+  if ((window as { __RIDE_NATIVE_VIBRANCY__?: boolean }).__RIDE_NATIVE_VIBRANCY__ === true) {
+    return true;
+  }
+  return (
+    isTauriEnvironment() &&
+    typeof navigator !== 'undefined' &&
+    !/android|iphone|ipad|ipod/i.test(navigator.userAgent) &&
+    /mac|windows/i.test(navigator.userAgent)
+  );
+}
+
 export function applyThemeAttribute(
   pref: ThemePreference,
   resolved: ResolvedThemeMode = resolveThemeMode(pref),
@@ -21,15 +34,10 @@ export function applyThemeAttribute(
   if (typeof document !== 'undefined') {
     document.documentElement.setAttribute('data-theme', pref);
     document.documentElement.classList.toggle('dark', resolved === 'dark');
-    const hasNativeVibrancy =
-      typeof window !== 'undefined' &&
-      ((window as { __RIDE_NATIVE_VIBRANCY__?: boolean }).__RIDE_NATIVE_VIBRANCY__ === true ||
-        (isTauriEnvironment() &&
-          typeof navigator !== 'undefined' &&
-          !/android|iphone|ipad|ipod/i.test(navigator.userAgent) &&
-          /mac|windows/i.test(navigator.userAgent)));
-    if (hasNativeVibrancy) {
+    if (detectNativeVibrancy()) {
       document.documentElement.dataset.nativeVibrancy = 'true';
+    } else {
+      delete document.documentElement.dataset.nativeVibrancy;
     }
   }
   try {
@@ -75,6 +83,7 @@ export function useTheme(preference: ThemePreference) {
   return {
     preference,
     resolved,
+    nativeVibrancy: detectNativeVibrancy(),
     tokens: getThemeTokenSnapshot(resolved),
   };
 }

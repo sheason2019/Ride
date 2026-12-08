@@ -209,14 +209,25 @@ export function mount(container, sdk) {
     render();
   }
 
+  const readAgentId = (ctx) => {
+    const paramId = ctx?.routeParams?.agentId;
+    if (typeof paramId === 'string' && paramId) return paramId;
+    if (typeof ctx?.agentId === 'string' && ctx.agentId) return ctx.agentId;
+    return null;
+  };
+
   const unsub = sdk.context.subscribe((ctx) => {
-    if (ctx?.agentId !== currentAgentId) {
-      void loadSelf(ctx?.agentId ?? null);
+    const nextId = readAgentId(ctx);
+    if (nextId !== currentAgentId) {
+      void loadSelf(nextId);
     }
   });
 
   void sdk.context.get().then((ctx) => {
-    void loadSelf(ctx?.agentId ?? null);
+    const nextId = readAgentId(ctx);
+    if (nextId !== currentAgentId) {
+      void loadSelf(nextId);
+    }
   });
 
   return () => {

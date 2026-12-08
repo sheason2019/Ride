@@ -4,19 +4,21 @@ import {
   hostApi,
   isTauriEnvironment,
   setMediaStreamProxy,
-  type AgentView,
-  type BootStatus,
   type BundleSyncState,
   type BundleView,
-  type ConversationMove,
   type DaemonEntry,
-  type HostEventFrame,
   type HostFailure,
-  type LiveState,
-  type ModelView,
-  type SlashCommand,
   type SyncedUiModule,
 } from '@ride/sdk';
+import type {
+  AgentView,
+  ConversationMove,
+  LegacyBootStatus,
+  LegacyHostEventFrame,
+  LiveState,
+  ModelView,
+  SlashCommand,
+} from './legacyTypes';
 import type { ThemePreference } from '@ride/tokens';
 import i18n, { resolveLocale, type LocalePreference } from '../i18n';
 import { asHostFailure, getDefaultHostBridge, type HostBridge } from './hostBridge';
@@ -74,11 +76,11 @@ const EMPTY_LIVE_STATE: LiveState = {
   row_count: 0,
 };
 
-function deriveConnectionReady(status: BootStatus): boolean {
+function deriveConnectionReady(status: LegacyBootStatus): boolean {
   if (typeof status.connection_ready === 'boolean') {
     return status.connection_ready;
   }
-  return status.ready && (status.engine_ready || status.bundle_sync.phase === 'ready');
+  return status.ready && (Boolean(status.engine_ready) || status.bundle_sync.phase === 'ready');
 }
 
 export function useHostShell(customBridge?: HostBridge) {
@@ -190,7 +192,7 @@ export function useHostShell(customBridge?: HostBridge) {
     setHasEnteredWorkspace(true);
   }, [connectionReady]);
 
-  const handleEvent = useCallback((frame: HostEventFrame) => {
+  const handleEvent = useCallback((frame: LegacyHostEventFrame) => {
     switch (frame.type) {
       case 'agents':
         setAgents(frame.data ?? []);
@@ -335,9 +337,9 @@ export function useHostShell(customBridge?: HostBridge) {
       const connReady = deriveConnectionReady(status);
       setReady(status.ready);
       setConnectionReady(connReady);
-      setEngineReady(status.engine_ready);
+      setEngineReady(Boolean(status.engine_ready));
       setUrl(status.url);
-      setSelectedAgentId(status.selected);
+      setSelectedAgentId(status.selected ?? null);
       setBundleSync(status.bundle_sync);
       if (connReady && !userOpenedDaemonRef.current) {
         setDaemonPageOpen(false);
@@ -466,9 +468,9 @@ export function useHostShell(customBridge?: HostBridge) {
         setRemoteUrl(prefs.current);
         setReady(status.ready);
         setConnectionReady(connReady);
-        setEngineReady(status.engine_ready);
+        setEngineReady(Boolean(status.engine_ready));
         setUrl(status.url);
-        setSelectedAgentId(status.selected);
+        setSelectedAgentId(status.selected ?? null);
         setBundleSync(status.bundle_sync);
         setError(null);
         setHasEnteredWorkspace(false);

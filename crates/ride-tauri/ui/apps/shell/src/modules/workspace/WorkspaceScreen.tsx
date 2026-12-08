@@ -22,7 +22,8 @@ import {
   ProgressRing,
   useToast,
 } from '@ride/ui';
-import type { AgentView, MachineEntry, SyncedUiModule } from '@ride/sdk';
+import type { SyncedUiModule } from '@ride/sdk';
+import type { AgentView, MachineEntry } from '../../state/legacyTypes';
 import type { HostBridge } from '../../state/hostBridge';
 
 export interface WorkspaceScreenProps {

@@ -237,6 +237,16 @@ pub fn allowed_origin(headers: &HeaderMap) -> &'static str {
     }
 }
 
+pub(super) fn options_preflight(origin: &str) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(StatusCode::NO_CONTENT)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
+        .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
+        .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Range, Content-Type")
+        .body(Vec::new())
+        .unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
 pub fn serve_file_with_range(
     request: &Request<Vec<u8>>,
     file_path: &Path,
@@ -244,13 +254,7 @@ pub fn serve_file_with_range(
 ) -> Response<Vec<u8>> {
     let origin = allowed_origin(request.headers());
     if request.method() == tauri::http::Method::OPTIONS {
-        return Response::builder()
-            .status(StatusCode::NO_CONTENT)
-            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
-            .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
-            .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Range, Content-Type")
-            .body(Vec::new())
-            .unwrap_or_else(|_| Response::new(Vec::new()));
+        return options_preflight(origin);
     }
 
     let Ok(mut file) = File::open(file_path) else {

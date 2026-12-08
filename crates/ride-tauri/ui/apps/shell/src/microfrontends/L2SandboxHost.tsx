@@ -1,44 +1,35 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import {
   attachSandboxChannel,
-  SandboxLruPool,
+  createHostModuleSdk,
+  detectPlatform,
   type RideModuleContext,
   type RideModuleSdk,
   type RideThemeSnapshot,
   type SandboxRpcRequest,
+  type SandboxShortcutEvent,
   type SyncedUiModule,
 } from '@ride/sdk';
-import { resolveModuleEntryUrl } from './L1ModuleHost';
+import { cn } from '@ride/ui';
+import {
+  dispatchWindowShortcut,
+  SandboxPoolManager,
+  useSandboxPool,
+  withEmbeddedInsets,
+  type SandboxSlot,
+} from './SandboxPoolManager';
 
 export interface L2SandboxHostProps {
-  mod: SyncedUiModule;
-  sdk: RideModuleSdk;
+  mod: SyncedUiModule | null;
+  sdk?: RideModuleSdk;
   context: RideModuleContext;
   themeSnapshot: RideThemeSnapshot;
   isCompact: boolean;
   subPath?: string;
-}
-
-interface SandboxSlot {
-  key: string;
-  mod: SyncedUiModule;
-  src: string;
-  subPath: string;
-  channel: ReturnType<typeof attachSandboxChannel> | null;
-}
-
-function withEmbeddedInsets(snapshot: RideThemeSnapshot): RideThemeSnapshot {
-  return {
-    mode: snapshot.mode,
-    tokens: {
-      '--inset-top': '0px',
-      '--inset-right': '0px',
-      '--inset-bottom': '0px',
-      '--inset-left': '0px',
-      '--keyboard-height': '0px',
-      ...snapshot.tokens,
-    },
-  };
+  routeParams?: Record<string, unknown>;
+  scope?: string;
+  className?: string;
+  onShortcut?: (shortcut: SandboxShortcutEvent) => void;
 }
 
 export function L2SandboxHost({
@@ -48,101 +39,185 @@ export function L2SandboxHost({
   themeSnapshot,
   isCompact,
   subPath = '/',
+  routeParams,
+  scope = 'default',
+  className,
+  onShortcut,
 }: L2SandboxHostProps) {
-  const platform = sdk.layout.getPlatform();
+  const resolvedRouteParams = routeParams ?? context.routeParams ?? {};
+  const poolRuntime = useSandboxPool();
+  const platform = sdk?.layout.getPlatform() ?? detectPlatform();
   const isMobile = platform === 'ios' || platform === 'android';
   const maxPool = isMobile ? 1 : isCompact ? 2 : 5;
-  const poolRef = useRef<SandboxLruPool<SandboxSlot> | null>(null);
-  if (!poolRef.current) {
-    poolRef.current = new SandboxLruPool<SandboxSlot>(maxPool, (evicted) => {
-      evicted.value.channel?.dispose();
+
+  const localManagerRef = useRef<SandboxPoolManager | null>(null);
+  if (!poolRuntime && !localManagerRef.current) {
+    localManagerRef.current = new SandboxPoolManager(maxPool, {
+      themeSnapshot: withEmbeddedInsets(themeSnapshot),
+      locale: sdk?.layout.getLocale() ?? context.locale ?? 'en',
+      baseContext: context,
+      platform,
     });
   }
-  const pool = poolRef.current;
+  const manager = poolRuntime?.manager ?? localManagerRef.current!;
 
-  const [slots, setSlots] = useState<SandboxSlot[]>([]);
-  const sdkRef = useRef(sdk);
-  sdkRef.current = sdk;
+  useEffect(() => {
+    if (!poolRuntime && localManagerRef.current) {
+      return () => {
+        localManagerRef.current?.dispose();
+        localManagerRef.current = null;
+      };
+    }
+    return undefined;
+  }, [poolRuntime]);
+
+  const slots = useSyncExternalStore(
+    manager.subscribe,
+    () => manager.getSlots(scope),
+    () => manager.getSlots(scope),
+  );
+
   const slotSdksRef = useRef(new Map<string, RideModuleSdk>());
+  const sdkRef = useRef<RideModuleSdk | undefined>(sdk);
+  sdkRef.current = sdk;
   const themeRef = useRef(withEmbeddedInsets(themeSnapshot));
   themeRef.current = withEmbeddedInsets(themeSnapshot);
   const contextRef = useRef(context);
   contextRef.current = context;
+  const onShortcutRef = useRef(onShortcut ?? poolRuntime?.onShortcut);
+  onShortcutRef.current = onShortcut ?? poolRuntime?.onShortcut;
 
-  const activeKey = `${mod.bundle}/${mod.module}`;
-  slotSdksRef.current.set(activeKey, sdk);
-
-  useEffect(() => {
-    const evicted = pool.setMaxSize(maxPool);
-    for (const item of evicted) {
-      slotSdksRef.current.delete(item.key);
-    }
-    if (evicted.length > 0) {
-      setSlots(pool.keys().map((k) => pool.get(k)!.value));
-    }
-  }, [pool, maxPool]);
-
-  useEffect(() => {
-    const existing = pool.get(activeKey);
-    const src = resolveModuleEntryUrl(mod);
-    if (existing && existing.value.src === src) {
-      pool.updateSubPath(activeKey, subPath);
-      setSlots(pool.keys().map((k) => pool.get(k)!.value));
-      return;
-    }
-    pool.put(
-      activeKey,
-      {
-        key: activeKey,
-        mod,
-        src,
+  const activeKey = mod ? `${scope}:${mod.bundle}/${mod.module}` : null;
+  if (mod && activeKey) {
+    const resolvedSdk =
+      sdk ??
+      poolRuntime?.createSdkForModule(
+        mod.module,
+        mod.ui.capabilities,
+        mod.bundle,
+        mod.ui.shared_context_topics,
         subPath,
-        channel: null,
-      },
+        resolvedRouteParams,
+      );
+    if (resolvedSdk) {
+      slotSdksRef.current.set(activeKey, resolvedSdk);
+    }
+  }
+
+  useEffect(() => {
+    manager.setMaxSize(maxPool);
+  }, [manager, maxPool]);
+
+  useEffect(() => {
+    if (!poolRuntime) {
+      manager.syncEnvironment({
+        themeSnapshot: withEmbeddedInsets(themeSnapshot),
+        locale: sdk?.layout.getLocale() ?? context.locale ?? 'en',
+        baseContext: context,
+        platform,
+      });
+    }
+  }, [poolRuntime, manager, themeSnapshot, context, sdk, platform]);
+
+  useEffect(() => {
+    if (!mod || !activeKey) return;
+    manager.activate({
+      key: activeKey,
+      scope,
+      mod,
       subPath,
-    );
-    setSlots(pool.keys().map((k) => pool.get(k)!.value));
-  }, [activeKey, mod, subPath, pool]);
-
-  useEffect(() => {
-    const nextSnapshot = withEmbeddedInsets(themeSnapshot);
-    for (const slot of slots) {
-      slot.channel?.pushTheme(nextSnapshot);
-    }
-  }, [themeSnapshot, slots]);
-
-  useEffect(() => {
-    for (const slot of slots) {
-      slot.channel?.pushContext(context);
-    }
-  }, [context, slots]);
-
-  useEffect(() => {
-    return () => {
-      pool.clear();
-    };
-  }, [pool]);
+      routeParams: resolvedRouteParams,
+    });
+  }, [manager, activeKey, scope, mod, subPath, resolvedRouteParams]);
 
   const handleRpc = async (
-    slotKey: string,
-    slotMod: SyncedUiModule,
+    slot: SandboxSlot,
     req: SandboxRpcRequest,
   ): Promise<unknown> => {
-    const currentSdk = slotSdksRef.current.get(slotKey) ?? sdkRef.current;
+    const currentSdk =
+      slotSdksRef.current.get(slot.key) ??
+      poolRuntime?.createSdkForModule(
+        slot.mod.module,
+        slot.mod.ui.capabilities,
+        slot.mod.bundle,
+        slot.mod.ui.shared_context_topics,
+        slot.subPath,
+        slot.routeParams,
+      ) ??
+      sdkRef.current ??
+      createHostModuleSdk({
+        bundleId: slot.mod.bundle,
+        moduleId: slot.mod.module,
+        capabilities: slot.mod.ui.capabilities,
+        sharedContextTopics: slot.mod.ui.shared_context_topics,
+        topicBroker: manager.topicBroker,
+        getContext: async () => manager.buildSlotContext(slot),
+        subscribeContext: () => () => {},
+        getThemeSnapshot: () => themeRef.current,
+        onThemeChange: () => () => {},
+        navigateApp: async () => {},
+        toast: () => {},
+        platform,
+        locale: manager.getEnvironment().locale ?? 'en',
+      });
+
     switch (req.kind) {
       case 'ext:http': {
         const rawPayload = req.payload as Parameters<RideModuleSdk['ext']['http']>[0];
         const resolvedModule =
           !rawPayload.module || rawPayload.module === 'self'
-            ? slotMod.module
+            ? slot.mod.module
             : rawPayload.module;
         return await currentSdk.ext.http({
           ...rawPayload,
           module: resolvedModule,
         });
       }
-      case 'context:get':
-        return await currentSdk.context.get();
+      case 'module:rpc': {
+        const rawPayload = req.payload as Parameters<RideModuleSdk['rpc']['call']>[0];
+        const resolvedModule =
+          !rawPayload.module || rawPayload.module === 'self'
+            ? slot.mod.module
+            : rawPayload.module;
+        return await currentSdk.rpc.call({
+          ...rawPayload,
+          module: resolvedModule,
+        });
+      }
+      case 'storage:get': {
+        const p = req.payload as { key: string };
+        return await currentSdk.storage.get(p.key);
+      }
+      case 'storage:set': {
+        const p = req.payload as { key: string; value: unknown };
+        await currentSdk.storage.set(p.key, p.value);
+        return null;
+      }
+      case 'storage:remove': {
+        const p = req.payload as { key: string };
+        await currentSdk.storage.remove(p.key);
+        return null;
+      }
+      case 'storage:keys':
+        return await currentSdk.storage.keys();
+      case 'topics:get': {
+        const p = req.payload as { topic: string };
+        return await currentSdk.topics.get(p.topic);
+      }
+      case 'topics:publish': {
+        const p = req.payload as { topic: string; value: unknown };
+        await currentSdk.topics.publish(p.topic, p.value);
+        return null;
+      }
+      case 'context:get': {
+        const base = await currentSdk.context.get();
+        return {
+          ...base,
+          moduleIdentity: { bundle: slot.mod.bundle, module: slot.mod.module },
+          routePath: slot.subPath,
+          routeParams: slot.routeParams,
+        } satisfies RideModuleContext;
+      }
       case 'ui:toast': {
         const p = req.payload as {
           message: string;
@@ -170,6 +245,16 @@ export function L2SandboxHost({
         await currentSdk.navigation.navigateApp(p.targetRoute);
         return null;
       }
+      case 'navigation:navigateModule': {
+        const p = req.payload as {
+          bundle: string;
+          module: string;
+          path?: string;
+          params?: Record<string, unknown>;
+        };
+        await currentSdk.navigation.navigateModule(p.bundle, p.module, p.path, p.params);
+        return null;
+      }
       case 'navigation:goBack':
         await currentSdk.navigation.goBack();
         return null;
@@ -178,13 +263,24 @@ export function L2SandboxHost({
     }
   };
 
+  if (slots.length === 0 && !mod) {
+    return null;
+  }
+
   return (
-    <div className="relative flex min-h-80 flex-1 overflow-hidden rounded-2xl border border-border/70">
+    <div
+      data-testid={`l2-sandbox-host-${scope}`}
+      className={cn(
+        'relative flex min-h-80 flex-1 overflow-hidden rounded-2xl border border-border/70 bg-transparent',
+        !mod && 'hidden',
+        className,
+      )}
+    >
       {slots.map((slot) => {
         const visible = slot.key === activeKey;
         return (
           <iframe
-            key={`${slot.key}:${slot.src}`}
+            key={`${slot.key}:${slot.src}:${slot.mod.version}:${slot.mod.ui_sha256 ?? ''}`}
             data-testid={`l2-sandbox-iframe-${slot.mod.module}`}
             title={slot.mod.module}
             src={slot.src}
@@ -196,16 +292,36 @@ export function L2SandboxHost({
                 bundle: slot.mod.bundle,
                 module: slot.mod.module,
                 capabilities: slot.mod.ui.capabilities,
+                sharedContextTopics: slot.mod.ui.shared_context_topics,
+                entryRelPath: slot.entryRelPath,
+                entryUrl: slot.entryUrl,
                 themeSnapshot: themeRef.current,
-                context: contextRef.current,
-                platform: sdkRef.current.layout.getPlatform(),
-                locale: sdkRef.current.layout.getLocale(),
+                context: manager.buildSlotContext(slot),
+                platform,
+                locale:
+                  sdkRef.current?.layout.getLocale() ??
+                  manager.getEnvironment().locale ??
+                  'en',
+                nativeVibrancy:
+                  themeRef.current.nativeVibrancy ??
+                  manager.getEnvironment().baseContext.nativeVibrancy,
                 subPath: slot.subPath,
-                onRequest: (req) => handleRpc(slot.key, slot.mod, req),
+                topicBroker: manager.topicBroker,
+                onShortcut: (shortcut) => {
+                  if (onShortcutRef.current) {
+                    onShortcutRef.current(shortcut);
+                  } else {
+                    dispatchWindowShortcut(shortcut);
+                  }
+                },
+                onRequest: (req) => handleRpc(slot, req),
               });
             }}
-            className="h-full min-h-80 w-full border-0 bg-background"
-            style={{ display: visible ? 'block' : 'none' }}
+            className="h-full min-h-80 w-full border-0 bg-transparent"
+            style={{
+              display: visible ? 'block' : 'none',
+              backgroundColor: 'transparent',
+            }}
           />
         );
       })}

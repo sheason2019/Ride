@@ -17,7 +17,11 @@ import {
   Textarea,
   useToast,
 } from '@ride/ui';
-import type { ConfigDocument, ConfigModelSpec, ConfigProviderSpec } from '@ride/sdk';
+import type {
+  ConfigDocument,
+  ConfigModelSpec,
+  ConfigProviderSpec,
+} from '../../state/legacyTypes';
 import type { HostBridge } from '../../state/hostBridge';
 
 interface ModelDraft {

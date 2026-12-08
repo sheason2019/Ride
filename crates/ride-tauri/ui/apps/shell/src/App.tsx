@@ -11,11 +11,17 @@ import {
   type RideModuleContext,
   type RideModuleSdk,
   type RideThemeSnapshot,
+  type SandboxShortcutEvent,
 } from '@ride/sdk';
 import { CommandPalette } from './components/CommandPalette';
 import { ImageLightbox, type LightboxImage } from './components/ImageLightbox';
 import { ResponsiveScaffold } from './layout/ResponsiveScaffold';
-import { ModuleMountView, type LoadedEsmModule } from './microfrontends/ModuleMountView';
+import { L2SandboxHost } from './microfrontends/L2SandboxHost';
+import {
+  SandboxPoolContext,
+  SandboxPoolManager,
+  withEmbeddedInsets,
+} from './microfrontends/SandboxPoolManager';
 import { ChatScreen } from './modules/chat/ChatScreen';
 import { SettingsScreen, type SettingsTabId } from './modules/settings/SettingsScreen';
 import { WorkspaceScreen } from './modules/workspace/WorkspaceScreen';
@@ -25,6 +31,8 @@ import type { HostBridge } from './state/hostBridge';
 import {
   findActiveModuleRoute,
   makeModuleRouteKey,
+  normalizeRoutePath,
+  parseModuleNavKey,
   resolveAppRouteTarget,
 } from './state/moduleRoutes';
 import { useBreakpoint } from './state/useBreakpoint';
@@ -32,13 +40,7 @@ import { useHostShell } from './state/useHostShell';
 import { useTheme } from './state/useTheme';
 import { useViewportInsets } from './state/useViewportInsets';
 
-function ShellInner({
-  bridge,
-  loadL1Module,
-}: {
-  bridge?: HostBridge;
-  loadL1Module?: (url: string) => Promise<LoadedEsmModule>;
-}) {
+function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const { t, i18n } = useTranslation();
   const { showToast } = useToast();
   const shell = useHostShell(bridge);
@@ -52,6 +54,9 @@ function ShellInner({
   const [requestedSettingsTab, setRequestedSettingsTab] = useState<
     { tab: SettingsTabId; seq: number } | undefined
   >(undefined);
+  const [moduleRouteParams, setModuleRouteParams] = useState<
+    Record<string, { path: string; params: Record<string, unknown> }>
+  >({});
 
   const showDaemonScreen = !shell.connectionReady || shell.daemonPageOpen;
 
@@ -63,20 +68,42 @@ function ShellInner({
     [shell],
   );
 
+  const handleGlobalShortcut = useCallback(
+    (e: Pick<SandboxShortcutEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey'>): boolean => {
+      if (showDaemonScreen) return false;
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return false;
+      const lower = e.key.toLowerCase();
+      if (lower === 'k') {
+        setCommandPaletteOpen((open) => !open);
+        return true;
+      }
+      if (e.key === ',') {
+        shell.setActiveNav('settings');
+        return true;
+      }
+      if (lower === 'b') {
+        void shell.toggleSidebar();
+        return true;
+      }
+      return false;
+    },
+    [showDaemonScreen, shell],
+  );
+
   useEffect(() => {
     if (showDaemonScreen) {
       setCommandPaletteOpen(false);
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (e.defaultPrevented) return;
+      if (handleGlobalShortcut(e)) {
         e.preventDefault();
-        setCommandPaletteOpen((open) => !open);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showDaemonScreen]);
+  }, [showDaemonScreen, handleGlobalShortcut]);
 
   useEffect(() => {
     const win = window as unknown as { __RIDE_HANDLE_BACK__?: () => boolean };
@@ -108,17 +135,80 @@ function ShellInner({
   }, [lightboxImage, commandPaletteOpen, showDaemonScreen, shell]);
 
   const themeSnapshot: RideThemeSnapshot = useMemo(
-    () => ({ mode: themeState.resolved, tokens: themeState.tokens }),
-    [themeState.resolved, themeState.tokens],
+    () => ({
+      mode: themeState.resolved,
+      nativeVibrancy: themeState.nativeVibrancy,
+      tokens: themeState.tokens,
+    }),
+    [themeState.resolved, themeState.nativeVibrancy, themeState.tokens],
   );
+
   const moduleContext: RideModuleContext = useMemo(
     () => ({
-      agentId: shell.selectedAgentId,
       daemonUrl: shell.url,
-      engineReady: shell.engineReady,
+      daemonConnected: shell.connectionReady,
+      moduleIdentity: { bundle: '', module: '' },
+      routePath: '/',
+      routeParams: {},
+      theme: themeState.resolved,
+      locale: i18n.language,
+      nativeVibrancy: themeState.nativeVibrancy,
     }),
-    [shell.selectedAgentId, shell.url, shell.engineReady],
+    [shell.url, shell.connectionReady, themeState.resolved, i18n.language, themeState.nativeVibrancy],
   );
+
+  const platform = detectPlatform();
+  const isMobile = platform === 'ios' || platform === 'android';
+  const maxPool = isMobile ? 1 : breakpoint === 'compact' ? 2 : 5;
+
+  const poolManagerRef = useRef<SandboxPoolManager | null>(null);
+  if (!poolManagerRef.current) {
+    poolManagerRef.current = new SandboxPoolManager(maxPool, {
+      themeSnapshot: withEmbeddedInsets(themeSnapshot),
+      locale: i18n.language,
+      baseContext: moduleContext,
+      platform,
+    });
+  }
+  const poolManager = poolManagerRef.current;
+
+  useEffect(() => {
+    poolManager.setMaxSize(maxPool);
+  }, [poolManager, maxPool]);
+
+  useEffect(() => {
+    poolManager.syncEnvironment({
+      themeSnapshot: withEmbeddedInsets(themeSnapshot),
+      locale: i18n.language,
+      baseContext: moduleContext,
+      platform,
+    });
+  }, [poolManager, themeSnapshot, i18n.language, moduleContext, platform]);
+
+  useEffect(() => {
+    poolManager.reconcileModules(shell.uiModules);
+  }, [poolManager, shell.uiModules]);
+
+  const prevDaemonUrlRef = useRef(shell.url);
+  useEffect(() => {
+    if (prevDaemonUrlRef.current !== shell.url) {
+      prevDaemonUrlRef.current = shell.url;
+      poolManager.resetForDaemonSwitch();
+      setModuleRouteParams({});
+    }
+  }, [poolManager, shell.url]);
+
+  useEffect(() => {
+    if (!shell.connectionReady) {
+      poolManager.resetForDaemonSwitch();
+    }
+  }, [poolManager, shell.connectionReady]);
+
+  useEffect(() => {
+    return () => {
+      poolManager.dispose();
+    };
+  }, [poolManager]);
 
   const themeListenersRef = useRef(new Set<(snap: RideThemeSnapshot) => void>());
   const contextListenersRef = useRef(new Set<(ctx: RideModuleContext) => void>());
@@ -135,19 +225,88 @@ function ShellInner({
     for (const cb of contextListenersRef.current) cb(moduleContext);
   }, [moduleContext]);
 
+  const navigateModule = useCallback(
+    async (
+      bundle: string,
+      mod: string,
+      path = '/',
+      params: Record<string, unknown> = {},
+    ) => {
+      const cleanPath = normalizeRoutePath(path);
+      setModuleRouteParams((prev) => ({
+        ...prev,
+        [`${bundle}/${mod}`]: { path: cleanPath, params },
+      }));
+      const targetAppPath = `/m/${encodeURIComponent(bundle)}/${encodeURIComponent(mod)}${cleanPath === '/' ? '' : cleanPath}`;
+      const resolved = resolveAppRouteTarget(
+        targetAppPath,
+        shell.sidebarRoutes,
+        shell.settingsRoutes,
+        shell.legacyBridgeActive,
+        shell.defaultNav,
+      );
+      shell.enterWorkspace();
+      if (resolved?.kind === 'nav') {
+        if (resolved.settingsTab) {
+          openSettingsTab(resolved.settingsTab as SettingsTabId);
+        } else {
+          shell.setActiveNav(resolved.nav);
+        }
+        return;
+      }
+      const modExists = shell.uiModules.some((m) => m.bundle === bundle && m.module === mod);
+      if (modExists) {
+        shell.setActiveNav(makeModuleRouteKey(bundle, mod, cleanPath));
+      }
+    },
+    [shell, openSettingsTab],
+  );
+
   const createSdkForModule = useCallback(
-    (moduleId: string, capabilities?: string[], bundleId?: string): RideModuleSdk =>
+    (
+      moduleId: string,
+      capabilities?: string[],
+      bundleId = '',
+      sharedContextTopics?: string[],
+      routePath = '/',
+      routeParams: Record<string, unknown> = {},
+    ): RideModuleSdk =>
       createHostModuleSdk({
         moduleId,
         bundleId,
         capabilities,
-        legacyEngineActive: shell.legacyBridgeActive,
-        extHttp: shell.bridge.extHttp,
+        sharedContextTopics,
         moduleExtHttp: shell.bridge.moduleExtHttp,
-        getContext: async () => latestContextRef.current,
+        moduleRpc: shell.bridge.moduleRpc,
+        storage:
+          shell.bridge.moduleStorageGet &&
+          shell.bridge.moduleStorageSet &&
+          shell.bridge.moduleStorageRemove &&
+          shell.bridge.moduleStorageKeys
+            ? {
+                get: shell.bridge.moduleStorageGet,
+                set: shell.bridge.moduleStorageSet,
+                remove: shell.bridge.moduleStorageRemove,
+                keys: shell.bridge.moduleStorageKeys,
+              }
+            : undefined,
+        topicBroker: poolManager.topicBroker,
+        getContext: async () => ({
+          ...latestContextRef.current,
+          moduleIdentity: { bundle: bundleId, module: moduleId },
+          routePath,
+          routeParams,
+        }),
         subscribeContext: (cb) => {
-          contextListenersRef.current.add(cb);
-          return () => contextListenersRef.current.delete(cb);
+          const wrapped = (ctx: RideModuleContext) =>
+            cb({
+              ...ctx,
+              moduleIdentity: { bundle: bundleId, module: moduleId },
+              routePath,
+              routeParams,
+            });
+          contextListenersRef.current.add(wrapped);
+          return () => contextListenersRef.current.delete(wrapped);
         },
         getThemeSnapshot: () => latestThemeRef.current,
         onThemeChange: (cb) => {
@@ -173,6 +332,7 @@ function ShellInner({
             shell.setActiveNav(resolved.nav);
           }
         },
+        navigateModule,
         goBack: async () => {
           if (shell.connectionReady) {
             shell.enterWorkspace();
@@ -191,239 +351,275 @@ function ShellInner({
         platform: detectPlatform(),
         locale: i18n.language,
       }),
-    [shell, openSettingsTab, showToast, i18n.language],
+    [shell, poolManager, navigateModule, openSettingsTab, showToast, i18n.language],
   );
 
   const daemonLabel = shell.remoteUrl || t('daemonLocal');
 
-  const activeSidebarRoute = useMemo(
-    () => findActiveModuleRoute(shell.activeNav, shell.sidebarRoutes),
-    [shell.activeNav, shell.sidebarRoutes],
+  const activeModuleView = useMemo(() => {
+    const sidebarMatch = findActiveModuleRoute(shell.activeNav, shell.sidebarRoutes);
+    if (sidebarMatch) {
+      const override = moduleRouteParams[`${sidebarMatch.bundle}/${sidebarMatch.module}`];
+      return {
+        mod: sidebarMatch.mod,
+        subPath: override?.path ?? sidebarMatch.path,
+        routeParams: override?.params ?? {},
+      };
+    }
+    const parsed = parseModuleNavKey(shell.activeNav);
+    if (!parsed) return null;
+    const mod = shell.uiModules.find(
+      (m) => m.bundle === parsed.bundle && m.module === parsed.module,
+    );
+    if (!mod) return null;
+    const override = moduleRouteParams[`${mod.bundle}/${mod.module}`];
+    return {
+      mod,
+      subPath: override?.path ?? parsed.path ?? '/',
+      routeParams: override?.params ?? {},
+    };
+  }, [shell.activeNav, shell.sidebarRoutes, shell.uiModules, moduleRouteParams]);
+
+  const poolContextValue = useMemo(
+    () => ({
+      manager: poolManager,
+      uiModules: shell.uiModules,
+      createSdkForModule,
+      onShortcut: (shortcut: SandboxShortcutEvent) => {
+        handleGlobalShortcut(shortcut);
+      },
+    }),
+    [poolManager, shell.uiModules, createSdkForModule, handleGlobalShortcut],
   );
 
   return (
-    <div className="relative flex h-full w-full flex-col overflow-hidden text-foreground">
-      <div aria-hidden="true" className="ride-ambient-canvas" />
+    <SandboxPoolContext.Provider value={poolContextValue}>
+      <div className="relative flex h-full w-full flex-col overflow-hidden text-foreground">
+        <div aria-hidden="true" className="ride-ambient-canvas" />
 
-      <AnimatePresence mode="wait" initial={false}>
-        {showDaemonScreen ? (
-          <m.div
-            key="tier-1-daemon"
-            initial={VIEW_SWITCH_TRANSITION.initial}
-            animate={{
-              ...VIEW_SWITCH_TRANSITION.animate,
-              transition: VIEW_SWITCH_TRANSITION.enter,
-            }}
-            exit={{
-              ...VIEW_SWITCH_TRANSITION.exit,
-              transition: VIEW_SWITCH_TRANSITION.exitTransition,
-            }}
-            className="flex min-h-0 flex-1 flex-col overflow-hidden"
-          >
-            <DaemonScreen
-              bridge={shell.bridge}
-              booting={shell.booting}
-              ready={shell.ready}
-              connectionReady={shell.connectionReady}
-              hasEnteredWorkspace={shell.hasEnteredWorkspace}
-              url={shell.url}
-              remoteUrl={shell.remoteUrl}
-              daemons={shell.daemons}
-              bundles={shell.bundles}
-              uiModules={shell.uiModules}
-              bundleSync={shell.bundleSync}
-              error={shell.error}
-              theme={shell.theme}
-              locale={shell.locale}
-              onChangeTheme={(theme) => void shell.setTheme(theme)}
-              onChangeLocale={(locale) => void shell.setLocale(locale)}
-              onRetryBoot={() => shell.boot({ preserveDaemonPage: true })}
-              onRetrySync={shell.retrySync}
-              onSwitchDaemon={shell.switchDaemon}
-              onForgetDaemon={shell.forgetDaemon}
-              onRefreshBundles={shell.refreshBundles}
-              onEnterWorkspace={shell.enterWorkspace}
-              onInteractDaemon={shell.markDaemonInteracted}
-            />
-          </m.div>
-        ) : (
-          <m.div
-            key="tier-2-workspace"
-            initial={VIEW_SWITCH_TRANSITION.initial}
-            animate={{
-              ...VIEW_SWITCH_TRANSITION.animate,
-              transition: VIEW_SWITCH_TRANSITION.enter,
-            }}
-            exit={{
-              ...VIEW_SWITCH_TRANSITION.exit,
-              transition: VIEW_SWITCH_TRANSITION.exitTransition,
-            }}
-            className="flex min-h-0 flex-1 flex-col overflow-hidden"
-          >
-            <ResponsiveScaffold
-              breakpoint={breakpoint}
-              activeNav={shell.activeNav}
-              onSelectNav={shell.setActiveNav}
-              sidebarExpanded={shell.sidebarExpanded}
-              onToggleSidebar={() => void shell.toggleSidebar()}
-              theme={shell.theme}
-              onChangeTheme={(theme) => void shell.setTheme(theme)}
-              locale={shell.locale}
-              onChangeLocale={(locale) => void shell.setLocale(locale)}
-              daemonLabel={daemonLabel}
-              daemonReady={shell.ready}
-              connectionReady={shell.connectionReady}
-              engineReady={shell.engineReady}
-              legacyBridgeActive={shell.legacyBridgeActive}
-              onOpenDaemonPage={shell.openDaemonPage}
-              uiModules={shell.uiModules}
-              agents={shell.agents}
-              selectedAgentId={shell.selectedAgentId}
-              onSelectAgent={shell.selectAgent}
-              onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+        <AnimatePresence mode="wait" initial={false}>
+          {showDaemonScreen ? (
+            <m.div
+              key="tier-1-daemon"
+              initial={VIEW_SWITCH_TRANSITION.initial}
+              animate={{
+                ...VIEW_SWITCH_TRANSITION.animate,
+                transition: VIEW_SWITCH_TRANSITION.enter,
+              }}
+              exit={{
+                ...VIEW_SWITCH_TRANSITION.exit,
+                transition: VIEW_SWITCH_TRANSITION.exitTransition,
+              }}
+              className="flex min-h-0 flex-1 flex-col overflow-hidden"
             >
-              <div
-                data-testid="host-ready-screen"
-                className="flex min-h-0 flex-1 flex-col overflow-hidden"
+              <DaemonScreen
+                bridge={shell.bridge}
+                booting={shell.booting}
+                ready={shell.ready}
+                connectionReady={shell.connectionReady}
+                hasEnteredWorkspace={shell.hasEnteredWorkspace}
+                url={shell.url}
+                remoteUrl={shell.remoteUrl}
+                daemons={shell.daemons}
+                bundles={shell.bundles}
+                uiModules={shell.uiModules}
+                bundleSync={shell.bundleSync}
+                error={shell.error}
+                theme={shell.theme}
+                locale={shell.locale}
+                onChangeTheme={(theme) => void shell.setTheme(theme)}
+                onChangeLocale={(locale) => void shell.setLocale(locale)}
+                onRetryBoot={() => shell.boot({ preserveDaemonPage: true })}
+                onRetrySync={shell.retrySync}
+                onSwitchDaemon={shell.switchDaemon}
+                onForgetDaemon={shell.forgetDaemon}
+                onRefreshBundles={shell.refreshBundles}
+                onEnterWorkspace={shell.enterWorkspace}
+                onInteractDaemon={shell.markDaemonInteracted}
+              />
+            </m.div>
+          ) : (
+            <m.div
+              key="tier-2-workspace"
+              initial={VIEW_SWITCH_TRANSITION.initial}
+              animate={{
+                ...VIEW_SWITCH_TRANSITION.animate,
+                transition: VIEW_SWITCH_TRANSITION.enter,
+              }}
+              exit={{
+                ...VIEW_SWITCH_TRANSITION.exit,
+                transition: VIEW_SWITCH_TRANSITION.exitTransition,
+              }}
+              className="flex min-h-0 flex-1 flex-col overflow-hidden"
+            >
+              <ResponsiveScaffold
+                breakpoint={breakpoint}
+                activeNav={shell.activeNav}
+                onSelectNav={shell.setActiveNav}
+                sidebarExpanded={shell.sidebarExpanded}
+                onToggleSidebar={() => void shell.toggleSidebar()}
+                theme={shell.theme}
+                onChangeTheme={(theme) => void shell.setTheme(theme)}
+                locale={shell.locale}
+                onChangeLocale={(locale) => void shell.setLocale(locale)}
+                daemonLabel={daemonLabel}
+                daemonReady={shell.ready}
+                connectionReady={shell.connectionReady}
+                engineReady={shell.engineReady}
+                legacyBridgeActive={shell.legacyBridgeActive}
+                onOpenDaemonPage={shell.openDaemonPage}
+                uiModules={shell.uiModules}
+                agents={shell.agents}
+                selectedAgentId={shell.selectedAgentId}
+                onSelectAgent={shell.selectAgent}
+                onOpenCommandPalette={() => setCommandPaletteOpen(true)}
               >
-                {shell.activeNav === 'empty' && (
-                  <EmptyWorkspaceScreen
-                    daemonLabel={daemonLabel}
-                    onManageBundles={() => openSettingsTab('bundles')}
-                    onOpenDaemonPage={shell.openDaemonPage}
-                  />
-                )}
+                <div
+                  data-testid="host-ready-screen"
+                  className="flex min-h-0 flex-1 flex-col overflow-hidden"
+                >
+                  {shell.activeNav === 'empty' && (
+                    <EmptyWorkspaceScreen
+                      daemonLabel={daemonLabel}
+                      onManageBundles={() => openSettingsTab('bundles')}
+                      onOpenDaemonPage={shell.openDaemonPage}
+                    />
+                  )}
 
-                {shell.legacyBridgeActive && shell.activeNav === 'chat' && (
-                  <ChatScreen
-                    bridge={shell.bridge}
-                    agents={shell.agents}
-                    models={shell.models}
-                    commands={shell.commands}
-                    selectedAgentId={shell.selectedAgentId}
-                    liveState={shell.liveState}
-                    conversationTick={shell.conversationTick}
-                    uiModules={shell.uiModules}
-                    themeSnapshot={themeSnapshot}
-                    isCompact={breakpoint === 'compact'}
-                    onSelectAgent={shell.selectAgent}
-                    onOpenSettings={() => shell.setActiveNav('settings')}
-                    onPreviewImage={(src, alt) => setLightboxImage({ src, alt })}
-                    overlayBlocked={Boolean(lightboxImage || commandPaletteOpen)}
-                    createSdkForModule={createSdkForModule}
-                    moduleContext={moduleContext}
-                    loadL1Module={loadL1Module}
-                  />
-                )}
+                  {shell.legacyBridgeActive && shell.activeNav === 'chat' && (
+                    <ChatScreen
+                      bridge={shell.bridge}
+                      agents={shell.agents}
+                      models={shell.models}
+                      commands={shell.commands}
+                      selectedAgentId={shell.selectedAgentId}
+                      liveState={shell.liveState}
+                      conversationTick={shell.conversationTick}
+                      uiModules={shell.uiModules}
+                      themeSnapshot={themeSnapshot}
+                      isCompact={breakpoint === 'compact'}
+                      onSelectAgent={shell.selectAgent}
+                      onOpenSettings={() => shell.setActiveNav('settings')}
+                      onPreviewImage={(src, alt) => setLightboxImage({ src, alt })}
+                      overlayBlocked={Boolean(lightboxImage || commandPaletteOpen)}
+                      createSdkForModule={createSdkForModule}
+                      moduleContext={moduleContext}
+                    />
+                  )}
 
-                {shell.legacyBridgeActive && shell.activeNav === 'workspace' && (
-                  <WorkspaceScreen
-                    bridge={shell.bridge}
-                    agents={shell.agents}
-                    selectedAgentId={shell.selectedAgentId}
-                    uiModules={shell.uiModules}
-                    onSelectAgentAndOpenChat={async (id) => {
-                      await shell.selectAgent(id);
-                      shell.setActiveNav('chat');
-                    }}
-                    onOpenModuleRoute={(bundle, mod) => {
-                      const matched = shell.sidebarRoutes.find(
-                        (r) => r.bundle === bundle && r.module === mod,
-                      );
-                      if (matched) {
-                        shell.setActiveNav(
-                          makeModuleRouteKey(matched.bundle, matched.module, matched.path),
+                  {shell.legacyBridgeActive && shell.activeNav === 'workspace' && (
+                    <WorkspaceScreen
+                      bridge={shell.bridge}
+                      agents={shell.agents}
+                      selectedAgentId={shell.selectedAgentId}
+                      uiModules={shell.uiModules}
+                      onSelectAgentAndOpenChat={async (id) => {
+                        await shell.selectAgent(id);
+                        shell.setActiveNav('chat');
+                      }}
+                      onOpenModuleRoute={(bundle, mod) => {
+                        const matched = shell.sidebarRoutes.find(
+                          (r) => r.bundle === bundle && r.module === mod,
                         );
-                      } else {
-                        shell.setActiveNav(shell.defaultNav);
+                        if (matched) {
+                          shell.setActiveNav(
+                            makeModuleRouteKey(matched.bundle, matched.module, matched.path),
+                          );
+                        } else {
+                          shell.setActiveNav(shell.defaultNav);
+                        }
+                      }}
+                    />
+                  )}
+
+                  {shell.activeNav === 'settings' && (
+                    <SettingsScreen
+                      key={requestedSettingsTab ? `tab-${requestedSettingsTab.seq}` : 'tab-default'}
+                      bridge={shell.bridge}
+                      theme={shell.theme}
+                      onChangeTheme={shell.setTheme}
+                      locale={shell.locale}
+                      onChangeLocale={shell.setLocale}
+                      bundles={shell.bundles}
+                      uiModules={shell.uiModules}
+                      onRefreshBundles={shell.refreshBundles}
+                      daemonUrl={shell.url}
+                      remoteUrl={shell.remoteUrl}
+                      onOpenDaemonPage={shell.openDaemonPage}
+                      themeSnapshot={themeSnapshot}
+                      isCompact={breakpoint === 'compact'}
+                      createSdkForModule={createSdkForModule}
+                      moduleContext={moduleContext}
+                      legacyBridgeActive={shell.legacyBridgeActive}
+                      requestedTab={requestedSettingsTab?.tab}
+                    />
+                  )}
+
+                  <div
+                    className={
+                      activeModuleView
+                        ? 'flex min-h-0 flex-1 flex-col overflow-y-auto p-4 sm:p-6'
+                        : 'hidden'
+                    }
+                  >
+                    <L2SandboxHost
+                      scope="main"
+                      mod={activeModuleView?.mod ?? null}
+                      sdk={
+                        activeModuleView
+                          ? createSdkForModule(
+                              activeModuleView.mod.module,
+                              activeModuleView.mod.ui.capabilities,
+                              activeModuleView.mod.bundle,
+                              activeModuleView.mod.ui.shared_context_topics,
+                              activeModuleView.subPath,
+                              activeModuleView.routeParams,
+                            )
+                          : undefined
                       }
-                    }}
-                  />
-                )}
-
-                {shell.activeNav === 'settings' && (
-                  <SettingsScreen
-                    key={requestedSettingsTab ? `tab-${requestedSettingsTab.seq}` : 'tab-default'}
-                    bridge={shell.bridge}
-                    theme={shell.theme}
-                    onChangeTheme={shell.setTheme}
-                    locale={shell.locale}
-                    onChangeLocale={shell.setLocale}
-                    bundles={shell.bundles}
-                    uiModules={shell.uiModules}
-                    onRefreshBundles={shell.refreshBundles}
-                    daemonUrl={shell.url}
-                    remoteUrl={shell.remoteUrl}
-                    onOpenDaemonPage={shell.openDaemonPage}
-                    themeSnapshot={themeSnapshot}
-                    isCompact={breakpoint === 'compact'}
-                    createSdkForModule={createSdkForModule}
-                    moduleContext={moduleContext}
-                    loadL1Module={loadL1Module}
-                    legacyBridgeActive={shell.legacyBridgeActive}
-                    requestedTab={requestedSettingsTab?.tab}
-                  />
-                )}
-
-                {activeSidebarRoute && (
-                  <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 sm:p-6">
-                    <ModuleMountView
-                      key={activeSidebarRoute.key}
-                      mod={activeSidebarRoute.mod}
-                      sdk={createSdkForModule(
-                        activeSidebarRoute.module,
-                        activeSidebarRoute.mod.ui.capabilities,
-                        activeSidebarRoute.bundle,
-                      )}
                       context={moduleContext}
                       themeSnapshot={themeSnapshot}
                       isCompact={breakpoint === 'compact'}
-                      subPath={activeSidebarRoute.path}
-                      loadL1Module={loadL1Module}
+                      subPath={activeModuleView?.subPath ?? '/'}
+                      routeParams={activeModuleView?.routeParams ?? {}}
                     />
                   </div>
-                )}
-              </div>
-            </ResponsiveScaffold>
-          </m.div>
+                </div>
+              </ResponsiveScaffold>
+            </m.div>
+          )}
+        </AnimatePresence>
+
+        {!showDaemonScreen && (
+          <>
+            <CommandPalette
+              open={commandPaletteOpen}
+              onOpenChange={setCommandPaletteOpen}
+              agents={shell.agents}
+              uiModules={shell.uiModules}
+              legacyBridgeActive={shell.legacyBridgeActive}
+              onSelectAgent={shell.selectAgent}
+              onSelectNav={shell.setActiveNav}
+              onSelectSettingsTab={openSettingsTab}
+              onChangeTheme={(theme) => void shell.setTheme(theme)}
+              onOpenDaemonPage={shell.openDaemonPage}
+            />
+
+            <ImageLightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />
+          </>
         )}
-      </AnimatePresence>
-
-      {!showDaemonScreen && (
-        <>
-          <CommandPalette
-            open={commandPaletteOpen}
-            onOpenChange={setCommandPaletteOpen}
-            agents={shell.agents}
-            uiModules={shell.uiModules}
-            legacyBridgeActive={shell.legacyBridgeActive}
-            onSelectAgent={shell.selectAgent}
-            onSelectNav={shell.setActiveNav}
-            onSelectSettingsTab={openSettingsTab}
-            onChangeTheme={(theme) => void shell.setTheme(theme)}
-            onOpenDaemonPage={shell.openDaemonPage}
-          />
-
-          <ImageLightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />
-        </>
-      )}
-    </div>
+      </div>
+    </SandboxPoolContext.Provider>
   );
 }
 
-export function App({
-  bridge,
-  loadL1Module,
-}: {
-  bridge?: HostBridge;
-  loadL1Module?: (url: string) => Promise<LoadedEsmModule>;
-}) {
+export function App({ bridge }: { bridge?: HostBridge }) {
   return (
     <MotionConfig reducedMotion="user">
       <LazyMotion features={loadMotionFeatures} strict>
         <TooltipProvider>
           <ToastProvider>
-            <ShellInner bridge={bridge} loadL1Module={loadL1Module} />
+            <ShellInner bridge={bridge} />
           </ToastProvider>
         </TooltipProvider>
       </LazyMotion>

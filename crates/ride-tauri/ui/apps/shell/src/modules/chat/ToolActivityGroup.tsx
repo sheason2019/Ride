@@ -18,7 +18,8 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { ProgressRing, cn } from '@ride/ui';
-import { mediaAssetUrl, type ThinkingChatPart, type ToolChatPart } from '@ride/sdk';
+import { mediaAssetUrl } from '@ride/sdk';
+import type { ThinkingChatPart, ToolChatPart } from '../../state/legacyTypes';
 import { MarkdownBody } from './MarkdownBody';
 
 export type ActivityItem =

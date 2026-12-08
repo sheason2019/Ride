@@ -7,7 +7,8 @@ import '../i18n';
 import i18n from '../i18n';
 import { App } from '../App';
 import type { HostBridge } from '../state/hostBridge';
-import type { BundleView, HostEventFrame, PrefsSnapshot } from '@ride/sdk';
+import type { BundleView, PrefsSnapshot } from '@ride/sdk';
+import type { LegacyHostEventFrame } from '../state/legacyTypes';
 
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   const prefs: PrefsSnapshot = {
@@ -412,7 +413,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
   it('toggles inline install bar on + Install bundle, installs ride-std, approves permissions, and enters Tier-2 Chat', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
-    let eventCb: ((frame: HostEventFrame) => void) | null = null;
+    let eventCb: ((frame: LegacyHostEventFrame) => void) | null = null;
     const bridge = makeBridge({
       subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
         eventCb = cb;
@@ -487,7 +488,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
   it('auto-enters Tier-2 ResponsiveScaffold when engineReady becomes true on sync, switches to Tier-1 Daemon page via pill, and returns cleanly', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
-    let eventCb: ((frame: HostEventFrame) => void) | null = null;
+    let eventCb: ((frame: LegacyHostEventFrame) => void) | null = null;
     const bridge = makeBridge({
       prefsLoad: vi.fn().mockResolvedValue({
         sidebar: 'shown',

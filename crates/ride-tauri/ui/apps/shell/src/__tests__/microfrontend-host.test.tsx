@@ -13,15 +13,16 @@ import {
   type SyncedUiModule,
 } from '@ride/sdk';
 import { ToastProvider } from '@ride/ui';
-import { L1ModuleHost } from '../microfrontends/L1ModuleHost';
 import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
+import { ModuleMountView } from '../microfrontends/ModuleMountView';
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore JS microfrontend entry verified directly in Vitest
 import * as personaEntry from '../../../../../../ride-std/ride-std-persona/ui/entry.js';
 
-function makeTheme(mode: 'light' | 'dark' = 'light'): RideThemeSnapshot {
+function makeTheme(mode: 'light' | 'dark' = 'light', nativeVibrancy = false): RideThemeSnapshot {
   return {
     mode,
+    nativeVibrancy,
     tokens: {
       '--md-sys-color-primary': mode === 'dark' ? '#d0bcff' : '#6750a4',
       '--md-sys-color-surface': mode === 'dark' ? '#141218' : '#fef7ff',
@@ -29,15 +30,39 @@ function makeTheme(mode: 'light' | 'dark' = 'light'): RideThemeSnapshot {
   };
 }
 
-function makeMockSdk(overrides: Partial<RideModuleSdk> = {}): RideModuleSdk {
-  const ctx: RideModuleContext = {
-    agentId: 'agent-1',
+function makeContext(overrides: Partial<RideModuleContext> = {}): RideModuleContext {
+  return {
     daemonUrl: 'http://127.0.0.1:17433',
-    engineReady: true,
+    daemonConnected: true,
+    moduleIdentity: { bundle: 'demo', module: 'notes' },
+    routePath: '/',
+    routeParams: { agentId: 'agent-1' },
+    theme: 'light',
+    locale: 'en',
+    nativeVibrancy: false,
+    ...overrides,
   };
+}
+
+function makeMockSdk(overrides: Partial<RideModuleSdk> = {}): RideModuleSdk {
+  const ctx = makeContext();
   return {
     ext: {
       http: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: {} }),
+    },
+    rpc: {
+      call: vi.fn().mockResolvedValue({}),
+    },
+    storage: {
+      get: vi.fn().mockResolvedValue(null),
+      set: vi.fn().mockResolvedValue(undefined),
+      remove: vi.fn().mockResolvedValue(undefined),
+      keys: vi.fn().mockResolvedValue([]),
+    },
+    topics: {
+      get: vi.fn().mockResolvedValue(undefined),
+      publish: vi.fn().mockResolvedValue(undefined),
+      subscribe: () => () => {},
     },
     context: {
       get: vi.fn().mockResolvedValue(ctx),
@@ -54,6 +79,7 @@ function makeMockSdk(overrides: Partial<RideModuleSdk> = {}): RideModuleSdk {
       getSubPath: () => '/',
       pushSubPath: vi.fn(),
       navigateApp: vi.fn().mockResolvedValue(undefined),
+      navigateModule: vi.fn().mockResolvedValue(undefined),
       goBack: vi.fn().mockResolvedValue(undefined),
     },
     ui: {
@@ -94,7 +120,7 @@ function makeSandboxMod(
   };
 }
 
-describe('Microfrontend L1/L2 Loader & @ride/sdk Sandbox Gateway', () => {
+describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
   it('enforces capability allowlist over MessageChannel and rejects unauthorized RPCs', async () => {
     let transferredPort: MessagePort | null = null;
     const fakeIframe = {
@@ -118,9 +144,9 @@ describe('Microfrontend L1/L2 Loader & @ride/sdk Sandbox Gateway', () => {
       iframe: fakeIframe,
       bundle: 'demo',
       module: 'notes',
-      capabilities: ['agent.read', 'ext_http:notes'],
-      themeSnapshot: makeTheme('light'),
-      context: { agentId: 'agent-1', daemonUrl: 'http://127.0.0.1:17433', engineReady: true },
+      capabilities: ['context.read', 'ext_http:notes'],
+      themeSnapshot: makeTheme('light', true),
+      context: makeContext({ nativeVibrancy: true }),
       platform: 'macos',
       locale: 'en',
       onRequest,
@@ -128,9 +154,10 @@ describe('Microfrontend L1/L2 Loader & @ride/sdk Sandbox Gateway', () => {
 
     const clientSdk = await sdkPromise;
     expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+    expect(document.documentElement.dataset.nativeVibrancy).toBe('true');
+    expect(document.documentElement.style.backgroundColor).toBe('transparent');
     expect(document.documentElement.style.getPropertyValue('--md-sys-color-primary')).toBe('#6750a4');
 
-    // Allowed capability succeeds
     const allowedReply = await clientSdk.ext.http({
       module: 'notes',
       method: 'GET',
@@ -139,26 +166,24 @@ describe('Microfrontend L1/L2 Loader & @ride/sdk Sandbox Gateway', () => {
     expect(allowedReply).toEqual({ status: 200, body: { ok: true } });
     expect(onRequest).toHaveBeenCalledTimes(1);
 
-    // Unauthorized ext_http target is blocked by gateway with clear error
     await expect(
       clientSdk.ext.http({ module: 'machines', method: 'GET', path: '/machines' }),
     ).rejects.toThrow(/capability denied \(ext_http:machines\)/);
 
-    // Unauthorized clipboard capability is blocked before reaching host handler
     await expect(clientSdk.ui.copyText('secret')).rejects.toThrow(
       /capability denied \(ui\.clipboard\)/,
     );
     expect(onRequest).toHaveBeenCalledTimes(1);
 
-    // Theme updates pushed over channel update CSS variables immediately
     const themeSpy = vi.fn();
     clientSdk.theme.onChange(themeSpy);
-    channel.pushTheme(makeTheme('dark'));
+    channel.pushTheme(makeTheme('dark', false));
     await waitFor(() => {
       expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+      expect(document.documentElement.dataset.nativeVibrancy).toBeUndefined();
       expect(document.documentElement.style.getPropertyValue('--md-sys-color-primary')).toBe('#d0bcff');
     });
-    expect(themeSpy).toHaveBeenCalledWith(makeTheme('dark'));
+    expect(themeSpy).toHaveBeenCalledWith(makeTheme('dark', false));
 
     channel.dispose();
   });
@@ -182,14 +207,10 @@ describe('Microfrontend L1/L2 Loader & @ride/sdk Sandbox Gateway', () => {
 
   it('mounts L2SandboxHost iframe with sandbox="allow-scripts" (never allow-same-origin) and enforces compact LRU=2', async () => {
     const sdk = makeMockSdk();
-    const ctx: RideModuleContext = {
-      agentId: 'a1',
-      daemonUrl: 'http://127.0.0.1:17433',
-      engineReady: true,
-    };
-    const modA = makeSandboxMod('mod-a', ['agent.read']);
-    const modB = makeSandboxMod('mod-b', ['agent.read']);
-    const modC = makeSandboxMod('mod-c', ['agent.read']);
+    const ctx = makeContext();
+    const modA = makeSandboxMod('mod-a', ['context.read']);
+    const modB = makeSandboxMod('mod-b', ['context.read']);
+    const modC = makeSandboxMod('mod-c', ['context.read']);
 
     const { rerender } = render(
       <L2SandboxHost
@@ -204,6 +225,7 @@ describe('Microfrontend L1/L2 Loader & @ride/sdk Sandbox Gateway', () => {
     const frameA = screen.getByTestId('l2-sandbox-iframe-mod-a') as HTMLIFrameElement;
     expect(frameA.getAttribute('sandbox')).toBe('allow-scripts');
     expect(frameA.getAttribute('sandbox')).not.toContain('allow-same-origin');
+    expect(frameA.style.backgroundColor).toBe('transparent');
     fireEvent.load(frameA);
 
     rerender(
@@ -234,7 +256,7 @@ describe('Microfrontend L1/L2 Loader & @ride/sdk Sandbox Gateway', () => {
     expect(screen.getByTestId('l2-sandbox-iframe-mod-c')).toBeInTheDocument();
   });
 
-  it('mounts real ride-std-persona UI via L1ModuleHost and reads/updates /agents/:id/self', async () => {
+  it('uniformly mounts trust=trusted mode=esm modules (ride-std-persona) inside L2 sandboxed iframe and executes over MessageChannel', async () => {
     const user = userEvent.setup();
     let stored = {
       agent_id: 'agent-1',
@@ -261,7 +283,7 @@ describe('Microfrontend L1/L2 Loader & @ride/sdk Sandbox Gateway', () => {
       return { status: 404, headers: {}, body: { error: 'not found' } };
     });
 
-    const sdk = makeMockSdk({
+    const hostSdk = makeMockSdk({
       ext: { http },
       ui: {
         toast,
@@ -272,15 +294,15 @@ describe('Microfrontend L1/L2 Loader & @ride/sdk Sandbox Gateway', () => {
     });
 
     const personaMod: SyncedUiModule = {
-      bundle: 'ride-std-persona',
+      bundle: 'ride-std',
       module: 'ride-std-persona',
       version: '0.1.0',
       ui: {
         trust: 'trusted',
         mode: 'esm',
-        assets: 'ui',
-        entry: 'ui/entry.js',
-        capabilities: ['agent.read', 'ext_http:persona', 'ui.toast'],
+        assets: 'ui/persona',
+        entry: 'ui/persona/entry.js',
+        capabilities: ['context.read', 'ext_http:persona', 'ui.toast'],
         routes: [{ path: '/persona', title: 'Persona', placement: 'agent_action', icon: 'user' }],
         dev_url: null,
       },
@@ -290,13 +312,47 @@ describe('Microfrontend L1/L2 Loader & @ride/sdk Sandbox Gateway', () => {
 
     render(
       <ToastProvider>
-        <L1ModuleHost
+        <ModuleMountView
           mod={personaMod}
-          sdk={sdk}
-          loadModule={async () => personaEntry}
+          sdk={hostSdk}
+          context={makeContext({
+            moduleIdentity: { bundle: 'ride-std', module: 'ride-std-persona' },
+            routeParams: { agentId: 'agent-1' },
+          })}
+          themeSnapshot={makeTheme('light')}
+          isCompact={false}
         />
       </ToastProvider>,
     );
+
+    // Must mount inside L2 sandboxed iframe via __ride_l2_esm__.html (ZERO L1 DOM root)
+    expect(screen.queryByTestId('l1-module-root-ride-std-persona')).not.toBeInTheDocument();
+    const iframe = screen.getByTestId('l2-sandbox-iframe-ride-std-persona') as HTMLIFrameElement;
+    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(iframe.getAttribute('src')).toBe(
+      'ride-mod://ride-std/ride-std-persona/__ride_l2_esm__.html',
+    );
+
+    const guestSdkPromise = createSandboxClientSdk();
+    Object.defineProperty(iframe, 'contentWindow', {
+      configurable: true,
+      value: {
+        postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              data,
+              ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
+            }),
+          );
+        },
+      },
+    });
+    fireEvent.load(iframe);
+    const guestSdk = await guestSdkPromise;
+
+    const guestRoot = document.createElement('div');
+    document.body.appendChild(guestRoot);
+    const cleanup = personaEntry.mount(guestRoot, guestSdk);
 
     await waitFor(() => {
       expect(screen.getByTestId('persona-name')).toHaveTextContent('Iris');
@@ -323,6 +379,9 @@ describe('Microfrontend L1/L2 Loader & @ride/sdk Sandbox Gateway', () => {
         path: '/agents/agent-1/self',
       }),
     );
+
+    cleanup?.();
+    guestRoot.remove();
   });
 
   it('prevents ext_http:self privilege escalation across modules in both sandbox and host SDKs', async () => {
@@ -336,7 +395,6 @@ describe('Microfrontend L1/L2 Loader & @ride/sdk Sandbox Gateway', () => {
       isCapabilityAllowed(selfOnly, 'ext:http', { bundle: 'demo', module: 'notes' }, caller),
     ).toBe(true);
 
-    // Cross-module and cross-bundle targets must be denied
     expect(isCapabilityAllowed(selfOnly, 'ext:http', { module: 'machines' }, caller)).toBe(false);
     expect(isCapabilityAllowed(selfOnly, 'ext:http', { module: 'other/notes' }, caller)).toBe(
       false,
@@ -345,7 +403,6 @@ describe('Microfrontend L1/L2 Loader & @ride/sdk Sandbox Gateway', () => {
       isCapabilityAllowed(selfOnly, 'ext:http', { bundle: 'other', module: 'notes' }, caller),
     ).toBe(false);
 
-    // Sandbox channel rejects cross-module ext_http:self and resolves 'self' to caller module
     let transferredPort: MessagePort | null = null;
     const fakeIframe = {
       contentWindow: {
@@ -369,7 +426,7 @@ describe('Microfrontend L1/L2 Loader & @ride/sdk Sandbox Gateway', () => {
       module: 'notes',
       capabilities: ['ext_http:self'],
       themeSnapshot: makeTheme('light'),
-      context: { agentId: 'agent-1', daemonUrl: 'http://127.0.0.1:17433', engineReady: true },
+      context: makeContext(),
       platform: 'macos',
       locale: 'en',
       onRequest,
@@ -390,18 +447,15 @@ describe('Microfrontend L1/L2 Loader & @ride/sdk Sandbox Gateway', () => {
     expect(onRequest).toHaveBeenCalledTimes(1);
     channel.dispose();
 
-    // Host SDK enforces the same capability allowlist when capabilities are passed
-    const extHttpSpy = vi.fn().mockResolvedValue({ status: 200, headers: {}, body: { ok: true } });
+    const moduleExtHttpSpy = vi
+      .fn()
+      .mockResolvedValue({ status: 200, headers: {}, body: { ok: true } });
     const hostSdk = createHostModuleSdk({
       bundleId: 'demo',
       moduleId: 'notes',
-      capabilities: ['ext_http:self', 'agent.read'],
-      extHttp: extHttpSpy,
-      getContext: async () => ({
-        agentId: 'agent-1',
-        daemonUrl: 'http://127.0.0.1:17433',
-        engineReady: true,
-      }),
+      capabilities: ['ext_http:self', 'context.read'],
+      moduleExtHttp: moduleExtHttpSpy,
+      getContext: async () => makeContext(),
       subscribeContext: () => () => {},
       getThemeSnapshot: () => makeTheme('light'),
       onThemeChange: () => () => {},
@@ -412,7 +466,16 @@ describe('Microfrontend L1/L2 Loader & @ride/sdk Sandbox Gateway', () => {
     });
 
     await hostSdk.ext.http({ module: 'self', method: 'GET', path: '/mine' });
-    expect(extHttpSpy).toHaveBeenCalledWith('notes', 'GET', '/mine', {}, undefined);
+    expect(moduleExtHttpSpy).toHaveBeenCalledWith(
+      'demo',
+      'notes',
+      'demo',
+      'notes',
+      'GET',
+      '/mine',
+      {},
+      undefined,
+    );
 
     await expect(
       hostSdk.ext.http({ module: 'machines', method: 'GET', path: '/other' }),
