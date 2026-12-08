@@ -1,5 +1,5 @@
-use ride_client::ClientError;
 use ride_kernel::{DaemonError, KernelError};
+use ride_std_client_adapter::ClientError;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,8 +232,8 @@ impl From<DaemonError> for Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_client::bindings::ExternalError;
-    use ride_client::view::ApiError as ViewApiError;
+    use ride_std_client_adapter::bindings::ExternalError;
+    use ride_std_client_adapter::view::ApiError as ViewApiError;
 
     #[test]
     fn client_errors_keep_snake_case_codes() {

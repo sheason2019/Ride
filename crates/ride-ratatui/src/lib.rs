@@ -8,7 +8,7 @@ pub mod component;
 pub mod composer;
 pub mod disconnected;
 pub mod editor;
-pub use ride_client as engine;
+pub use ride_std_client_adapter as engine;
 pub mod focus;
 pub mod framed_list;
 pub mod inbox;

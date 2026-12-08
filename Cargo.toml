@@ -2,6 +2,7 @@
 members = [
     "crates/ride-kernel",
     "crates/ride-client",
+    "crates/ride-std-client-adapter",
     "crates/ride-std/ride-std-agent",
     "crates/ride-std/ride-std-instructions",
     "crates/ride-std/ride-std-provider",
@@ -23,6 +24,7 @@ resolver = "2"
 default-members = [
     "crates/ride-kernel",
     "crates/ride-client",
+    "crates/ride-std-client-adapter",
     "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-tauri",

@@ -1,4 +1,4 @@
-use ride_client::Client;
+use ride_std_client_adapter::Client;
 use serde::Serialize;
 use tauri::{State, WebviewWindow};
 

@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 ride-kernel = { path = "../ride-kernel" }
-ride-client = { path = "../ride-client" }
+ride-std-client-adapter = { path = "../ride-std-client-adapter" }
 async-stream = "0.3"
 pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"

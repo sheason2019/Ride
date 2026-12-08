@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use ride_client::Client;
+use ride_std_client_adapter::Client;
 use tauri::http::{Request, Response, StatusCode};
 
 use super::{

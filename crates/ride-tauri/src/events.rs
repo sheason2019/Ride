@@ -5,9 +5,9 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use ride_client::view::{AgentView, MessageDraft, ModelView, SlashCommand};
-use ride_client::{Client, ConversationMove, ConversationSnapshot};
 use ride_kernel::bundle::BundleView;
+use ride_std_client_adapter::view::{AgentView, MessageDraft, ModelView, SlashCommand};
+use ride_std_client_adapter::{Client, ConversationMove, ConversationSnapshot, compat_sync_state};
 use serde_json::{Value, json};
 use tauri::ipc::{Channel, Response};
 use tokio::sync::{mpsc, watch};
@@ -34,7 +34,7 @@ impl MoveBatcher {
             (Some(ConversationMove::Rows(prev)), ConversationMove::Rows(next)) => {
                 let mut merged: BTreeSet<u64> = prev.changed.into_iter().collect();
                 merged.extend(next.changed);
-                ConversationMove::Rows(ride_client::bindings::RowsMove {
+                ConversationMove::Rows(ride_std_client_adapter::bindings::RowsMove {
                     listing: next.listing.or(prev.listing),
                     changed: merged.into_iter().collect(),
                 })
@@ -201,12 +201,16 @@ pub fn spawn_host_event_stream(
         stopped.clone(),
         bundle_views_json,
     ));
+    let engine_rx = client.engine_ready_stream();
     handles.push(spawn_watch_forwarder(
         client.sync_state(),
         "bundle_sync",
         frame_tx.clone(),
         stopped.clone(),
-        |state| serde_json::to_value(state).unwrap_or(Value::Null),
+        move |state| {
+            let compat = compat_sync_state(state, *engine_rx.borrow());
+            serde_json::to_value(compat).unwrap_or(Value::Null)
+        },
     ));
     handles.push(spawn_watch_forwarder(
         client.ui_modules(),
@@ -302,7 +306,7 @@ where
 }
 
 fn spawn_error_forwarder(
-    mut rx: watch::Receiver<Option<ride_client::ClientError>>,
+    mut rx: watch::Receiver<Option<ride_std_client_adapter::ClientError>>,
     tx: mpsc::UnboundedSender<Value>,
     mut stopped: watch::Receiver<bool>,
 ) -> tauri::async_runtime::JoinHandle<()> {
@@ -397,7 +401,7 @@ fn flush_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_client::bindings::RowsMove;
+    use ride_std_client_adapter::bindings::RowsMove;
 
     #[test]
     fn move_batcher_coalesces_live_deltas_and_preserves_rows_and_whole() {
@@ -489,7 +493,7 @@ mod tests {
 
     #[test]
     fn prompt_view_and_chat_part_json_contract_matches_frontend() {
-        use ride_client::view::{
+        use ride_std_client_adapter::view::{
             ChatPart, ImageAttachment, NoticePart, PromptRole, PromptStatus, PromptView,
             SenderView, ToolDisplayStyle, ToolPart, ToolStatus,
         };
@@ -508,7 +512,7 @@ mod tests {
                 height: Some(80),
             }],
             parts: vec![
-                ChatPart::Thinking(ride_client::view::ThinkingPart {
+                ChatPart::Thinking(ride_std_client_adapter::view::ThinkingPart {
                     text: "analyzing".into(),
                     started_at: Some("2026-12-07T15:00:00Z".into()),
                     ended_at: None,
@@ -531,7 +535,7 @@ mod tests {
                     started_at: Some("2026-12-07T15:00:01Z".into()),
                     elapsed_ms: Some(15),
                 }),
-                ChatPart::Content(ride_client::view::ContentPart {
+                ChatPart::Content(ride_std_client_adapter::view::ContentPart {
                     text: "hello".into(),
                     image_sizes: Vec::new(),
                 }),

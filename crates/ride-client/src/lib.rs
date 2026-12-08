@@ -1,61 +1,21 @@
-//! Shared native host handle on the engine (`ride:std-client` bound in
-//! [`bindings`]) for both `ride-ratatui` and `ride-tauri`.
+//! Bundle-agnostic client host runtime for Ride: manages the daemon
+//! WebSocket link, bundle/UI synchronization, isolated `(bundle, module)`
+//! client WASM sandboxes, and scoped inter-module HTTP/RPC/stream dispatch.
 
-pub mod bindings;
-mod error;
+mod runtime;
 mod sync;
-pub use sync::{BundleSyncState, SyncedUiModule};
 
-pub mod view {
-    pub use super::bindings::exports::ride::std_client::view::*;
+pub use ride_kernel::KernelError;
+pub use ride_kernel::module_channel::{
+    MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL, MODULE_STREAM_CHANNEL, ModuleAddress,
+    ModuleDispatchChannel, ModuleStreamSubscription, ScopedHttpReply, ScopedHttpRequest,
+    ScopedStreamEvent,
+};
+pub use runtime::{
+    CLIENT_FLUSH_CHANNEL, ClientModuleRuntime, MountedClientModule, authorize_module_call,
+};
+pub use sync::{BundleSyncState, SyncedClientModule, SyncedUiModule};
 
-    impl AgentView {
-        pub fn is_busy(&self) -> bool {
-            matches!(self.state, AgentState::Answering | AgentState::Compacting)
-        }
-
-        pub fn state_label(&self) -> &str {
-            &self.state_label
-        }
-
-        pub fn time_label(&self) -> &str {
-            &self.time_label
-        }
-
-        pub fn status_label(&self) -> &str {
-            &self.status_label
-        }
-
-        pub fn usage_parts(&self) -> &[String] {
-            &self.usage_parts
-        }
-
-        pub fn context_label(&self) -> Option<&str> {
-            self.context_label.as_deref()
-        }
-
-        pub fn interrupted(&self) -> bool {
-            matches!(self.state, AgentState::Interrupted)
-        }
-
-        pub fn failed(&self) -> Option<&str> {
-            match &self.state {
-                AgentState::Failed(message) => Some(message),
-                _ => None,
-            }
-        }
-    }
-
-    impl MessageDraft {
-        pub fn draft_text(&self) -> String {
-            self.display_text.clone()
-        }
-    }
-}
-
-pub use self::bindings::{ClientError, ConversationMove, ConversationSnapshot, ExternalError};
-
-use futures::stream::{BoxStream, StreamExt};
 use ride_kernel::auth::ClientCredential;
 use ride_kernel::bundle::channel::BundleChannel;
 use ride_kernel::bundle::{BundleReport, BundleView};
@@ -63,41 +23,37 @@ use ride_kernel::host::{
     DEFAULT_PORT, Daemon, RidePaths, boot_client_orchestrator, boot_thin_client_orchestrator,
     local_url,
 };
-use ride_kernel::wasm::wasm_executor;
 use ride_kernel::{Bus, Orchestrator};
-use serde_json::{Value, json};
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
-use tokio::sync::{mpsc, watch};
-
-pub type DaemonClient = Client;
+use std::sync::Arc;
+use tokio::sync::watch;
 
 fn block_on_here<F: std::future::Future>(future: F) -> F::Output {
     futures::executor::block_on(tokio::task::coop::unconstrained(future))
 }
 
-fn stage_local_media(media: &[PathBuf]) -> Result<Vec<String>, ClientError> {
-    use base64::Engine;
-    media
-        .iter()
-        .map(|p| {
-            let s = p.to_string_lossy();
-            if s.starts_with("asset:")
-                || s.starts_with("http://")
-                || s.starts_with("https://")
-                || s.starts_with("data:")
-            {
-                return Ok(s.into_owned());
-            }
-            let bytes = std::fs::read(p)
-                .map_err(|err| ClientError::InvalidRequest(format!("{}: {err}", p.display())))?;
-            Ok(format!(
-                "data:application/octet-stream;base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(&bytes)
-            ))
-        })
-        .collect()
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum ConnectionState {
+    Disconnected,
+    Connecting,
+    Syncing,
+    Connected {
+        module_count: usize,
+        client_module_count: usize,
+        ui_module_count: usize,
+    },
+    Error {
+        message: String,
+    },
+}
+
+impl ConnectionState {
+    pub fn is_ready(&self) -> bool {
+        matches!(self, Self::Connected { .. })
+    }
 }
 
 enum BootMode {
@@ -133,28 +89,15 @@ pub(crate) struct ClientInner {
     pub(crate) override_mode: bool,
     pub(crate) orchestrator: Orchestrator,
     pub(crate) bus: Bus,
-    pub(crate) sandbox_dir: PathBuf,
-    pub(crate) engine_ready: watch::Sender<bool>,
+    pub(crate) runtime: ClientModuleRuntime,
+    pub(crate) connection_state: watch::Sender<ConnectionState>,
     pub(crate) sync_state: watch::Sender<BundleSyncState>,
+    pub(crate) client_modules: watch::Receiver<Vec<SyncedClientModule>>,
+    pub(crate) client_modules_tx: watch::Sender<Vec<SyncedClientModule>>,
     pub(crate) ui_modules: watch::Receiver<Vec<SyncedUiModule>>,
     pub(crate) ui_modules_tx: watch::Sender<Vec<SyncedUiModule>>,
     pub(crate) sync_lock: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) mounted_hashes: Arc<Mutex<HashMap<String, String>>>,
-    pub(crate) agents: watch::Receiver<Option<Vec<view::AgentView>>>,
-    pub(crate) models: watch::Receiver<Option<Vec<view::ModelView>>>,
-    pub(crate) commands: watch::Receiver<Vec<view::SlashCommand>>,
-    pub(crate) errors: watch::Receiver<Option<ClientError>>,
-    pub(crate) conversation: watch::Receiver<Option<ConversationSnapshot>>,
-    pub(crate) agents_tx: watch::Sender<Option<Vec<view::AgentView>>>,
-    pub(crate) models_tx: watch::Sender<Option<Vec<view::ModelView>>>,
-    pub(crate) commands_tx: watch::Sender<Vec<view::SlashCommand>>,
-    pub(crate) errors_tx: watch::Sender<Option<ClientError>>,
-    pub(crate) conversation_tx: watch::Sender<Option<ConversationSnapshot>>,
-    pub(crate) moves_tx: mpsc::UnboundedSender<ConversationMove>,
-    pub(crate) selection: watch::Sender<Option<Option<String>>>,
-    pub(crate) moves: Mutex<Option<mpsc::UnboundedReceiver<ConversationMove>>>,
-    pub(crate) watch_abort: Mutex<Option<AbortGuard>>,
-    pub(crate) sync_abort: Mutex<Option<AbortGuard>>,
+    pub(crate) _sync_abort: Option<AbortGuard>,
 }
 
 pub(crate) struct AbortGuard(tokio::task::AbortHandle);
@@ -173,72 +116,6 @@ impl Drop for ClientInner {
     }
 }
 
-/// Tells the screen of one step of the stream, as it came: the move first —
-/// it is what says which rows of what follows are to be read again — then
-/// what the engine says of the conversation.
-fn tell(
-    moves: &mpsc::UnboundedSender<ConversationMove>,
-    conversation: &watch::Sender<Option<ConversationSnapshot>>,
-    step: view::ConversationStep,
-) {
-    let _ = moves.send(step.moved);
-    let _ = conversation.send(step.snapshot);
-}
-
-pub(crate) struct WatchSinks {
-    pub(crate) agents_tx: watch::Sender<Option<Vec<view::AgentView>>>,
-    pub(crate) models_tx: watch::Sender<Option<Vec<view::ModelView>>>,
-    pub(crate) commands_tx: watch::Sender<Vec<view::SlashCommand>>,
-    pub(crate) errors_tx: watch::Sender<Option<ClientError>>,
-    pub(crate) conversation_tx: watch::Sender<Option<ConversationSnapshot>>,
-    pub(crate) moves_tx: mpsc::UnboundedSender<ConversationMove>,
-}
-
-pub(crate) fn spawn_watch_loop(watch_bus: Bus, sinks: WatchSinks) -> AbortGuard {
-    let WatchSinks {
-        agents_tx,
-        models_tx,
-        commands_tx,
-        errors_tx,
-        conversation_tx: watch_conversation,
-        moves_tx: watch_moves,
-    } = sinks;
-    let abort = wasm_executor()
-        .spawn(async move {
-            let Ok(mut stream) = bindings::watch(&watch_bus).await else {
-                return;
-            };
-            while let Some(item) = stream.next().await {
-                let event = match item {
-                    Ok(event) => event,
-                    Err(err) => {
-                        let _ = errors_tx.send(Some(err));
-                        break;
-                    }
-                };
-                match event {
-                    view::WatchEvent::Agents(list) => {
-                        let _ = agents_tx.send(Some(list));
-                    }
-                    view::WatchEvent::Models(list) => {
-                        let _ = models_tx.send(Some(list));
-                    }
-                    view::WatchEvent::Errors(err) => {
-                        let _ = errors_tx.send(err);
-                    }
-                    view::WatchEvent::Commands(list) => {
-                        let _ = commands_tx.send(list);
-                    }
-                    view::WatchEvent::Conversation(step) => {
-                        tell(&watch_moves, &watch_conversation, step);
-                    }
-                }
-            }
-        })
-        .abort_handle();
-    AbortGuard(abort)
-}
-
 #[derive(Clone)]
 pub struct Client {
     pub(crate) inner: Arc<ClientInner>,
@@ -249,128 +126,77 @@ impl Client {
         let (paths, raw_url, credential, takeover, endpoint) = mode.parts();
         let override_dir = std::env::var_os("RIDE_BUNDLE_DIR").map(PathBuf::from);
         let override_mode = override_dir.is_some();
-        let (orchestrator, url, ready, initial_sync) = if let Some(dir) = override_dir.as_deref() {
-            let orchestrator = block_on_here(boot_client_orchestrator(
+        let orchestrator = if let Some(dir) = override_dir.as_deref() {
+            block_on_here(boot_client_orchestrator(
                 &paths,
                 credential.clone(),
                 takeover,
                 Some(endpoint.to_string()),
                 Some(dir),
             ))
-            .expect("client orchestrator boots");
-            let bus = orchestrator.bus();
-            let count = bus.mounted_modules().len();
-            match block_on_here(bindings::init(&bus, raw_url.clone())) {
-                Ok(resolved) => (
-                    orchestrator,
-                    resolved,
-                    true,
-                    BundleSyncState::Ready {
-                        has_engine: true,
-                        module_count: count,
-                    },
-                ),
-                Err(_) => (
-                    orchestrator,
-                    raw_url,
-                    false,
-                    BundleSyncState::Ready {
-                        has_engine: false,
-                        module_count: count,
-                    },
-                ),
-            }
+            .expect("client orchestrator boots")
         } else {
-            let orchestrator = block_on_here(boot_thin_client_orchestrator(
+            block_on_here(boot_thin_client_orchestrator(
                 &paths,
                 credential.clone(),
                 takeover,
                 Some(endpoint.to_string()),
             ))
-            .expect("client orchestrator boots");
-            (orchestrator, raw_url, false, BundleSyncState::Connecting)
+            .expect("client orchestrator boots")
         };
-        let initial_ui_modules = override_dir
-            .as_deref()
-            .map(sync::ui_modules_from_override_dir)
-            .unwrap_or_default();
         let bus = orchestrator.bus();
-        let (engine_ready, _) = watch::channel(ready);
+        let (initial_clients, initial_uis, initial_conn, initial_sync) =
+            if let Some(dir) = override_dir.as_deref() {
+                let (clients, uis) = sync::modules_from_override_dir(dir, &paths, &bus);
+                let client_count = clients.len();
+                let ui_count = uis.len();
+                let module_count = bus.mounted_modules().len().max(client_count);
+                (
+                    clients,
+                    uis,
+                    ConnectionState::Connected {
+                        module_count,
+                        client_module_count: client_count,
+                        ui_module_count: ui_count,
+                    },
+                    BundleSyncState::Ready {
+                        module_count,
+                        client_module_count: client_count,
+                        ui_module_count: ui_count,
+                    },
+                )
+            } else {
+                (
+                    Vec::new(),
+                    Vec::new(),
+                    ConnectionState::Connecting,
+                    BundleSyncState::Connecting,
+                )
+            };
+        let (connection_state, _) = watch::channel(initial_conn);
         let (sync_state, _) = watch::channel(initial_sync);
-        let (ui_modules_tx, ui_modules) = watch::channel(initial_ui_modules);
-        let (agents_tx, agents) = watch::channel(None);
-        let (models_tx, models) = watch::channel(None);
-        let (commands_tx, commands) = watch::channel(Vec::new());
-        let (errors_tx, errors) = watch::channel(None);
-        let (conversation_tx, conversation) = watch::channel(None);
-        let (moves_tx, moves_rx) = mpsc::unbounded_channel();
-        let (selection_tx, selection_rx) = watch::channel(None);
-        let guard = ready.then(|| {
-            spawn_watch_loop(
-                bus.clone(),
-                WatchSinks {
-                    agents_tx: agents_tx.clone(),
-                    models_tx: models_tx.clone(),
-                    commands_tx: commands_tx.clone(),
-                    errors_tx: errors_tx.clone(),
-                    conversation_tx: conversation_tx.clone(),
-                    moves_tx: moves_tx.clone(),
-                },
-            )
-        });
-        let sandbox_dir = orchestrator
-            .bundle_sandbox_for("ride-std-client")
-            .unwrap_or_else(|| paths.module_sandbox("ride-std", "ride-std-client"));
-        let inner = Arc::new(ClientInner {
-            url,
-            paths,
-            credential,
-            override_mode,
-            orchestrator,
-            bus,
-            sandbox_dir,
-            engine_ready,
-            sync_state,
-            ui_modules,
-            ui_modules_tx,
-            sync_lock: Arc::new(tokio::sync::Mutex::new(())),
-            mounted_hashes: Arc::new(Mutex::new(HashMap::new())),
-            agents,
-            models,
-            commands,
-            errors,
-            conversation,
-            agents_tx,
-            models_tx,
-            commands_tx,
-            errors_tx,
-            conversation_tx,
-            moves_tx,
-            selection: selection_tx,
-            moves: Mutex::new(Some(moves_rx)),
-            watch_abort: Mutex::new(guard),
-            sync_abort: Mutex::new(None),
-        });
-        let weak = Arc::downgrade(&inner);
-        if !override_mode {
-            let sync_guard = sync::spawn_sync_loop(weak.clone());
-            *inner.sync_abort.lock().unwrap_or_else(|e| e.into_inner()) = Some(sync_guard);
-        }
-        let mut selection = selection_rx;
-        drop(wasm_executor().spawn(async move {
-            while selection.changed().await.is_ok() {
-                let Some(target) = selection.borrow_and_update().clone() else {
-                    continue;
-                };
-                let Some(inner) = weak.upgrade() else { return };
-                let bus = inner.bus.clone();
-                let result = match target {
-                    Some(id) => bindings::select(&bus, id).await,
-                    None => bindings::unselect(&bus).await,
-                };
-                let _ = result;
+        let (client_modules_tx, client_modules) = watch::channel(initial_clients);
+        let (ui_modules_tx, ui_modules) = watch::channel(initial_uis);
+        let inner = Arc::new_cyclic(|weak| {
+            let sync_abort = (!override_mode).then(|| sync::spawn_sync_loop(weak.clone()));
+            ClientInner {
+                url: raw_url,
+                paths,
+                credential,
+                override_mode,
+                orchestrator,
+                bus,
+                runtime: ClientModuleRuntime::new(),
+                connection_state,
+                sync_state,
+                client_modules,
+                client_modules_tx,
+                ui_modules,
+                ui_modules_tx,
+                sync_lock: Arc::new(tokio::sync::Mutex::new(())),
+                _sync_abort: sync_abort,
             }
-        }));
+        });
         Self { inner }
     }
 
@@ -404,19 +230,27 @@ impl Client {
         &self.inner.url
     }
 
-    pub fn engine_ready(&self) -> bool {
-        *self.inner.engine_ready.borrow()
+    pub fn is_override_mode(&self) -> bool {
+        self.inner.override_mode
     }
 
-    pub fn engine_ready_stream(&self) -> watch::Receiver<bool> {
-        self.inner.engine_ready.subscribe()
+    pub fn connection_state(&self) -> watch::Receiver<ConnectionState> {
+        self.inner.connection_state.subscribe()
     }
 
-    pub(crate) fn orchestrator(&self) -> &Orchestrator {
+    pub fn current_connection_state(&self) -> ConnectionState {
+        self.inner.connection_state.borrow().clone()
+    }
+
+    pub fn connection_ready(&self) -> bool {
+        self.inner.connection_state.borrow().is_ready()
+    }
+
+    pub fn orchestrator(&self) -> &Orchestrator {
         &self.inner.orchestrator
     }
 
-    pub(crate) fn bus(&self) -> &Bus {
+    pub fn bus(&self) -> &Bus {
         &self.inner.bus
     }
 
@@ -424,39 +258,15 @@ impl Client {
         &self.inner.paths
     }
 
-    fn sandbox_dir(&self) -> &Path {
-        &self.inner.sandbox_dir
+    pub fn runtime(&self) -> &ClientModuleRuntime {
+        &self.inner.runtime
     }
 
-    pub fn agent_list(&self) -> watch::Receiver<Option<Vec<view::AgentView>>> {
-        self.inner.agents.clone()
-    }
-
-    pub fn models(&self) -> watch::Receiver<Option<Vec<view::ModelView>>> {
-        self.inner.models.clone()
-    }
-
-    pub fn commands(&self) -> watch::Receiver<Vec<view::SlashCommand>> {
-        self.inner.commands.clone()
-    }
-
-    pub fn errors(&self) -> watch::Receiver<Option<ClientError>> {
-        self.inner.errors.clone()
-    }
-
-    /// The selected conversation as the engine last described it, when one
-    /// is selected: what the agent is doing, the inbox, and how long the
-    /// listing is.
-    pub fn conversation(&self) -> watch::Receiver<Option<ConversationSnapshot>> {
-        self.inner.conversation.clone()
-    }
-
-    pub fn take_moves(&self) -> Option<mpsc::UnboundedReceiver<ConversationMove>> {
+    /// Returns the isolated host sandbox directory for `(bundle, module)`.
+    pub fn module_sandbox_for(&self, bundle: &str, module: &str) -> PathBuf {
         self.inner
-            .moves
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
+            .runtime
+            .sandbox_for(self.bus(), self.paths(), bundle, module)
     }
 
     pub fn reconnect(&self) {
@@ -466,270 +276,7 @@ impl Client {
     }
 
     pub async fn flush(&self) {
-        let _ = self
-            .bus()
-            .deliver(
-                "ride-std::persist::client",
-                "local",
-                "\"Flush\"".to_string(),
-            )
-            .await;
-        if let Some(orch) = Daemon::embedded_orchestrator() {
-            let _ = orch
-                .bus()
-                .deliver(
-                    "ride-std::persist::server",
-                    "local",
-                    "\"Flush\"".to_string(),
-                )
-                .await;
-        }
-    }
-
-    pub fn select(&self, id: &str) {
-        let _ = block_on_here(bindings::select(self.bus(), id.to_string()));
-    }
-
-    pub fn unselect(&self) {
-        let _ = block_on_here(bindings::unselect(self.bus()));
-    }
-
-    pub fn spawn_select(&self, id: &str) {
-        self.inner
-            .selection
-            .send_replace(Some(Some(id.to_string())));
-    }
-
-    pub fn spawn_unselect(&self) {
-        self.inner.selection.send_replace(Some(None));
-    }
-
-    /// One row of `agent_id`'s conversation by place, read from the engine as
-    /// asked: what it answers is what a screen draws, and nothing here keeps it.
-    pub fn prompt_at(&self, agent_id: &str, index: usize) -> Option<view::PromptView> {
-        block_on_here(bindings::prompt_at(
-            self.bus(),
-            agent_id.to_string(),
-            index as u64,
-        ))
-        .ok()
-        .flatten()
-    }
-
-    pub fn watch_row(&self, agent_id: &str, index: usize) -> BoxStream<'static, ()> {
-        let bus = self.bus().clone();
-        let id = agent_id.to_string();
-        Box::pin(async_stream::stream! {
-            let Ok(mut stream) = bindings::watch_row(&bus, id, index as u64).await else { return };
-            while let Some(()) = stream.next().await {
-                yield ();
-            }
-        })
-    }
-
-    pub async fn start_agent(
-        &self,
-        name: &str,
-        model: Option<&str>,
-        effort: Option<&str>,
-        text: &str,
-        media: &[PathBuf],
-    ) -> Result<view::AgentView, ClientError> {
-        let draft = view::MessageDraft {
-            text: text.to_string(),
-            media: stage_local_media(media)?,
-            display_text: text.to_string(),
-        };
-        bindings::start_agent(
-            self.bus(),
-            view::StartAgentRequest {
-                name: name.to_string(),
-                model: model.map(str::to_string),
-                effort: effort.map(str::to_string),
-                draft,
-            },
-        )
-        .await
-    }
-
-    pub async fn create_agent(
-        &self,
-        name: &str,
-        model: Option<&str>,
-        effort: Option<&str>,
-    ) -> Result<view::AgentView, ClientError> {
-        bindings::create_agent(
-            self.bus(),
-            view::CreateAgentRequest {
-                name: name.to_string(),
-                model: model.map(str::to_string),
-                effort: effort.map(str::to_string),
-            },
-        )
-        .await
-    }
-
-    pub async fn get_agent(&self, id: &str) -> Result<view::AgentView, ClientError> {
-        bindings::get_agent(self.bus(), id.to_string()).await
-    }
-
-    pub async fn delete_agent(&self, id: &str) -> Result<Vec<String>, ClientError> {
-        bindings::delete_agent(self.bus(), id.to_string()).await
-    }
-
-    pub async fn ext_http(
-        &self,
-        module: &str,
-        method: &str,
-        path: &str,
-        query: Vec<(String, String)>,
-        body: Vec<u8>,
-    ) -> Result<view::ExtHttpReply, ClientError> {
-        bindings::ext_http(
-            self.bus(),
-            view::ExtHttpCall {
-                module: module.to_string(),
-                method: method.to_string(),
-                path: path.to_string(),
-                query,
-                body,
-            },
-        )
-        .await
-    }
-
-    pub async fn agent_self(&self, id: &str) -> Result<String, ClientError> {
-        let reply = self
-            .ext_http(
-                "persona",
-                "GET",
-                &format!("/agents/{id}/self"),
-                Vec::new(),
-                Vec::new(),
-            )
-            .await?;
-        if !(200..300).contains(&reply.status) {
-            return Err(ClientError::Api(view::ApiError {
-                status: reply.status,
-                message: String::from_utf8_lossy(&reply.body).into_owned(),
-            }));
-        }
-        String::from_utf8(reply.body).map_err(|err| {
-            ClientError::Other(view::ExternalError {
-                code: "internal".into(),
-                message: err.to_string(),
-                status: None,
-                detail: None,
-            })
-        })
-    }
-
-    pub async fn send_chat(
-        &self,
-        agent_id: &str,
-        text: &str,
-        media: &[PathBuf],
-    ) -> Result<(), ClientError> {
-        let draft = view::MessageDraft {
-            text: text.to_string(),
-            media: stage_local_media(media)?,
-            display_text: text.to_string(),
-        };
-        let snapshot = bindings::send_chat(self.bus(), agent_id.to_string(), draft).await?;
-        self.landed(snapshot);
-        Ok(())
-    }
-
-    /// Takes the conversation the engine answered with as the one a screen
-    /// reads, without waiting for the stream to carry the same news.
-    fn landed(&self, snapshot: Option<ConversationSnapshot>) {
-        tell(
-            &self.inner.moves_tx,
-            &self.inner.conversation_tx,
-            view::ConversationStep {
-                snapshot,
-                moved: ConversationMove::Live,
-            },
-        );
-    }
-
-    pub async fn run_slash(&self, agent_id: &str, line: &str) -> Result<(), ClientError> {
-        bindings::run_slash(self.bus(), agent_id.to_string(), line.to_string()).await
-    }
-
-    pub async fn interrupt(&self, agent_id: &str) -> Result<(), ClientError> {
-        bindings::interrupt(self.bus(), agent_id.to_string()).await
-    }
-
-    pub async fn compact(&self, agent_id: &str) -> Result<(), ClientError> {
-        bindings::compact(self.bus(), agent_id.to_string()).await
-    }
-
-    pub async fn withdraw(
-        &self,
-        agent_id: &str,
-    ) -> Result<Option<view::MessageDraft>, ClientError> {
-        bindings::withdraw(self.bus(), agent_id.to_string()).await
-    }
-
-    pub async fn set_model(&self, agent_id: &str, model: &str) -> Result<(), ClientError> {
-        bindings::set_model(
-            self.bus(),
-            view::ModelAssignment {
-                agent_id: agent_id.to_string(),
-                model: model.to_string(),
-            },
-        )
-        .await
-    }
-
-    pub async fn set_effort(
-        &self,
-        agent_id: &str,
-        effort: Option<&str>,
-    ) -> Result<(), ClientError> {
-        bindings::set_effort(
-            self.bus(),
-            view::EffortAssignment {
-                agent_id: agent_id.to_string(),
-                effort: effort.map(str::to_string),
-            },
-        )
-        .await
-    }
-
-    pub async fn get_config(&self) -> Result<String, ClientError> {
-        bindings::get_config(self.bus()).await
-    }
-
-    pub async fn save_config(&self, patch_json: &str) -> Result<Vec<view::ModelView>, ClientError> {
-        bindings::save_config(self.bus(), patch_json.to_string()).await
-    }
-
-    pub async fn export_settings(&self) -> Result<String, ClientError> {
-        bindings::export_settings(self.bus()).await
-    }
-
-    pub async fn import_settings(
-        &self,
-        raw_json: &str,
-    ) -> Result<Vec<view::ModelView>, ClientError> {
-        bindings::import_settings(self.bus(), raw_json.to_string()).await
-    }
-
-    pub async fn reload_config(&self) -> Result<view::ReloadOutcome, ClientError> {
-        bindings::reload_config(self.bus()).await
-    }
-
-    pub async fn export_agent(&self, id: &str) -> Result<Vec<u8>, ClientError> {
-        bindings::export_bundle(self.bus(), id.to_string()).await
-    }
-
-    pub async fn import_bundle(&self, bytes: Vec<u8>) -> Result<String, ClientError> {
-        Ok(
-            serde_json::to_string(&bindings::import_bundle(self.bus(), bytes).await?)
-                .unwrap_or_default(),
-        )
+        self.inner.runtime.flush(self.bus()).await;
     }
 
     pub(crate) fn bundle_channel(&self) -> BundleChannel {
@@ -738,34 +285,90 @@ impl Client {
             .expect("a client orchestrator carries the bundle channel")
     }
 
+    pub fn module_dispatch_channel(&self) -> ModuleDispatchChannel {
+        self.orchestrator()
+            .module_dispatch_channel()
+            .expect("a client orchestrator carries the module dispatch channel")
+    }
+
+    /// Dispatches a capability-checked scoped HTTP call from `caller` to `target`.
+    pub async fn ext_http(
+        &self,
+        caller: &ModuleAddress,
+        target: &ModuleAddress,
+        request: ScopedHttpRequest,
+    ) -> Result<ScopedHttpReply, KernelError> {
+        authorize_module_call(
+            caller,
+            target,
+            "ext_http",
+            &self.current_ui_modules(),
+            &self.current_client_modules(),
+        )?;
+        self.module_dispatch_channel()
+            .ext_http(caller, target, request)
+            .await
+    }
+
+    /// Dispatches a capability-checked scoped RPC call from `caller` to `target`.
+    pub async fn module_rpc(
+        &self,
+        caller: &ModuleAddress,
+        target: &ModuleAddress,
+        channel: &str,
+        request: Value,
+    ) -> Result<Value, KernelError> {
+        authorize_module_call(
+            caller,
+            target,
+            "module_rpc",
+            &self.current_ui_modules(),
+            &self.current_client_modules(),
+        )?;
+        self.module_dispatch_channel()
+            .module_rpc(caller, target, channel, request)
+            .await
+    }
+
+    /// Opens a capability-checked scoped event stream subscription from `caller`
+    /// to `target`.
+    pub async fn subscribe_module_stream(
+        &self,
+        caller: &ModuleAddress,
+        target: &ModuleAddress,
+        channel: &str,
+        filter: Option<Value>,
+    ) -> Result<ModuleStreamSubscription, KernelError> {
+        authorize_module_call(
+            caller,
+            target,
+            "module_stream",
+            &self.current_ui_modules(),
+            &self.current_client_modules(),
+        )?;
+        self.module_dispatch_channel()
+            .subscribe_module_stream(caller, target, channel, filter)
+            .await
+    }
+
     pub fn bundles_stream(&self) -> watch::Receiver<Option<Vec<BundleView>>> {
         self.bundle_channel().watch()
     }
 
-    pub async fn version(&self) -> Result<Value, ClientError> {
-        self.bundle_channel()
-            .version()
-            .await
-            .map_err(ClientError::from)
+    pub async fn version(&self) -> Result<Value, KernelError> {
+        self.bundle_channel().version().await
     }
 
-    pub async fn bundles(&self) -> Result<Vec<BundleView>, ClientError> {
-        self.bundle_channel()
-            .list()
-            .await
-            .map_err(ClientError::from)
+    pub async fn bundles(&self) -> Result<Vec<BundleView>, KernelError> {
+        self.bundle_channel().list().await
     }
 
     pub async fn bundles_install(
         &self,
         zip: Vec<u8>,
         approve: &[String],
-    ) -> Result<BundleReport, ClientError> {
-        let report = self
-            .bundle_channel()
-            .install(zip, approve)
-            .await
-            .map_err(ClientError::from)?;
+    ) -> Result<BundleReport, KernelError> {
+        let report = self.bundle_channel().install(zip, approve).await?;
         if !self.inner.override_mode && report.enabled {
             let _ = self.sync_bundles().await;
         }
@@ -776,12 +379,8 @@ impl Client {
         &self,
         spec: &str,
         approve: &[String],
-    ) -> Result<BundleReport, ClientError> {
-        let report = self
-            .bundle_channel()
-            .install_url(spec, approve)
-            .await
-            .map_err(ClientError::from)?;
+    ) -> Result<BundleReport, KernelError> {
+        let report = self.bundle_channel().install_url(spec, approve).await?;
         if !self.inner.override_mode && report.enabled {
             let _ = self.sync_bundles().await;
         }
@@ -792,12 +391,8 @@ impl Client {
         &self,
         name: &str,
         approve: &[String],
-    ) -> Result<BundleReport, ClientError> {
-        let report = self
-            .bundle_channel()
-            .upgrade(name, approve)
-            .await
-            .map_err(ClientError::from)?;
+    ) -> Result<BundleReport, KernelError> {
+        let report = self.bundle_channel().upgrade(name, approve).await?;
         if !self.inner.override_mode && report.enabled {
             let _ = self.sync_bundles().await;
         }
@@ -809,162 +404,98 @@ impl Client {
         name: &str,
         enabled: bool,
         approve: &[String],
-    ) -> Result<BundleReport, ClientError> {
+    ) -> Result<BundleReport, KernelError> {
         let report = self
             .bundle_channel()
             .set_enabled(name, enabled, approve)
-            .await
-            .map_err(ClientError::from)?;
+            .await?;
         if !self.inner.override_mode {
             let _ = self.sync_bundles().await;
         }
         Ok(report)
     }
 
-    pub async fn bundles_remove(&self, name: &str, purge: bool) -> Result<Value, ClientError> {
-        let value = self
-            .bundle_channel()
-            .remove(name, purge)
-            .await
-            .map_err(ClientError::from)?;
+    pub async fn bundles_remove(&self, name: &str, purge: bool) -> Result<Value, KernelError> {
+        let value = self.bundle_channel().remove(name, purge).await?;
         if !self.inner.override_mode {
             let _ = self.sync_bundles().await;
         }
         Ok(value)
     }
 
-    /// Whether `path` is a media path a screen may draw, by the engine's
-    /// rule. A screen that cannot ask draws nothing, so a failed call is
-    /// `false`.
-    pub fn media_ok(&self, path: &str) -> bool {
-        block_on_here(bindings::media_ok(self.bus(), path.to_string())).unwrap_or(false)
+    pub async fn probe(url: &str, token: Option<&str>) -> Result<(), KernelError> {
+        ride_kernel::http_client::probe(url, token).await
     }
 
-    pub fn media_size(&self, scope: &str, path: &str) -> Option<(u32, u32)> {
-        block_on_here(bindings::media_size(
-            self.bus(),
-            scope.to_string(),
-            path.to_string(),
-        ))
-        .ok()
-        .flatten()
+    pub async fn login(url: &str, secret: &str) -> Result<String, KernelError> {
+        ride_kernel::http_client::login(url, secret).await
     }
 
-    pub async fn media_path(&self, scope: &str, path: &str) -> Result<PathBuf, ClientError> {
-        let resolved =
-            bindings::media_path(self.bus(), scope.to_string(), path.to_string()).await?;
-        let path = PathBuf::from(resolved);
-        Ok(match path.strip_prefix("/bundle") {
-            Ok(rel) if rel.as_os_str().is_empty() => self.sandbox_dir().to_path_buf(),
-            Ok(rel) => self.sandbox_dir().join(rel),
-            Err(_) => path,
-        })
-    }
-
-    pub async fn upload_media_bytes(
-        &self,
-        scope: &str,
-        bytes: Vec<u8>,
-    ) -> Result<String, ClientError> {
-        bindings::upload_media_bytes(
-            self.bus(),
-            view::MediaUploadBytes {
-                scope: scope.to_string(),
-                media_type: String::new(),
-            },
-            bytes,
-        )
-        .await
-    }
-
-    fn default_meta() -> &'static view::ClientMeta {
-        static META: OnceLock<view::ClientMeta> = OnceLock::new();
-        META.get_or_init(|| view::ClientMeta {
-            efforts: Vec::new(),
-            api_types: Vec::new(),
-            default_api_type: String::new(),
-        })
-    }
-
-    pub fn meta(&self) -> view::ClientMeta {
-        block_on_here(bindings::meta(self.bus())).unwrap_or_else(|_| Self::default_meta().clone())
-    }
-
-    pub fn config_issues(&self, raw: &str) -> Result<String, ClientError> {
-        Ok(
-            serde_json::to_string(&block_on_here(bindings::config_issues(
-                self.bus(),
-                raw.to_string(),
-            ))?)
-            .unwrap_or_default(),
-        )
-    }
-
-    pub fn resolve_slash(
-        &self,
-        line: &str,
-        selected: usize,
-    ) -> Option<(String, view::SlashAnswer)> {
-        let answer = block_on_here(bindings::resolve_slash(
-            self.bus(),
-            line.to_string(),
-            selected as u32,
-        ))
-        .ok()
-        .flatten()?;
-        let kind = match answer.action {
-            view::CommandAction::Help => "help",
-            view::CommandAction::Reload => "reload",
-            view::CommandAction::Exit => "exit",
-            view::CommandAction::Bundles => "bundle",
-            view::CommandAction::NewAgent => "new",
-            view::CommandAction::Models => "models",
-            view::CommandAction::Agent => "daemon",
-        };
-        let raw =
-            json!({ "name": answer.name, "args": answer.args, "line": answer.line, "kind": kind })
-                .to_string();
-        Some((raw, answer))
-    }
-
-    pub async fn probe(url: &str, token: Option<&str>) -> Result<(), ClientError> {
-        ride_kernel::http_client::probe(url, token)
-            .await
-            .map_err(ClientError::from)
-    }
-
-    pub async fn login(url: &str, secret: &str) -> Result<String, ClientError> {
-        ride_kernel::http_client::login(url, secret)
-            .await
-            .map_err(ClientError::from)
-    }
-
-    pub fn token_new(home: &Path) -> Result<(), ClientError> {
+    pub fn token_new(home: &Path) -> Result<(), KernelError> {
         ride_kernel::auth::TokenIssuer::new(&RidePaths::new(home).jwt_key())
             .map(drop)
-            .map_err(|e| ClientError::Unauthorized(e.to_string()))
+            .map_err(|e| KernelError::Unauthorized(e.to_string()))
     }
 
-    pub fn token_issue(home: &Path, ttl: u64) -> Result<String, ClientError> {
+    pub fn token_issue(home: &Path, ttl: u64) -> Result<String, KernelError> {
         ride_kernel::auth::TokenIssuer::load(&RidePaths::new(home).jwt_key())
             .and_then(|i| i.issue_access(std::time::Duration::from_secs(ttl)))
-            .map_err(|e| ClientError::Unauthorized(e.to_string()))
+            .map_err(|e| KernelError::Unauthorized(e.to_string()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ride_kernel::wasm::wasm_executor;
+    use std::io::Write;
+
+    fn hello_fixture_wasm() -> Vec<u8> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../ride-kernel/tests/fixtures/hello-bundle");
+        let artifact = dir.join("target/wasm32-wasip2/release/hello_bundle.wasm");
+        let sources = [
+            dir.join("src/lib.rs"),
+            dir.join("wit/kernel.wit"),
+            dir.join("Cargo.toml"),
+        ];
+        let stale = match std::fs::metadata(&artifact) {
+            Ok(meta) => {
+                let built = meta.modified().expect("artifact mtime");
+                sources.iter().any(|source| {
+                    std::fs::metadata(source)
+                        .and_then(|meta| meta.modified())
+                        .is_ok_and(|edited| edited > built)
+                })
+            }
+            Err(_) => true,
+        };
+        if stale {
+            let output = std::process::Command::new(env!("CARGO"))
+                .current_dir(&dir)
+                .env("CARGO_TARGET_DIR", dir.join("target"))
+                .args(["build", "--release", "--target", "wasm32-wasip2"])
+                .output()
+                .expect("cargo runs for hello-bundle fixture");
+            assert!(
+                output.status.success(),
+                "hello-bundle fixture failed to build:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        std::fs::read(&artifact).expect("hello-bundle wasm reads")
+    }
 
     #[test]
-    fn client_boots_without_panic_when_home_has_no_engine() {
+    fn client_boots_without_panic_when_home_has_no_bundles() {
         let _rt = wasm_executor().enter();
         let dir = std::env::temp_dir().join(format!("ride-client-empty-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp home");
         let client = Client::with_files(RidePaths::new(&dir), "http://127.0.0.1:1");
         if std::env::var_os("RIDE_BUNDLE_DIR").is_none() {
-            assert!(!client.engine_ready());
+            assert!(!client.connection_ready());
+            assert!(client.current_client_modules().is_empty());
         }
         drop(client);
         let _ = std::fs::remove_dir_all(&dir);
@@ -995,7 +526,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn thin_client_syncs_empty_daemon_without_blocking() {
+    async fn thin_client_syncs_empty_daemon_to_connected_state() {
         if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
             return;
         }
@@ -1015,17 +546,25 @@ mod tests {
             RidePaths::new(&dir),
             format!("http://127.0.0.1:{}", hosted.port),
         );
-        let ready = client
+        let state = client
             .sync_bundles()
             .await
             .expect("sync against empty daemon");
-        assert!(!ready);
-        assert!(!client.engine_ready());
         assert_eq!(
-            *client.sync_state().borrow(),
+            state,
             BundleSyncState::Ready {
-                has_engine: false,
                 module_count: 0,
+                client_module_count: 0,
+                ui_module_count: 0,
+            }
+        );
+        assert!(client.connection_ready());
+        assert_eq!(
+            client.current_connection_state(),
+            ConnectionState::Connected {
+                module_count: 0,
+                client_module_count: 0,
+                ui_module_count: 0,
             }
         );
         drop(client);
@@ -1076,82 +615,17 @@ mod tests {
             message.contains("401"),
             "expected HTTP 401 in sync error, got `{message}`"
         );
+        assert!(matches!(
+            client.current_connection_state(),
+            ConnectionState::Error { .. }
+        ));
         drop(client);
         drop(hosted);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn thin_client_pulls_and_mounts_release_bundle_from_daemon() {
-        if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
-            return;
-        }
-        let release_dir =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip2/release");
-        if !release_dir.join("bundle.json").is_file()
-            || !release_dir.join("ride_std_client.wasm").is_file()
-        {
-            return;
-        }
-        let stamp = format!(
-            "{}-{}",
-            std::process::id(),
-            ride_kernel::bundle::sha256_hex(b"pull-release")
-        );
-        let daemon_home = std::env::temp_dir().join(format!("ride-daemon-pull-{stamp}"));
-        let client_home = std::env::temp_dir().join(format!("ride-client-pull-{stamp}"));
-        let _ = std::fs::remove_dir_all(&daemon_home);
-        let _ = std::fs::remove_dir_all(&client_home);
-        std::fs::create_dir_all(&daemon_home).expect("daemon home");
-        std::fs::create_dir_all(&client_home).expect("client home");
-        let daemon_paths = RidePaths::new(&daemon_home);
-        let client_paths = RidePaths::new(&client_home);
-        ride_kernel::bundle::seed_bundle_from_dir(&daemon_paths, &release_dir)
-            .expect("seed daemon bundle");
-
-        let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
-        let hosted = ride_kernel::host::serve_wasm_daemon(
-            None,
-            Some(&cfg),
-            std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
-        )
-        .await
-        .expect("daemon starts");
-        std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
-
-        let client = Client::with_files(client_paths, format!("http://127.0.0.1:{}", hosted.port));
-        let ready = client.sync_bundles().await.expect("pull sync succeeds");
-        assert!(ready, "thin client must mark engine ready after pull sync");
-        assert!(client.engine_ready());
-        let meta = client.meta();
-        assert!(!meta.default_api_type.is_empty());
-        assert!(!meta.efforts.is_empty());
-
-        if release_dir.join("ui/persona/entry.js").is_file() {
-            let ui_mods = client.current_ui_modules();
-            let persona = ui_mods
-                .iter()
-                .find(|m| m.module == "ride-std-persona")
-                .expect("ride-std-persona UI module synced from ride-std bundle");
-            let cache_dir = persona
-                .cache_dir
-                .as_ref()
-                .expect("persona UI unpacked to client cache");
-            assert!(cache_dir.join("entry.js").is_file());
-        }
-
-        client.flush().await;
-        client.reconnect();
-
-        drop(client);
-        drop(hosted);
-        let _ = std::fs::remove_dir_all(&daemon_home);
-        let _ = std::fs::remove_dir_all(&client_home);
-    }
-
     #[test]
     fn write_cached_ui_verifies_sha_unpacks_and_blocks_traversal() {
-        use std::io::Write;
         let tmp = std::env::temp_dir().join(format!("ride-ui-cache-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
@@ -1178,28 +652,92 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn thin_client_syncs_ui_blob_from_daemon_into_client_cache() {
-        if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
-            return;
+    struct SeededTestEnv {
+        daemon_home: PathBuf,
+        client_home: PathBuf,
+        seed_src: PathBuf,
+        client_paths: RidePaths,
+        hosted: ride_kernel::host::HostedWasmServer,
+    }
+
+    impl Drop for SeededTestEnv {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.daemon_home);
+            let _ = std::fs::remove_dir_all(&self.client_home);
+            let _ = std::fs::remove_dir_all(&self.seed_src);
         }
+    }
+
+    async fn seed_and_serve_bundle(
+        prefix: &str,
+        bundle_json: serde_json::Value,
+        files: &[(&str, &[u8])],
+        sandboxes: &[(&str, &str, &str, &[u8])],
+    ) -> SeededTestEnv {
         let stamp = format!(
             "{}-{}",
             std::process::id(),
-            ride_kernel::bundle::sha256_hex(b"pull-ui-blob")
+            ride_kernel::bundle::sha256_hex(prefix.as_bytes())
         );
-        let daemon_home = std::env::temp_dir().join(format!("ride-daemon-ui-{stamp}"));
-        let client_home = std::env::temp_dir().join(format!("ride-client-ui-{stamp}"));
-        let seed_src = std::env::temp_dir().join(format!("ride-seed-ui-{stamp}"));
+        let daemon_home = std::env::temp_dir().join(format!("ride-daemon-{prefix}-{stamp}"));
+        let client_home = std::env::temp_dir().join(format!("ride-client-{prefix}-{stamp}"));
+        let seed_src = std::env::temp_dir().join(format!("ride-seed-{prefix}-{stamp}"));
         let _ = std::fs::remove_dir_all(&daemon_home);
         let _ = std::fs::remove_dir_all(&client_home);
         let _ = std::fs::remove_dir_all(&seed_src);
         std::fs::create_dir_all(&daemon_home).unwrap();
         std::fs::create_dir_all(&client_home).unwrap();
-        std::fs::create_dir_all(seed_src.join("ui")).unwrap();
+        std::fs::create_dir_all(&seed_src).unwrap();
 
-        std::fs::write(
-            seed_src.join("bundle.json"),
+        std::fs::write(seed_src.join("bundle.json"), bundle_json.to_string()).unwrap();
+        for (rel, content) in files {
+            let dst = seed_src.join(rel);
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(dst, content).unwrap();
+        }
+
+        let daemon_paths = RidePaths::new(&daemon_home);
+        let client_paths = RidePaths::new(&client_home);
+        ride_kernel::bundle::seed_bundle_from_dir(&daemon_paths, &seed_src).expect("seed bundle");
+
+        for (target, bundle, module, content) in sandboxes {
+            let root = if *target == "client" {
+                &client_paths
+            } else {
+                &daemon_paths
+            };
+            let sandbox = root.module_sandbox(bundle, module);
+            std::fs::create_dir_all(&sandbox).unwrap();
+            std::fs::write(sandbox.join("identity"), content).unwrap();
+        }
+
+        let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
+        let hosted = ride_kernel::host::serve_wasm_daemon(
+            None,
+            Some(&cfg),
+            std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+        )
+        .await
+        .expect("daemon starts");
+        std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
+        SeededTestEnv {
+            daemon_home,
+            client_home,
+            seed_src,
+            client_paths,
+            hosted,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn thin_client_syncs_ui_blob_from_daemon_into_client_cache() {
+        if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
+            return;
+        }
+        let env = seed_and_serve_bundle(
+            "ui",
             serde_json::json!({
                 "name": "ui-only-bundle",
                 "version": "0.1.0",
@@ -1222,35 +760,25 @@ mod tests {
                         }]
                     }
                 }]
-            })
-            .to_string(),
+            }),
+            &[("ui/entry.js", b"export function mount() {}")],
+            &[],
         )
-        .unwrap();
-        std::fs::write(seed_src.join("ui/entry.js"), b"export function mount() {}").unwrap();
-
-        let daemon_paths = RidePaths::new(&daemon_home);
-        let client_paths = RidePaths::new(&client_home);
-        ride_kernel::bundle::seed_bundle_from_dir(&daemon_paths, &seed_src)
-            .expect("seed ui bundle");
-
-        let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
-        let hosted = ride_kernel::host::serve_wasm_daemon(
-            None,
-            Some(&cfg),
-            std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
-        )
-        .await
-        .expect("daemon starts");
-        std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
+        .await;
 
         let client = Client::with_files(
-            client_paths.clone(),
-            format!("http://127.0.0.1:{}", hosted.port),
+            env.client_paths.clone(),
+            format!("http://127.0.0.1:{}", env.hosted.port),
         );
-        let ready = client.sync_bundles().await.expect("sync returns ok");
-        assert!(
-            !ready,
-            "no ride-std-client mounted so engine_ready is false"
+        let sync_state = client.sync_bundles().await.expect("sync returns ok");
+        assert!(client.connection_ready());
+        assert_eq!(
+            sync_state,
+            BundleSyncState::Ready {
+                module_count: 1,
+                client_module_count: 0,
+                ui_module_count: 1,
+            }
         );
         let ui_modules = client.current_ui_modules();
         assert_eq!(ui_modules.len(), 1);
@@ -1260,13 +788,201 @@ mod tests {
             .cache_dir
             .as_ref()
             .expect("ui cached on client");
-        assert!(cache_dir.starts_with(client_paths.client_ui_cache()));
+        assert!(cache_dir.starts_with(env.client_paths.client_ui_cache()));
         assert!(cache_dir.join("entry.js").is_file());
+    }
+
+    fn custom_bundle_manifest_json() -> serde_json::Value {
+        serde_json::json!({
+            "name": "custom-notes",
+            "version": "0.1.0",
+            "protocol": "0.1.0",
+            "modules": [
+                {
+                    "name": "notes-daemon",
+                    "version": "0.1.0",
+                    "target": "kernel",
+                    "phase": "extension",
+                    "wasm": "notes_daemon.wasm",
+                    "listens": [MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL, "updates"],
+                    "emits": [MODULE_STREAM_CHANNEL, "proof"],
+                    "ui": {
+                        "trust": "sandboxed",
+                        "mode": "iframe",
+                        "assets": "ui",
+                        "entry": "ui/index.html",
+                        "capabilities": [
+                            "ext_http:notes-daemon",
+                            "module_rpc:notes-daemon",
+                            "module_stream:notes-daemon"
+                        ],
+                        "routes": [{
+                            "path": "/notes",
+                            "title": "Notes",
+                            "placement": "sidebar"
+                        }]
+                    }
+                },
+                {
+                    "name": "notes-client",
+                    "version": "0.1.0",
+                    "target": "client",
+                    "phase": "extension",
+                    "wasm": "notes_client.wasm",
+                    "listens": [MODULE_HTTP_CHANNEL, CLIENT_FLUSH_CHANNEL],
+                    "emits": ["proof"]
+                }
+            ]
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn custom_bundle_syncs_client_wasm_ui_isolates_sandbox_and_dispatches_scoped_calls() {
+        if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
+            return;
+        }
+        let wasm = hello_fixture_wasm();
+        let env = seed_and_serve_bundle(
+            "custom",
+            custom_bundle_manifest_json(),
+            &[
+                ("notes_daemon.wasm", &wasm),
+                ("notes_client.wasm", &wasm),
+                ("ui/index.html", b"<html>notes</html>"),
+            ],
+            &[
+                ("daemon", "custom-notes", "notes-daemon", b"daemon-notes-id"),
+                ("client", "custom-notes", "notes-client", b"client-notes-id"),
+            ],
+        )
+        .await;
+        let client_sandbox = env
+            .client_paths
+            .module_sandbox("custom-notes", "notes-client");
+
+        let client = Client::with_files(
+            env.client_paths.clone(),
+            format!("http://127.0.0.1:{}", env.hosted.port),
+        );
+        let sync_state = client.sync_bundles().await.expect("custom bundle syncs");
+        assert_eq!(
+            sync_state,
+            BundleSyncState::Ready {
+                module_count: 2,
+                client_module_count: 1,
+                ui_module_count: 1,
+            }
+        );
+        assert!(client.connection_ready());
+
+        // Isolated per-(bundle, module) sandbox on client.
+        assert_eq!(
+            client.module_sandbox_for("custom-notes", "notes-client"),
+            client_sandbox
+        );
+        let synced_clients = client.current_client_modules();
+        assert_eq!(synced_clients.len(), 1);
+        assert_eq!(synced_clients[0].bundle, "custom-notes");
+        assert_eq!(synced_clients[0].module, "notes-client");
+        assert_eq!(synced_clients[0].sandbox_dir, client_sandbox);
+
+        // Generic flush invokes client-side WASM inside its sandbox.
+        client.flush().await;
+        assert_eq!(
+            std::fs::read_to_string(client_sandbox.join("flushed")).unwrap(),
+            "client-notes-id"
+        );
+
+        // Scoped ext_http -> daemon module via ModuleDispatchChannel.
+        let caller = ModuleAddress::new("custom-notes", "notes-daemon");
+        let daemon_target = ModuleAddress::new("custom-notes", "notes-daemon");
+        let http_reply = client
+            .ext_http(
+                &caller,
+                &daemon_target,
+                ScopedHttpRequest {
+                    method: "GET".into(),
+                    path: "/items".into(),
+                    query: vec![("limit".into(), "10".into())],
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                },
+            )
+            .await
+            .expect("scoped ext_http succeeds on daemon module");
+        assert_eq!(http_reply.status, 200);
+        let body_json: Value = serde_json::from_slice(&http_reply.body).unwrap();
+        assert_eq!(body_json["identity"], "daemon-notes-id");
+        assert_eq!(body_json["caller_bundle"], "custom-notes");
+        assert_eq!(body_json["caller_module"], "notes-daemon");
+        assert_eq!(body_json["request"]["path"], "/items");
+
+        // Scoped ext_http -> local client WASM module runs locally inside its sandbox.
+        let client_target = ModuleAddress::new("custom-notes", "notes-client");
+        let local_reply = client
+            .ext_http(
+                &ModuleAddress::host(),
+                &client_target,
+                ScopedHttpRequest {
+                    method: "POST".into(),
+                    path: "/local".into(),
+                    query: Vec::new(),
+                    headers: Vec::new(),
+                    body: b"hi".to_vec(),
+                },
+            )
+            .await
+            .expect("scoped ext_http succeeds on client module");
+        let local_json: Value = serde_json::from_slice(&local_reply.body).unwrap();
+        assert_eq!(local_json["identity"], "client-notes-id");
+        assert_eq!(local_json["caller_bundle"], "host");
+
+        // Capability denial when UI module calls undeclared target.
+        let denied = client
+            .ext_http(
+                &caller,
+                &client_target,
+                ScopedHttpRequest {
+                    method: "GET".into(),
+                    path: "/secret".into(),
+                    query: Vec::new(),
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(denied.status(), Some(403));
+
+        // Scoped module_rpc -> daemon module.
+        let rpc_reply = client
+            .module_rpc(
+                &caller,
+                &daemon_target,
+                MODULE_RPC_CHANNEL,
+                serde_json::json!({ "ping": 42 }),
+            )
+            .await
+            .expect("scoped module_rpc succeeds");
+        assert_eq!(rpc_reply["identity"], "daemon-notes-id");
+        assert_eq!(rpc_reply["request"]["ping"], 42);
+
+        // Scoped subscribe_module_stream receives event emitted on kernel::module_stream.
+        let mut sub = client
+            .subscribe_module_stream(&caller, &daemon_target, "updates", None)
+            .await
+            .expect("subscribe_module_stream succeeds");
+        let event = tokio::time::timeout(std::time::Duration::from_secs(3), sub.recv())
+            .await
+            .expect("stream event arrives")
+            .expect("stream stays open");
+        assert_eq!(event.bundle, "custom-notes");
+        assert_eq!(event.module, "notes-daemon");
+        assert_eq!(event.channel, "updates");
+        assert_eq!(event.payload["identity"], "daemon-notes-id");
+        sub.unsubscribe().await;
 
         drop(client);
-        drop(hosted);
-        let _ = std::fs::remove_dir_all(&daemon_home);
-        let _ = std::fs::remove_dir_all(&client_home);
-        let _ = std::fs::remove_dir_all(&seed_src);
+        drop(env);
     }
 }

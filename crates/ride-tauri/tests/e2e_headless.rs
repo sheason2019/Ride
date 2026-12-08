@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
-use ride_client::{BundleSyncState, Client, SyncedUiModule};
+use ride_client::SyncedUiModule;
 use ride_kernel::RidePaths;
 use ride_kernel::wasm::ModuleUiManifest;
+use ride_std_client_adapter::{Client, CompatBundleSyncState};
 use ride_tauri_lib::commands::HostState;
 use ride_tauri_lib::protocol::media_proxy::{MediaResolver, start_media_proxy};
 use ride_tauri_lib::protocol::mod_scheme::handle_mod_request_with_modules;
@@ -26,7 +27,7 @@ fn host_state_tracks_window_dedup_selection_and_suspend_flush() {
     let initial = state.boot_status_snapshot();
     assert!(!initial.ready);
     assert!(!initial.engine_ready);
-    assert_eq!(initial.bundle_sync, BundleSyncState::Connecting);
+    assert_eq!(initial.bundle_sync, CompatBundleSyncState::Connecting);
 
     // Window state deduplication emits only on real (fullscreen, maximized) transitions.
     assert!(state.record_window_state(false, false));

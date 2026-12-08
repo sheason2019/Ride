@@ -96,9 +96,6 @@ pub fn watch(bus: &Bus) -> Fut<BoxStream<'static, Result<WatchEvent, ClientError
                 SESSION,
                 Box::new(move |acc, instance| {
                     Box::pin(async move {
-                        // The guest's own error is boxed into the result, not
-                        // turned into a host error: an auth refusal must reach
-                        // the screen as `Unauthorized`, not a transport string.
                         let result: Result<
                             BoxStream<'static, Result<WatchEvent, ClientError>>,
                             ClientError,

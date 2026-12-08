@@ -1,8 +1,9 @@
 use std::collections::HashSet;
 
-use ride_client::{BundleSyncState, SyncedUiModule};
+use ride_client::SyncedUiModule;
 use ride_kernel::bundle::{BundleDirs, BundleReport, BundleState, BundleView};
 use ride_kernel::wasm::BundleManifest;
+use ride_std_client_adapter::{CompatBundleSyncState, compat_sync_state};
 use serde_json::{Value, json};
 use tauri::State;
 use tauri::ipc::Channel;
@@ -27,14 +28,15 @@ pub fn seed_bundled_assets(asset_dir: String) -> Result<(), Failure> {
 #[tauri::command]
 pub async fn sync_bundles(
     state: State<'_, HostState>,
-    on_progress: Channel<BundleSyncState>,
+    on_progress: Channel<CompatBundleSyncState>,
 ) -> Result<bool, Failure> {
     let client = state.client()?;
     let mut rx = client.sync_state();
-    let _ = on_progress.send(rx.borrow().clone());
+    let engine_rx = client.engine_ready_stream();
+    let _ = on_progress.send(compat_sync_state(&rx.borrow(), *engine_rx.borrow()));
     let forward = tauri::async_runtime::spawn(async move {
         while rx.changed().await.is_ok() {
-            let next = rx.borrow_and_update().clone();
+            let next = compat_sync_state(&rx.borrow_and_update(), *engine_rx.borrow());
             if on_progress.send(next).is_err() {
                 break;
             }
@@ -143,7 +145,7 @@ pub async fn bundle_version(state: State<'_, HostState>) -> Result<Value, Failur
     }))
 }
 
-pub(crate) fn collect_ui_modules(client: &ride_client::Client) -> Vec<SyncedUiModule> {
+pub(crate) fn collect_ui_modules(client: &ride_std_client_adapter::Client) -> Vec<SyncedUiModule> {
     let mut merged = sanitize_ui_modules(client.current_ui_modules());
     let mut seen: HashSet<(String, String)> = merged
         .iter()

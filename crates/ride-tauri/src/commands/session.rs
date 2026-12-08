@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use futures::StreamExt;
-use ride_client::view::{MessageDraft, PromptView};
+use ride_std_client_adapter::view::{MessageDraft, PromptView};
 use serde_json::Value;
 use tauri::State;
 use tauri::ipc::{Channel, Response};

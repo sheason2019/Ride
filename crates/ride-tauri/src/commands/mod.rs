@@ -9,7 +9,7 @@ pub mod storage;
 
 use std::sync::{Mutex, RwLock};
 
-use ride_client::{BundleSyncState, Client};
+use ride_std_client_adapter::{Client, CompatBundleSyncState};
 use serde::Serialize;
 use tokio::sync::watch;
 
@@ -22,7 +22,7 @@ pub struct BootStatus {
     pub engine_ready: bool,
     pub url: String,
     pub selected: Option<String>,
-    pub bundle_sync: BundleSyncState,
+    pub bundle_sync: CompatBundleSyncState,
 }
 
 #[derive(Default)]
@@ -72,10 +72,10 @@ impl HostState {
                 engine_ready: false,
                 url: String::new(),
                 selected: None,
-                bundle_sync: BundleSyncState::Connecting,
+                bundle_sync: CompatBundleSyncState::Connecting,
             };
         };
-        let bundle_sync = client.sync_state().borrow().clone();
+        let bundle_sync = client.compat_sync_state();
         BootStatus {
             ready: true,
             engine_ready: client.engine_ready(),
@@ -224,7 +224,7 @@ mod tests {
         assert!(!status.engine_ready);
         assert!(status.url.is_empty());
         assert!(status.selected.is_none());
-        assert_eq!(status.bundle_sync, BundleSyncState::Connecting);
+        assert_eq!(status.bundle_sync, CompatBundleSyncState::Connecting);
     }
 
     #[test]

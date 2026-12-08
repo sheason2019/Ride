@@ -1,21 +1,23 @@
 //! Client-side bundle sync loop, manifest reconciliation, and content-addressed `.wasm` / `ui` cache.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Weak;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use ride_kernel::KernelError;
 use ride_kernel::bundle::{
     ClientBundleModuleEntry, MAX_BUNDLE_ARTIFACT_BYTES, MAX_BUNDLE_ENTRIES, is_valid_sha256_hex,
     safe_relative, sha256_hex,
 };
-use ride_kernel::wasm::{ModuleTarget, ModuleUiManifest, Placement, wasm_executor};
+use ride_kernel::host::RidePaths;
+use ride_kernel::wasm::{ModuleTarget, ModuleUiManifest, wasm_executor};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use zip::ZipArchive;
 
-use super::{AbortGuard, Client, ClientError, ClientInner, WatchSinks, bindings, spawn_watch_loop};
+use super::{AbortGuard, Client, ClientInner, ConnectionState};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 const UI_READY_MARKER: &str = ".ui-ready";
@@ -30,6 +32,17 @@ pub struct SyncedUiModule {
     pub ui_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncedClientModule {
+    pub bundle: String,
+    pub version: String,
+    pub module: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    pub sandbox_dir: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,8 +63,9 @@ pub enum BundleSyncState {
         current: String,
     },
     Ready {
-        has_engine: bool,
         module_count: usize,
+        client_module_count: usize,
+        ui_module_count: usize,
     },
     Error {
         message: String,
@@ -221,10 +235,7 @@ pub(crate) fn spawn_sync_loop(weak: Weak<ClientInner>) -> AbortGuard {
                     .and_then(|hub| hub.last_error())
                     .map(|err| err.to_string())
             }) {
-                let _ = client
-                    .inner
-                    .sync_state
-                    .send_replace(BundleSyncState::Error { message });
+                client.set_error_state(message);
             }
             drop(client);
             loop {
@@ -237,13 +248,9 @@ pub(crate) fn spawn_sync_loop(weak: Weak<ClientInner>) -> AbortGuard {
                         let client = Client { inner };
                         if *linked.borrow_and_update() {
                             let _ = client.sync_bundles().await;
-                        } else if !client.engine_ready() {
-                            let next = link_error
-                                .borrow()
-                                .clone()
-                                .map(|message| BundleSyncState::Error { message })
-                                .unwrap_or(BundleSyncState::Connecting);
-                            let _ = client.inner.sync_state.send_replace(next);
+                        } else {
+                            let err_msg = link_error.borrow().clone();
+                            client.set_disconnected_or_error(err_msg);
                         }
                     }
                     changed = link_error.changed() => {
@@ -251,10 +258,11 @@ pub(crate) fn spawn_sync_loop(weak: Weak<ClientInner>) -> AbortGuard {
                             break;
                         }
                         let Some(inner) = weak.upgrade() else { break };
+                        let client = Client { inner };
                         if !*linked.borrow()
                             && let Some(message) = link_error.borrow_and_update().clone()
                         {
-                            let _ = inner.sync_state.send_replace(BundleSyncState::Error { message });
+                            client.set_error_state(message);
                         }
                     }
                     changed = bundles.changed() => {
@@ -275,16 +283,42 @@ pub(crate) fn spawn_sync_loop(weak: Weak<ClientInner>) -> AbortGuard {
     AbortGuard(abort)
 }
 
-fn error_message(err: &ClientError) -> String {
-    let msg = err.message();
+fn error_message(err: &KernelError) -> String {
+    let msg = err.reason();
     if msg.trim().is_empty() {
-        format!("{err:?}")
+        err.to_string()
     } else {
         msg
     }
 }
 
 impl Client {
+    pub(crate) fn set_error_state(&self, message: String) {
+        let _ = self.inner.sync_state.send_replace(BundleSyncState::Error {
+            message: message.clone(),
+        });
+        let _ = self
+            .inner
+            .connection_state
+            .send_replace(ConnectionState::Error { message });
+    }
+
+    pub(crate) fn set_disconnected_or_error(&self, message: Option<String>) {
+        match message {
+            Some(msg) => self.set_error_state(msg),
+            None => {
+                let _ = self
+                    .inner
+                    .sync_state
+                    .send_replace(BundleSyncState::Connecting);
+                let _ = self
+                    .inner
+                    .connection_state
+                    .send_replace(ConnectionState::Connecting);
+            }
+        }
+    }
+
     pub fn sync_state(&self) -> watch::Receiver<BundleSyncState> {
         self.inner.sync_state.subscribe()
     }
@@ -297,9 +331,19 @@ impl Client {
         self.inner.ui_modules.borrow().clone()
     }
 
-    pub async fn sync_bundles(&self) -> Result<bool, ClientError> {
+    pub fn client_modules(&self) -> watch::Receiver<Vec<SyncedClientModule>> {
+        self.inner.client_modules.clone()
+    }
+
+    pub fn current_client_modules(&self) -> Vec<SyncedClientModule> {
+        self.inner.client_modules.borrow().clone()
+    }
+
+    /// Synchronizes all enabled client WASM modules and UI asset bundles from the
+    /// daemon manifest in a completely bundle-agnostic way.
+    pub async fn sync_bundles(&self) -> Result<BundleSyncState, KernelError> {
         if self.inner.override_mode {
-            return Ok(self.engine_ready());
+            return Ok(self.inner.sync_state.borrow().clone());
         }
         let _guard = self.inner.sync_lock.lock().await;
         if !*self.bundle_channel().linked_watch().borrow() {
@@ -309,13 +353,14 @@ impl Client {
             .inner
             .sync_state
             .send_replace(BundleSyncState::FetchingManifest);
+        let _ = self
+            .inner
+            .connection_state
+            .send_replace(ConnectionState::Syncing);
         let manifest = match self.bundle_channel().client_manifest().await {
             Ok(manifest) => manifest,
             Err(err) => {
-                let err = ClientError::from(err);
-                let _ = self.inner.sync_state.send_replace(BundleSyncState::Error {
-                    message: error_message(&err),
-                });
+                self.set_error_state(error_message(&err));
                 return Err(err);
             }
         };
@@ -325,78 +370,42 @@ impl Client {
             .download_missing_blobs(&cache_dir, &ui_cache_dir, &manifest.modules)
             .await
         {
-            let _ = self.inner.sync_state.send_replace(BundleSyncState::Error {
-                message: error_message(&err),
-            });
+            self.set_error_state(error_message(&err));
             return Err(err);
         }
-        let (any_changed, client_changed) = match self
+        let (any_changed, synced_clients) = match self
             .reconcile_client_modules(&cache_dir, &manifest.modules)
             .await
         {
-            Ok(flags) => flags,
+            Ok(outcome) => outcome,
             Err(err) => {
-                let _ = self.inner.sync_state.send_replace(BundleSyncState::Error {
-                    message: error_message(&err),
-                });
+                self.set_error_state(error_message(&err));
                 return Err(err);
             }
         };
         let synced_ui = collect_synced_ui_modules(&ui_cache_dir, &manifest.modules);
+        let client_module_count = synced_clients.len();
+        let ui_module_count = synced_ui.len();
+        let _ = self.inner.client_modules_tx.send(synced_clients);
         let _ = self.inner.ui_modules_tx.send(synced_ui);
-        let has_client_module = manifest
-            .modules
-            .iter()
-            .any(|entry| entry.manifest.name == "ride-std-client");
-        if !has_client_module {
-            *self
-                .inner
-                .watch_abort
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = None;
-            let _ = self.inner.engine_ready.send_replace(false);
-            let _ = self.inner.sync_state.send_replace(BundleSyncState::Ready {
-                has_engine: false,
-                module_count: manifest.modules.len(),
-            });
-            return Ok(false);
-        }
-        if any_changed || !self.engine_ready() {
-            if let Err(err) = bindings::init(self.bus(), self.inner.url.clone()).await {
-                let _ = self.inner.engine_ready.send_replace(false);
-                let _ = self.inner.sync_state.send_replace(BundleSyncState::Error {
-                    message: error_message(&err),
-                });
-                return Err(err);
-            }
-            {
-                let mut guard = self
-                    .inner
-                    .watch_abort
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                if client_changed || guard.is_none() {
-                    *guard = Some(spawn_watch_loop(
-                        self.bus().clone(),
-                        WatchSinks {
-                            agents_tx: self.inner.agents_tx.clone(),
-                            models_tx: self.inner.models_tx.clone(),
-                            commands_tx: self.inner.commands_tx.clone(),
-                            errors_tx: self.inner.errors_tx.clone(),
-                            conversation_tx: self.inner.conversation_tx.clone(),
-                            moves_tx: self.inner.moves_tx.clone(),
-                        },
-                    ));
-                }
-            }
+        if any_changed {
             self.reconnect();
-            let _ = self.inner.engine_ready.send_replace(true);
         }
-        let _ = self.inner.sync_state.send_replace(BundleSyncState::Ready {
-            has_engine: true,
+        let ready = BundleSyncState::Ready {
             module_count: manifest.modules.len(),
-        });
-        Ok(true)
+            client_module_count,
+            ui_module_count,
+        };
+        let _ = self.inner.sync_state.send_replace(ready.clone());
+        let _ = self
+            .inner
+            .connection_state
+            .send_replace(ConnectionState::Connected {
+                module_count: manifest.modules.len(),
+                client_module_count,
+                ui_module_count,
+            });
+        Ok(ready)
     }
 
     async fn download_missing_blobs(
@@ -404,7 +413,7 @@ impl Client {
         cache_dir: &Path,
         ui_cache_root: &Path,
         modules: &[ClientBundleModuleEntry],
-    ) -> Result<(), ClientError> {
+    ) -> Result<(), KernelError> {
         #[derive(Clone, Copy)]
         enum BlobKind {
             Wasm,
@@ -459,16 +468,15 @@ impl Client {
                 &self.inner.credential,
                 &sha256,
             )
-            .await
-            .map_err(ClientError::from)?;
+            .await?;
             match kind {
                 BlobKind::Wasm => {
                     write_cached_blob(cache_dir, &sha256, &bytes)
-                        .map_err(ClientError::Transport)?;
+                        .map_err(KernelError::Transport)?;
                 }
                 BlobKind::UiZip => {
                     write_cached_ui(ui_cache_root, &sha256, &bytes)
-                        .map_err(ClientError::Transport)?;
+                        .map_err(KernelError::Transport)?;
                 }
             }
             bytes_done = bytes_done.saturating_add(size.max(bytes.len() as u64));
@@ -490,9 +498,9 @@ impl Client {
         &self,
         cache_dir: &Path,
         modules: &[ClientBundleModuleEntry],
-    ) -> Result<(bool, bool), ClientError> {
+    ) -> Result<(bool, Vec<SyncedClientModule>), KernelError> {
         let Some(loader) = self.bus().loader() else {
-            return Err(ClientError::Transport(
+            return Err(KernelError::Transport(
                 "client orchestrator has no module loader".into(),
             ));
         };
@@ -502,51 +510,39 @@ impl Client {
                 entry.manifest.target == ModuleTarget::Client && !entry.sha256.is_empty()
             })
             .collect();
-        let desired_names: HashSet<&str> = wasm_entries
+        let desired_keys: HashSet<(&str, &str)> = wasm_entries
             .iter()
-            .map(|entry| entry.manifest.name.as_str())
+            .map(|entry| (entry.bundle.as_str(), entry.manifest.name.as_str()))
             .collect();
-        let stale: Vec<String> = {
-            let mounted = self
-                .inner
-                .mounted_hashes
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            mounted
-                .keys()
-                .filter(|name| !desired_names.contains(name.as_str()))
-                .cloned()
-                .collect()
-        };
+        let stale: Vec<(String, String)> = self
+            .inner
+            .runtime
+            .mounted_entries()
+            .into_iter()
+            .filter(|entry| !desired_keys.contains(&(entry.bundle.as_str(), entry.module.as_str())))
+            .map(|entry| (entry.bundle, entry.module))
+            .collect();
         let mut any_changed = false;
-        let mut client_changed = false;
-        for name in stale {
-            self.bus()
-                .unmount(&name)
-                .await
-                .map_err(ClientError::Transport)?;
+        for (bundle, module) in stale {
             self.inner
-                .mounted_hashes
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&name);
+                .runtime
+                .unload(self.bus(), &bundle, &module)
+                .await?;
             any_changed = true;
-            if name == "ride-std-client" {
-                client_changed = true;
-            }
         }
-        let pending: Vec<&ClientBundleModuleEntry> = {
-            let mounted = self
-                .inner
-                .mounted_hashes
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            wasm_entries
-                .into_iter()
-                .filter(|entry| mounted.get(&entry.manifest.name) != Some(&entry.sha256))
-                .collect()
-        };
+        let pending: Vec<&ClientBundleModuleEntry> = wasm_entries
+            .iter()
+            .copied()
+            .filter(|entry| {
+                !self.inner.runtime.is_mounted_with_sha(
+                    &entry.bundle,
+                    &entry.manifest.name,
+                    &entry.sha256,
+                )
+            })
+            .collect();
         let total = pending.len();
+        let mut sandboxes: HashMap<(String, String), PathBuf> = HashMap::new();
         for (idx, entry) in pending.into_iter().enumerate() {
             let name = &entry.manifest.name;
             let _ = self
@@ -565,38 +561,48 @@ impl Client {
                         &self.inner.credential,
                         &entry.sha256,
                     )
-                    .await
-                    .map_err(ClientError::from)?;
+                    .await?;
                     write_cached_blob(cache_dir, &entry.sha256, &fetched)
-                        .map_err(ClientError::Transport)?;
+                        .map_err(KernelError::Transport)?;
                     fetched
                 }
             };
-            let module = loader
-                .prepare_client_module(&entry.bundle, &entry.manifest, &entry.approved, &bytes)
-                .map_err(ClientError::Transport)?;
-            if self.bus().mounted_order(name).is_some() {
-                self.bus()
-                    .swap(name, module)
-                    .await
-                    .map_err(ClientError::Transport)?;
-            } else {
-                self.bus()
-                    .mount(Placement::Fresh, module)
-                    .await
-                    .map_err(ClientError::Transport)?;
-            }
-            self.inner
-                .mounted_hashes
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(name.clone(), entry.sha256.clone());
+            let sandbox_dir = self
+                .inner
+                .runtime
+                .load_or_reload(self.bus(), &self.inner.paths, &loader, entry, &bytes)
+                .await?;
+            sandboxes.insert((entry.bundle.clone(), name.clone()), sandbox_dir);
             any_changed = true;
-            if name == "ride-std-client" {
-                client_changed = true;
-            }
         }
-        Ok((any_changed, client_changed))
+        let inventory = wasm_entries
+            .into_iter()
+            .map(|entry| {
+                let key = (entry.bundle.clone(), entry.manifest.name.clone());
+                let sandbox_dir = sandboxes.remove(&key).unwrap_or_else(|| {
+                    self.inner.runtime.sandbox_for(
+                        self.bus(),
+                        &self.inner.paths,
+                        &entry.bundle,
+                        &entry.manifest.name,
+                    )
+                });
+                SyncedClientModule {
+                    bundle: entry.bundle.clone(),
+                    version: entry.version.clone(),
+                    module: entry.manifest.name.clone(),
+                    sha256: entry.sha256.clone(),
+                    capabilities: entry
+                        .manifest
+                        .ui
+                        .as_ref()
+                        .map(|ui| ui.capabilities.clone())
+                        .unwrap_or_default(),
+                    sandbox_dir,
+                }
+            })
+            .collect();
+        Ok((any_changed, inventory))
     }
 }
 
@@ -626,27 +632,55 @@ fn collect_synced_ui_modules(
     out
 }
 
-pub(crate) fn ui_modules_from_override_dir(dir: &Path) -> Vec<SyncedUiModule> {
+pub(crate) fn modules_from_override_dir(
+    dir: &Path,
+    paths: &RidePaths,
+    bus: &ride_kernel::Bus,
+) -> (Vec<SyncedClientModule>, Vec<SyncedUiModule>) {
     let Ok(raw) = std::fs::read_to_string(dir.join("bundle.json")) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let Ok(manifest) = ride_kernel::wasm::BundleManifest::parse(&raw) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
-    manifest
-        .modules
-        .into_iter()
-        .filter_map(|module| {
-            let ui = module.ui?;
+    let mut clients = Vec::new();
+    let mut uis = Vec::new();
+    for module in manifest.modules {
+        let capabilities = module
+            .ui
+            .as_ref()
+            .map(|ui| ui.capabilities.clone())
+            .unwrap_or_default();
+        if module.target == ModuleTarget::Client {
+            let sandbox_dir = bus
+                .module_sandbox_for(&manifest.name, &module.name)
+                .unwrap_or_else(|| paths.module_sandbox(&manifest.name, &module.name));
+            let sha256 = module
+                .wasm
+                .as_deref()
+                .and_then(|rel| std::fs::read(dir.join(rel)).ok())
+                .map(|bytes| sha256_hex(&bytes))
+                .unwrap_or_default();
+            clients.push(SyncedClientModule {
+                bundle: manifest.name.clone(),
+                version: manifest.version.clone(),
+                module: module.name.clone(),
+                sha256,
+                capabilities,
+                sandbox_dir,
+            });
+        }
+        if let Some(ui) = module.ui {
             let assets_dir = dir.join(ui.normalized_assets());
-            Some(SyncedUiModule {
+            uis.push(SyncedUiModule {
                 bundle: manifest.name.clone(),
                 version: manifest.version.clone(),
                 module: module.name,
                 ui,
                 ui_sha256: None,
                 cache_dir: assets_dir.is_dir().then_some(assets_dir),
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    (clients, uis)
 }

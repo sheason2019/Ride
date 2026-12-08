@@ -4529,14 +4529,12 @@ dependencies = [
 name = "ride-client"
 version = "0.1.0"
 dependencies = [
- "async-stream",
  "base64 0.23.1",
  "futures",
  "ride-kernel",
  "serde",
  "serde_json",
  "tokio",
- "wasmtime",
  "zip",
 ]
 
@@ -4591,8 +4589,8 @@ dependencies = [
  "objc2-foundation",
  "pulldown-cmark",
  "ratatui",
- "ride-client",
  "ride-kernel",
+ "ride-std-client-adapter",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4635,6 +4633,21 @@ dependencies = [
  "tokio",
  "uuid",
  "wit-bindgen 0.64.0",
+]
+
+[[package]]
+name = "ride-std-client-adapter"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "base64 0.23.1",
+ "futures",
+ "ride-client",
+ "ride-kernel",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wasmtime",
 ]
 
 [[package]]
@@ -4761,6 +4774,7 @@ dependencies = [
  "futures",
  "ride-client",
  "ride-kernel",
+ "ride-std-client-adapter",
  "serde",
  "serde_json",
  "tauri",
