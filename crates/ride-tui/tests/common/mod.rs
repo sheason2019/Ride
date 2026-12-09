@@ -133,7 +133,7 @@ pub async fn boot_isolated_daemon() -> (HostedWasmServer, Client, TempDir) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let paths = RidePaths::new(home.path());
-    let client = Client::with_files(paths, url);
+    let client = Client::with_syncing_files(paths, url);
     (server, client, home)
 }
 

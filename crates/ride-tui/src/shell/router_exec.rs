@@ -384,6 +384,17 @@ impl Router {
             height: rects.content.height.max(1),
         };
         let mut cmds = Vec::new();
+        if std::mem::take(&mut self.theme_dirty) {
+            let theme = self.theme;
+            for slot in self
+                .keep_alive
+                .values_mut()
+                .chain(self.modal_stack.iter_mut())
+            {
+                let (_, slot_cmds) = send_event_to_slot(slot, TuiEvent::ThemeChanged(theme)).await;
+                cmds.extend(slot_cmds);
+            }
+        }
         if let Some(split) = self.split.clone() {
             let (left_r, _, right_r) = ShellRects::split_panes(rects.content, split.left_pct);
             cmds.extend(

@@ -3,33 +3,31 @@
 use std::cell::Cell;
 
 use crate::model::{
-    ActiveAgentModel, CLIENT_MODULE, ConfigView, ModelRecord, TOPIC_ACTIVE_AGENT, WORKSPACE_BUNDLE,
-    WORKSPACE_MODULE, WorkspaceMeta,
+    ActiveAgentModel, CLIENT_MODULE, ConfigView, ModelRecord, TOPIC_ACTIVE_AGENT,
+    TOPIC_PENDING_MODEL, WORKSPACE_BUNDLE, WORKSPACE_MODULE, WorkspaceMeta,
 };
-use ratatui::{
-    Frame,
-    layout::{Constraint, Layout, Rect},
-    style::Style,
-    text::{Line, Span},
-};
-use ride_tui_sdk::{
-    host_api,
-    types::{KeyEvent, LogLevel, RouteMode, TuiEvent},
-    view::{RenderContext, TuiView},
-};
-use ride_tui_widgets::{
-    framed_list::{FramedList, Item, Row},
-    theme::{BG, BORDER_FG, MUTED_FG, RIDE_ORANGE, TEXT_FG},
-};
+use ratatui::Frame;
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
+use ride_tui_sdk::host_api;
+use ride_tui_sdk::types::{KeyEvent, LogLevel, RouteMode, TuiEvent};
+use ride_tui_sdk::view::{RenderContext, TuiView};
+use ride_tui_widgets::glass_list::{GlassList, GlassRow};
+use ride_tui_widgets::text::{blank_line_bg, clip_display_width};
+use ride_tui_widgets::theme::WidgetTheme;
 use serde_json::{Value, json};
 
 #[derive(Default)]
 pub struct ModelsView {
     mode: RouteMode,
+    theme: WidgetTheme,
     models: Vec<ModelRecord>,
     config: ConfigView,
     meta: WorkspaceMeta,
     active_agent_id: Option<String>,
+    pending_model: Option<String>,
     agent_info: Option<ActiveAgentModel>,
     selected: usize,
     top: Cell<usize>,
@@ -38,8 +36,9 @@ pub struct ModelsView {
 impl TuiView for ModelsView {
     fn handle_event(&mut self, event: TuiEvent) -> Result<bool, String> {
         match event {
-            TuiEvent::Mount { mode, .. } => {
+            TuiEvent::Mount { mode, theme, .. } => {
                 self.mode = mode;
+                self.theme = WidgetTheme::from_palette(&theme);
                 self.load_all();
                 Ok(true)
             }
@@ -47,22 +46,27 @@ impl TuiView for ModelsView {
                 self.load_all();
                 Ok(true)
             }
+            TuiEvent::ThemeChanged(theme) => {
+                self.theme = WidgetTheme::from_palette(&theme);
+                Ok(true)
+            }
             TuiEvent::TopicChanged {
                 topic,
                 payload_json,
             } => {
                 if topic == TOPIC_ACTIVE_AGENT {
-                    self.active_agent_id = serde_json::from_str::<Option<String>>(&payload_json)
-                        .ok()
-                        .flatten()
-                        .filter(|s| !s.is_empty());
+                    self.active_agent_id = parse_opt_string(&payload_json);
                     self.load_agent_info();
+                    return Ok(true);
+                }
+                if topic == TOPIC_PENDING_MODEL {
+                    self.pending_model = parse_opt_string(&payload_json);
                     return Ok(true);
                 }
                 Ok(false)
             }
             TuiEvent::Key(key) => Ok(self.on_key(&key)),
-            TuiEvent::Resize(_) | TuiEvent::ThemeChanged(_) => Ok(true),
+            TuiEvent::Resize(_) => Ok(true),
             TuiEvent::Deactivate
             | TuiEvent::Paste(_)
             | TuiEvent::Mouse(_)
@@ -78,13 +82,22 @@ impl TuiView for ModelsView {
             return Ok(());
         }
         let chunks = Layout::vertical([Constraint::Min(5), Constraint::Length(5)]).split(area);
-        self.render_models_list(frame.buffer_mut(), chunks[0]);
-        self.render_provider_details(frame.buffer_mut(), chunks[1]);
+        let buf = frame.buffer_mut();
+        self.render_models_list(buf, chunks[0]);
+        self.render_provider_details(buf, chunks[1]);
         Ok(())
     }
 }
 
 impl ModelsView {
+    fn surface_bg(&self) -> Color {
+        if self.mode == RouteMode::Modal {
+            self.theme.surface_elevated
+        } else {
+            self.theme.bg
+        }
+    }
+
     fn load_all(&mut self) {
         if let Ok((status, body)) = host_api::ext_http(
             WORKSPACE_BUNDLE,
@@ -118,10 +131,10 @@ impl ModelsView {
             self.meta = meta;
         }
         if let Ok(Some(raw)) = host_api::topic_get(TOPIC_ACTIVE_AGENT) {
-            self.active_agent_id = serde_json::from_str::<Option<String>>(&raw)
-                .ok()
-                .flatten()
-                .filter(|s| !s.is_empty());
+            self.active_agent_id = parse_opt_string(&raw);
+        }
+        if let Ok(Some(raw)) = host_api::topic_get(TOPIC_PENDING_MODEL) {
+            self.pending_model = parse_opt_string(&raw);
         }
         self.load_agent_info();
         if self.selected >= self.models.len() {
@@ -193,10 +206,9 @@ impl ModelsView {
                 Err(err) => host_api::toast(LogLevel::Error, &err),
             }
         } else {
-            host_api::toast(
-                LogLevel::Info,
-                &format!("已选中 {}（打开或新建 Agent 后生效）", model.name),
-            );
+            self.pending_model = Some(model.name.clone());
+            let _ = host_api::topic_set_json(TOPIC_PENDING_MODEL, &model.name);
+            host_api::toast(LogLevel::Info, &format!("已预设新会话模型：{}", model.name));
             if self.mode == RouteMode::Modal {
                 let _ = host_api::close_modal();
             }
@@ -205,7 +217,7 @@ impl ModelsView {
 
     fn cycle_effort(&mut self) {
         let Some(id) = self.active_agent_id.clone() else {
-            host_api::toast(LogLevel::Warn, "当前没有激活的 Agent，无法设置推理强度");
+            host_api::toast(LogLevel::Warn, "当前没有激活的会话，无法设置推理强度");
             return;
         };
         let efforts: &[String] = self
@@ -264,9 +276,14 @@ impl ModelsView {
         }
     }
 
-    fn render_models_list(&self, buf: &mut ratatui::buffer::Buffer, area: Rect) {
-        let active_model = self.agent_info.as_ref().and_then(|a| a.model.as_deref());
-        let items: Vec<Item> = self
+    fn render_models_list(&self, buf: &mut Buffer, area: Rect) {
+        let bg = self.surface_bg();
+        let active_model = self
+            .agent_info
+            .as_ref()
+            .and_then(|a| a.model.as_deref())
+            .or(self.pending_model.as_deref());
+        let rows: Vec<GlassRow> = self
             .models
             .iter()
             .map(|m| {
@@ -287,26 +304,27 @@ impl ModelsView {
                 } else {
                     format!(" · [{}]", m.effort.join(","))
                 };
-                vec![
-                    Row::new(vec![
-                        Span::styled(mark, Style::new().fg(RIDE_ORANGE).bg(BG)),
-                        Span::styled(
-                            m.name.clone(),
-                            Style::new()
-                                .fg(if is_active { RIDE_ORANGE } else { TEXT_FG })
-                                .bg(BG)
-                                .bold(),
-                        ),
-                        Span::styled(
-                            format!("  ({})", m.provider),
-                            Style::new().fg(MUTED_FG).bg(BG),
-                        ),
-                    ])
-                    .right(vec![Span::styled(
-                        format!("ctx {ctx}{eff}"),
-                        Style::new().fg(MUTED_FG).bg(BG),
-                    )]),
-                ]
+                GlassRow::new(vec![
+                    Span::styled(mark, Style::new().fg(self.theme.accent).bg(bg)),
+                    Span::styled(
+                        m.name.clone(),
+                        Style::new()
+                            .fg(if is_active {
+                                self.theme.accent
+                            } else {
+                                self.theme.fg
+                            })
+                            .bg(bg),
+                    ),
+                    Span::styled(
+                        format!("  ({})", m.provider),
+                        Style::new().fg(self.theme.muted).bg(bg),
+                    ),
+                ])
+                .right(vec![Span::styled(
+                    format!("ctx {ctx}{eff}"),
+                    Style::new().fg(self.theme.muted).bg(bg),
+                )])
             })
             .collect();
 
@@ -317,43 +335,58 @@ impl ModelsView {
                 a.model.as_deref().unwrap_or("默认"),
                 a.effort.as_deref().unwrap_or("-")
             ),
-            None => "模型 · 服务商与配置".to_string(),
+            None => match &self.pending_model {
+                Some(m) => format!("模型 · 新会话预设（{m}）"),
+                None => "模型 · 服务商与配置".to_string(),
+            },
         };
-        let list = FramedList {
-            title: &title,
-            items: &items,
+        let keybar: &[(&str, &str)] = if self.mode == RouteMode::Modal {
+            &[
+                ("↵", "切换模型"),
+                ("e", "推理强度"),
+                ("r", "重载"),
+                ("Esc", "关闭"),
+            ]
+        } else {
+            &[("↵", "切换模型"), ("e", "推理强度"), ("r", "重载")]
+        };
+        let list = GlassList {
+            title: Some(&title),
+            title_right: vec![Span::styled(
+                format!("{} 个模型", self.models.len()),
+                Style::new().fg(self.theme.muted).bg(bg),
+            )],
+            rows: &rows,
             selected: self.selected,
             top: &self.top,
             empty: "config.json 中尚未配置模型。",
-            hint: "Enter 切换模型 · e 切换推理强度 · r 重载 config.json",
+            keybar,
+            theme: self.theme,
+            surface_bg: bg,
         };
-        for (i, line) in list
-            .lines(area.width as usize, area.height as usize)
-            .into_iter()
-            .enumerate()
-        {
-            if i as u16 >= area.height {
-                break;
-            }
-            buf.set_line(area.x, area.y + i as u16, &line, area.width);
-        }
+        list.render(buf, area);
     }
 
-    fn render_provider_details(&self, buf: &mut ratatui::buffer::Buffer, area: Rect) {
+    fn render_provider_details(&self, buf: &mut Buffer, area: Rect) {
+        let bg = self.surface_bg();
+        let w = area.width as usize;
+        for dy in 0..area.height {
+            buf.set_line(area.x, area.y + dy, &blank_line_bg(w, bg), area.width);
+        }
         buf.set_stringn(
             area.x,
             area.y,
-            "─".repeat(area.width as usize),
-            area.width as usize,
-            Style::new().fg(BORDER_FG).bg(BG),
+            "─".repeat(w),
+            w,
+            Style::new().fg(self.theme.border).bg(bg),
         );
         let Some(model) = self.models.get(self.selected) else {
             buf.set_stringn(
                 area.x,
                 area.y + 1,
                 "  未选中服务商",
-                area.width as usize,
-                Style::new().fg(MUTED_FG).bg(BG),
+                w,
+                Style::new().fg(self.theme.muted).bg(bg),
             );
             return;
         };
@@ -368,21 +401,24 @@ impl ModelsView {
 
         let lines = [
             Line::from(vec![
-                Span::styled("  服务商：", Style::new().fg(MUTED_FG).bg(BG)),
+                Span::styled("  服务商：", Style::new().fg(self.theme.muted).bg(bg)),
                 Span::styled(
                     format!("{} ({api_type})", model.provider),
-                    Style::new().fg(TEXT_FG).bg(BG).bold(),
+                    Style::new().fg(self.theme.fg).bg(bg).bold(),
                 ),
             ]),
             Line::from(vec![
-                Span::styled("  接口 URL：", Style::new().fg(MUTED_FG).bg(BG)),
-                Span::styled(base_url.to_string(), Style::new().fg(TEXT_FG).bg(BG)),
+                Span::styled("  接口 URL：", Style::new().fg(self.theme.muted).bg(bg)),
+                Span::styled(
+                    clip_display_width(base_url, w.saturating_sub(12)),
+                    Style::new().fg(self.theme.fg_secondary).bg(bg),
+                ),
             ]),
             Line::from(vec![
-                Span::styled("  模型 ID：", Style::new().fg(MUTED_FG).bg(BG)),
+                Span::styled("  模型 ID：", Style::new().fg(self.theme.muted).bg(bg)),
                 Span::styled(
                     format!("{model_id} · 最大输出={max_out}"),
-                    Style::new().fg(TEXT_FG).bg(BG),
+                    Style::new().fg(self.theme.fg_secondary).bg(bg),
                 ),
             ]),
         ];
@@ -392,5 +428,74 @@ impl ModelsView {
                 buf.set_line(area.x, y, line, area.width);
             }
         }
+    }
+}
+
+fn parse_opt_string(payload_json: &str) -> Option<String> {
+    serde_json::from_str::<Option<String>>(payload_json)
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ProviderSummary;
+    use ride_tui_sdk::types::ThemePalette;
+
+    #[test]
+    fn renders_borderless_glass_list_with_pending_model_in_light_theme() {
+        let mut v = ModelsView {
+            mode: RouteMode::Modal,
+            models: vec![
+                ModelRecord {
+                    name: "gpt-5".into(),
+                    provider: "openai".into(),
+                    default: true,
+                    context_length: Some(128_000),
+                    effort: vec!["low".into(), "high".into()],
+                    ..Default::default()
+                },
+                ModelRecord {
+                    name: "claude".into(),
+                    provider: "anthropic".into(),
+                    context_length: Some(200_000),
+                    ..Default::default()
+                },
+            ],
+            pending_model: Some("claude".into()),
+            ..Default::default()
+        };
+        v.config.providers.insert(
+            "openai".into(),
+            ProviderSummary {
+                api_type: "responses".into(),
+                base_url: "https://api.example/v1".into(),
+            },
+        );
+        v.theme = WidgetTheme::from_palette(&ThemePalette {
+            is_light: true,
+            bg: 0x00F6F6F6,
+            surface_elevated: 0x00ECEDF1,
+            fg: 0x001E2028,
+            ..Default::default()
+        });
+
+        let area = Rect::new(0, 0, 72, 12);
+        let mut buf = Buffer::empty(area);
+        let chunks = Layout::vertical([Constraint::Min(5), Constraint::Length(5)]).split(area);
+        v.render_models_list(&mut buf, chunks[0]);
+        v.render_provider_details(&mut buf, chunks[1]);
+
+        let text = ride_tui_widgets::text::buffer_plain_text(&buf, area);
+        assert!(text.contains("模型 · 新会话预设（claude）"), "{text}");
+        assert!(text.contains("● claude"), "{text}");
+        assert!(!text.contains('╭') && !text.contains('│'));
+        assert_eq!(buf[(0, 7)].style().bg, Some(v.theme.surface_elevated));
+        assert!(!v.on_key(&KeyEvent {
+            code: "Esc".into(),
+            modifiers: 0,
+        }));
     }
 }

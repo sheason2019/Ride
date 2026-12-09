@@ -154,6 +154,9 @@ impl HistoryState {
                 if let Some(idx) = data.listing {
                     self.changed.insert(idx);
                 }
+                if row_count > 0 {
+                    self.changed.insert(row_count - 1);
+                }
             }
             StepMove::Live => {
                 self.resize_slots(row_count);
@@ -524,7 +527,7 @@ fn ensure_slot_rendered(
     let should_fetch = match &slots[index] {
         None => true,
         Some(_) if ctx.clocks_only => false,
-        Some(existing) => is_last || existing.was_last != is_last || changed.contains(&index),
+        Some(existing) => existing.was_last != is_last || changed.contains(&index),
     };
     if should_fetch {
         changed.remove(&index);
@@ -600,20 +603,7 @@ mod tests {
     }
 
     fn buf_text(buf: &Buffer, area: Rect) -> String {
-        use unicode_width::UnicodeWidthStr;
-        (area.y..area.y + area.height)
-            .map(|y| {
-                let mut row = String::new();
-                let mut x = area.x;
-                while x < area.x + area.width {
-                    let sym = buf[(x, y)].symbol();
-                    row.push_str(sym);
-                    x += sym.width().max(1) as u16;
-                }
-                row
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        ride_tui_widgets::text::buffer_plain_text(buf, area)
     }
 
     #[test]

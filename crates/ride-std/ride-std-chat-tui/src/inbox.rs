@@ -11,14 +11,6 @@ use crate::model::InboxItem;
 const MAX_VISIBLE_ITEMS: usize = 3;
 const HINT: &str = "  ↑ 编辑";
 
-pub fn height(items: &[InboxItem], width: usize) -> u16 {
-    if items.is_empty() {
-        return 0;
-    }
-    let width = width.max(1);
-    lines(items, width, &WidgetTheme::DARK_DEFAULT).len() as u16
-}
-
 pub fn lines(items: &[InboxItem], width: usize, theme: &WidgetTheme) -> Vec<Line<'static>> {
     if items.is_empty() {
         return Vec::new();
@@ -102,7 +94,7 @@ mod tests {
 
     #[test]
     fn empty_inbox_has_zero_height() {
-        assert_eq!(height(&[], 80), 0);
+        assert!(lines(&[], 80, &WidgetTheme::DARK_DEFAULT).is_empty());
     }
 
     #[test]

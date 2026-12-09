@@ -184,7 +184,6 @@ impl TuiView for ChatView {
         }
 
         let buf = frame.buffer_mut();
-        status_bar::fill_rect(buf, area, self.theme.bg);
 
         let queue_lines = inbox::lines(&self.live_state.inbox, area.width as usize, &self.theme);
         let queue_h = queue_lines.len() as u16;
@@ -211,6 +210,14 @@ impl TuiView for ChatView {
         ])
         .split(area);
         self.last_history_height = chunks[0].height;
+
+        let bottom_fill = Rect::new(
+            area.x,
+            chunks[0].bottom(),
+            area.width,
+            area.bottom().saturating_sub(chunks[0].bottom()),
+        );
+        status_bar::fill_rect(buf, bottom_fill, self.theme.bg);
 
         let help_card = self.active_help_card();
         self.history.render_viewport(

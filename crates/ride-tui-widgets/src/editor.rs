@@ -97,6 +97,13 @@ impl Editor {
         self.drain_chars(start, end);
     }
 
+    pub fn delete_to_line_start(&mut self) {
+        let end = self.cursor;
+        self.move_line_start();
+        let start = self.cursor;
+        self.drain_chars(start, end);
+    }
+
     pub fn move_left(&mut self) {
         self.cursor = self.cursor.saturating_sub(1);
     }

@@ -8,6 +8,7 @@ pub const WORKSPACE_BUNDLE: &str = "ride-std";
 pub const WORKSPACE_MODULE: &str = "ride-std-workspace";
 pub const CLIENT_MODULE: &str = "ride-std-client";
 pub const TOPIC_ACTIVE_AGENT: &str = "ride-std.active-agent";
+pub const TOPIC_PENDING_MODEL: &str = "ride-std.pending-model";
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]

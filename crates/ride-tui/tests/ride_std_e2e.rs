@@ -12,14 +12,16 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
+use ratatui::style::Color;
 use ride_client::Client;
-use ride_kernel::host::{Daemon, DaemonConfig, RidePaths};
+use ride_kernel::host::{Daemon, DaemonConfig, RidePaths, serve_wasm_daemon};
+use ride_tui::screens::kit::theme::SurfaceTheme;
 use ride_tui::{HostInput, TuiAppHost};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use common::{char_key, ctrl, key, make_host, render_wide_text, wait_until};
+use common::{char_key, ctrl, key, make_host, render_buffer, render_wide_text, wait_until};
 
 fn staged_bundle_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("RIDE_BUNDLE_DIR") {
@@ -183,32 +185,158 @@ fn build_staged_ride_std_zip(dir: &Path) -> Vec<u8> {
 }
 
 async fn verify_chat_and_workspace(host: &mut TuiAppHost, area: Rect) {
+    // 1. /chat runs full-bleed (hide_chrome: true) with zero redundant chip header or top bar.
     let chat_init =
-        wait_for_screen_contains(host, 120, 36, "[F2 工作区]", Duration::from_secs(10)).await;
-    assert!(chat_init.contains("[F3 模型]"), "{chat_init}");
-    assert!(chat_init.contains("[F4 人设]"), "{chat_init}");
+        wait_for_screen_contains(host, 120, 36, "(新会话)", Duration::from_secs(10)).await;
+    assert!(!chat_init.contains("[F2 工作区]"), "{chat_init}");
+    assert!(!chat_init.contains("[F3 模型]"), "{chat_init}");
+    assert!(!chat_init.contains("Ctrl+K 命令面板"), "{chat_init}");
+    assert!(chat_init.contains("◆"), "{chat_init}");
 
-    host.handle_input(HostInput::Key(key(KeyCode::F(2))), area)
+    // 2. Light & Dark SurfaceTheme switches update WASM guest palette cleanly without dark fills.
+    host.set_theme(SurfaceTheme::light(Some((246, 246, 246))).with_forced_canvas(true));
+    let (light_buf, _) = render_buffer(host, 120, 36).await;
+    assert_eq!(
+        light_buf[(0, 0)].style().bg,
+        Some(Color::Rgb(246, 246, 246)),
+        "expected forced light canvas bg on /chat"
+    );
+    host.set_theme(SurfaceTheme::light(None));
+    let (light_transparent, _) = render_buffer(host, 120, 36).await;
+    assert_eq!(light_transparent[(0, 0)].style().bg, Some(Color::Reset));
+    host.set_theme(SurfaceTheme::dark(None));
+    let (dark_buf, _) = render_buffer(host, 120, 36).await;
+    assert_eq!(dark_buf[(0, 0)].style().bg, Some(Color::Reset));
+
+    // 3. F3 opens ModelsView modal before any session exists -> selecting model sets pending_model!
+    host.handle_input(HostInput::Key(key(KeyCode::F(3))), area)
         .await;
-    let ws_screen = wait_for_screen_contains(
+    let models_init =
+        wait_for_screen_contains(host, 120, 36, "second-model", Duration::from_secs(10)).await;
+    assert!(
+        !models_init.contains('╭') && !models_init.contains('│'),
+        "expected borderless Stained Glass modal:\n{models_init}"
+    );
+    host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
+        .await;
+    let pending_chat = wait_for_screen_contains(
         host,
         120,
         36,
-        "工作区 · Agent 列表",
+        "(新会话) second-model",
         Duration::from_secs(10),
     )
     .await;
-    assert!(ws_screen.contains("执行节点"), "{ws_screen}");
+    assert!(pending_chat.contains("◆"), "{pending_chat}");
 
+    // 4. Empty-input ← opens /workspace; → returns immediately to /chat.
+    host.handle_input(HostInput::Key(key(KeyCode::Left)), area)
+        .await;
+    let ws_screen =
+        wait_for_screen_contains(host, 120, 36, "工作区 · 会话", Duration::from_secs(10)).await;
+    assert!(ws_screen.contains("+ 新建对话"), "{ws_screen}");
+    assert!(ws_screen.contains("执行节点："), "{ws_screen}");
+    assert!(!ws_screen.contains('╭') && !ws_screen.contains('│'));
+
+    host.handle_input(HostInput::Key(key(KeyCode::Right)), area)
+        .await;
+    wait_for_screen_contains(
+        host,
+        120,
+        36,
+        "(新会话) second-model",
+        Duration::from_secs(10),
+    )
+    .await;
+
+    // 5. Back to /workspace: n -> Esc cancels only inline form; DeleteConfirm + Esc; create session.
+    host.handle_input(HostInput::Key(key(KeyCode::Left)), area)
+        .await;
+    wait_for_screen_contains(host, 120, 36, "工作区 · 会话", Duration::from_secs(10)).await;
+
+    host.handle_input(HostInput::Key(char_key('n')), area).await;
+    wait_for_screen_contains(host, 120, 36, "新会话名称", Duration::from_secs(5)).await;
+    host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
+        .await;
+    let ws_still =
+        wait_for_screen_contains(host, 120, 36, "工作区 · 会话", Duration::from_secs(5)).await;
+    assert!(!ws_still.contains("新会话名称"), "{ws_still}");
+
+    // Create a throwaway session and verify DeleteConfirm (Esc cancels, d + y deletes).
+    host.handle_input(HostInput::Key(char_key('n')), area).await;
+    send_chars(host, "临时会话", area).await;
+    host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
+        .await;
+    wait_for_screen_contains(host, 120, 36, "(临时会话)", Duration::from_secs(10)).await;
+
+    host.handle_input(HostInput::Key(key(KeyCode::Left)), area)
+        .await;
+    wait_for_screen_contains(host, 120, 36, "临时会话", Duration::from_secs(10)).await;
+    host.handle_input(HostInput::Key(char_key('d')), area).await;
+    wait_for_screen_contains(host, 120, 36, "确认删除会话", Duration::from_secs(5)).await;
+    host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
+        .await;
+    let after_cancel = render_wide_text(host, 120, 36).await.0;
+    assert!(!after_cancel.contains("确认删除会话"), "{after_cancel}");
+
+    host.handle_input(HostInput::Key(char_key('d')), area).await;
+    wait_for_screen_contains(host, 120, 36, "确认删除会话", Duration::from_secs(5)).await;
+    host.handle_input(HostInput::Key(char_key('y')), area).await;
+    wait_for_screen_contains(host, 120, 36, "0 个会话", Duration::from_secs(5)).await;
+}
+
+async fn verify_slash_and_streaming(host: &mut TuiAppHost, area: Rect) {
+    // Re-set pending model via F3, then create 测试Agent from /workspace consuming it.
+    host.handle_input(HostInput::Key(key(KeyCode::Right)), area)
+        .await;
+    wait_for_screen_contains(host, 120, 36, "(新会话)", Duration::from_secs(10)).await;
+    host.handle_input(HostInput::Key(key(KeyCode::F(3))), area)
+        .await;
+    wait_for_screen_contains(host, 120, 36, "second-model", Duration::from_secs(10)).await;
+    host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
+        .await;
+    wait_for_screen_contains(
+        host,
+        120,
+        36,
+        "(新会话) second-model",
+        Duration::from_secs(10),
+    )
+    .await;
+
+    host.handle_input(HostInput::Key(key(KeyCode::Left)), area)
+        .await;
+    wait_for_screen_contains(host, 120, 36, "工作区 · 会话", Duration::from_secs(10)).await;
     host.handle_input(HostInput::Key(char_key('n')), area).await;
     send_chars(host, "测试Agent", area).await;
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
         .await;
 
-    let back_to_chat =
-        wait_for_screen_contains(host, 120, 36, "测试Agent", Duration::from_secs(10)).await;
+    let back_to_chat = wait_for_screen_contains(
+        host,
+        120,
+        36,
+        "(测试Agent) second-model",
+        Duration::from_secs(10),
+    )
+    .await;
     assert!(back_to_chat.contains("会话已就绪"), "{back_to_chat}");
 
+    // 6. SlashMenu Tab completion + /help adaptive HelpCard.
+    send_chars(host, "/hel", area).await;
+    wait_for_screen_contains(host, 120, 36, "/help", Duration::from_secs(5)).await;
+    host.handle_input(HostInput::Key(key(KeyCode::Tab)), area)
+        .await;
+    host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
+        .await;
+    let with_help =
+        wait_for_screen_contains(host, 120, 36, "常用快捷键", Duration::from_secs(5)).await;
+    assert!(
+        with_help.contains("空输入按 ← — 切换工作区会话"),
+        "{with_help}"
+    );
+
+    // 7. Multiline composer + streaming Thinking + minimal ToolCard (no raw JSON dump).
     send_chars(host, "第一行", area).await;
     host.handle_input(
         HostInput::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)),
@@ -237,14 +365,18 @@ async fn verify_chat_and_workspace(host: &mut TuiAppHost, area: Rect) {
     assert!(streamed.contains("你好 Ride 🚀"), "{streamed}");
     assert!(streamed.contains("中文与"), "{streamed}");
     assert!(
-        streamed.contains("[已思考]") || streamed.contains("[思考中…]") || streamed.contains("now"),
-        "expected collapsible thinking/tool card:\n{streamed}"
+        streamed.contains("▸ 思考") || streamed.contains("▸"),
+        "expected collapsible thinking/tool header:\n{streamed}"
+    );
+    assert!(
+        !streamed.contains(r#""arguments""#),
+        "must not dump raw JSON arguments:\n{streamed}"
     );
 
     host.handle_input(HostInput::Key(ctrl('t')), area).await;
     let expanded = render_wide_text(host, 120, 36).await.0;
     assert!(
-        expanded.contains("▼"),
+        expanded.contains("▾"),
         "expected expanded card:\n{expanded}"
     );
 }
@@ -255,26 +387,36 @@ async fn verify_models_and_persona_modals(host: &mut TuiAppHost, area: Rect) {
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
         .await;
     let models_screen =
-        wait_for_screen_contains(host, 120, 36, "second-model", Duration::from_secs(10)).await;
-    assert!(models_screen.contains("stub-model"), "{models_screen}");
+        wait_for_screen_contains(host, 120, 36, "stub-model", Duration::from_secs(10)).await;
+    assert!(models_screen.contains("second-model"), "{models_screen}");
     host.handle_input(HostInput::Key(key(KeyCode::Down)), area)
         .await;
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
         .await;
-    let after_model =
-        wait_for_screen_contains(host, 120, 36, "stub-model", Duration::from_secs(10)).await;
-    assert!(after_model.contains("[F3 模型]"), "{after_model}");
+    let after_model = wait_for_screen_contains(
+        host,
+        120,
+        36,
+        "(测试Agent) stub-model",
+        Duration::from_secs(10),
+    )
+    .await;
+    assert!(after_model.contains("◆"), "{after_model}");
 
     host.handle_input(HostInput::Key(ctrl('k')), area).await;
     send_chars(host, "选择模型", area).await;
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
         .await;
-    wait_for_screen_contains(host, 120, 36, "Enter 切换模型", Duration::from_secs(10)).await;
+    wait_for_screen_contains(host, 120, 36, "↵ 切换模型", Duration::from_secs(10)).await;
     host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
         .await;
     let popped_models = render_wide_text(host, 120, 36).await.0;
-    assert!(popped_models.contains("[F3 模型]"), "{popped_models}");
+    assert!(
+        popped_models.contains("(测试Agent) stub-model"),
+        "{popped_models}"
+    );
 
+    // PersonaView modal: e enters edit mode; first Esc cancels editing ONLY; second Esc pops modal.
     host.handle_input(HostInput::Key(ctrl('k')), area).await;
     send_chars(host, "管理人设", area).await;
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
@@ -282,10 +424,23 @@ async fn verify_models_and_persona_modals(host: &mut TuiAppHost, area: Rect) {
     let persona_screen =
         wait_for_screen_contains(host, 120, 36, "精简系统工程师", Duration::from_secs(10)).await;
     assert!(persona_screen.contains("测试Agent"), "{persona_screen}");
+    assert!(!persona_screen.contains('╭') && !persona_screen.contains('│'));
+
+    host.handle_input(HostInput::Key(char_key('e')), area).await;
+    wait_for_screen_contains(host, 120, 36, "编辑人设", Duration::from_secs(5)).await;
+    host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
+        .await;
+    let still_persona =
+        wait_for_screen_contains(host, 120, 36, "预设与操作", Duration::from_secs(5)).await;
+    assert!(!still_persona.contains("编辑人设"), "{still_persona}");
+
     host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
         .await;
     let popped_persona = render_wide_text(host, 120, 36).await.0;
-    assert!(popped_persona.contains("[F4 人设]"), "{popped_persona}");
+    assert!(
+        popped_persona.contains("(测试Agent) stub-model"),
+        "{popped_persona}"
+    );
 }
 
 async fn bench_200x50_incremental_frames(host: &mut TuiAppHost) {
@@ -380,6 +535,7 @@ async fn real_daemon_ride_std_e2e_flows_and_latency() {
     let area = Rect::new(0, 0, 120, 36);
     enter_workspace_via_layer1(&mut host, 120, 36, "4 个 TUI 视图").await;
     verify_chat_and_workspace(&mut host, area).await;
+    verify_slash_and_streaming(&mut host, area).await;
     verify_models_and_persona_modals(&mut host, area).await;
     bench_200x50_incremental_frames(&mut host).await;
 
@@ -393,19 +549,26 @@ async fn disabling_ride_std_falls_back_to_empty_workspace_screen() {
 
     let home = TempDir::new().unwrap();
     let cache = TempDir::new().unwrap();
-    let daemon = Daemon::new(DaemonConfig {
-        home: home.path().to_path_buf(),
-        config: Some(json!({})),
-        bundle_dir: None,
-        bind: "127.0.0.1".parse().unwrap(),
-        port: 0,
-        remote_secret: None,
+    let cfg = json!({
+        "home": home.path(),
+        "config": {}
     })
-    .await
-    .expect("daemon boots without preinstalled bundle");
+    .to_string();
+    let daemon = serve_wasm_daemon(None, Some(&cfg), "127.0.0.1:0".parse().unwrap())
+        .await
+        .expect("daemon boots without preinstalled bundle");
 
     let url = format!("http://127.0.0.1:{}", daemon.port);
-    let client = Client::with_files(RidePaths::new(home.path()), url);
+    for _ in 0..50 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", daemon.port))
+            .await
+            .is_ok()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let client = Client::with_syncing_files(RidePaths::new(home.path()), url);
     wait_until(Duration::from_secs(10), || client.connection_ready()).await;
 
     let zip_bytes = build_staged_ride_std_zip(&bundle_dir);
@@ -431,8 +594,8 @@ async fn disabling_ride_std_falls_back_to_empty_workspace_screen() {
     let mut host = make_host(client.clone(), cache.path());
     enter_workspace_via_layer1(&mut host, 100, 30, "ride-std").await;
     let chat =
-        wait_for_screen_contains(&mut host, 100, 30, "[F2 工作区]", Duration::from_secs(10)).await;
-    assert!(chat.contains("[F4 人设]"), "{chat}");
+        wait_for_screen_contains(&mut host, 100, 30, "(新会话)", Duration::from_secs(10)).await;
+    assert!(!chat.contains("Ctrl+K 命令面板"), "{chat}");
 
     let disabled = client
         .bundles_set_enabled("ride-std", false, &[])

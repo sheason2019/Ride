@@ -109,11 +109,18 @@ pub struct Router {
     pub modal_stack: Vec<RouteSlot>,
     pub history: Vec<RouteId>,
     pub theme: ThemePalette,
+    pub theme_dirty: bool,
     pub pending_toasts: Vec<(ride_tui_sdk::types::LogLevel, String)>,
     pub pending_host_actions: Vec<ride_tui_sdk::types::HostAction>,
 }
 
 impl Router {
+    pub fn set_theme(&mut self, palette: ThemePalette) {
+        if self.theme != palette {
+            self.theme = palette;
+            self.theme_dirty = true;
+        }
+    }
     pub fn has_modules(&self) -> bool {
         !self.routes.is_empty()
     }

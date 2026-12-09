@@ -126,9 +126,12 @@ pub struct Client {
 }
 
 impl Client {
-    fn boot(mode: BootMode) -> Self {
+    fn boot(mode: BootMode, allow_env_override: bool) -> Self {
         let (paths, raw_url, credential, takeover, endpoint) = mode.parts();
-        let override_dir = std::env::var_os("RIDE_BUNDLE_DIR").map(PathBuf::from);
+        let override_dir = allow_env_override
+            .then(|| std::env::var_os("RIDE_BUNDLE_DIR"))
+            .flatten()
+            .map(PathBuf::from);
         let override_mode = override_dir.is_some();
         let orchestrator = if let Some(dir) = override_dir.as_deref() {
             block_on_here(boot_client_orchestrator(
@@ -222,17 +225,33 @@ impl Client {
     }
 
     pub fn with_files(paths: RidePaths, base_url: impl Into<String>) -> Self {
-        Self::boot(BootMode::Files {
-            url: base_url.into(),
-            paths,
-        })
+        Self::boot(
+            BootMode::Files {
+                url: base_url.into(),
+                paths,
+            },
+            true,
+        )
+    }
+
+    pub fn with_syncing_files(paths: RidePaths, base_url: impl Into<String>) -> Self {
+        Self::boot(
+            BootMode::Files {
+                url: base_url.into(),
+                paths,
+            },
+            false,
+        )
     }
 
     pub fn with_token(base_url: impl Into<String>, token: impl Into<String>) -> Self {
-        Self::boot(BootMode::Token {
-            url: base_url.into(),
-            token: Arc::from(token.into()),
-        })
+        Self::boot(
+            BootMode::Token {
+                url: base_url.into(),
+                token: Arc::from(token.into()),
+            },
+            true,
+        )
     }
 
     pub fn url(&self) -> &str {

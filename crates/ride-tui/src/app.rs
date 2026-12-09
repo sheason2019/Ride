@@ -116,7 +116,7 @@ impl TuiAppHost {
 
     pub fn set_theme(&mut self, theme: SurfaceTheme) {
         self.theme = theme;
-        self.router.theme = theme.to_wit_palette();
+        self.router.set_theme(theme.to_wit_palette());
     }
 
     pub fn is_layer1_active(&self) -> bool {

@@ -1,4 +1,4 @@
-//! Minimal DTOs for `ride-std-workspace-tui` (agents + dispatch targets).
+//! DTOs for `ride-std-workspace-tui` (top-level sessions + dispatch summary).
 
 use serde::Deserialize;
 
@@ -7,12 +7,14 @@ pub const CLIENT_MODULE: &str = "ride-std-client";
 pub const DISPATCH_MODULE: &str = "ride-std-dispatch-server";
 pub const CHAT_ROUTE: &str = "/m/ride-std/ride-std-chat/chat";
 pub const TOPIC_ACTIVE_AGENT: &str = "ride-std.active-agent";
+pub const TOPIC_PENDING_MODEL: &str = "ride-std.pending-model";
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct WorkspaceAgent {
     pub id: String,
     pub name: String,
+    pub description: Option<String>,
     pub model: Option<String>,
     pub parent_id: Option<String>,
     pub state_label: String,
@@ -27,7 +29,7 @@ pub struct WorkspaceSnapshot {
     pub selected: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct MachineEntry {
     pub id: String,
@@ -43,4 +45,15 @@ pub struct MachineEntry {
 #[serde(default)]
 pub struct MachinesReply {
     pub machines: Vec<MachineEntry>,
+}
+
+pub fn translate_state(label: &str) -> &str {
+    match label {
+        "idle" => "空闲",
+        "answering" => "回复中",
+        "compacting" => "压缩中",
+        "interrupted" => "已中断",
+        "failed" => "失败",
+        other => other,
+    }
 }

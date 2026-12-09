@@ -1,6 +1,8 @@
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub const CONTENT_PAD: usize = 1;
 
@@ -267,10 +269,26 @@ pub fn pad_to_width(spans: &mut Vec<Span<'static>>, width: usize, style: Style) 
     }
 }
 
+/// Extract plain wide-glyph-aware text from `area` of `buf`.
+pub fn buffer_plain_text(buf: &Buffer, area: Rect) -> String {
+    (area.y..area.y + area.height)
+        .map(|y| {
+            let mut row = String::new();
+            let mut x = area.x;
+            while x < area.x + area.width {
+                let sym = buf[(x, y)].symbol();
+                row.push_str(sym);
+                x += sym.width().max(1) as u16;
+            }
+            row
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use unicode_width::UnicodeWidthStr;
 
     #[test]
     fn a_lead_opens_on_its_marker_and_indents_the_rest() {

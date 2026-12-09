@@ -142,10 +142,13 @@
           "module_rpc:self",
           "module_rpc:ride-std/ride-std-client",
           "topic:read:ride-std.active-agent",
+          "topic:read:ride-std.pending-model",
+          "topic:write:ride-std.pending-model",
           "ui.toast"
         ],
         "shared_context_topics": [
-          "ride-std.active-agent"
+          "ride-std.active-agent",
+          "ride-std.pending-model"
         ],
         "routes": [
           {
@@ -388,11 +391,14 @@
           "ext_http:ride-std/ride-std-dispatch-server",
           "topic:read:ride-std.active-agent",
           "topic:write:ride-std.active-agent",
+          "topic:read:ride-std.pending-model",
+          "topic:write:ride-std.pending-model",
           "ui.toast",
           "navigation"
         ],
         "shared_context_topics": [
-          "ride-std.active-agent"
+          "ride-std.active-agent",
+          "ride-std.pending-model"
         ],
         "routes": [
           {
