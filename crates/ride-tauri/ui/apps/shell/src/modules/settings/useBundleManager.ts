@@ -51,16 +51,27 @@ export function resolveBundleAlias(
   return s;
 }
 
-function looksLikeOciSpec(raw: string): boolean {
+export function looksLikeOciSpec(raw: string): boolean {
   const s = raw.trim();
+  if (!s) return false;
   if (s.startsWith('oci://')) return true;
-  if (s.includes('://') || s.startsWith('github:') || s.startsWith('github.com/')) {
+  if (
+    s.includes('://') ||
+    s.startsWith('.') ||
+    s.startsWith('/') ||
+    s.startsWith('~') ||
+    s.includes('\\')
+  ) {
     return false;
   }
+  if (s.startsWith('github:') || s.startsWith('github.com/')) {
+    const rest = s.replace(/^github:/, '').replace(/^github\.com\//, '');
+    const slash = rest.indexOf('/');
+    return slash > 0 && slash < rest.length - 1;
+  }
   const slash = s.indexOf('/');
-  if (slash <= 0) return false;
-  const host = s.slice(0, slash);
-  return host.includes('.') || host.includes(':');
+  if (slash <= 0 || slash === s.length - 1) return false;
+  return !/\.(zip|oci|oci\.tar|oci\.tar\.gz)$/i.test(s);
 }
 
 export function useBundleManager({

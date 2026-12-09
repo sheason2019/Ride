@@ -68,9 +68,9 @@ pub(super) fn render_modal(panel: &Panel, frame: &mut Frame, area: Rect, theme: 
         Panel::Install { editor, error } => (
             "安装扩展包".to_string(),
             single_input_body(
-                "来源（OCI 引用 / .oci.tar / .zip）",
+                "来源（别名 / OCI 引用 / .oci.tar）",
                 editor,
-                "ghcr.io/owner/repo",
+                "ghcr.io/org/bundle（或别名）",
                 error.as_deref(),
                 "↵ 安装",
                 inner_w,

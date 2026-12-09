@@ -79,20 +79,24 @@ pub async fn bundle_install_path(
     path: String,
     approve: Vec<String>,
 ) -> Result<BundleReport, Failure> {
+    let client = state.client()?;
     let p = std::path::Path::new(&path);
     if ride_kernel::bundle::is_oci_layout_path(p) {
+        if !ride_kernel::is_loopback(client.url()) {
+            return Err(Failure::invalid(
+                "remote daemon cannot read a local OCI layout path directly; push to an OCI registry instead",
+            ));
+        }
         let abs = std::fs::canonicalize(p)
             .map_err(|err| Failure::invalid(format!("cannot resolve OCI path `{path}`: {err}")))?;
-        return state
-            .client()?
+        return client
             .bundles_install_path(&abs.to_string_lossy(), &approve)
             .await
             .map_err(Failure::from);
     }
     let bytes = std::fs::read(&path)
         .map_err(|err| Failure::invalid(format!("cannot read bundle `{path}`: {err}")))?;
-    state
-        .client()?
+    client
         .bundles_install(bytes, &approve)
         .await
         .map_err(Failure::from)

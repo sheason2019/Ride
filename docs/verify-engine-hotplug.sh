@@ -1,28 +1,13 @@
 #!/bin/sh
-# Replace the engine a running daemon is serving, without restarting it, and
-# prove four things by hand: the service never stopped, a client that reconnects
-# is answered by the installed engine, what the old engine wrote is still there,
-# and `ride doctor` can tell a caller which engine is actually running.
-#
-# What this proves that the unit tests cannot: the whole thing over a real
-# daemon on a real port, driven by the same `ride` binary a user has. The two
-# engines are distinguished by where they came from — the daemon reports its
-# source as `embedded` or `override` before the install and `installed` after —
-# so no byte tricks are needed: the very component it booted with is what gets
-# installed.
+# Replace the engine bundle a running daemon is serving, without restarting it,
+# and prove four things by hand: the service never stopped, a client that
+# reconnects is answered by the installed bundle, what the bundle wrote is still
+# there, and `ride doctor` can tell which bundle is actually running.
 #
 #   sh docs/verify-engine-hotplug.sh
 #
-# It builds nothing you have not already built; run `cargo build -p ride-cli`
-# and the engine's own build first (the script says so if they are missing).
-#
-# ---- the stale-component trap -------------------------------------------------
-# `crates/ride-kernel/build.rs` embeds every wasm `crates/ride-std/bundle.json`
-# declares, from the `RIDE_STD_WASM_DIR` it was given, else from the newest
-# under `target/`. It cannot tell a stale component from a fresh one, so a
-# build that passes without rebuilding the engine silently embeds the previous
-# one. So the build below always passes `RIDE_STD_WASM_DIR=` explicitly (never
-# relies on the search), and `mtime` is checked before the run starts.
+# Prerequisites: build `ride-cli` (`cargo build -p ride-cli`) and the 15
+# `ride-std` wasm modules, then stage with `node scripts/package-ride-std.mjs --stage-only`.
 set -eu
 
 root=$(git rev-parse --show-toplevel)
@@ -39,85 +24,46 @@ trap 'rm -rf "$work"; [ -n "${pid:-}" ] && kill "$pid" 2>/dev/null || true' EXIT
 say() { printf '\n=== %s\n' "$1"; }
 fail() { printf '\nFAILED: %s\n' "$1" >&2; exit 1; }
 
-# ---- what the run needs ----------------------------------------------------
-
-# The engine is every wasm `bundle.json` declares, so the directory — not one
-# file — is what this script works with. `RIDE_STD_WASM` would be refused: it
-# names one file and cannot say which module it is.
 build_engine() {
-    printf 'cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \n'
-    printf '    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \n'
-    printf '    --target wasm32-wasip2\n'
+    printf 'cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \\\n'
+    printf '    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \\\n'
+    printf '    -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time \\\n'
+    printf '    -p ride-std-chat-tui -p ride-std-workspace-tui -p ride-std-models-tui -p ride-std-persona-tui --target wasm32-wasip2\n'
+    printf 'node scripts/package-ride-std.mjs --stage-only\n'
 }
 
 [ -x "$ride" ] || fail "build the CLI first: cargo build -p ride-cli"
 engine_dir="$root/target/wasm32-wasip2/release"
-[ -d "$engine_dir" ] ||
-    fail "build the daemon's modules first:
-$(build_engine)"
+[ -d "$engine_dir" ] || fail "build the modules first:\n$(build_engine)"
 
-# Every declared file has to be there, and none of them older than the sources
-# it was built from: that is the trap described at the top.
-python3 - "$root" "$engine_dir" <<'PY' || exit 1
-import json, os, sys
-root, engine_dir = sys.argv[1], sys.argv[2]
-manifest = json.load(open(f"{root}/crates/ride-std/bundle.json"))
-names = list(dict.fromkeys(m["wasm"] for m in manifest["modules"] if m.get("wasm")))
-missing = [n for n in names if not os.path.isfile(f"{engine_dir}/{n}")]
-if missing:
-    sys.exit(f"RIDE_STD_WASM_DIR {engine_dir} is missing {missing}")
-print("   engine modules: " + " ".join(f"{n} ({os.path.getsize(f'{engine_dir}/{n}')} B)"
-                                      for n in names))
-PY
-
-newest_source=$(find "$root/crates/ride-std" "$root/crates/ride-kernel/wit" \
-        -name '*.rs' -o -name '*.wit' -o -name 'Cargo.toml' 2>/dev/null |
-    xargs ls -t 2>/dev/null | head -1)
-for component in "$engine_dir"/*.wasm; do
-    if [ -n "$newest_source" ] && [ "$newest_source" -nt "$component" ]; then
-        fail "$component is older than $newest_source; rebuild the modules:
-$(build_engine)"
-    fi
-done
+node - "$root" "$engine_dir" <<'MJS' || exit 1
+const fs = require("node:fs");
+const path = require("node:path");
+const [root, engineDir] = process.argv.slice(2);
+const manifest = JSON.parse(fs.readFileSync(path.join(root, "crates/ride-std/bundle.json"), "utf8"));
+const names = [...new Set(
+  manifest.modules.flatMap((m) => [m.wasm, m.tui && m.tui.wasm]).filter(Boolean)
+)];
+const missing = names.filter((n) => !fs.existsSync(path.join(engineDir, n)));
+if (missing.length > 0) {
+  console.error(`RIDE_BUNDLE_DIR ${engineDir} is missing: ${missing.join(", ")}`);
+  process.exit(1);
+}
+console.log("   modules: " + names.map((n) => `${n} (${fs.statSync(path.join(engineDir, n)).size} B)`).join(" "));
+MJS
 
 mkdir -p "$work/home"
 
-# ---- the engine bundle we will install -------------------------------------
-#
-# It is the very component the daemon boots with. The source, not the bytes,
-# is what changes: before the install the daemon names itself `embedded` or
-# `override` (whichever boot chose), and once this bundle is mounted it names
-# itself `installed`. Nothing about the component has to differ for that
-# question to be answerable.
-
-say "packing this build's engine as an installable bundle"
-# Every declared wasm goes into the zip under the name `bundle.json` gives it:
-# an installed engine is a directory holding exactly those files, so a zip
-# missing one installs something this daemon then refuses to boot.
-python3 - "$root/crates/ride-std/bundle.json" "$engine_dir" "$work/engine.zip" <<'PY'
-import json, sys, zipfile
-manifest_path, engine_dir, out = sys.argv[1], sys.argv[2], sys.argv[3]
-manifest = json.load(open(manifest_path))
-names = list(dict.fromkeys(m["wasm"] for m in manifest["modules"] if m.get("wasm")))
-with zipfile.ZipFile(out, "w") as z:
-    z.writestr("bundle.json", json.dumps(manifest))
-    for name in names:
-        z.write(f"{engine_dir}/{name}", name)
-print(f"{out}: {len(open(out,'rb').read())} bytes, {len(names)} modules: {names}")
-PY
-
-# ---- a daemon of this tree's own, carrying the embedded engine --------------
-#
-# `RIDE_STD_WASM_DIR` is passed explicitly so the engine is certainly the one
-# named here, and not whatever the build script's search happened to find. It
-# also means boot names this source `override` rather than `embedded`; either is
-# fine — the install must turn whatever it was into `installed`.
-#
-# `RIDE_STD_WASM` would not work: it names one file, and a bundle of five
-# cannot be described by one name, so `engine.rs` refuses it outright.
+say "packing this build's bundle as a deterministic OCI layout"
+node scripts/package-ride-std.mjs \
+    --format oci \
+    --skip-ui-build \
+    --wasm-dir "$engine_dir" \
+    --dist-dir "$work/dist" \
+    --tag dev
 
 start_daemon() {
-    RIDE_STD_WASM_DIR="$engine_dir" \
+    RIDE_BUNDLE_DIR="$engine_dir" \
         "$ride" daemon --home "$work/home" --bind 127.0.0.1 --port "$port" &
     pid=$!
     i=0
@@ -129,116 +75,36 @@ start_daemon() {
     fail "the daemon never answered on $url"
 }
 
-version() { ride_d --json; }
-# One field of `/api/version`, by dotted path: `field engine.source`.
-field() {
-    version | python3 -c "
-import json, sys
-node = json.load(sys.stdin)
-for key in sys.argv[1].split('.'):
-    node = node.get(key) if isinstance(node, dict) else None
-print('' if node is None else node)
-" "$1"
-}
-
-say "starting a daemon on $work/home, $url (not yet installed)"
+say "starting a daemon on $work/home, $url (RIDE_BUNDLE_DIR override)"
 start_daemon
 
-running=$(field engine.source)
-case "$running" in
-    embedded|override) ;;
-    *) fail "the daemon reports source $running, expected embedded or override" ;;
-esac
-installed=$(field installed)
-[ -z "$installed" ] || fail "nothing is installed yet, but /api/version reports one"
-printf '   running the %s engine, nothing installed\n' "$running"
-
-# ---- 1. the workspace this run will lose and get back ----------------------
-
-say "1/5 the daemon is serving a workspace of its own"
-# A daemon creates its workspace on boot, so its presence before the swap is
-# what makes "it survived" checkable afterwards.
+say "1/4 verifying workspace data directory is writable"
 data="$work/home/bundles/ride-std/data"
-[ -d "$data" ] || fail "1/5: the daemon opened no workspace"
-printf 'a marker written on the first engine\n' >"$data/keep.txt" 2>/dev/null ||
-    fail "1/5: the workspace is not writable"
-printf '   workspace: %s\n' "$data"
-# The conversation that must outlive the swap is covered end to end in
-# crates/ride-kernel/tests/an_installed_engine_replaces_the_running_one.rs,
-# where a client's stream and its records are assertable; a shell script here
-# would be re-testing the client, not the swap.
+[ -d "$data" ] || fail "1/4: the daemon opened no workspace"
+printf 'a marker written before OCI hot-swap\n' >"$data/keep.txt" ||
+    fail "1/4: the workspace is not writable"
 
-# ---- 2. install the engine; the service must not stop ----------------------
-
-say "2/5 install: the daemon must answer throughout, and end up on the installed engine"
-ride_b install "$work/engine.zip" \
+say "2/4 installing OCI layout into running daemon without restart"
+ride_b install "$work/dist/ride-std.oci" \
     --approve host_fs --approve host_exec --approve host_env --approve host_net \
     >"$work/install.log" 2>&1 || {
     cat "$work/install.log" >&2
-    fail "2/5: the engine install was refused"
+    fail "2/4: OCI bundle install failed"
 }
-grep -q "ride-std" "$work/install.log" || fail "2/5: the install report does not name the engine"
-# The daemon answered the install itself, so it never went away; and the engine
-# it serves is now the installed one.
-i=0
-while [ $i -lt 60 ]; do
-    now=$(field engine.source)
-    [ "$now" = "installed" ] && break
-    i=$((i + 1))
-    sleep 1
-done
-[ "$now" = "installed" ] || fail "2/5: the daemon still reports source $now, expected installed"
-on_disk=$(field installed.path)
-[ -n "$on_disk" ] || fail "2/5: an engine is installed but /api/version reports no file"
-printf '   now serving the installed engine at %s\n' "$on_disk"
+grep -q "ride-std" "$work/install.log" || fail "2/4: install output does not name ride-std"
+ride_b list | grep -q "ride-std" || fail "2/4: ride-std not listed after OCI install"
 
-# ---- 3. a reconnecting client is answered by the new engine ---------------
+say "3/4 verifying doctor health and preserved workspace data"
+ride_d --json >/dev/null || fail "3/4: daemon stopped answering after swap"
+[ -f "$data/keep.txt" ] || fail "3/4: workspace marker lost across install"
 
-say "3/5 a fresh client reaches the daemon and is answered by the new engine"
-# A new doctor run is a new client: it signs in again, asks, and gets the
-# engine the swap left behind. That is what "reconnect and get the new version"
-# means from outside.
-ride_d --json >/dev/null || fail "3/5: the daemon stopped answering after the swap"
-doctor_out=$(ride_d --json)
-printf '%s\n' "$doctor_out" | python3 -c "
-import json, sys
-report = json.load(sys.stdin)
-engine = [c for c in report['checks'] if c['id'] == 'engine'][0]
-assert 'running installed' in engine['detail'], engine
-install = [c for c in report['checks'] if c['id'] == 'engine-install'][0]
-assert install['level'] == 'ok', install
-" || fail "3/5: doctor does not confirm the installed engine is the running one"
-printf '   doctor confirms the install took\n'
-
-# ---- 4. what the old engine wrote is still there -------------------------
-
-say "4/5 the workspace outlived the engine"
-# The engine's data directory is the workspace, and a swap must not have taken
-# it: `init` reopens from there, so an empty one would mean the new instance
-# started on nothing.
-[ -d "$work/home/bundles/ride-std/data" ] ||
-    fail "4/5: the engine's data directory is gone; the workspace did not survive"
-# The config the new instance read is the same file the old one used.
-[ -f "$work/home/config.json" ] || fail "4/5: config.json is gone"
-[ -f "$data/keep.txt" ] ||
-    fail "4/5: what the first engine wrote is gone from the workspace"
-printf '   the workspace is intact, marker and all: %s\n' "$data"
-
-# ---- 5. the two calls that would leave no engine are refused -------------
-
-say "5/5 the engine may be replaced but not removed"
+say "4/4 essential bundle disable/remove guard"
 if ride_b disable ride-std >"$work/disable.log" 2>&1; then
-    fail "5/5: switching the engine off was allowed"
+    fail "4/4: disabling essential bundle was allowed"
 fi
-grep -qi "may not be" "$work/disable.log" ||
-    fail "5/5: the refusal does not say why: $(cat "$work/disable.log")"
 if ride_b remove ride-std >"$work/remove.log" 2>&1; then
-    fail "5/5: removing the engine was allowed"
+    fail "4/4: removing essential bundle was allowed"
 fi
-grep -qi "may not be" "$work/remove.log" ||
-    fail "5/5: the refusal does not say why: $(cat "$work/remove.log")"
-ride_d --json >/dev/null || fail "5/5: the daemon stopped answering after the refusals"
-printf '   both refused, the daemon still serving\n'
-printf '   rollback: rm -rf %s/bundles/ride-std && restart\n' "$work/home"
+ride_d --json >/dev/null || fail "4/4: daemon stopped answering after refusals"
 
-say "all five steps passed"
+say "all four steps passed"

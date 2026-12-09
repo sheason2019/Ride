@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
 import { App } from '../App';
+import { looksLikeOciSpec } from '../modules/settings/useBundleManager';
 import type { HostBridge } from '../state/hostBridge';
 import type { BundleView, HostEventFrame, PrefsSnapshot, SyncedUiModule } from '@ride/sdk';
 
@@ -1335,5 +1336,17 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(bundleInstallUrl).toHaveBeenCalledWith('ghcr.io/example/starter-pack', ['host_fs']);
       expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
     });
+  });
+
+  it('recognizes owner/repo and github:owner/repo shorthands in looksLikeOciSpec consistently with backend is_oci_spec', () => {
+    expect(looksLikeOciSpec('ghcr.io/sheason2019/ride-std')).toBe(true);
+    expect(looksLikeOciSpec('oci://localhost:5000/org/bundle:v1')).toBe(true);
+    expect(looksLikeOciSpec('owner/repo')).toBe(true);
+    expect(looksLikeOciSpec('owner/repo@v0.1.0')).toBe(true);
+    expect(looksLikeOciSpec('github:owner/repo')).toBe(true);
+    expect(looksLikeOciSpec('github.com/owner/repo@v0.1.0')).toBe(true);
+    expect(looksLikeOciSpec('./dist/bundle.oci.tar')).toBe(false);
+    expect(looksLikeOciSpec('https://example.com/bundle.zip')).toBe(false);
+    expect(looksLikeOciSpec('/tmp/bundle.oci')).toBe(false);
   });
 });

@@ -45,9 +45,9 @@ pub struct BundleArgs {
 enum BundleCommand {
     /// Every installed bundle, and whether it is running
     List,
-    /// Install (or upgrade) a code bundle from a local zip, GitHub repo, or HTTPS URL
+    /// Install (or upgrade) a code bundle from an OCI reference, alias, `.oci` layout, `.oci.tar`, or URL
     Install {
-        /// Local zip path, GitHub repo (`owner/repo[@tag][#bundle]`), or HTTPS URL
+        /// Bundle alias, OCI reference (`ghcr.io/org/bundle`, `owner/repo[@tag]`), local `.oci`/`.oci.tar`/`.zip`, or URL
         source: String,
         /// Approve one dangerous permission; repeatable
         #[arg(long = "approve", value_parser = permission_parser)]
@@ -92,8 +92,13 @@ enum BundleCommand {
     },
     /// Inspect a remote OCI bundle manifest & permissions without downloading layers
     Info {
-        /// OCI reference (e.g. `ghcr.io/owner/repo` or `oci://localhost:5000/org/bundle:v1`)
+        /// OCI reference or configured alias (e.g. `ride-std` or `ghcr.io/org/bundle`)
         spec: String,
+    },
+    /// Manage OCI registry mirrors in `<home>/config.json`
+    Mirror {
+        #[command(subcommand)]
+        action: MirrorCommand,
     },
     /// Save credentials for an OCI registry in `<home>/registry-auth.json`
     Login {
@@ -111,6 +116,16 @@ enum BundleCommand {
         /// Registry host (e.g. `ghcr.io`)
         registry: String,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum MirrorCommand {
+    /// List configured OCI registry mirrors
+    List,
+    /// Set a mirror prefix for an OCI registry (e.g. `ghcr.io` -> `https://ghcr.mirror.example`)
+    Set { registry: String, mirror: String },
+    /// Remove a configured OCI registry mirror
+    Remove { registry: String },
 }
 
 /// The four permissions a manifest may declare, spelled as the manifest spells
@@ -145,6 +160,10 @@ impl BundleArgs {
                 } else {
                     println!("no saved credentials for {registry}");
                 }
+                return Ok(());
+            }
+            BundleCommand::Mirror { action } => {
+                run_mirror(&paths, action)?;
                 return Ok(());
             }
             _ => {}
@@ -207,9 +226,91 @@ impl BundleArgs {
                 );
                 Ok(())
             }
-            BundleCommand::Login { .. } | BundleCommand::Logout { .. } => unreachable!(),
+            BundleCommand::Login { .. }
+            | BundleCommand::Logout { .. }
+            | BundleCommand::Mirror { .. } => unreachable!(),
         }
     }
+}
+
+fn run_mirror(paths: &RidePaths, action: &MirrorCommand) -> Result<(), Box<dyn std::error::Error>> {
+    match action {
+        MirrorCommand::List => {
+            let mirrors = oci_auth::load_mirrors(paths);
+            if mirrors.is_empty() {
+                println!("no OCI mirrors configured");
+            } else {
+                for (reg, mirror) in mirrors {
+                    println!("{reg:<24} -> {mirror}");
+                }
+            }
+        }
+        MirrorCommand::Set { registry, mirror } => {
+            let key = oci_auth::normalize_registry_key(registry)?;
+            let target = mirror.trim();
+            if target.is_empty() {
+                return Err("mirror URL or host cannot be empty".into());
+            }
+            update_config_mirrors(paths, |map| {
+                map.insert(key.clone(), Value::String(target.to_string()));
+                true
+            })?;
+            println!("set mirror: {key} -> {target}");
+        }
+        MirrorCommand::Remove { registry } => {
+            let key = oci_auth::normalize_registry_key(registry)?;
+            let removed = update_config_mirrors(paths, |map| map.remove(&key).is_some())?;
+            if removed {
+                println!("removed mirror for {key}");
+            } else {
+                println!("no mirror configured for {key}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn update_config_mirrors(
+    paths: &RidePaths,
+    mutate: impl FnOnce(&mut serde_json::Map<String, Value>) -> bool,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let path = paths.config();
+    let mut root = match std::fs::read_to_string(&path) {
+        Ok(raw) => {
+            let stripped = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+            serde_json::from_str::<Value>(stripped)?
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Value::Object(serde_json::Map::new())
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let obj = root
+        .as_object_mut()
+        .ok_or_else(|| format!("{} must be a JSON object", path.display()))?;
+    let mirrors_val = obj
+        .entry("oci_mirrors")
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    let mirrors_map = mirrors_val
+        .as_object_mut()
+        .ok_or("`oci_mirrors` in config.json must be a JSON object")?;
+    let changed = mutate(mirrors_map);
+    if !changed {
+        return Ok(false);
+    }
+    if mirrors_map.is_empty() {
+        obj.remove("oci_mirrors");
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    std::fs::write(&tmp, format!("{}\n", serde_json::to_string_pretty(&root)?))?;
+    if let Err(err) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    Ok(true)
 }
 
 async fn install(
@@ -552,5 +653,56 @@ mod tests {
             upgrade.bundle.command,
             BundleCommand::Upgrade { name, .. } if name == "ride-std"
         ));
+
+        let mirror_set = Cli::try_parse_from([
+            "ride-bundle",
+            "mirror",
+            "set",
+            "ghcr.io",
+            "https://mirror.example/ghcr",
+        ])
+        .expect("parses mirror set");
+        assert!(matches!(
+            mirror_set.bundle.command,
+            BundleCommand::Mirror {
+                action: MirrorCommand::Set { registry, mirror }
+            } if registry == "ghcr.io" && mirror == "https://mirror.example/ghcr"
+        ));
+    }
+
+    #[test]
+    fn mirror_subcommand_roundtrips_config_json() {
+        let dir = std::env::temp_dir().join(format!(
+            "ride-cli-mirror-test-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = RidePaths::new(&dir);
+        run_mirror(
+            &paths,
+            &MirrorCommand::Set {
+                registry: "https://ghcr.io/org".into(),
+                mirror: "https://ghcr.mirror.example".into(),
+            },
+        )
+        .unwrap();
+        let loaded = oci_auth::load_mirrors(&paths);
+        assert_eq!(
+            loaded.get("ghcr.io").map(String::as_str),
+            Some("https://ghcr.mirror.example")
+        );
+        run_mirror(
+            &paths,
+            &MirrorCommand::Remove {
+                registry: "ghcr.io".into(),
+            },
+        )
+        .unwrap();
+        assert!(oci_auth::load_mirrors(&paths).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
