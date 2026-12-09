@@ -195,7 +195,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           for target in $(printf '%s' "${{ matrix.targets }}" | tr ',' ' '); do
-            find "target/${target}/release/bundle" -type f \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.msi' -o -name '*.exe' \) -exec cp {} dist/ \;
+            find "target/${target}/release/bundle" -type f \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.msi' -o -name '*.exe' \) ! -name 'linuxdeploy*' -exec cp {} dist/ \;
           done
           test -n "$(ls -A dist)"
           ls -lh dist/
@@ -321,7 +321,7 @@ jobs:
             /tmp/ride-aligned.apk
 
           "$build_tools/apksigner" verify --verbose "$out_apk"
-          rm -f /tmp/ride-aligned.apk /tmp/ride-release.keystore /tmp/ride-debug.keystore
+          rm -f "${out_apk}.idsig" /tmp/ride-aligned.apk /tmp/ride-release.keystore /tmp/ride-debug.keystore
           ls -lh dist/
 
       - name: Upload Android artifact
@@ -412,11 +412,12 @@ jobs:
             fi
           } > /tmp/release-notes.md
 
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/* --clobber
-            gh release edit "$RELEASE_TAG" --notes-file /tmp/release-notes.md
+          if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --repo "${{ github.repository }}" --clobber
+            gh release edit "$RELEASE_TAG" --repo "${{ github.repository }}" --notes-file /tmp/release-notes.md
           else
             gh release create "$RELEASE_TAG" dist/* \
+              --repo "${{ github.repository }}" \
               --target "${{ github.sha }}" \
               --title "$RELEASE_TAG" \
               --notes-file /tmp/release-notes.md
