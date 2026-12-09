@@ -38,7 +38,7 @@ impl DaemonScreen {
                 if ready {
                     DaemonAction::EnterWorkspace
                 } else {
-                    self.begin_busy(format!("reconnecting to {}…", self.detail_url));
+                    self.begin_busy(format!("正在重连 {}…", self.detail_url));
                     DaemonAction::Connect {
                         url: self.detail_url.clone(),
                         secret: None,
@@ -64,10 +64,10 @@ impl DaemonScreen {
             }
             KeyCode::Char('r' | 'R') => {
                 if ready {
-                    self.begin_busy("refreshing bundles…");
+                    self.begin_busy("正在刷新 Bundle 列表…");
                     DaemonAction::RefreshBundles
                 } else {
-                    self.begin_busy(format!("reconnecting to {}…", self.detail_url));
+                    self.begin_busy(format!("正在重连 {}…", self.detail_url));
                     DaemonAction::Connect {
                         url: self.detail_url.clone(),
                         secret: None,
@@ -86,7 +86,7 @@ impl DaemonScreen {
                     if ready {
                         DaemonAction::EnterWorkspace
                     } else {
-                        self.begin_busy(format!("reconnecting to {}…", self.detail_url));
+                        self.begin_busy(format!("正在重连 {}…", self.detail_url));
                         DaemonAction::Connect {
                             url: self.detail_url.clone(),
                             secret: None,
@@ -132,11 +132,11 @@ impl DaemonScreen {
                 });
                 DaemonAction::None
             } else {
-                self.begin_busy(format!("disabling {}…", view.name));
+                self.begin_busy(format!("正在停用 {}…", view.name));
                 DaemonAction::Disable(view.name)
             }
         } else {
-            self.begin_busy(format!("enabling {}…", view.name));
+            self.begin_busy(format!("正在启用 {}…", view.name));
             DaemonAction::Enable {
                 bundle: view.name,
                 approve: Vec::new(),
@@ -149,7 +149,7 @@ impl DaemonScreen {
             return DaemonAction::None;
         };
         if view.pending.is_empty() {
-            self.notice = Some((false, format!("{} has no pending permissions", view.name)));
+            self.notice = Some((false, format!("{} 没有待审批权限", view.name)));
             return DaemonAction::None;
         }
         self.panel = Some(Panel::Approve {
@@ -169,16 +169,10 @@ impl DaemonScreen {
         };
         if matches!(view.source, BundleSource::Remote { .. }) {
             let name = view.name.clone();
-            self.begin_busy(format!("upgrading {name}…"));
+            self.begin_busy(format!("正在升级 {name}…"));
             DaemonAction::Upgrade(name)
         } else {
-            self.notice = Some((
-                false,
-                format!(
-                    "{} was installed locally; no remote source to upgrade",
-                    view.name
-                ),
-            ));
+            self.notice = Some((false, format!("{} 为本地安装，无远程升级源", view.name)));
             DaemonAction::None
         }
     }

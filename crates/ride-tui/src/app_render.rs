@@ -77,7 +77,7 @@ impl TuiAppHost {
         if let Some(modal) = self.router.modal_stack.last() {
             frame.render_widget(Clear, rects.modal_outer);
             let block = Block::default()
-                .title(format!(" {} · Esc close ", modal.route.label))
+                .title(format!(" {} · Esc 关闭 ", modal.route.label))
                 .borders(Borders::ALL)
                 .border_style(Style::new().fg(RIDE_ORANGE).bg(CODE_BLOCK_BG))
                 .style(Style::new().bg(CODE_BLOCK_BG).fg(TEXT_FG));

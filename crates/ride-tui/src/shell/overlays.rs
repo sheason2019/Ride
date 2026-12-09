@@ -11,10 +11,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ride_tui_sdk::types::LogLevel;
 use ride_tui_widgets::editor::Editor;
-use ride_tui_widgets::text::truncate_to_display_width;
+use ride_tui_widgets::text::{clip_display_width, truncate_to_display_width};
 use ride_tui_widgets::theme::{
     BORDER_FG, CODE_BLOCK_BG, CODE_FG, ERROR_FG, MUTED_FG, RIDE_ORANGE, TEXT_FG, TOOL_WARN_FG,
 };
+use unicode_width::UnicodeWidthStr;
 
 use super::router::RouteId;
 
@@ -145,7 +146,7 @@ impl CommandPalette {
         frame.render_widget(Clear, rect);
         let bg = Style::new().bg(CODE_BLOCK_BG).fg(TEXT_FG);
         let block = Block::default()
-            .title(" Command Palette (Ctrl+K) ")
+            .title(" 命令面板 (Ctrl+K) ")
             .borders(Borders::ALL)
             .border_style(Style::new().fg(RIDE_ORANGE).bg(CODE_BLOCK_BG))
             .style(bg);
@@ -191,7 +192,7 @@ impl CommandPalette {
         }
         if lines.is_empty() {
             lines.push(Line::from(Span::styled(
-                "  no matching commands",
+                "  没有匹配的命令",
                 Style::new().fg(MUTED_FG).bg(CODE_BLOCK_BG),
             )));
         }
@@ -235,17 +236,21 @@ impl ConfirmDialog {
         frame.render_widget(Clear, rect);
         let bg = Style::new().bg(CODE_BLOCK_BG).fg(TEXT_FG);
         let buttons = if self.confirmed {
-            "  [No]   > Yes <"
+            "  [否]   > 是 <"
         } else {
-            "  > No <   [Yes]"
+            "  > 否 <   [是]"
         };
         let block = Block::default()
-            .title(format!(" {} ", self.title))
+            .title(clip_display_width(
+                &format!(" {} ", self.title),
+                w.saturating_sub(2) as usize,
+            ))
             .borders(Borders::ALL)
             .border_style(Style::new().fg(TOOL_WARN_FG).bg(CODE_BLOCK_BG))
             .style(bg);
+        let inner_w = w.saturating_sub(2) as usize;
         let lines = vec![
-            Line::from(Span::styled(self.message.as_str(), bg)),
+            Line::from(Span::styled(clip_display_width(&self.message, inner_w), bg)),
             Line::from(""),
             Line::from(Span::styled(
                 buttons,
@@ -290,7 +295,7 @@ impl ToastState {
             LogLevel::Debug => BORDER_FG,
         };
         let max_w = area.width.saturating_sub(4).min(56);
-        let tw = (msg.chars().count() as u16 + 4).clamp(16, max_w);
+        let tw = (msg.width() as u16 + 4).clamp(16, max_w);
         let rect = Rect::new(
             area.x + area.width.saturating_sub(tw + 1),
             area.y + area.height.saturating_sub(4),
@@ -312,5 +317,56 @@ impl ToastState {
             .block(block),
             rect,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    use super::*;
+
+    fn dump(buf: &ratatui::buffer::Buffer) -> String {
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            let mut x = 0u16;
+            while x < buf.area.width {
+                let sym = buf[(x, y)].symbol();
+                out.push_str(sym);
+                x = x.saturating_add(sym.width().max(1) as u16);
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn toast_and_confirm_dialog_size_and_clip_by_cjk_display_width() {
+        let mut toast = ToastState::default();
+        toast.push(
+            LogLevel::Info,
+            "已切换模型为测试模型".to_string(),
+            Instant::now(),
+        );
+        let backend = TestBackend::new(60, 12);
+        let mut term = Terminal::new(backend).unwrap();
+        let completed = term.draw(|f| toast.render(f, f.area())).unwrap();
+        let text = dump(completed.buffer);
+        assert!(text.contains("已切换模型为测试模型"), "{text}");
+
+        let dlg = ConfirmDialog {
+            title: "确认卸载核心扩展包".to_string(),
+            message: "确定要移除这个包含中文描述的扩展包吗？".to_string(),
+            confirmed: true,
+        };
+        let backend2 = TestBackend::new(35, 10);
+        let mut term2 = Terminal::new(backend2).unwrap();
+        let c2 = term2.draw(|f| dlg.render(f, f.area())).unwrap();
+        let t2 = dump(c2.buffer);
+        assert!(t2.contains("[否]   > 是 <"), "{t2}");
+        for y in 0..10 {
+            assert!(c2.buffer[(34, y)].symbol().width() <= 1);
+        }
     }
 }

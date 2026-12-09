@@ -58,11 +58,11 @@ impl EmptyWorkspaceScreen {
         let lines = vec![
             Line::from(""),
             Line::from(Span::styled(
-                "No TUI modules are enabled in this workspace",
+                "当前工作区未启用任何 TUI 模块",
                 Style::new().fg(PRIMARY_FG).bold(),
             )),
             Line::from(Span::styled(
-                format!("Connected to {url} ({module_count} backend modules synced)"),
+                format!("已连接到 {url}（已同步 {module_count} 个后端模块）"),
                 Style::new().fg(MUTED_FG),
             )),
             Line::from(""),
@@ -71,13 +71,13 @@ impl EmptyWorkspaceScreen {
                     "[Enter / Esc / Ctrl+D]",
                     Style::new().fg(RIDE_ORANGE).bold(),
                 ),
-                Span::styled(" Back to Daemon Detail   ", Style::new().fg(PRIMARY_FG)),
+                Span::styled(" 返回 Daemon 详情   ", Style::new().fg(PRIMARY_FG)),
                 Span::styled("[q]", Style::new().fg(MUTED_FG)),
-                Span::styled(" Quit", Style::new().fg(MUTED_FG)),
+                Span::styled(" 退出", Style::new().fg(MUTED_FG)),
             ]),
         ];
         let block = Block::default()
-            .title(" Ride Workspace (0 TUI views) ")
+            .title(" Ride 工作区（0 个 TUI 视图） ")
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(BORDER_FG).bg(BG))
@@ -91,7 +91,7 @@ impl EmptyWorkspaceScreen {
 
         if foot_area.height > 0 {
             let w = foot_area.width.max(1) as usize;
-            let hint = " Enter / Esc / Ctrl+D Back to Daemon Detail · q Quit";
+            let hint = " Enter / Esc / Ctrl+D 返回 Daemon 详情 · q 退出";
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
                     truncate_to_display_width(hint, w),
@@ -112,10 +112,14 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     fn buffer_text(buf: &ratatui::buffer::Buffer) -> String {
+        use unicode_width::UnicodeWidthStr;
         let mut out = String::new();
         for y in 0..buf.area.height {
-            for x in 0..buf.area.width {
-                out.push_str(buf[(x, y)].symbol());
+            let mut x = 0u16;
+            while x < buf.area.width {
+                let sym = buf[(x, y)].symbol();
+                out.push_str(sym);
+                x = x.saturating_add(sym.width().max(1) as u16);
             }
             out.push('\n');
         }
@@ -141,18 +145,18 @@ mod tests {
         let last_line = text.lines().last().unwrap_or_default();
 
         assert!(
-            text.contains("No TUI modules are enabled in this workspace"),
+            text.contains("当前工作区未启用任何 TUI 模块"),
             "missing empty workspace body:\n{text}"
         );
         assert!(
-            last_line.contains("Enter / Esc / Ctrl+D Back to Daemon Detail · q Quit"),
+            last_line.contains("Enter / Esc / Ctrl+D 返回 Daemon 详情 · q 退出"),
             "expected EmptyWorkspaceScreen footer on bottom row, got:\n{last_line}"
         );
         assert!(
-            !text.contains("c/Enter workspace")
-                && !text.contains("i install")
-                && !text.contains("a add")
-                && !text.contains("t auth"),
+            !text.contains("c/Enter 工作区")
+                && !text.contains("i 安装")
+                && !text.contains("a 添加")
+                && !text.contains("t 认证"),
             "DaemonScreen footer leaked into EmptyWorkspaceScreen:\n{text}"
         );
     }

@@ -185,7 +185,7 @@ impl ModelsView {
             ) {
                 Ok(_) => {
                     self.load_agent_info();
-                    host_api::toast(LogLevel::Info, &format!("Model switched to {}", model.name));
+                    host_api::toast(LogLevel::Info, &format!("已切换模型为 {}", model.name));
                     if self.mode == RouteMode::Modal {
                         let _ = host_api::close_modal();
                     }
@@ -195,7 +195,7 @@ impl ModelsView {
         } else {
             host_api::toast(
                 LogLevel::Info,
-                &format!("Selected {} (open/start an agent to bind)", model.name),
+                &format!("已选中 {}（打开或新建 Agent 后生效）", model.name),
             );
             if self.mode == RouteMode::Modal {
                 let _ = host_api::close_modal();
@@ -205,7 +205,7 @@ impl ModelsView {
 
     fn cycle_effort(&mut self) {
         let Some(id) = self.active_agent_id.clone() else {
-            host_api::toast(LogLevel::Warn, "No active agent to set effort on");
+            host_api::toast(LogLevel::Warn, "当前没有激活的 Agent，无法设置推理强度");
             return;
         };
         let efforts: &[String] = self
@@ -215,7 +215,7 @@ impl ModelsView {
             .map(|m| m.effort.as_slice())
             .unwrap_or(&self.meta.efforts);
         if efforts.is_empty() {
-            host_api::toast(LogLevel::Warn, "No efforts configured for this model");
+            host_api::toast(LogLevel::Warn, "该模型未配置推理强度选项");
             return;
         }
         let cur = self
@@ -237,7 +237,7 @@ impl ModelsView {
         ) {
             Ok(_) => {
                 self.load_agent_info();
-                host_api::toast(LogLevel::Info, &format!("Effort set to {next}"));
+                host_api::toast(LogLevel::Info, &format!("推理强度已设为 {next}"));
             }
             Err(err) => host_api::toast(LogLevel::Error, &err),
         }
@@ -254,11 +254,11 @@ impl ModelsView {
         ) {
             Ok((status, _)) if (200..300).contains(&status) => {
                 self.load_all();
-                host_api::toast(LogLevel::Info, "Reloaded config.json");
+                host_api::toast(LogLevel::Info, "已重新加载 config.json");
             }
             Ok((status, body)) => {
                 let msg = String::from_utf8_lossy(&body);
-                host_api::toast(LogLevel::Error, &format!("Reload failed ({status}): {msg}"));
+                host_api::toast(LogLevel::Error, &format!("重载失败（{status}）：{msg}"));
             }
             Err(err) => host_api::toast(LogLevel::Error, &err),
         }
@@ -312,20 +312,20 @@ impl ModelsView {
 
         let title = match &self.agent_info {
             Some(a) => format!(
-                "Models · {} ({}/{})",
+                "模型 · {}（{}/{}）",
                 a.name,
-                a.model.as_deref().unwrap_or("default"),
+                a.model.as_deref().unwrap_or("默认"),
                 a.effort.as_deref().unwrap_or("-")
             ),
-            None => "Models · Providers & Configuration".to_string(),
+            None => "模型 · 服务商与配置".to_string(),
         };
         let list = FramedList {
             title: &title,
             items: &items,
             selected: self.selected,
             top: &self.top,
-            empty: "No models configured in config.json.",
-            hint: "Enter switch model · e cycle effort · r reload config.json",
+            empty: "config.json 中尚未配置模型。",
+            hint: "Enter 切换模型 · e 切换推理强度 · r 重载 config.json",
         };
         for (i, line) in list
             .lines(area.width as usize, area.height as usize)
@@ -351,7 +351,7 @@ impl ModelsView {
             buf.set_stringn(
                 area.x,
                 area.y + 1,
-                "  No provider selected",
+                "  未选中服务商",
                 area.width as usize,
                 Style::new().fg(MUTED_FG).bg(BG),
             );
@@ -364,24 +364,24 @@ impl ModelsView {
         let max_out = model
             .max_output_tokens
             .map(|v| v.to_string())
-            .unwrap_or_else(|| "default".to_string());
+            .unwrap_or_else(|| "默认".to_string());
 
         let lines = [
             Line::from(vec![
-                Span::styled("  Provider: ", Style::new().fg(MUTED_FG).bg(BG)),
+                Span::styled("  服务商：", Style::new().fg(MUTED_FG).bg(BG)),
                 Span::styled(
                     format!("{} ({api_type})", model.provider),
                     Style::new().fg(TEXT_FG).bg(BG).bold(),
                 ),
             ]),
             Line::from(vec![
-                Span::styled("  Endpoint: ", Style::new().fg(MUTED_FG).bg(BG)),
+                Span::styled("  接口 URL：", Style::new().fg(MUTED_FG).bg(BG)),
                 Span::styled(base_url.to_string(), Style::new().fg(TEXT_FG).bg(BG)),
             ]),
             Line::from(vec![
-                Span::styled("  Model ID: ", Style::new().fg(MUTED_FG).bg(BG)),
+                Span::styled("  模型 ID：", Style::new().fg(MUTED_FG).bg(BG)),
                 Span::styled(
-                    format!("{model_id} · max_output={max_out}"),
+                    format!("{model_id} · 最大输出={max_out}"),
                     Style::new().fg(TEXT_FG).bg(BG),
                 ),
             ]),

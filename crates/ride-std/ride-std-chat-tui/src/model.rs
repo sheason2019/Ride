@@ -199,3 +199,14 @@ pub struct PromptView {
 pub struct WithdrawReply {
     pub text: String,
 }
+
+pub fn translate_agent_status(raw: &str) -> &str {
+    match raw {
+        "idle" => "空闲",
+        "answering" => "回复中",
+        "compacting" => "压缩中",
+        "interrupted" => "已中断",
+        "failed" => "失败",
+        other => other,
+    }
+}

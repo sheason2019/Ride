@@ -64,8 +64,7 @@ impl TuiAppHost {
                 } else {
                     url
                 };
-                self.daemon_screen
-                    .begin_busy(format!("connecting to {target}…"));
+                self.daemon_screen.begin_busy(format!("正在连接 {target}…"));
                 self.jobs.push(Box::pin(connect_daemon_job(
                     paths, target, None, is_local, false,
                 )));
@@ -169,14 +168,14 @@ impl TuiAppHost {
         match job {
             DaemonJobResult::BundlesListed(Ok(list)) => {
                 self.daemon_screen.set_bundles(list);
-                self.daemon_screen.finish_ok("bundle list refreshed");
+                self.daemon_screen.finish_ok("已刷新 Bundle 列表");
             }
             DaemonJobResult::BundleReport(Ok(report)) => {
                 self.daemon_screen.apply_report(report);
                 self.enqueue_refresh_bundles();
             }
             DaemonJobResult::BundleRemoved(Ok(name)) => {
-                self.daemon_screen.finish_ok(format!("removed {name}"));
+                self.daemon_screen.finish_ok(format!("已卸载 {name}"));
                 self.enqueue_refresh_bundles();
             }
             DaemonJobResult::BundlesListed(Err(e))
@@ -194,7 +193,7 @@ impl TuiAppHost {
                 self.replace_client(new_client);
                 self.daemon_screen
                     .set_saved_daemons(ride_kernel::auth::list_daemons(self.paths.root()));
-                self.daemon_screen.finish_ok(format!("connected to {url}"));
+                self.daemon_screen.finish_ok(format!("已连接到 {url}"));
                 self.enqueue_refresh_bundles();
             }
             DaemonJobResult::Connected {
@@ -212,7 +211,7 @@ impl TuiAppHost {
                 ..
             } => {
                 self.client.reconnect();
-                self.daemon_screen.finish_ok("reconnecting…");
+                self.daemon_screen.finish_ok("正在重连…");
             }
             DaemonJobResult::Connected {
                 url,

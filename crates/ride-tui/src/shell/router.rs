@@ -293,7 +293,7 @@ impl Router {
                 ModuleTuiPresentation::Modal => PaletteAction::OpenModal(route.id.clone()),
             };
             entries.push(PaletteEntry {
-                label: format!("Route: {}", route.label),
+                label: format!("路由：{}", route.label),
                 subtitle: route.id.canonical_path(),
                 shortcut_hint: None,
                 action,
@@ -301,23 +301,23 @@ impl Router {
         }
         if self.split.is_some() {
             entries.push(PaletteEntry {
-                label: "Host: Close Split View".to_string(),
-                subtitle: "return to single page".to_string(),
+                label: "宿主：关闭分屏".to_string(),
+                subtitle: "恢复单页视图".to_string(),
                 shortcut_hint: None,
                 action: PaletteAction::CloseSplit,
             });
         }
         if !self.history.is_empty() || !self.modal_stack.is_empty() {
             entries.push(PaletteEntry {
-                label: "Host: Go Back".to_string(),
-                subtitle: "previous route".to_string(),
+                label: "宿主：返回上一页".to_string(),
+                subtitle: "返回上一个路由".to_string(),
                 shortcut_hint: None,
                 action: PaletteAction::GoBack,
             });
         }
         entries.push(PaletteEntry {
-            label: "Host: Daemon & Bundle Manager".to_string(),
-            subtitle: "Layer 1 connection & bundles".to_string(),
+            label: "宿主：Daemon 与 Bundle 管理".to_string(),
+            subtitle: "Layer 1 连接与扩展包管理".to_string(),
             shortcut_hint: Some("Ctrl+D".to_string()),
             action: PaletteAction::OpenDaemonScreen,
         });
@@ -331,7 +331,7 @@ impl Router {
         left_pct: u16,
     ) -> Result<(), String> {
         if self.find_route(&left).is_none() || self.find_route(&right).is_none() {
-            return Err("split route target not found".to_string());
+            return Err("未找到分屏目标路由".to_string());
         }
         self.split = Some(SplitView {
             left,

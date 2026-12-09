@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 use ride_tui_sdk::host_api;
 use ride_tui_sdk::types::{KeyEvent, LogLevel, MouseEvent, TuiEvent};
 use ride_tui_sdk::view::{RenderContext, TuiView};
+use ride_tui_widgets::text::clip_display_width;
 use ride_tui_widgets::theme::{BG, BORDER_FG, RIDE_ORANGE, TEXT_FG};
 use serde_json::{Value, json};
 
@@ -14,7 +15,7 @@ use crate::composer::{ComposerAction, ComposerState};
 use crate::history::HistoryState;
 use crate::model::{
     AgentInfo, CLIENT_BUNDLE, CLIENT_MODULE, CLIENT_STREAM, ClientSnapshot, ClientStreamEvent,
-    LiveState, SlashCommandItem, TOPIC_ACTIVE_AGENT, WithdrawReply,
+    LiveState, SlashCommandItem, TOPIC_ACTIVE_AGENT, WithdrawReply, translate_agent_status,
 };
 
 const ROUTE_WORKSPACE: &str = "/m/ride-std/ride-std-workspace-ui/workspace";
@@ -300,7 +301,7 @@ impl ChatView {
                 "kernel::module_rpc",
                 &json!({ "op": "interrupt", "agent_id": self.active_agent_id }),
             );
-            host_api::toast(LogLevel::Info, "Interrupted run");
+            host_api::toast(LogLevel::Info, "已中断当前回复");
             return true;
         }
         if !self.composer.focused {
@@ -440,21 +441,29 @@ impl ChatView {
             .as_deref()
             .and_then(|id| self.agents.iter().find(|a| a.id == id));
 
-        let title = active.map_or("New Chat", |a| a.name.as_str());
-        let model = active.and_then(|a| a.model.as_deref()).unwrap_or("default");
-        let status = active.map(|a| a.state_label.as_str()).unwrap_or("idle");
+        let title = active.map_or("新对话", |a| a.name.as_str());
+        let model = active.and_then(|a| a.model.as_deref()).unwrap_or("默认");
+        let status = active
+            .map(|a| translate_agent_status(&a.state_label))
+            .unwrap_or("空闲");
         let tail = if self.history.is_following_tail() {
             ""
         } else {
-            " [scrolled]"
+            " [已滚动]"
         };
 
-        let left = format!("  {title} · {model} · {status}{tail}");
+        let raw_left = format!("  {title} · {model} · {status}{tail}");
+        let left_cap = if area.width >= 66 {
+            (area.width as usize).saturating_sub(46).max(20)
+        } else {
+            area.width as usize
+        };
+        let left = clip_display_width(&raw_left, left_cap);
         let chips = [
-            ("[F2 Agents]", HeaderAction::OpenWorkspace),
-            ("[F3 Models]", HeaderAction::OpenModels),
-            ("[F4 Persona]", HeaderAction::OpenPersona),
-            ("[New]", HeaderAction::NewChat),
+            ("[F2 工作区]", HeaderAction::OpenWorkspace),
+            ("[F3 模型]", HeaderAction::OpenModels),
+            ("[F4 人设]", HeaderAction::OpenPersona),
+            ("[新对话]", HeaderAction::NewChat),
         ];
 
         let mut spans = vec![Span::styled(
@@ -463,7 +472,7 @@ impl ChatView {
         )];
         let mut cur_x = unicode_width::UnicodeWidthStr::width(left.as_str()) as u16 + 2;
         for (label, action) in chips {
-            let w = label.len() as u16;
+            let w = unicode_width::UnicodeWidthStr::width(label) as u16;
             if cur_x + w < area.width {
                 spans.push(Span::raw("  "));
                 self.chip_spans.push((cur_x, cur_x + w, action));

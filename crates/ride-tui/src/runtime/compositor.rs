@@ -105,14 +105,14 @@ pub fn render_error_pane(frame: &mut Frame, viewport: Rect, route_label: &str, m
     let summary = message.lines().next().unwrap_or(message);
     let lines = vec![
         Line::from(Span::styled(
-            format!("Route `{route_label}` faulted"),
+            format!("路由 `{route_label}` 发生异常"),
             Style::new().fg(ERROR_FG).bg(BG).bold(),
         )),
         Line::from(vec![
             Span::styled("[R]", Style::new().fg(RIDE_ORANGE).bg(BG).bold()),
-            Span::styled(" Reload route   ", Style::new().fg(TEXT_FG).bg(BG)),
+            Span::styled(" 重新加载路由   ", Style::new().fg(TEXT_FG).bg(BG)),
             Span::styled("[Ctrl+K]", Style::new().fg(MUTED_FG).bg(BG)),
-            Span::styled(" Switch route", Style::new().fg(MUTED_FG).bg(BG)),
+            Span::styled(" 切换路由", Style::new().fg(MUTED_FG).bg(BG)),
         ]),
         Line::from(""),
         Line::from(Span::styled(
@@ -121,7 +121,7 @@ pub fn render_error_pane(frame: &mut Frame, viewport: Rect, route_label: &str, m
         )),
     ];
     let block = Block::default()
-        .title(" Isolated Module Fault ")
+        .title(" 模块隔离故障 ")
         .borders(Borders::ALL)
         .border_style(Style::new().fg(ERROR_FG).bg(BG))
         .style(Style::new().bg(BG));

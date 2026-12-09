@@ -38,23 +38,23 @@ pub struct PersonaPreset {
 
 pub const PRESETS: &[PersonaPreset] = &[
     PersonaPreset {
-        title: "Keep Current Persona",
-        summary: "Preserve existing agent persona",
+        title: "保持当前人设",
+        summary: "保留 Agent 现有人设不变",
         body: "",
     },
     PersonaPreset {
-        title: "Concise Systems Engineer",
-        summary: "Direct, terse, verification-first answers",
-        body: "Be direct and concise. Prefer minimal diffs, cite file paths and line numbers, and verify changes with tests before reporting.",
+        title: "精简系统工程师",
+        summary: "直接、简洁，验证优先",
+        body: "请保持直接、简洁。优先做最小改动，引用准确的文件路径与行号，并在汇报前通过测试验证修改。",
     },
     PersonaPreset {
-        title: "Adversarial Code Reviewer",
-        summary: "Focus on edge cases, concurrency, and invariants",
-        body: "Review changes adversarially. Prioritize correctness, concurrency hazards, error handling, and missing tests over style nitpicks.",
+        title: "严格代码审查者",
+        summary: "聚焦边界条件、并发与不变量",
+        body: "请以对抗视角审查改动，优先关注正确性、并发风险、错误处理与缺失测试，而非对代码风格吹毛求疵。",
     },
     PersonaPreset {
-        title: "Clear Custom Persona",
-        summary: "Reset persona text to empty",
+        title: "清空自定义人设",
+        summary: "将人设正文重置为空",
         body: "",
     },
 ];

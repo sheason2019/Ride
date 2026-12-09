@@ -18,9 +18,8 @@ use ride_tui::{HostInput, TuiAppHost};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use unicode_width::UnicodeWidthStr;
 
-use common::{char_key, ctrl, key, make_host, render_buffer, wait_until};
+use common::{char_key, ctrl, key, make_host, render_wide_text, wait_until};
 
 fn staged_bundle_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("RIDE_BUNDLE_DIR") {
@@ -106,26 +105,6 @@ fn test_config(provider_addr: SocketAddr) -> Value {
     })
 }
 
-async fn render_wide_text(
-    host: &mut TuiAppHost,
-    width: u16,
-    height: u16,
-) -> (String, ratatui::layout::Position) {
-    let (buf, pos) = render_buffer(host, width, height).await;
-    let mut out = String::new();
-    for y in 0..buf.area.height {
-        let mut x = 0u16;
-        while x < buf.area.width {
-            let sym = buf[(x, y)].symbol();
-            let w = UnicodeWidthStr::width(sym).max(1) as u16;
-            out.push_str(sym);
-            x = x.saturating_add(w);
-        }
-        out.push('\n');
-    }
-    (out, pos)
-}
-
 async fn wait_for_screen_contains(
     host: &mut TuiAppHost,
     width: u16,
@@ -205,16 +184,21 @@ fn build_staged_ride_std_zip(dir: &Path) -> Vec<u8> {
 
 async fn verify_chat_and_workspace(host: &mut TuiAppHost, area: Rect) {
     let chat_init =
-        wait_for_screen_contains(host, 120, 36, "[F2 Agents]", Duration::from_secs(10)).await;
-    assert!(chat_init.contains("[F3 Models]"), "{chat_init}");
-    assert!(chat_init.contains("[F4 Persona]"), "{chat_init}");
+        wait_for_screen_contains(host, 120, 36, "[F2 工作区]", Duration::from_secs(10)).await;
+    assert!(chat_init.contains("[F3 模型]"), "{chat_init}");
+    assert!(chat_init.contains("[F4 人设]"), "{chat_init}");
 
     host.handle_input(HostInput::Key(key(KeyCode::F(2))), area)
         .await;
-    let ws_screen =
-        wait_for_screen_contains(host, 120, 36, "Workspace · Agents", Duration::from_secs(10))
-            .await;
-    assert!(ws_screen.contains("Dispatch Targets"), "{ws_screen}");
+    let ws_screen = wait_for_screen_contains(
+        host,
+        120,
+        36,
+        "工作区 · Agent 列表",
+        Duration::from_secs(10),
+    )
+    .await;
+    assert!(ws_screen.contains("执行节点"), "{ws_screen}");
 
     host.handle_input(HostInput::Key(char_key('n')), area).await;
     send_chars(host, "测试Agent", area).await;
@@ -223,10 +207,7 @@ async fn verify_chat_and_workspace(host: &mut TuiAppHost, area: Rect) {
 
     let back_to_chat =
         wait_for_screen_contains(host, 120, 36, "测试Agent", Duration::from_secs(10)).await;
-    assert!(
-        back_to_chat.contains("Conversation ready"),
-        "{back_to_chat}"
-    );
+    assert!(back_to_chat.contains("会话已就绪"), "{back_to_chat}");
 
     send_chars(host, "第一行", area).await;
     host.handle_input(
@@ -256,7 +237,7 @@ async fn verify_chat_and_workspace(host: &mut TuiAppHost, area: Rect) {
     assert!(streamed.contains("你好 Ride 🚀"), "{streamed}");
     assert!(streamed.contains("中文与"), "{streamed}");
     assert!(
-        streamed.contains("[thought]") || streamed.contains("now"),
+        streamed.contains("[已思考]") || streamed.contains("[思考中…]") || streamed.contains("now"),
         "expected collapsible thinking/tool card:\n{streamed}"
     );
 
@@ -270,7 +251,7 @@ async fn verify_chat_and_workspace(host: &mut TuiAppHost, area: Rect) {
 
 async fn verify_models_and_persona_modals(host: &mut TuiAppHost, area: Rect) {
     host.handle_input(HostInput::Key(ctrl('k')), area).await;
-    send_chars(host, "Select Model", area).await;
+    send_chars(host, "选择模型", area).await;
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
         .await;
     let models_screen =
@@ -282,35 +263,29 @@ async fn verify_models_and_persona_modals(host: &mut TuiAppHost, area: Rect) {
         .await;
     let after_model =
         wait_for_screen_contains(host, 120, 36, "stub-model", Duration::from_secs(10)).await;
-    assert!(after_model.contains("[F3 Models]"), "{after_model}");
+    assert!(after_model.contains("[F3 模型]"), "{after_model}");
 
     host.handle_input(HostInput::Key(ctrl('k')), area).await;
-    send_chars(host, "Select Model", area).await;
+    send_chars(host, "选择模型", area).await;
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
         .await;
-    wait_for_screen_contains(host, 120, 36, "Enter switch model", Duration::from_secs(10)).await;
+    wait_for_screen_contains(host, 120, 36, "Enter 切换模型", Duration::from_secs(10)).await;
     host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
         .await;
     let popped_models = render_wide_text(host, 120, 36).await.0;
-    assert!(popped_models.contains("[F3 Models]"), "{popped_models}");
+    assert!(popped_models.contains("[F3 模型]"), "{popped_models}");
 
     host.handle_input(HostInput::Key(ctrl('k')), area).await;
-    send_chars(host, "Manage Persona", area).await;
+    send_chars(host, "管理人设", area).await;
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
         .await;
-    let persona_screen = wait_for_screen_contains(
-        host,
-        120,
-        36,
-        "Concise Systems Engineer",
-        Duration::from_secs(10),
-    )
-    .await;
+    let persona_screen =
+        wait_for_screen_contains(host, 120, 36, "精简系统工程师", Duration::from_secs(10)).await;
     assert!(persona_screen.contains("测试Agent"), "{persona_screen}");
     host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
         .await;
     let popped_persona = render_wide_text(host, 120, 36).await.0;
-    assert!(popped_persona.contains("[F4 Persona]"), "{popped_persona}");
+    assert!(popped_persona.contains("[F4 人设]"), "{popped_persona}");
 }
 
 async fn bench_200x50_incremental_frames(host: &mut TuiAppHost) {
@@ -357,13 +332,13 @@ async fn bench_200x50_incremental_frames(host: &mut TuiAppHost) {
 async fn enter_workspace_via_layer1(host: &mut TuiAppHost, w: u16, h: u16, expected_detail: &str) {
     let area = Rect::new(0, 0, w, h);
     let list =
-        wait_for_screen_contains(host, w, h, "Ride · Daemon Manager", Duration::from_secs(5)).await;
-    assert!(list.contains("Local Daemon"), "{list}");
+        wait_for_screen_contains(host, w, h, "Ride · Daemon 管理", Duration::from_secs(5)).await;
+    assert!(list.contains("本机 Daemon"), "{list}");
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
         .await;
     let detail =
         wait_for_screen_contains(host, w, h, expected_detail, Duration::from_secs(5)).await;
-    assert!(detail.contains("Enter Workspace"), "{detail}");
+    assert!(detail.contains("进入工作区"), "{detail}");
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
         .await;
 }
@@ -404,7 +379,7 @@ async fn real_daemon_ride_std_e2e_flows_and_latency() {
 
     let mut host = make_host(client.clone(), cache.path());
     let area = Rect::new(0, 0, 120, 36);
-    enter_workspace_via_layer1(&mut host, 120, 36, "(4 TUI views)").await;
+    enter_workspace_via_layer1(&mut host, 120, 36, "（4 个 TUI 视图）").await;
     verify_chat_and_workspace(&mut host, area).await;
     verify_models_and_persona_modals(&mut host, area).await;
     bench_200x50_incremental_frames(&mut host).await;
@@ -457,8 +432,8 @@ async fn disabling_ride_std_falls_back_to_empty_workspace_screen() {
     let mut host = make_host(client.clone(), cache.path());
     enter_workspace_via_layer1(&mut host, 100, 30, "ride-std").await;
     let chat =
-        wait_for_screen_contains(&mut host, 100, 30, "[F2 Agents]", Duration::from_secs(10)).await;
-    assert!(chat.contains("[F4 Persona]"), "{chat}");
+        wait_for_screen_contains(&mut host, 100, 30, "[F2 工作区]", Duration::from_secs(10)).await;
+    assert!(chat.contains("[F4 人设]"), "{chat}");
 
     let disabled = client
         .bundles_set_enabled("ride-std", false, &[])
@@ -474,16 +449,13 @@ async fn disabling_ride_std_falls_back_to_empty_workspace_screen() {
         &mut host,
         100,
         30,
-        "No TUI modules are enabled in this workspace",
+        "当前工作区未启用任何 TUI 模块",
         Duration::from_secs(10),
     )
     .await;
+    assert!(empty.contains("当前工作区未启用任何 TUI 模块"), "{empty}");
     assert!(
-        empty.contains("No TUI modules are enabled in this workspace"),
-        "{empty}"
-    );
-    assert!(
-        empty.contains("Enter / Esc / Ctrl+D Back to Daemon Detail · q Quit"),
+        empty.contains("Enter / Esc / Ctrl+D 返回 Daemon 详情 · q 退出"),
         "expected EmptyWorkspaceScreen footer:\n{empty}"
     );
 

@@ -42,7 +42,7 @@ impl Router {
                                 .await;
                         } else {
                             self.pending_toasts
-                                .push((LogLevel::Warn, format!("route not found: {route_path}")));
+                                .push((LogLevel::Warn, format!("未找到路由：{route_path}")));
                         }
                     }
                     RouterCommand::OpenModal {
@@ -74,10 +74,8 @@ impl Router {
                             )
                             .await;
                         } else {
-                            self.pending_toasts.push((
-                                LogLevel::Warn,
-                                format!("modal route not found: {route_path}"),
-                            ));
+                            self.pending_toasts
+                                .push((LogLevel::Warn, format!("未找到弹窗路由：{route_path}")));
                         }
                     }
                     RouterCommand::CloseModal => {

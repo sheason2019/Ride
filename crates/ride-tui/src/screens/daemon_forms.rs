@@ -96,7 +96,7 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
                     secret: Some(secret.clone()),
                 },
                 KeyCode::Enter => {
-                    *error = Some("enter a token or RIDE_SECRET".to_string());
+                    *error = Some("请输入 Token 或 RIDE_SECRET".to_string());
                     PanelOutcome::Stay
                 }
                 _ => {
@@ -119,7 +119,7 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
             if key.code == KeyCode::Enter {
                 let spec = editor.input.trim().to_string();
                 if spec.is_empty() {
-                    *error = Some("enter a .zip path, owner/repo, or https:// URL".to_string());
+                    *error = Some("请输入 .zip 路径、owner/repo 或 https:// URL".to_string());
                     return PanelOutcome::Stay;
                 }
                 return PanelOutcome::Install(spec);
@@ -136,7 +136,13 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
             ..
         } => handle_approve_key(bundle, pending, checked, cursor, error, key),
         Panel::ConfirmDisable { bundle, confirm } => match key.code {
-            KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right => {
+            KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Tab
+            | KeyCode::BackTab
+            | KeyCode::Char('h' | 'j' | 'k' | 'l') => {
                 *confirm = !*confirm;
                 PanelOutcome::Stay
             }
@@ -146,11 +152,11 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
             _ => PanelOutcome::Stay,
         },
         Panel::ConfirmRemove { bundle, choice, .. } => match key.code {
-            KeyCode::Up => {
+            KeyCode::Up | KeyCode::Char('k') => {
                 *choice = choice.saturating_sub(1);
                 PanelOutcome::Stay
             }
-            KeyCode::Down => {
+            KeyCode::Down | KeyCode::Char('j') => {
                 *choice = (*choice + 1).min(2);
                 PanelOutcome::Stay
             }
@@ -220,11 +226,11 @@ fn handle_approve_key(
     *error = None;
     match key.code {
         KeyCode::Esc | KeyCode::Char('n' | 'N') => PanelOutcome::Close,
-        KeyCode::Up => {
+        KeyCode::Up | KeyCode::Char('k') => {
             *cursor = cursor.saturating_sub(1);
             PanelOutcome::Stay
         }
-        KeyCode::Down => {
+        KeyCode::Down | KeyCode::Char('j') => {
             *cursor = (*cursor + 1).min(pending.len().saturating_sub(1));
             PanelOutcome::Stay
         }
@@ -245,7 +251,7 @@ fn handle_approve_key(
                     perms,
                 }
             } else {
-                *error = Some("all declared permissions must be checked to enable".to_string());
+                *error = Some("必须勾选全部声明权限才能启用".to_string());
                 PanelOutcome::Stay
             }
         }

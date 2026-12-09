@@ -219,7 +219,7 @@ impl DaemonScreen {
             let names: Vec<&str> = report.pending.iter().map(|p| permission_name(*p)).collect();
             self.notice = Some((
                 true,
-                format!("{} needs approval: {}", report.name, names.join(", ")),
+                format!("{} 需要权限审批：{}", report.name, names.join("、")),
             ));
             self.panel = Some(Panel::Approve {
                 bundle: report.name,
@@ -233,15 +233,15 @@ impl DaemonScreen {
         }
         self.panel = None;
         let status = if report.warnings.iter().any(|w| w == "already up to date") {
-            "already up to date"
+            "已是最新版本"
         } else if report.enabled {
-            "enabled"
+            "已启用"
         } else {
-            "installed (disabled)"
+            "已安装（未启用）"
         };
         self.notice = Some((
             false,
-            format!("{} v{}: {status}", report.name, report.version),
+            format!("{} v{}：{status}", report.name, report.version),
         ));
     }
 
@@ -287,24 +287,24 @@ impl DaemonScreen {
                 self.detail_is_local = false;
                 self.detail_url = url.clone();
                 self.detail_cursor = 0;
-                self.begin_busy(format!("connecting to {url}…"));
+                self.begin_busy(format!("正在连接 {url}…"));
                 DaemonAction::AddDaemon { url, secret }
             }
             PanelOutcome::Connect { url, secret } => {
                 self.panel = None;
                 self.detail_is_local = url == self.local_url;
                 self.detail_url = url.clone();
-                self.begin_busy(format!("connecting to {url}…"));
+                self.begin_busy(format!("正在连接 {url}…"));
                 DaemonAction::Connect { url, secret }
             }
             PanelOutcome::Install(spec) => {
                 self.panel = None;
-                self.begin_busy(format!("installing {spec}…"));
+                self.begin_busy(format!("正在安装 {spec}…"));
                 DaemonAction::Install(spec)
             }
             PanelOutcome::Approve { bundle, perms } => {
                 self.panel = None;
-                self.begin_busy(format!("approving {bundle}…"));
+                self.begin_busy(format!("正在审批 {bundle}…"));
                 DaemonAction::Enable {
                     bundle,
                     approve: perms,
@@ -312,12 +312,12 @@ impl DaemonScreen {
             }
             PanelOutcome::Disable(bundle) => {
                 self.panel = None;
-                self.begin_busy(format!("disabling {bundle}…"));
+                self.begin_busy(format!("正在停用 {bundle}…"));
                 DaemonAction::Disable(bundle)
             }
             PanelOutcome::Remove { bundle, purge } => {
                 self.panel = None;
-                self.begin_busy(format!("removing {bundle}…"));
+                self.begin_busy(format!("正在卸载 {bundle}…"));
                 DaemonAction::Remove { bundle, purge }
             }
         }
@@ -353,11 +353,11 @@ impl DaemonScreen {
             }
             KeyCode::Char('d' | 'D' | 'x' | 'X') => {
                 if self.list_cursor == 0 {
-                    self.notice = Some((false, "local daemon cannot be removed".to_string()));
+                    self.notice = Some((false, "本机 Daemon 不可移除".to_string()));
                     DaemonAction::None
                 } else if let Some(saved) = self.saved_daemons.get(self.list_cursor - 1) {
                     let url = saved.url.clone();
-                    self.notice = Some((false, format!("removed {url}")));
+                    self.notice = Some((false, format!("已移除 {url}")));
                     DaemonAction::ForgetDaemon(url)
                 } else {
                     DaemonAction::None

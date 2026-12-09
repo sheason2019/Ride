@@ -150,7 +150,7 @@
         "routes": [
           {
             "path": "/models",
-            "label": "Models",
+            "label": "模型",
             "placement": "settings_tab",
             "presentation": "page",
             "order": 30
@@ -159,7 +159,7 @@
         "commands": [
           {
             "id": "models.select",
-            "label": "Select Model",
+            "label": "选择模型",
             "route_path": "/models",
             "presentation": "modal",
             "shortcut_hint": "F3"
@@ -324,7 +324,7 @@
         "routes": [
           {
             "path": "/chat",
-            "label": "Chat",
+            "label": "对话",
             "placement": "sidebar",
             "presentation": "page",
             "order": 10,
@@ -334,7 +334,7 @@
         "commands": [
           {
             "id": "chat.open",
-            "label": "Chat: Open Conversation",
+            "label": "对话：打开会话",
             "route_path": "/chat",
             "presentation": "page"
           }
@@ -394,7 +394,7 @@
         "routes": [
           {
             "path": "/workspace",
-            "label": "Workspace",
+            "label": "工作区",
             "placement": "sidebar",
             "presentation": "page",
             "order": 20
@@ -403,7 +403,7 @@
         "commands": [
           {
             "id": "workspace.switch_agent",
-            "label": "Switch Agent",
+            "label": "切换 Agent",
             "route_path": "/workspace",
             "presentation": "modal",
             "shortcut_hint": "F2"
@@ -605,7 +605,7 @@
         "routes": [
           {
             "path": "/persona",
-            "label": "Persona",
+            "label": "人设",
             "placement": "sidebar",
             "presentation": "page",
             "order": 40
@@ -614,7 +614,7 @@
         "commands": [
           {
             "id": "persona.manage",
-            "label": "Manage Persona",
+            "label": "管理人设",
             "route_path": "/persona",
             "presentation": "modal",
             "shortcut_hint": "F4"

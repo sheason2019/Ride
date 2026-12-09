@@ -10,7 +10,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
-use crate::text::truncate_to_display_width;
+use crate::text::{clip_display_width, truncate_to_display_width};
 use crate::theme::{BG, BORDER_FG, MUTED_FG, SLASH_HL_BG, SLASH_HL_PRIMARY_FG};
 
 const MARK: &str = "› ";
@@ -91,7 +91,7 @@ impl FramedList<'_> {
             body.push(row_spans(&Row::default(), inner, NO_MARK, false));
         }
 
-        let title = format!(" {} ", self.title);
+        let title = clip_display_width(&format!(" {} ", self.title), inner);
         let mut lines = vec![Line::from(vec![
             Span::styled(format!("╭{title}"), border),
             Span::styled("─".repeat(inner.saturating_sub(title.width())), border),
@@ -107,7 +107,7 @@ impl FramedList<'_> {
             format!("╰{}╯", "─".repeat(inner)),
             border,
         )));
-        let hint = format!(" {}", self.hint);
+        let hint = clip_display_width(&format!(" {}", self.hint), width);
         let hint_style = Style::new().fg(MUTED_FG).bg(BG);
         let pad = " ".repeat(width.saturating_sub(hint.width()));
         lines.push(Line::from(vec![
@@ -282,5 +282,23 @@ mod tests {
         // Opened on the last, the frame is full up to it.
         let rows = body(19);
         assert!(rows[0].starts_with("│  item15") && rows[4].starts_with("│› item19"));
+    }
+
+    #[test]
+    fn cjk_title_and_hint_never_exceed_narrow_width() {
+        let items = [item("中文条目")];
+        let list = FramedList {
+            title: "工作区 · 很长的中文标题测试",
+            items: &items,
+            selected: 0,
+            top: &Cell::new(0),
+            empty: "空列表",
+            hint: "Enter 选择 · n 新建 · d 删除 · r 刷新",
+        };
+        for w in [16usize, 21, 30] {
+            for line in list.lines(w, 6) {
+                assert_eq!(text(&line).width(), w, "width mismatch at {w}");
+            }
+        }
     }
 }

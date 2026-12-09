@@ -60,7 +60,8 @@ pub fn visual_row_count(input: &str, width: usize) -> usize {
         .max(1)
 }
 
-pub fn truncate_to_display_width(text: &str, width: usize) -> String {
+/// Truncates `text` so its display width is at most `width`, without padding.
+pub fn clip_display_width(text: &str, width: usize) -> String {
     let mut out = String::new();
     let mut used = 0usize;
     for ch in text.chars() {
@@ -71,6 +72,12 @@ pub fn truncate_to_display_width(text: &str, width: usize) -> String {
         out.push(ch);
         used += cw;
     }
+    out
+}
+
+pub fn truncate_to_display_width(text: &str, width: usize) -> String {
+    let mut out = clip_display_width(text, width);
+    let used = unicode_width::UnicodeWidthStr::width(out.as_str());
     if used < width {
         out.push_str(&" ".repeat(width - used));
     }
@@ -417,5 +424,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn clip_and_truncate_preserve_cjk_display_width() {
+        assert_eq!(clip_display_width("中文标题", 5), "中文");
+        assert_eq!(clip_display_width("中文", 6), "中文");
+        assert_eq!(truncate_to_display_width("中文", 6), "中文  ");
+        assert_eq!(truncate_to_display_width("中文标题超长", 7), "中文标 ");
+        assert_eq!(truncate_to_display_width("中文标题超长", 8), "中文标题");
     }
 }

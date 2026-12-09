@@ -216,6 +216,27 @@ pub async fn render_frame_text(
     (out, pos)
 }
 
+pub async fn render_wide_text(
+    host: &mut TuiAppHost,
+    width: u16,
+    height: u16,
+) -> (String, Position) {
+    use unicode_width::UnicodeWidthStr;
+    let (buf, pos) = render_buffer(host, width, height).await;
+    let mut out = String::new();
+    for y in 0..buf.area.height {
+        let mut x = 0u16;
+        while x < buf.area.width {
+            let sym = buf[(x, y)].symbol();
+            let w = UnicodeWidthStr::width(sym).max(1) as u16;
+            out.push_str(sym);
+            x = x.saturating_add(w);
+        }
+        out.push('\n');
+    }
+    (out, pos)
+}
+
 pub async fn render_buffer(
     host: &mut TuiAppHost,
     width: u16,

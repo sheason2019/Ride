@@ -19,11 +19,11 @@ pub fn render_persona_editor(
     buf.set_stringn(
         area.x,
         area.y,
-        "  Edit Persona · Tab switch field · Ctrl+S save · Esc cancel",
+        "  编辑人设 · Tab 切换字段 · Ctrl+S 保存 · Esc 取消",
         area.width as usize,
         Style::new().fg(RIDE_ORANGE).bg(BG).bold(),
     );
-    let fields = [("Name: ", name_ed, 0usize), ("Desc: ", desc_ed, 1usize)];
+    let fields = [("名称：", name_ed, 0usize), ("简介：", desc_ed, 1usize)];
     let mut cursor_pos = None;
     for (idx, (lbl, ed, field_id)) in fields.iter().enumerate() {
         let y = area.y + 2 + idx as u16;
@@ -59,7 +59,7 @@ pub fn render_persona_editor(
     buf.set_stringn(
         area.x,
         body_top.saturating_sub(1),
-        "  Persona Instructions:",
+        "  人设指令：",
         area.width as usize,
         Style::new()
             .fg(if active_field == 2 {

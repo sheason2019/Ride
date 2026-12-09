@@ -7,7 +7,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ride_client::{BundleSyncState, ConnectionState};
-use ride_tui_widgets::text::truncate_to_display_width;
+use ride_tui_widgets::text::{clip_display_width, truncate_to_display_width};
 use ride_tui_widgets::theme::{
     BG, BORDER_FG, CODE_FG, ERROR_FG, MUTED_FG, RIDE_ORANGE, TOOL_WARN_FG,
 };
@@ -65,7 +65,10 @@ fn render_centered_card(
     .areas(col);
 
     let block = Block::default()
-        .title(format!(" {title} "))
+        .title(clip_display_width(
+            &format!(" {title} "),
+            card_rect.width.saturating_sub(2) as usize,
+        ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(BORDER_FG).bg(BG))
@@ -80,10 +83,7 @@ fn render_list_page(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
         .clamp(1, LIST_MAX_WIDTH.saturating_sub(2)) as usize;
     let mut lines = Vec::new();
     lines.push(Line::from(Span::styled(
-        truncate_to_display_width(
-            " Choose a daemon to inspect bundles and enter your workspace",
-            inner_w,
-        ),
+        truncate_to_display_width(" 选择一个 Daemon 以管理 Bundle 并进入工作区", inner_w),
         Style::new().fg(MUTED_FG).bg(BG),
     )));
     lines.push(Line::from(""));
@@ -92,11 +92,11 @@ fn render_list_page(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
     let (local_badge, local_color) = if screen.active_is_local {
         short_conn_badge(&screen.conn_state)
     } else {
-        ("○ Local".to_string(), MUTED_FG)
+        ("○ 本机".to_string(), MUTED_FG)
     };
     lines.push(daemon_row_line(
         local_selected,
-        "Local Daemon",
+        "本机 Daemon",
         &screen.local_url,
         &local_badge,
         local_color,
@@ -109,9 +109,9 @@ fn render_list_page(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
         let (badge, color) = if active_here {
             short_conn_badge(&screen.conn_state)
         } else if saved.has_token {
-            ("○ Saved [token]".to_string(), MUTED_FG)
+            ("○ 已保存 [Token]".to_string(), MUTED_FG)
         } else {
-            ("○ Saved".to_string(), MUTED_FG)
+            ("○ 已保存".to_string(), MUTED_FG)
         };
         let label = format_endpoint_label(&saved.url);
         lines.push(daemon_row_line(
@@ -121,10 +121,10 @@ fn render_list_page(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
 
     let add_selected = screen.list_cursor == screen.saved_daemons.len() + 1;
     lines.push(Line::from(""));
-    lines.push(action_row(add_selected, "+ Add remote daemon…", inner_w));
+    lines.push(action_row(add_selected, "+ 添加远程 Daemon…", inner_w));
 
     append_feedback_and_panel(screen, &mut lines, inner_w);
-    render_centered_card(frame, area, LIST_MAX_WIDTH, "Ride · Daemon Manager", lines);
+    render_centered_card(frame, area, LIST_MAX_WIDTH, "Ride · Daemon 管理", lines);
 }
 
 fn render_detail_page(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
@@ -136,7 +136,7 @@ fn render_detail_page(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
     let ready = matches_active && screen.conn_state.is_ready();
 
     let name = if screen.detail_is_local {
-        "Local Daemon".to_string()
+        "本机 Daemon".to_string()
     } else {
         format_endpoint_label(&screen.detail_url)
     };
@@ -149,9 +149,9 @@ fn render_detail_page(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
             screen.tui_module_count,
         )
     } else if screen.busy.is_some() {
-        ("◐ CONNECTING…".to_string(), RIDE_ORANGE)
+        ("◐ 正在连接…".to_string(), RIDE_ORANGE)
     } else {
-        ("○ NOT CONNECTED".to_string(), MUTED_FG)
+        ("○ 未连接".to_string(), MUTED_FG)
     };
 
     lines.push(Line::from(vec![
@@ -162,7 +162,7 @@ fn render_detail_page(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
         Span::styled(
             truncate_to_display_width(
                 &format!("│ {}", screen.detail_url),
-                inner_w.saturating_sub(name.len() + 4),
+                inner_w.saturating_sub(name.width() + 4),
             ),
             Style::new().fg(MUTED_FG).bg(BG),
         ),
@@ -175,7 +175,7 @@ fn render_detail_page(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
     if !ready && screen.busy.is_none() {
         lines.push(Line::from(Span::styled(
             truncate_to_display_width(
-                " Press [t] for token/secret · [e] to edit URL · [r] to reconnect",
+                " 按 [t] 输入 Token/密钥 · [e] 编辑 URL · [r] 重新连接",
                 inner_w,
             ),
             Style::new().fg(MUTED_FG).bg(BG),
@@ -186,17 +186,12 @@ fn render_detail_page(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
     let cta_selected = screen.detail_cursor == 0;
     let (cta_cursor, cursor_style) = cursor_part(cta_selected);
     if ready {
-        let views_label = if screen.tui_module_count == 1 {
-            "1 TUI view".to_string()
-        } else {
-            format!("{} TUI views", screen.tui_module_count)
-        };
-        let views_suffix = format!("  ({views_label})");
+        let views_suffix = format!("  （{} 个 TUI 视图）", screen.tui_module_count);
         lines.push(clipped_line(
             &[
                 (cta_cursor, cursor_style),
                 (
-                    "[ Enter / c ] Enter Workspace",
+                    "[ Enter / c ] 进入工作区",
                     Style::new()
                         .fg(if cta_selected { RIDE_ORANGE } else { CODE_FG })
                         .bg(BG)
@@ -211,7 +206,7 @@ fn render_detail_page(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
             &[
                 (cta_cursor, cursor_style),
                 (
-                    "[ r ] Reconnect Daemon  (Enter Workspace once connected)",
+                    "[ r ] 重连 Daemon（连接后即可进入工作区）",
                     if cta_selected {
                         Style::new().fg(PRIMARY_FG).bg(BG).bold()
                     } else {
@@ -226,7 +221,7 @@ fn render_detail_page(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         truncate_to_display_width(
-            &format!(" Installed Bundles ({})", screen.bundles.len()),
+            &format!(" 已安装 Bundle（{}）", screen.bundles.len()),
             inner_w,
         ),
         Style::new().fg(PRIMARY_FG).bg(BG).bold(),
@@ -236,42 +231,42 @@ fn render_detail_page(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
         append_bundle_rows(screen, &mut lines, inner_w);
     } else {
         lines.push(Line::from(Span::styled(
-            "   (connect to inspect installed bundles)",
+            truncate_to_display_width("   （连接后可查看已安装 Bundle）", inner_w),
             Style::new().fg(MUTED_FG).bg(BG),
         )));
     }
 
     append_feedback_and_panel(screen, &mut lines, inner_w);
-    let title = format!("← Daemons (Esc) │ {name}");
+    let title = format!("← Daemon 列表 (Esc) │ {name}");
     render_centered_card(frame, area, DETAIL_MAX_WIDTH, &title, lines);
 }
 
 fn append_bundle_rows(screen: &DaemonScreen, lines: &mut Vec<Line<'static>>, w: usize) {
     if screen.bundles.is_empty() {
         lines.push(Line::from(Span::styled(
-            "   No bundles installed yet — press [i] to install",
+            truncate_to_display_width("   尚未安装任何 Bundle — 按 [i] 安装", w),
             Style::new().fg(MUTED_FG).bg(BG),
         )));
     }
     for (idx, b) in screen.bundles.iter().enumerate() {
         let selected = screen.detail_cursor == idx + 1;
         let status = if !b.pending.is_empty() {
-            ("[PENDING]", TOOL_WARN_FG)
+            ("[待审批]", TOOL_WARN_FG)
         } else if b.enabled {
-            ("[ON]", CODE_FG)
+            ("[已启用]", CODE_FG)
         } else {
-            ("[OFF]", MUTED_FG)
+            ("[已停用]", MUTED_FG)
         };
         let tui_n = screen
             .tui_counts_by_bundle
             .get(&b.name)
             .copied()
             .unwrap_or(0);
-        let tag = if b.essential { " essential" } else { "" };
-        let status_col = format!("{:<9} ", status.0);
-        let name_col = format!("{:<18} ", b.name);
+        let tag = if b.essential { " 核心" } else { "" };
+        let status_col = format!("{} ", truncate_to_display_width(status.0, 8));
+        let name_col = format!("{} ", truncate_to_display_width(&b.name, 18));
         let meta_col = format!(
-            "v{:<7} {} mods · {} TUI{tag}",
+            "v{:<7} {} 模块 · {} TUI{tag}",
             b.version,
             b.modules.len(),
             tui_n
@@ -294,13 +289,13 @@ fn append_bundle_rows(screen: &DaemonScreen, lines: &mut Vec<Line<'static>>, w: 
         ));
         if let Some(err) = &b.last_error {
             lines.push(Line::from(Span::styled(
-                truncate_to_display_width(&format!("     error: {err}"), w),
+                truncate_to_display_width(&format!("     错误：{err}"), w),
                 Style::new().fg(ERROR_FG).bg(BG),
             )));
         }
     }
     let install_selected = screen.detail_cursor == screen.bundles.len() + 1;
-    lines.push(action_row(install_selected, "+ Install new bundle…", w));
+    lines.push(action_row(install_selected, "+ 安装新 Bundle…", w));
 }
 
 fn append_feedback_and_panel(screen: &DaemonScreen, lines: &mut Vec<Line<'static>>, w: usize) {
@@ -338,8 +333,8 @@ fn daemon_row_line(
     } else {
         Style::new().fg(PRIMARY_FG).bg(BG)
     };
-    let label_col = format!("{label:<18} ");
-    let url_col = format!("{url:<26} ");
+    let label_col = format!("{} ", truncate_to_display_width(label, 20));
+    let url_col = format!("{} ", truncate_to_display_width(url, 28));
     clipped_line(
         &[
             cursor_part(selected),
@@ -395,15 +390,15 @@ fn clipped_line(parts: &[(&str, Style)], max_w: usize) -> Line<'static> {
 
 fn short_conn_badge(state: &ConnectionState) -> (String, ratatui::style::Color) {
     match state {
-        ConnectionState::Connected { .. } => ("● Ready".to_string(), CODE_FG),
-        ConnectionState::Syncing => ("◐ Syncing".to_string(), RIDE_ORANGE),
-        ConnectionState::Connecting => ("○ Connecting".to_string(), TOOL_WARN_FG),
-        ConnectionState::Disconnected => ("○ Disconnected".to_string(), MUTED_FG),
+        ConnectionState::Connected { .. } => ("● 已就绪".to_string(), CODE_FG),
+        ConnectionState::Syncing => ("◐ 同步中".to_string(), RIDE_ORANGE),
+        ConnectionState::Connecting => ("○ 连接中".to_string(), TOOL_WARN_FG),
+        ConnectionState::Disconnected => ("○ 未连接".to_string(), MUTED_FG),
         ConnectionState::Error { message } => {
             if message.to_lowercase().contains("auth") || message.contains("401") {
-                ("! Auth required".to_string(), ERROR_FG)
+                ("! 需要认证".to_string(), ERROR_FG)
             } else {
-                ("! Error".to_string(), ERROR_FG)
+                ("! 连接错误".to_string(), ERROR_FG)
             }
         }
     }
@@ -416,13 +411,13 @@ fn detailed_conn_badge(
 ) -> (String, ratatui::style::Color) {
     let (base, color) = match conn {
         ConnectionState::Connected { module_count, .. } => (
-            format!("● CONNECTED ({module_count} mods, {tui_count} TUI)"),
+            format!("● 已连接（{module_count} 个模块，{tui_count} 个 TUI）"),
             CODE_FG,
         ),
-        ConnectionState::Syncing => ("◐ SYNCING".to_string(), RIDE_ORANGE),
-        ConnectionState::Connecting => ("○ CONNECTING".to_string(), TOOL_WARN_FG),
-        ConnectionState::Disconnected => ("○ DISCONNECTED".to_string(), MUTED_FG),
-        ConnectionState::Error { message } => (format!("! ERROR: {message}"), ERROR_FG),
+        ConnectionState::Syncing => ("◐ 同步中".to_string(), RIDE_ORANGE),
+        ConnectionState::Connecting => ("○ 连接中".to_string(), TOOL_WARN_FG),
+        ConnectionState::Disconnected => ("○ 未连接".to_string(), MUTED_FG),
+        ConnectionState::Error { message } => (format!("! 错误：{message}"), ERROR_FG),
     };
     let sync_note = match sync {
         BundleSyncState::Downloading {
@@ -430,13 +425,13 @@ fn detailed_conn_badge(
             total,
             current,
             ..
-        } => format!("downloading {completed}/{total}: {current}"),
+        } => format!("正在下载 {completed}/{total}：{current}"),
         BundleSyncState::Mounting {
             completed,
             total,
             current,
-        } => format!("mounting {completed}/{total}: {current}"),
-        BundleSyncState::FetchingManifest => "fetching bundle manifest…".to_string(),
+        } => format!("正在挂载 {completed}/{total}：{current}"),
+        BundleSyncState::FetchingManifest => "正在获取 Bundle 清单…".to_string(),
         BundleSyncState::Error { message } => message.clone(),
         _ => String::new(),
     };
@@ -461,11 +456,9 @@ fn render_footer(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
     }
     let w = area.width.max(1) as usize;
     let hint = match screen.sub_view {
-        DaemonSubView::List => {
-            " ↑/↓ select · Enter open detail · a add · d remove · s settings · q quit"
-        }
+        DaemonSubView::List => " ↑/↓ 选择 · Enter 打开详情 · a 添加 · d 移除 · s 设置 · q 退出",
         DaemonSubView::Detail => {
-            " Esc list · c/Enter workspace · Space toggle · i/a/u/d bundles · t auth · e url · r refresh · q quit"
+            " Esc 返回·c/Enter 工作区·Space 启停·i 安装·a 审批·u 升级·d 卸载·t 认证·e URL·r 刷新·q 退出"
         }
     };
     frame.render_widget(

@@ -79,7 +79,7 @@ impl Router {
         let Some(route) = self.find_route(&target).cloned() else {
             self.pending_toasts.push((
                 LogLevel::Warn,
-                format!("route not found: {}", target.canonical_path()),
+                format!("未找到路由：{}", target.canonical_path()),
             ));
             return;
         };
@@ -133,7 +133,7 @@ impl Router {
         let Some(route) = self.find_route(&target).cloned() else {
             self.pending_toasts.push((
                 LogLevel::Warn,
-                format!("modal route not found: {}", target.canonical_path()),
+                format!("未找到弹窗路由：{}", target.canonical_path()),
             ));
             return;
         };

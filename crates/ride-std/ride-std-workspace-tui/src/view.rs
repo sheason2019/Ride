@@ -193,7 +193,7 @@ impl WorkspaceView {
             }
             "r" => {
                 self.refresh();
-                host_api::toast(LogLevel::Info, "Workspace refreshed");
+                host_api::toast(LogLevel::Info, "工作区已刷新");
                 true
             }
             _ => false,
@@ -248,7 +248,7 @@ impl WorkspaceView {
                 } else {
                     agent.name
                 };
-                self.publish_and_finish(Some(id), &format!("Created agent: {label}"));
+                self.publish_and_finish(Some(id), &format!("已创建 Agent：{label}"));
             }
             Err(err) => host_api::toast(LogLevel::Error, &err),
         }
@@ -256,7 +256,7 @@ impl WorkspaceView {
 
     fn activate_selected(&mut self) {
         if self.selected == 0 {
-            self.publish_and_finish(None, "Ready for new chat");
+            self.publish_and_finish(None, "已准备好开始新对话");
             return;
         }
         if let Some(agent) = self.agents.get(self.selected - 1).cloned() {
@@ -265,7 +265,7 @@ impl WorkspaceView {
             } else {
                 agent.name.clone()
             };
-            self.publish_and_finish(Some(agent.id), &format!("Active agent: {label}"));
+            self.publish_and_finish(Some(agent.id), &format!("当前 Agent：{label}"));
         }
     }
 
@@ -322,14 +322,14 @@ impl WorkspaceView {
             self.active_agent_id = None;
             let _ = host_api::topic_set_json(TOPIC_ACTIVE_AGENT, &Value::Null);
         }
-        host_api::toast(LogLevel::Info, &format!("Deleted {}", agent.name));
+        host_api::toast(LogLevel::Info, &format!("已删除 {}", agent.name));
         self.refresh();
     }
 
     fn render_agents_list(&self, buf: &mut ratatui::buffer::Buffer, area: Rect) {
         let mut items: Vec<Item> = Vec::with_capacity(self.agents.len() + 1);
         items.push(vec![Row::new(vec![Span::styled(
-            "+ New Chat (start fresh agent)",
+            "+ 新建对话（启动新 Agent）",
             Style::new().fg(RIDE_ORANGE).bg(BG).bold(),
         )])]);
         for agent in &self.agents {
@@ -345,7 +345,7 @@ impl WorkspaceView {
             } else {
                 &agent.name
             };
-            let model = agent.model.as_deref().unwrap_or("default");
+            let model = agent.model.as_deref().unwrap_or("默认");
             let right_text = match &agent.context_label {
                 Some(ctx) => format!("{model} · {ctx} · {}", agent.time_label),
                 None => format!("{model} · {}", agent.time_label),
@@ -357,6 +357,14 @@ impl WorkspaceView {
             } else {
                 TEXT_FG
             };
+            let state_zh = match agent.state_label.as_str() {
+                "idle" => "空闲",
+                "answering" => "回复中",
+                "compacting" => "压缩中",
+                "interrupted" => "已中断",
+                "failed" => "失败",
+                other => other,
+            };
             items.push(vec![
                 Row::new(vec![
                     Span::styled(
@@ -367,10 +375,7 @@ impl WorkspaceView {
                         name.to_string(),
                         Style::new().fg(status_color).bg(BG).bold(),
                     ),
-                    Span::styled(
-                        format!("  [{}]", agent.state_label),
-                        Style::new().fg(MUTED_FG).bg(BG),
-                    ),
+                    Span::styled(format!("  [{state_zh}]"), Style::new().fg(MUTED_FG).bg(BG)),
                 ])
                 .right(vec![Span::styled(
                     right_text,
@@ -380,12 +385,12 @@ impl WorkspaceView {
         }
 
         let list = FramedList {
-            title: "Workspace · Agents",
+            title: "工作区 · Agent 列表",
             items: &items,
             selected: self.selected,
             top: &self.top,
-            empty: "No agents yet. Press n to create one.",
-            hint: "Enter select · n new agent · d delete · r refresh",
+            empty: "暂无 Agent，按 n 创建一个。",
+            hint: "Enter 选择 · n 新建 Agent · d 删除 · r 刷新",
         };
         for (i, line) in list
             .lines(area.width as usize, area.height as usize)
@@ -400,7 +405,7 @@ impl WorkspaceView {
     }
 
     fn render_create_box(&self, buf: &mut ratatui::buffer::Buffer, area: Rect) -> u16 {
-        let prompt = "  New Agent Name (Enter create, Esc cancel): ";
+        let prompt = "  新 Agent 名称（Enter 创建，Esc 取消）：";
         let line = Line::from(vec![
             Span::styled(prompt, Style::new().fg(RIDE_ORANGE).bg(BG).bold()),
             Span::styled(
@@ -435,7 +440,7 @@ impl WorkspaceView {
         buf.set_stringn(
             area.x,
             area.y,
-            format!("  Dispatch Targets ({})", self.machines.len()),
+            format!("  执行节点 ({})", self.machines.len()),
             area.width as usize,
             Style::new().fg(MUTED_FG).bg(BG).bold(),
         );
@@ -443,7 +448,7 @@ impl WorkspaceView {
             buf.set_stringn(
                 area.x,
                 area.y + 1,
-                "    (no remote machines joined)",
+                "    （暂无已接入的远程节点）",
                 area.width as usize,
                 Style::new().fg(MUTED_FG).bg(BG),
             );

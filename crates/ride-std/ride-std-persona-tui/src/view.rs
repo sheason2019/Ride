@@ -101,7 +101,7 @@ impl TuiView for PersonaView {
             frame.buffer_mut().set_stringn(
                 area.x + 2,
                 area.y + area.height / 2,
-                "No active agent selected. Open Workspace (Switch Agent) first.",
+                "未选择当前 Agent。请先打开工作区（切换 Agent）。",
                 area.width.saturating_sub(4) as usize,
                 Style::new().fg(MUTED_FG).bg(BG),
             );
@@ -334,14 +334,14 @@ impl PersonaView {
                 }
                 self.editing = false;
                 self.clear_draft();
-                host_api::toast(LogLevel::Info, "Persona updated");
+                host_api::toast(LogLevel::Info, "人设已更新");
                 if self.mode == RouteMode::Modal {
                     let _ = host_api::close_modal();
                 }
             }
             Ok((status, resp)) => {
                 let msg = String::from_utf8_lossy(&resp);
-                host_api::toast(LogLevel::Error, &format!("Save failed ({status}): {msg}"));
+                host_api::toast(LogLevel::Error, &format!("保存失败（{status}）：{msg}"));
             }
             Err(err) => host_api::toast(LogLevel::Error, &err),
         }
@@ -359,12 +359,12 @@ impl PersonaView {
             .as_ref()
             .and_then(|p| p.description.as_deref())
             .filter(|s| !s.is_empty())
-            .unwrap_or("(no description)");
+            .unwrap_or("（无简介）");
         buf.set_line(
             area.x,
             area.y,
             &Line::from(vec![
-                Span::styled("  Persona · ", Style::new().fg(RIDE_ORANGE).bg(BG).bold()),
+                Span::styled("  人设 · ", Style::new().fg(RIDE_ORANGE).bg(BG).bold()),
                 Span::styled(name.to_string(), Style::new().fg(TEXT_FG).bg(BG).bold()),
                 Span::styled(format!(" — {desc}"), Style::new().fg(MUTED_FG).bg(BG)),
             ]),
@@ -383,9 +383,7 @@ impl PersonaView {
             .and_then(|p| p.persona.as_ref())
             .map(|p| p.text.as_str())
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or(
-                "_No persona instructions yet. Press `e` to write one or pick a preset below._",
-            );
+            .unwrap_or("_暂未设置人设指令。按 `e` 编写自定义人设，或在下方选择预设。_");
         let lines = render_lines_at(persona_text, (area.width as usize).max(8), MD_NORMAL, 2);
         for (i, line) in lines
             .into_iter()
@@ -413,12 +411,12 @@ impl PersonaView {
             })
             .collect();
         let list = FramedList {
-            title: "Presets & Actions",
+            title: "预设与操作",
             items: &items,
             selected: self.preset_idx,
             top: &self.preset_top,
-            empty: "No presets",
-            hint: "Enter apply preset · e edit custom persona · r reload",
+            empty: "暂无预设",
+            hint: "Enter 应用预设 · e 编辑自定义人设 · r 刷新",
         };
         for (i, line) in list
             .lines(area.width as usize, area.height as usize)

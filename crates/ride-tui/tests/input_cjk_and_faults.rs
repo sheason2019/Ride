@@ -15,7 +15,8 @@ use unicode_width::UnicodeWidthStr;
 
 use common::{
     alt, boot_isolated_daemon, char_key, ctrl, fixture_wasm_path, key, make_host,
-    make_host_with_limits, render_buffer, render_frame_text, synced_module, wait_until,
+    make_host_with_limits, render_buffer, render_frame_text, render_wide_text, synced_module,
+    wait_until,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -81,18 +82,9 @@ async fn input_ime_capture_cjk_clipping_cursor_offset_and_overlay_clear() {
     // L0 Ctrl+K opens Command Palette on top of CJK text and clears underneath cleanly.
     host.handle_input(HostInput::Key(ctrl('k')), area).await;
     assert!(host.palette.is_open());
-    let (pal_buf, _) = render_buffer(&mut host, 60, 14).await;
-    // Check a cell inside the centered Command Palette border/interior (not top/bottom chrome)
-    // contains no leaked CJK glyph from row 1 or below.
-    let mut pal_text = String::new();
-    for y in 0..14 {
-        for x in 0..60 {
-            pal_text.push_str(pal_buf[(x, y)].symbol());
-        }
-        pal_text.push('\n');
-    }
+    let (pal_text, _) = render_wide_text(&mut host, 60, 14).await;
     assert!(
-        pal_text.contains("Command Palette (Ctrl+K)"),
+        pal_text.contains("命令面板 (Ctrl+K)"),
         "palette missing:\n{pal_text}"
     );
     // Row 1 is behind top of palette? Let's test a taller palette or Modal directly over row 1..9:
@@ -188,9 +180,9 @@ async fn sandbox_fault_isolation_and_hot_reload_recovery() {
     host.handle_input(HostInput::Key(char_key('+')), area).await;
     host.handle_input(HostInput::Key(char_key('P')), area).await;
     assert!(host.router.active_is_faulted());
-    let (panic_screen, _) = render_frame_text(&mut host, 90, 24).await;
+    let (panic_screen, _) = render_wide_text(&mut host, 90, 24).await;
     assert!(
-        panic_screen.contains("Isolated Module Fault") && panic_screen.contains("[R] Reload"),
+        panic_screen.contains("模块隔离故障") && panic_screen.contains("[R] 重新加载路由"),
         "expected isolated ErrorPane on panic:\n{panic_screen}"
     );
     // Host top/bottom chrome remains intact!
@@ -207,17 +199,17 @@ async fn sandbox_fault_isolation_and_hot_reload_recovery() {
 
     // 2. Infinite loop traps on fuel/epoch without hanging host, isolated to /loop.
     host.handle_input(HostInput::Key(alt('2')), area).await;
-    let (loop_screen, _) = render_frame_text(&mut host, 90, 24).await;
+    let (loop_screen, _) = render_wide_text(&mut host, 90, 24).await;
     assert!(
-        host.router.active_is_faulted() && loop_screen.contains("Isolated Module Fault"),
+        host.router.active_is_faulted() && loop_screen.contains("模块隔离故障"),
         "expected ErrorPane for infinite loop trap:\n{loop_screen}"
     );
 
     // 3. 64 MiB allocation exceeds 32 MiB StoreLimits -> trapped and isolated to /oom.
     host.handle_input(HostInput::Key(alt('3')), area).await;
-    let (oom_screen, _) = render_frame_text(&mut host, 90, 24).await;
+    let (oom_screen, _) = render_wide_text(&mut host, 90, 24).await;
     assert!(
-        host.router.active_is_faulted() && oom_screen.contains("Isolated Module Fault"),
+        host.router.active_is_faulted() && oom_screen.contains("模块隔离故障"),
         "expected ErrorPane for 64 MiB OOM:\n{oom_screen}"
     );
 

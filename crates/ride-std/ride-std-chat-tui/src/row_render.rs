@@ -7,12 +7,15 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ride_tui_widgets::markdown::render_lines_at;
 use ride_tui_widgets::markdown::stream::StreamMarkdownCache;
-use ride_tui_widgets::text::{CONTENT_PAD, LEAD, blank_line, format_elapsed, with_lead, wrapped};
+use ride_tui_widgets::text::{
+    CONTENT_PAD, LEAD, blank_line, clip_display_width, format_elapsed, with_lead, wrapped,
+};
 use ride_tui_widgets::theme::{
     BG, BORDER_FG, ERROR_FG, LINK_FG, MD_NORMAL, MD_THINKING, MUTED_FG, RIDE_ORANGE, TEXT_FG,
     THINKING_FG, TOOL_ERR_BG, TOOL_FG, TOOL_HEAD_FG, TOOL_OK_BG, TOOL_RUNNING_BG, TOOL_STDERR_FG,
     TOOL_WARN_FG,
 };
+use unicode_width::UnicodeWidthStr;
 
 use crate::model::{
     ChatPart, NoticePart, PromptRole, PromptStatus, PromptView, ThinkingPart, ToolPart, ToolStatus,
@@ -93,7 +96,7 @@ fn render_user_row(row: &PromptView, w: usize, out: &mut Vec<Line<'static>>) {
     if first && !row.images.is_empty() {
         out.extend(with_lead(
             vec![Line::from(Span::styled(
-                format!("[{} image attachment(s)]", row.images.len()),
+                format!("[{} 张图片附件]", row.images.len()),
                 Style::new().fg(MUTED_FG).bg(BG),
             ))],
             Some(mark),
@@ -144,7 +147,7 @@ fn render_assistant_row(
             ChatPart::Video(v) => {
                 out.extend(with_lead(
                     vec![Line::from(Span::styled(
-                        format!("[video] {} ({})", v.alt, v.url),
+                        format!("[视频] {} ({})", v.alt, v.url),
                         Style::new().fg(LINK_FG).bg(BG),
                     ))],
                     None,
@@ -154,7 +157,7 @@ fn render_assistant_row(
             ChatPart::File(f) => {
                 out.extend(with_lead(
                     vec![Line::from(Span::styled(
-                        format!("[file] {} ({})", f.name, f.url),
+                        format!("[文件] {} ({})", f.name, f.url),
                         Style::new().fg(LINK_FG).bg(BG),
                     ))],
                     None,
@@ -169,7 +172,7 @@ fn render_assistant_row(
     if row.status == PromptStatus::Interrupted {
         out.extend(with_lead(
             vec![Line::from(Span::styled(
-                "[interrupted]",
+                "[已中断]",
                 Style::new().fg(TOOL_WARN_FG).bg(BG),
             ))],
             None,
@@ -193,7 +196,7 @@ fn render_markdown_block(text: &str, w: usize, need_lead: bool) -> Vec<Line<'sta
 
 fn render_thinking_part(t: &ThinkingPart, w: usize, expanded: bool, out: &mut Vec<Line<'static>>) {
     let arrow = if expanded { "▼" } else { "▶" };
-    let state = if t.ended { "thought" } else { "thinking…" };
+    let state = if t.ended { "已思考" } else { "思考中…" };
     let header = Line::from(vec![
         Span::styled(format!(" {arrow} "), Style::new().fg(THINKING_FG).bg(BG)),
         Span::styled(
@@ -226,12 +229,13 @@ fn render_tool_part(tool: &ToolPart, w: usize, expanded: bool, out: &mut Vec<Lin
         .elapsed_ms
         .map(|ms| format!(" ({})", format_elapsed(ms as i64)))
         .unwrap_or_default();
-    let header_text = if summary.is_empty() {
+    let raw_header = if summary.is_empty() {
         format!(" {arrow} {icon} {verb}{elapsed}")
     } else {
         format!(" {arrow} {icon} {verb}: {summary}{elapsed}")
     };
-    let pad = " ".repeat(w.saturating_sub(header_text.chars().count()));
+    let header_text = clip_display_width(&raw_header, w);
+    let pad = " ".repeat(w.saturating_sub(header_text.width()));
     out.push(Line::from(vec![
         Span::styled(header_text, Style::new().fg(fg).bg(card_bg).bold()),
         Span::styled(pad, Style::new().bg(card_bg)),
@@ -253,7 +257,7 @@ fn render_tool_part(tool: &ToolPart, w: usize, expanded: bool, out: &mut Vec<Lin
         if let Some(code) = tool.exit_code {
             out.extend(with_lead(
                 vec![Line::from(Span::styled(
-                    format!("exit_code={code}"),
+                    format!("退出码 {code}"),
                     Style::new().fg(MUTED_FG).bg(BG),
                 ))],
                 None,
@@ -290,8 +294,8 @@ fn render_notice_row(row: &PromptView, w: usize, out: &mut Vec<Line<'static>>) {
 fn render_notice_part(notice: &NoticePart, w: usize, out: &mut Vec<Line<'static>>) {
     let body_w = w.saturating_sub(CONTENT_PAD + LEAD).max(1);
     let (text, color) = match notice {
-        NoticePart::Interrupted => ("Run interrupted".to_string(), TOOL_WARN_FG),
-        NoticePart::Failed(err) => (format!("Error: {err}"), ERROR_FG),
+        NoticePart::Interrupted => ("运行已中断".to_string(), TOOL_WARN_FG),
+        NoticePart::Failed(err) => (format!("错误：{err}"), ERROR_FG),
     };
     out.extend(with_lead(
         wrapped(&text, body_w, Style::new().fg(color).bg(BG), 0),

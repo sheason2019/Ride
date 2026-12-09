@@ -9,8 +9,9 @@ use ride_tui_sdk::types::KeyEvent;
 use ride_tui_widgets::editor::{
     EDITOR_BORDER_V, EDITOR_MAX_ROWS, EDITOR_MIN_ROWS, Editor, all_wrapped_rows, cursor_visual_pos,
 };
-use ride_tui_widgets::text::visual_row_count;
+use ride_tui_widgets::text::{clip_display_width, visual_row_count};
 use ride_tui_widgets::theme::{BG, COMPOSER_FG, MUTED_FG, RIDE_ORANGE, TEXT_FG};
+use unicode_width::UnicodeWidthStr;
 
 use crate::model::InboxItem;
 
@@ -144,10 +145,7 @@ impl ComposerState {
                 .last()
                 .map(|i| i.text.lines().next().unwrap_or(""))
                 .unwrap_or("");
-            let text = format!(
-                "  Queued ({}) · Alt+Backspace retract: {preview}",
-                inbox.len()
-            );
+            let text = format!("  已排队（{}）· Alt+Backspace 撤回：{preview}", inbox.len());
             buf.set_stringn(
                 area.x,
                 y,
@@ -168,7 +166,7 @@ impl ComposerState {
             buf.set_stringn(
                 area.x,
                 y,
-                format!("  Commands: {summary}"),
+                format!("  指令：{summary}"),
                 area.width as usize,
                 Style::new().fg(RIDE_ORANGE).bg(BG),
             );
@@ -206,7 +204,7 @@ impl ComposerState {
                 Line::from(vec![
                     prefix,
                     Span::styled(
-                        "Message Ride (Shift+Enter newline, /help commands)",
+                        "给 Ride 发消息（Shift+Enter 换行，/help 查看指令）",
                         Style::new().fg(MUTED_FG).bg(BG),
                     ),
                 ])
@@ -222,12 +220,19 @@ impl ComposerState {
 
         if y < area.y + area.height {
             let status = if busy {
-                state_label.unwrap_or("Answering…")
+                match state_label {
+                    Some("answering") => "正在回复…",
+                    Some("compacting") => "正在压缩上下文…",
+                    Some(other) => other,
+                    None => "正在处理…",
+                }
+            } else if !self.focused {
+                "历史浏览 · 按 i 或 Esc 返回输入"
             } else {
-                "Enter send · F2 Agents · F3 Models · F4 Persona · Ctrl+T fold"
+                "Enter 发送 · F2 工作区 · F3 模型 · F4 人设 · Ctrl+T 折叠"
             };
-            let label = format!("── {status} ");
-            let tail = "─".repeat((area.width as usize).saturating_sub(label.chars().count()));
+            let label = clip_display_width(&format!("── {status} "), area.width as usize);
+            let tail = "─".repeat((area.width as usize).saturating_sub(label.width()));
             buf.set_stringn(
                 area.x,
                 y,

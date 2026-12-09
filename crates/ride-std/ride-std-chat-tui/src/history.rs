@@ -137,9 +137,9 @@ impl HistoryState {
         }
         if self.slots.is_empty() {
             let msg = if agent_id.is_some() {
-                "Conversation ready. Type a prompt below and press Enter."
+                "会话已就绪，请在下方输入消息并按 Enter 发送。"
             } else {
-                "No agent selected yet — start typing to launch one, or press F2 for Workspace."
+                "尚未选择 Agent — 直接输入消息即可新建，或按 F2 打开工作区。"
             };
             buf.set_stringn(
                 area.x + 2,

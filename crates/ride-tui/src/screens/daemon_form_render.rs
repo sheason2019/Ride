@@ -3,15 +3,24 @@
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ride_kernel::DangerousPermission;
-use ride_kernel::bundle::{describe_permission, permission_name};
+use ride_kernel::bundle::permission_name;
 use ride_tui_widgets::editor::Editor;
-use ride_tui_widgets::text::truncate_to_display_width;
+use ride_tui_widgets::text::{clip_display_width, truncate_to_display_width};
 use ride_tui_widgets::theme::{BG, ERROR_FG, MUTED_FG, RIDE_ORANGE, TOOL_WARN_FG};
 use unicode_width::UnicodeWidthStr;
 
 use super::daemon_forms::Panel;
 
 const PRIMARY_FG: Color = Color::Reset;
+
+fn describe_permission_zh(perm: DangerousPermission) -> &'static str {
+    match perm {
+        DangerousPermission::HostFs => "读写宿主机文件系统（/host 真实根目录）",
+        DangerousPermission::HostExec => "运行宿主机进程（bash、stdio）",
+        DangerousPermission::HostEnv => "读取宿主机环境变量",
+        DangerousPermission::HostNet => "访问网络",
+    }
+}
 
 pub fn render_panel(panel: &Panel, width: usize) -> Vec<Line<'static>> {
     let w = width.max(1);
@@ -22,7 +31,7 @@ pub fn render_panel(panel: &Panel, width: usize) -> Vec<Line<'static>> {
     let muted = Style::new().fg(MUTED_FG).bg(BG);
 
     let rule = |title: &str| {
-        let head = format!("─ {title} ");
+        let head = clip_display_width(&format!("─ {title} "), w);
         let fill = "─".repeat(w.saturating_sub(head.width()));
         Line::from(Span::styled(format!("{head}{fill}"), accent))
     };
@@ -34,7 +43,7 @@ pub fn render_panel(panel: &Panel, width: usize) -> Vec<Line<'static>> {
             focus_secret,
             error,
         } => render_add_daemon_panel(
-            &rule("Add Remote Daemon"),
+            &rule("添加远程 Daemon"),
             url_editor,
             secret,
             *focus_secret,
@@ -45,20 +54,20 @@ pub fn render_panel(panel: &Panel, width: usize) -> Vec<Line<'static>> {
             let mut val = editor.input.clone();
             val.insert(editor.cursor_byte(), '▏');
             render_text_panel(
-                &rule("Daemon Endpoint URL"),
+                &rule("Daemon 接口 URL"),
                 error.as_deref(),
-                &format!(" URL: {val}"),
-                " Enter connect · Ctrl+U clear · Esc cancel",
+                &format!(" URL：{val}"),
+                " Enter 连接 · Ctrl+U 清空 · Esc 取消",
                 w,
             )
         }
         Panel::AuthSecret { url, secret, error } => {
             let masked = "•".repeat(secret.chars().count());
             render_text_panel(
-                &rule(&format!("Auth for {url}")),
+                &rule(&format!("认证：{url}")),
                 error.as_deref(),
-                &format!(" Secret/Token: {masked}▏"),
-                " Enter authenticate · Ctrl+U clear · Esc cancel",
+                &format!(" 密钥/Token：{masked}▏"),
+                " Enter 认证 · Ctrl+U 清空 · Esc 取消",
                 w,
             )
         }
@@ -67,24 +76,24 @@ pub fn render_panel(panel: &Panel, width: usize) -> Vec<Line<'static>> {
             log_path,
             default_port,
         } => vec![
-            rule("Settings"),
+            rule("设置"),
             Line::from(Span::styled(
-                truncate_to_display_width(&format!(" Ride Home:   {home}"), w),
+                truncate_to_display_width(&format!(" Ride 目录：{home}"), w),
                 text,
             )),
             Line::from(Span::styled(
-                truncate_to_display_width(&format!(" TUI Log:     {log_path}"), w),
+                truncate_to_display_width(&format!(" TUI 日志：{log_path}"), w),
                 text,
             )),
             Line::from(Span::styled(
                 truncate_to_display_width(
-                    &format!(" Local Port:  {default_port} (gui-daemons shared with GUI)"),
+                    &format!(" 本机端口：{default_port}（与 GUI 共享 gui-daemons）"),
                     w,
                 ),
                 muted,
             )),
             Line::from(Span::styled(
-                truncate_to_display_width(" Esc / Enter close", w),
+                truncate_to_display_width(" Esc / Enter 关闭", w),
                 muted,
             )),
         ],
@@ -92,10 +101,10 @@ pub fn render_panel(panel: &Panel, width: usize) -> Vec<Line<'static>> {
             let mut val = editor.input.clone();
             val.insert(editor.cursor_byte(), '▏');
             render_text_panel(
-                &rule("Install Bundle"),
+                &rule("安装 Bundle"),
                 error.as_deref(),
-                &format!(" Source: {val}"),
-                " Enter install (.zip path, owner/repo, or URL) · Esc cancel",
+                &format!(" 来源：{val}"),
+                " Enter 安装（.zip 路径、owner/repo 或 URL）· Esc 取消",
                 w,
             )
         }
@@ -107,7 +116,7 @@ pub fn render_panel(panel: &Panel, width: usize) -> Vec<Line<'static>> {
             cursor,
             error,
         } => render_approve_panel(
-            &rule(&format!("Approve {bundle} v{version}")),
+            &rule(&format!("审批 {bundle} v{version}")),
             pending,
             checked,
             *cursor,
@@ -115,20 +124,20 @@ pub fn render_panel(panel: &Panel, width: usize) -> Vec<Line<'static>> {
             w,
         ),
         Panel::ConfirmDisable { bundle, confirm } => {
-            let mut out = vec![rule(&format!("Disable {bundle}?"))];
+            let mut out = vec![rule(&format!("确认停用 {bundle}？"))];
             out.push(Line::from(Span::styled(
-                truncate_to_display_width(
-                    " Essential platform bundle; disabling stops its services.",
-                    w,
-                ),
+                truncate_to_display_width(" 这是核心平台 Bundle，停用后其服务将停止。", w),
                 warn,
             )));
             let label = if *confirm {
-                " [Cancel]  > Disable <"
+                " [取消]  > 停用 <"
             } else {
-                " > Cancel <  [Disable]"
+                " > 取消 <  [停用]"
             };
-            out.push(Line::from(Span::styled(label, text)));
+            out.push(Line::from(Span::styled(
+                truncate_to_display_width(label, w),
+                text,
+            )));
             out
         }
         Panel::ConfirmRemove {
@@ -136,23 +145,23 @@ pub fn render_panel(panel: &Panel, width: usize) -> Vec<Line<'static>> {
             essential,
             choice,
         } => {
-            let mut out = vec![rule(&format!("Uninstall {bundle}"))];
+            let mut out = vec![rule(&format!("卸载 {bundle}"))];
             if *essential {
                 out.push(Line::from(Span::styled(
-                    truncate_to_display_width(
-                        " Essential bundle: removing it stops core capabilities.",
-                        w,
-                    ),
+                    truncate_to_display_width(" 核心 Bundle：卸载后将停止核心能力。", w),
                     err_style,
                 )));
             }
-            for (idx, label) in ["Cancel", "Uninstall (keep data)", "Uninstall & purge data"]
+            for (idx, label) in ["取消", "卸载（保留数据）", "卸载并清除数据"]
                 .iter()
                 .enumerate()
             {
                 let prefix = if idx == *choice { "› " } else { "  " };
                 let style = if idx == *choice { accent } else { muted };
-                out.push(Line::from(Span::styled(format!("{prefix}{label}"), style)));
+                out.push(Line::from(Span::styled(
+                    truncate_to_display_width(&format!("{prefix}{label}"), w),
+                    style,
+                )));
             }
             out
         }
@@ -188,10 +197,7 @@ fn render_add_daemon_panel(
     }
     out.push(Line::from(Span::styled(
         truncate_to_display_width(
-            &format!(
-                "{}URL:    {url_val}",
-                if !focus_secret { "› " } else { "  " }
-            ),
+            &format!("{}URL： {url_val}", if !focus_secret { "› " } else { "  " }),
             w,
         ),
         if !focus_secret { active } else { muted },
@@ -199,7 +205,7 @@ fn render_add_daemon_panel(
     out.push(Line::from(Span::styled(
         truncate_to_display_width(
             &format!(
-                "{}Secret: {sec_val} (optional)",
+                "{}密钥：{sec_val}（可选）",
                 if focus_secret { "› " } else { "  " }
             ),
             w,
@@ -207,7 +213,7 @@ fn render_add_daemon_panel(
         if focus_secret { active } else { muted },
     )));
     out.push(Line::from(Span::styled(
-        truncate_to_display_width(" Tab switch field · Enter add & inspect · Esc cancel", w),
+        truncate_to_display_width(" Tab 切换输入框 · Enter 添加并查看 · Esc 取消", w),
         muted,
     )));
     out
@@ -254,13 +260,13 @@ fn render_approve_panel(
     for (i, perm) in pending.iter().enumerate() {
         let mark = if i == cursor { "› " } else { "  " };
         let box_str = if checked[i] { "[x]" } else { "[ ]" };
+        let perm_col = format!("{box_str} {} ", permission_name(*perm));
+        let desc_budget = w.saturating_sub(mark.width() + perm_col.width());
+        let desc = clip_display_width(describe_permission_zh(*perm), desc_budget);
         out.push(Line::from(vec![
             Span::styled(mark, accent),
-            Span::styled(
-                format!("{box_str} {} ", permission_name(*perm)),
-                if i == cursor { text } else { warn },
-            ),
-            Span::styled(describe_permission(*perm), muted),
+            Span::styled(perm_col, if i == cursor { text } else { warn }),
+            Span::styled(desc, muted),
         ]));
     }
     if let Some(msg) = error {
@@ -270,7 +276,7 @@ fn render_approve_panel(
         )));
     }
     out.push(Line::from(Span::styled(
-        truncate_to_display_width(" Space toggle · Enter approve & enable · Esc cancel", w),
+        truncate_to_display_width(" Space 勾选 · Enter 审批并启用 · Esc 取消", w),
         muted,
     )));
     out

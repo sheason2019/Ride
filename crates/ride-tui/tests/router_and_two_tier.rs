@@ -20,7 +20,7 @@ use tempfile::TempDir;
 
 use common::{
     alt, boot_isolated_daemon, build_bundle_zip, char_key, click, ctrl, fixture_wasm_path, key,
-    make_host, render_frame_text, synced_module, wait_until,
+    make_host, render_frame_text, render_wide_text, synced_module, wait_until,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -42,17 +42,17 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
         disconnected_host.daemon_screen.sub_view(),
         DaemonSubView::List
     );
-    let (screen_disconn, _) = render_frame_text(&mut disconnected_host, 100, 26).await;
+    let (screen_disconn, _) = render_wide_text(&mut disconnected_host, 100, 26).await;
     assert!(
-        screen_disconn.contains("Ride · Daemon Manager") && screen_disconn.contains("Local Daemon"),
+        screen_disconn.contains("Ride · Daemon 管理") && screen_disconn.contains("本机 Daemon"),
         "expected Layer 1 Daemon List when disconnected:\n{screen_disconn}"
     );
     assert!(
-        screen_disconn.contains("Enter open detail · a add · d remove · s settings · q quit"),
+        screen_disconn.contains("Enter 打开详情 · a 添加 · d 移除 · s 设置 · q 退出"),
         "expected Daemon List footer:\n{screen_disconn}"
     );
     assert!(
-        !screen_disconn.contains("i install") && !screen_disconn.contains("u upgrade"),
+        !screen_disconn.contains("i 安装") && !screen_disconn.contains("u 升级"),
         "Detail footer leaked onto Daemon List:\n{screen_disconn}"
     );
 
@@ -63,9 +63,9 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     let mut host = make_host(client.clone(), cache.path());
     assert!(host.is_layer1_active());
     assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::List);
-    let (list_view, _) = render_frame_text(&mut host, 100, 26).await;
+    let (list_view, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
-        list_view.contains("Ride · Daemon Manager") && list_view.contains("● Ready"),
+        list_view.contains("Ride · Daemon 管理") && list_view.contains("● 已就绪"),
         "expected connected Local Daemon on Page 1:\n{list_view}"
     );
 
@@ -98,13 +98,13 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
         .await;
     assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::Detail);
-    let (detail_view, _) = render_frame_text(&mut host, 100, 26).await;
+    let (detail_view, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
-        detail_view.contains("Enter Workspace") && detail_view.contains("Installed Bundles"),
+        detail_view.contains("进入工作区") && detail_view.contains("已安装 Bundle"),
         "expected Daemon Detail page:\n{detail_view}"
     );
     assert!(
-        detail_view.contains("Esc list · c/Enter workspace · Space toggle"),
+        detail_view.contains("Esc 返回·c/Enter 工作区·Space 启停"),
         "expected Daemon Detail footer:\n{detail_view}"
     );
     host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
@@ -117,20 +117,20 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
         .await;
     assert!(!host.is_layer1_active());
-    let (empty_screen, _) = render_frame_text(&mut host, 100, 26).await;
+    let (empty_screen, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
-        empty_screen.contains("No TUI modules are enabled in this workspace"),
+        empty_screen.contains("当前工作区未启用任何 TUI 模块"),
         "expected EmptyWorkspaceScreen with 0 TUI modules:\n{empty_screen}"
     );
     let empty_footer = empty_screen.lines().last().unwrap_or_default();
     assert!(
-        empty_footer.contains("Enter / Esc / Ctrl+D Back to Daemon Detail · q Quit"),
+        empty_footer.contains("Enter / Esc / Ctrl+D 返回 Daemon 详情 · q 退出"),
         "expected EmptyWorkspaceScreen footer on bottom row, got:\n{empty_footer}"
     );
     assert!(
-        !empty_screen.contains("c/Enter workspace")
-            && !empty_screen.contains("t auth")
-            && !empty_screen.contains("i install"),
+        !empty_screen.contains("c/Enter 工作区")
+            && !empty_screen.contains("t 认证")
+            && !empty_screen.contains("i 安装"),
         "DaemonScreen footer leaked into EmptyWorkspaceScreen:\n{empty_screen}"
     );
 
@@ -141,9 +141,9 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::Detail);
     host.handle_input(HostInput::Key(char_key('c')), area).await;
     assert!(!host.is_layer1_active());
-    let (empty_returned, _) = render_frame_text(&mut host, 100, 26).await;
+    let (empty_returned, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
-        !empty_returned.contains("c/Enter workspace") && !empty_returned.contains("t auth"),
+        !empty_returned.contains("c/Enter 工作区") && !empty_returned.contains("t 认证"),
         "DaemonScreen footer lingered after returning to EmptyWorkspaceScreen:\n{empty_returned}"
     );
 
@@ -179,16 +179,16 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut layer1_view = String::new();
     while std::time::Instant::now() < deadline {
-        let (frame, _) = render_frame_text(&mut host, 100, 26).await;
+        let (frame, _) = render_wide_text(&mut host, 100, 26).await;
         layer1_view = frame;
         if layer1_view.contains("test-bundle") {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(layer1_view.contains("Enter Workspace"), "{layer1_view}");
+    assert!(layer1_view.contains("进入工作区"), "{layer1_view}");
     assert!(layer1_view.contains("test-bundle"), "{layer1_view}");
-    assert!(layer1_view.contains("2 mods · 2 TUI"), "{layer1_view}");
+    assert!(layer1_view.contains("2 模块 · 2 TUI"), "{layer1_view}");
 
     host.handle_input(HostInput::Key(ctrl('d')), area).await;
     assert!(!host.is_layer1_active());
@@ -267,8 +267,8 @@ async fn pure_router_keep_alive_modal_palette_topic_sync_and_split_layout() {
     // 2. Ctrl+K Command Palette aggregates commands & navigates to /page-b.
     host.handle_input(HostInput::Key(ctrl('k')), area).await;
     assert!(host.palette.is_open());
-    let (pal_view, _) = render_frame_text(&mut host, 100, 24).await;
-    assert!(pal_view.contains("Command Palette (Ctrl+K)"));
+    let (pal_view, _) = render_wide_text(&mut host, 100, 24).await;
+    assert!(pal_view.contains("命令面板 (Ctrl+K)"));
     assert!(pal_view.contains("Alpha: Open Page B"));
 
     for ch in "Open Page B".chars() {
@@ -329,7 +329,7 @@ async fn pure_router_keep_alive_modal_palette_topic_sync_and_split_layout() {
         path: "/listener".to_string(),
     };
     host.router.open_split(left_id, right_id, 50).unwrap();
-    let (split_view, _) = render_frame_text(&mut host, 100, 24).await;
+    let (split_view, _) = render_wide_text(&mut host, 100, 24).await;
     assert!(
         split_view.contains("ROUTE=/page-a"),
         "left pane:\n{split_view}"
@@ -339,7 +339,7 @@ async fn pure_router_keep_alive_modal_palette_topic_sync_and_split_layout() {
         "right pane:\n{split_view}"
     );
     assert!(
-        split_view.contains("SPLIT"),
+        split_view.contains("[分屏]"),
         "top bar split badge:\n{split_view}"
     );
 
