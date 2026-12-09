@@ -23,26 +23,20 @@ use common::{
     make_host, render_frame_text, render_wide_text, synced_module, wait_until,
 };
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
-    let wasm_path = fixture_wasm_path();
-    let wasm_bytes = std::fs::read(&wasm_path).unwrap();
-    let area = Rect::new(0, 0, 100, 26);
-
-    // 1. Disconnected client starts in Layer 1 Page 1 (Daemon Manager List).
-    let cache = TempDir::new().unwrap();
+async fn assert_disconnected_daemon_list(cache_path: &std::path::Path, area: Rect) {
     let disconnected_home = TempDir::new().unwrap();
     let disconnected_client = Client::with_files(
         RidePaths::new(disconnected_home.path()),
         "http://127.0.0.1:1".to_string(),
     );
-    let mut disconnected_host = make_host(disconnected_client, cache.path());
+    let mut disconnected_host = make_host(disconnected_client, cache_path);
     assert!(disconnected_host.is_layer1_active());
     assert_eq!(
         disconnected_host.daemon_screen.sub_view(),
         DaemonSubView::List
     );
-    let (screen_disconn, _) = render_wide_text(&mut disconnected_host, 100, 26).await;
+    let (screen_disconn, _) =
+        render_wide_text(&mut disconnected_host, area.width, area.height).await;
     assert!(
         screen_disconn.contains("Ride") && screen_disconn.contains("本地守护进程"),
         "expected Layer 1 Daemon List when disconnected:\n{screen_disconn}"
@@ -55,6 +49,17 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
         !screen_disconn.contains("i 安装") && !screen_disconn.contains("u 升级"),
         "Detail footer leaked onto Daemon List:\n{screen_disconn}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
+    let wasm_path = fixture_wasm_path();
+    let wasm_bytes = std::fs::read(&wasm_path).unwrap();
+    let area = Rect::new(0, 0, 100, 26);
+
+    // 1. Disconnected client starts in Layer 1 Page 1 (Daemon Manager List).
+    let cache = TempDir::new().unwrap();
+    assert_disconnected_daemon_list(cache.path(), area).await;
 
     // 2. Connected daemon with 0 TUI modules STILL boots into Layer 1 Daemon List (no auto-skip).
     let (_server, client, home) = boot_isolated_daemon().await;
