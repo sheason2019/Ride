@@ -119,7 +119,8 @@ fn page1_cards_scroll_probe_forget_and_add_modal() {
 
     assert_eq!(screen.sub_view(), DaemonSubView::List);
     let text = render_text(&screen, 96, 26);
-    assert!(text.contains("Ride"), "{text}");
+    assert!(text.contains("Ride · 守护进程"), "{text}");
+    assert!(text.contains("┌") && text.contains("┘"), "{text}");
     assert!(text.contains("本地守护进程"), "{text}");
     assert!(text.contains("remote.example:17433"), "{text}");
     assert!(text.contains("在线"), "{text}");
@@ -196,6 +197,10 @@ fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
 
     let zone1_text = render_text(&screen, 100, 32);
     assert!(zone1_text.contains("← 守护进程"), "{zone1_text}");
+    assert!(
+        zone1_text.contains("┌") && zone1_text.contains("┘"),
+        "{zone1_text}"
+    );
     assert!(zone1_text.contains("进入工作区"), "{zone1_text}");
     assert!(zone1_text.contains("扩展包 (2)"), "{zone1_text}");
 
@@ -265,7 +270,7 @@ fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
 #[test]
 fn adaptive_colors_cjk_alignment_and_narrow_fallback() {
     use ratatui::style::{Color, Modifier};
-    use ride_tui_widgets::theme::{CODE_FG, MUTED_FG, RIDE_ORANGE, TEXT_FG};
+    use ride_tui_widgets::theme::{BORDER_FG, CODE_FG, MUTED_FG, RIDE_ORANGE, TEXT_FG};
 
     let mut screen = DaemonScreen::default();
     connect_local(&mut screen);
@@ -288,6 +293,18 @@ fn adaptive_colors_cjk_alignment_and_narrow_fallback() {
             assert_ne!(cell.fg, TEXT_FG, "hardcoded TEXT_FG at ({x},{y})");
         }
     }
+
+    // Verify Page 1 floating card uses centered BORDER_FG border with outer breathing margin.
+    let card_tl = (0..buf.area.height)
+        .find_map(|y| {
+            (0..buf.area.width)
+                .find(|&x| buf[(x, y)].symbol() == "┌")
+                .map(|x| (x, y))
+        })
+        .expect("Page 1 floating card border must render");
+    assert!(card_tl.0 >= 8, "card should be centered: {card_tl:?}");
+    assert!(card_tl.1 >= 2, "card should float vertically: {card_tl:?}");
+    assert_eq!(buf[card_tl].fg, BORDER_FG);
 
     // Verify local daemon rail uses RIDE_ORANGE + BOLD, title uses Reset + BOLD, status uses CODE_FG.
     let mut title_row = None;
@@ -313,11 +330,20 @@ fn adaptive_colors_cjk_alignment_and_narrow_fallback() {
     assert_eq!(buf[(dot_x, y)].fg, CODE_FG);
     let _ = MUTED_FG;
 
-    // Narrow & odd widths in Detail + Modals must never panic or split CJK glyphs on right edge.
+    // Page 2 card + active modal layer: Page 2 card keeps BORDER_FG while modal uses RIDE_ORANGE.
     screen.handle_key(key(KeyCode::Enter), true);
     screen.handle_key(key(KeyCode::Down), true);
     screen.handle_key(ch('?'), true);
-    for (w, h) in [(39u16, 20u16), (45, 22), (76, 20), (72, 16)] {
+    let modal_buf = term.draw(|f| screen.render(f, f.area())).unwrap().buffer;
+    let orange_tl = (0..modal_buf.area.height).any(|row_y| {
+        (0..modal_buf.area.width).any(|x| {
+            modal_buf[(x, row_y)].symbol() == "┌" && modal_buf[(x, row_y)].fg == RIDE_ORANGE
+        })
+    });
+    assert!(orange_tl, "active modal border must use RIDE_ORANGE");
+
+    // Narrow, odd & short widths in Detail + Modals must never panic or split CJK glyphs on right edge.
+    for (w, h) in [(32u16, 10u16), (39, 20), (45, 22), (76, 20), (72, 16)] {
         let b = TestBackend::new(w, h);
         let mut t = Terminal::new(b).unwrap();
         let completed = t.draw(|f| screen.render(f, f.area())).unwrap();

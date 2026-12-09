@@ -2,13 +2,15 @@
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::text::Span;
-use ratatui::widgets::{Block, Clear, Paragraph};
+use ratatui::text::{Line, Span};
 use ride_tui_widgets::theme::{BG, MUTED_FG, RIDE_ORANGE};
 
-use super::kit::{PRIMARY_FG, centered_stage, rail_span, render_keybar, styled_line};
+use super::kit::{
+    PRIMARY_FG, card_layout, rail_span, render_card_frame, render_keybar, split_page_areas,
+    styled_line,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmptyAction {
@@ -32,17 +34,12 @@ impl EmptyWorkspaceScreen {
     }
 
     pub fn render(&self, frame: &mut Frame, area: Rect, url: &str, module_count: usize) {
-        frame.render_widget(Clear, area);
-        frame.render_widget(Block::default().style(Style::new().bg(BG)), area);
+        let (body_area, foot_area) = split_page_areas(frame, area);
 
-        let footer_h = u16::from(area.height > 1);
-        let [body_area, foot_area] =
-            Layout::vertical([Constraint::Fill(1), Constraint::Length(footer_h)]).areas(area);
-
-        if body_area.height >= 4 && body_area.width >= 18 {
-            let stage = centered_stage(body_area, 64, 5);
-            let w = stage.width as usize;
-            let lines = vec![
+        if body_area.height >= 5 && body_area.width >= 18 {
+            let layout = card_layout(body_area, 64);
+            let w = layout.inner_w;
+            let mut lines = vec![
                 styled_line(
                     vec![
                         rail_span(true),
@@ -63,20 +60,23 @@ impl EmptyWorkspaceScreen {
                     ],
                     w,
                 ),
-                styled_line(Vec::new(), w),
-                styled_line(
-                    vec![
-                        rail_span(true),
-                        Span::styled("[ ↵ 返回节点 ]", Style::new().fg(RIDE_ORANGE).bg(BG).bold()),
-                        Span::styled("   [ q 退出 ]", Style::new().fg(MUTED_FG).bg(BG)),
-                    ],
-                    w,
-                ),
             ];
-            frame.render_widget(
-                Paragraph::new(lines).style(Style::new().bg(BG).fg(PRIMARY_FG)),
-                stage,
-            );
+            if layout.max_content_h >= 4 {
+                lines.push(styled_line(Vec::new(), w));
+            }
+            lines.push(styled_line(
+                vec![
+                    rail_span(true),
+                    Span::styled("[ ↵ 返回节点 ]", Style::new().fg(RIDE_ORANGE).bg(BG).bold()),
+                    Span::styled("   [ q 退出 ]", Style::new().fg(MUTED_FG).bg(BG)),
+                ],
+                w,
+            ));
+            let title_left = Line::from(vec![
+                Span::styled(" Ride", Style::new().fg(RIDE_ORANGE).bg(BG).bold()),
+                Span::styled(" · 工作区 ", Style::new().fg(MUTED_FG).bg(BG)),
+            ]);
+            render_card_frame(frame, body_area, &layout, title_left, None, lines);
         }
 
         render_keybar(

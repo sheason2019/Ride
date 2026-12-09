@@ -4,7 +4,6 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
 use ride_client::{BundleSyncState, ConnectionState};
 use ride_tui_widgets::theme::{BG, BORDER_FG, CODE_FG, ERROR_FG, MUTED_FG, RIDE_ORANGE};
 use unicode_width::UnicodeWidthStr;
@@ -14,8 +13,9 @@ use super::daemon_detail_bundles::append_zone2_bundles;
 use super::daemon_list_view::{conn_badge, format_endpoint_label};
 use super::daemon_modals::render_modal;
 use super::kit::{
-    PRIMARY_FG, Tone, append_feedback_line, centered_stage, chip_span, divider_line, rail_span,
-    render_keybar, row_lr, split_page_areas, status_spans, styled_line,
+    PRIMARY_FG, Tone, append_feedback_line, card_layout, card_top_actions, chip_span, divider_line,
+    rail_span, render_card_frame, render_keybar, row_lr, split_page_areas, status_spans,
+    styled_line,
 };
 
 const DETAIL_MAX_WIDTH: u16 = 90;
@@ -35,18 +35,13 @@ fn render_detail_body(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
     if area.height < 6 || area.width < 18 {
         return;
     }
-    let stage = centered_stage(area, DETAIL_MAX_WIDTH, area.height.min(34));
-    let w = stage.width as usize;
+    let layout = card_layout(area, DETAIL_MAX_WIDTH);
+    let w = layout.inner_w;
     let matches_active = screen.detail_matches_active();
     let ready = matches_active && screen.conn_state.is_ready();
     let zone1_focused = screen.detail_zone == DetailZone::Node;
 
     let mut lines = Vec::new();
-    lines.push(render_breadcrumb(zone1_focused, w));
-    if area.height >= 22 {
-        lines.push(styled_line(Vec::new(), w));
-    }
-
     append_zone1_node(
         screen,
         matches_active,
@@ -62,8 +57,9 @@ fn render_detail_body(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
     }
 
     let reserve_feedback = usize::from(screen.busy.is_some() || screen.notice.is_some());
-    let used = lines.len();
-    let zone2_budget = (stage.height as usize).saturating_sub(used + reserve_feedback);
+    let zone2_budget = layout
+        .max_content_h
+        .saturating_sub(lines.len() + reserve_feedback);
     append_zone2_bundles(screen, matches_active, zone2_budget, w, &mut lines);
 
     append_feedback_line(
@@ -72,26 +68,20 @@ fn render_detail_body(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
         w,
         &mut lines,
     );
-    frame.render_widget(
-        Paragraph::new(lines).style(Style::new().bg(BG).fg(PRIMARY_FG)),
-        stage,
-    );
-}
 
-fn render_breadcrumb(zone1_focused: bool, w: usize) -> Line<'static> {
     let arrow_color = if zone1_focused { RIDE_ORANGE } else { MUTED_FG };
-    row_lr(
-        vec![
-            Span::styled("← ", Style::new().fg(arrow_color).bg(BG).bold()),
-            Span::styled("守护进程", Style::new().fg(MUTED_FG).bg(BG)),
-        ],
-        vec![
-            Span::styled("[s] ", Style::new().fg(RIDE_ORANGE).bg(BG).bold()),
-            Span::styled("设置  ", Style::new().fg(MUTED_FG).bg(BG)),
-            Span::styled("[?]", Style::new().fg(RIDE_ORANGE).bg(BG).bold()),
-        ],
-        w,
-    )
+    let title_left = Line::from(vec![
+        Span::styled(" ← ", Style::new().fg(arrow_color).bg(BG).bold()),
+        Span::styled("守护进程 ", Style::new().fg(PRIMARY_FG).bg(BG)),
+    ]);
+    render_card_frame(
+        frame,
+        area,
+        &layout,
+        title_left,
+        Some(card_top_actions()),
+        lines,
+    );
 }
 
 fn append_zone1_node(

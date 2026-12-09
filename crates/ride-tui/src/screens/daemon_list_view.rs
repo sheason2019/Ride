@@ -4,7 +4,6 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
 use ride_client::ConnectionState;
 use ride_tui_widgets::text::scroll_top;
 use ride_tui_widgets::theme::{BG, MUTED_FG, RIDE_ORANGE};
@@ -12,11 +11,11 @@ use ride_tui_widgets::theme::{BG, MUTED_FG, RIDE_ORANGE};
 use super::daemon::{DaemonProbeStatus, DaemonScreen};
 use super::daemon_modals::render_modal;
 use super::kit::{
-    PRIMARY_FG, Tone, append_feedback_line, centered_stage, divider_line, rail_span, render_keybar,
-    row_lr, split_page_areas, status_spans, styled_line,
+    PRIMARY_FG, Tone, append_feedback_line, card_layout, card_top_actions, divider_line, rail_span,
+    render_card_frame, render_keybar, row_lr, split_page_areas, status_spans, styled_line,
 };
 
-const LIST_MAX_WIDTH: u16 = 84;
+const LIST_MAX_WIDTH: u16 = 76;
 
 pub(super) fn render_list_page(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
     let (body_area, foot_area) = split_page_areas(frame, area);
@@ -42,38 +41,17 @@ pub(super) fn render_list_page(screen: &DaemonScreen, frame: &mut Frame, area: R
 }
 
 fn render_list_body(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
-    if area.height < 5 || area.width < 16 {
+    if area.height < 6 || area.width < 18 {
         return;
     }
     let total = screen.saved_daemons.len() + 1;
-    let compact = area.height < 16;
+    let layout = card_layout(area, LIST_MAX_WIDTH);
+    let w = layout.inner_w;
+    let compact = layout.max_content_h < 12;
     let card_h = if compact { 2 } else { 3 };
-    let header_h = 2u16; // title + divider
-    let bottom_h = 2u16 + u16::from(screen.busy.is_some() || screen.notice.is_some());
-    let desired_h = header_h + (total as u16) * card_h + bottom_h + 1;
-    let stage = centered_stage(area, LIST_MAX_WIDTH, desired_h);
-    let w = stage.width as usize;
-
-    let mut lines = Vec::new();
-    lines.push(row_lr(
-        vec![Span::styled(
-            "Ride",
-            Style::new().fg(RIDE_ORANGE).bg(BG).bold(),
-        )],
-        vec![
-            Span::styled("[s] ", Style::new().fg(RIDE_ORANGE).bg(BG).bold()),
-            Span::styled("设置  ", Style::new().fg(MUTED_FG).bg(BG)),
-            Span::styled("[?]", Style::new().fg(RIDE_ORANGE).bg(BG).bold()),
-        ],
-        w,
-    ));
-    lines.push(divider_line(w));
-    if !compact {
-        lines.push(styled_line(Vec::new(), w));
-    }
-
-    let list_budget = stage.height.saturating_sub(header_h + bottom_h + 1) as usize;
-    let shown = (list_budget / (card_h as usize)).max(1).min(total);
+    let bottom_h = 2 + usize::from(screen.busy.is_some() || screen.notice.is_some());
+    let list_budget = layout.max_content_h.saturating_sub(bottom_h);
+    let shown = (list_budget / card_h).max(1).min(total);
     let top = scroll_top(
         screen.list_scroll.get(),
         screen.list_cursor,
@@ -83,12 +61,17 @@ fn render_list_body(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
     );
     screen.list_scroll.set(top);
 
-    for idx in top..(top + shown).min(total) {
+    let mut lines = Vec::new();
+    let end = (top + shown).min(total);
+    for idx in top..end {
         let focused = !screen.list_add_focused && screen.list_cursor == idx;
         render_daemon_card(screen, idx, focused, w, &mut lines);
-        if !compact {
+        if !compact && idx + 1 < end {
             lines.push(styled_line(Vec::new(), w));
         }
+    }
+    if !compact {
+        lines.push(styled_line(Vec::new(), w));
     }
 
     lines.push(divider_line(w));
@@ -114,9 +97,17 @@ fn render_list_body(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
         &mut lines,
     );
 
-    frame.render_widget(
-        Paragraph::new(lines).style(Style::new().bg(BG).fg(PRIMARY_FG)),
-        stage,
+    let title_left = Line::from(vec![
+        Span::styled(" Ride", Style::new().fg(RIDE_ORANGE).bg(BG).bold()),
+        Span::styled(" · 守护进程 ", Style::new().fg(MUTED_FG).bg(BG)),
+    ]);
+    render_card_frame(
+        frame,
+        area,
+        &layout,
+        title_left,
+        Some(card_top_actions()),
+        lines,
     );
 }
 
