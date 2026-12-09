@@ -123,6 +123,12 @@ export interface RemoteBundlePreview {
   signed: boolean;
 }
 
+export interface GcReport {
+  kept_blobs: number;
+  removed_blobs: number;
+  freed_bytes: number;
+}
+
 export type ModuleUiTrust = 'trusted' | 'sandboxed';
 export type ModuleUiMode = 'esm' | 'iframe';
 export type ModuleUiPlacement =

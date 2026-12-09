@@ -209,6 +209,18 @@ impl KernelHttpClient {
         .await
     }
 
+    pub async fn bundles_rollback(&self, name: &str) -> Result<BundleReport, KernelError> {
+        valid_bundle_name(name).map_err(KernelError::invalid)?;
+        self.rpc_typed(BundleOp::Rollback {
+            name: name.to_string(),
+        })
+        .await
+    }
+
+    pub async fn bundles_gc(&self) -> Result<crate::bundle::GcReport, KernelError> {
+        self.rpc_typed(BundleOp::Gc).await
+    }
+
     pub async fn bundles_set_enabled(
         &self,
         name: &str,

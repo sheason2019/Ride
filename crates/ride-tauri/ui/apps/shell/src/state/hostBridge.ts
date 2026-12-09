@@ -28,6 +28,8 @@ export interface HostBridge {
   bundleInstallBytes(bytes: Uint8Array, approve?: string[]): Promise<BundleReport>;
   bundleInstallPath?(path: string, approve?: string[]): Promise<BundleReport>;
   bundleUpgrade?(name: string, approve?: string[]): Promise<BundleReport>;
+  bundleRollback?(name: string): Promise<BundleReport>;
+  bundleGc?(): Promise<{ kept_blobs: number; removed_blobs: number; freed_bytes: number }>;
   bundleSetEnabled(name: string, enabled: boolean, approve?: string[]): Promise<BundleReport>;
   bundleRemove?(name: string, purge?: boolean): Promise<unknown>;
   bundleVersion?(): Promise<{ client: unknown; daemon: unknown }>;
@@ -135,6 +137,8 @@ export function createTauriBridge(): HostBridge {
     bundleInstallBytes: (bytes, approve) => hostApi.bundleInstallBytes(bytes, approve),
     bundleInstallPath: (path, approve) => hostApi.bundleInstallPath(path, approve),
     bundleUpgrade: (name, approve) => hostApi.bundleUpgrade(name, approve),
+    bundleRollback: (name) => hostApi.bundleRollback(name),
+    bundleGc: () => hostApi.bundleGc(),
     bundleSetEnabled: (name, enabled, approve) => hostApi.bundleSetEnabled(name, enabled, approve),
     bundleRemove: (name, purge) => hostApi.bundleRemove(name, purge),
     bundleVersion: () => hostApi.bundleVersion(),

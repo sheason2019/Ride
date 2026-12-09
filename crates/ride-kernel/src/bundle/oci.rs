@@ -1,6 +1,5 @@
 //! Remote OCI Registry v2 pull, manifest inspection, mirror rewriting, and CAS staging.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -13,15 +12,17 @@ use serde::{Deserialize, Serialize};
 
 use super::cas::BlobCas;
 use super::layout::stage_from_cas;
-use super::oci_auth::{load_mirrors, resolve_auth};
+pub use super::oci_auth::{ParsedOciRef, is_oci_spec, parse_oci_reference};
+use super::oci_auth::{load_mirrors, resolve_auth, resolve_target};
 use super::oci_contract::{
     MAX_CONFIG_BYTES, OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE, OciLayerPlan,
     RIDE_BUNDLE_ARTIFACT_TYPE, ValidatedOciManifest, parse_and_validate_manifest,
     parse_sha256_digest, validate_config_and_layers,
 };
+use super::oci_verify::{load_trust_policy, verify_remote_signature};
 use super::sha256_hex;
 use crate::host::RidePaths;
-use crate::wasm::{BundleManifest, DangerousPermission, ModuleTarget, PROTOCOL_VERSION};
+use crate::wasm::{BundleManifest, DangerousPermission, ModuleTarget};
 
 const LAYER_CONCURRENCY: usize = 4;
 const MAX_429_RETRIES: usize = 3;
@@ -52,161 +53,6 @@ pub struct PulledOciBundle {
     pub staging_dir: PathBuf,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedOciRef {
-    pub registry: String,
-    pub repository: String,
-    pub tag: Option<String>,
-    pub digest: Option<String>,
-    pub canonical: String,
-}
-
-/// Returns `true` when `raw` looks like an OCI registry reference (`oci://...`
-/// or `<registry-host>/<repo>...`).
-pub fn is_oci_spec(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if trimmed.starts_with("oci://") {
-        return true;
-    }
-    if trimmed.contains("://")
-        || trimmed.starts_with("github:")
-        || trimmed.starts_with("github.com/")
-        || trimmed.starts_with('.')
-        || trimmed.starts_with('/')
-        || trimmed.starts_with('~')
-    {
-        return false;
-    }
-    let Some((first, rest)) = trimmed.split_once('/') else {
-        return false;
-    };
-    !rest.is_empty()
-        && (first.contains('.') || first.contains(':'))
-        && !std::path::Path::new(trimmed).exists()
-}
-
-pub fn parse_oci_reference(raw: &str) -> Result<ParsedOciRef, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("OCI reference is empty".into());
-    }
-    let without_scheme = trimmed.strip_prefix("oci://").unwrap_or(trimmed);
-    let (registry, rest) = without_scheme
-        .split_once('/')
-        .ok_or_else(|| format!("OCI reference `{raw}` must include `<registry>/<repository>`"))?;
-    if registry.is_empty() || rest.is_empty() {
-        return Err(format!("invalid OCI reference `{raw}`"));
-    }
-    let (repository, tag, digest) = if let Some((repo_part, dig)) = rest.split_once('@') {
-        let hex = parse_sha256_digest(dig)?;
-        let repo = repo_part
-            .rsplit_once(':')
-            .filter(|(r, _)| !r.is_empty())
-            .map_or(repo_part, |(r, _)| r);
-        (repo.to_string(), None, Some(format!("sha256:{hex}")))
-    } else if let Some((repo_part, t)) = rest.rsplit_once(':')
-        && !t.contains('/')
-        && !t.is_empty()
-    {
-        (repo_part.to_string(), Some(t.to_string()), None)
-    } else {
-        (
-            rest.to_string(),
-            Some(format!("protocol-{PROTOCOL_VERSION}")),
-            None,
-        )
-    };
-    if repository.is_empty() || repository.ends_with('/') {
-        return Err(format!("invalid repository in OCI reference `{raw}`"));
-    }
-    let canonical = match (&tag, &digest) {
-        (_, Some(d)) => format!("{registry}/{repository}@{d}"),
-        (Some(t), None) => format!("{registry}/{repository}:{t}"),
-        (None, None) => unreachable!(),
-    };
-    Reference::try_from(canonical.as_str())
-        .map_err(|err| format!("invalid OCI reference `{raw}`: {err}"))?;
-    Ok(ParsedOciRef {
-        registry: registry.to_string(),
-        repository,
-        tag,
-        digest,
-        canonical,
-    })
-}
-
-fn resolve_target(
-    parsed: &ParsedOciRef,
-    mirrors: &BTreeMap<String, String>,
-) -> Result<(Reference, ClientProtocol), String> {
-    let reg_lower = parsed.registry.to_ascii_lowercase();
-    let (scheme_override, target_registry, target_repo) =
-        if let Some(mirror) = mirrors.get(&reg_lower) {
-            parse_mirror_target(mirror, &parsed.repository)?
-        } else {
-            (None, parsed.registry.clone(), parsed.repository.clone())
-        };
-    let ref_str = match (&parsed.tag, &parsed.digest) {
-        (_, Some(d)) => format!("{target_registry}/{target_repo}@{d}"),
-        (Some(t), None) => format!("{target_registry}/{target_repo}:{t}"),
-        (None, None) => format!("{target_registry}/{target_repo}:protocol-{PROTOCOL_VERSION}"),
-    };
-    let oci_ref = Reference::try_from(ref_str.as_str())
-        .map_err(|err| format!("invalid target OCI reference `{ref_str}`: {err}"))?;
-    let is_http =
-        scheme_override.as_deref() == Some("http") || is_insecure_registry(&target_registry);
-    let protocol = if is_http {
-        ClientProtocol::HttpsExcept(vec![target_registry])
-    } else {
-        ClientProtocol::Https
-    };
-    Ok((oci_ref, protocol))
-}
-
-fn parse_mirror_target(
-    mirror: &str,
-    orig_repo: &str,
-) -> Result<(Option<String>, String, String), String> {
-    let trimmed = mirror.trim().trim_end_matches('/');
-    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("http://") {
-        (Some("http".to_string()), r)
-    } else if let Some(r) = trimmed.strip_prefix("https://") {
-        (Some("https".to_string()), r)
-    } else {
-        (None, trimmed)
-    };
-    let (host, prefix) = match rest.split_once('/') {
-        Some((h, p)) if !p.is_empty() => (h.to_string(), Some(p.trim_matches('/'))),
-        Some((h, _)) => (h.to_string(), None),
-        None => (rest.to_string(), None),
-    };
-    if host.is_empty() {
-        return Err(format!("invalid OCI mirror `{mirror}`"));
-    }
-    let repo = match prefix {
-        Some(p) => format!("{p}/{orig_repo}"),
-        None => orig_repo.to_string(),
-    };
-    Ok((scheme, host, repo))
-}
-
-fn is_insecure_registry(registry: &str) -> bool {
-    let host = registry.split(':').next().unwrap_or(registry);
-    if matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]") {
-        return true;
-    }
-    std::env::var("RIDE_OCI_INSECURE_REGISTRIES")
-        .ok()
-        .map(|val| {
-            val.split(',')
-                .any(|item| item.trim().eq_ignore_ascii_case(registry))
-        })
-        .unwrap_or(false)
-}
-
 fn build_client(protocol: ClientProtocol) -> Client {
     let _ = rustls::crypto::ring::default_provider().install_default();
     Client::new(ClientConfig {
@@ -229,10 +75,12 @@ where
         match op().await {
             Ok(val) => return Ok(val),
             Err(err) => {
+                let text = err.to_string();
                 let is_429 = matches!(
                     err,
                     oci_client::errors::OciDistributionError::ServerError { code: 429, .. }
-                ) || err.to_string().contains("429");
+                ) || text.contains("429")
+                    || text.to_ascii_uppercase().contains("TOOMANYREQUESTS");
                 if is_429 && attempt < MAX_429_RETRIES {
                     tokio::time::sleep(Duration::from_millis(delays_ms[attempt])).await;
                     attempt += 1;
@@ -327,17 +175,67 @@ async fn fetch_and_validate_manifest(
     })
 }
 
-/// Inspect a remote OCI bundle manifest and config without pulling any layers.
-/// Verifies `protocol` compatibility and computes the incremental CAS delta.
-pub async fn inspect_remote(paths: &RidePaths, spec: &str) -> Result<RemoteBundlePreview, String> {
+struct RemoteSession {
+    parsed: ParsedOciRef,
+    target_ref: Reference,
+    auth: oci_client::secrets::RegistryAuth,
+    client: Client,
+}
+
+fn open_remote(paths: &RidePaths, spec: &str) -> Result<RemoteSession, String> {
     let parsed = parse_oci_reference(spec)?;
     let mirrors = load_mirrors(paths);
     let (target_ref, protocol) = resolve_target(&parsed, &mirrors)?;
     let auth = resolve_auth(paths, target_ref.resolve_registry());
     let client = build_client(protocol);
-    let cas = BlobCas::new(paths.blob_cache());
+    Ok(RemoteSession {
+        parsed,
+        target_ref,
+        auth,
+        client,
+    })
+}
 
-    let fetched = fetch_and_validate_manifest(&client, &target_ref, &auth, &cas).await?;
+async fn fetch_and_verify_remote(
+    paths: &RidePaths,
+    spec: &str,
+) -> Result<(RemoteSession, BlobCas, FetchedManifest, bool), String> {
+    let session = open_remote(paths, spec)?;
+    let cas = BlobCas::new(paths.blob_cache());
+    let policy = load_trust_policy(paths)?;
+    let fetched =
+        fetch_and_validate_manifest(&session.client, &session.target_ref, &session.auth, &cas)
+            .await?;
+    let signed = verify_remote_signature(
+        &session.client,
+        &session.target_ref,
+        &session.auth,
+        &fetched.validated.manifest_digest,
+        &policy,
+    )
+    .await?;
+    Ok((session, cas, fetched, signed))
+}
+
+/// Perform a lightweight `HEAD` manifest digest check without pulling manifest
+/// bodies, configs, or layers.
+pub async fn check_remote_digest(paths: &RidePaths, spec: &str) -> Result<String, String> {
+    let session = open_remote(paths, spec)?;
+    let digest = retry_on_429(|| async {
+        session
+            .client
+            .fetch_manifest_digest(&session.target_ref, &session.auth)
+            .await
+    })
+    .await?;
+    let hex = parse_sha256_digest(&digest)?;
+    Ok(format!("sha256:{hex}"))
+}
+
+/// Inspect a remote OCI bundle manifest and config without pulling any layers.
+/// Verifies `protocol` compatibility and computes the incremental CAS delta.
+pub async fn inspect_remote(paths: &RidePaths, spec: &str) -> Result<RemoteBundlePreview, String> {
+    let (session, cas, fetched, signed) = fetch_and_verify_remote(paths, spec).await?;
     let mut total_layer_bytes = 0u64;
     let mut missing_layer_bytes = 0u64;
     let mut missing_layer_count = 0usize;
@@ -352,7 +250,7 @@ pub async fn inspect_remote(paths: &RidePaths, spec: &str) -> Result<RemoteBundl
         name: fetched.bundle_manifest.name.clone(),
         version: fetched.bundle_manifest.version.clone(),
         protocol: fetched.bundle_manifest.protocol.clone(),
-        reference: parsed.canonical,
+        reference: session.parsed.canonical,
         digest: format!("sha256:{}", fetched.validated.manifest_digest),
         config_digest: format!("sha256:{}", fetched.validated.config_digest),
         dangerous_permissions: fetched.bundle_manifest.permissions.dangerous.clone(),
@@ -366,7 +264,7 @@ pub async fn inspect_remote(paths: &RidePaths, spec: &str) -> Result<RemoteBundl
         missing_layer_bytes,
         layer_count: fetched.validated.layers.len(),
         missing_layer_count,
-        signed: false,
+        signed,
     })
 }
 
@@ -376,14 +274,7 @@ pub async fn pull_and_stage(
     target: ModuleTarget,
     spec: &str,
 ) -> Result<PulledOciBundle, String> {
-    let parsed = parse_oci_reference(spec)?;
-    let mirrors = load_mirrors(paths);
-    let (target_ref, protocol) = resolve_target(&parsed, &mirrors)?;
-    let auth = resolve_auth(paths, target_ref.resolve_registry());
-    let client = build_client(protocol);
-    let cas = BlobCas::new(paths.blob_cache());
-
-    let fetched = fetch_and_validate_manifest(&client, &target_ref, &auth, &cas).await?;
+    let (session, cas, fetched, _signed) = fetch_and_verify_remote(paths, spec).await?;
     cas.write_verified(&fetched.validated.manifest_digest, &fetched.manifest_bytes)?;
 
     let missing: Vec<OciLayerPlan> = fetched
@@ -395,38 +286,36 @@ pub async fn pull_and_stage(
         .collect();
 
     if !missing.is_empty() {
+        let client = &session.client;
+        let target_ref = &session.target_ref;
+        let cas_ref = &cas;
         let results: Vec<Result<(), String>> = stream::iter(missing)
-            .map(|layer| {
-                let client = &client;
-                let target_ref = &target_ref;
-                let cas = &cas;
-                async move {
-                    let desc = OciDescriptor {
-                        media_type: layer.media_type.clone(),
-                        digest: format!("sha256:{}", layer.digest_hex),
-                        size: layer.size as i64,
-                        urls: None,
-                        annotations: None,
-                        artifact_type: None,
-                    };
-                    let cap = layer.size.min(4 * 1024 * 1024) as usize;
-                    let buf = retry_on_429(|| async {
-                        let mut buf = Vec::with_capacity(cap);
-                        client.pull_blob(target_ref, &desc, &mut buf).await?;
-                        Ok(buf)
-                    })
-                    .await?;
-                    if buf.len() as u64 != layer.size {
-                        return Err(format!(
-                            "layer `{}` size mismatch: expected {}, got {}",
-                            layer.title,
-                            layer.size,
-                            buf.len()
-                        ));
-                    }
-                    cas.write_verified(&layer.digest_hex, &buf)?;
-                    Ok(())
+            .map(|layer| async move {
+                let desc = OciDescriptor {
+                    media_type: layer.media_type.clone(),
+                    digest: format!("sha256:{}", layer.digest_hex),
+                    size: layer.size as i64,
+                    urls: None,
+                    annotations: None,
+                    artifact_type: None,
+                };
+                let cap = layer.size.min(4 * 1024 * 1024) as usize;
+                let buf = retry_on_429(|| async {
+                    let mut buf = Vec::with_capacity(cap);
+                    client.pull_blob(target_ref, &desc, &mut buf).await?;
+                    Ok(buf)
+                })
+                .await?;
+                if buf.len() as u64 != layer.size {
+                    return Err(format!(
+                        "layer `{}` size mismatch: expected {}, got {}",
+                        layer.title,
+                        layer.size,
+                        buf.len()
+                    ));
                 }
+                cas_ref.write_verified(&layer.digest_hex, &buf)?;
+                Ok(())
             })
             .buffer_unordered(LAYER_CONCURRENCY)
             .collect()
@@ -444,43 +333,10 @@ pub async fn pull_and_stage(
         &fetched.bundle_manifest,
     )?;
     Ok(PulledOciBundle {
-        reference: parsed.canonical,
+        reference: session.parsed.canonical,
         manifest_digest: format!("sha256:{}", fetched.validated.manifest_digest),
         config_digest: format!("sha256:{}", fetched.validated.config_digest),
         bundle_manifest: fetched.bundle_manifest,
         staging_dir,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn oci_spec_detection_and_parsing() {
-        assert!(is_oci_spec("ghcr.io/ride/ride-std"));
-        assert!(is_oci_spec("oci://localhost:5000/ride/std:v1"));
-        assert!(is_oci_spec(
-            "127.0.0.1:5000/bundle@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        ));
-        assert!(!is_oci_spec("owner/repo"));
-        assert!(!is_oci_spec("https://example.com/bundle.zip"));
-        assert!(!is_oci_spec("./dist/ride-std.oci.tar"));
-
-        let parsed = parse_oci_reference("ghcr.io/ride/ride-std").unwrap();
-        assert_eq!(parsed.registry, "ghcr.io");
-        assert_eq!(parsed.repository, "ride/ride-std");
-        assert_eq!(
-            parsed.canonical,
-            format!("ghcr.io/ride/ride-std:protocol-{PROTOCOL_VERSION}")
-        );
-
-        let digest_ref = "oci://127.0.0.1:5000/org/std@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-        let parsed_dig = parse_oci_reference(digest_ref).unwrap();
-        assert!(parsed_dig.tag.is_none());
-        assert_eq!(
-            parsed_dig.digest.as_deref(),
-            Some("sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
-        );
-    }
 }

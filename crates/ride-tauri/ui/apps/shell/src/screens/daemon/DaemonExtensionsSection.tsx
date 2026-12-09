@@ -286,7 +286,7 @@ export function DaemonExtensionsSection({
                             />
                             {((canUpgrade && !isIncompatible) || canRemove) && (
                               <div className="flex items-center justify-between gap-2 pt-0.5">
-                                <div>
+                                <div className="flex items-center gap-1">
                                   {canUpgrade && !isIncompatible && (
                                     <Button
                                       variant="ghost"
@@ -296,6 +296,23 @@ export function DaemonExtensionsSection({
                                       onClick={() => void manager.handleUpgrade(bundle)}
                                     >
                                       {t('bundleUpgrade')}
+                                    </Button>
+                                  )}
+                                  {Boolean(
+                                    bundle.source &&
+                                    typeof bundle.source === 'object' &&
+                                    'last_good_digest' in bundle.source &&
+                                    (bundle.source as { last_good_digest?: string | null })
+                                      .last_good_digest,
+                                  ) && (
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      disabled={isBusy}
+                                      className="h-7 rounded-lg px-2 text-xs text-muted-foreground hover:text-foreground"
+                                      onClick={() => void manager.handleRollback(bundle)}
+                                    >
+                                      {t('bundleRollback')}
                                     </Button>
                                   )}
                                 </div>

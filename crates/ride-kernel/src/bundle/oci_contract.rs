@@ -19,6 +19,7 @@ pub const RIDE_BUNDLE_ARTIFACT_TYPE: &str = "application/vnd.ride.bundle.v1";
 pub const RIDE_BUNDLE_CONFIG_MEDIA_TYPE: &str = "application/vnd.ride.bundle.config.v1+json";
 pub const RIDE_WASM_MEDIA_TYPE: &str = "application/wasm";
 pub const RIDE_UI_LAYER_MEDIA_TYPE: &str = "application/vnd.ride.ui.v1.tar+gzip";
+pub const RIDE_SIGNATURE_MEDIA_TYPE: &str = "application/vnd.ride.signature.v1+json";
 
 pub const MAX_OCI_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;

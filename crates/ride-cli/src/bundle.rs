@@ -67,6 +67,10 @@ enum BundleCommand {
         #[arg(long)]
         yes: bool,
     },
+    /// Roll back an OCI-installed bundle offline to its previous good digest
+    Rollback { name: String },
+    /// Garbage-collect unreferenced blobs from `<home>/blobs/sha256/`
+    Gc,
     /// Switch an installed bundle on
     Enable {
         name: String,
@@ -161,6 +165,18 @@ impl BundleArgs {
             } => install(&client, &source, approve, yes, no_mount).await,
             BundleCommand::Upgrade { name, approve, yes } => {
                 upgrade(&client, &name, approve, yes).await
+            }
+            BundleCommand::Rollback { name } => {
+                print_report(&client.bundles_rollback(&name).await?);
+                Ok(())
+            }
+            BundleCommand::Gc => {
+                let gc = client.bundles_gc().await?;
+                println!(
+                    "gc complete: removed {} blobs ({} bytes freed), kept {} blobs",
+                    gc.removed_blobs, gc.freed_bytes, gc.kept_blobs
+                );
+                Ok(())
             }
             BundleCommand::Enable { name, approve } => {
                 print_report(&client.bundles_set_enabled(&name, true, &approve).await?);
@@ -330,8 +346,12 @@ async fn finish_approval(
 
 fn print_preview(preview: &RemoteBundlePreview) {
     println!(
-        "{} {} (protocol {}, {})",
-        preview.name, preview.version, preview.protocol, preview.digest
+        "{} {} (protocol {}, {}, signed: {})",
+        preview.name,
+        preview.version,
+        preview.protocol,
+        preview.digest,
+        if preview.signed { "yes" } else { "no" }
     );
     println!(
         "  layers: {} total ({} bytes), {} to download ({} bytes)",
@@ -427,10 +447,19 @@ fn print_bundles(bundles: &[BundleView]) {
                 None => println!("  source: {spec}"),
             },
             BundleSource::Oci {
-                reference, digest, ..
+                reference,
+                digest,
+                last_good_digest,
+                ..
             } => {
                 let short = digest.get(..19).unwrap_or(digest);
-                println!("  source: oci {reference} ({short})");
+                match last_good_digest {
+                    Some(prev) => {
+                        let prev_short = prev.get(..19).unwrap_or(prev);
+                        println!("  source: oci {reference} ({short}, rollback: {prev_short})");
+                    }
+                    None => println!("  source: oci {reference} ({short})"),
+                }
             }
             BundleSource::Binary => {}
         }

@@ -40,6 +40,7 @@ mod lifecycle;
 pub mod oci;
 pub mod oci_auth;
 mod oci_contract;
+pub mod oci_verify;
 mod remote;
 mod state;
 
@@ -47,6 +48,7 @@ pub use archive::{MAX_BUNDLE_ARTIFACT_BYTES, MAX_BUNDLE_ENTRIES, safe_relative};
 pub use channel::{BUNDLES_CHANNEL, BundleChangeNotice, ClientBundleModule, KernelBundleModule};
 pub use install::{BundleReport, ModuleLoader};
 pub use layout::is_oci_layout_path;
+pub use lifecycle::GcReport;
 pub use oci::{RemoteBundlePreview, is_oci_spec};
 pub use oci_contract::unpack_ui_tar_gz;
 pub use state::{BundleSource, BundleState};

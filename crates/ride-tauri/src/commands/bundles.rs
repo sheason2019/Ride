@@ -1,5 +1,5 @@
 use ride_client::{BundleSyncState, Client, SyncedUiModule};
-use ride_kernel::bundle::{BundleReport, BundleView, RemoteBundlePreview};
+use ride_kernel::bundle::{BundleReport, BundleView, GcReport, RemoteBundlePreview};
 use serde_json::{Value, json};
 use tauri::State;
 use tauri::ipc::Channel;
@@ -121,6 +121,23 @@ pub async fn bundle_upgrade(
         .bundles_upgrade(&name, &approve)
         .await
         .map_err(Failure::from)
+}
+
+#[tauri::command]
+pub async fn bundle_rollback(
+    state: State<'_, HostState>,
+    name: String,
+) -> Result<BundleReport, Failure> {
+    state
+        .client()?
+        .bundles_rollback(&name)
+        .await
+        .map_err(Failure::from)
+}
+
+#[tauri::command]
+pub async fn bundle_gc(state: State<'_, HostState>) -> Result<GcReport, Failure> {
+    state.client()?.bundles_gc().await.map_err(Failure::from)
 }
 
 #[tauri::command]

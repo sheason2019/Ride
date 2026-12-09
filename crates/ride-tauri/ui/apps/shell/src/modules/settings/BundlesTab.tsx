@@ -1,4 +1,4 @@
-import { ArrowUpCircle, Package, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowUpCircle, Package, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, Card, IconButton } from '@ride/ui';
 import type { BundleView, SyncedUiModule } from '@ride/sdk';
@@ -107,6 +107,21 @@ export function BundlesTab({
                   >
                     <ArrowUpCircle size={15} />
                   </IconButton>
+                  {Boolean(
+                    bundle.source &&
+                    typeof bundle.source === 'object' &&
+                    'last_good_digest' in bundle.source &&
+                    (bundle.source as { last_good_digest?: string | null }).last_good_digest,
+                  ) && (
+                    <IconButton
+                      label={t('bundleRollback')}
+                      disabled={isBusy}
+                      onClick={() => void mgr.handleRollback(bundle)}
+                      className="size-8 rounded-lg"
+                    >
+                      <RotateCcw size={15} />
+                    </IconButton>
+                  )}
                   <IconButton
                     label={t('bundleRemove')}
                     disabled={isBusy}

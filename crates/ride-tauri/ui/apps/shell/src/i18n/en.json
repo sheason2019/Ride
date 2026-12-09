@@ -47,6 +47,8 @@
   "bundleUpgrade": "Upgrade",
   "bundleUpgradeNamed": "Upgrade {{name}}",
   "bundleUpgradedNotice": "Upgraded {{name}}",
+  "bundleRollback": "Rollback",
+  "bundleRolledBackNotice": "Rolled back {{name}}",
   "bundleHotReloadedNotice": "Hot-reloaded {{name}} v{{version}}",
   "bundleHotReloadWarning": "Hot-reload warning: {{message}}",
   "bundlesDescription": "Install, approve, and switch the code bundles this daemon runs.",

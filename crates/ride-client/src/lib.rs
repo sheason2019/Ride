@@ -467,6 +467,18 @@ impl Client {
         Ok(report)
     }
 
+    pub async fn bundles_rollback(&self, name: &str) -> Result<BundleReport, KernelError> {
+        let report = self.bundle_channel().rollback(name).await?;
+        if !self.inner.override_mode && report.enabled {
+            let _ = self.sync_bundles().await;
+        }
+        Ok(report)
+    }
+
+    pub async fn bundles_gc(&self) -> Result<ride_kernel::bundle::GcReport, KernelError> {
+        self.bundle_channel().gc().await
+    }
+
     pub async fn bundles_set_enabled(
         &self,
         name: &str,

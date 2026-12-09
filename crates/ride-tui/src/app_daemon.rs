@@ -166,6 +166,14 @@ impl TuiAppHost {
                 }));
                 false
             }
+            DaemonAction::Rollback(bundle) => {
+                let client = self.client.clone();
+                self.jobs.push(Box::pin(async move {
+                    let res = client.bundles_rollback(&bundle).await;
+                    DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
+                }));
+                false
+            }
             DaemonAction::Remove { bundle, purge } => {
                 let client = self.client.clone();
                 self.jobs.push(Box::pin(async move {

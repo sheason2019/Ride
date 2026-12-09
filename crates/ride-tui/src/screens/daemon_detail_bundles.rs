@@ -270,6 +270,22 @@ fn build_bundle_card(
         }
     }
 
+    let acts = bundle_action_labels(b);
+    out.push(styled_line_bg(
+        vec![
+            rail_span(true, row_bg, theme),
+            Span::styled(
+                acts.join("   "),
+                Style::new().fg(theme.accent).bg(row_bg).bold(),
+            ),
+        ],
+        w,
+        row_bg,
+    ));
+    out
+}
+
+fn bundle_action_labels(b: &BundleView) -> Vec<&'static str> {
     let mut acts = Vec::new();
     if !b.pending.is_empty() {
         acts.push("[p] 审批启用");
@@ -284,20 +300,18 @@ fn build_bundle_card(
     ) {
         acts.push("[u] 升级");
     }
+    if matches!(
+        b.source,
+        BundleSource::Oci {
+            last_good_digest: Some(_),
+            ..
+        }
+    ) {
+        acts.push("[b] 回滚");
+    }
     acts.push("[x] 卸载");
     acts.push("[v] 档案");
-    out.push(styled_line_bg(
-        vec![
-            rail_span(true, row_bg, theme),
-            Span::styled(
-                acts.join("   "),
-                Style::new().fg(theme.accent).bg(row_bg).bold(),
-            ),
-        ],
-        w,
-        row_bg,
-    ));
-    out
+    acts
 }
 
 fn bundle_source_short(source: &BundleSource, essential: bool) -> String {

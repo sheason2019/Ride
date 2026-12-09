@@ -311,6 +311,7 @@ impl DaemonScreen {
             KeyCode::Char(' ') => self.toggle_selected_bundle(),
             KeyCode::Char('p' | 'P' | 'a' | 'A') => self.open_approve(),
             KeyCode::Char('u' | 'U') => self.start_upgrade(),
+            KeyCode::Char('b' | 'B') => self.start_rollback(),
             KeyCode::Char('d' | 'D' | 'x' | 'X') => self.open_remove(),
             _ => DaemonAction::None,
         }
@@ -406,6 +407,26 @@ impl DaemonScreen {
             DaemonAction::Upgrade(name)
         } else {
             self.notice = Some((false, format!("{} 无远程升级源", view.name)));
+            DaemonAction::None
+        }
+    }
+
+    fn start_rollback(&mut self) -> DaemonAction {
+        let Some(view) = self.selected_bundle() else {
+            return DaemonAction::None;
+        };
+        if matches!(
+            view.source,
+            BundleSource::Oci {
+                last_good_digest: Some(_),
+                ..
+            }
+        ) {
+            let name = view.name.clone();
+            self.begin_busy(format!("正在回滚 {name}…"));
+            DaemonAction::Rollback(name)
+        } else {
+            self.notice = Some((false, format!("{} 无可回滚版本", view.name)));
             DaemonAction::None
         }
     }

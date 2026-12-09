@@ -83,6 +83,10 @@ pub enum BundleOp {
         #[serde(default)]
         approve: Vec<String>,
     },
+    Rollback {
+        name: String,
+    },
+    Gc,
     Enable {
         name: String,
         #[serde(default)]
@@ -104,13 +108,18 @@ impl BundleOp {
     fn mutates(&self) -> bool {
         !matches!(
             self,
-            Self::List | Self::Version | Self::ClientManifest | Self::InspectRemote { .. }
+            Self::List
+                | Self::Version
+                | Self::ClientManifest
+                | Self::InspectRemote { .. }
+                | Self::Gc
         )
     }
 
     fn bundle_name_hint(&self) -> Option<String> {
         match self {
             Self::Upgrade { name, .. }
+            | Self::Rollback { name }
             | Self::Enable { name, .. }
             | Self::Disable { name }
             | Self::Remove { name, .. } => Some(name.clone()),
@@ -266,6 +275,14 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
         BundleOp::Upgrade { name, approve } => {
             let approve = approved(&approve)?;
             let report = loader.upgrade(bus, &name, &approve).await?;
+            Ok(json!(report))
+        }
+        BundleOp::Rollback { name } => {
+            let report = loader.rollback(bus, &name).await?;
+            Ok(json!(report))
+        }
+        BundleOp::Gc => {
+            let report = loader.gc_blobs().await?;
             Ok(json!(report))
         }
         BundleOp::Enable { name, approve } => {
@@ -625,6 +642,20 @@ impl BundleChannel {
             })
             .await?;
         report_of(value)
+    }
+
+    pub async fn rollback(&self, name: &str) -> Result<BundleReport, KernelError> {
+        let value = self
+            .rpc(BundleOp::Rollback {
+                name: name.to_string(),
+            })
+            .await?;
+        report_of(value)
+    }
+
+    pub async fn gc(&self) -> Result<crate::bundle::GcReport, KernelError> {
+        let value = self.rpc(BundleOp::Gc).await?;
+        serde_json::from_value(value).map_err(|err| KernelError::internal(err.to_string()))
     }
 
     pub async fn set_enabled(

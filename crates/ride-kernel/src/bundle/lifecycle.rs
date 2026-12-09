@@ -1,12 +1,27 @@
 //! Bundle lifecycle management: enable/disable, removal, boot mounting, and listings.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use super::archive;
-use super::install::{BundleReport, ModuleLoader, names};
-use super::state::BundleState;
+use super::cas::{BlobCas, OciAssetIndex};
+use super::install::{BundleReport, CommitOptions, ModuleLoader, names};
+use super::layout::stage_from_cas;
+use super::oci_contract::{
+    parse_and_validate_manifest, parse_sha256_digest, validate_config_and_layers,
+};
+use super::state::{BundleSource, BundleState};
 use super::{BundleDirs, BundleView, pending_permissions, valid_bundle_name};
 use crate::wasm::{BundleManifest, DangerousPermission, Placement};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GcReport {
+    pub kept_blobs: usize,
+    pub removed_blobs: usize,
+    pub freed_bytes: u64,
+}
 
 impl ModuleLoader {
     /// Turn an installed bundle on or off. Enabling refuses while any declared
@@ -340,5 +355,143 @@ impl ModuleLoader {
                 last_error: Some(state.last_error.unwrap_or(err)),
             },
         }
+    }
+
+    /// Roll back an OCI-installed bundle offline using its recorded `last_good_digest`
+    /// and local host CAS blobs (zero network calls).
+    pub async fn rollback(
+        &self,
+        bus: &crate::wasm::Bus,
+        name: &str,
+    ) -> Result<BundleReport, String> {
+        let _serialized = self.lock.lock().await;
+        valid_bundle_name(name)?;
+        let dirs = BundleDirs::new(&self.context.paths, name);
+        let state = BundleState::load(&dirs.state())?
+            .ok_or_else(|| format!("bundle `{name}` is not installed"))?;
+        let (reference, prev_digest) = match &state.source {
+            BundleSource::Oci {
+                reference,
+                last_good_digest: Some(prev),
+                ..
+            } => (reference.clone(), prev.clone()),
+            BundleSource::Oci { .. } => {
+                return Err(format!(
+                    "bundle `{name}` has no previous OCI revision to roll back to"
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "bundle `{name}` was not installed from an OCI source"
+                ));
+            }
+        };
+
+        let cas = BlobCas::new(self.context.paths.blob_cache());
+        let prev_hex = parse_sha256_digest(&prev_digest)?;
+        let manifest_bytes = cas
+            .read_verified(&prev_hex)?
+            .ok_or_else(|| format!("previous OCI manifest `{prev_digest}` is missing from CAS"))?;
+        let validated = parse_and_validate_manifest(&manifest_bytes, Some(&prev_hex))?;
+        let config_bytes = cas
+            .read_verified(&validated.config_digest)?
+            .ok_or_else(|| {
+                format!(
+                    "previous OCI config `sha256:{}` is missing from CAS",
+                    validated.config_digest
+                )
+            })?;
+        let bundle_manifest = validate_config_and_layers(&validated, &config_bytes)?;
+        for layer in &validated.layers {
+            if !cas.has_verified(&layer.digest_hex, Some(layer.size)) {
+                return Err(format!(
+                    "cannot roll back `{name}` offline: CAS blob `{}` is missing",
+                    layer.title
+                ));
+            }
+        }
+        let staging = stage_from_cas(
+            &self.context.paths,
+            self.context.target,
+            &cas,
+            &validated,
+            &bundle_manifest,
+        )?;
+        let source = BundleSource::Oci {
+            reference,
+            digest: prev_digest,
+            config_digest: format!("sha256:{}", validated.config_digest),
+            last_good_digest: None,
+        };
+        self.commit_staged_bundle(
+            bus,
+            &bundle_manifest,
+            &staging,
+            &[],
+            CommitOptions {
+                source,
+                expected_name: Some(name),
+                preserve_last_good: false,
+            },
+        )
+        .await
+    }
+
+    /// Garbage-collect unreferenced blobs in `<home>/blobs/sha256/`.
+    pub async fn gc_blobs(&self) -> Result<GcReport, String> {
+        let _serialized = self.lock.lock().await;
+        let cas = BlobCas::new(self.context.paths.blob_cache());
+        let mut kept = HashSet::new();
+        for state in self.list()? {
+            let dirs = BundleDirs::new(&self.context.paths, &state.name);
+            if let Some(assets) = OciAssetIndex::load(&dirs.code()) {
+                for blob in assets.wasm_blobs.values().chain(assets.ui_layers.values()) {
+                    kept.insert(blob.sha256.clone());
+                }
+            }
+            if let BundleSource::Oci {
+                digest,
+                config_digest,
+                last_good_digest,
+                ..
+            } = &state.source
+            {
+                mark_oci_tree(&cas, digest, &mut kept);
+                if let Ok(cfg_hex) = parse_sha256_digest(config_digest) {
+                    kept.insert(cfg_hex);
+                }
+                if let Some(prev) = last_good_digest {
+                    mark_oci_tree(&cas, prev, &mut kept);
+                }
+            }
+        }
+
+        let mut report = GcReport::default();
+        for (hex, size) in cas.list_digests()? {
+            if kept.contains(&hex) {
+                report.kept_blobs += 1;
+            } else if cas.remove(&hex)? {
+                report.removed_blobs += 1;
+                report.freed_bytes = report.freed_bytes.saturating_add(size);
+            }
+        }
+        Ok(report)
+    }
+}
+
+fn mark_oci_tree(cas: &BlobCas, manifest_digest: &str, kept: &mut HashSet<String>) {
+    let Ok(hex) = parse_sha256_digest(manifest_digest) else {
+        return;
+    };
+    kept.insert(hex.clone());
+    let Ok(Some(bytes)) = cas.read_verified(&hex) else {
+        return;
+    };
+    let Ok(validated) = parse_and_validate_manifest(&bytes, Some(&hex)) else {
+        return;
+    };
+    kept.insert(validated.config_digest);
+    for layer in validated.layers {
+        kept.insert(layer.digest_hex);
     }
 }

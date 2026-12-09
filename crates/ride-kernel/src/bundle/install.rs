@@ -31,6 +31,12 @@ use super::state::{BundleSource, BundleState};
 use super::{BundleDirs, LoaderContext, pending_permissions, valid_bundle_name};
 use crate::wasm::{BundleManifest, DangerousPermission, Placement};
 
+pub(super) struct CommitOptions<'a> {
+    pub(super) source: BundleSource,
+    pub(super) expected_name: Option<&'a str>,
+    pub(super) preserve_last_good: bool,
+}
+
 /// What an install, an enable, or a removal reports back. Serialized as JSON
 /// because the shape grows as later phases add sources, build logs, and
 /// notices; a WIT record would make each of those a contract change.
@@ -228,8 +234,11 @@ impl ModuleLoader {
                     &pulled.bundle_manifest,
                     &pulled.staging_dir,
                     approve,
-                    source,
-                    None,
+                    CommitOptions {
+                        source,
+                        expected_name: None,
+                        preserve_last_good: true,
+                    },
                 )
                 .await;
         }
@@ -256,10 +265,26 @@ impl ModuleLoader {
                 ..
             } => {
                 if super::oci::is_oci_spec(reference) {
-                    if approve.is_empty() && dirs.code().join(archive::MANIFEST).is_file() {
-                        let preview =
-                            super::oci::inspect_remote(&self.context.paths, reference).await?;
-                        if preview.digest == *current_digest {
+                    let parsed = super::oci::parse_oci_reference(reference)?;
+                    let healthy =
+                        dirs.code().join(archive::MANIFEST).is_file() && state.last_error.is_none();
+                    if parsed.digest.is_some() && approve.is_empty() && healthy {
+                        let manifest = self.installed_manifest(&dirs)?;
+                        let pending = pending_permissions(&manifest.permissions, &state.approved);
+                        return Ok(self.report(
+                            &manifest,
+                            state.enabled && pending.is_empty(),
+                            pending,
+                            vec![format!(
+                                "pinned to immutable digest {}; install a new tag or digest to change",
+                                current_digest
+                            )],
+                        ));
+                    }
+                    if approve.is_empty() && healthy {
+                        let remote_digest =
+                            super::oci::check_remote_digest(&self.context.paths, reference).await?;
+                        if remote_digest == *current_digest {
                             let manifest = self.installed_manifest(&dirs)?;
                             let pending =
                                 pending_permissions(&manifest.permissions, &state.approved);
@@ -290,8 +315,11 @@ impl ModuleLoader {
                             &pulled.bundle_manifest,
                             &pulled.staging_dir,
                             approve,
-                            source,
-                            Some(name),
+                            CommitOptions {
+                                source,
+                                expected_name: Some(name),
+                                preserve_last_good: true,
+                            },
                         )
                         .await;
                 }
@@ -367,8 +395,18 @@ impl ModuleLoader {
             config_digest: pkg.config_digest,
             last_good_digest: None,
         };
-        self.commit_staged_bundle(bus, &pkg.bundle_manifest, &staging, approve, source, None)
-            .await
+        self.commit_staged_bundle(
+            bus,
+            &pkg.bundle_manifest,
+            &staging,
+            approve,
+            CommitOptions {
+                source,
+                expected_name: None,
+                preserve_last_good: true,
+            },
+        )
+        .await
     }
 
     async fn install_checked(
@@ -396,19 +434,33 @@ impl ModuleLoader {
         }
         check_artifact(&manifest, &unpacked)?;
         let staging = self.stage(&manifest, &unpacked)?;
-        self.commit_staged_bundle(bus, &manifest, &staging, approve, source, expected_name)
-            .await
+        self.commit_staged_bundle(
+            bus,
+            &manifest,
+            &staging,
+            approve,
+            CommitOptions {
+                source,
+                expected_name,
+                preserve_last_good: true,
+            },
+        )
+        .await
     }
 
-    async fn commit_staged_bundle(
+    pub(super) async fn commit_staged_bundle(
         &self,
         bus: &crate::wasm::Bus,
         manifest: &BundleManifest,
         staging: &std::path::Path,
         approve: &[DangerousPermission],
-        mut source: BundleSource,
-        expected_name: Option<&str>,
+        opts: CommitOptions<'_>,
     ) -> Result<BundleReport, String> {
+        let CommitOptions {
+            mut source,
+            expected_name,
+            preserve_last_good,
+        } = opts;
         valid_bundle_name(&manifest.name)?;
         if let Some(expected) = expected_name
             && manifest.name != expected
@@ -421,21 +473,22 @@ impl ModuleLoader {
         }
         let dirs = BundleDirs::new(&self.context.paths, &manifest.name);
         let existing = BundleState::load(&dirs.state())?;
-        if let (
-            Some(BundleState {
-                source:
-                    BundleSource::Oci {
-                        digest: prev_digest,
-                        ..
-                    },
-                ..
-            }),
-            BundleSource::Oci {
-                digest: new_digest,
-                last_good_digest,
-                ..
-            },
-        ) = (existing.as_ref(), &mut source)
+        if preserve_last_good
+            && let (
+                Some(BundleState {
+                    source:
+                        BundleSource::Oci {
+                            digest: prev_digest,
+                            ..
+                        },
+                    ..
+                }),
+                BundleSource::Oci {
+                    digest: new_digest,
+                    last_good_digest,
+                    ..
+                },
+            ) = (existing.as_ref(), &mut source)
             && prev_digest != new_digest
         {
             *last_good_digest = Some(prev_digest.clone());

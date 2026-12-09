@@ -12,6 +12,9 @@ on:
 
 permissions:
   contents: write
+  packages: write
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -25,10 +28,16 @@ jobs:
         with:
           node-version: 22
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
       - name: Install Rust toolchain (wasm32-wasip2)
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-wasip2
+
+      - name: Install UI dependencies
+        run: pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
 
       - name: Build ride-std wasm modules
         run: |
@@ -43,24 +52,63 @@ jobs:
             -p ride-std-subagents \
             -p ride-std-persona \
             -p ride-std-sources \
-            -p ride-std-time
+            -p ride-std-time \
+            -p ride-std-chat-tui \
+            -p ride-std-workspace-tui \
+            -p ride-std-models-tui \
+            -p ride-std-persona-tui
 
-      - name: Package bundle zip (wasm + module UIs) and ride-release.json
+      - name: Package deterministic OCI bundle layout
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           RIDE_GIT_SHA: ${{ github.sha }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
           node scripts/package-ride-std.mjs \
+            --format oci \
+            --oci-tar \
             --tag "$RELEASE_TAG" \
-            --git-sha "$RIDE_GIT_SHA"
+            --git-sha "$RIDE_GIT_SHA" \
+            --repo-url "$REPO_URL"
 
-      - name: Upload assets to GitHub Release
+      - name: Setup ORAS CLI
+        uses: oras-project/setup-oras@v1
+
+      - name: Login to GHCR
+        run: echo "${{ github.token }}" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Push OCI bundle to GHCR
+        id: push
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/ride-std
+        run: |
+          eval "$(node -e '
+            const fs = require("node:fs");
+            const idx = JSON.parse(fs.readFileSync("dist/ride-std.oci/index.json", "utf8"));
+            const desc = idx.manifests[0];
+            console.log(`VERSION=${desc.annotations["org.opencontainers.image.ref.name"]}`);
+            console.log(`PROTOCOL=${desc.annotations["dev.ride.protocol"]}`);
+            console.log(`DIGEST=${desc.digest}`);
+          ')"
+          oras cp --from-oci-layout "dist/ride-std.oci:${VERSION}" "${IMAGE}:${VERSION}"
+          oras tag "${IMAGE}@${DIGEST}" "protocol-${PROTOCOL}" "latest"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ steps.push.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Upload offline OCI archive to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/* --clobber
+            gh release upload "$RELEASE_TAG" dist/*.oci.tar --clobber
           else
-            gh release create "$RELEASE_TAG" dist/* --title "$RELEASE_TAG" --generate-notes
+            gh release create "$RELEASE_TAG" dist/*.oci.tar --title "$RELEASE_TAG" --generate-notes
           fi

@@ -230,6 +230,20 @@ export function useBundleManager({
     }
   };
 
+  const handleRollback = async (bundle: BundleView) => {
+    if (!bridge.bundleRollback) return;
+    setBusyName(bundle.name);
+    try {
+      await bridge.bundleRollback(bundle.name);
+      showToast(t('bundleRolledBackNotice', { name: bundle.name }), 'success');
+      await onRefreshBundles();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusyName(null);
+    }
+  };
+
   const handleRemove = async () => {
     if (!removeTarget) return;
     setBusyName(removeTarget.name);
@@ -266,6 +280,7 @@ export function useBundleManager({
     handleToggle,
     handleApprove,
     handleUpgrade,
+    handleRollback,
     handleRemove,
   };
 }

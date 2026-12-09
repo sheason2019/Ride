@@ -203,7 +203,7 @@ Copy-Item target\release\ride.exe "$env:USERPROFILE\.cargo\bin\ride.exe" -Force
 - **Tauri GUI（桌面/手机）**：首次启动在引导页（`EngineBootstrapScreen`）或通过内置的
   `sync_bundles` / `bundle_install_url` 安装与同步 `ride-std`（含 `ride-std-persona` 等模块的
   `ui/` 资源，内容寻址缓存至客户端 UI 缓存目录并用 `ride-mod://` 提供）。发布包由
-  `node scripts/package-ride-std.mjs` 打包为 `dist/ride-std-<tag>.zip` 供远端/本地安装。
+  `node scripts/package-ride-std.mjs --oci-tar` 打包为 `dist/ride-std.oci` 与 `dist/ride-std-<version>.oci.tar` 供远端推送/本地安装。
 
 ## 4. 验证 bundle 安装（唯一不能跳过的一步）
 

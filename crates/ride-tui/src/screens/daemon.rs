@@ -76,6 +76,7 @@ pub enum DaemonAction {
     },
     Disable(String),
     Upgrade(String),
+    Rollback(String),
     Remove {
         bundle: String,
         purge: bool,

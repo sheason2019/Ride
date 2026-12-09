@@ -1028,53 +1028,20 @@ mod fix_tests {
             out
         }
 
-        fn release_json(version: &str, zip: &[u8]) -> Vec<u8> {
-            serde_json::json!({
-                "format": 1,
-                "tag": format!("v{version}"),
-                "bundles": [{
-                    "name": "hello-bundle",
-                    "version": version,
-                    "protocol": "0.1.0",
-                    "asset": "/hello-bundle.zip",
-                    "sha256": sha256_hex(zip),
-                    "size": zip.len(),
-                }]
-            })
-            .to_string()
-            .into_bytes()
-        }
-
-        #[derive(Clone)]
-        struct ServerState {
-            manifest: Arc<std::sync::Mutex<Vec<u8>>>,
-            zip: Arc<std::sync::Mutex<Vec<u8>>>,
-        }
-
         let zip_v1 = bundle_zip("0.1.0", &[]);
         let sha_v1 = sha256_hex(&zip_v1);
-        let state = ServerState {
-            manifest: Arc::new(std::sync::Mutex::new(release_json("0.1.0", &zip_v1))),
-            zip: Arc::new(std::sync::Mutex::new(zip_v1)),
-        };
+        let zip_state = Arc::new(std::sync::Mutex::new(zip_v1));
 
         let app = Router::new()
             .route(
-                "/ride-release.json",
-                get(|State(s): State<ServerState>| async move {
-                    (
-                        StatusCode::OK,
-                        Bytes::from(s.manifest.lock().unwrap().clone()),
-                    )
-                }),
-            )
-            .route(
                 "/hello-bundle.zip",
-                get(|State(s): State<ServerState>| async move {
-                    (StatusCode::OK, Bytes::from(s.zip.lock().unwrap().clone()))
-                }),
+                get(
+                    |State(zip): State<Arc<std::sync::Mutex<Vec<u8>>>>| async move {
+                        (StatusCode::OK, Bytes::from(zip.lock().unwrap().clone()))
+                    },
+                ),
             )
-            .with_state(state.clone());
+            .with_state(zip_state.clone());
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -1085,10 +1052,10 @@ mod fix_tests {
         });
 
         let harness = Harness::new();
-        let manifest_url = format!("http://{addr}/ride-release.json");
+        let zip_url = format!("http://{addr}/hello-bundle.zip");
         let report = harness
             .loader
-            .install_remote(&harness.bus, &manifest_url, &[])
+            .install_remote(&harness.bus, &zip_url, &[])
             .await
             .expect("remote install succeeds");
         assert!(report.enabled);
@@ -1097,9 +1064,9 @@ mod fix_tests {
         assert_eq!(
             harness.state("hello-bundle").source,
             BundleSource::Remote {
-                spec: manifest_url.clone(),
-                url: format!("http://{addr}/hello-bundle.zip"),
-                tag: Some("v0.1.0".into()),
+                spec: zip_url.clone(),
+                url: zip_url.clone(),
+                tag: None,
                 sha256: sha_v1,
             }
         );
@@ -1108,8 +1075,7 @@ mod fix_tests {
         // Publish v0.2.0 with a newly declared dangerous permission.
         let zip_v2 = bundle_zip("0.2.0", &[DangerousPermission::HostEnv]);
         let sha_v2 = sha256_hex(&zip_v2);
-        *state.manifest.lock().unwrap() = release_json("0.2.0", &zip_v2);
-        *state.zip.lock().unwrap() = zip_v2;
+        *zip_state.lock().unwrap() = zip_v2;
 
         let upgraded = harness
             .loader
@@ -1122,9 +1088,9 @@ mod fix_tests {
         assert_eq!(
             harness.state("hello-bundle").source,
             BundleSource::Remote {
-                spec: manifest_url,
-                url: format!("http://{addr}/hello-bundle.zip"),
-                tag: Some("v0.2.0".into()),
+                spec: zip_url.clone(),
+                url: zip_url,
+                tag: None,
                 sha256: sha_v2,
             }
         );

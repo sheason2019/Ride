@@ -223,6 +223,9 @@ export const hostApi = {
     invoke<BundleReport>('bundle_install_url', { spec, approve }),
   bundleUpgrade: (name: string, approve: string[] = []) =>
     invoke<BundleReport>('bundle_upgrade', { name, approve }),
+  bundleRollback: (name: string) =>
+    invoke<BundleReport>('bundle_rollback', { name }),
+  bundleGc: () => invoke<import('./types').GcReport>('bundle_gc'),
   bundleSetEnabled: (name: string, enabled: boolean, approve: string[] = []) =>
     invoke<BundleReport>('bundle_set_enabled', { name, enabled, approve }),
   bundleRemove: (name: string, purge = false) =>

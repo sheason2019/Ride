@@ -119,6 +119,8 @@ pub fn run() {
         commands::bundles::bundle_inspect_remote,
         commands::bundles::bundle_install_url,
         commands::bundles::bundle_upgrade,
+        commands::bundles::bundle_rollback,
+        commands::bundles::bundle_gc,
         commands::bundles::bundle_set_enabled,
         commands::bundles::bundle_remove,
         commands::bundles::bundle_version,

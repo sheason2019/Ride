@@ -47,6 +47,8 @@
   "bundleUpgrade": "升级",
   "bundleUpgradeNamed": "升级 {{name}}",
   "bundleUpgradedNotice": "已升级 {{name}}",
+  "bundleRollback": "回滚",
+  "bundleRolledBackNotice": "已回滚 {{name}}",
   "bundleHotReloadedNotice": "已热更新 {{name}} v{{version}}",
   "bundleHotReloadWarning": "热更新部分异常：{{message}}",
   "bundlesDescription": "安装、审批并启停这个守护进程运行的代码扩展包。",
