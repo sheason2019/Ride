@@ -201,6 +201,7 @@ jobs:
             dist/ride-signature.json:application/vnd.ride.signature.v1+json
 
       - name: Attest build provenance
+        if: github.event.repository.private == false
         uses: actions/attest-build-provenance@v4
         with:
           subject-name: ${{ steps.push.outputs.image }}
