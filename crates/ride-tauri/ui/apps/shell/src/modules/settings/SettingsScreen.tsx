@@ -26,6 +26,7 @@ export interface SettingsScreenProps {
   locale: LocalePreference;
   onChangeLocale: (locale: LocalePreference) => Promise<void>;
   bundles: BundleView[];
+  bundleAliases?: Record<string, string>;
   uiModules: SyncedUiModule[];
   onRefreshBundles: () => Promise<void>;
   daemonUrl: string;
@@ -52,6 +53,7 @@ export function SettingsScreen({
   locale,
   onChangeLocale,
   bundles,
+  bundleAliases,
   uiModules,
   onRefreshBundles,
   daemonUrl,
@@ -161,6 +163,7 @@ export function SettingsScreen({
           <BundlesTab
             bridge={bridge}
             bundles={bundles}
+            bundleAliases={bundleAliases}
             uiModules={uiModules}
             onRefreshBundles={onRefreshBundles}
           />

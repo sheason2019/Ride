@@ -5,6 +5,7 @@ import {
   isTauriEnvironment,
   setMediaStreamProxy,
   type BootStatus,
+  type BundleCatalogConfig,
   type BundleModulesUpdatedEvent,
   type BundleSyncState,
   type BundleView,
@@ -36,6 +37,7 @@ export interface HostShellState {
   remoteUrl: string;
   daemons: DaemonEntry[];
   bundles: BundleView[];
+  bundleCatalog: BundleCatalogConfig;
   uiModules: SyncedUiModule[];
   sidebarRoutes: ResolvedModuleRoute[];
   settingsRoutes: ResolvedModuleRoute[];
@@ -83,6 +85,10 @@ export function useHostShell(customBridge?: HostBridge) {
   const [remoteUrl, setRemoteUrl] = useState('');
   const [daemons, setDaemons] = useState<DaemonEntry[]>([]);
   const [bundles, setBundles] = useState<BundleView[]>([]);
+  const [bundleCatalog, setBundleCatalog] = useState<BundleCatalogConfig>({
+    aliases: {},
+    catalog: [],
+  });
   const [uiModules, setUiModules] = useState<SyncedUiModule[]>([]);
   const [bundleSync, setBundleSync] = useState<BundleSyncState>({ phase: 'connecting' });
   const [lastModulesUpdate, setLastModulesUpdate] = useState<
@@ -213,11 +219,13 @@ export function useHostShell(customBridge?: HostBridge) {
 
   const syncUiAndBundles = useCallback(async () => {
     const revBefore = uiModulesRevisionRef.current;
-    const [list, uiMods] = await Promise.all([
+    const [list, uiMods, cat] = await Promise.all([
       bridge.bundlesList().catch(() => null),
       bridge.uiModulesList?.().catch(() => null) ?? Promise.resolve(null),
+      bridge.bundleCatalog?.().catch(() => null) ?? Promise.resolve(null),
     ]);
     if (list) setBundles(list);
+    if (cat) setBundleCatalog(cat);
     if (uiMods && uiModulesRevisionRef.current === revBefore) {
       setUiModules(uiMods);
     }
@@ -415,6 +423,7 @@ export function useHostShell(customBridge?: HostBridge) {
     remoteUrl,
     daemons,
     bundles,
+    bundleCatalog,
     uiModules,
     sidebarRoutes,
     settingsRoutes,

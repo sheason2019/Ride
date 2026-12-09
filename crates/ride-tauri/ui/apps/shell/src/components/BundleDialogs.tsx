@@ -10,6 +10,7 @@ export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
   const { t } = useTranslation();
   const {
     approvalBundle,
+    remoteDownloadInfo,
     setApprovalBundle,
     handleApprove,
     removeTarget,
@@ -18,6 +19,10 @@ export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
     setPurgeData,
     handleRemove,
   } = manager;
+
+  const downloadSummary = remoteDownloadInfo
+    ? `${Math.ceil(remoteDownloadInfo.missingBytes / 1024)} KB / ${Math.ceil(remoteDownloadInfo.totalBytes / 1024)} KB`
+    : null;
 
   return (
     <>
@@ -43,12 +48,19 @@ export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
           </>
         }
       >
-        <div className="flex flex-wrap gap-1.5">
-          {(approvalBundle?.pending ?? []).map((perm) => (
-            <Badge key={perm} variant="glass" className="rounded-md">
-              {describeBundlePermission(t, perm)}
-            </Badge>
-          ))}
+        <div className="flex flex-col gap-2">
+          {downloadSummary && (
+            <div className="font-mono text-xs text-muted-foreground tabular-nums">
+              {downloadSummary}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-1.5">
+            {(approvalBundle?.pending ?? []).map((perm) => (
+              <Badge key={perm} variant="glass" className="rounded-md">
+                {describeBundlePermission(t, perm)}
+              </Badge>
+            ))}
+          </div>
         </div>
       </Dialog>
 

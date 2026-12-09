@@ -84,6 +84,7 @@
   "daemonUseLocal": "Use local daemon",
   "delete": "delete",
   "emptyWorkspaceDescription": "Connected to {{daemon}}, and no enabled bundle registers a workspace view yet. Install or enable an extension bundle, or switch to another daemon.",
+  "emptyWorkspaceInstallCatalog": "Install {{title}}",
   "emptyWorkspaceManageBundles": "Manage Bundles",
   "emptyWorkspaceSwitchDaemon": "Switch Daemon",
   "emptyWorkspaceTitle": "No workspace modules active",

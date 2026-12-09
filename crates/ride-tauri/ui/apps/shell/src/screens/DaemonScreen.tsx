@@ -55,6 +55,7 @@ export interface DaemonScreenProps {
   remoteUrl: string;
   daemons: DaemonEntry[];
   bundles: BundleView[];
+  bundleAliases?: Record<string, string>;
   uiModules: SyncedUiModule[];
   bundleSync: BundleSyncState;
   error: HostFailure | null;
@@ -115,6 +116,7 @@ export function DaemonScreen({
   remoteUrl,
   daemons,
   bundles,
+  bundleAliases,
   uiModules,
   bundleSync,
   error,
@@ -134,7 +136,12 @@ export function DaemonScreen({
   const { showToast } = useToast();
   const { platform, isCustomChrome, windowState } = useDesktopWindowChrome();
   const isMobile = platform === 'ios' || platform === 'android';
-  const mgr = useBundleManager({ bridge, uiModules, onRefreshBundles });
+  const mgr = useBundleManager({
+    bridge,
+    uiModules,
+    aliases: bundleAliases,
+    onRefreshBundles,
+  });
 
   const [subView, setSubView] = useState<DaemonSubView>('list');
   const [drillDirection, setDrillDirection] = useState(1);

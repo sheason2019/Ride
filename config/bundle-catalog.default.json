@@ -1,0 +1,14 @@
+{
+  "aliases": {
+    "ride-std": "ghcr.io/sheason2019/ride-std"
+  },
+  "catalog": [
+    {
+      "id": "ride-std",
+      "title": "Ride 标准工作区套件",
+      "description": "包含对话、工作区、模型管理、人设记忆、子代理与工具派发等核心模块",
+      "reference": "ghcr.io/sheason2019/ride-std",
+      "official": true
+    }
+  ]
+}

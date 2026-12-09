@@ -1,26 +1,76 @@
-import { Layers, Package, Server } from 'lucide-react';
+import { Download, Layers, Package, Server } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Button } from '@ride/ui';
+import { Button, ProgressRing } from '@ride/ui';
+import type { BundleCatalogEntry } from '@ride/sdk';
+import { BundleDialogs } from '../components/BundleDialogs';
+import { useBundleManager } from '../modules/settings/useBundleManager';
+import type { HostBridge } from '../state/hostBridge';
 
 export interface EmptyWorkspaceScreenProps {
   daemonLabel: string;
+  bridge?: HostBridge;
+  catalog?: BundleCatalogEntry[];
+  aliases?: Record<string, string>;
+  onRefreshBundles?: () => Promise<void>;
   onManageBundles: () => void;
   onOpenDaemonPage: () => void;
 }
 
 export function EmptyWorkspaceScreen({
   daemonLabel,
+  bridge,
+  catalog = [],
+  aliases,
+  onRefreshBundles,
   onManageBundles,
   onOpenDaemonPage,
 }: EmptyWorkspaceScreenProps) {
   const { t } = useTranslation();
+  const mgr = useBundleManager({
+    bridge: bridge ?? ({
+      prefsLoad: async () => ({
+        sidebar: 'shown',
+        sidebar_mode: '',
+        theme: 'system',
+        locale: 'system',
+        daemons: [],
+        current: '',
+        token: '',
+      }),
+      prefsSave: async () => {},
+      bootStart: async () => ({
+        ready: false,
+        url: '',
+        bundle_sync: { phase: 'connecting' },
+      }),
+      daemonSwitch: async () => ({
+        ready: false,
+        url: '',
+        bundle_sync: { phase: 'connecting' },
+      }),
+      daemonForget: async () => [],
+      bundleInstallUrl: async (name) => ({ name, version: '0.0.0', enabled: false, pending: [] }),
+      bundleInstallBytes: async () => ({ name: '', version: '0.0.0', enabled: false, pending: [] }),
+      bundleSetEnabled: async (name, enabled) => ({ name, version: '0.0.0', enabled, pending: [] }),
+      bundlesList: async () => [],
+      syncBundles: async () => ({ phase: 'connecting' }),
+      subscribeHostEvents: async () => {},
+      pickBundleZip: async () => null,
+    }),
+    uiModules: [],
+    aliases,
+    onRefreshBundles: onRefreshBundles ?? (async () => {}),
+  });
+
+  const installing = mgr.busyName === '__install__';
+  const hasCatalog = catalog.length > 0 && Boolean(bridge);
 
   return (
     <div
       data-testid="empty-workspace-screen"
       className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-6 sm:p-10"
     >
-      <div className="glass-pane-card flex w-full max-w-[440px] flex-col items-center rounded-2xl px-7 py-8 text-center">
+      <div className="glass-pane-card flex w-full max-w-[460px] flex-col items-center rounded-2xl px-7 py-8 text-center">
         <div className="glass-pane-cobalt mb-4 flex size-12 items-center justify-center rounded-2xl text-primary">
           <Layers size={22} strokeWidth={1.75} />
         </div>
@@ -30,9 +80,43 @@ export function EmptyWorkspaceScreen({
         <p className="mt-2 mb-0 text-sm leading-relaxed text-muted-foreground">
           {t('emptyWorkspaceDescription', { daemon: daemonLabel })}
         </p>
+
+        {hasCatalog && (
+          <div className="mt-5 flex w-full flex-col gap-2">
+            {catalog.map((entry, idx) => (
+              <div
+                key={entry.id}
+                className="glass-mosaic-cobalt flex items-center justify-between gap-3 rounded-xl px-4 py-3 text-left"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-medium text-foreground">{entry.title}</div>
+                  {entry.description && (
+                    <div className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
+                      {entry.description}
+                    </div>
+                  )}
+                </div>
+                <Button
+                  variant={idx === 0 ? 'cobalt' : 'outline'}
+                  size="sm"
+                  disabled={installing}
+                  data-testid={`empty-workspace-install-${entry.id}`}
+                  className="h-8 shrink-0 rounded-xl px-3.5"
+                  leadingIcon={
+                    installing ? <ProgressRing size={14} /> : <Download size={14} />
+                  }
+                  onClick={() => void mgr.handleInstallSpec(entry.reference)}
+                >
+                  {t('emptyWorkspaceInstallCatalog', { title: entry.title })}
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+
         <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
           <Button
-            variant="cobalt"
+            variant={hasCatalog ? 'outline' : 'cobalt'}
             size="sm"
             data-testid="empty-workspace-bundles-btn"
             className="h-9 rounded-xl px-4"
@@ -53,6 +137,8 @@ export function EmptyWorkspaceScreen({
           </Button>
         </div>
       </div>
+
+      <BundleDialogs manager={mgr} />
     </div>
   );
 }

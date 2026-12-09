@@ -292,6 +292,10 @@ impl DaemonScreen {
             || (!self.detail_is_local && self.detail_url == self.active_url)
     }
 
+    pub fn is_idle_without_panel(&self) -> bool {
+        self.panel.is_none() && self.busy.is_none()
+    }
+
     pub fn begin_busy(&mut self, label: impl Into<String>) {
         self.busy = Some(label.into());
         self.notice = None;

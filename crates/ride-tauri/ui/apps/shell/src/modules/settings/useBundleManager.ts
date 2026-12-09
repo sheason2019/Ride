@@ -23,6 +23,34 @@ export function describeBundlePermission(t: (k: string) => string, perm: string)
   }
 }
 
+export function resolveBundleAlias(
+  raw: string,
+  aliases: Record<string, string> = {},
+): string {
+  const s = raw.trim();
+  if (!s) return '';
+  if (aliases[s]) return aliases[s];
+  const atSha = s.indexOf('@sha256:');
+  if (atSha > 0) {
+    const base = s.slice(0, atSha).trim();
+    const digest = s.slice(atSha + 1);
+    if (aliases[base]) {
+      const target = aliases[base].split('@')[0].replace(/:[^/]+$/, '');
+      return `${target}@${digest}`;
+    }
+  }
+  const sepIdx = s.includes('@') ? s.indexOf('@') : s.indexOf(':');
+  if (sepIdx > 0) {
+    const base = s.slice(0, sepIdx).trim();
+    const tag = s.slice(sepIdx + 1);
+    if (tag && !tag.includes('/') && aliases[base]) {
+      const target = aliases[base].split('@')[0].replace(/:[^/]+$/, '');
+      return `${target}:${tag}`;
+    }
+  }
+  return s;
+}
+
 function looksLikeOciSpec(raw: string): boolean {
   const s = raw.trim();
   if (s.startsWith('oci://')) return true;
@@ -36,13 +64,14 @@ function looksLikeOciSpec(raw: string): boolean {
 }
 
 export function useBundleManager({
-
   bridge,
   uiModules,
+  aliases,
   onRefreshBundles,
 }: {
   bridge: HostBridge;
   uiModules: SyncedUiModule[];
+  aliases?: Record<string, string>;
   onRefreshBundles: () => Promise<void>;
 }) {
   const { t } = useTranslation();
@@ -52,6 +81,10 @@ export function useBundleManager({
   const [busyName, setBusyName] = useState<string | null>(null);
   const [approvalBundle, setApprovalBundle] = useState<BundleView | null>(null);
   const [pendingRemoteSpec, setPendingRemoteSpec] = useState<string | null>(null);
+  const [remoteDownloadInfo, setRemoteDownloadInfo] = useState<{
+    missingBytes: number;
+    totalBytes: number;
+  } | null>(null);
   const [removeTarget, setRemoveTarget] = useState<BundleView | null>(null);
   const [purgeData, setPurgeData] = useState(false);
   const [versionInfo, setVersionInfo] = useState<string | null>(null);
@@ -101,8 +134,8 @@ export function useBundleManager({
     }
   };
 
-  const handleInstallUrl = async (): Promise<boolean> => {
-    const spec = specInput.trim();
+  const handleInstallSpec = async (rawSpec: string): Promise<boolean> => {
+    const spec = resolveBundleAlias(rawSpec, aliases);
     if (!spec) return false;
     setBusyName('__install__');
     try {
@@ -110,6 +143,10 @@ export function useBundleManager({
         const preview = await bridge.bundleInspectRemote(spec);
         if (preview.dangerous_permissions.length > 0) {
           setPendingRemoteSpec(spec);
+          setRemoteDownloadInfo({
+            missingBytes: preview.missing_layer_bytes,
+            totalBytes: preview.total_layer_bytes,
+          });
           setApprovalBundle({
             name: preview.name,
             version: preview.version,
@@ -140,6 +177,8 @@ export function useBundleManager({
       setBusyName(null);
     }
   };
+
+  const handleInstallUrl = async (): Promise<boolean> => handleInstallSpec(specInput);
 
   const handlePickZip = async (): Promise<boolean> => {
     setBusyName('__install__');
@@ -197,6 +236,7 @@ export function useBundleManager({
       if (pendingRemoteSpec) {
         const report = await bridge.bundleInstallUrl(pendingRemoteSpec, all);
         setPendingRemoteSpec(null);
+        setRemoteDownloadInfo(null);
         setSpecInput('');
         showToast(t('bundleInstalledNotice', { name: report.name }), 'success');
       } else {
@@ -265,8 +305,12 @@ export function useBundleManager({
     setSpecInput,
     busyName,
     approvalBundle,
+    remoteDownloadInfo,
     setApprovalBundle: (bundle: BundleView | null) => {
-      if (!bundle) setPendingRemoteSpec(null);
+      if (!bundle) {
+        setPendingRemoteSpec(null);
+        setRemoteDownloadInfo(null);
+      }
       setApprovalBundle(bundle);
     },
     removeTarget,
@@ -275,6 +319,7 @@ export function useBundleManager({
     setPurgeData,
     versionInfo,
     uiModuleNamesByBundle,
+    handleInstallSpec,
     handleInstallUrl,
     handlePickZip,
     handleToggle,

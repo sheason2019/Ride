@@ -30,8 +30,14 @@ impl TuiAppHost {
                 ConnectionState::Connected { module_count, .. } => module_count,
                 _ => 0,
             };
-            self.empty_screen
-                .render(frame, area, self.client.url(), count, &self.theme);
+            self.empty_screen.render(
+                frame,
+                area,
+                self.client.url(),
+                count,
+                &self.bundle_catalog.catalog,
+                &self.theme,
+            );
             self.toast.render(frame, area, &self.theme);
             return;
         }

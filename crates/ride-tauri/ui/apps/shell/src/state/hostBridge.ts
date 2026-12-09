@@ -2,6 +2,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { hostApi, isTauriEnvironment } from '@ride/sdk';
 import type {
   BootStatus,
+  BundleCatalogConfig,
   BundleReport,
   BundleSyncState,
   BundleView,
@@ -33,6 +34,7 @@ export interface HostBridge {
   bundleSetEnabled(name: string, enabled: boolean, approve?: string[]): Promise<BundleReport>;
   bundleRemove?(name: string, purge?: boolean): Promise<unknown>;
   bundleVersion?(): Promise<{ client: unknown; daemon: unknown }>;
+  bundleCatalog?(): Promise<BundleCatalogConfig>;
   bundlesList(): Promise<BundleView[]>;
   uiModulesList?(): Promise<SyncedUiModule[]>;
   syncBundles(): Promise<BundleSyncState>;
@@ -117,6 +119,7 @@ function createBrowserDevStub(): HostBridge {
     bundleInstallBytes: async () => ({ name: '', version: '0.0.0', enabled: false, pending: [] }),
     bundleSetEnabled: async (name, enabled) => ({ name, version: '0.0.0', enabled, pending: [] }),
     bundlesList: async () => [],
+    bundleCatalog: async () => ({ aliases: {}, catalog: [] }),
     uiModulesList: async () => [],
     syncBundles: async () => ({ phase: 'error', message: 'Tauri runtime unavailable' }),
     subscribeHostEvents: async () => {},
@@ -142,6 +145,7 @@ export function createTauriBridge(): HostBridge {
     bundleSetEnabled: (name, enabled, approve) => hostApi.bundleSetEnabled(name, enabled, approve),
     bundleRemove: (name, purge) => hostApi.bundleRemove(name, purge),
     bundleVersion: () => hostApi.bundleVersion(),
+    bundleCatalog: () => hostApi.bundleCatalog(),
     bundlesList: () => hostApi.bundlesList(),
     uiModulesList: () => hostApi.uiModulesList(),
     syncBundles: () => hostApi.syncBundles(() => {}),

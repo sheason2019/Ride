@@ -84,6 +84,7 @@
   "daemonUseLocal": "使用本机 Daemon",
   "delete": "删除",
   "emptyWorkspaceDescription": "已连接到 {{daemon}}，但当前没有扩展包注册工作区界面。你可以安装或启用扩展包，或切换其他 Daemon。",
+  "emptyWorkspaceInstallCatalog": "安装 {{title}}",
   "emptyWorkspaceManageBundles": "管理扩展包",
   "emptyWorkspaceSwitchDaemon": "切换 Daemon",
   "emptyWorkspaceTitle": "当前没有已启用的工作区模块",

@@ -32,6 +32,7 @@ use crate::wasm::{
 
 mod archive;
 pub mod cas;
+pub mod catalog;
 pub mod channel;
 mod distribute;
 mod install;
@@ -45,6 +46,7 @@ mod remote;
 mod state;
 
 pub use archive::{MAX_BUNDLE_ARTIFACT_BYTES, MAX_BUNDLE_ENTRIES, safe_relative};
+pub use catalog::{BundleCatalogConfig, BundleCatalogEntry, load_catalog, resolve_bundle_alias};
 pub use channel::{BUNDLES_CHANNEL, BundleChangeNotice, ClientBundleModule, KernelBundleModule};
 pub use install::{BundleReport, ModuleLoader};
 pub use layout::is_oci_layout_path;

@@ -539,6 +539,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 remoteUrl={shell.remoteUrl}
                 daemons={shell.daemons}
                 bundles={shell.bundles}
+                bundleAliases={shell.bundleCatalog.aliases}
                 uiModules={shell.uiModules}
                 bundleSync={shell.bundleSync}
                 error={shell.error}
@@ -593,6 +594,10 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                   {shell.activeNav === 'empty' && (
                     <EmptyWorkspaceScreen
                       daemonLabel={daemonLabel}
+                      bridge={shell.bridge}
+                      catalog={shell.bundleCatalog.catalog}
+                      aliases={shell.bundleCatalog.aliases}
+                      onRefreshBundles={shell.refreshBundles}
                       onManageBundles={() => openSettingsTab('bundles')}
                       onOpenDaemonPage={shell.openDaemonPage}
                     />
@@ -607,6 +612,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                       locale={shell.locale}
                       onChangeLocale={shell.setLocale}
                       bundles={shell.bundles}
+                      bundleAliases={shell.bundleCatalog.aliases}
                       uiModules={shell.uiModules}
                       onRefreshBundles={shell.refreshBundles}
                       daemonUrl={shell.url}

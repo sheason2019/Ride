@@ -17,7 +17,7 @@ use ratatui::layout::Rect;
 use ride_client::{
     BundleModulesUpdated, BundleSyncState, Client, ConnectionState, SyncReason, SyncedTuiModule,
 };
-use ride_kernel::bundle::BundleView;
+use ride_kernel::bundle::{BundleCatalogConfig, BundleView, load_catalog};
 use ride_tui_sdk::types::{HostAction, LogLevel, Size, TuiEvent};
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -42,6 +42,8 @@ pub struct TuiAppHost {
     pub toast: ToastState,
     pub theme: SurfaceTheme,
     pub daemon_page_open: bool,
+    pub(crate) auto_enter_workspace_on_install: bool,
+    pub(crate) bundle_catalog: BundleCatalogConfig,
     pub(crate) quit_requested: bool,
     pub(crate) active_is_local: bool,
     pub(crate) paths: ride_kernel::RidePaths,
@@ -77,6 +79,10 @@ impl TuiAppHost {
 
         let active_is_local = ride_kernel::is_loopback(client.url());
         let paths = client.paths().clone();
+        let bundle_catalog = load_catalog(
+            &paths,
+            Some(include_str!("../../../config/bundle-catalog.default.json")),
+        );
         let theme = SurfaceTheme::from_env();
         let router = Router {
             theme: theme.to_wit_palette(),
@@ -94,6 +100,8 @@ impl TuiAppHost {
             toast: ToastState::default(),
             theme,
             daemon_page_open: true,
+            auto_enter_workspace_on_install: false,
+            bundle_catalog,
             quit_requested: false,
             active_is_local,
             paths,
@@ -136,6 +144,10 @@ impl TuiAppHost {
     pub fn sync_tui_modules(&mut self, modules: Vec<SyncedTuiModule>) {
         self.services.set_tui_modules(modules.clone());
         self.router.sync_modules(&modules);
+        if self.auto_enter_workspace_on_install && self.router.has_modules() {
+            self.auto_enter_workspace_on_install = false;
+            self.enter_workspace();
+        }
         if self.palette.is_open() {
             self.palette
                 .refresh_entries(self.router.build_palette_entries());

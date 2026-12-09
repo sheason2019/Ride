@@ -14,6 +14,7 @@ import { useBundleManager } from './useBundleManager';
 export interface BundlesTabProps {
   bridge: HostBridge;
   bundles: BundleView[];
+  bundleAliases?: Record<string, string>;
   uiModules: SyncedUiModule[];
   onRefreshBundles: () => Promise<void>;
 }
@@ -21,11 +22,17 @@ export interface BundlesTabProps {
 export function BundlesTab({
   bridge,
   bundles,
+  bundleAliases,
   uiModules,
   onRefreshBundles,
 }: BundlesTabProps) {
   const { t } = useTranslation();
-  const mgr = useBundleManager({ bridge, uiModules, onRefreshBundles });
+  const mgr = useBundleManager({
+    bridge,
+    uiModules,
+    aliases: bundleAliases,
+    onRefreshBundles,
+  });
 
   return (
     <div data-testid="settings-bundles-tab" className="flex flex-col gap-4">

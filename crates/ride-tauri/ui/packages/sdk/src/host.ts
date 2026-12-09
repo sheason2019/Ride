@@ -7,6 +7,7 @@ import {
 } from './sandbox';
 import type {
   BootStatus,
+  BundleCatalogConfig,
   BundleReport,
   BundleSyncState,
   BundleView,
@@ -231,6 +232,7 @@ export const hostApi = {
   bundleRemove: (name: string, purge = false) =>
     invoke<unknown>('bundle_remove', { name, purge }),
   bundleVersion: () => invoke<{ client: unknown; daemon: unknown }>('bundle_version'),
+  bundleCatalog: () => invoke<BundleCatalogConfig>('bundle_catalog'),
 
   subscribeHostEvents: async <Frame = HostEventFrame>(onFrame: (frame: Frame) => void) => {
     const channel = new Channel<ArrayBuffer>();

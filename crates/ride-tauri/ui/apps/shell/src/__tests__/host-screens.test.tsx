@@ -920,9 +920,11 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     const shellSrc = path.resolve(import.meta.dirname, '..');
     for (const rel of [
       'screens/DaemonScreen.tsx',
+      'screens/EmptyWorkspaceScreen.tsx',
       'screens/daemon/DaemonExtensionsSection.tsx',
       'screens/daemon/DaemonStatusStrip.tsx',
       'components/BundleManagement.tsx',
+      'components/BundleDialogs.tsx',
       'i18n/en.json',
       'i18n/zh.json',
     ]) {
@@ -1221,6 +1223,117 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await waitFor(() => {
       expect(daemonSwitch).toHaveBeenLastCalledWith('https://studio.local', null);
       expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+    });
+  });
+
+  it('installs recommended catalog bundle from EmptyWorkspaceScreen via InspectRemote + approval and hot-swaps into workspace', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    let emitFrame: ((frame: HostEventFrame) => void) | null = null;
+    const installedUiModules = [
+      {
+        bundle: 'starter-pack',
+        version: '0.1.0',
+        module: 'starter-chat',
+        ui: {
+          trust: 'sandboxed' as const,
+          mode: 'esm' as const,
+          assets: 'ui/chat',
+          entry: 'ui/chat/entry.js',
+          routes: [
+            {
+              path: '/chat',
+              title: 'Chat',
+              placement: 'sidebar' as const,
+              order: 1,
+              is_default: true,
+            },
+          ],
+          capabilities: [],
+        },
+      },
+    ];
+    let currentUiModules: typeof installedUiModules = [];
+    const bundleInspectRemote = vi.fn().mockResolvedValue({
+      name: 'starter-pack',
+      version: '0.1.0',
+      protocol: '0.1.0',
+      reference: 'ghcr.io/example/starter-pack:protocol-0.1.0',
+      digest: 'sha256:1234',
+      config_digest: 'sha256:5678',
+      dangerous_permissions: ['host_fs'],
+      modules: ['starter-chat'],
+      total_layer_bytes: 2048,
+      missing_layer_bytes: 1024,
+      layer_count: 2,
+      missing_layer_count: 1,
+      signed: false,
+    });
+    const bundleInstallUrl = vi.fn().mockImplementation(async () => {
+      currentUiModules = installedUiModules;
+      emitFrame?.({
+        type: 'bundle_modules_updated',
+        data: {
+          generation: 2,
+          reason: 'hot_reload',
+          changed_bundles: ['starter-pack'],
+          ui_modules: installedUiModules,
+        },
+      });
+      return { name: 'starter-pack', version: '0.1.0', enabled: true, pending: [] };
+    });
+    const bridge = makeBridge({
+      prefsLoad: vi.fn().mockResolvedValue({
+        sidebar: 'shown',
+        sidebar_mode: '',
+        theme: 'system',
+        locale: 'zh',
+        daemons: [],
+        current: '',
+        token: '',
+      }),
+      bootStart: vi.fn().mockResolvedValue({
+        ready: true,
+        connection_ready: true,
+        ui_module_count: 0,
+        url: 'http://127.0.0.1:17433',
+        bundle_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
+      }),
+      uiModulesList: vi.fn().mockImplementation(async () => currentUiModules),
+      bundleCatalog: vi.fn().mockResolvedValue({
+        aliases: { starter: 'ghcr.io/example/starter-pack' },
+        catalog: [
+          {
+            id: 'starter',
+            title: 'Starter Suite',
+            description: 'Starter chat module',
+            reference: 'ghcr.io/example/starter-pack',
+            official: true,
+          },
+        ],
+      }),
+      bundleInspectRemote,
+      bundleInstallUrl,
+      subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
+        emitFrame = cb;
+      }),
+    });
+
+    render(<App bridge={bridge} />);
+
+    const installBtn = await screen.findByTestId('empty-workspace-install-starter');
+    await user.click(installBtn);
+
+    await waitFor(() => {
+      expect(bundleInspectRemote).toHaveBeenCalledWith('ghcr.io/example/starter-pack');
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: '审批并启用' }));
+
+    await waitFor(() => {
+      expect(bundleInstallUrl).toHaveBeenCalledWith('ghcr.io/example/starter-pack', ['host_fs']);
+      expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
     });
   });
 });

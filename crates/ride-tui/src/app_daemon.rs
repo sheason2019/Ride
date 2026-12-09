@@ -55,7 +55,14 @@ impl TuiAppHost {
 
     pub(crate) fn apply_daemon_action(&mut self, action: DaemonAction) -> bool {
         match action {
-            DaemonAction::None => false,
+            DaemonAction::None => {
+                if self.auto_enter_workspace_on_install
+                    && self.daemon_screen.is_idle_without_panel()
+                {
+                    self.auto_enter_workspace_on_install = false;
+                }
+                false
+            }
             DaemonAction::EnterWorkspace => {
                 if self.client.connection_ready() {
                     self.enter_workspace();
@@ -130,8 +137,14 @@ impl TuiAppHost {
                 false
             }
             DaemonAction::Install(spec) => {
+                let resolved = if std::path::Path::new(&spec).exists() {
+                    spec
+                } else {
+                    ride_kernel::bundle::resolve_bundle_alias(&spec, &self.bundle_catalog)
+                };
                 let client = self.client.clone();
-                self.jobs.push(Box::pin(install_bundle_job(client, spec)));
+                self.jobs
+                    .push(Box::pin(install_bundle_job(client, resolved)));
                 false
             }
             DaemonAction::InstallApproved { spec, approve } => {
@@ -199,16 +212,25 @@ impl TuiAppHost {
                 self.daemon_screen.apply_remote_preview(spec, preview);
             }
             DaemonJobResult::BundleReport(Ok(report)) => {
+                let enabled = report.enabled;
                 self.daemon_screen.apply_report(report);
                 self.enqueue_refresh_bundles();
+                if !enabled {
+                    self.auto_enter_workspace_on_install = false;
+                } else if self.auto_enter_workspace_on_install && self.router.has_modules() {
+                    self.auto_enter_workspace_on_install = false;
+                    self.enter_workspace();
+                }
             }
             DaemonJobResult::BundleRemoved(Ok(name)) => {
                 self.daemon_screen.finish_ok(format!("已卸载 {name}"));
                 self.enqueue_refresh_bundles();
             }
-            DaemonJobResult::BundlesListed(Err(e))
-            | DaemonJobResult::BundleReport(Err(e))
-            | DaemonJobResult::BundleRemoved(Err(e)) => {
+            DaemonJobResult::BundlesListed(Err(e)) | DaemonJobResult::BundleRemoved(Err(e)) => {
+                self.daemon_screen.finish_err(e);
+            }
+            DaemonJobResult::BundleReport(Err(e)) => {
+                self.auto_enter_workspace_on_install = false;
                 self.daemon_screen.finish_err(e);
             }
             DaemonJobResult::DaemonProbed { url, status } => {
@@ -276,7 +298,7 @@ impl TuiAppHost {
     }
 }
 
-async fn install_bundle_job(client: Client, spec: String) -> DaemonJobResult {
+pub(crate) async fn install_bundle_job(client: Client, spec: String) -> DaemonJobResult {
     let local_path = std::path::Path::new(&spec);
     if local_path.exists() {
         let res = if ride_kernel::bundle::is_oci_layout_path(local_path) {

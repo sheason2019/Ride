@@ -203,12 +203,14 @@ impl ModuleLoader {
 
     /// Inspect a remote OCI bundle manifest & config without pulling layers.
     pub async fn inspect_remote(&self, spec: &str) -> Result<super::RemoteBundlePreview, String> {
-        if !super::oci::is_oci_spec(spec) {
+        let catalog = super::catalog::load_catalog(&self.context.paths, None);
+        let resolved = super::catalog::resolve_bundle_alias(spec, &catalog);
+        if !super::oci::is_oci_spec(&resolved) {
             return Err(format!(
                 "`{spec}` is not an OCI reference (expected e.g. `ghcr.io/owner/repo`)"
             ));
         }
-        super::oci::inspect_remote(&self.context.paths, spec).await
+        super::oci::inspect_remote(&self.context.paths, &resolved).await
     }
 
     /// Fetch a bundle from an OCI registry, remote URL, or GitHub spec and install it.
@@ -218,10 +220,13 @@ impl ModuleLoader {
         spec: &str,
         approve: &[DangerousPermission],
     ) -> Result<BundleReport, String> {
-        if super::oci::is_oci_spec(spec) {
+        let catalog = super::catalog::load_catalog(&self.context.paths, None);
+        let resolved = super::catalog::resolve_bundle_alias(spec, &catalog);
+        if super::oci::is_oci_spec(&resolved) {
             let _serialized = self.lock.lock().await;
             let pulled =
-                super::oci::pull_and_stage(&self.context.paths, self.context.target, spec).await?;
+                super::oci::pull_and_stage(&self.context.paths, self.context.target, &resolved)
+                    .await?;
             let source = BundleSource::Oci {
                 reference: pulled.reference,
                 digest: pulled.manifest_digest,
@@ -242,7 +247,7 @@ impl ModuleLoader {
                 )
                 .await;
         }
-        let fetched = super::remote::fetch(spec).await?;
+        let fetched = super::remote::fetch(&resolved).await?;
         self.install_checked(bus, &fetched.zip, approve, fetched.source, None)
             .await
     }

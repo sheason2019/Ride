@@ -16,11 +16,14 @@ use std::io::{IsTerminal, Write};
 use clap::{Args, Subcommand};
 use ride_kernel::RidePaths;
 use ride_kernel::bundle::{
-    BundleReport, BundleSource, BundleView, RemoteBundlePreview, describe_permission, is_oci_spec,
-    is_remote_spec, oci_auth, parse_permission, permission_name,
+    BundleCatalogConfig, BundleReport, BundleSource, BundleView, RemoteBundlePreview,
+    describe_permission, is_oci_spec, is_remote_spec, load_catalog, oci_auth, parse_permission,
+    permission_name, resolve_bundle_alias,
 };
 use ride_kernel::http_client::KernelHttpClient;
 use serde_json::Value;
+
+const DEFAULT_CATALOG_JSON: &str = include_str!("../../../config/bundle-catalog.default.json");
 
 #[derive(Debug, Args)]
 pub struct BundleArgs {
@@ -146,6 +149,7 @@ impl BundleArgs {
             }
             _ => {}
         }
+        let catalog = load_catalog(&paths, Some(DEFAULT_CATALOG_JSON));
         let client = ride_kernel::http_client::for_home(self.url, &paths)?;
         match self.command {
             BundleCommand::List => {
@@ -153,7 +157,8 @@ impl BundleArgs {
                 Ok(())
             }
             BundleCommand::Info { spec } => {
-                let preview = client.bundles_inspect_remote(&spec).await?;
+                let resolved = resolve_bundle_alias(&spec, &catalog);
+                let preview = client.bundles_inspect_remote(&resolved).await?;
                 print_preview(&preview);
                 Ok(())
             }
@@ -162,7 +167,7 @@ impl BundleArgs {
                 approve,
                 yes,
                 no_mount,
-            } => install(&client, &source, approve, yes, no_mount).await,
+            } => install(&client, &catalog, &source, approve, yes, no_mount).await,
             BundleCommand::Upgrade { name, approve, yes } => {
                 upgrade(&client, &name, approve, yes).await
             }
@@ -209,6 +214,7 @@ impl BundleArgs {
 
 async fn install(
     client: &KernelHttpClient,
+    catalog: &BundleCatalogConfig,
     source: &str,
     mut approve: Vec<String>,
     yes: bool,
@@ -221,6 +227,7 @@ async fn install(
     }
     let ask_or_auto = !no_mount && approve.is_empty();
     let initial = if ask_or_auto { &[][..] } else { &approve[..] };
+    let resolved_remote = resolve_bundle_alias(source, catalog);
     let report = if std::path::Path::new(source).exists() {
         let abs = std::fs::canonicalize(source)?;
         if ride_kernel::bundle::is_oci_layout_path(&abs) {
@@ -237,8 +244,8 @@ async fn install(
             let zip = std::fs::read(&abs)?;
             client.bundles_install(zip, initial).await?
         }
-    } else if is_oci_spec(source) && interactive && ask_or_auto {
-        let preview = client.bundles_inspect_remote(source).await?;
+    } else if is_oci_spec(&resolved_remote) && interactive && ask_or_auto {
+        let preview = client.bundles_inspect_remote(&resolved_remote).await?;
         print_preview(&preview);
         if !preview.dangerous_permissions.is_empty() {
             print!("Download and grant these permissions? [y/N] ");
@@ -254,16 +261,22 @@ async fn install(
                 .iter()
                 .map(|p| permission_name(*p).to_string())
                 .collect();
-            let report = client.bundles_install_url(source, &preapproved).await?;
+            let report = client
+                .bundles_install_url(&resolved_remote, &preapproved)
+                .await?;
             print_report(&report);
             return Ok(());
         }
-        client.bundles_install_url(source, initial).await?
-    } else if is_remote_spec(source) {
-        client.bundles_install_url(source, initial).await?
+        client
+            .bundles_install_url(&resolved_remote, initial)
+            .await?
+    } else if is_remote_spec(&resolved_remote) {
+        client
+            .bundles_install_url(&resolved_remote, initial)
+            .await?
     } else {
         return Err(format!(
-            "`{source}` is not an existing file and not a valid GitHub/URL bundle spec"
+            "`{source}` is not an existing file and not a valid OCI/URL bundle spec"
         )
         .into());
     };

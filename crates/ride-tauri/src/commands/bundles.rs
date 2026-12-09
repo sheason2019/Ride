@@ -1,5 +1,7 @@
 use ride_client::{BundleSyncState, Client, SyncedUiModule};
-use ride_kernel::bundle::{BundleReport, BundleView, GcReport, RemoteBundlePreview};
+use ride_kernel::bundle::{
+    BundleCatalogConfig, BundleReport, BundleView, GcReport, RemoteBundlePreview, load_catalog,
+};
 use serde_json::{Value, json};
 use tauri::State;
 use tauri::ipc::Channel;
@@ -7,6 +9,17 @@ use tauri::ipc::Channel;
 use crate::error::Failure;
 
 use super::HostState;
+
+const DEFAULT_CATALOG_JSON: &str = include_str!("../../../../config/bundle-catalog.default.json");
+
+#[tauri::command]
+pub fn bundle_catalog(state: State<'_, HostState>) -> BundleCatalogConfig {
+    let paths = state
+        .optional_client()
+        .map(|c| c.paths().clone())
+        .unwrap_or_default();
+    load_catalog(&paths, Some(DEFAULT_CATALOG_JSON))
+}
 
 #[tauri::command]
 pub fn seed_bundled_assets(asset_dir: String) -> Result<(), Failure> {
