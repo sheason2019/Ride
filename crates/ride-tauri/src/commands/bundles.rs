@@ -1,8 +1,5 @@
-use std::collections::HashSet;
-
 use ride_client::{BundleSyncState, Client, SyncedUiModule};
-use ride_kernel::bundle::{BundleDirs, BundleReport, BundleState, BundleView};
-use ride_kernel::wasm::BundleManifest;
+use ride_kernel::bundle::{BundleReport, BundleView};
 use serde_json::{Value, json};
 use tauri::State;
 use tauri::ipc::Channel;
@@ -144,54 +141,7 @@ pub async fn bundle_version(state: State<'_, HostState>) -> Result<Value, Failur
 }
 
 pub(crate) fn collect_ui_modules(client: &Client) -> Vec<SyncedUiModule> {
-    let mut merged = sanitize_ui_modules(client.current_ui_modules());
-    let mut seen: HashSet<(String, String)> = merged
-        .iter()
-        .map(|item| (item.bundle.clone(), item.module.clone()))
-        .collect();
-    if let Ok(entries) = std::fs::read_dir(client.paths().root().join("bundles")) {
-        for entry in entries.flatten() {
-            let bundle_dir = entry.path();
-            if !bundle_dir.is_dir() {
-                continue;
-            }
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            let dirs = BundleDirs::new(client.paths(), &name);
-            let Ok(Some(bundle_state)) = BundleState::load(&dirs.state()) else {
-                continue;
-            };
-            if !bundle_state.enabled {
-                continue;
-            }
-            let Ok(raw) = std::fs::read_to_string(dirs.code().join("bundle.json")) else {
-                continue;
-            };
-            let Ok(manifest) = BundleManifest::parse(&raw) else {
-                continue;
-            };
-            for module in manifest.modules {
-                let Some(mut ui) = module.ui else { continue };
-                if !seen.insert((manifest.name.clone(), module.name.clone())) {
-                    continue;
-                }
-                if !cfg!(debug_assertions) {
-                    ui.dev_url = None;
-                }
-                let assets_dir = dirs.code().join(ui.normalized_assets());
-                merged.push(SyncedUiModule {
-                    bundle: manifest.name.clone(),
-                    version: manifest.version.clone(),
-                    module: module.name,
-                    ui,
-                    ui_sha256: None,
-                    cache_dir: assets_dir.is_dir().then_some(assets_dir),
-                });
-            }
-        }
-    }
-    merged
+    sanitize_ui_modules(client.current_ui_modules())
 }
 
 #[tauri::command]
@@ -226,5 +176,21 @@ mod tests {
             state.client().err().map(|e| e.code),
             Some("client_uninitialized".to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn collect_ui_modules_never_falls_back_to_stale_disk_bundles() {
+        let home =
+            std::env::temp_dir().join(format!("ride-tauri-collect-ui-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let paths = ride_kernel::RidePaths::new(&home);
+        // Plant an unmanaged UI folder under <home>/bundles to confirm collect_ui_modules ignores it.
+        let disk_ui = home.join("bundles/stale-bundle/code/ui");
+        std::fs::create_dir_all(&disk_ui).unwrap();
+        std::fs::write(disk_ui.join("entry.js"), "export function mount() {}").unwrap();
+
+        let client = Client::with_syncing_files(paths, "http://127.0.0.1:1".to_string());
+        assert!(collect_ui_modules(&client).is_empty());
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

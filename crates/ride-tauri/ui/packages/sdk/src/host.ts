@@ -85,14 +85,16 @@ export function modAssetUrl(
   moduleName: string,
   entryRelPath: string,
   platform: PlatformName = detectPlatform(),
+  versionTag?: string | null,
 ): string {
   const cleanRel = entryRelPath.replace(/^\/+/, '');
   const b = encodeURIComponent(bundle);
   const m = encodeURIComponent(moduleName);
-  if (useHttpsCustomScheme(platform)) {
-    return `https://ride-mod.localhost/${b}/${m}/${cleanRel}`;
-  }
-  return `ride-mod://${b}/${m}/${cleanRel}`;
+  const base = useHttpsCustomScheme(platform)
+    ? `https://ride-mod.localhost/${b}/${m}/${cleanRel}`
+    : `ride-mod://${b}/${m}/${cleanRel}`;
+  const v = versionTag?.trim();
+  return v ? `${base}?v=${encodeURIComponent(v)}` : base;
 }
 
 export function entryRelToAssets(assets: string, entry: string): string {
@@ -114,10 +116,19 @@ export function resolveL2ModuleEntry(
 } {
   const isDev = Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV);
   const rel = entryRelToAssets(mod.ui.assets, mod.ui.entry);
+  const versionTag = mod.ui_sha256?.trim() || undefined;
   if (mod.ui.mode === 'esm') {
-    const iframeSrc = modAssetUrl(mod.bundle, mod.module, L2_ESM_WRAPPER_HTML, platform);
+    const iframeSrc = modAssetUrl(
+      mod.bundle,
+      mod.module,
+      L2_ESM_WRAPPER_HTML,
+      platform,
+      versionTag,
+    );
     const entryUrl =
-      isDev && mod.ui.dev_url ? mod.ui.dev_url : modAssetUrl(mod.bundle, mod.module, rel, platform);
+      isDev && mod.ui.dev_url
+        ? mod.ui.dev_url
+        : modAssetUrl(mod.bundle, mod.module, rel, platform, versionTag);
     return {
       iframeSrc,
       entryRelPath: rel,
@@ -128,7 +139,7 @@ export function resolveL2ModuleEntry(
     return { iframeSrc: mod.ui.dev_url };
   }
   return {
-    iframeSrc: modAssetUrl(mod.bundle, mod.module, rel, platform),
+    iframeSrc: modAssetUrl(mod.bundle, mod.module, rel, platform, versionTag),
   };
 }
 

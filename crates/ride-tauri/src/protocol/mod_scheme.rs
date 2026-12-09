@@ -296,6 +296,19 @@ function createGuestSdk(port, data) {
 
 let mountedCleanup = null;
 
+function isAllowedEntryUrl(url, bundle, moduleName) {
+  if (typeof url !== 'string' || !url) return false;
+  if (url.startsWith('http://localhost:')) return true;
+  const b = encodeURIComponent(bundle);
+  const m = encodeURIComponent(moduleName);
+  return (
+    url.startsWith(`ride-mod://${b}/${m}/`) ||
+    url.startsWith(`https://ride-mod.localhost/${b}/${m}/`) ||
+    url.startsWith(`ride-mod://${bundle}/${moduleName}/`) ||
+    url.startsWith(`https://ride-mod.localhost/${bundle}/${moduleName}/`)
+  );
+}
+
 window.addEventListener('message', async function onInit(event) {
   const data = event.data;
   if (!data || data.type !== 'ride:init' || !event.ports || event.ports.length === 0) {
@@ -308,7 +321,7 @@ window.addEventListener('message', async function onInit(event) {
   if (!root) return;
   try {
     let resolvedUrl = null;
-    if (typeof data.entryUrl === 'string' && data.entryUrl.startsWith('http://localhost:')) {
+    if (isAllowedEntryUrl(data.entryUrl, data.bundle, data.module)) {
       resolvedUrl = data.entryUrl;
     } else if (isSafeEntryRelPath(data.entryRelPath)) {
       resolvedUrl = new URL(data.entryRelPath, import.meta.url).href;
@@ -534,7 +547,10 @@ pub fn serve_mod_from_root(
             request,
             "text/html; charset=utf-8",
             L2_ESM_WRAPPER_HTML_BODY.as_bytes(),
-            &[("Content-Security-Policy", csp.as_str())],
+            &[
+                ("Content-Security-Policy", csp.as_str()),
+                ("Cache-Control", "no-store, must-revalidate"),
+            ],
         );
     }
     if module.is_some() && rel == L2_ESM_WRAPPER_JS {
@@ -542,7 +558,7 @@ pub fn serve_mod_from_root(
             request,
             "text/javascript; charset=utf-8",
             L2_ESM_WRAPPER_JS_BODY.as_bytes(),
-            &[],
+            &[("Cache-Control", "no-store, must-revalidate")],
         );
     }
     let file_path = match resolve_confined_file(root, rel) {
@@ -558,10 +574,17 @@ pub fn serve_mod_from_root(
         serve_file_with_range(
             request,
             &file_path,
-            &[("Content-Security-Policy", csp.as_str())],
+            &[
+                ("Content-Security-Policy", csp.as_str()),
+                ("Cache-Control", "no-store, must-revalidate"),
+            ],
         )
     } else {
-        serve_file_with_range(request, &file_path, &[])
+        serve_file_with_range(
+            request,
+            &file_path,
+            &[("Cache-Control", "no-store, must-revalidate")],
+        )
     }
 }
 
@@ -883,6 +906,26 @@ mod tests {
         let js_body = String::from_utf8_lossy(js_res.body());
         assert!(js_body.contains("ride:init"));
         assert!(js_body.contains("ride:shortcut"));
+        assert!(js_body.contains("isAllowedEntryUrl"));
+        assert_eq!(
+            html_res.headers().get("cache-control").unwrap(),
+            "no-store, must-revalidate"
+        );
+        assert_eq!(
+            js_res.headers().get("cache-control").unwrap(),
+            "no-store, must-revalidate"
+        );
+
+        let entry_req = Request::builder()
+            .uri("ride-mod://ride-std/ride-std-persona/entry.js?v=cccc")
+            .body(Vec::new())
+            .unwrap();
+        let entry_res = handle_mod_request_with_modules(&paths, &synced, &entry_req);
+        assert_eq!(entry_res.status(), StatusCode::OK);
+        assert_eq!(
+            entry_res.headers().get("cache-control").unwrap(),
+            "no-store, must-revalidate"
+        );
 
         let _ = std::fs::remove_dir_all(&home);
     }

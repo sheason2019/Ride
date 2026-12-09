@@ -329,7 +329,7 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     const iframe = screen.getByTestId('l2-sandbox-iframe-ride-std-persona') as HTMLIFrameElement;
     expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
     expect(iframe.getAttribute('src')).toBe(
-      'ride-mod://ride-std/ride-std-persona/__ride_l2_esm__.html',
+      'ride-mod://ride-std/ride-std-persona/__ride_l2_esm__.html?v=abc',
     );
 
     const guestSdkPromise = createSandboxClientSdk();

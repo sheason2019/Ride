@@ -175,11 +175,22 @@ export interface ModuleStreamEvent<T = unknown> {
   payload: T;
 }
 
+export type SyncReason = 'initial_connect' | 'reconnect' | 'hot_reload' | 'manual';
+
+export interface BundleModulesUpdatedEvent {
+  generation: number;
+  reason: SyncReason;
+  changed_bundles: string[];
+  ui_modules: SyncedUiModule[];
+  warning?: string | null;
+}
+
 export type HostEventFrame =
   | { type: 'bundles'; data: BundleView[] | null }
   | { type: 'bundle_sync'; data: BundleSyncState }
   | { type: 'connection_state'; data: ConnectionState }
   | { type: 'ui_modules'; data: SyncedUiModule[] }
+  | { type: 'bundle_modules_updated'; data: BundleModulesUpdatedEvent }
   | { type: 'error'; error: HostFailure }
   | { type: 'stream_end'; reason: string };
 

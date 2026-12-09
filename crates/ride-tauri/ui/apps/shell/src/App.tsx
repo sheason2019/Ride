@@ -212,7 +212,37 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
   useEffect(() => {
     poolManager.reconcileModules(shell.uiModules);
+    setActiveSlotDrawer((prev) => {
+      if (!prev || !prev.bundle || !prev.module) return prev;
+      const stillPresent = shell.uiModules.some(
+        (m) => m.bundle === prev.bundle && m.module === prev.module,
+      );
+      return stillPresent ? prev : null;
+    });
   }, [poolManager, shell.uiModules]);
+
+  const lastToastedSeqRef = useRef(0);
+  useEffect(() => {
+    const update = shell.lastModulesUpdate;
+    if (!update || update.seq <= lastToastedSeqRef.current) return;
+    lastToastedSeqRef.current = update.seq;
+    if (update.reason !== 'hot_reload') return;
+    if (update.warning) {
+      showToast(t('bundleHotReloadWarning', { message: update.warning }), 'warning');
+      return;
+    }
+    for (const bundleName of update.changed_bundles) {
+      const mod = update.ui_modules.find((m) => m.bundle === bundleName);
+      if (mod) {
+        showToast(
+          t('bundleHotReloadedNotice', { name: bundleName, version: mod.version }),
+          'info',
+        );
+      } else {
+        showToast(t('bundleDisabledNotice', { name: bundleName }), 'info');
+      }
+    }
+  }, [shell.lastModulesUpdate, showToast, t]);
 
   const prevDaemonUrlRef = useRef(shell.url);
   useEffect(() => {

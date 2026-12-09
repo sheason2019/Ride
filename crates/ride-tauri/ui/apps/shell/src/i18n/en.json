@@ -47,6 +47,8 @@
   "bundleUpgrade": "Upgrade",
   "bundleUpgradeNamed": "Upgrade {{name}}",
   "bundleUpgradedNotice": "Upgraded {{name}}",
+  "bundleHotReloadedNotice": "Hot-reloaded {{name}} v{{version}}",
+  "bundleHotReloadWarning": "Hot-reload warning: {{message}}",
   "bundlesDescription": "Install, approve, and switch the code bundles this daemon runs.",
   "bundlesEmpty": "No code bundles are installed yet.",
   "bundlesRefresh": "Refresh",

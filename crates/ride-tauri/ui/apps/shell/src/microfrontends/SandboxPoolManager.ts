@@ -182,19 +182,44 @@ export class SandboxPoolManager {
     for (const mod of uiModules) {
       active.set(`${mod.bundle}/${mod.module}`, mod);
     }
+    const updatedSlots: SandboxSlot[] = [];
     const removed = this.pool.retain((entry) => {
       const slot = entry.value;
       const found = active.get(`${slot.mod.bundle}/${slot.mod.module}`);
       if (!found) return false;
-      return (
+      const codeUnchanged =
         found.version === slot.mod.version &&
         found.ui_sha256 === slot.mod.ui_sha256 &&
         found.ui.entry === slot.mod.ui.entry &&
         found.ui.mode === slot.mod.ui.mode &&
-        found.ui.dev_url === slot.mod.ui.dev_url
-      );
+        found.ui.dev_url === slot.mod.ui.dev_url;
+      if (!codeUnchanged) {
+        return false;
+      }
+      const metaChanged =
+        slot.mod.ui !== found.ui &&
+        JSON.stringify([
+          slot.mod.ui.routes,
+          slot.mod.ui.slots,
+          slot.mod.ui.capabilities,
+          slot.mod.ui.shared_context_topics,
+        ]) !==
+          JSON.stringify([
+            found.ui.routes,
+            found.ui.slots,
+            found.ui.capabilities,
+            found.ui.shared_context_topics,
+          ]);
+      slot.mod = found;
+      if (metaChanged) {
+        updatedSlots.push(slot);
+      }
+      return true;
     });
-    if (removed.length > 0) {
+    for (const slot of updatedSlots) {
+      slot.channel?.pushContext(this.buildSlotContext(slot));
+    }
+    if (removed.length > 0 || updatedSlots.length > 0) {
       this.notify();
     }
   }

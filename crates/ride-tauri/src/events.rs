@@ -5,6 +5,7 @@ use ride_client::Client;
 use ride_kernel::bundle::BundleView;
 use serde_json::{Value, json};
 use tauri::ipc::{Channel, Response};
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc, watch};
 
 pub fn bundle_views_json(list: &Option<Vec<BundleView>>) -> Value {
@@ -63,6 +64,11 @@ pub fn spawn_host_event_stream(
         stopped.clone(),
         |state| serde_json::to_value(state).unwrap_or(Value::Null),
     ));
+    handles.push(spawn_modules_updated_forwarder(
+        client.modules_updated(),
+        frame_tx.clone(),
+        stopped.clone(),
+    ));
 
     drop(frame_tx);
     let writer = tauri::async_runtime::spawn(async move {
@@ -118,6 +124,45 @@ where
                 changed = rx.changed() => {
                     if changed.is_err() {
                         break;
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn spawn_modules_updated_forwarder(
+    mut rx: tokio::sync::broadcast::Receiver<ride_client::BundleModulesUpdated>,
+    tx: mpsc::UnboundedSender<Value>,
+    mut stopped: watch::Receiver<bool>,
+) -> tauri::async_runtime::JoinHandle<()> {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            if *stopped.borrow() {
+                break;
+            }
+            tokio::select! {
+                _ = stopped.changed() => break,
+                msg = rx.recv() => {
+                    match msg {
+                        Ok(update) => {
+                            let ui_modules = crate::commands::bundles::sanitize_ui_modules(update.ui_modules);
+                            let frame = json!({
+                                "type": "bundle_modules_updated",
+                                "data": {
+                                    "generation": update.generation,
+                                    "reason": update.reason,
+                                    "changed_bundles": update.changed_bundles,
+                                    "ui_modules": ui_modules,
+                                    "warning": update.warning,
+                                }
+                            });
+                            if tx.send(frame).is_err() {
+                                break;
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => break,
                     }
                 }
             }

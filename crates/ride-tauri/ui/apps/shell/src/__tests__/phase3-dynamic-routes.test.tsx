@@ -236,7 +236,7 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     const betaIframe = await waitFor(() => {
       const el = screen.getByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement;
       expect(el.getAttribute('src')).toBe(
-        'ride-mod://beta-bundle/shared-name/__ride_l2_esm__.html',
+        'ride-mod://beta-bundle/shared-name/__ride_l2_esm__.html?v=sha-beta',
       );
       expect(el.getAttribute('sandbox')).toBe('allow-scripts');
       return el;
@@ -269,7 +269,7 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       const frames = screen.getAllByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement[];
       const visible = frames.find((f) => f.style.display === 'block');
       expect(visible?.getAttribute('src')).toBe(
-        'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html',
+        'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html?v=sha-alpha',
       );
     });
 
@@ -292,7 +292,7 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       const settingsHost = screen.getByTestId('l2-sandbox-host-settings');
       const iframe = within(settingsHost).getByTestId('l2-sandbox-iframe-shared-name');
       expect(iframe.getAttribute('src')).toBe(
-        'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html',
+        'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html?v=sha-alpha',
       );
     });
 
@@ -303,7 +303,7 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       const frames = within(mainHost).getAllByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement[];
       const visible = frames.find((f) => f.style.display === 'block');
       expect(visible?.getAttribute('src')).toBe(
-        'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html',
+        'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html?v=sha-alpha',
       );
     });
 
@@ -316,7 +316,7 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       const frames = within(mainHost).getAllByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement[];
       const visible = frames.find((f) => f.style.display === 'block');
       expect(visible?.getAttribute('src')).toBe(
-        'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html',
+        'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html?v=sha-alpha',
       );
     });
 
@@ -329,7 +329,7 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       const frames = within(mainHost).getAllByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement[];
       const visible = frames.find((f) => f.style.display === 'block');
       expect(visible?.getAttribute('src')).toBe(
-        'ride-mod://beta-bundle/shared-name/__ride_l2_esm__.html',
+        'ride-mod://beta-bundle/shared-name/__ride_l2_esm__.html?v=sha-beta',
       );
     });
 

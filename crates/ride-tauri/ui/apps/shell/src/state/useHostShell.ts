@@ -5,6 +5,7 @@ import {
   isTauriEnvironment,
   setMediaStreamProxy,
   type BootStatus,
+  type BundleModulesUpdatedEvent,
   type BundleSyncState,
   type BundleView,
   type DaemonEntry,
@@ -39,6 +40,7 @@ export interface HostShellState {
   sidebarRoutes: ResolvedModuleRoute[];
   settingsRoutes: ResolvedModuleRoute[];
   bundleSync: BundleSyncState;
+  lastModulesUpdate: (BundleModulesUpdatedEvent & { seq: number }) | null;
   error: HostFailure | null;
   theme: ThemePreference;
   locale: LocalePreference;
@@ -83,6 +85,9 @@ export function useHostShell(customBridge?: HostBridge) {
   const [bundles, setBundles] = useState<BundleView[]>([]);
   const [uiModules, setUiModules] = useState<SyncedUiModule[]>([]);
   const [bundleSync, setBundleSync] = useState<BundleSyncState>({ phase: 'connecting' });
+  const [lastModulesUpdate, setLastModulesUpdate] = useState<
+    (BundleModulesUpdatedEvent & { seq: number }) | null
+  >(null);
   const [error, setError] = useState<HostFailure | null>(null);
   const [theme, setThemeState] = useState<ThemePreference>(() => readInitialThemePreference());
   const [locale, setLocaleState] = useState<LocalePreference>('system');
@@ -92,6 +97,8 @@ export function useHostShell(customBridge?: HostBridge) {
   const userOpenedDaemonRef = useRef(false);
   const rememberedRouteRef = useRef<NavDestination | null>(null);
   const prevConnectionReadyRef = useRef(false);
+  const uiModulesRevisionRef = useRef(0);
+  const modulesUpdateSeqRef = useRef(0);
 
   const sidebarRoutes = useMemo(
     () => collectSortedModuleRoutes(uiModules, 'sidebar'),
@@ -157,7 +164,16 @@ export function useHostShell(customBridge?: HostBridge) {
         setBundles(frame.data ?? []);
         break;
       case 'ui_modules':
+        uiModulesRevisionRef.current += 1;
         setUiModules(frame.data ?? []);
+        break;
+      case 'bundle_modules_updated':
+        uiModulesRevisionRef.current += 1;
+        setUiModules(frame.data.ui_modules ?? []);
+        setLastModulesUpdate({
+          ...frame.data,
+          seq: ++modulesUpdateSeqRef.current,
+        });
         break;
       case 'connection_state': {
         const connected = frame.data.phase === 'connected';
@@ -185,8 +201,6 @@ export function useHostShell(customBridge?: HostBridge) {
             setDaemonPageOpen(false);
             setHasEnteredWorkspace(true);
           }
-        } else if (frame.data.phase === 'error') {
-          setConnectionReady(false);
         }
         break;
       case 'error':
@@ -198,12 +212,15 @@ export function useHostShell(customBridge?: HostBridge) {
   }, []);
 
   const syncUiAndBundles = useCallback(async () => {
+    const revBefore = uiModulesRevisionRef.current;
     const [list, uiMods] = await Promise.all([
       bridge.bundlesList().catch(() => null),
       bridge.uiModulesList?.().catch(() => null) ?? Promise.resolve(null),
     ]);
     if (list) setBundles(list);
-    if (uiMods) setUiModules(uiMods);
+    if (uiMods && uiModulesRevisionRef.current === revBefore) {
+      setUiModules(uiMods);
+    }
   }, [bridge]);
 
   useEffect(() => {
@@ -402,6 +419,7 @@ export function useHostShell(customBridge?: HostBridge) {
     sidebarRoutes,
     settingsRoutes,
     bundleSync,
+    lastModulesUpdate,
     error,
     theme,
     locale,
