@@ -311,6 +311,7 @@
         "capabilities": [
           "module_rpc:ride-std/ride-std-client",
           "module_stream:ride-std/ride-std-client",
+          "ext_http:ride-std/ride-std-workspace",
           "storage:self",
           "topic:read:ride-std.*",
           "topic:write:ride-std.*",
@@ -319,7 +320,8 @@
           "navigation"
         ],
         "shared_context_topics": [
-          "ride-std.active-agent"
+          "ride-std.active-agent",
+          "ride-std.pending-model"
         ],
         "routes": [
           {

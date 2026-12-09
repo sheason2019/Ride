@@ -9,6 +9,8 @@ license.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+base64 = "0.23"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 ratatui = { version = "0.30", default-features = false, features = ["std", "layout-cache"] }
 ride-tui-sdk = { path = "../../ride-tui-sdk" }
 ride-tui-widgets = { path = "../../ride-tui-widgets" }

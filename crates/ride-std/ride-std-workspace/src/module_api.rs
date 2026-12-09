@@ -9,6 +9,7 @@ use crate::server::{apply_config, workspace};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const API_TYPES: [&str; 3] = [
     "openai_chat_complete",
@@ -89,6 +90,42 @@ fn models_summary(models: &[ModelEntry]) -> String {
     }
     let names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
     format!("{} models ({})", models.len(), names.join(", "))
+}
+
+fn is_image_magic(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || (bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+}
+
+fn read_host_image(raw_path: &str, map_host: impl Fn(&str) -> String) -> (u16, Value) {
+    use base64::Engine;
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return (400, json!({ "error": "empty path" }));
+    }
+    let mapped = std::path::PathBuf::from(map_host(trimmed));
+    let Ok(meta) = std::fs::metadata(&mapped) else {
+        return (404, json!({ "error": "image file not found" }));
+    };
+    if !meta.is_file() {
+        return (400, json!({ "error": "not a file" }));
+    }
+    if meta.len() as usize > MAX_IMAGE_BYTES {
+        return (413, json!({ "error": "image exceeds 20MB limit" }));
+    }
+    let Ok(bytes) = std::fs::read(&mapped) else {
+        return (500, json!({ "error": "failed to read image file" }));
+    };
+    if !is_image_magic(&bytes) {
+        return (415, json!({ "error": "unsupported image format" }));
+    }
+    (
+        200,
+        json!({ "bytes_base64": base64::engine::general_purpose::STANDARD.encode(&bytes) }),
+    )
 }
 
 fn write_http_json(ctx: &Context, status: u16, value: Value) -> Result<(), String> {
@@ -190,6 +227,16 @@ pub(crate) async fn handle_ext_http(ctx: &Context) -> Result<(), String> {
                     ),
                     Ok(cfg) => apply_http_config(cfg).await,
                 },
+            }
+        }
+        ("POST", "/read_image") => {
+            #[derive(Deserialize)]
+            struct ReadImageBody {
+                path: String,
+            }
+            match serde_json::from_slice::<ReadImageBody>(&req.body) {
+                Err(err) => (400, json!({ "error": err.to_string() })),
+                Ok(body) => read_host_image(&body.path, crate::ride::kernel::sys::host_fs_path),
             }
         }
         _ => (404, json!({ "error": "workspace route not found" })),
@@ -328,5 +375,23 @@ mod tests {
             Some("wt-branch".to_string())
         );
         let _ = std::fs::remove_dir_all(&wt_root);
+    }
+
+    #[test]
+    fn read_host_image_validates_magic_bytes_and_encodes_base64() {
+        let dir = temp_dir("img");
+        let png = dir.join("sample.png");
+        let txt = dir.join("not.txt");
+        std::fs::write(&png, [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2]).unwrap();
+        std::fs::write(&txt, b"plain text").unwrap();
+
+        let (status, val) = read_host_image(png.to_str().unwrap(), |p| p.to_string());
+        assert_eq!(status, 200);
+        assert!(val["bytes_base64"].as_str().is_some_and(|s| !s.is_empty()));
+
+        let (bad_status, _) = read_host_image(txt.to_str().unwrap(), |p| p.to_string());
+        assert_eq!(bad_status, 415);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
