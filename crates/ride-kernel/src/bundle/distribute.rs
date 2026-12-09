@@ -9,6 +9,7 @@ use std::sync::Arc;
 use zip::write::SimpleFileOptions;
 
 use super::archive;
+use super::cas::{BlobCas, OciAssetIndex};
 use super::install::ModuleLoader;
 use super::{
     BundleDirs, ClientBundleManifest, ClientBundleModuleEntry, is_valid_sha256_hex,
@@ -21,13 +22,28 @@ pub(super) struct ClientManifestCache {
     generation: u64,
     manifest: ClientBundleManifest,
     ui_blobs: HashMap<String, Vec<u8>>,
+    cas_digests: HashSet<String>,
+    blob_paths: HashMap<String, PathBuf>,
+}
+
+struct ClientBundleSource {
+    manifest: BundleManifest,
+    code_dir: PathBuf,
+    approved: Vec<DangerousPermission>,
+    is_override: bool,
+}
+
+struct CacheBuildState<'a> {
+    cas: &'a BlobCas,
+    ui_cache: BTreeMap<PathBuf, Vec<u8>>,
+    tui_cache: BTreeMap<PathBuf, (String, u64)>,
+    ui_blobs: HashMap<String, Vec<u8>>,
+    cas_digests: HashSet<String>,
     blob_paths: HashMap<String, PathBuf>,
 }
 
 impl ModuleLoader {
-    fn collect_client_sources(
-        &self,
-    ) -> Result<Vec<(BundleManifest, PathBuf, Vec<DangerousPermission>)>, String> {
+    fn collect_client_sources(&self) -> Result<Vec<ClientBundleSource>, String> {
         let mut out = Vec::new();
         let mut overridden = HashSet::new();
         let override_dirs = self
@@ -42,7 +58,12 @@ impl ModuleLoader {
             let manifest = BundleManifest::parse(&raw)?;
             let approved = manifest.permissions.dangerous.clone();
             overridden.insert(name);
-            out.push((manifest, dir, approved));
+            out.push(ClientBundleSource {
+                manifest,
+                code_dir: dir,
+                approved,
+                is_override: true,
+            });
         }
         for state in self.list()? {
             if overridden.contains(&state.name) || !state.enabled {
@@ -56,7 +77,12 @@ impl ModuleLoader {
             if !pending_permissions(&manifest.permissions, &state.approved).is_empty() {
                 continue;
             }
-            out.push((manifest, dirs.code(), state.approved));
+            out.push(ClientBundleSource {
+                manifest,
+                code_dir: dirs.code(),
+                approved: state.approved,
+                is_override: false,
+            });
         }
         Ok(out)
     }
@@ -72,99 +98,30 @@ impl ModuleLoader {
         {
             return Ok(cached.clone());
         }
+        let cas = BlobCas::new(self.context().paths.blob_cache());
+        let mut state = CacheBuildState {
+            cas: &cas,
+            ui_cache: BTreeMap::new(),
+            tui_cache: BTreeMap::new(),
+            ui_blobs: HashMap::new(),
+            cas_digests: HashSet::new(),
+            blob_paths: HashMap::new(),
+        };
         let mut modules = Vec::new();
-        let mut ui_cache: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
-        let mut tui_cache: BTreeMap<PathBuf, (String, u64)> = BTreeMap::new();
-        let mut ui_blobs: HashMap<String, Vec<u8>> = HashMap::new();
-        let mut blob_paths: HashMap<String, PathBuf> = HashMap::new();
-        for (manifest, code_dir, bundle_approved) in self.collect_client_sources()? {
-            for module in manifest
-                .modules
-                .iter()
-                .filter(|m| m.target == ModuleTarget::Client || m.ui.is_some() || m.tui.is_some())
+        for src in self.collect_client_sources()? {
+            let oci_index = (!src.is_override)
+                .then(|| OciAssetIndex::load(&src.code_dir))
+                .flatten();
+            for module in
+                src.manifest.modules.iter().filter(|m| {
+                    m.target == ModuleTarget::Client || m.ui.is_some() || m.tui.is_some()
+                })
             {
-                let (sha256, size) = if module.target == ModuleTarget::Client {
-                    let Some(wasm) = module.wasm.as_deref() else {
-                        continue;
-                    };
-                    let path = code_dir.join(wasm);
-                    let bytes =
-                        std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-                    let digest = sha256_hex(&bytes);
-                    blob_paths.entry(digest.clone()).or_insert(path);
-                    (digest, bytes.len() as u64)
-                } else {
-                    (String::new(), 0)
-                };
-                let (ui_sha256, ui_size, ui_routes) = if let Some(ui) = module.ui.as_ref() {
-                    let assets_rel = archive::safe_relative(&ui.normalized_assets())?;
-                    let assets_dir = code_dir.join(&assets_rel);
-                    let blob = match ui_cache.get(&assets_dir) {
-                        Some(cached) => cached.clone(),
-                        None => {
-                            let packed = pack_ui_blob(&code_dir, &assets_dir)?;
-                            ui_cache.insert(assets_dir, packed.clone());
-                            packed
-                        }
-                    };
-                    let digest = sha256_hex(&blob);
-                    let len = blob.len() as u64;
-                    ui_blobs.entry(digest.clone()).or_insert(blob);
-                    (Some(digest), Some(len), ui.routes.clone())
-                } else {
-                    (None, None, Vec::new())
-                };
-                let (
-                    tui_sha256,
-                    tui_size,
-                    tui_routes,
-                    tui_commands,
-                    tui_shared_context_topics,
-                    tui_capabilities,
-                ) = if let Some(tui) = module.tui.as_ref() {
-                    let tui_rel = archive::safe_relative(&tui.normalized_wasm())?;
-                    let tui_path = code_dir.join(&tui_rel);
-                    let (digest, len) = match tui_cache.get(&tui_path) {
-                        Some(cached) => cached.clone(),
-                        None => {
-                            let bytes = read_confined_file(&code_dir, &tui_path)?;
-                            let info = (sha256_hex(&bytes), bytes.len() as u64);
-                            tui_cache.insert(tui_path.clone(), info.clone());
-                            info
-                        }
-                    };
-                    blob_paths.entry(digest.clone()).or_insert(tui_path);
-                    (
-                        Some(digest),
-                        Some(len),
-                        tui.routes.clone(),
-                        tui.commands.clone(),
-                        tui.shared_context_topics.clone(),
-                        tui.capabilities.clone(),
-                    )
-                } else {
-                    (None, None, Vec::new(), Vec::new(), Vec::new(), Vec::new())
-                };
-                let approved = manifest
-                    .module_permissions(module, &bundle_approved)
-                    .dangerous;
-                modules.push(ClientBundleModuleEntry {
-                    bundle: manifest.name.clone(),
-                    version: manifest.version.clone(),
-                    manifest: module.clone(),
-                    approved,
-                    sha256,
-                    size,
-                    ui_sha256,
-                    ui_size,
-                    ui_routes,
-                    tui_sha256,
-                    tui_size,
-                    tui_routes,
-                    tui_commands,
-                    tui_shared_context_topics,
-                    tui_capabilities,
-                });
+                if let Some(entry) =
+                    build_client_module_entry(&src, module, oci_index.as_ref(), &mut state)?
+                {
+                    modules.push(entry);
+                }
             }
         }
         let cached = ClientManifestCache {
@@ -173,8 +130,9 @@ impl ModuleLoader {
                 generation,
                 modules,
             },
-            ui_blobs,
-            blob_paths,
+            ui_blobs: state.ui_blobs,
+            cas_digests: state.cas_digests,
+            blob_paths: state.blob_paths,
         };
         if self.generation() == generation {
             *self
@@ -196,6 +154,12 @@ impl ModuleLoader {
         let cached = self.build_client_manifest_cache()?;
         if let Some(bytes) = cached.ui_blobs.get(sha256) {
             return Ok(Some(bytes.clone()));
+        }
+        if cached.cas_digests.contains(sha256) {
+            let cas = BlobCas::new(self.context().paths.blob_cache());
+            if let Some(bytes) = cas.read_verified(sha256)? {
+                return Ok(Some(bytes));
+            }
         }
         if let Some(path) = cached.blob_paths.get(sha256) {
             let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
@@ -222,6 +186,138 @@ impl ModuleLoader {
             bytes,
         )?))
     }
+}
+
+fn build_client_module_entry(
+    src: &ClientBundleSource,
+    module: &ModuleManifest,
+    oci_index: Option<&OciAssetIndex>,
+    state: &mut CacheBuildState<'_>,
+) -> Result<Option<ClientBundleModuleEntry>, String> {
+    let (sha256, size) = if module.target == ModuleTarget::Client {
+        let Some(wasm) = module.wasm.as_deref() else {
+            return Ok(None);
+        };
+        let wasm_rel = archive::safe_relative(wasm)?;
+        let wasm_key = wasm_rel.to_string_lossy();
+        if let Some(blob_ref) = oci_index
+            .as_ref()
+            .and_then(|idx| idx.wasm_blobs.get(wasm_key.as_ref()))
+            && state
+                .cas
+                .has_verified(&blob_ref.sha256, Some(blob_ref.size))
+        {
+            state.cas_digests.insert(blob_ref.sha256.clone());
+            (blob_ref.sha256.clone(), blob_ref.size)
+        } else {
+            let path = src.code_dir.join(wasm);
+            let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+            let digest = sha256_hex(&bytes);
+            state.blob_paths.entry(digest.clone()).or_insert(path);
+            (digest, bytes.len() as u64)
+        }
+    } else {
+        (String::new(), 0)
+    };
+    let (ui_sha256, ui_size, ui_routes) = if let Some(ui) = module.ui.as_ref() {
+        let assets_rel = archive::safe_relative(&ui.normalized_assets())?;
+        let assets_key = assets_rel.to_string_lossy();
+        if let Some(blob_ref) = oci_index
+            .as_ref()
+            .and_then(|idx| idx.ui_layers.get(assets_key.as_ref()))
+            && state
+                .cas
+                .has_verified(&blob_ref.sha256, Some(blob_ref.size))
+        {
+            state.cas_digests.insert(blob_ref.sha256.clone());
+            (
+                Some(blob_ref.sha256.clone()),
+                Some(blob_ref.size),
+                ui.routes.clone(),
+            )
+        } else {
+            let assets_dir = src.code_dir.join(&assets_rel);
+            let blob = match state.ui_cache.get(&assets_dir) {
+                Some(cached) => cached.clone(),
+                None => {
+                    let packed = pack_ui_blob(&src.code_dir, &assets_dir)?;
+                    state.ui_cache.insert(assets_dir, packed.clone());
+                    packed
+                }
+            };
+            let digest = sha256_hex(&blob);
+            let len = blob.len() as u64;
+            state.ui_blobs.entry(digest.clone()).or_insert(blob);
+            (Some(digest), Some(len), ui.routes.clone())
+        }
+    } else {
+        (None, None, Vec::new())
+    };
+    let (
+        tui_sha256,
+        tui_size,
+        tui_routes,
+        tui_commands,
+        tui_shared_context_topics,
+        tui_capabilities,
+    ) = if let Some(tui) = module.tui.as_ref() {
+        let tui_rel = archive::safe_relative(&tui.normalized_wasm())?;
+        let tui_key = tui_rel.to_string_lossy();
+        let (digest, len) = if let Some(blob_ref) = oci_index
+            .as_ref()
+            .and_then(|idx| idx.wasm_blobs.get(tui_key.as_ref()))
+            && state
+                .cas
+                .has_verified(&blob_ref.sha256, Some(blob_ref.size))
+        {
+            state.cas_digests.insert(blob_ref.sha256.clone());
+            (blob_ref.sha256.clone(), blob_ref.size)
+        } else {
+            let tui_path = src.code_dir.join(&tui_rel);
+            let (digest, len) = match state.tui_cache.get(&tui_path) {
+                Some(cached) => cached.clone(),
+                None => {
+                    let bytes = read_confined_file(&src.code_dir, &tui_path)?;
+                    let info = (sha256_hex(&bytes), bytes.len() as u64);
+                    state.tui_cache.insert(tui_path.clone(), info.clone());
+                    info
+                }
+            };
+            state.blob_paths.entry(digest.clone()).or_insert(tui_path);
+            (digest, len)
+        };
+        (
+            Some(digest),
+            Some(len),
+            tui.routes.clone(),
+            tui.commands.clone(),
+            tui.shared_context_topics.clone(),
+            tui.capabilities.clone(),
+        )
+    } else {
+        (None, None, Vec::new(), Vec::new(), Vec::new(), Vec::new())
+    };
+    let approved = src
+        .manifest
+        .module_permissions(module, &src.approved)
+        .dangerous;
+    Ok(Some(ClientBundleModuleEntry {
+        bundle: src.manifest.name.clone(),
+        version: src.manifest.version.clone(),
+        manifest: module.clone(),
+        approved,
+        sha256,
+        size,
+        ui_sha256,
+        ui_size,
+        ui_routes,
+        tui_sha256,
+        tui_size,
+        tui_routes,
+        tui_commands,
+        tui_shared_context_topics,
+        tui_capabilities,
+    }))
 }
 
 fn read_confined_file(code_dir: &Path, target: &Path) -> Result<Vec<u8>, String> {
@@ -341,6 +437,24 @@ mod tests {
     use crate::host::RidePaths;
     use crate::wasm::{ModuleTarget, ModuleTuiPresentation, WasmRuntime};
 
+    fn loader_for_test_bundle(
+        paths: RidePaths,
+        dirs: &BundleDirs,
+        name: &str,
+        manifest: serde_json::Value,
+    ) -> Arc<ModuleLoader> {
+        std::fs::write(dirs.code().join("bundle.json"), manifest.to_string()).expect("bundle.json");
+        let mut state = BundleState::new(name, "0.1.0");
+        state.enabled = true;
+        state.save(&dirs.state()).expect("state");
+        let runtime = WasmRuntime::new().expect("runtime");
+        Arc::new(ModuleLoader::new(LoaderContext::new(
+            runtime,
+            paths,
+            ModuleTarget::Kernel,
+        )))
+    }
+
     #[test]
     fn client_manifest_and_blob_serve_tui_wasm_and_metadata() {
         let home = tempfile::tempdir().expect("temp home");
@@ -382,17 +496,7 @@ mod tests {
                 }
             }]
         });
-        std::fs::write(dirs.code().join("bundle.json"), manifest.to_string()).expect("bundle.json");
-        let mut state = BundleState::new("demo-tui", "0.1.0");
-        state.enabled = true;
-        state.save(&dirs.state()).expect("state");
-
-        let runtime = WasmRuntime::new().expect("runtime");
-        let loader = Arc::new(ModuleLoader::new(LoaderContext::new(
-            runtime,
-            paths,
-            ModuleTarget::Kernel,
-        )));
+        let loader = loader_for_test_bundle(paths, &dirs, "demo-tui", manifest);
 
         let client_manifest = loader.client_manifest().expect("client manifest");
         assert_eq!(client_manifest.modules.len(), 1);
@@ -419,5 +523,84 @@ mod tests {
             .expect("client_blob succeeds")
             .expect("tui blob present");
         assert_eq!(blob, tui_bytes);
+    }
+
+    #[test]
+    fn oci_cas_serves_ui_tar_gz_without_recompression() {
+        use crate::bundle::cas::{BlobCas, OciAssetIndex, OciBlobRef};
+
+        let home = tempfile::tempdir().expect("temp home");
+        let paths = RidePaths::new(home.path());
+        let cas = BlobCas::new(paths.blob_cache());
+        let dirs = BundleDirs::new(&paths, "oci-ui-demo");
+        std::fs::create_dir_all(dirs.code().join("ui/demo")).expect("ui dir");
+        std::fs::write(dirs.code().join("ui/demo/entry.js"), b"export default 1;").expect("entry");
+
+        let tar_gz_bytes =
+            b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\x03fake-deterministic-targz".to_vec();
+        let ui_sha = crate::bundle::sha256_hex(&tar_gz_bytes);
+        cas.write_verified(&ui_sha, &tar_gz_bytes)
+            .expect("cas write");
+        let client_wasm = b"\x00asm\x01\x00\x00\x00client".to_vec();
+        let wasm_sha = crate::bundle::sha256_hex(&client_wasm);
+        cas.write_verified(&wasm_sha, &client_wasm)
+            .expect("cas write wasm");
+
+        let mut index = OciAssetIndex::default();
+        index.ui_layers.insert(
+            "ui/demo".into(),
+            OciBlobRef {
+                sha256: ui_sha.clone(),
+                size: tar_gz_bytes.len() as u64,
+            },
+        );
+        index.wasm_blobs.insert(
+            "client.wasm".into(),
+            OciBlobRef {
+                sha256: wasm_sha.clone(),
+                size: client_wasm.len() as u64,
+            },
+        );
+        index.save(&dirs.code()).expect("save asset index");
+
+        let manifest = serde_json::json!({
+            "name": "oci-ui-demo",
+            "version": "0.1.0",
+            "protocol": "0.1.0",
+            "modules": [{
+                "name": "oci-ui-mod",
+                "version": "0.1.0",
+                "target": "client",
+                "phase": "extension",
+                "wasm": "client.wasm",
+                "ui": {
+                    "mode": "esm",
+                    "entry": "ui/demo/entry.js",
+                    "assets": "ui/demo",
+                    "routes": [{
+                        "path": "/demo",
+                        "title": "Demo",
+                        "placement": "sidebar"
+                    }]
+                }
+            }]
+        });
+        let loader = loader_for_test_bundle(paths, &dirs, "oci-ui-demo", manifest);
+        let client_manifest = loader.client_manifest().expect("client manifest");
+        assert_eq!(client_manifest.modules.len(), 1);
+        assert_eq!(
+            client_manifest.modules[0].ui_sha256.as_deref(),
+            Some(ui_sha.as_str())
+        );
+        assert_eq!(
+            client_manifest.modules[0].ui_size,
+            Some(tar_gz_bytes.len() as u64)
+        );
+
+        let served = loader
+            .client_blob(&ui_sha)
+            .expect("client_blob succeeds")
+            .expect("ui blob present");
+        assert_eq!(served, tar_gz_bytes);
     }
 }

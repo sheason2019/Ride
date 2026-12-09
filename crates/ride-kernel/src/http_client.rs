@@ -162,6 +162,16 @@ impl KernelHttpClient {
         .await
     }
 
+    pub async fn bundles_inspect_remote(
+        &self,
+        spec: &str,
+    ) -> Result<crate::bundle::RemoteBundlePreview, KernelError> {
+        self.rpc_typed(BundleOp::InspectRemote {
+            spec: spec.to_string(),
+        })
+        .await
+    }
+
     pub async fn bundles_install_url(
         &self,
         spec: &str,

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ride_kernel::bundle::{
-    ClientBundleModuleEntry, MAX_BUNDLE_ARTIFACT_BYTES, MAX_BUNDLE_ENTRIES, is_valid_sha256_hex,
-    safe_relative, sha256_hex,
+    ClientBundleModuleEntry, MAX_BUNDLE_ARTIFACT_BYTES, MAX_BUNDLE_ENTRIES, cas::write_atomic_file,
+    is_valid_sha256_hex, safe_relative, sha256_hex, unpack_ui_tar_gz,
 };
 use ride_kernel::host::RidePaths;
 use ride_kernel::wasm::ModuleTarget;
@@ -63,28 +63,20 @@ pub(crate) fn write_cached_blob(
     if sha256_hex(bytes) != sha256 {
         return Err(format!("bundle blob {sha256} failed sha256 verification"));
     }
-    std::fs::create_dir_all(cache_dir).map_err(|err| format!("{}: {err}", cache_dir.display()))?;
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = cache_dir.join(format!(".{sha256}.{}.{seq}.tmp", std::process::id()));
-    std::fs::write(&tmp, bytes).map_err(|err| format!("{}: {err}", tmp.display()))?;
-    if let Err(err) = std::fs::rename(&tmp, &target) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("{}: {err}", target.display()));
-    }
-    Ok(())
+    write_atomic_file(&target, bytes)
 }
 
-/// Verifies `sha256`, unpacks the UI zip safely into a staging directory, and
-/// atomically promotes it to `<ui_cache_root>/<sha256>/`.
+/// Verifies `sha256`, unpacks the UI archive (`.tar.gz` or `.zip`) safely into
+/// a staging directory, and atomically promotes it to `<ui_cache_root>/<sha256>/`.
 pub(crate) fn write_cached_ui(
     ui_cache_root: &Path,
     sha256: &str,
-    zip_bytes: &[u8],
+    blob_bytes: &[u8],
 ) -> Result<PathBuf, String> {
     let Some(target) = ui_cache_dir(ui_cache_root, sha256) else {
         return Err("invalid ui sha256 digest".into());
     };
-    if sha256_hex(zip_bytes) != sha256 {
+    if sha256_hex(blob_bytes) != sha256 {
         return Err(format!(
             "ui bundle blob {sha256} failed sha256 verification"
         ));
@@ -96,7 +88,14 @@ pub(crate) fn write_cached_ui(
         .map_err(|err| format!("{}: {err}", ui_cache_root.display()))?;
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let staging = ui_cache_root.join(format!(".{sha256}.{}.{seq}.tmp", std::process::id()));
-    if let Err(err) = unpack_ui_zip_to_dir(zip_bytes, &staging) {
+    let unpack_res = if blob_bytes.starts_with(b"\x1f\x8b") {
+        unpack_ui_tar_gz(blob_bytes, &staging, None).and_then(|()| {
+            std::fs::write(staging.join(UI_READY_MARKER), b"1").map_err(|err| err.to_string())
+        })
+    } else {
+        unpack_ui_zip_to_dir(blob_bytes, &staging)
+    };
+    if let Err(err) = unpack_res {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(err);
     }

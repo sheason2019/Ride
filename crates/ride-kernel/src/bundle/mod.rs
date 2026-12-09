@@ -31,11 +31,14 @@ use crate::wasm::{
 };
 
 mod archive;
+pub mod cas;
 pub mod channel;
 mod distribute;
 mod install;
 mod layout;
 mod lifecycle;
+pub mod oci;
+pub mod oci_auth;
 mod oci_contract;
 mod remote;
 mod state;
@@ -44,9 +47,14 @@ pub use archive::{MAX_BUNDLE_ARTIFACT_BYTES, MAX_BUNDLE_ENTRIES, safe_relative};
 pub use channel::{BUNDLES_CHANNEL, BundleChangeNotice, ClientBundleModule, KernelBundleModule};
 pub use install::{BundleReport, ModuleLoader};
 pub use layout::is_oci_layout_path;
+pub use oci::{RemoteBundlePreview, is_oci_spec};
 pub use oci_contract::unpack_ui_tar_gz;
-pub use remote::is_remote_spec;
 pub use state::{BundleSource, BundleState};
+
+/// Returns `true` when `raw` looks like a remote OCI reference, GitHub spec, or URL.
+pub fn is_remote_spec(raw: &str) -> bool {
+    oci::is_oci_spec(raw) || remote::is_remote_spec(raw)
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClientBundleModuleEntry {

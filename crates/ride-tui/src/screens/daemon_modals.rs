@@ -68,9 +68,9 @@ pub(super) fn render_modal(panel: &Panel, frame: &mut Frame, area: Rect, theme: 
         Panel::Install { editor, error } => (
             "安装扩展包".to_string(),
             single_input_body(
-                "来源（.zip / owner/repo / URL）",
+                "来源（OCI 引用 / .oci.tar / .zip）",
                 editor,
-                "~/Downloads/bundle.zip",
+                "ghcr.io/owner/repo",
                 error.as_deref(),
                 "↵ 安装",
                 inner_w,
@@ -83,10 +83,20 @@ pub(super) fn render_modal(panel: &Panel, frame: &mut Frame, area: Rect, theme: 
             pending,
             checked,
             cursor,
+            download_info,
             error,
+            ..
         } => (
             format!("权限审批 · {bundle} v{version}"),
-            approve_body(pending, checked, *cursor, error.as_deref(), inner_w, theme),
+            approve_body(
+                pending,
+                checked,
+                *cursor,
+                *download_info,
+                error.as_deref(),
+                inner_w,
+                theme,
+            ),
         ),
         Panel::ConfirmDisable { bundle, confirm } => (
             format!("确认停用 {bundle}"),
@@ -271,11 +281,28 @@ fn approve_body(
     pending: &[DangerousPermission],
     checked: &[bool],
     cursor: usize,
+    download_info: Option<(u64, u64)>,
     error: Option<&str>,
     w: usize,
     theme: &SurfaceTheme,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
+    if let Some((missing, total)) = download_info {
+        let info = format!(
+            "待下载 {} KB / 共 {} KB（已命中缓存层自动跳过）",
+            missing.div_ceil(1024),
+            total.div_ceil(1024)
+        );
+        lines.push(styled_line_bg(
+            vec![Span::styled(
+                fit_ellipsis(&info, w),
+                Style::new().fg(theme.fg_muted).bg(theme.modal_bg),
+            )],
+            w,
+            theme.modal_bg,
+        ));
+        lines.push(styled_line_bg(Vec::new(), w, theme.modal_bg));
+    }
     for (i, perm) in pending.iter().enumerate() {
         let marker = if checked[i] { "[✓]" } else { "[ ]" };
         let color = if checked[i] {

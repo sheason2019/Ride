@@ -424,6 +424,13 @@ impl Client {
         Ok(report)
     }
 
+    pub async fn bundles_inspect_remote(
+        &self,
+        spec: &str,
+    ) -> Result<ride_kernel::bundle::RemoteBundlePreview, KernelError> {
+        self.bundle_channel().inspect_remote(spec).await
+    }
+
     pub async fn bundles_install_url(
         &self,
         spec: &str,

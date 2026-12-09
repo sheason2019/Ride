@@ -107,6 +107,22 @@ export interface BundleReport {
   warnings?: string[];
 }
 
+export interface RemoteBundlePreview {
+  name: string;
+  version: string;
+  protocol: string;
+  reference: string;
+  digest: string;
+  config_digest: string;
+  dangerous_permissions: string[];
+  modules: string[];
+  total_layer_bytes: number;
+  missing_layer_bytes: number;
+  layer_count: number;
+  missing_layer_count: number;
+  signed: boolean;
+}
+
 export type ModuleUiTrust = 'trusted' | 'sandboxed';
 export type ModuleUiMode = 'esm' | 'iframe';
 export type ModuleUiPlacement =

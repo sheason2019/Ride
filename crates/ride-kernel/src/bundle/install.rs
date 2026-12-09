@@ -195,19 +195,50 @@ impl ModuleLoader {
         self.install_checked(bus, zip, approve, source, None).await
     }
 
-    /// Fetch a bundle from a remote URL or GitHub spec and install it.
+    /// Inspect a remote OCI bundle manifest & config without pulling layers.
+    pub async fn inspect_remote(&self, spec: &str) -> Result<super::RemoteBundlePreview, String> {
+        if !super::oci::is_oci_spec(spec) {
+            return Err(format!(
+                "`{spec}` is not an OCI reference (expected e.g. `ghcr.io/owner/repo`)"
+            ));
+        }
+        super::oci::inspect_remote(&self.context.paths, spec).await
+    }
+
+    /// Fetch a bundle from an OCI registry, remote URL, or GitHub spec and install it.
     pub async fn install_remote(
         &self,
         bus: &crate::wasm::Bus,
         spec: &str,
         approve: &[DangerousPermission],
     ) -> Result<BundleReport, String> {
+        if super::oci::is_oci_spec(spec) {
+            let _serialized = self.lock.lock().await;
+            let pulled =
+                super::oci::pull_and_stage(&self.context.paths, self.context.target, spec).await?;
+            let source = BundleSource::Oci {
+                reference: pulled.reference,
+                digest: pulled.manifest_digest,
+                config_digest: pulled.config_digest,
+                last_good_digest: None,
+            };
+            return self
+                .commit_staged_bundle(
+                    bus,
+                    &pulled.bundle_manifest,
+                    &pulled.staging_dir,
+                    approve,
+                    source,
+                    None,
+                )
+                .await;
+        }
         let fetched = super::remote::fetch(spec).await?;
         self.install_checked(bus, &fetched.zip, approve, fetched.source, None)
             .await
     }
 
-    /// Re-fetch and upgrade an installed bundle from its recorded remote source.
+    /// Re-fetch and upgrade an installed bundle from its recorded remote/OCI source.
     pub async fn upgrade(
         &self,
         bus: &crate::wasm::Bus,
@@ -218,36 +249,90 @@ impl ModuleLoader {
         let dirs = BundleDirs::new(&self.context.paths, name);
         let state = BundleState::load(&dirs.state())?
             .ok_or_else(|| format!("bundle `{name}` is not installed"))?;
-        let BundleSource::Remote {
-            spec,
-            sha256: current_sha,
-            ..
-        } = &state.source
-        else {
-            return Err(format!(
+        match &state.source {
+            BundleSource::Oci {
+                reference,
+                digest: current_digest,
+                ..
+            } => {
+                if super::oci::is_oci_spec(reference) {
+                    if approve.is_empty() && dirs.code().join(archive::MANIFEST).is_file() {
+                        let preview =
+                            super::oci::inspect_remote(&self.context.paths, reference).await?;
+                        if preview.digest == *current_digest {
+                            let manifest = self.installed_manifest(&dirs)?;
+                            let pending =
+                                pending_permissions(&manifest.permissions, &state.approved);
+                            return Ok(self.report(
+                                &manifest,
+                                state.enabled && pending.is_empty(),
+                                pending,
+                                vec!["already up to date".into()],
+                            ));
+                        }
+                    }
+                    let _serialized = self.lock.lock().await;
+                    let pulled = super::oci::pull_and_stage(
+                        &self.context.paths,
+                        self.context.target,
+                        reference,
+                    )
+                    .await?;
+                    let source = BundleSource::Oci {
+                        reference: pulled.reference,
+                        digest: pulled.manifest_digest,
+                        config_digest: pulled.config_digest,
+                        last_good_digest: None,
+                    };
+                    return self
+                        .commit_staged_bundle(
+                            bus,
+                            &pulled.bundle_manifest,
+                            &pulled.staging_dir,
+                            approve,
+                            source,
+                            Some(name),
+                        )
+                        .await;
+                }
+                let path = std::path::Path::new(reference);
+                if super::layout::is_oci_layout_path(path) {
+                    return self.install_oci_layout(bus, path, approve).await;
+                }
+                Err(format!(
+                    "bundle `{name}` OCI source `{reference}` is not a valid remote ref or local layout path"
+                ))
+            }
+            BundleSource::Remote {
+                spec,
+                sha256: current_sha,
+                ..
+            } => {
+                let fetched = super::remote::fetch(spec).await?;
+                if let BundleSource::Remote {
+                    sha256: fetched_sha,
+                    ..
+                } = &fetched.source
+                    && fetched_sha == current_sha
+                    && dirs.code().join(archive::MANIFEST).is_file()
+                    && approve.is_empty()
+                {
+                    let manifest = self.installed_manifest(&dirs)?;
+                    let pending = pending_permissions(&manifest.permissions, &state.approved);
+                    return Ok(self.report(
+                        &manifest,
+                        state.enabled && pending.is_empty(),
+                        pending,
+                        vec!["already up to date".into()],
+                    ));
+                }
+                self.install_checked(bus, &fetched.zip, approve, fetched.source, Some(name))
+                    .await
+            }
+            BundleSource::Binary => Err(format!(
                 "bundle `{name}` was installed from a local zip and has no remote source to upgrade from"
-            ));
-        };
-        let fetched = super::remote::fetch(spec).await?;
-        if let BundleSource::Remote {
-            sha256: fetched_sha,
-            ..
-        } = &fetched.source
-            && fetched_sha == current_sha
-            && dirs.code().join(archive::MANIFEST).is_file()
-            && approve.is_empty()
-        {
-            let manifest = self.installed_manifest(&dirs)?;
-            let pending = pending_permissions(&manifest.permissions, &state.approved);
-            return Ok(self.report(
-                &manifest,
-                state.enabled && pending.is_empty(),
-                pending,
-                vec!["already up to date".into()],
-            ));
+            )),
         }
-        self.install_checked(bus, &fetched.zip, approve, fetched.source, Some(name))
-            .await
     }
 
     /// Install (or upgrade) from a local `.oci` directory, `.oci.tar`, or `.zip` path.

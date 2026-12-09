@@ -37,6 +37,8 @@ pub enum Panel {
         pending: Vec<DangerousPermission>,
         checked: Vec<bool>,
         cursor: usize,
+        remote_spec: Option<String>,
+        download_info: Option<(u64, u64)>,
         error: Option<String>,
     },
     ConfirmDisable {
@@ -58,12 +60,25 @@ pub enum Panel {
 pub enum PanelOutcome {
     Stay,
     Close,
-    AddDaemon { url: String, secret: Option<String> },
-    Connect { url: String, secret: Option<String> },
+    AddDaemon {
+        url: String,
+        secret: Option<String>,
+    },
+    Connect {
+        url: String,
+        secret: Option<String>,
+    },
     Install(String),
-    Approve { bundle: String, perms: Vec<String> },
+    Approve {
+        bundle: String,
+        perms: Vec<String>,
+        remote_spec: Option<String>,
+    },
     Disable(String),
-    Remove { bundle: String, purge: bool },
+    Remove {
+        bundle: String,
+        purge: bool,
+    },
 }
 
 pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
@@ -133,7 +148,7 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
             if key.code == KeyCode::Enter {
                 let spec = editor.input.trim().to_string();
                 if spec.is_empty() {
-                    *error = Some("请输入 .zip 路径、owner/repo 或 URL".to_string());
+                    *error = Some("请输入 OCI 引用、.oci.tar 或 .zip 路径".to_string());
                     return PanelOutcome::Stay;
                 }
                 return PanelOutcome::Install(spec);
@@ -146,9 +161,18 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
             pending,
             checked,
             cursor,
+            remote_spec,
             error,
             ..
-        } => handle_approve_key(bundle, pending, checked, cursor, error, key),
+        } => handle_approve_key(
+            bundle,
+            pending,
+            checked,
+            cursor,
+            remote_spec.as_deref(),
+            error,
+            key,
+        ),
         Panel::ConfirmDisable { bundle, confirm } => match key.code {
             KeyCode::Up
             | KeyCode::Down
@@ -234,6 +258,7 @@ fn handle_approve_key(
     pending: &[DangerousPermission],
     checked: &mut [bool],
     cursor: &mut usize,
+    remote_spec: Option<&str>,
     error: &mut Option<String>,
     key: KeyEvent,
 ) -> PanelOutcome {
@@ -268,6 +293,7 @@ fn handle_approve_key(
                 PanelOutcome::Approve {
                     bundle: bundle.to_string(),
                     perms,
+                    remote_spec: remote_spec.map(str::to_string),
                 }
             } else {
                 *error = Some("需勾选全部权限".to_string());

@@ -116,6 +116,7 @@ pub fn run() {
         commands::bundles::bundles_list,
         commands::bundles::bundle_install_bytes,
         commands::bundles::bundle_install_path,
+        commands::bundles::bundle_inspect_remote,
         commands::bundles::bundle_install_url,
         commands::bundles::bundle_upgrade,
         commands::bundles::bundle_set_enabled,

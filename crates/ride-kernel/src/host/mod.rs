@@ -248,6 +248,14 @@ impl RidePaths {
         self.root.join("client-cache").join("ui")
     }
 
+    pub fn blob_cache(&self) -> PathBuf {
+        self.root.join("blobs").join("sha256")
+    }
+
+    pub fn registry_auth_path(&self) -> PathBuf {
+        self.root.join("registry-auth.json")
+    }
+
     pub fn tui_log(&self) -> PathBuf {
         self.root.join("logs").join("tui.log")
     }

@@ -18,6 +18,10 @@ use super::TuiAppHost;
 
 pub(crate) enum DaemonJobResult {
     BundlesListed(Result<Vec<BundleView>, String>),
+    RemoteInspected {
+        spec: String,
+        preview: ride_kernel::bundle::RemoteBundlePreview,
+    },
     BundleReport(Result<BundleReport, String>),
     BundleRemoved(Result<String, String>),
     DaemonProbed {
@@ -127,35 +131,13 @@ impl TuiAppHost {
             }
             DaemonAction::Install(spec) => {
                 let client = self.client.clone();
+                self.jobs.push(Box::pin(install_bundle_job(client, spec)));
+                false
+            }
+            DaemonAction::InstallApproved { spec, approve } => {
+                let client = self.client.clone();
                 self.jobs.push(Box::pin(async move {
-                    let local_path = std::path::Path::new(&spec);
-                    let res = if local_path.exists() {
-                        if ride_kernel::bundle::is_oci_layout_path(local_path) {
-                            match std::fs::canonicalize(local_path) {
-                                Ok(abs) => {
-                                    client
-                                        .bundles_install_path(&abs.to_string_lossy(), &[])
-                                        .await
-                                }
-                                Err(err) => {
-                                    Err(ride_kernel::KernelError::Transport(err.to_string()))
-                                }
-                            }
-                        } else {
-                            match tokio::fs::read(local_path).await {
-                                Ok(bytes) => client.bundles_install(bytes, &[]).await,
-                                Err(err) => {
-                                    Err(ride_kernel::KernelError::Transport(err.to_string()))
-                                }
-                            }
-                        }
-                    } else if ride_kernel::bundle::is_remote_spec(&spec) {
-                        client.bundles_install_url(&spec, &[]).await
-                    } else {
-                        Err(ride_kernel::KernelError::Transport(format!(
-                            "找不到本地文件或有效远程地址：{spec}"
-                        )))
-                    };
+                    let res = client.bundles_install_url(&spec, &approve).await;
                     DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
                 }));
                 false
@@ -204,6 +186,9 @@ impl TuiAppHost {
             DaemonJobResult::BundlesListed(Ok(list)) => {
                 self.daemon_screen.set_bundles(list);
                 self.daemon_screen.finish_ok("已刷新 Bundle 列表");
+            }
+            DaemonJobResult::RemoteInspected { spec, preview } => {
+                self.daemon_screen.apply_remote_preview(spec, preview);
             }
             DaemonJobResult::BundleReport(Ok(report)) => {
                 self.daemon_screen.apply_report(report);
@@ -281,6 +266,48 @@ impl TuiAppHost {
         let tuis = self.client.current_tui_modules();
         self.sync_tui_modules(tuis);
     }
+}
+
+async fn install_bundle_job(client: Client, spec: String) -> DaemonJobResult {
+    let local_path = std::path::Path::new(&spec);
+    if local_path.exists() {
+        let res = if ride_kernel::bundle::is_oci_layout_path(local_path) {
+            match std::fs::canonicalize(local_path) {
+                Ok(abs) => {
+                    client
+                        .bundles_install_path(&abs.to_string_lossy(), &[])
+                        .await
+                }
+                Err(err) => Err(ride_kernel::KernelError::Transport(err.to_string())),
+            }
+        } else {
+            match tokio::fs::read(local_path).await {
+                Ok(bytes) => client.bundles_install(bytes, &[]).await,
+                Err(err) => Err(ride_kernel::KernelError::Transport(err.to_string())),
+            }
+        };
+        return DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()));
+    }
+    if ride_kernel::bundle::is_oci_spec(&spec) {
+        return match client.bundles_inspect_remote(&spec).await {
+            Ok(preview) if !preview.dangerous_permissions.is_empty() => {
+                DaemonJobResult::RemoteInspected { spec, preview }
+            }
+            Ok(_) => {
+                let res = client.bundles_install_url(&spec, &[]).await;
+                DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
+            }
+            Err(err) => DaemonJobResult::BundleReport(Err(err.to_string())),
+        };
+    }
+    let res = if ride_kernel::bundle::is_remote_spec(&spec) {
+        client.bundles_install_url(&spec, &[]).await
+    } else {
+        Err(ride_kernel::KernelError::Transport(format!(
+            "找不到本地文件或有效远程地址：{spec}"
+        )))
+    };
+    DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
 }
 
 async fn probe_daemon_job(paths: ride_kernel::RidePaths, url: String) -> DaemonJobResult {

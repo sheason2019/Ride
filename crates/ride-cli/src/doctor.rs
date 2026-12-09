@@ -278,16 +278,29 @@ fn bundle_checks(version: &Value) -> Vec<Check> {
                     "{name}: installed, waiting for approval of {}",
                     pending.join(", ")
                 ),
-                format!("`ride bundle install <zip> --approve {}", pending.join(",")),
+                format!(
+                    "`ride bundle enable {name} --approve {}`",
+                    pending.join(" --approve ")
+                ),
             ));
             continue;
         }
         let enabled = bundle["enabled"].as_bool().unwrap_or(false);
+        let oci_tag = (bundle["source"]["kind"].as_str() == Some("oci"))
+            .then(|| {
+                bundle["source"]["digest"]
+                    .as_str()
+                    .and_then(|d| d.get(..19))
+                    .map(|short| format!(" (oci {short})"))
+            })
+            .flatten()
+            .unwrap_or_default();
         checks.push(Check::ok(
             "bundles",
             format!(
-                "{name}: {}",
-                if enabled { "running" } else { "installed, off" }
+                "{name}: {}{}",
+                if enabled { "running" } else { "installed, off" },
+                oci_tag
             ),
         ));
     }

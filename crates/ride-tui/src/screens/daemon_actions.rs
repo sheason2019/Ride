@@ -38,12 +38,24 @@ impl DaemonScreen {
                 self.begin_busy(format!("正在安装 {spec}…"));
                 DaemonAction::Install(spec)
             }
-            PanelOutcome::Approve { bundle, perms } => {
+            PanelOutcome::Approve {
+                bundle,
+                perms,
+                remote_spec,
+            } => {
                 self.panel = None;
-                self.begin_busy(format!("正在审批 {bundle}…"));
-                DaemonAction::Enable {
-                    bundle,
-                    approve: perms,
+                if let Some(spec) = remote_spec {
+                    self.begin_busy(format!("正在下载并安装 {bundle}…"));
+                    DaemonAction::InstallApproved {
+                        spec,
+                        approve: perms,
+                    }
+                } else {
+                    self.begin_busy(format!("正在审批 {bundle}…"));
+                    DaemonAction::Enable {
+                        bundle,
+                        approve: perms,
+                    }
                 }
             }
             PanelOutcome::Disable(bundle) => {
@@ -374,6 +386,8 @@ impl DaemonScreen {
             checked: vec![true; view.pending.len()],
             pending: view.pending,
             cursor: 0,
+            remote_spec: None,
+            download_info: None,
             error: None,
         });
         DaemonAction::None

@@ -541,7 +541,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-install-bar')).toBeInTheDocument();
     });
 
-    const input = screen.getByLabelText('GitHub repo or bundle URL');
+    const input = screen.getByLabelText('OCI reference, GitHub repo, or URL');
     await user.type(input, 'ride-org/ride-std');
     await user.click(screen.getByTestId('bundle-install-url-btn'));
 
@@ -571,6 +571,61 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.getByTestId('navigation-rail')).toBeInTheDocument();
       expect(screen.getByTestId('l2-sandbox-iframe-ride-std-chat')).toBeInTheDocument();
+    });
+  });
+
+  it('pre-inspects OCI spec permissions before pulling layers', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const bridge = makeBridge({
+      bundleInspectRemote: vi.fn().mockResolvedValue({
+        name: 'oci-demo',
+        version: '0.2.0',
+        protocol: '0.1.0',
+        reference: 'ghcr.io/ride/oci-demo:protocol-0.1.0',
+        digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        config_digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        dangerous_permissions: ['host_fs', 'host_net'],
+        modules: ['demo-agent'],
+        total_layer_bytes: 1024,
+        missing_layer_bytes: 512,
+        layer_count: 2,
+        missing_layer_count: 1,
+        signed: false,
+      }),
+      bundleInstallUrl: vi.fn().mockResolvedValue({
+        name: 'oci-demo',
+        version: '0.2.0',
+        enabled: true,
+        pending: [],
+      }),
+    });
+
+    render(<App bridge={bridge} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-install-toggle-btn'));
+    const input = await screen.findByLabelText('OCI reference, GitHub repo, or URL');
+    await user.type(input, 'ghcr.io/ride/oci-demo');
+    await user.click(screen.getByTestId('bundle-install-url-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByText('Approve oci-demo')).toBeInTheDocument();
+    });
+    expect(bridge.bundleInspectRemote).toHaveBeenCalledWith('ghcr.io/ride/oci-demo');
+    expect(bridge.bundleInstallUrl).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Approve and enable' }));
+    await waitFor(() => {
+      expect(bridge.bundleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', [
+        'host_fs',
+        'host_net',
+      ]);
     });
   });
 

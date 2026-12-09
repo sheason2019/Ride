@@ -70,6 +70,9 @@ pub enum BundleOp {
         #[serde(default)]
         approve: Vec<String>,
     },
+    InspectRemote {
+        spec: String,
+    },
     InstallUrl {
         spec: String,
         #[serde(default)]
@@ -99,7 +102,10 @@ impl BundleOp {
     /// Whether running it changes what is on disk or on the table, which is
     /// what decides if every client hears a `Changed` afterwards.
     fn mutates(&self) -> bool {
-        !matches!(self, Self::List | Self::Version | Self::ClientManifest)
+        !matches!(
+            self,
+            Self::List | Self::Version | Self::ClientManifest | Self::InspectRemote { .. }
+        )
     }
 
     fn bundle_name_hint(&self) -> Option<String> {
@@ -247,6 +253,10 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
                 .install_path(bus, std::path::Path::new(&path), &approve)
                 .await?;
             Ok(json!(report))
+        }
+        BundleOp::InspectRemote { spec } => {
+            let preview = loader.inspect_remote(&spec).await?;
+            Ok(json!(preview))
         }
         BundleOp::InstallUrl { spec, approve } => {
             let approve = approved(&approve)?;
@@ -561,6 +571,18 @@ impl BundleChannel {
             })
             .await?;
         report_of(value)
+    }
+
+    pub async fn inspect_remote(
+        &self,
+        spec: &str,
+    ) -> Result<crate::bundle::RemoteBundlePreview, KernelError> {
+        let value = self
+            .rpc(BundleOp::InspectRemote {
+                spec: spec.to_string(),
+            })
+            .await?;
+        serde_json::from_value(value).map_err(|err| KernelError::internal(err.to_string()))
     }
 
     pub async fn install_url(

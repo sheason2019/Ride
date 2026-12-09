@@ -12,6 +12,7 @@ import type {
   ModuleStreamEvent,
   PickedFileMeta,
   PrefsSnapshot,
+  RemoteBundlePreview,
   SyncedUiModule,
 } from '@ride/sdk';
 
@@ -23,6 +24,7 @@ export interface HostBridge {
   daemonReconnect?(): Promise<void>;
   daemonForget(url: string): Promise<PrefsSnapshot['daemons']>;
   bundleInstallUrl(spec: string, approve?: string[]): Promise<BundleReport>;
+  bundleInspectRemote?(spec: string): Promise<RemoteBundlePreview>;
   bundleInstallBytes(bytes: Uint8Array, approve?: string[]): Promise<BundleReport>;
   bundleInstallPath?(path: string, approve?: string[]): Promise<BundleReport>;
   bundleUpgrade?(name: string, approve?: string[]): Promise<BundleReport>;
@@ -129,6 +131,7 @@ export function createTauriBridge(): HostBridge {
     daemonReconnect: () => hostApi.daemonReconnect(),
     daemonForget: (url) => hostApi.daemonForget(url),
     bundleInstallUrl: (spec, approve) => hostApi.bundleInstallUrl(spec, approve),
+    bundleInspectRemote: (spec) => hostApi.bundleInspectRemote(spec),
     bundleInstallBytes: (bytes, approve) => hostApi.bundleInstallBytes(bytes, approve),
     bundleInstallPath: (path, approve) => hostApi.bundleInstallPath(path, approve),
     bundleUpgrade: (name, approve) => hostApi.bundleUpgrade(name, approve),
@@ -142,7 +145,7 @@ export function createTauriBridge(): HostBridge {
     async pickBundleZip() {
       const selected = await open({
         multiple: false,
-        filters: [{ name: 'Ride Bundle', extensions: ['zip'] }],
+        filters: [{ name: 'Ride Bundle', extensions: ['zip', 'tar', 'gz'] }],
       });
       if (!selected || Array.isArray(selected)) return null;
       return { path: selected };

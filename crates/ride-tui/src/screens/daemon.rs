@@ -66,6 +66,10 @@ pub enum DaemonAction {
     ProbeDaemons(Vec<String>),
     RefreshBundles,
     Install(String),
+    InstallApproved {
+        spec: String,
+        approve: Vec<String>,
+    },
     Enable {
         bundle: String,
         approve: Vec<String>,
@@ -315,6 +319,29 @@ impl DaemonScreen {
         });
     }
 
+    pub fn apply_remote_preview(
+        &mut self,
+        spec: String,
+        preview: ride_kernel::bundle::RemoteBundlePreview,
+    ) {
+        self.busy = None;
+        self.notice = Some((
+            false,
+            format!("{} v{} 需要权限审批", preview.name, preview.version),
+        ));
+        let count = preview.dangerous_permissions.len();
+        self.panel = Some(Panel::Approve {
+            bundle: preview.name,
+            version: preview.version,
+            checked: vec![true; count],
+            pending: preview.dangerous_permissions,
+            cursor: 0,
+            remote_spec: Some(spec),
+            download_info: Some((preview.missing_layer_bytes, preview.total_layer_bytes)),
+            error: None,
+        });
+    }
+
     pub fn apply_report(&mut self, report: BundleReport) {
         self.busy = None;
         if let Some(pos) = self
@@ -337,6 +364,8 @@ impl DaemonScreen {
                 checked: vec![true; report.pending.len()],
                 pending: report.pending,
                 cursor: 0,
+                remote_spec: None,
+                download_info: None,
                 error: None,
             });
             return;

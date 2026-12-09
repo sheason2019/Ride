@@ -23,6 +23,18 @@ export function describeBundlePermission(t: (k: string) => string, perm: string)
   }
 }
 
+function looksLikeOciSpec(raw: string): boolean {
+  const s = raw.trim();
+  if (s.startsWith('oci://')) return true;
+  if (s.includes('://') || s.startsWith('github:') || s.startsWith('github.com/')) {
+    return false;
+  }
+  const slash = s.indexOf('/');
+  if (slash <= 0) return false;
+  const host = s.slice(0, slash);
+  return host.includes('.') || host.includes(':');
+}
+
 export function useBundleManager({
 
   bridge,
@@ -39,6 +51,7 @@ export function useBundleManager({
   const [specInput, setSpecInput] = useState('');
   const [busyName, setBusyName] = useState<string | null>(null);
   const [approvalBundle, setApprovalBundle] = useState<BundleView | null>(null);
+  const [pendingRemoteSpec, setPendingRemoteSpec] = useState<string | null>(null);
   const [removeTarget, setRemoveTarget] = useState<BundleView | null>(null);
   const [purgeData, setPurgeData] = useState(false);
   const [versionInfo, setVersionInfo] = useState<string | null>(null);
@@ -93,6 +106,27 @@ export function useBundleManager({
     if (!spec) return false;
     setBusyName('__install__');
     try {
+      if (bridge.bundleInspectRemote && looksLikeOciSpec(spec)) {
+        const preview = await bridge.bundleInspectRemote(spec);
+        if (preview.dangerous_permissions.length > 0) {
+          setPendingRemoteSpec(spec);
+          setApprovalBundle({
+            name: preview.name,
+            version: preview.version,
+            enabled: false,
+            declared: preview.dangerous_permissions,
+            approved: [],
+            pending: preview.dangerous_permissions,
+            modules: preview.modules,
+            essential: false,
+            order: 0,
+            source: { kind: 'oci', reference: preview.reference, digest: preview.digest },
+            installed_at: '',
+            last_error: null,
+          });
+          return true;
+        }
+      }
       const report = await bridge.bundleInstallUrl(spec, []);
       setSpecInput('');
       showToast(t('bundleInstalledNotice', { name: report.name }), 'success');
@@ -160,8 +194,15 @@ export function useBundleManager({
     setBusyName(approvalBundle.name);
     try {
       const all = Array.from(new Set([...approvalBundle.approved, ...approvalBundle.pending]));
-      await bridge.bundleSetEnabled(approvalBundle.name, true, all);
-      showToast(t('bundleEnabledNotice', { name: approvalBundle.name }), 'success');
+      if (pendingRemoteSpec) {
+        const report = await bridge.bundleInstallUrl(pendingRemoteSpec, all);
+        setPendingRemoteSpec(null);
+        setSpecInput('');
+        showToast(t('bundleInstalledNotice', { name: report.name }), 'success');
+      } else {
+        await bridge.bundleSetEnabled(approvalBundle.name, true, all);
+        showToast(t('bundleEnabledNotice', { name: approvalBundle.name }), 'success');
+      }
       setApprovalBundle(null);
       await onRefreshBundles();
     } catch (err) {
@@ -210,7 +251,10 @@ export function useBundleManager({
     setSpecInput,
     busyName,
     approvalBundle,
-    setApprovalBundle,
+    setApprovalBundle: (bundle: BundleView | null) => {
+      if (!bundle) setPendingRemoteSpec(null);
+      setApprovalBundle(bundle);
+    },
     removeTarget,
     setRemoveTarget,
     purgeData,

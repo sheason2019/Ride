@@ -128,7 +128,9 @@ async fn handle_bundle_blob(
     };
     match loader.client_blob(&sha256) {
         Ok(Some(bytes)) => {
-            let content_type = if bytes.starts_with(b"PK") {
+            let content_type = if bytes.starts_with(b"\x1f\x8b") {
+                "application/gzip"
+            } else if bytes.starts_with(b"PK") {
                 "application/zip"
             } else {
                 "application/wasm"

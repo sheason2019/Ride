@@ -17,6 +17,7 @@ futures = "0.3"
 http = "1"
 http-body-util = "0.1"
 hmac = "0.13"
+oci-client = { version = "0.18", default-features = false, features = ["rustls-tls-no-provider"] }
 oci-spec = { version = "0.10", default-features = false, features = ["image"] }
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
@@ -38,6 +39,9 @@ wasmtime-wasi-http = { version = "51", default-features = false, features = ["p3
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+docker_credential = "1.4"
 
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
 wasmtime = { version = "51", default-features = false, features = ["pulley"] }

@@ -10,6 +10,7 @@ use oci_spec::image::{ImageIndex, OciLayout};
 use tar::{Archive, EntryType};
 
 use super::archive::{self, MAX_BUNDLE_ARTIFACT_BYTES};
+use super::cas::{BlobCas, OciAssetIndex, OciBlobRef};
 use super::oci_contract::{
     MAX_OCI_MANIFEST_BYTES, MAX_UI_ARCHIVE_ENTRIES, OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE,
     OciLayerRole, RIDE_BUNDLE_ARTIFACT_TYPE, ValidatedOciManifest, parse_and_validate_manifest,
@@ -316,50 +317,67 @@ fn read_tar_entries<R: Read>(reader: R) -> Result<BTreeMap<String, Vec<u8>>, Str
     Ok(out)
 }
 
-/// Stage verified OCI config, wasm layers, and unpacked UI `.tar.gz` layers
-/// into `bundles/.staging/<bundle_name>/`.
+/// Persist verified blobs from `pkg` into host CAS and stage into `bundles/.staging/<name>/`.
 pub fn stage_oci_package(
     paths: &RidePaths,
     target: ModuleTarget,
     pkg: &VerifiedOciPackage,
 ) -> Result<PathBuf, String> {
-    let manifest = &pkg.bundle_manifest;
+    let cas = BlobCas::new(paths.blob_cache());
+    for (hex, bytes) in &pkg.blobs {
+        cas.write_verified(hex, bytes)?;
+    }
+    stage_from_cas(paths, target, &cas, &pkg.validated, &pkg.bundle_manifest)
+}
+
+/// Stage a validated OCI bundle directly from host CAS into `bundles/.staging/<name>/`
+/// and emit `.oci-assets.json` for zero-recompression client distribution.
+pub fn stage_from_cas(
+    paths: &RidePaths,
+    target: ModuleTarget,
+    cas: &BlobCas,
+    validated: &ValidatedOciManifest,
+    manifest: &BundleManifest,
+) -> Result<PathBuf, String> {
     let staging = BundleDirs::staging_root(paths).join(&manifest.name);
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|err| format!("{}: {err}", staging.display()))?;
 
     let stage_result = (|| -> Result<(), String> {
-        let cfg_hex = pkg
-            .config_digest
-            .strip_prefix("sha256:")
-            .unwrap_or(&pkg.config_digest);
-        let config_bytes = pkg
-            .blobs
-            .get(cfg_hex)
-            .ok_or_else(|| "missing verified config blob".to_string())?;
+        let config_bytes = cas
+            .read_verified(&validated.config_digest)?
+            .ok_or_else(|| {
+                format!(
+                    "missing verified config blob `sha256:{}`",
+                    validated.config_digest
+                )
+            })?;
         std::fs::write(staging.join(archive::MANIFEST), config_bytes)
             .map_err(|err| format!("{}: {err}", staging.display()))?;
 
-        for layer in &pkg.validated.layers {
-            let bytes = pkg
-                .blobs
-                .get(&layer.digest_hex)
-                .ok_or_else(|| format!("missing verified layer `{}`", layer.title))?;
+        let mut asset_index = OciAssetIndex::default();
+        for layer in &validated.layers {
+            let blob_ref = OciBlobRef {
+                sha256: layer.digest_hex.clone(),
+                size: layer.size,
+            };
             match layer.role {
                 OciLayerRole::ModuleWasm | OciLayerRole::TuiWasm => {
-                    let dst = staging.join(archive::safe_relative(&layer.title)?);
-                    if let Some(parent) = dst.parent() {
-                        std::fs::create_dir_all(parent)
-                            .map_err(|err| format!("{}: {err}", parent.display()))?;
-                    }
-                    std::fs::write(&dst, bytes)
-                        .map_err(|err| format!("{}: {err}", dst.display()))?;
+                    let rel = archive::safe_relative(&layer.title)?;
+                    let dst = staging.join(&rel);
+                    cas.link_or_copy_to(&layer.digest_hex, &dst)?;
+                    asset_index
+                        .wasm_blobs
+                        .insert(rel.to_string_lossy().into_owned(), blob_ref);
                 }
                 OciLayerRole::ModuleUi => {
                     let prefix = layer
                         .ui_prefix
                         .as_deref()
                         .ok_or_else(|| format!("missing ui prefix for `{}`", layer.title))?;
+                    let bytes = cas
+                        .read_verified(&layer.digest_hex)?
+                        .ok_or_else(|| format!("missing verified UI layer `{}`", layer.title))?;
                     let ui_dir = staging.join(archive::safe_relative(prefix)?);
                     let expected_entry = manifest
                         .modules
@@ -371,10 +389,12 @@ pub fn stage_oci_package(
                                 .strip_prefix(&format!("{prefix}/"))
                                 .map(str::to_string)
                         });
-                    unpack_ui_tar_gz(bytes, &ui_dir, expected_entry.as_deref())?;
+                    unpack_ui_tar_gz(&bytes, &ui_dir, expected_entry.as_deref())?;
+                    asset_index.ui_layers.insert(prefix.to_string(), blob_ref);
                 }
             }
         }
+        asset_index.save(&staging)?;
 
         for module in manifest.modules.iter().filter(|m| m.target == target) {
             let sandbox = paths.module_sandbox(&manifest.name, &module.name);

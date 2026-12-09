@@ -16,8 +16,8 @@ use std::io::{IsTerminal, Write};
 use clap::{Args, Subcommand};
 use ride_kernel::RidePaths;
 use ride_kernel::bundle::{
-    BundleReport, BundleSource, BundleView, describe_permission, is_remote_spec, parse_permission,
-    permission_name,
+    BundleReport, BundleSource, BundleView, RemoteBundlePreview, describe_permission, is_oci_spec,
+    is_remote_spec, oci_auth, parse_permission, permission_name,
 };
 use ride_kernel::http_client::KernelHttpClient;
 use serde_json::Value;
@@ -83,6 +83,27 @@ enum BundleCommand {
         #[arg(long)]
         purge: bool,
     },
+    /// Inspect a remote OCI bundle manifest & permissions without downloading layers
+    Info {
+        /// OCI reference (e.g. `ghcr.io/owner/repo` or `oci://localhost:5000/org/bundle:v1`)
+        spec: String,
+    },
+    /// Save credentials for an OCI registry in `<home>/registry-auth.json`
+    Login {
+        /// Registry host (e.g. `ghcr.io`)
+        registry: String,
+        /// Registry username (omit for token-only auth)
+        #[arg(long, short)]
+        username: Option<String>,
+        /// Password or personal access token (reads interactively if omitted)
+        #[arg(long, short)]
+        token: Option<String>,
+    },
+    /// Remove saved credentials for an OCI registry
+    Logout {
+        /// Registry host (e.g. `ghcr.io`)
+        registry: String,
+    },
 }
 
 /// The four permissions a manifest may declare, spelled as the manifest spells
@@ -97,10 +118,39 @@ impl BundleArgs {
         // for, and the daemon verifies it with its own: pointing at a daemon
         // under another `--home` therefore means naming that home too.
         let paths = self.home.clone().map(RidePaths::new).unwrap_or_default();
+        match &self.command {
+            BundleCommand::Login {
+                registry,
+                username,
+                token,
+            } => {
+                let secret = match token {
+                    Some(t) => t.clone(),
+                    None => rpassword::prompt_password(format!("Token/password for {registry}: "))?,
+                };
+                oci_auth::login(&paths, registry, username.as_deref(), &secret)?;
+                println!("logged in to {registry}");
+                return Ok(());
+            }
+            BundleCommand::Logout { registry } => {
+                if oci_auth::logout(&paths, registry)? {
+                    println!("removed credentials for {registry}");
+                } else {
+                    println!("no saved credentials for {registry}");
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
         let client = ride_kernel::http_client::for_home(self.url, &paths)?;
         match self.command {
             BundleCommand::List => {
                 print_bundles(&client.bundles().await?);
+                Ok(())
+            }
+            BundleCommand::Info { spec } => {
+                let preview = client.bundles_inspect_remote(&spec).await?;
+                print_preview(&preview);
                 Ok(())
             }
             BundleCommand::Install {
@@ -136,6 +186,7 @@ impl BundleArgs {
                 );
                 Ok(())
             }
+            BundleCommand::Login { .. } | BundleCommand::Logout { .. } => unreachable!(),
         }
     }
 }
@@ -170,6 +221,28 @@ async fn install(
             let zip = std::fs::read(&abs)?;
             client.bundles_install(zip, initial).await?
         }
+    } else if is_oci_spec(source) && interactive && ask_or_auto {
+        let preview = client.bundles_inspect_remote(source).await?;
+        print_preview(&preview);
+        if !preview.dangerous_permissions.is_empty() {
+            print!("Download and grant these permissions? [y/N] ");
+            std::io::stdout().flush()?;
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer)?;
+            if !matches!(answer.trim(), "y" | "Y" | "yes") {
+                println!("cancelled");
+                return Ok(());
+            }
+            let preapproved: Vec<String> = preview
+                .dangerous_permissions
+                .iter()
+                .map(|p| permission_name(*p).to_string())
+                .collect();
+            let report = client.bundles_install_url(source, &preapproved).await?;
+            print_report(&report);
+            return Ok(());
+        }
+        client.bundles_install_url(source, initial).await?
     } else if is_remote_spec(source) {
         client.bundles_install_url(source, initial).await?
     } else {
@@ -253,6 +326,30 @@ async fn finish_approval(
     }
     print_report(&report);
     Ok(())
+}
+
+fn print_preview(preview: &RemoteBundlePreview) {
+    println!(
+        "{} {} (protocol {}, {})",
+        preview.name, preview.version, preview.protocol, preview.digest
+    );
+    println!(
+        "  layers: {} total ({} bytes), {} to download ({} bytes)",
+        preview.layer_count,
+        preview.total_layer_bytes,
+        preview.missing_layer_count,
+        preview.missing_layer_bytes
+    );
+    if !preview.dangerous_permissions.is_empty() {
+        println!("  dangerous permissions:");
+        for permission in &preview.dangerous_permissions {
+            println!(
+                "    {:<10} {}",
+                permission_name(*permission),
+                describe_permission(*permission)
+            );
+        }
+    }
 }
 
 fn print_report(report: &BundleReport) {

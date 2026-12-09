@@ -1,5 +1,5 @@
 use ride_client::{BundleSyncState, Client, SyncedUiModule};
-use ride_kernel::bundle::{BundleReport, BundleView};
+use ride_kernel::bundle::{BundleReport, BundleView, RemoteBundlePreview};
 use serde_json::{Value, json};
 use tauri::State;
 use tauri::ipc::Channel;
@@ -81,6 +81,18 @@ pub async fn bundle_install_path(
     state
         .client()?
         .bundles_install(bytes, &approve)
+        .await
+        .map_err(Failure::from)
+}
+
+#[tauri::command]
+pub async fn bundle_inspect_remote(
+    state: State<'_, HostState>,
+    spec: String,
+) -> Result<RemoteBundlePreview, Failure> {
+    state
+        .client()?
+        .bundles_inspect_remote(&spec)
         .await
         .map_err(Failure::from)
 }

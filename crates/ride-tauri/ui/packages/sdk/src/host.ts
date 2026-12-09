@@ -17,6 +17,7 @@ import type {
   PickedFileMeta,
   PlatformName,
   PrefsSnapshot,
+  RemoteBundlePreview,
   RideModuleContext,
   RideModuleSdk,
   RideThemeSnapshot,
@@ -216,6 +217,8 @@ export const hostApi = {
     invoke<BundleReport>('bundle_install_bytes', { bytes: Array.from(bytes), approve }),
   bundleInstallPath: (path: string, approve: string[] = []) =>
     invoke<BundleReport>('bundle_install_path', { path, approve }),
+  bundleInspectRemote: (spec: string) =>
+    invoke<RemoteBundlePreview>('bundle_inspect_remote', { spec }),
   bundleInstallUrl: (spec: string, approve: string[] = []) =>
     invoke<BundleReport>('bundle_install_url', { spec, approve }),
   bundleUpgrade: (name: string, approve: string[] = []) =>
