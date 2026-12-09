@@ -357,3 +357,106 @@ async fn pure_router_keep_alive_modal_palette_topic_sync_and_split_layout() {
         .await;
     assert!(!host.router.split.as_ref().unwrap().focus_right);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hide_chrome_modal_esc_priority_clipboard_image_and_host_actions() {
+    let wasm_path = fixture_wasm_path();
+    let (_server, client, _home) = boot_isolated_daemon().await;
+    wait_until(Duration::from_secs(10), || client.connection_ready()).await;
+    let _ = client.sync_bundles().await;
+
+    let cache = TempDir::new().unwrap();
+    let clip = std::sync::Arc::new(ride_tui::MemoryClipboard::new(None));
+    clip.set_image(Some(vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+    let mut host = ride_tui::TuiAppHost::new(
+        client,
+        clip,
+        cache.path().to_path_buf(),
+        ride_tui::SandboxLimits::default(),
+    )
+    .unwrap();
+    host.sync_from_client();
+    host.enter_workspace();
+    let area = Rect::new(0, 0, 80, 20);
+
+    let mut module = synced_module(
+        "chrome-bundle",
+        "mod",
+        &wasm_path,
+        vec![
+            ("/full", "FullView", ModuleTuiPresentation::Page, true),
+            ("/norm", "NormalView", ModuleTuiPresentation::Page, false),
+            ("/modal", "Modal Box", ModuleTuiPresentation::Modal, false),
+        ],
+        vec![],
+        vec![],
+        vec!["ui.clipboard"],
+    );
+    module.tui.routes[0].hide_chrome = true;
+    host.sync_tui_modules(vec![module]);
+
+    // 1. hide_chrome: true hides top & bottom bars so row 0 has guest content!
+    let (full_view, _) = render_wide_text(&mut host, 80, 20).await;
+    assert!(
+        full_view.starts_with("ROUTE=/full"),
+        "expected guest content on row 0 without top bar:\n{full_view}"
+    );
+    assert!(
+        !full_view.contains("Ctrl+K 命令面板"),
+        "bottom bar must be hidden when hide_chrome is true:\n{full_view}"
+    );
+
+    // 2. clipboard_read_image works from WASM guest.
+    host.handle_input(HostInput::Key(char_key('C')), area).await;
+    let (after_clip, _) = render_wide_text(&mut host, 80, 20).await;
+    assert!(after_clip.contains("text=[img=8]"), "{after_clip}");
+
+    // 3. Modal Esc forwards to modal first: 'i' enables editing inside modal,
+    //    first Esc cancels editing (returns Ok(true) -> modal stays open!),
+    //    second Esc returns Ok(false) -> host closes modal!
+    host.handle_input(HostInput::Key(char_key('m')), area).await;
+    assert_eq!(host.router.modal_stack.len(), 1);
+    host.handle_input(HostInput::Key(char_key('i')), area).await;
+    let _ = render_wide_text(&mut host, 80, 20).await;
+    assert!(host.router.active_capturing_text_input());
+
+    host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
+        .await;
+    let _ = render_wide_text(&mut host, 80, 20).await;
+    assert_eq!(
+        host.router.modal_stack.len(),
+        1,
+        "modal consumed Esc to exit editing so host must keep modal open"
+    );
+    assert!(!host.router.active_capturing_text_input());
+
+    host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
+        .await;
+    assert!(
+        host.router.modal_stack.is_empty(),
+        "unhandled Esc (Ok(false)) must close modal"
+    );
+
+    // 4. Split mode re-enables chrome even when active page had hide_chrome: true.
+    let left_id = RouteId {
+        bundle: "chrome-bundle".to_string(),
+        module: "mod".to_string(),
+        path: "/full".to_string(),
+    };
+    let right_id = RouteId {
+        bundle: "chrome-bundle".to_string(),
+        module: "mod".to_string(),
+        path: "/norm".to_string(),
+    };
+    host.router.open_split(left_id, right_id, 50).unwrap();
+    let (split_view, _) = render_wide_text(&mut host, 80, 20).await;
+    assert!(split_view.contains("[分屏]"), "{split_view}");
+    host.router.close_split();
+
+    // 5. HostAction::OpenManager ('M') opens Layer 1 Daemon Manager; HostAction::Quit ('Q') requests quit.
+    host.handle_input(HostInput::Key(char_key('M')), area).await;
+    assert!(host.is_layer1_active());
+    host.enter_workspace();
+    let should_quit = host.handle_input(HostInput::Key(char_key('Q')), area).await;
+    assert!(should_quit, "HostAction::Quit must signal host exit");
+}

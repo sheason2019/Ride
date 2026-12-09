@@ -3,6 +3,7 @@
 
 pub mod editor;
 pub mod framed_list;
+pub mod glass_list;
 pub mod markdown;
 pub mod text;
 pub mod theme;

@@ -9,6 +9,7 @@ description = "Shared pure-Rust Ratatui widgets, markdown renderer, editor, and 
 [dependencies]
 pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = { version = "0.30", default-features = false, features = ["std", "layout-cache"] }
+ride-tui-sdk = { path = "../ride-tui-sdk" }
 unicode-width = "0.2"
 
 [lints]

@@ -18,11 +18,69 @@ const API_TYPES: [&str; 3] = [
 const DEFAULT_API_TYPE: &str = "openai_chat_complete";
 
 fn meta_json() -> Value {
+    let (workspace_dir, git_branch) = workspace_context();
     json!({
         "efforts": EFFORTS,
         "api_types": API_TYPES,
         "default_api_type": DEFAULT_API_TYPE,
+        "workspace_dir": workspace_dir,
+        "git_branch": git_branch,
     })
+}
+
+fn workspace_context() -> (Option<String>, Option<String>) {
+    let cwd = crate::ride::kernel::sys::env().cwd;
+    let trimmed = cwd.trim();
+    if trimmed.is_empty() || trimmed == "/bundle" {
+        return (None, None);
+    }
+    let dir = trimmed.to_string();
+    let branch = resolve_git_branch(std::path::Path::new(&dir), |p| {
+        crate::ride::kernel::sys::host_fs_path(p)
+    });
+    (Some(dir), branch)
+}
+
+fn parse_git_head(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let rest = trimmed.strip_prefix("ref:")?.trim();
+    let branch = rest.strip_prefix("refs/heads/")?.trim();
+    (!branch.is_empty()).then(|| branch.to_string())
+}
+
+fn resolve_git_branch(
+    start: &std::path::Path,
+    map_host: impl Fn(&str) -> String,
+) -> Option<String> {
+    let mut cur = Some(start);
+    while let Some(dir) = cur {
+        let dot_git = dir.join(".git");
+        let mapped_git = std::path::PathBuf::from(map_host(&dot_git.to_string_lossy()));
+        if mapped_git.is_dir() {
+            if let Ok(head) = std::fs::read_to_string(mapped_git.join("HEAD")) {
+                return parse_git_head(&head);
+            }
+            return None;
+        }
+        if mapped_git.is_file()
+            && let Ok(content) = std::fs::read_to_string(&mapped_git)
+            && let Some(gitdir_raw) = content.trim().strip_prefix("gitdir:")
+        {
+            let gitdir_raw = gitdir_raw.trim();
+            let gitdir_host = if std::path::Path::new(gitdir_raw).is_absolute() {
+                std::path::PathBuf::from(gitdir_raw)
+            } else {
+                dir.join(gitdir_raw)
+            };
+            let mapped_gitdir = std::path::PathBuf::from(map_host(&gitdir_host.to_string_lossy()));
+            if let Ok(head) = std::fs::read_to_string(mapped_gitdir.join("HEAD")) {
+                return parse_git_head(&head);
+            }
+            return None;
+        }
+        cur = dir.parent();
+    }
+    None
 }
 
 fn models_summary(models: &[ModelEntry]) -> String {
@@ -211,4 +269,64 @@ pub(crate) async fn handle_module_rpc(ctx: &Context) -> Result<(), String> {
     let bytes = serde_json::to_vec(&value).map_err(|err| err.to_string())?;
     ctx.set_value("response", bytes.as_slice());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("ride-ws-meta-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn parse_git_head_handles_branch_and_detached() {
+        assert_eq!(
+            parse_git_head("ref: refs/heads/main\n"),
+            Some("main".into())
+        );
+        assert_eq!(
+            parse_git_head("ref: refs/heads/feat/chat-tui\r\n"),
+            Some("feat/chat-tui".into())
+        );
+        assert_eq!(parse_git_head("0123456789abcdef\n"), None);
+        assert_eq!(parse_git_head(""), None);
+    }
+
+    #[test]
+    fn resolve_git_branch_walks_parents_and_worktree_gitdir() {
+        let root = temp_dir("branch");
+        let nested = root.join("crates/sub");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/dev-branch\n").unwrap();
+        assert_eq!(
+            resolve_git_branch(&nested, |p| p.to_string()),
+            Some("dev-branch".to_string())
+        );
+        let _ = std::fs::remove_dir_all(&root);
+
+        let wt_root = temp_dir("worktree");
+        let wt_git = wt_root.join(".real-git/worktrees/w1");
+        std::fs::create_dir_all(&wt_git).unwrap();
+        std::fs::write(wt_git.join("HEAD"), "ref: refs/heads/wt-branch\n").unwrap();
+        std::fs::write(
+            wt_root.join(".git"),
+            format!("gitdir: {}\n", wt_git.display()),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_git_branch(&wt_root, |p| p.to_string()),
+            Some("wt-branch".to_string())
+        );
+        let _ = std::fs::remove_dir_all(&wt_root);
+    }
 }

@@ -54,12 +54,10 @@ impl Router {
                         if let Some(route) =
                             self.resolve_route(&caller_bundle, &caller_module, &route_path)
                         {
-                            let rects = ShellRects::compute(Rect::new(
-                                0,
-                                0,
-                                content_size.width,
-                                content_size.height.saturating_add(2),
-                            ));
+                            let rects = ShellRects::compute_for(
+                                Rect::new(0, 0, content_size.width, content_size.height),
+                                false,
+                            );
                             let modal_size = Size {
                                 width: rects.modal_inner.width.max(1),
                                 height: rects.modal_inner.height.max(1),
@@ -87,6 +85,9 @@ impl Router {
                     RouterCommand::Toast { level, msg } => {
                         self.pending_toasts.push((level, msg));
                     }
+                    RouterCommand::HostAction(action) => {
+                        self.pending_host_actions.push(action);
+                    }
                     RouterCommand::TopicUpdated {
                         topic,
                         payload_json,
@@ -109,7 +110,8 @@ impl Router {
                             )
                             .is_ok();
                             if can_read {
-                                fanout.extend(send_event_to_slot(slot, ev.clone()).await);
+                                let (_, cmds) = send_event_to_slot(slot, ev.clone()).await;
+                                fanout.extend(cmds);
                             }
                         }
                         self.apply_commands(engine, services, fanout, content_size, depth + 1)
@@ -121,20 +123,23 @@ impl Router {
     }
 }
 
-pub(super) async fn send_event_to_slot(slot: &mut RouteSlot, ev: TuiEvent) -> Vec<RouterCommand> {
+pub(super) async fn send_event_to_slot(
+    slot: &mut RouteSlot,
+    ev: TuiEvent,
+) -> (bool, Vec<RouterCommand>) {
     let SlotState::Running { wasm, dirty, .. } = &mut slot.state else {
-        return Vec::new();
+        return (false, Vec::new());
     };
     match wasm.handle_event(ev).await {
         Ok((needs_render, cmds)) => {
             if needs_render {
                 *dirty = true;
             }
-            cmds
+            (needs_render, cmds)
         }
         Err(err) => {
             slot.state = SlotState::Faulted { message: err };
-            Vec::new()
+            (false, Vec::new())
         }
     }
 }
@@ -148,7 +153,8 @@ pub(super) async fn render_slot_for_rect(slot: &mut RouteSlot, rect: Rect) -> Ve
     let resized = slot.last_size != size;
     if resized {
         slot.last_size = size;
-        cmds.extend(send_event_to_slot(slot, TuiEvent::Resize(size)).await);
+        let (_, resize_cmds) = send_event_to_slot(slot, TuiEvent::Resize(size)).await;
+        cmds.extend(resize_cmds);
     }
 
     let SlotState::Running {

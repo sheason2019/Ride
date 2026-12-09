@@ -47,6 +47,14 @@ export interface SlashCommand {
   action: string;
 }
 
+export interface SlashAnswer {
+  line: string;
+  name: string;
+  args: string;
+  scope: string | null;
+  action: string;
+}
+
 export type ConversationMove =
   | { kind: 'whole' }
   | { kind: 'moved'; data: { listing: number; changed: number[] } }

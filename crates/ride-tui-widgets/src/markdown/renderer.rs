@@ -10,7 +10,7 @@ use super::wrap::{
     wrap_inline,
 };
 use crate::text::CONTENT_PAD;
-use crate::theme::{BG, MarkdownTheme};
+use crate::theme::MarkdownTheme;
 
 /// The room a code block leaves between its colour's inner edge and the code
 /// itself: the block is a surface, and text sitting on its very edge reads
@@ -79,7 +79,7 @@ impl Renderer {
 
     fn separator(&mut self) {
         if self.need_separator && !self.out.is_empty() {
-            self.out.push(blank_line(self.width));
+            self.out.push(blank_line(self.width, self.theme.bg));
         }
         self.need_separator = true;
     }
@@ -245,7 +245,7 @@ impl Renderer {
                 self.style.code = false;
             }
             Event::SoftBreak => {
-                self.inline.push(('\n', Style::default().bg(BG)));
+                self.inline.push(('\n', Style::default().bg(self.theme.bg)));
             }
             Event::HardBreak => {
                 self.flush_inline();
@@ -294,9 +294,9 @@ impl Renderer {
         };
 
         let prefix_style = if self.quote_depth > 0 {
-            Style::default().bg(BG).fg(self.theme.quote_fg)
+            Style::default().bg(self.theme.bg).fg(self.theme.quote_fg)
         } else {
-            Style::default().bg(BG).fg(self.theme.text_fg)
+            Style::default().bg(self.theme.bg).fg(self.theme.text_fg)
         };
 
         // The prefix joins the buffer; with none, the buffer itself is
@@ -317,8 +317,12 @@ impl Renderer {
                 if segment.is_empty() {
                     self.push_blank();
                 } else {
-                    self.out
-                        .push(preserved_line(segment, &self.pad, self.width));
+                    self.out.push(preserved_line(
+                        segment,
+                        &self.pad,
+                        self.width,
+                        self.theme.bg,
+                    ));
                 }
             }
         } else {
@@ -329,7 +333,7 @@ impl Renderer {
                 }
             }
             let hanging = prefix.width();
-            let lines = wrap_inline(&chars, self.inner_w, &self.pad, BG, hanging);
+            let lines = wrap_inline(&chars, self.inner_w, &self.pad, self.theme.bg, hanging);
             self.out.extend(lines);
         }
     }
@@ -345,6 +349,7 @@ impl Renderer {
         // as text pressed against the block's left edge.
         self.out.push(code_block_line(
             &self.block_pad,
+            self.theme.bg,
             INNER_PAD,
             "",
             self.width,
@@ -356,6 +361,7 @@ impl Renderer {
             for segment in wrap_code_line(raw, self.block_inner.saturating_sub(INNER_PAD)) {
                 self.out.push(code_block_line(
                     &self.block_pad,
+                    self.theme.bg,
                     INNER_PAD,
                     &segment,
                     self.width,
@@ -367,6 +373,7 @@ impl Renderer {
 
         self.out.push(code_block_line(
             &self.block_pad,
+            self.theme.bg,
             INNER_PAD,
             "",
             self.width,
@@ -426,12 +433,13 @@ impl Renderer {
 
         let bw = |w: usize| w + cell_pad;
 
-        let border_st = Style::default().bg(BG).fg(self.theme.border);
+        let outer_bg = self.theme.bg;
+        let border_st = Style::default().bg(outer_bg).fg(self.theme.border);
         let head_st = Style::default()
-            .bg(BG)
+            .bg(outer_bg)
             .fg(self.theme.text_fg)
             .add_modifier(Modifier::BOLD);
-        let cell_st = Style::default().bg(BG).fg(self.theme.text_fg);
+        let cell_st = Style::default().bg(outer_bg).fg(self.theme.text_fg);
 
         let mut top = format!("{}┌", self.block_pad);
         for (i, w) in col_w.iter().enumerate() {
@@ -439,7 +447,7 @@ impl Renderer {
             top.push(if i + 1 < n_cols { '┬' } else { '┐' });
         }
         self.out
-            .push(full_width_line(&top, self.width, border_st, BG));
+            .push(full_width_line(&top, self.width, border_st, outer_bg));
 
         let header = &tbl.rows[0];
         self.out.push(table_row_line(
@@ -459,7 +467,7 @@ impl Renderer {
                 sep.push(if i + 1 < n_cols { '┼' } else { '┤' });
             }
             self.out
-                .push(full_width_line(&sep, self.width, border_st, BG));
+                .push(full_width_line(&sep, self.width, border_st, outer_bg));
 
             self.out.push(table_row_line(
                 self.block_pad.as_str(),
@@ -478,24 +486,25 @@ impl Renderer {
             bot.push(if i + 1 < n_cols { '┴' } else { '┘' });
         }
         self.out
-            .push(full_width_line(&bot, self.width, border_st, BG));
+            .push(full_width_line(&bot, self.width, border_st, outer_bg));
     }
 
     fn push_rule(&mut self) {
         let bar: String = std::iter::repeat_n('─', self.block_inner).collect();
         let line = format!("{}{}", self.block_pad, bar);
-        let st = Style::default().bg(BG).fg(self.theme.border);
-        self.out.push(full_width_line(&line, self.width, st, BG));
+        let st = Style::default().bg(self.theme.bg).fg(self.theme.border);
+        self.out
+            .push(full_width_line(&line, self.width, st, self.theme.bg));
     }
 
     fn push_blank(&mut self) {
-        self.out.push(blank_line(self.width));
+        self.out.push(blank_line(self.width, self.theme.bg));
     }
 
     pub(super) fn finish(&mut self) {
         self.flush_inline();
         if self.out.is_empty() {
-            self.out.push(blank_line(self.width));
+            self.out.push(blank_line(self.width, self.theme.bg));
         }
     }
 }

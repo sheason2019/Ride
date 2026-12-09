@@ -12,7 +12,6 @@ use ride_tui_sdk::types::{Size, TuiEvent};
 
 use crate::runtime::{HostServices, SandboxLimits};
 use crate::screens::{DaemonAction, DaemonProbeStatus, SurfaceTheme};
-use crate::shell::ShellRects;
 use crate::terminal::{HostInput, PasteBurst, ShutdownSignal, TerminalSession, crossterm_inputs};
 
 use super::TuiAppHost;
@@ -393,6 +392,9 @@ pub async fn run_connect(
         let area = Rect::new(0, 0, w, h);
         host.drain_async(area).await;
         host.prepare_frame(area).await;
+        if host.quit_requested {
+            break;
+        }
         session.draw(|frame| host.draw(frame))?;
 
         let deadline = burst.next_deadline();
@@ -400,7 +402,7 @@ pub async fn run_connect(
             _ = shutdown.wait() => true,
             _ = tick.tick() => {
                 if !host.is_layer1_active() && host.router.has_modules() {
-                    let rects = ShellRects::compute(area);
+                    let rects = host.shell_rects(area);
                     let content_size = Size {
                         width: rects.content.width.max(1),
                         height: rects.content.height.max(1),
@@ -411,8 +413,10 @@ pub async fn run_connect(
                         TuiEvent::Tick(started.elapsed().as_millis() as u64),
                         content_size,
                     ).await;
+                    host.drain_host_actions()
+                } else {
+                    false
                 }
-                false
             }
             _ = async {
                 match deadline {

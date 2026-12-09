@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 
 #[cfg(target_arch = "wasm32")]
 mod imp {
-    use crate::types::LogLevel;
+    use crate::types::{HostAction, LogLevel};
     use crate::wit_guest::ride::tui_view::host_api as wit;
 
     impl From<LogLevel> for wit::LogLevel {
@@ -15,6 +15,15 @@ mod imp {
                 LogLevel::Info => Self::Info,
                 LogLevel::Warn => Self::Warn,
                 LogLevel::Error => Self::Error,
+            }
+        }
+    }
+
+    impl From<HostAction> for wit::HostAction {
+        fn from(value: HostAction) -> Self {
+            match value {
+                HostAction::OpenManager => Self::OpenManager,
+                HostAction::Quit => Self::Quit,
             }
         }
     }
@@ -103,11 +112,19 @@ mod imp {
     pub fn clipboard_read_text() -> Result<Option<String>, String> {
         wit::clipboard_read_text()
     }
+
+    pub fn clipboard_read_image() -> Result<Option<Vec<u8>>, String> {
+        wit::clipboard_read_image()
+    }
+
+    pub fn request_host_action(action: HostAction) -> Result<(), String> {
+        wit::request_host_action(action.into())
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
-    use crate::types::LogLevel;
+    use crate::types::{HostAction, LogLevel};
 
     fn unavailable() -> String {
         "host-api is only available inside a wasm32-wasip2 TUI guest".to_string()
@@ -191,12 +208,20 @@ mod imp {
     pub fn clipboard_read_text() -> Result<Option<String>, String> {
         Err(unavailable())
     }
+
+    pub fn clipboard_read_image() -> Result<Option<Vec<u8>>, String> {
+        Err(unavailable())
+    }
+
+    pub fn request_host_action(_action: HostAction) -> Result<(), String> {
+        Err(unavailable())
+    }
 }
 
 pub use imp::{
-    clipboard_read_text, clipboard_write, close_modal, ext_http, go_back, log, navigate,
-    open_modal, rpc_call, storage_get, storage_remove, storage_set, stream_close, stream_open,
-    toast, topic_get, topic_set,
+    clipboard_read_image, clipboard_read_text, clipboard_write, close_modal, ext_http, go_back,
+    log, navigate, open_modal, request_host_action, rpc_call, storage_get, storage_remove,
+    storage_set, stream_close, stream_open, toast, topic_get, topic_set,
 };
 
 pub fn rpc_call_json<Req: Serialize, Resp: DeserializeOwned>(

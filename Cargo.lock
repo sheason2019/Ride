@@ -4840,6 +4840,7 @@ dependencies = [
  "arboard",
  "crossterm",
  "futures",
+ "png",
  "ratatui",
  "ride-client",
  "ride-kernel",
@@ -4874,6 +4875,7 @@ version = "0.1.0"
 dependencies = [
  "pulldown-cmark",
  "ratatui",
+ "ride-tui-sdk",
  "unicode-width",
 ]
 

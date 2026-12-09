@@ -5,7 +5,7 @@ use ride_tui_sdk::ratatui::Frame;
 use ride_tui_sdk::ratatui::layout::Position;
 use ride_tui_sdk::ratatui::style::{Color, Style};
 use ride_tui_sdk::ratatui::widgets::Paragraph;
-use ride_tui_sdk::types::{KeyEvent, LogLevel, RouteMode, TuiEvent};
+use ride_tui_sdk::types::{HostAction, KeyEvent, LogLevel, RouteMode, TuiEvent};
 use ride_tui_sdk::{RenderContext, TuiView, export_tui_view};
 use unicode_width::UnicodeWidthStr;
 
@@ -134,6 +134,18 @@ impl TuiView for TestGuestView {
                     "q" if self.mode == "modal" => {
                         let _ = host_api::close_modal();
                     }
+                    "M" => {
+                        let _ = host_api::request_host_action(HostAction::OpenManager);
+                    }
+                    "Q" => {
+                        let _ = host_api::request_host_action(HostAction::Quit);
+                    }
+                    "C" => {
+                        let img = host_api::clipboard_read_image()
+                            .map(|o| o.map(|b| b.len()).unwrap_or(0))
+                            .unwrap_or(999_999);
+                        self.text = format!("img={img}");
+                    }
                     "b" => {
                         let _ = host_api::navigate("/page-b", Some(r#"{"via":"nav"}"#));
                     }
@@ -152,6 +164,7 @@ impl TuiView for TestGuestView {
                             self.oom_sink.push(vec![0x5Au8; 1024 * 1024]);
                         }
                     }
+                    "Esc" => return Ok(false),
                     _ => {}
                 }
                 Ok(true)

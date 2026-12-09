@@ -25,6 +25,9 @@ interface host-api {
     toast: func(level: log-level, msg: string);
     clipboard-write: func(text: string) -> result<_, string>;
     clipboard-read-text: func() -> result<option<string>, string>;
+    clipboard-read-image: func() -> result<option<list<u8>>, string>;
+    enum host-action { open-manager, quit }
+    request-host-action: func(action: host-action) -> result<_, string>;
 }
 
 interface types {
@@ -43,6 +46,16 @@ interface types {
         assistant-fg: u32,
         border: u32,
         surface-elevated: u32,
+        card-header-bg: u32,
+        row-focus-bg: u32,
+        input-bg: u32,
+        chip-bg: u32,
+        cta-bg: u32,
+        cta-fg: u32,
+        fg-secondary: u32,
+        code-bg: u32,
+        code-fg: u32,
+        is-light: bool,
     }
 
     record key-event {

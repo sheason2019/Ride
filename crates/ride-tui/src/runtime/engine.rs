@@ -306,6 +306,16 @@ fn to_wit_palette(theme: ThemePalette) -> wit_types::ThemePalette {
         assistant_fg: theme.assistant_fg,
         border: theme.border,
         surface_elevated: theme.surface_elevated,
+        card_header_bg: theme.card_header_bg,
+        row_focus_bg: theme.row_focus_bg,
+        input_bg: theme.input_bg,
+        chip_bg: theme.chip_bg,
+        cta_bg: theme.cta_bg,
+        cta_fg: theme.cta_fg,
+        fg_secondary: theme.fg_secondary,
+        code_bg: theme.code_bg,
+        code_fg: theme.code_fg,
+        is_light: theme.is_light,
     }
 }
 

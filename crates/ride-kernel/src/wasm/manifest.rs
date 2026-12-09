@@ -169,6 +169,8 @@ pub struct ModuleTuiRoute {
     pub order: i32,
     #[serde(default)]
     pub is_default: bool,
+    #[serde(default)]
+    pub hide_chrome: bool,
 }
 
 /// One command registered by a module's TUI manifest for the host palette.

@@ -37,6 +37,13 @@ pub enum RouteMode {
     SplitPane,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostAction {
+    OpenManager,
+    Quit,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemePalette {
     pub bg: u32,
@@ -50,22 +57,42 @@ pub struct ThemePalette {
     pub assistant_fg: u32,
     pub border: u32,
     pub surface_elevated: u32,
+    pub card_header_bg: u32,
+    pub row_focus_bg: u32,
+    pub input_bg: u32,
+    pub chip_bg: u32,
+    pub cta_bg: u32,
+    pub cta_fg: u32,
+    pub fg_secondary: u32,
+    pub code_bg: u32,
+    pub code_fg: u32,
+    pub is_light: bool,
 }
 
 impl Default for ThemePalette {
     fn default() -> Self {
         Self {
             bg: encode_color(Color::Reset),
-            fg: encode_color(Color::Rgb(254, 254, 254)),
-            muted: encode_color(Color::Rgb(120, 120, 128)),
-            accent: encode_color(Color::Rgb(0xf9, 0x73, 0x16)),
-            error: encode_color(Color::Rgb(200, 100, 100)),
-            warning: encode_color(Color::Rgb(0xf9, 0x73, 0x16)),
-            success: encode_color(Color::Rgb(120, 200, 120)),
-            user_fg: encode_color(Color::Rgb(0xf9, 0x73, 0x16)),
-            assistant_fg: encode_color(Color::Rgb(254, 254, 254)),
-            border: encode_color(Color::Rgb(70, 70, 78)),
-            surface_elevated: encode_color(Color::Rgb(18, 18, 18)),
+            fg: encode_color(Color::Rgb(232, 236, 244)),
+            muted: encode_color(Color::Rgb(144, 153, 170)),
+            accent: encode_color(Color::Rgb(218, 165, 96)),
+            error: encode_color(Color::Rgb(224, 114, 114)),
+            warning: encode_color(Color::Rgb(224, 176, 86)),
+            success: encode_color(Color::Rgb(106, 196, 144)),
+            user_fg: encode_color(Color::Rgb(218, 165, 96)),
+            assistant_fg: encode_color(Color::Rgb(232, 236, 244)),
+            border: encode_color(Color::Rgb(42, 48, 62)),
+            surface_elevated: encode_color(Color::Rgb(22, 25, 32)),
+            card_header_bg: encode_color(Color::Rgb(26, 31, 43)),
+            row_focus_bg: encode_color(Color::Rgb(59, 53, 49)),
+            input_bg: encode_color(Color::Rgb(18, 20, 26)),
+            chip_bg: encode_color(Color::Rgb(34, 40, 55)),
+            cta_bg: encode_color(Color::Rgb(196, 138, 68)),
+            cta_fg: encode_color(Color::Rgb(18, 20, 26)),
+            fg_secondary: encode_color(Color::Rgb(176, 184, 198)),
+            code_bg: encode_color(Color::Rgb(18, 20, 26)),
+            code_fg: encode_color(Color::Rgb(205, 212, 224)),
+            is_light: false,
         }
     }
 }

@@ -42,16 +42,19 @@ impl TuiAppHost {
                 area,
             );
         }
-        let rects = ShellRects::compute(area);
-        let pages = self.router.page_routes();
-        render_top_bar(
-            frame,
-            rects.top_bar,
-            &pages,
-            self.router.active_page.as_ref(),
-            self.router.split.is_some(),
-            &self.theme,
-        );
+        let show_chrome = self.router.show_chrome();
+        let rects = ShellRects::compute_for(area, show_chrome);
+        if show_chrome {
+            let pages = self.router.page_routes();
+            render_top_bar(
+                frame,
+                rects.top_bar,
+                &pages,
+                self.router.active_page.as_ref(),
+                self.router.split.is_some(),
+                &self.theme,
+            );
+        }
 
         let mut cursor_target: Option<(Rect, (u16, u16))> = None;
         if let Some(split) = &self.router.split {
@@ -82,16 +85,18 @@ impl TuiAppHost {
             }
         }
 
-        let active_uri = self.router.focused_route_id().map(RouteId::canonical_path);
-        render_bottom_bar(
-            frame,
-            rects.bottom_bar,
-            &self.client.current_connection_state(),
-            active_uri.as_deref(),
-            self.router.active_capturing_text_input(),
-            self.router.modal_stack.len(),
-            &self.theme,
-        );
+        if show_chrome {
+            let active_uri = self.router.focused_route_id().map(RouteId::canonical_path);
+            render_bottom_bar(
+                frame,
+                rects.bottom_bar,
+                &self.client.current_connection_state(),
+                active_uri.as_deref(),
+                self.router.active_capturing_text_input(),
+                self.router.modal_stack.len(),
+                &self.theme,
+            );
+        }
 
         if let Some(modal) = self.router.modal_stack.last() {
             apply_backdrop_scrim(frame.buffer_mut(), area, &self.theme);

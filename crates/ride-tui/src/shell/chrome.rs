@@ -24,12 +24,25 @@ pub struct ShellRects {
 
 impl ShellRects {
     pub fn compute(area: Rect) -> Self {
-        let [top_bar, content, bottom_bar] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Fill(1),
-            Constraint::Length(1),
-        ])
-        .areas(area);
+        Self::compute_for(area, true)
+    }
+
+    pub fn compute_for(area: Rect, show_chrome: bool) -> Self {
+        let (top_bar, content, bottom_bar) = if show_chrome {
+            let [top_bar, content, bottom_bar] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Fill(1),
+                Constraint::Length(1),
+            ])
+            .areas(area);
+            (top_bar, content, bottom_bar)
+        } else {
+            (
+                Rect::new(area.x, area.y, area.width, 0),
+                area,
+                Rect::new(area.x, area.bottom(), area.width, 0),
+            )
+        };
 
         let modal_w = ((content.width as u32 * 80) / 100)
             .clamp(12, 100)
@@ -89,7 +102,7 @@ pub fn render_top_bar(
     for (idx, route) in pages.iter().enumerate() {
         let is_active = active == Some(&route.id);
         let style = if is_active {
-            Style::new().fg(theme.cta_fg).bg(theme.cta_bg).bold()
+            Style::new().fg(theme.accent).bg(theme.row_focus_bg).bold()
         } else {
             Style::new().fg(theme.fg_muted).bg(bar_bg)
         };
@@ -154,22 +167,25 @@ pub fn render_bottom_bar(
     } else {
         String::new()
     };
-    let left = format!(" {dot}{modal_badge}{input_badge} {uri}");
+    let tail = format!("{modal_badge}{input_badge} {uri}");
     let right = " Ctrl+K 命令面板 · Ctrl+Tab 切换 · Ctrl+D Daemon · Ctrl+C 退出 ";
     let right_w = right.width();
-    let spans = if w > right_w + 4 {
-        let left_part = clip_display_width(&left, w - right_w - 1);
-        let gap = w.saturating_sub(left_part.width() + right_w);
+    let dot_span = Span::styled(format!(" {dot}"), Style::new().fg(dot_color).bg(bar_bg));
+    let spans = if w > right_w + 6 {
+        let tail_part = clip_display_width(&tail, (w - right_w).saturating_sub(3));
+        let gap = w.saturating_sub(2 + tail_part.width() + right_w);
         vec![
-            Span::styled(left_part, Style::new().fg(dot_color).bg(bar_bg)),
+            dot_span,
+            Span::styled(tail_part, Style::new().fg(theme.fg_secondary).bg(bar_bg)),
             Span::styled(" ".repeat(gap), Style::new().bg(bar_bg)),
             Span::styled(right, Style::new().fg(theme.fg_muted).bg(bar_bg)),
         ]
     } else {
-        let left_part = clip_display_width(&left, w);
-        let gap = w.saturating_sub(left_part.width());
+        let tail_part = clip_display_width(&tail, w.saturating_sub(2));
+        let gap = w.saturating_sub(2 + tail_part.width());
         vec![
-            Span::styled(left_part, Style::new().fg(dot_color).bg(bar_bg)),
+            dot_span,
+            Span::styled(tail_part, Style::new().fg(theme.fg_secondary).bg(bar_bg)),
             Span::styled(" ".repeat(gap), Style::new().bg(bar_bg)),
         ]
     };
@@ -268,5 +284,19 @@ mod tests {
             })
             .unwrap();
         assert!(completed.buffer[(24, 0)].symbol().width() <= 1);
+    }
+
+    #[test]
+    fn shell_rects_hides_chrome_when_requested() {
+        let area = Rect::new(0, 0, 80, 24);
+        let with_chrome = ShellRects::compute_for(area, true);
+        assert_eq!(with_chrome.top_bar.height, 1);
+        assert_eq!(with_chrome.bottom_bar.height, 1);
+        assert_eq!(with_chrome.content, Rect::new(0, 1, 80, 22));
+
+        let no_chrome = ShellRects::compute_for(area, false);
+        assert_eq!(no_chrome.top_bar.height, 0);
+        assert_eq!(no_chrome.bottom_bar.height, 0);
+        assert_eq!(no_chrome.content, area);
     }
 }

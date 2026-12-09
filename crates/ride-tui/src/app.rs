@@ -16,7 +16,7 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use ratatui::layout::Rect;
 use ride_client::{BundleSyncState, Client, ConnectionState, SyncedTuiModule};
 use ride_kernel::bundle::BundleView;
-use ride_tui_sdk::types::{Size, TuiEvent};
+use ride_tui_sdk::types::{HostAction, Size, TuiEvent};
 use tokio::sync::{mpsc, watch};
 
 use crate::platform::ClipboardProvider;
@@ -40,6 +40,7 @@ pub struct TuiAppHost {
     pub toast: ToastState,
     pub theme: SurfaceTheme,
     pub daemon_page_open: bool,
+    pub(crate) quit_requested: bool,
     pub(crate) active_is_local: bool,
     pub(crate) paths: ride_kernel::RidePaths,
     pub(crate) stream_tx: mpsc::UnboundedSender<StreamWake>,
@@ -89,6 +90,7 @@ impl TuiAppHost {
             toast: ToastState::default(),
             theme,
             daemon_page_open: true,
+            quit_requested: false,
             active_is_local,
             paths,
             stream_tx,
@@ -179,22 +181,38 @@ impl TuiAppHost {
         }
     }
 
+    pub fn shell_rects(&self, area: Rect) -> ShellRects {
+        ShellRects::compute_for(area, self.router.show_chrome())
+    }
+
+    pub(crate) fn drain_host_actions(&mut self) -> bool {
+        let actions = std::mem::take(&mut self.router.pending_host_actions);
+        for action in actions {
+            match action {
+                HostAction::OpenManager => self.open_daemon_screen(),
+                HostAction::Quit => self.quit_requested = true,
+            }
+        }
+        self.quit_requested
+    }
+
     pub async fn prepare_frame(&mut self, area: Rect) {
         self.sync_from_client();
         self.toast.prune(Instant::now());
         if !self.is_layer1_active() && self.router.has_modules() {
-            let rects = ShellRects::compute(area);
+            let rects = self.shell_rects(area);
             self.router
                 .prepare_frame(&self.engine, &self.services, rects)
                 .await;
             for (level, msg) in self.router.pending_toasts.drain(..) {
                 self.toast.push(level, msg, Instant::now());
             }
+            let _ = self.drain_host_actions();
         }
     }
 
     pub async fn drain_async(&mut self, area: Rect) {
-        let rects = ShellRects::compute(area);
+        let rects = self.shell_rects(area);
         let content_size = Size {
             width: rects.content.width.max(1),
             height: rects.content.height.max(1),
@@ -214,18 +232,19 @@ impl TuiAppHost {
         while let Some(Some(job)) = futures::FutureExt::now_or_never(self.jobs.next()) {
             self.handle_job_result(job);
         }
+        let _ = self.drain_host_actions();
     }
 
     pub async fn handle_input(&mut self, input: HostInput, area: Rect) -> bool {
-        let rects = ShellRects::compute(area);
+        let rects = self.shell_rects(area);
         let content_size = Size {
             width: rects.content.width.max(1),
             height: rects.content.height.max(1),
         };
-        match input {
+        let quit = match input {
             HostInput::Resize(w, h) => {
                 if !self.is_layer1_active() && self.router.has_modules() {
-                    let r = ShellRects::compute(Rect::new(0, 0, w, h));
+                    let r = self.shell_rects(Rect::new(0, 0, w, h));
                     let sz = Size {
                         width: r.content.width.max(1),
                         height: r.content.height.max(1),
@@ -269,7 +288,8 @@ impl TuiAppHost {
                 false
             }
             HostInput::Key(key) => self.handle_key(key, rects, content_size).await,
-        }
+        };
+        self.drain_host_actions() || quit
     }
 
     pub(crate) fn open_daemon_screen(&mut self) {

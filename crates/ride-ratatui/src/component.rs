@@ -38,6 +38,7 @@ impl TuiTone {
         match self {
             Self::Thinking => MD_THINKING,
             Self::Accent | Self::AccentDim => MarkdownTheme {
+                bg: BG,
                 text_fg: TEXT_FG,
                 heading_fg: RIDE_ORANGE,
                 inline_code_fg: RIDE_ORANGE_DIM,

@@ -328,7 +328,8 @@
             "placement": "sidebar",
             "presentation": "page",
             "order": 10,
-            "is_default": true
+            "is_default": true,
+            "hide_chrome": true
           }
         ],
         "commands": [
@@ -397,7 +398,8 @@
             "label": "工作区",
             "placement": "sidebar",
             "presentation": "page",
-            "order": 20
+            "order": 20,
+            "hide_chrome": true
           }
         ],
         "commands": [

@@ -3,8 +3,6 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
-use crate::theme::BG;
-
 pub(super) struct TableBuild {
     pub(super) alignments: Vec<Alignment>,
     pub(super) rows: Vec<Vec<String>>,
@@ -32,7 +30,10 @@ pub(super) fn table_row_line(
     border_st: Style,
     width: usize,
 ) -> Line<'static> {
-    let bg = Style::default().bg(BG);
+    let bg = border_st
+        .bg
+        .map(|c| Style::default().bg(c))
+        .unwrap_or_default();
     let mut spans: Vec<Span<'static>> = vec![Span::styled(pad.to_string(), bg)];
     spans.push(Span::styled("│", border_st));
     for (i, cell) in cells.iter().enumerate() {

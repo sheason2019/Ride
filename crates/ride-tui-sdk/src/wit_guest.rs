@@ -50,6 +50,16 @@ impl From<wit_types::ThemePalette> for ThemePalette {
             assistant_fg: value.assistant_fg,
             border: value.border,
             surface_elevated: value.surface_elevated,
+            card_header_bg: value.card_header_bg,
+            row_focus_bg: value.row_focus_bg,
+            input_bg: value.input_bg,
+            chip_bg: value.chip_bg,
+            cta_bg: value.cta_bg,
+            cta_fg: value.cta_fg,
+            fg_secondary: value.fg_secondary,
+            code_bg: value.code_bg,
+            code_fg: value.code_fg,
+            is_light: value.is_light,
         }
     }
 }

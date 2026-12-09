@@ -2,13 +2,8 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
-use crate::theme::BG;
-
-pub(super) fn blank_line(width: usize) -> Line<'static> {
-    Line::from(Span::styled(
-        " ".repeat(width.max(1)),
-        Style::default().bg(BG),
-    ))
+pub(super) fn blank_line(width: usize, bg: Color) -> Line<'static> {
+    crate::text::blank_line_bg(width, bg)
 }
 
 pub(super) fn full_width_line(
@@ -33,6 +28,7 @@ pub(super) fn full_width_line(
 /// own padding and text, and its colour on to the right edge.
 pub(super) fn code_block_line(
     gutter: &str,
+    outer_bg: Color,
     inner_pad: usize,
     content: &str,
     width: usize,
@@ -41,7 +37,10 @@ pub(super) fn code_block_line(
 ) -> Line<'static> {
     let mut spans = Vec::new();
     if !gutter.is_empty() {
-        spans.push(Span::styled(gutter.to_string(), Style::default().bg(BG)));
+        spans.push(Span::styled(
+            gutter.to_string(),
+            Style::default().bg(outer_bg),
+        ));
     }
     let used = gutter.width() + inner_pad + content.width();
     spans.push(Span::styled(
@@ -109,8 +108,13 @@ pub(super) fn wrap_code_line(s: &str, max_w: usize) -> Vec<String> {
     out
 }
 
-pub(super) fn preserved_line(chars: &[(char, Style)], pad: &str, width: usize) -> Line<'static> {
-    let bg_st = Style::default().bg(BG);
+pub(super) fn preserved_line(
+    chars: &[(char, Style)],
+    pad: &str,
+    width: usize,
+    bg: Color,
+) -> Line<'static> {
+    let bg_st = Style::default().bg(bg);
     let mut spans: Vec<Span<'static>> = vec![Span::styled(pad.to_string(), bg_st)];
     let mut used = pad.width();
     for (ch, st) in chars {
@@ -213,7 +217,7 @@ pub(super) fn wrap_inline(
         out.push(styled_line(&current, pad, full_w, bg));
     }
     if out.is_empty() {
-        out.push(blank_line(full_w));
+        out.push(blank_line(full_w, bg));
     }
     out
 }

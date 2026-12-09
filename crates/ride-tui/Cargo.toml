@@ -10,6 +10,7 @@ description = "Pure Rust two-tier thin router TUI host shell powered by Ratatui 
 arboard = "3"
 crossterm = { version = "0.29", features = ["event-stream"] }
 futures = "0.3"
+png = "0.18"
 ratatui = "0.30"
 ride-client = { path = "../ride-client" }
 ride-kernel = { path = "../ride-kernel" }

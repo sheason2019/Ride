@@ -444,10 +444,7 @@ async fn run_session_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value,
             run_slash(agent_id, line).await.map_err(err_str)?;
             Ok(json!({ "ok": true }))
         }
-        ClientRpc::ResolveSlash { line, selected } => {
-            let answer = resolve_slash(&line, selected);
-            Ok(json!(answer.map(|a| a.line)))
-        }
+        ClientRpc::ResolveSlash { line, selected } => Ok(resolve_slash_json(&line, selected)),
         _ => unreachable!(),
     }
 }
@@ -935,4 +932,32 @@ pub(crate) async fn handle_stream(ctx: &Context) -> Result<(), String> {
     }
     ctx.set_value("response", br#"{"ok":true}"#.as_slice());
     Ok(())
+}
+
+fn resolve_slash_json(line: &str, selected: u32) -> Value {
+    json!(resolve_slash(line, selected))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_slash_json_returns_full_slash_answer_payload() {
+        let val = resolve_slash_json("/models gpt-5", 0);
+        assert_eq!(val["line"], "/models gpt-5");
+        assert_eq!(val["name"], "models");
+        assert_eq!(val["args"], "gpt-5");
+        assert!(val["scope"].is_string());
+        assert!(val["action"].is_string());
+
+        let local = resolve_slash_json("/he", 0);
+        assert_eq!(local["line"], "/help");
+        assert_eq!(local["name"], "help");
+        assert_eq!(local["args"], "");
+        assert_eq!(local["scope"], "Local");
+        assert_eq!(local["action"], "Help");
+
+        assert!(resolve_slash_json("plain text", 0).is_null());
+    }
 }

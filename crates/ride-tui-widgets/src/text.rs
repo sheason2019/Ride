@@ -159,12 +159,17 @@ pub fn format_elapsed(ms: i64) -> String {
     }
 }
 
-/// A blank line painted in the chat's background.
-pub fn blank_line(width: usize) -> Line<'static> {
+/// A blank line painted in `bg`.
+pub fn blank_line_bg(width: usize, bg: Color) -> Line<'static> {
     Line::from(Span::styled(
         " ".repeat(width.max(1)),
-        Style::default().bg(crate::theme::BG),
+        Style::default().bg(bg),
     ))
+}
+
+/// A blank line painted in the chat's default background.
+pub fn blank_line(width: usize) -> Line<'static> {
+    blank_line_bg(width, crate::theme::BG)
 }
 
 /// The width of the lead every body line carries past the block's edge:

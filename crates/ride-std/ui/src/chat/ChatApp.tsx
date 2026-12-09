@@ -26,6 +26,7 @@ import {
   type LiveState,
   type ModelView,
   type PromptView,
+  type SlashAnswer,
   type SlashCommand,
 } from '../shared/types';
 import { ChatRow, promptRowMatchesQuery } from './ChatRow';
@@ -761,9 +762,14 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
               await rpc({ op: 'run_slash', agent_id: selectedAgentId, line });
             }
           }}
-          onResolveSlash={(line, selected) =>
-            rpc<string | null>({ op: 'resolve_slash', line, selected })
-          }
+          onResolveSlash={async (line, selected) => {
+            const ans = await rpc<SlashAnswer | null>({
+              op: 'resolve_slash',
+              line,
+              selected,
+            });
+            return ans?.line ?? null;
+          }}
           busy={liveState.busy}
           models={models}
           selectedModel={effectiveModel}

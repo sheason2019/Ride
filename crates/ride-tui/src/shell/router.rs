@@ -33,6 +33,7 @@ pub struct RegisteredRoute {
     pub presentation: ModuleTuiPresentation,
     pub order: i32,
     pub is_default: bool,
+    pub hide_chrome: bool,
     pub module: SyncedTuiModule,
     pub wasm_path: PathBuf,
     pub wasm_sha256: Option<String>,
@@ -109,11 +110,23 @@ pub struct Router {
     pub history: Vec<RouteId>,
     pub theme: ThemePalette,
     pub pending_toasts: Vec<(ride_tui_sdk::types::LogLevel, String)>,
+    pub pending_host_actions: Vec<ride_tui_sdk::types::HostAction>,
 }
 
 impl Router {
     pub fn has_modules(&self) -> bool {
         !self.routes.is_empty()
+    }
+
+    pub fn show_chrome(&self) -> bool {
+        if self.split.is_some() {
+            return true;
+        }
+        !self
+            .active_page
+            .as_ref()
+            .and_then(|id| self.find_route(id))
+            .is_some_and(|r| r.hide_chrome)
     }
 
     pub fn page_routes(&self) -> Vec<&RegisteredRoute> {
@@ -378,6 +391,7 @@ fn build_registered_route(
         presentation: r.presentation,
         order: r.order,
         is_default: r.is_default,
+        hide_chrome: r.hide_chrome,
         module: m.clone(),
         wasm_path: wasm_path.to_path_buf(),
         wasm_sha256: m.tui_sha256.clone(),

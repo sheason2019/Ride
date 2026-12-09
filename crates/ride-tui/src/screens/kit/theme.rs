@@ -216,6 +216,16 @@ impl SurfaceTheme {
             assistant_fg: encode_color(self.fg_primary),
             border: encode_color(self.chip_bg),
             surface_elevated: encode_color(self.card_bg),
+            card_header_bg: encode_color(self.card_header_bg),
+            row_focus_bg: encode_color(self.row_focus_bg),
+            input_bg: encode_color(self.input_bg),
+            chip_bg: encode_color(self.chip_bg),
+            cta_bg: encode_color(self.cta_bg),
+            cta_fg: encode_color(self.cta_fg),
+            fg_secondary: encode_color(self.fg_secondary),
+            code_bg: encode_color(self.input_bg),
+            code_fg: encode_color(self.fg_secondary),
+            is_light: self.brightness == ThemeBrightness::Light,
         }
     }
 }

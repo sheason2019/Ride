@@ -4,13 +4,12 @@
 //! every frame; and a finished text is rendered whole by the caller, exactly
 //! the lines a single pass makes.
 
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use ratatui::text::Line;
 
 use super::render_lines_at;
-use crate::text::{blank_line, lead_span};
+use crate::text::{blank_line_bg, lead_span};
 use crate::theme::MarkdownTheme;
-use crate::theme::{BG, TEXT_FG};
 
 /// The wrap one streaming answer keeps across frames: what has settled, and
 /// the lines it rendered to.
@@ -19,6 +18,7 @@ pub struct StreamMarkdownCache {
     width: usize,
     indent: usize,
     lead: bool,
+    theme: Option<MarkdownTheme>,
     /// Byte length of the settled prefix: it ends on a top-level blank line,
     /// never inside an unclosed fence or a table.
     stable_bytes: usize,
@@ -46,12 +46,14 @@ impl StreamMarkdownCache {
         if self.width != width
             || self.indent != indent
             || self.lead != lead
+            || self.theme != Some(theme)
             || !text.starts_with(&self.stable_prefix)
         {
             *self = Self {
                 width,
                 indent,
                 lead,
+                theme: Some(theme),
                 ..Self::default()
             };
         }
@@ -63,9 +65,9 @@ impl StreamMarkdownCache {
                 let mut fresh = render_lines_at(settled, width, theme, indent);
                 fresh.retain(|line| !line.spans.is_empty());
                 if self.stable_lines.is_empty() {
-                    open_with_lead(&mut fresh, lead, indent);
+                    open_with_lead(&mut fresh, lead, indent, theme.text_fg, theme.bg);
                 } else if !fresh.is_empty() {
-                    fresh.insert(0, blank_line(width));
+                    fresh.insert(0, blank_line_bg(width, theme.bg));
                 }
                 self.stable_lines.extend(fresh);
                 self.stable_bytes += split;
@@ -79,10 +81,10 @@ impl StreamMarkdownCache {
             let mut tail = render_lines_at(&text[self.stable_bytes..], width, theme, indent);
             tail.retain(|line| !line.spans.is_empty());
             if !self.stable_lines.is_empty() && !tail.is_empty() {
-                out.push(blank_line(width));
+                out.push(blank_line_bg(width, theme.bg));
             }
             if self.stable_lines.is_empty() {
-                open_with_lead(&mut tail, lead, indent);
+                open_with_lead(&mut tail, lead, indent, theme.text_fg, theme.bg);
             }
             out.extend(tail);
         }
@@ -100,9 +102,15 @@ impl StreamMarkdownCache {
     }
 }
 
-/// The reply's first line opens on the hollow circle, the mark of an answer:
+/// The reply's first line opens on the filled circle, the mark of an answer:
 /// the same pad the block's own edge had becomes the mark's column.
-fn open_with_lead(lines: &mut [Line<'static>], lead: bool, indent: usize) {
+fn open_with_lead(
+    lines: &mut [Line<'static>],
+    lead: bool,
+    indent: usize,
+    lead_fg: Color,
+    lead_bg: Color,
+) {
     if !lead {
         return;
     }
@@ -111,7 +119,7 @@ fn open_with_lead(lines: &mut [Line<'static>], lead: bool, indent: usize) {
         && span.content.trim().is_empty()
         && span.content.len() == indent
     {
-        *span = lead_span(Some(("●", Style::new().fg(TEXT_FG))), BG);
+        *span = lead_span(Some(("●", Style::new().fg(lead_fg))), lead_bg);
     }
 }
 

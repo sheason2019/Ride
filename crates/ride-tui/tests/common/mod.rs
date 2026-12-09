@@ -180,6 +180,7 @@ pub fn synced_module(
                     presentation: pres,
                     order: i as i32,
                     is_default,
+                    hide_chrome: false,
                 })
                 .collect(),
             commands: commands

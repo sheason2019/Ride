@@ -64,7 +64,7 @@ impl Router {
             size,
             theme,
         };
-        let cmds = send_event_to_slot(&mut slot, mount_ev).await;
+        let (_, cmds) = send_event_to_slot(&mut slot, mount_ev).await;
         (slot, cmds)
     }
 
@@ -88,7 +88,7 @@ impl Router {
             && prev != target
         {
             if let Some(prev_slot) = self.keep_alive.get_mut(&prev) {
-                let cmds = send_event_to_slot(prev_slot, TuiEvent::Deactivate).await;
+                let (_, cmds) = send_event_to_slot(prev_slot, TuiEvent::Deactivate).await;
                 self.apply_commands(engine, services, cmds, content_size, 0)
                     .await;
             }
@@ -102,7 +102,9 @@ impl Router {
             if let SlotState::Running { dirty, .. } = &mut existing.state {
                 *dirty = true;
             }
-            send_event_to_slot(existing, TuiEvent::Activate(params_json)).await
+            send_event_to_slot(existing, TuiEvent::Activate(params_json))
+                .await
+                .1
         } else {
             let (slot, cmds) = Self::mount_slot(
                 engine,
@@ -171,7 +173,7 @@ impl Router {
                 if let Some(curr_id) = current
                     && let Some(curr_slot) = self.keep_alive.get_mut(&curr_id)
                 {
-                    let cmds = send_event_to_slot(curr_slot, TuiEvent::Deactivate).await;
+                    let (_, cmds) = send_event_to_slot(curr_slot, TuiEvent::Deactivate).await;
                     self.apply_commands(engine, services, cmds, content_size, 0)
                         .await;
                 }
@@ -180,7 +182,7 @@ impl Router {
                     if let SlotState::Running { dirty, .. } = &mut prev_slot.state {
                         *dirty = true;
                     }
-                    let cmds = send_event_to_slot(prev_slot, TuiEvent::Activate(None)).await;
+                    let (_, cmds) = send_event_to_slot(prev_slot, TuiEvent::Activate(None)).await;
                     self.apply_commands(engine, services, cmds, content_size, 0)
                         .await;
                 }
@@ -322,20 +324,21 @@ impl Router {
         services: &Arc<HostServices>,
         ev: TuiEvent,
         content_size: Size,
-    ) {
-        let cmds = if let Some(top) = self.modal_stack.last_mut() {
+    ) -> bool {
+        let (handled, cmds) = if let Some(top) = self.modal_stack.last_mut() {
             send_event_to_slot(top, ev).await
         } else if let Some(target) = self.focused_route_id().cloned() {
             if let Some(slot) = self.keep_alive.get_mut(&target) {
                 send_event_to_slot(slot, ev).await
             } else {
-                Vec::new()
+                (false, Vec::new())
             }
         } else {
-            Vec::new()
+            (false, Vec::new())
         };
         self.apply_commands(engine, services, cmds, content_size, 0)
             .await;
+        handled
     }
 
     pub async fn deliver_stream_event(
@@ -362,7 +365,7 @@ impl Router {
                 SlotState::Running { wasm, .. } if wasm.instance_id == instance_id
             );
             if matches {
-                cmds = send_event_to_slot(slot, ev).await;
+                cmds = send_event_to_slot(slot, ev).await.1;
                 break;
             }
         }

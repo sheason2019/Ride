@@ -77,7 +77,7 @@ impl InlineStyle {
         if self.strike {
             m |= Modifier::CROSSED_OUT;
         }
-        let mut s = Style::default().bg(BG).fg(fg);
+        let mut s = Style::default().bg(theme.bg).fg(fg);
         if self.link {
             s = s.add_modifier(Modifier::UNDERLINED);
         }
@@ -389,5 +389,22 @@ mod tests {
             "one column of the block's own padding before the code: {:?}",
             painted.content
         );
+    }
+
+    #[test]
+    fn dynamic_light_widget_theme_paints_prose_and_blanks_with_theme_bg() {
+        let light = WidgetTheme::LIGHT_DEFAULT;
+        let light_bg = ratatui::style::Color::Rgb(245, 247, 250);
+        let mut themed = light;
+        themed.bg = light_bg;
+        let md = themed.markdown_normal();
+
+        let lines = render_lines_at("Hello **world**.\n\nSecond.", 30, md, CONTENT_PAD);
+        assert!(lines.len() >= 3);
+        for line in &lines {
+            for span in &line.spans {
+                assert_eq!(span.style.bg, Some(light_bg), "span={span:?}");
+            }
+        }
     }
 }

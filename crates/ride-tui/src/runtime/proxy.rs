@@ -13,7 +13,7 @@ use ride_client::{
     Client, MODULE_RPC_CHANNEL, ModuleAddress, ScopedHttpRequest, SyncedTuiModule,
     authorize_module_call_with_tui, capability_matches,
 };
-use ride_tui_sdk::types::LogLevel;
+use ride_tui_sdk::types::{HostAction, LogLevel};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
@@ -34,7 +34,9 @@ pub mod bindings {
     });
 }
 
-use bindings::ride::tui_view::host_api::{self, LogLevel as WitLogLevel};
+use bindings::ride::tui_view::host_api::{
+    self, HostAction as WitHostAction, LogLevel as WitLogLevel,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouterCommand {
@@ -60,6 +62,7 @@ pub enum RouterCommand {
         topic: String,
         payload_json: String,
     },
+    HostAction(HostAction),
 }
 
 #[derive(Debug, Clone)]
@@ -500,5 +503,20 @@ impl host_api::Host for GuestHostState {
     async fn clipboard_read_text(&mut self) -> Result<Option<String>, String> {
         check_clipboard_cap(&self.capabilities, false)?;
         self.services.clipboard.read_text()
+    }
+
+    async fn clipboard_read_image(&mut self) -> Result<Option<Vec<u8>>, String> {
+        check_clipboard_cap(&self.capabilities, false)?;
+        self.services.clipboard.read_image()
+    }
+
+    async fn request_host_action(&mut self, action: WitHostAction) -> Result<(), String> {
+        let mapped = match action {
+            WitHostAction::OpenManager => HostAction::OpenManager,
+            WitHostAction::Quit => HostAction::Quit,
+        };
+        self.pending_commands
+            .push(RouterCommand::HostAction(mapped));
+        Ok(())
     }
 }

@@ -193,7 +193,23 @@ impl TuiAppHost {
                         .handle_key(raw_key, self.client.connection_ready());
                     return self.apply_daemon_action(act);
                 }
-                if self.router.close_modal() {
+                if !self.router.modal_stack.is_empty() {
+                    let depth_before = self.router.modal_stack.len();
+                    let handled = if let Some(sdk_key) = to_sdk_key(&raw_key) {
+                        self.router
+                            .dispatch_focused_event(
+                                &self.engine,
+                                &self.services,
+                                TuiEvent::Key(sdk_key),
+                                content_size,
+                            )
+                            .await
+                    } else {
+                        false
+                    };
+                    if !handled && self.router.modal_stack.len() == depth_before {
+                        self.router.close_modal();
+                    }
                     return false;
                 }
                 if !self.router.has_modules() {
