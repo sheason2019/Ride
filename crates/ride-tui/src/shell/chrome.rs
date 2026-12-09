@@ -2,15 +2,14 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ride_client::ConnectionState;
 use ride_tui_widgets::text::clip_display_width;
-use ride_tui_widgets::theme::{
-    BG, BORDER_FG, CODE_BLOCK_BG, CODE_FG, ERROR_FG, MUTED_FG, RIDE_ORANGE, TEXT_FG, TOOL_WARN_FG,
-};
 use unicode_width::UnicodeWidthStr;
+
+use crate::screens::kit::SurfaceTheme;
 
 use super::router::{RegisteredRoute, RouteId};
 
@@ -41,10 +40,11 @@ impl ShellRects {
         let mx = content.x + content.width.saturating_sub(modal_w) / 2;
         let my = content.y + content.height.saturating_sub(modal_h) / 2;
         let modal_outer = Rect::new(mx, my, modal_w, modal_h);
+        let h_pad = if modal_w >= 30 { 2 } else { 1 };
         let modal_inner = Rect::new(
-            modal_outer.x.saturating_add(1),
+            modal_outer.x.saturating_add(h_pad),
             modal_outer.y.saturating_add(1),
-            modal_outer.width.saturating_sub(2).max(1),
+            modal_outer.width.saturating_sub(2 * h_pad).max(1),
             modal_outer.height.saturating_sub(2).max(1),
         );
 
@@ -75,21 +75,23 @@ pub fn render_top_bar(
     pages: &[&RegisteredRoute],
     active: Option<&RouteId>,
     split_active: bool,
+    theme: &SurfaceTheme,
 ) {
     if area.height == 0 {
         return;
     }
+    let bar_bg = theme.card_header_bg;
     let w = area.width as usize;
     let mut spans = vec![Span::styled(
         " Ride ",
-        Style::new().fg(RIDE_ORANGE).bg(CODE_BLOCK_BG).bold(),
+        Style::new().fg(theme.accent).bg(bar_bg).bold(),
     )];
     for (idx, route) in pages.iter().enumerate() {
         let is_active = active == Some(&route.id);
         let style = if is_active {
-            Style::new().fg(TEXT_FG).bg(RIDE_ORANGE).bold()
+            Style::new().fg(theme.cta_fg).bg(theme.cta_bg).bold()
         } else {
-            Style::new().fg(MUTED_FG).bg(CODE_BLOCK_BG)
+            Style::new().fg(theme.fg_muted).bg(bar_bg)
         };
         spans.push(Span::styled(
             format!(" [{}] {} ", idx + 1, route.label),
@@ -99,7 +101,7 @@ pub fn render_top_bar(
     if split_active {
         spans.push(Span::styled(
             " [分屏] ",
-            Style::new().fg(CODE_FG).bg(CODE_BLOCK_BG).bold(),
+            Style::new().fg(theme.status_ok).bg(bar_bg).bold(),
         ));
     }
     let used: usize = spans.iter().map(|s| s.width()).sum();
@@ -108,15 +110,15 @@ pub fn render_top_bar(
     if w > used + right_w {
         spans.push(Span::styled(
             " ".repeat(w - used - right_w),
-            Style::new().bg(CODE_BLOCK_BG),
+            Style::new().bg(bar_bg),
         ));
         spans.push(Span::styled(
             right_hint,
-            Style::new().fg(MUTED_FG).bg(CODE_BLOCK_BG),
+            Style::new().fg(theme.fg_muted).bg(bar_bg),
         ));
     }
     frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::new().bg(CODE_BLOCK_BG)),
+        Paragraph::new(Line::from(spans)).style(Style::new().bg(bar_bg)),
         area,
     );
 }
@@ -128,16 +130,18 @@ pub fn render_bottom_bar(
     active_uri: Option<&str>,
     capturing_text_input: bool,
     modal_depth: usize,
+    theme: &SurfaceTheme,
 ) {
     if area.height == 0 {
         return;
     }
+    let bar_bg = theme.card_header_bg;
     let w = area.width as usize;
     let (dot, dot_color) = match conn_state {
-        ConnectionState::Connected { .. } => ("●", CODE_FG),
-        ConnectionState::Syncing | ConnectionState::Connecting => ("◐", TOOL_WARN_FG),
-        ConnectionState::Disconnected => ("○", MUTED_FG),
-        ConnectionState::Error { .. } => ("!", ERROR_FG),
+        ConnectionState::Connected { .. } => ("●", theme.status_ok),
+        ConnectionState::Syncing | ConnectionState::Connecting => ("◐", theme.status_warn),
+        ConnectionState::Disconnected => ("○", theme.fg_muted),
+        ConnectionState::Error { .. } => ("!", theme.status_err),
     };
     let uri = active_uri.unwrap_or("-");
     let input_badge = if capturing_text_input {
@@ -157,31 +161,40 @@ pub fn render_bottom_bar(
         let left_part = clip_display_width(&left, w - right_w - 1);
         let gap = w.saturating_sub(left_part.width() + right_w);
         vec![
-            Span::styled(left_part, Style::new().fg(dot_color).bg(CODE_BLOCK_BG)),
-            Span::styled(" ".repeat(gap), Style::new().bg(CODE_BLOCK_BG)),
-            Span::styled(right, Style::new().fg(MUTED_FG).bg(CODE_BLOCK_BG)),
+            Span::styled(left_part, Style::new().fg(dot_color).bg(bar_bg)),
+            Span::styled(" ".repeat(gap), Style::new().bg(bar_bg)),
+            Span::styled(right, Style::new().fg(theme.fg_muted).bg(bar_bg)),
         ]
     } else {
         let left_part = clip_display_width(&left, w);
         let gap = w.saturating_sub(left_part.width());
         vec![
-            Span::styled(left_part, Style::new().fg(dot_color).bg(CODE_BLOCK_BG)),
-            Span::styled(" ".repeat(gap), Style::new().bg(CODE_BLOCK_BG)),
+            Span::styled(left_part, Style::new().fg(dot_color).bg(bar_bg)),
+            Span::styled(" ".repeat(gap), Style::new().bg(bar_bg)),
         ]
     };
     frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::new().bg(CODE_BLOCK_BG)),
+        Paragraph::new(Line::from(spans)).style(Style::new().bg(bar_bg)),
         area,
     );
 }
 
-pub fn render_split_divider(frame: &mut Frame, divider: Rect, focus_right: bool) {
+pub fn render_split_divider(
+    frame: &mut Frame,
+    divider: Rect,
+    focus_right: bool,
+    theme: &SurfaceTheme,
+) {
     if divider.width == 0 || divider.height == 0 {
         return;
     }
-    let color = if focus_right { RIDE_ORANGE } else { BORDER_FG };
+    let color = if focus_right {
+        theme.accent
+    } else {
+        theme.fg_muted
+    };
     let lines: Vec<Line<'static>> = (0..divider.height)
-        .map(|_| Line::from(Span::styled("│", Style::new().fg(color).bg(BG))))
+        .map(|_| Line::from(Span::styled("│", Style::new().fg(color).bg(Color::Reset))))
         .collect();
     frame.render_widget(Paragraph::new(lines), divider);
 }
@@ -211,10 +224,21 @@ mod tests {
             client_module_count: 2,
             ui_module_count: 1,
         };
+        let theme = SurfaceTheme::dark(None);
         let backend = TestBackend::new(100, 1);
         let mut term = Terminal::new(backend).unwrap();
         let completed = term
-            .draw(|f| render_bottom_bar(f, f.area(), &conn, Some("/m/demo-bundle/对话"), true, 1))
+            .draw(|f| {
+                render_bottom_bar(
+                    f,
+                    f.area(),
+                    &conn,
+                    Some("/m/demo-bundle/对话"),
+                    true,
+                    1,
+                    &theme,
+                )
+            })
             .unwrap();
         let row = row_text(completed.buffer, 0);
         assert!(row.contains("[弹窗:1] [输入]"), "{row}");
@@ -226,6 +250,7 @@ mod tests {
     #[test]
     fn bottom_bar_clips_cleanly_on_narrow_odd_width() {
         let conn = ConnectionState::Disconnected;
+        let theme = SurfaceTheme::light(None);
         let backend = TestBackend::new(25, 1);
         let mut term = Terminal::new(backend).unwrap();
         let completed = term
@@ -237,6 +262,7 @@ mod tests {
                     Some("/中文长路径测试/会话视图"),
                     true,
                     0,
+                    &theme,
                 )
             })
             .unwrap();

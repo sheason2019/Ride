@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::platform::ClipboardProvider;
 use crate::runtime::{HostServices, SandboxLimits, StreamWake, WasmTuiEngine};
-use crate::screens::{DaemonScreen, EmptyWorkspaceScreen};
+use crate::screens::{DaemonScreen, EmptyWorkspaceScreen, SurfaceTheme};
 use crate::shell::{CommandPalette, ConfirmDialog, Router, ShellRects, ToastState};
 use crate::terminal::HostInput;
 
@@ -38,6 +38,7 @@ pub struct TuiAppHost {
     pub palette: CommandPalette,
     pub confirm: Option<ConfirmDialog>,
     pub toast: ToastState,
+    pub theme: SurfaceTheme,
     pub daemon_page_open: bool,
     pub(crate) active_is_local: bool,
     pub(crate) paths: ride_kernel::RidePaths,
@@ -71,16 +72,22 @@ impl TuiAppHost {
 
         let active_is_local = ride_kernel::is_loopback(client.url());
         let paths = client.paths().clone();
+        let theme = SurfaceTheme::from_env_or_home(Some(paths.root()));
+        let router = Router {
+            theme: theme.to_wit_palette(),
+            ..Router::default()
+        };
         let mut host = Self {
             client,
             services,
             engine,
-            router: Router::default(),
+            router,
             daemon_screen: DaemonScreen::default(),
             empty_screen: EmptyWorkspaceScreen,
             palette: CommandPalette::default(),
             confirm: None,
             toast: ToastState::default(),
+            theme,
             daemon_page_open: true,
             active_is_local,
             paths,
@@ -103,6 +110,11 @@ impl TuiAppHost {
         host.refresh_daemon_status();
         host.enqueue_probe_daemons();
         Ok(host)
+    }
+
+    pub fn set_theme(&mut self, theme: SurfaceTheme) {
+        self.theme = theme;
+        self.router.theme = theme.to_wit_palette();
     }
 
     pub fn is_layer1_active(&self) -> bool {

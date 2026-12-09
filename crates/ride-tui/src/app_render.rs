@@ -1,14 +1,15 @@
 //! Synchronous frame compositing for `TuiAppHost`: Layer 1 `DaemonScreen`,
-//! `EmptyWorkspaceScreen`, Layer 2 Chrome + Page/Split/Modal + cleared Overlays.
+//! `EmptyWorkspaceScreen`, Layer 2 Chrome + Page/Split/Borderless Modal + Overlays.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::widgets::{Block, Borders, Clear};
+use ratatui::text::Span;
+use ratatui::widgets::Paragraph;
 use ride_client::ConnectionState;
-use ride_tui_widgets::theme::{CODE_BLOCK_BG, RIDE_ORANGE, TEXT_FG};
 
 use crate::runtime::{composite_into, place_cursor, render_error_pane};
+use crate::screens::kit::{apply_backdrop_scrim, fit_ellipsis, paint_two_tone_card, row_lr_bg};
 use crate::shell::{
     RouteId, RouteSlot, ShellRects, SlotState, render_bottom_bar, render_split_divider,
     render_top_bar,
@@ -20,8 +21,8 @@ impl TuiAppHost {
     pub fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
         if self.is_layer1_active() {
-            self.daemon_screen.render(frame, area);
-            self.toast.render(frame, area);
+            self.daemon_screen.render(frame, area, &self.theme);
+            self.toast.render(frame, area, &self.theme);
             return;
         }
         if !self.router.has_modules() {
@@ -30,8 +31,8 @@ impl TuiAppHost {
                 _ => 0,
             };
             self.empty_screen
-                .render(frame, area, self.client.url(), count);
-            self.toast.render(frame, area);
+                .render(frame, area, self.client.url(), count, &self.theme);
+            self.toast.render(frame, area, &self.theme);
             return;
         }
 
@@ -43,6 +44,7 @@ impl TuiAppHost {
             &pages,
             self.router.active_page.as_ref(),
             self.router.split.is_some(),
+            &self.theme,
         );
 
         let mut cursor_target: Option<(Rect, (u16, u16))> = None;
@@ -56,7 +58,7 @@ impl TuiAppHost {
                     cursor_target = Some((left_r, c));
                 }
             }
-            render_split_divider(frame, divider, split.focus_right);
+            render_split_divider(frame, divider, split.focus_right, &self.theme);
             if let Some(right_slot) = self.router.keep_alive.get(&split.right) {
                 draw_slot(frame, right_slot, right_r);
                 if split.focus_right
@@ -74,18 +76,6 @@ impl TuiAppHost {
             }
         }
 
-        if let Some(modal) = self.router.modal_stack.last() {
-            frame.render_widget(Clear, rects.modal_outer);
-            let block = Block::default()
-                .title(format!(" {} · Esc 关闭 ", modal.route.label))
-                .borders(Borders::ALL)
-                .border_style(Style::new().fg(RIDE_ORANGE).bg(CODE_BLOCK_BG))
-                .style(Style::new().bg(CODE_BLOCK_BG).fg(TEXT_FG));
-            frame.render_widget(block, rects.modal_outer);
-            draw_slot(frame, modal, rects.modal_inner);
-            cursor_target = modal.cursor().map(|c| (rects.modal_inner, c));
-        }
-
         let active_uri = self.router.focused_route_id().map(RouteId::canonical_path);
         render_bottom_bar(
             frame,
@@ -94,12 +84,50 @@ impl TuiAppHost {
             active_uri.as_deref(),
             self.router.active_capturing_text_input(),
             self.router.modal_stack.len(),
+            &self.theme,
         );
 
-        self.toast.render(frame, area);
-        self.palette.render(frame, area);
+        if let Some(modal) = self.router.modal_stack.last() {
+            apply_backdrop_scrim(frame.buffer_mut(), area, &self.theme);
+            let (header_inner, _) = paint_two_tone_card(
+                frame.buffer_mut(),
+                rects.modal_outer,
+                1,
+                self.theme.modal_bg,
+                &self.theme,
+            );
+            if header_inner.width > 0 && header_inner.height > 0 {
+                let hw = header_inner.width as usize;
+                let title = row_lr_bg(
+                    vec![Span::styled(
+                        fit_ellipsis(&modal.route.label, hw.saturating_sub(10)),
+                        Style::new()
+                            .fg(self.theme.fg_primary)
+                            .bg(self.theme.card_header_bg)
+                            .bold(),
+                    )],
+                    vec![Span::styled(
+                        "Esc 关闭",
+                        Style::new()
+                            .fg(self.theme.fg_muted)
+                            .bg(self.theme.card_header_bg),
+                    )],
+                    hw,
+                    self.theme.card_header_bg,
+                );
+                frame.render_widget(
+                    Paragraph::new(title).style(Style::new().bg(self.theme.card_header_bg)),
+                    Rect::new(header_inner.x, header_inner.y, header_inner.width, 1),
+                );
+            }
+            draw_slot(frame, modal, rects.modal_inner);
+            cursor_target = modal.cursor().map(|c| (rects.modal_inner, c));
+        }
+
+        self.toast.render(frame, area, &self.theme);
+        self.palette.render(frame, area, &self.theme);
         if let Some(dialog) = &self.confirm {
-            dialog.render(frame, area);
+            dialog.render(frame, area, &self.theme);
         }
 
         if !self.palette.is_open()

@@ -1,37 +1,40 @@
-//! Page 2: Centered sparse Daemon Detail & Installed Bundles management view.
+//! Page 2: Centered borderless two-tone Stained-Glass Daemon Detail & Installed Bundles view.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ride_client::{BundleSyncState, ConnectionState};
-use ride_tui_widgets::theme::{BG, BORDER_FG, CODE_FG, ERROR_FG, MUTED_FG, RIDE_ORANGE};
-use unicode_width::UnicodeWidthStr;
 
 use super::daemon::{DaemonScreen, DetailZone};
 use super::daemon_detail_bundles::append_zone2_bundles;
 use super::daemon_list_view::{conn_badge, format_endpoint_label};
 use super::daemon_modals::render_modal;
 use super::kit::{
-    PRIMARY_FG, Tone, append_feedback_line, card_layout, card_top_actions, chip_span, divider_line,
-    rail_span, render_card_frame, render_keybar, row_lr, split_page_areas, status_spans,
-    styled_line,
+    SurfaceTheme, Tone, append_feedback_line, card_layout, card_top_actions, chip_span, rail_span,
+    render_keybar, render_two_tone_sections, row_lr_bg, split_page_areas, status_spans,
+    styled_line_bg,
 };
 
 const DETAIL_MAX_WIDTH: u16 = 90;
 
-pub(super) fn render_detail_page(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
+pub(super) fn render_detail_page(
+    screen: &DaemonScreen,
+    frame: &mut Frame,
+    area: Rect,
+    theme: &SurfaceTheme,
+) {
     let (body_area, foot_area) = split_page_areas(frame, area);
 
-    render_detail_body(screen, frame, body_area);
-    render_detail_footer(screen, frame, foot_area);
+    render_detail_body(screen, frame, body_area, theme);
+    render_detail_footer(screen, frame, foot_area, theme);
 
     if let Some(panel) = &screen.panel {
-        render_modal(panel, frame, area);
+        render_modal(panel, frame, area, theme);
     }
 }
 
-fn render_detail_body(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
+fn render_detail_body(screen: &DaemonScreen, frame: &mut Frame, area: Rect, theme: &SurfaceTheme) {
     if area.height < 6 || area.width < 18 {
         return;
     }
@@ -41,58 +44,88 @@ fn render_detail_body(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
     let ready = matches_active && screen.conn_state.is_ready();
     let zone1_focused = screen.detail_zone == DetailZone::Node;
 
-    let mut lines = Vec::new();
-    append_zone1_node(
+    let mut zone1_lines =
+        build_zone1_lines(screen, matches_active, ready, zone1_focused, area, w, theme);
+    let top_pad = u16::from(area.height >= 8);
+    let seam_pad = u16::from(area.height >= 14);
+    let header_outer_h = (top_pad + zone1_lines.len() as u16 + seam_pad).min(area.height / 2 + 2);
+    zone1_lines.truncate(header_outer_h.saturating_sub(top_pad) as usize);
+
+    let body_top_pad = u16::from(area.height >= 14);
+    let bot_pad = u16::from(area.height >= 8);
+    let shadow_reserve = u16::from(area.height >= 6);
+    let avail_h = area.height.saturating_sub(shadow_reserve).max(1);
+    let reserve_feedback = usize::from(screen.busy.is_some() || screen.notice.is_some());
+    let max_zone2_rows = (avail_h as usize)
+        .saturating_sub(header_outer_h as usize + body_top_pad as usize + bot_pad as usize);
+    let zone2_budget = max_zone2_rows.saturating_sub(reserve_feedback);
+
+    let mut zone2_lines = Vec::new();
+    append_zone2_bundles(
         screen,
         matches_active,
-        ready,
-        zone1_focused,
-        area.height,
+        zone2_budget,
         w,
-        &mut lines,
+        theme,
+        &mut zone2_lines,
     );
-    lines.push(divider_line(w));
-    if area.height >= 24 {
-        lines.push(styled_line(Vec::new(), w));
-    }
-
-    let reserve_feedback = usize::from(screen.busy.is_some() || screen.notice.is_some());
-    let zone2_budget = layout
-        .max_content_h
-        .saturating_sub(lines.len() + reserve_feedback);
-    append_zone2_bundles(screen, matches_active, zone2_budget, w, &mut lines);
-
     append_feedback_line(
         screen.busy.as_deref(),
         screen.notice.as_ref(),
         w,
-        &mut lines,
+        theme.card_bg,
+        theme,
+        &mut zone2_lines,
     );
 
-    let arrow_color = if zone1_focused { RIDE_ORANGE } else { MUTED_FG };
-    let title_left = Line::from(vec![
-        Span::styled(" ← ", Style::new().fg(arrow_color).bg(BG).bold()),
-        Span::styled("守护进程 ", Style::new().fg(PRIMARY_FG).bg(BG)),
-    ]);
-    render_card_frame(
+    let zone2_content_h = (zone2_lines.len() as u16).max(1);
+    let card_h = (header_outer_h + body_top_pad + zone2_content_h + bot_pad)
+        .min(avail_h)
+        .max(4);
+    let y = area.y + avail_h.saturating_sub(card_h) / 2;
+    let rect = Rect::new(layout.outer.x, y, layout.outer.width, card_h);
+    render_two_tone_sections(
         frame,
-        area,
-        &layout,
-        title_left,
-        Some(card_top_actions()),
-        lines,
+        rect,
+        header_outer_h,
+        body_top_pad,
+        zone1_lines,
+        zone2_lines,
+        theme.card_bg,
+        theme,
     );
 }
 
-fn append_zone1_node(
+fn build_zone1_lines(
     screen: &DaemonScreen,
     matches_active: bool,
     ready: bool,
     focused: bool,
-    total_h: u16,
+    area: Rect,
     w: usize,
-    lines: &mut Vec<Line<'static>>,
-) {
+    theme: &SurfaceTheme,
+) -> Vec<Line<'static>> {
+    let hdr_bg = theme.card_header_bg;
+    let arrow_color = if focused {
+        theme.accent
+    } else {
+        theme.fg_muted
+    };
+    let breadcrumb = vec![
+        Span::styled("← ", Style::new().fg(arrow_color).bg(hdr_bg).bold()),
+        Span::styled("守护进程", Style::new().fg(theme.fg_secondary).bg(hdr_bg)),
+    ];
+    let header_row = if area.width >= 36 {
+        row_lr_bg(breadcrumb, card_top_actions(hdr_bg, theme), w, hdr_bg)
+    } else {
+        styled_line_bg(breadcrumb, w, hdr_bg)
+    };
+
+    let mut lines = vec![header_row];
+    if area.height >= 16 {
+        lines.push(styled_line_bg(Vec::new(), w, hdr_bg));
+    }
+
     let name = if screen.detail_is_local {
         "本地守护进程".to_string()
     } else {
@@ -105,133 +138,98 @@ fn append_zone1_node(
     } else {
         (Tone::Muted, "未连接".to_string())
     };
-    lines.push(row_lr(
+    lines.push(row_lr_bg(
         vec![
-            rail_span(focused),
-            Span::styled(name, Style::new().fg(PRIMARY_FG).bg(BG).bold()),
+            rail_span(focused, hdr_bg, theme),
+            Span::styled(name, Style::new().fg(theme.fg_primary).bg(hdr_bg).bold()),
         ],
-        status_spans(tone, &badge),
+        status_spans(tone, &badge, hdr_bg, theme),
         w,
+        hdr_bg,
     ));
 
     let sub = node_summary_line(screen, matches_active);
     let sub_color = if matches!(screen.conn_state, ConnectionState::Error { .. }) && matches_active
     {
-        ERROR_FG
+        theme.status_err
     } else {
-        MUTED_FG
+        theme.fg_secondary
     };
-    lines.push(styled_line(
+    lines.push(styled_line_bg(
         vec![
-            rail_span(focused),
-            Span::styled(sub, Style::new().fg(sub_color).bg(BG)),
+            rail_span(focused, hdr_bg, theme),
+            Span::styled(sub, Style::new().fg(sub_color).bg(hdr_bg)),
         ],
         w,
+        hdr_bg,
     ));
+
+    if area.height >= 18 {
+        lines.push(styled_line_bg(Vec::new(), w, hdr_bg));
+    }
 
     let cta_label = if ready {
         "↵ 进入工作区"
     } else {
         "↵ 连接节点"
     };
-    let boxed_cta = focused && total_h >= 20 && w >= 54;
-    if boxed_cta {
-        lines.push(styled_line(vec![rail_span(true)], w));
-        append_boxed_cta_and_chips(screen, cta_label, ready, w, lines);
+    let cta_primary = !focused || screen.zone_action_idx == 0;
+    let cta_style = if cta_primary {
+        Style::new().fg(theme.cta_fg).bg(theme.cta_bg).bold()
     } else {
-        append_compact_cta_and_chips(screen, cta_label, ready, focused, w, lines);
-    }
-}
-
-fn append_boxed_cta_and_chips(
-    screen: &DaemonScreen,
-    cta_label: &str,
-    ready: bool,
-    w: usize,
-    lines: &mut Vec<Line<'static>>,
-) {
-    let cta_active = screen.zone_action_idx == 0;
-    let box_color = if cta_active { RIDE_ORANGE } else { BORDER_FG };
-    let cta_style = if cta_active {
-        Style::new().fg(RIDE_ORANGE).bg(BG).bold()
-    } else if ready {
-        Style::new().fg(CODE_FG).bg(BG).bold()
-    } else {
-        Style::new().fg(PRIMARY_FG).bg(BG)
-    };
-
-    let inner = format!(" {cta_label}  ");
-    let inner_w = inner.width();
-    let top_bar = format!("┌{}┐", "─".repeat(inner_w));
-    let bot_bar = format!("└{}┘", "─".repeat(inner_w));
-
-    lines.push(styled_line(
-        vec![
-            rail_span(true),
-            Span::styled(top_bar, Style::new().fg(box_color).bg(BG)),
-        ],
-        w,
-    ));
-
-    let mut mid = vec![
-        rail_span(true),
-        Span::styled("│", Style::new().fg(box_color).bg(BG)),
-        Span::styled(inner, cta_style),
-        Span::styled("│", Style::new().fg(box_color).bg(BG)),
-        Span::styled("   ", Style::new().bg(BG)),
-    ];
-    mid.extend(secondary_chips(screen, true, ready));
-    lines.push(styled_line(mid, w));
-
-    lines.push(styled_line(
-        vec![
-            rail_span(true),
-            Span::styled(bot_bar, Style::new().fg(box_color).bg(BG)),
-        ],
-        w,
-    ));
-}
-
-fn append_compact_cta_and_chips(
-    screen: &DaemonScreen,
-    cta_label: &str,
-    ready: bool,
-    focused: bool,
-    w: usize,
-    lines: &mut Vec<Line<'static>>,
-) {
-    let cta_style = if focused && screen.zone_action_idx == 0 {
-        Style::new().fg(RIDE_ORANGE).bg(BG).bold()
-    } else if ready {
-        Style::new().fg(CODE_FG).bg(BG).bold()
-    } else {
-        Style::new().fg(MUTED_FG).bg(BG)
+        Style::new().fg(theme.accent).bg(theme.chip_bg).bold()
     };
     let mut row = vec![
-        rail_span(focused),
-        Span::styled(format!("[ {cta_label} ]"), cta_style),
-        Span::styled("  ", Style::new().bg(BG)),
+        rail_span(focused, hdr_bg, theme),
+        Span::styled(format!(" {cta_label} "), cta_style),
+        Span::styled("  ", Style::new().bg(hdr_bg)),
     ];
-    row.extend(secondary_chips(screen, focused, ready));
-    lines.push(styled_line(row, w));
+    for (idx, chip) in secondary_chips(screen, focused, ready, theme)
+        .into_iter()
+        .enumerate()
+    {
+        if idx > 0 {
+            row.push(Span::styled(" ", Style::new().bg(hdr_bg)));
+        }
+        row.push(chip);
+    }
+    lines.push(styled_line_bg(row, w, hdr_bg));
+    lines
 }
 
-fn secondary_chips(screen: &DaemonScreen, zone1_focused: bool, ready: bool) -> Vec<Span<'static>> {
+fn secondary_chips(
+    screen: &DaemonScreen,
+    zone1_focused: bool,
+    ready: bool,
+    theme: &SurfaceTheme,
+) -> Vec<Span<'static>> {
     let refresh_verb = if ready { "刷新" } else { "重连" };
     let mut out = vec![
         chip_span(
             "r",
             refresh_verb,
             zone1_focused && screen.zone_action_idx == 1,
+            theme,
         ),
-        chip_span("t", "鉴权", zone1_focused && screen.zone_action_idx == 2),
-        chip_span("e", "地址", zone1_focused && screen.zone_action_idx == 3),
+        chip_span(
+            "t",
+            "鉴权",
+            zone1_focused && screen.zone_action_idx == 2,
+            theme,
+        ),
+        chip_span(
+            "e",
+            "地址",
+            zone1_focused && screen.zone_action_idx == 3,
+            theme,
+        ),
     ];
     if !screen.detail_is_local {
         out.push(chip_span(
             "x",
             "遗忘",
             zone1_focused && screen.zone_action_idx == 4,
+            theme,
         ));
     }
     out
@@ -275,7 +273,12 @@ fn node_summary_line(screen: &DaemonScreen, matches_active: bool) -> String {
     }
 }
 
-fn render_detail_footer(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
+fn render_detail_footer(
+    screen: &DaemonScreen,
+    frame: &mut Frame,
+    area: Rect,
+    theme: &SurfaceTheme,
+) {
     if screen.filter_active {
         render_keybar(
             frame,
@@ -286,6 +289,7 @@ fn render_detail_footer(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
                 ("Ctrl+U", "清空"),
                 ("Esc", "清除"),
             ],
+            theme,
         );
         return;
     }
@@ -307,6 +311,7 @@ fn render_detail_footer(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
                     ("Esc", "返回"),
                     ("?", ""),
                 ],
+                theme,
             );
         }
         DetailZone::Bundles => {
@@ -327,6 +332,7 @@ fn render_detail_footer(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
                         ("w", "工作区"),
                         ("?", ""),
                     ],
+                    theme,
                 );
             } else {
                 render_keybar(
@@ -341,6 +347,7 @@ fn render_detail_footer(screen: &DaemonScreen, frame: &mut Frame, area: Rect) {
                         ("w", "工作区"),
                         ("?", ""),
                     ],
+                    theme,
                 );
             }
         }

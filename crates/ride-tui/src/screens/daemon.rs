@@ -17,6 +17,7 @@ use ride_tui_widgets::editor::Editor;
 use super::daemon_detail_view::render_detail_page;
 use super::daemon_forms::{Panel, handle_panel_key, paste_into_panel};
 use super::daemon_list_view::render_list_page;
+use super::kit::SurfaceTheme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DaemonSubView {
@@ -415,10 +416,10 @@ impl DaemonScreen {
         self.panel = Some(Panel::Help);
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect) {
+    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &SurfaceTheme) {
         match self.sub_view {
-            DaemonSubView::List => render_list_page(self, frame, area),
-            DaemonSubView::Detail => render_detail_page(self, frame, area),
+            DaemonSubView::List => render_list_page(self, frame, area, theme),
+            DaemonSubView::Detail => render_detail_page(self, frame, area, theme),
         }
     }
 }

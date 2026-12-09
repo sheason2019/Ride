@@ -3,12 +3,16 @@ use std::collections::HashMap;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier};
 use ride_client::{BundleSyncState, ConnectionState};
 use ride_kernel::DaemonEntry;
 use ride_kernel::bundle::{BundleSource, BundleView};
 use ride_kernel::wasm::DangerousPermission;
 use unicode_width::UnicodeWidthStr;
 
+use super::kit::{SurfaceTheme, ThemeBrightness, apply_backdrop_scrim, paint_card_shadow};
 use super::{DaemonAction, DaemonProbeStatus, DaemonScreen, DaemonSubView, DetailZone};
 
 fn key(code: KeyCode) -> KeyEvent {
@@ -19,11 +23,7 @@ fn ch(c: char) -> KeyEvent {
     KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
 }
 
-fn render_text(screen: &DaemonScreen, w: u16, h: u16) -> String {
-    let backend = TestBackend::new(w, h);
-    let mut term = Terminal::new(backend).unwrap();
-    let completed = term.draw(|f| screen.render(f, f.area())).unwrap();
-    let buf = completed.buffer;
+fn buf_to_text(buf: &Buffer) -> String {
     let mut out = String::new();
     for y in 0..buf.area.height {
         let mut x = 0u16;
@@ -36,6 +36,49 @@ fn render_text(screen: &DaemonScreen, w: u16, h: u16) -> String {
         out.push('\n');
     }
     out
+}
+
+fn render_with_theme(screen: &DaemonScreen, w: u16, h: u16, theme: &SurfaceTheme) -> Buffer {
+    let backend = TestBackend::new(w, h);
+    let mut term = Terminal::new(backend).unwrap();
+    term.draw(|f| screen.render(f, f.area(), theme))
+        .unwrap()
+        .buffer
+        .clone()
+}
+
+fn assert_no_box_borders(text: &str, ctx: &str) {
+    for ch in ['┌', '┐', '└', '┘'] {
+        assert!(
+            !text.contains(ch),
+            "found wireframe `{ch}` in {ctx}:\n{text}"
+        );
+    }
+}
+
+fn assert_cjk_invariants(buf: &Buffer) {
+    for y in 0..buf.area.height {
+        let mut x = 0u16;
+        while x < buf.area.width {
+            let sym = buf[(x, y)].symbol();
+            let w = sym.width();
+            if w >= 2 {
+                assert!(
+                    x + 1 < buf.area.width,
+                    "wide glyph `{sym}` split on right edge at ({x},{y})"
+                );
+                assert_eq!(
+                    buf[(x + 1, y)].symbol(),
+                    " ",
+                    "wide glyph `{sym}` at ({x},{y}) missing trailing space, got {:?}",
+                    buf[(x + 1, y)].symbol()
+                );
+                x += 2;
+            } else {
+                x += 1;
+            }
+        }
+    }
 }
 
 fn sample_bundles() -> Vec<BundleView> {
@@ -117,10 +160,11 @@ fn page1_cards_scroll_probe_forget_and_add_modal() {
     screen.set_probe_status("https://remote.example:17433", DaemonProbeStatus::Online);
     screen.set_probe_status("http://10.0.2.15:17433", DaemonProbeStatus::Offline);
 
+    let theme = SurfaceTheme::dark(None);
     assert_eq!(screen.sub_view(), DaemonSubView::List);
-    let text = render_text(&screen, 96, 26);
+    let text = buf_to_text(&render_with_theme(&screen, 96, 26, &theme));
     assert!(text.contains("Ride · 守护进程"), "{text}");
-    assert!(text.contains("┌") && text.contains("┘"), "{text}");
+    assert_no_box_borders(&text, "page1");
     assert!(text.contains("本地守护进程"), "{text}");
     assert!(text.contains("remote.example:17433"), "{text}");
     assert!(text.contains("在线"), "{text}");
@@ -139,11 +183,9 @@ fn page1_cards_scroll_probe_forget_and_add_modal() {
     );
     assert!(!footer.contains("i 安装"), "{footer}");
 
-    // 'r' emits ProbeDaemons for inactive nodes.
     let probe = screen.handle_key(ch('r'), false);
     assert!(matches!(probe, DaemonAction::ProbeDaemons(ref v) if v.len() == 2));
 
-    // 'x' on local node refuses removal; on remote node emits ForgetDaemon.
     assert_eq!(screen.handle_key(ch('x'), false), DaemonAction::None);
     screen.handle_key(key(KeyCode::Down), false);
     assert_eq!(
@@ -151,9 +193,9 @@ fn page1_cards_scroll_probe_forget_and_add_modal() {
         DaemonAction::ForgetDaemon("https://remote.example:17433".to_string())
     );
 
-    // 's' opens Settings modal, 'Esc' closes.
     screen.handle_key(ch('s'), false);
-    let settings_view = render_text(&screen, 96, 26);
+    let settings_view = buf_to_text(&render_with_theme(&screen, 96, 26, &theme));
+    assert_no_box_borders(&settings_view, "settings modal");
     assert!(settings_view.contains("系统设置"), "{settings_view}");
     assert!(
         settings_view.contains("/tmp/ride-home/logs/tui.log"),
@@ -161,7 +203,6 @@ fn page1_cards_scroll_probe_forget_and_add_modal() {
     );
     screen.handle_key(key(KeyCode::Esc), false);
 
-    // 'a' opens AddDaemon modal (borderless left-rail inputs); Tab switches field, Enter submits.
     screen.handle_key(ch('a'), false);
     for c in "https://other.example".chars() {
         screen.handle_key(ch(c), false);
@@ -185,8 +226,8 @@ fn page1_cards_scroll_probe_forget_and_add_modal() {
 fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
     let mut screen = DaemonScreen::default();
     connect_local(&mut screen);
+    let theme = SurfaceTheme::light(None);
 
-    // Drill into Page 2 -> starts in Zone 1 (Primary CTA focused).
     let sel = screen.handle_key(key(KeyCode::Enter), true);
     assert!(matches!(
         sel,
@@ -195,25 +236,24 @@ fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
     assert_eq!(screen.sub_view(), DaemonSubView::Detail);
     assert_eq!(screen.detail_zone(), DetailZone::Node);
 
-    let zone1_text = render_text(&screen, 100, 32);
+    let zone1_text = buf_to_text(&render_with_theme(&screen, 100, 32, &theme));
     assert!(zone1_text.contains("← 守护进程"), "{zone1_text}");
+    assert_no_box_borders(&zone1_text, "page2 zone1");
     assert!(
-        zone1_text.contains("┌") && zone1_text.contains("┘"),
-        "{zone1_text}"
+        !zone1_text.contains("──────"),
+        "no ASCII divider:\n{zone1_text}"
     );
     assert!(zone1_text.contains("进入工作区"), "{zone1_text}");
     assert!(zone1_text.contains("扩展包 (2)"), "{zone1_text}");
 
-    // Enter in Zone 1 CTA enters workspace directly.
     assert_eq!(
         screen.handle_key(key(KeyCode::Enter), true),
         DaemonAction::EnterWorkspace
     );
 
-    // Down enters Zone 2 (Bundles): first bundle expands with modules, pending, error, actions.
     screen.handle_key(key(KeyCode::Down), true);
     assert_eq!(screen.detail_zone(), DetailZone::Bundles);
-    let zone2_text = render_text(&screen, 100, 32);
+    let zone2_text = buf_to_text(&render_with_theme(&screen, 100, 32, &theme));
     assert!(
         zone2_text.contains("tool-runner, tool-viewer-tui"),
         "{zone2_text}"
@@ -228,19 +268,19 @@ fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
     );
     assert!(zone2_text.contains("[p] 审批启用"), "{zone2_text}");
 
-    // 'p' opens Approve checklist; 'a' toggles all, Enter approves.
     screen.handle_key(ch('p'), true);
-    let approve_view = render_text(&screen, 100, 32);
+    let approve_view = buf_to_text(&render_with_theme(&screen, 100, 32, &theme));
+    assert_no_box_borders(&approve_view, "approve modal");
     assert!(
         approve_view.contains("权限审批 · acme-tools"),
         "{approve_view}"
     );
     assert!(approve_view.contains("[✓] host_fs"), "{approve_view}");
-    screen.handle_key(ch('a'), true); // uncheck all
+    screen.handle_key(ch('a'), true);
     screen.handle_key(key(KeyCode::Enter), true);
-    let err_view = render_text(&screen, 100, 32);
+    let err_view = buf_to_text(&render_with_theme(&screen, 100, 32, &theme));
     assert!(err_view.contains("需勾选全部权限"), "{err_view}");
-    screen.handle_key(ch('a'), true); // check all
+    screen.handle_key(ch('a'), true);
     assert_eq!(
         screen.handle_key(key(KeyCode::Enter), true),
         DaemonAction::Enable {
@@ -249,109 +289,149 @@ fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
         }
     );
 
-    // '/' filters bundles; Esc clears filter; another Esc returns to Page 1.
     screen.finish_ok("ok");
     screen.handle_key(ch('/'), true);
     for c in "中文".chars() {
         screen.handle_key(ch(c), true);
     }
-    let filtered = render_text(&screen, 100, 32);
+    let filtered = buf_to_text(&render_with_theme(&screen, 100, 32, &theme));
     assert!(filtered.contains("扩展包 (1/2)"), "{filtered}");
     assert!(filtered.contains("中文扩展包"), "{filtered}");
     assert!(!filtered.contains("tool-runner"), "{filtered}");
 
-    screen.handle_key(key(KeyCode::Enter), true); // lock filter
-    screen.handle_key(key(KeyCode::Esc), true); // clear filter
+    screen.handle_key(key(KeyCode::Enter), true);
+    screen.handle_key(key(KeyCode::Esc), true);
     assert_eq!(screen.sub_view(), DaemonSubView::Detail);
-    screen.handle_key(key(KeyCode::Esc), true); // return to Page 1
+    screen.handle_key(key(KeyCode::Esc), true);
     assert_eq!(screen.sub_view(), DaemonSubView::List);
 }
 
 #[test]
-fn adaptive_colors_cjk_alignment_and_narrow_fallback() {
-    use ratatui::style::{Color, Modifier};
-    use ride_tui_widgets::theme::{BORDER_FG, CODE_FG, MUTED_FG, RIDE_ORANGE, TEXT_FG};
+fn light_and_dark_surfaces_shadows_scrim_and_cjk_safety() {
+    for theme in [
+        SurfaceTheme::dark(None),
+        SurfaceTheme::light(None),
+        SurfaceTheme::light(Some((253, 246, 227))),
+    ] {
+        let mut screen = DaemonScreen::default();
+        connect_local(&mut screen);
+        screen.set_saved_daemons(vec![DaemonEntry {
+            url: "https://节点.example:17433".to_string(),
+            token: "tok".to_string(),
+            last_used: "2026-01-01T00:00:00Z".to_string(),
+        }]);
 
-    let mut screen = DaemonScreen::default();
-    connect_local(&mut screen);
-    screen.set_saved_daemons(vec![DaemonEntry {
-        url: "https://节点.example:17433".to_string(),
-        token: "tok".to_string(),
-        last_used: "2026-01-01T00:00:00Z".to_string(),
-    }]);
+        let buf = render_with_theme(&screen, 96, 26, &theme);
+        let text = buf_to_text(&buf);
+        assert_no_box_borders(&text, "page1 adaptive");
+        assert_cjk_invariants(&buf);
 
-    let backend = TestBackend::new(96, 26);
-    let mut term = Terminal::new(backend).unwrap();
-    let buf = term.draw(|f| screen.render(f, f.area())).unwrap().buffer;
+        // Outside-card canvas keeps Color::Reset to preserve native terminal transparency.
+        assert_eq!(buf[(0, 0)].bg, Color::Reset);
+        assert_eq!(buf[(0, 25)].bg, Color::Reset);
 
-    // Verify zero non-reset backgrounds, zero REVERSED, zero white-on-light TEXT_FG anywhere.
-    for y in 0..buf.area.height {
-        for x in 0..buf.area.width {
-            let cell = &buf[(x, y)];
-            assert_eq!(cell.bg, Color::Reset, "non-reset bg at ({x},{y})");
-            assert!(!cell.modifier.contains(Modifier::REVERSED));
-            assert_ne!(cell.fg, TEXT_FG, "hardcoded TEXT_FG at ({x},{y})");
+        // Locate header band, focused row (`row_focus_bg`), unfocused row (`card_bg`), and shadow (`▀`).
+        let mut has_header_bg = false;
+        let mut has_focus_bg = false;
+        let mut has_card_bg = false;
+        let mut has_half_shadow = false;
+        let mut rail_cell = None;
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                let cell = &buf[(x, y)];
+                assert!(!cell.modifier.contains(Modifier::REVERSED));
+                if cell.bg == theme.card_header_bg {
+                    has_header_bg = true;
+                }
+                if cell.bg == theme.row_focus_bg {
+                    has_focus_bg = true;
+                }
+                if cell.bg == theme.card_bg {
+                    has_card_bg = true;
+                }
+                if cell.symbol() == "┃" && cell.fg == theme.accent {
+                    rail_cell = Some((x, y));
+                }
+                if cell.symbol() == "▀" {
+                    has_half_shadow = true;
+                }
+            }
         }
-    }
+        assert!(has_header_bg, "missing card_header_bg fill");
+        assert!(has_focus_bg, "missing row_focus_bg fill");
+        assert!(has_card_bg, "missing card_bg fill");
+        assert!(has_half_shadow, "missing bottom half-block shadow `▀`");
+        let (rx, ry) = rail_cell.expect("missing focused `┃` accent rail");
+        assert_eq!(buf[(rx, ry)].bg, theme.row_focus_bg);
+        assert!(buf[(rx, ry)].modifier.contains(Modifier::BOLD));
 
-    // Verify Page 1 floating card uses centered BORDER_FG border with outer breathing margin.
-    let card_tl = (0..buf.area.height)
-        .find_map(|y| {
-            (0..buf.area.width)
-                .find(|&x| buf[(x, y)].symbol() == "┌")
-                .map(|x| (x, y))
-        })
-        .expect("Page 1 floating card border must render");
-    assert!(card_tl.0 >= 8, "card should be centered: {card_tl:?}");
-    assert!(card_tl.1 >= 2, "card should float vertically: {card_tl:?}");
-    assert_eq!(buf[card_tl].fg, BORDER_FG);
+        // Verify 2-col right shadow beside the card (card right edge is where `card_bg` ends on `ry`).
+        let card_right = (rx..buf.area.width)
+            .find(|&x| buf[(x, ry)].bg != theme.row_focus_bg && buf[(x, ry)].bg != theme.card_bg)
+            .expect("card right edge");
+        assert!(matches!(buf[(card_right, ry)].bg, Color::Rgb(_, _, _)));
+        assert!(matches!(buf[(card_right + 1, ry)].bg, Color::Rgb(_, _, _)));
 
-    // Verify local daemon rail uses RIDE_ORANGE + BOLD, title uses Reset + BOLD, status uses CODE_FG.
-    let mut title_row = None;
-    for y in 0..buf.area.height {
-        let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
-        if row.contains("┃") && row.contains("本") {
-            title_row = Some((y, row));
-            break;
-        }
-    }
-    let (y, row) = title_row.expect("focused card line must render");
-    let col_of = |needle: &str| -> u16 {
-        let idx = row.find(needle).unwrap();
-        row[..idx]
-            .chars()
-            .map(|c| c.to_string().width().max(1))
-            .sum::<usize>() as u16
-    };
-    let rail_x = col_of("┃");
-    let dot_x = col_of("●");
-    assert_eq!(buf[(rail_x, y)].fg, RIDE_ORANGE);
-    assert!(buf[(rail_x, y)].modifier.contains(Modifier::BOLD));
-    assert_eq!(buf[(dot_x, y)].fg, CODE_FG);
-    let _ = MUTED_FG;
+        // Page 2 seamless two-tone Stained-Glass card + solid CTA button.
+        screen.handle_key(key(KeyCode::Enter), true);
+        let p2_buf = render_with_theme(&screen, 100, 32, &theme);
+        let p2_text = buf_to_text(&p2_buf);
+        assert_no_box_borders(&p2_text, "page2");
+        assert_cjk_invariants(&p2_buf);
+        let has_solid_cta = (0..p2_buf.area.height).any(|y| {
+            (0..p2_buf.area.width)
+                .any(|x| p2_buf[(x, y)].bg == theme.cta_bg && p2_buf[(x, y)].fg == theme.cta_fg)
+        });
+        assert!(has_solid_cta, "missing solid accent CTA button on Page 2");
 
-    // Page 2 card + active modal layer: Page 2 card keeps BORDER_FG while modal uses RIDE_ORANGE.
-    screen.handle_key(key(KeyCode::Enter), true);
-    screen.handle_key(key(KeyCode::Down), true);
-    screen.handle_key(ch('?'), true);
-    let modal_buf = term.draw(|f| screen.render(f, f.area())).unwrap().buffer;
-    let orange_tl = (0..modal_buf.area.height).any(|row_y| {
-        (0..modal_buf.area.width).any(|x| {
-            modal_buf[(x, row_y)].symbol() == "┌" && modal_buf[(x, row_y)].fg == RIDE_ORANGE
-        })
-    });
-    assert!(orange_tl, "active modal border must use RIDE_ORANGE");
-
-    // Narrow, odd & short widths in Detail + Modals must never panic or split CJK glyphs on right edge.
-    for (w, h) in [(32u16, 10u16), (39, 20), (45, 22), (76, 20), (72, 16)] {
-        let b = TestBackend::new(w, h);
-        let mut t = Terminal::new(b).unwrap();
-        let completed = t.draw(|f| screen.render(f, f.area())).unwrap();
-        for row_y in 0..h {
-            assert!(
-                completed.buffer[(w - 1, row_y)].symbol().width() <= 1,
-                "wide glyph split at width={w}, y={row_y}"
+        // Layer 3 AddDaemon modal: backdrop scrim + modal_bg + input_bg + solid primary CTA.
+        screen.handle_key(key(KeyCode::Esc), true);
+        screen.handle_key(ch('a'), true);
+        let m_buf = render_with_theme(&screen, 96, 26, &theme);
+        let m_text = buf_to_text(&m_buf);
+        assert_no_box_borders(&m_text, "add daemon modal");
+        assert_cjk_invariants(&m_buf);
+        assert_ne!(
+            m_buf[(0, 0)].bg,
+            Color::Reset,
+            "backdrop scrim must tint outside modal"
+        );
+        if theme.brightness == ThemeBrightness::Light {
+            assert_ne!(
+                m_buf[(0, 0)].bg,
+                Color::Rgb(0, 0, 0),
+                "light scrim must tint toward cool slate, never black"
             );
         }
+        let has_modal_bg = (0..m_buf.area.height)
+            .any(|y| (0..m_buf.area.width).any(|x| m_buf[(x, y)].bg == theme.modal_bg));
+        let has_input_bg = (0..m_buf.area.height)
+            .any(|y| (0..m_buf.area.width).any(|x| m_buf[(x, y)].bg == theme.input_bg));
+        assert!(has_modal_bg, "missing modal_bg fill");
+        assert!(has_input_bg, "missing input_bg field slot");
+
+        // Narrow & short viewports never panic or split wide CJK glyphs.
+        for (w, h) in [(32u16, 10u16), (39, 20), (45, 22), (76, 20), (72, 16)] {
+            let nb = render_with_theme(&screen, w, h, &theme);
+            assert_cjk_invariants(&nb);
+        }
     }
+}
+
+#[test]
+fn shadow_and_scrim_preserve_cjk_width_invariants() {
+    let mut buf = Buffer::empty(Rect::new(0, 0, 30, 8));
+    for y in 0..8 {
+        buf.set_string(
+            0,
+            y,
+            "中文背景测试文字排满整行对齐",
+            ratatui::style::Style::default(),
+        );
+    }
+    let theme = SurfaceTheme::light(None);
+    let area = buf.area;
+    apply_backdrop_scrim(&mut buf, area, &theme);
+    paint_card_shadow(&mut buf, Rect::new(5, 1, 14, 4), &theme);
+    assert_cjk_invariants(&buf);
 }

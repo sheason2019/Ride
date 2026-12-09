@@ -4,16 +4,18 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ride_kernel::bundle::{BundleSource, BundleView, permission_name};
 use ride_tui_widgets::text::{scroll_top, wrap_chunks};
-use ride_tui_widgets::theme::{BG, ERROR_FG, MUTED_FG, RIDE_ORANGE, TOOL_WARN_FG};
 
 use super::daemon::{DaemonScreen, DetailZone};
-use super::kit::{PRIMARY_FG, Tone, fit_ellipsis, rail_span, row_lr, status_spans, styled_line};
+use super::kit::{
+    SurfaceTheme, Tone, fit_ellipsis, rail_span, row_lr_bg, status_spans, styled_line_bg,
+};
 
 pub(super) fn append_zone2_bundles(
     screen: &DaemonScreen,
     matches_active: bool,
     budget: usize,
     w: usize,
+    theme: &SurfaceTheme,
     lines: &mut Vec<Line<'static>>,
 ) {
     if budget == 0 {
@@ -21,6 +23,7 @@ pub(super) fn append_zone2_bundles(
     }
     let filtered = screen.filtered_bundles();
     let zone2_focused = screen.detail_zone == DetailZone::Bundles;
+    let body_bg = theme.card_bg;
 
     let title = if screen.filter_query.input.trim().is_empty() {
         format!("扩展包 ({})", screen.bundles.len())
@@ -31,52 +34,60 @@ pub(super) fn append_zone2_bundles(
         let mut q = screen.filter_query.input.clone();
         q.insert(screen.filter_query.cursor_byte(), '▏');
         vec![
-            Span::styled("/ ", Style::new().fg(RIDE_ORANGE).bg(BG).bold()),
-            Span::styled(q, Style::new().fg(PRIMARY_FG).bg(BG)),
+            Span::styled("/ ", Style::new().fg(theme.accent).bg(body_bg).bold()),
+            Span::styled(q, Style::new().fg(theme.fg_primary).bg(body_bg)),
         ]
     } else {
         let mut spans = Vec::new();
         if zone2_focused && !filtered.is_empty() {
             spans.push(Span::styled(
                 format!("[{}/{}]  ", screen.bundle_cursor + 1, filtered.len()),
-                Style::new().fg(MUTED_FG).bg(BG),
+                Style::new().fg(theme.fg_muted).bg(body_bg),
             ));
         }
         spans.push(Span::styled(
             "i ",
-            Style::new().fg(RIDE_ORANGE).bg(BG).bold(),
+            Style::new().fg(theme.accent).bg(body_bg).bold(),
         ));
-        spans.push(Span::styled("安装  ", Style::new().fg(MUTED_FG).bg(BG)));
+        spans.push(Span::styled(
+            "安装  ",
+            Style::new().fg(theme.fg_muted).bg(body_bg),
+        ));
         spans.push(Span::styled(
             "/ ",
-            Style::new().fg(RIDE_ORANGE).bg(BG).bold(),
+            Style::new().fg(theme.accent).bg(body_bg).bold(),
         ));
-        spans.push(Span::styled("过滤", Style::new().fg(MUTED_FG).bg(BG)));
+        spans.push(Span::styled(
+            "过滤",
+            Style::new().fg(theme.fg_muted).bg(body_bg),
+        ));
         spans
     };
-    lines.push(row_lr(
+    lines.push(row_lr_bg(
         vec![Span::styled(
             title,
             Style::new()
                 .fg(if zone2_focused {
-                    RIDE_ORANGE
+                    theme.accent
                 } else {
-                    PRIMARY_FG
+                    theme.fg_primary
                 })
-                .bg(BG)
+                .bg(body_bg)
                 .bold(),
         )],
         right_hdr,
         w,
+        body_bg,
     ));
 
     if !matches_active {
-        lines.push(styled_line(
+        lines.push(styled_line_bg(
             vec![
-                rail_span(false),
-                Span::styled("未连接", Style::new().fg(MUTED_FG).bg(BG)),
+                rail_span(false, body_bg, theme),
+                Span::styled("未连接", Style::new().fg(theme.fg_muted).bg(body_bg)),
             ],
             w,
+            body_bg,
         ));
         return;
     }
@@ -86,17 +97,18 @@ pub(super) fn append_zone2_bundles(
         } else {
             "无匹配项"
         };
-        lines.push(styled_line(
+        lines.push(styled_line_bg(
             vec![
-                rail_span(false),
-                Span::styled(empty_msg, Style::new().fg(MUTED_FG).bg(BG)),
+                rail_span(false, body_bg, theme),
+                Span::styled(empty_msg, Style::new().fg(theme.fg_muted).bg(body_bg)),
             ],
             w,
+            body_bg,
         ));
         return;
     }
 
-    let list_rows = budget.saturating_sub(2);
+    let list_rows = budget.saturating_sub(2).max(1);
     let approx_shown = (list_rows / 2).max(1).min(filtered.len());
     let top = scroll_top(
         screen.bundle_scroll.get(),
@@ -110,14 +122,14 @@ pub(super) fn append_zone2_bundles(
     let mut used_rows = 0usize;
     for (pos, (_, b)) in filtered.iter().enumerate().skip(top) {
         let selected = zone2_focused && pos == screen.bundle_cursor;
-        let card = build_bundle_card(screen, b, selected, w);
+        let card = build_bundle_card(screen, b, selected, w, theme);
         if used_rows > 0 && used_rows + card.len() > list_rows {
             break;
         }
         used_rows += card.len();
         lines.extend(card);
         if used_rows < list_rows && budget >= 8 {
-            lines.push(styled_line(Vec::new(), w));
+            lines.push(styled_line_bg(Vec::new(), w, body_bg));
             used_rows += 1;
         }
         if used_rows >= list_rows {
@@ -131,6 +143,7 @@ fn build_bundle_card(
     b: &BundleView,
     selected: bool,
     w: usize,
+    theme: &SurfaceTheme,
 ) -> Vec<Line<'static>> {
     let tui_n = screen
         .tui_counts_by_bundle
@@ -147,6 +160,7 @@ fn build_bundle_card(
     let src_short = bundle_source_short(&b.source, b.essential);
 
     if !selected {
+        let row_bg = theme.card_bg;
         let meta = if w >= 68 {
             format!(
                 "v{} · {} 模块 · {} 视图 · {src_short}",
@@ -157,30 +171,39 @@ fn build_bundle_card(
         } else {
             format!("v{}", b.version)
         };
-        return vec![row_lr(
+        return vec![row_lr_bg(
             vec![
-                rail_span(false),
+                rail_span(false, row_bg, theme),
                 Span::styled(
                     fit_ellipsis(&b.name, 20),
-                    Style::new().fg(PRIMARY_FG).bg(BG),
+                    Style::new().fg(theme.fg_primary).bg(row_bg),
                 ),
-                Span::styled(format!("  {meta}"), Style::new().fg(MUTED_FG).bg(BG)),
+                Span::styled(
+                    format!("  {meta}"),
+                    Style::new().fg(theme.fg_muted).bg(row_bg),
+                ),
             ],
-            status_spans(tone, badge),
+            status_spans(tone, badge, row_bg, theme),
             w,
+            row_bg,
         )];
     }
 
+    let row_bg = theme.row_focus_bg;
     let mut out = Vec::new();
     let head_meta = format!("  v{} · {src_short}", b.version);
-    out.push(row_lr(
+    out.push(row_lr_bg(
         vec![
-            rail_span(true),
-            Span::styled(b.name.clone(), Style::new().fg(PRIMARY_FG).bg(BG).bold()),
-            Span::styled(head_meta, Style::new().fg(MUTED_FG).bg(BG)),
+            rail_span(true, row_bg, theme),
+            Span::styled(
+                b.name.clone(),
+                Style::new().fg(theme.fg_primary).bg(row_bg).bold(),
+            ),
+            Span::styled(head_meta, Style::new().fg(theme.fg_secondary).bg(row_bg)),
         ],
-        status_spans(tone, badge),
+        status_spans(tone, badge, row_bg, theme),
         w,
+        row_bg,
     ));
 
     let mods_joined = if b.modules.is_empty() {
@@ -198,26 +221,28 @@ fn build_bundle_card(
         .into_iter()
         .take(2)
     {
-        out.push(styled_line(
+        out.push(styled_line_bg(
             vec![
-                rail_span(true),
-                Span::styled(chunk, Style::new().fg(MUTED_FG).bg(BG)),
+                rail_span(true, row_bg, theme),
+                Span::styled(chunk, Style::new().fg(theme.fg_secondary).bg(row_bg)),
             ],
             w,
+            row_bg,
         ));
     }
 
     if !b.pending.is_empty() {
         let perms: Vec<&str> = b.pending.iter().map(|p| permission_name(*p)).collect();
-        out.push(styled_line(
+        out.push(styled_line_bg(
             vec![
-                rail_span(true),
+                rail_span(true, row_bg, theme),
                 Span::styled(
                     format!("待审：{}", perms.join(" · ")),
-                    Style::new().fg(TOOL_WARN_FG).bg(BG),
+                    Style::new().fg(theme.status_warn).bg(row_bg),
                 ),
             ],
             w,
+            row_bg,
         ));
     }
     if let Some(err) = &b.last_error {
@@ -225,12 +250,13 @@ fn build_bundle_card(
             .into_iter()
             .take(2)
         {
-            out.push(styled_line(
+            out.push(styled_line_bg(
                 vec![
-                    rail_span(true),
-                    Span::styled(chunk, Style::new().fg(ERROR_FG).bg(BG)),
+                    rail_span(true, row_bg, theme),
+                    Span::styled(chunk, Style::new().fg(theme.status_err).bg(row_bg)),
                 ],
                 w,
+                row_bg,
             ));
         }
     }
@@ -248,12 +274,16 @@ fn build_bundle_card(
     }
     acts.push("[x] 卸载");
     acts.push("[v] 档案");
-    out.push(styled_line(
+    out.push(styled_line_bg(
         vec![
-            rail_span(true),
-            Span::styled(acts.join("   "), Style::new().fg(RIDE_ORANGE).bg(BG)),
+            rail_span(true, row_bg, theme),
+            Span::styled(
+                acts.join("   "),
+                Style::new().fg(theme.accent).bg(row_bg).bold(),
+            ),
         ],
         w,
+        row_bg,
     ));
     out
 }

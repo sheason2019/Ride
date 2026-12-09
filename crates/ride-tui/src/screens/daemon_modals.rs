@@ -1,19 +1,19 @@
-//! Centered `Clear` + `BorderType::Plain` modal rendering for Layer 1 [`super::DaemonScreen`].
+//! Borderless elevated Layer 3 modal rendering for [`super::DaemonScreen`].
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ride_kernel::DangerousPermission;
 use ride_kernel::bundle::{BundleSource, BundleView, permission_name};
 use ride_tui_widgets::text::wrap_chunks;
-use ride_tui_widgets::theme::{BG, CODE_FG, ERROR_FG, MUTED_FG, RIDE_ORANGE, TOOL_WARN_FG};
 
 use super::daemon_forms::Panel;
 use super::kit::modal::{
-    choice_line, error_lines, huh_input_lines, modal_buttons_line, render_modal_frame, warn_line,
+    choice_line, error_lines, huh_input_lines, modal_buttons_line, modal_inner_width,
+    render_modal_frame, warn_line,
 };
-use super::kit::{PRIMARY_FG, display_pad, fit_ellipsis, styled_line};
+use super::kit::{SurfaceTheme, display_pad, fit_ellipsis, styled_line_bg};
 
 fn describe_permission_zh(perm: DangerousPermission) -> &'static str {
     match perm {
@@ -24,18 +24,13 @@ fn describe_permission_zh(perm: DangerousPermission) -> &'static str {
     }
 }
 
-pub(super) fn render_modal(panel: &Panel, frame: &mut Frame, area: Rect) {
+pub(super) fn render_modal(panel: &Panel, frame: &mut Frame, area: Rect, theme: &SurfaceTheme) {
     let max_w: u16 = match panel {
         Panel::Help => 72,
         Panel::BundleInspect { .. } => 74,
         _ => 66,
     };
-    let modal_w = area
-        .width
-        .saturating_sub(4)
-        .clamp(12, max_w)
-        .min(area.width);
-    let inner_w = modal_w.saturating_sub(4).max(1) as usize;
+    let inner_w = modal_inner_width(area, max_w);
 
     let (title, body) = match panel {
         Panel::AddDaemon {
@@ -45,7 +40,14 @@ pub(super) fn render_modal(panel: &Panel, frame: &mut Frame, area: Rect) {
             error,
         } => (
             "添加守护进程".to_string(),
-            add_daemon_body(url_editor, secret, *focus_secret, error.as_deref(), inner_w),
+            add_daemon_body(
+                url_editor,
+                secret,
+                *focus_secret,
+                error.as_deref(),
+                inner_w,
+                theme,
+            ),
         ),
         Panel::ConnectUrl { editor, error } => (
             "修改节点地址".to_string(),
@@ -56,11 +58,12 @@ pub(super) fn render_modal(panel: &Panel, frame: &mut Frame, area: Rect) {
                 error.as_deref(),
                 "↵ 连接",
                 inner_w,
+                theme,
             ),
         ),
         Panel::AuthSecret { url, secret, error } => (
             "节点鉴权".to_string(),
-            auth_secret_body(url, secret, error.as_deref(), inner_w),
+            auth_secret_body(url, secret, error.as_deref(), inner_w, theme),
         ),
         Panel::Install { editor, error } => (
             "安装扩展包".to_string(),
@@ -71,6 +74,7 @@ pub(super) fn render_modal(panel: &Panel, frame: &mut Frame, area: Rect) {
                 error.as_deref(),
                 "↵ 安装",
                 inner_w,
+                theme,
             ),
         ),
         Panel::Approve {
@@ -82,14 +86,14 @@ pub(super) fn render_modal(panel: &Panel, frame: &mut Frame, area: Rect) {
             error,
         } => (
             format!("权限审批 · {bundle} v{version}"),
-            approve_body(pending, checked, *cursor, error.as_deref(), inner_w),
+            approve_body(pending, checked, *cursor, error.as_deref(), inner_w, theme),
         ),
         Panel::ConfirmDisable { bundle, confirm } => (
             format!("确认停用 {bundle}"),
             vec![
-                warn_line("核心平台组件，停用后将中止其服务", inner_w),
-                styled_line(Vec::new(), inner_w),
-                modal_buttons_line(&[("停用", *confirm), ("取消", !*confirm)], inner_w),
+                warn_line("核心平台组件，停用后将中止其服务", inner_w, theme),
+                styled_line_bg(Vec::new(), inner_w, theme.modal_bg),
+                modal_buttons_line(&[("停用", *confirm), ("取消", !*confirm)], inner_w, theme),
             ],
         ),
         Panel::ConfirmRemove {
@@ -98,11 +102,11 @@ pub(super) fn render_modal(panel: &Panel, frame: &mut Frame, area: Rect) {
             choice,
         } => (
             format!("卸载 · {bundle}"),
-            remove_body(*essential, *choice, inner_w),
+            remove_body(*essential, *choice, inner_w, theme),
         ),
         Panel::BundleInspect { view, tui_count } => (
             format!("扩展包档案 · {}", view.name),
-            inspect_body(view, *tui_count, inner_w),
+            inspect_body(view, *tui_count, inner_w, theme),
         ),
         Panel::Settings {
             home,
@@ -110,12 +114,12 @@ pub(super) fn render_modal(panel: &Panel, frame: &mut Frame, area: Rect) {
             default_port,
         } => (
             "系统设置".to_string(),
-            settings_body(home, log_path, *default_port, inner_w),
+            settings_body(home, log_path, *default_port, inner_w, theme),
         ),
-        Panel::Help => ("快捷键".to_string(), help_body(inner_w)),
+        Panel::Help => ("快捷键".to_string(), help_body(inner_w, theme)),
     };
 
-    render_modal_frame(frame, area, &title, max_w, body);
+    render_modal_frame(frame, area, &title, max_w, body, theme);
 }
 
 fn add_daemon_body(
@@ -124,6 +128,7 @@ fn add_daemon_body(
     focus_secret: bool,
     error: Option<&str>,
     w: usize,
+    theme: &SurfaceTheme,
 ) -> Vec<Line<'static>> {
     let mut lines = huh_input_lines(
         "地址 URL",
@@ -132,8 +137,9 @@ fn add_daemon_body(
         !focus_secret,
         "https://host:17433",
         w,
+        theme,
     );
-    lines.push(styled_line(Vec::new(), w));
+    lines.push(styled_line_bg(Vec::new(), w, theme.modal_bg));
     let masked = "•".repeat(secret.chars().count());
     lines.extend(huh_input_lines(
         "密钥 / Token（可选）",
@@ -142,9 +148,10 @@ fn add_daemon_body(
         focus_secret,
         "留空将复用已有凭证",
         w,
+        theme,
     ));
-    lines.extend(error_lines(error, w));
-    lines.push(styled_line(Vec::new(), w));
+    lines.extend(error_lines(error, w, theme));
+    lines.push(styled_line_bg(Vec::new(), w, theme.modal_bg));
     lines.push(modal_buttons_line(
         &[
             ("↵ 保存连接", true),
@@ -152,6 +159,7 @@ fn add_daemon_body(
             ("Esc 取消", false),
         ],
         w,
+        theme,
     ));
     lines
 }
@@ -163,6 +171,7 @@ fn single_input_body(
     error: Option<&str>,
     submit_label: &str,
     w: usize,
+    theme: &SurfaceTheme,
 ) -> Vec<Line<'static>> {
     let mut lines = huh_input_lines(
         label,
@@ -171,26 +180,35 @@ fn single_input_body(
         true,
         placeholder,
         w,
+        theme,
     );
-    lines.extend(error_lines(error, w));
-    lines.push(styled_line(Vec::new(), w));
+    lines.extend(error_lines(error, w, theme));
+    lines.push(styled_line_bg(Vec::new(), w, theme.modal_bg));
     lines.push(modal_buttons_line(
         &[(submit_label, true), ("Esc 取消", false)],
         w,
+        theme,
     ));
     lines
 }
 
-fn auth_secret_body(url: &str, secret: &str, error: Option<&str>, w: usize) -> Vec<Line<'static>> {
+fn auth_secret_body(
+    url: &str,
+    secret: &str,
+    error: Option<&str>,
+    w: usize,
+    theme: &SurfaceTheme,
+) -> Vec<Line<'static>> {
     let masked = "•".repeat(secret.chars().count());
-    let mut lines = vec![styled_line(
+    let mut lines = vec![styled_line_bg(
         vec![Span::styled(
             fit_ellipsis(url, w),
-            Style::new().fg(MUTED_FG).bg(BG),
+            Style::new().fg(theme.fg_muted).bg(theme.modal_bg),
         )],
         w,
+        theme.modal_bg,
     )];
-    lines.push(styled_line(Vec::new(), w));
+    lines.push(styled_line_bg(Vec::new(), w, theme.modal_bg));
     lines.extend(huh_input_lines(
         "密钥 / Token",
         &masked,
@@ -198,33 +216,53 @@ fn auth_secret_body(url: &str, secret: &str, error: Option<&str>, w: usize) -> V
         true,
         "输入 Token 或 RIDE_SECRET",
         w,
+        theme,
     ));
-    lines.extend(error_lines(error, w));
-    lines.push(styled_line(Vec::new(), w));
+    lines.extend(error_lines(error, w, theme));
+    lines.push(styled_line_bg(Vec::new(), w, theme.modal_bg));
     lines.push(modal_buttons_line(
         &[("↵ 认证", true), ("Esc 取消", false)],
         w,
+        theme,
     ));
     lines
 }
 
-fn remove_body(essential: bool, choice: usize, w: usize) -> Vec<Line<'static>> {
+fn remove_body(
+    essential: bool,
+    choice: usize,
+    w: usize,
+    theme: &SurfaceTheme,
+) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if essential {
-        lines.extend(error_lines(Some("核心组件，卸载将中断系统能力"), w));
-        lines.push(styled_line(Vec::new(), w));
+        lines.extend(error_lines(Some("核心组件，卸载将中断系统能力"), w, theme));
+        lines.push(styled_line_bg(Vec::new(), w, theme.modal_bg));
     }
     for (idx, label) in ["取消", "仅卸载（保留数据）", "卸载并清除全部数据"]
         .iter()
         .enumerate()
     {
-        let accent = if idx == 2 { ERROR_FG } else { RIDE_ORANGE };
-        lines.push(choice_line(idx == choice, "", label, None, accent, w));
+        let accent = if idx == 2 {
+            theme.status_err
+        } else {
+            theme.accent
+        };
+        lines.push(choice_line(
+            idx == choice,
+            "",
+            label,
+            None,
+            accent,
+            w,
+            theme,
+        ));
     }
-    lines.push(styled_line(Vec::new(), w));
+    lines.push(styled_line_bg(Vec::new(), w, theme.modal_bg));
     lines.push(modal_buttons_line(
         &[("↵ 确认", true), ("Esc 取消", false)],
         w,
+        theme,
     ));
     lines
 }
@@ -235,14 +273,15 @@ fn approve_body(
     cursor: usize,
     error: Option<&str>,
     w: usize,
+    theme: &SurfaceTheme,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     for (i, perm) in pending.iter().enumerate() {
         let marker = if checked[i] { "[✓]" } else { "[ ]" };
         let color = if checked[i] {
-            RIDE_ORANGE
+            theme.accent
         } else {
-            TOOL_WARN_FG
+            theme.status_warn
         };
         lines.push(choice_line(
             i == cursor,
@@ -251,10 +290,11 @@ fn approve_body(
             Some(describe_permission_zh(*perm)),
             color,
             w,
+            theme,
         ));
     }
-    lines.extend(error_lines(error, w));
-    lines.push(styled_line(Vec::new(), w));
+    lines.extend(error_lines(error, w, theme));
+    lines.push(styled_line_bg(Vec::new(), w, theme.modal_bg));
     lines.push(modal_buttons_line(
         &[
             ("↵ 批准启用", true),
@@ -262,11 +302,17 @@ fn approve_body(
             ("a 全选", false),
         ],
         w,
+        theme,
     ));
     lines
 }
 
-fn inspect_body(view: &BundleView, tui_count: usize, w: usize) -> Vec<Line<'static>> {
+fn inspect_body(
+    view: &BundleView,
+    tui_count: usize,
+    w: usize,
+    theme: &SurfaceTheme,
+) -> Vec<Line<'static>> {
     let status = if !view.pending.is_empty() {
         "待审批"
     } else if view.enabled {
@@ -299,14 +345,22 @@ fn inspect_body(view: &BundleView, tui_count: usize, w: usize) -> Vec<Line<'stat
 
     let mut lines = Vec::new();
     for (k, v, color) in [
-        ("版本", view.version.as_str(), PRIMARY_FG),
+        ("版本", view.version.as_str(), theme.fg_primary),
         (
             "状态",
             status,
-            if view.enabled { CODE_FG } else { TOOL_WARN_FG },
+            if view.enabled {
+                theme.status_ok
+            } else {
+                theme.status_warn
+            },
         ),
-        ("来源", source.as_str(), PRIMARY_FG),
-        ("视图", &format!("{tui_count} 个 TUI 视图"), PRIMARY_FG),
+        ("来源", source.as_str(), theme.fg_primary),
+        (
+            "视图",
+            &format!("{tui_count} 个 TUI 视图"),
+            theme.fg_primary,
+        ),
         (
             "安装",
             if view.installed_at.is_empty() {
@@ -314,42 +368,64 @@ fn inspect_body(view: &BundleView, tui_count: usize, w: usize) -> Vec<Line<'stat
             } else {
                 view.installed_at.as_str()
             },
-            MUTED_FG,
+            theme.fg_muted,
         ),
     ] {
-        lines.push(kv_line(k, v, color, w));
+        lines.push(kv_line(k, v, color, w, theme));
     }
     for chunk in wrap_chunks(&format!("模块  {mods}"), w) {
-        lines.push(styled_line(
-            vec![Span::styled(chunk, Style::new().fg(PRIMARY_FG).bg(BG))],
+        lines.push(styled_line_bg(
+            vec![Span::styled(
+                chunk,
+                Style::new().fg(theme.fg_primary).bg(theme.modal_bg),
+            )],
             w,
+            theme.modal_bg,
         ));
     }
     if !approved.is_empty() {
-        lines.push(kv_line("已批", &approved.join(", "), CODE_FG, w));
+        lines.push(kv_line(
+            "已批",
+            &approved.join(", "),
+            theme.status_ok,
+            w,
+            theme,
+        ));
     }
     if !pending.is_empty() {
-        lines.push(kv_line("待审", &pending.join(", "), TOOL_WARN_FG, w));
+        lines.push(kv_line(
+            "待审",
+            &pending.join(", "),
+            theme.status_warn,
+            w,
+            theme,
+        ));
     }
     if let Some(err) = &view.last_error {
-        lines.extend(error_lines(Some(err), w));
+        lines.extend(error_lines(Some(err), w, theme));
     }
-    lines.push(styled_line(Vec::new(), w));
-    lines.push(modal_buttons_line(&[("Esc / ↵ 关闭", false)], w));
+    lines.push(styled_line_bg(Vec::new(), w, theme.modal_bg));
+    lines.push(modal_buttons_line(&[("Esc / ↵ 关闭", false)], w, theme));
     lines
 }
 
-fn settings_body(home: &str, log_path: &str, port: u16, w: usize) -> Vec<Line<'static>> {
+fn settings_body(
+    home: &str,
+    log_path: &str,
+    port: u16,
+    w: usize,
+    theme: &SurfaceTheme,
+) -> Vec<Line<'static>> {
     vec![
-        kv_line("Ride 目录", home, PRIMARY_FG, w),
-        kv_line("TUI 日志", log_path, PRIMARY_FG, w),
-        kv_line("默认端口", &port.to_string(), MUTED_FG, w),
-        styled_line(Vec::new(), w),
-        modal_buttons_line(&[("Esc / ↵ 关闭", false)], w),
+        kv_line("Ride 目录", home, theme.fg_primary, w, theme),
+        kv_line("TUI 日志", log_path, theme.fg_primary, w, theme),
+        kv_line("默认端口", &port.to_string(), theme.fg_muted, w, theme),
+        styled_line_bg(Vec::new(), w, theme.modal_bg),
+        modal_buttons_line(&[("Esc / ↵ 关闭", false)], w, theme),
     ]
 }
 
-fn help_body(w: usize) -> Vec<Line<'static>> {
+fn help_body(w: usize, theme: &SurfaceTheme) -> Vec<Line<'static>> {
     let rows = [
         ("↑↓ / j k", "移动焦点"),
         ("←→ / Tab", "切换动作 / 焦点区"),
@@ -363,32 +439,43 @@ fn help_body(w: usize) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = rows
         .iter()
         .map(|(k, desc)| {
-            styled_line(
+            styled_line_bg(
                 vec![
                     Span::styled(
                         display_pad(k, 16),
-                        Style::new().fg(RIDE_ORANGE).bg(BG).bold(),
+                        Style::new().fg(theme.accent).bg(theme.modal_bg).bold(),
                     ),
-                    Span::styled(*desc, Style::new().fg(PRIMARY_FG).bg(BG)),
+                    Span::styled(*desc, Style::new().fg(theme.fg_primary).bg(theme.modal_bg)),
                 ],
                 w,
+                theme.modal_bg,
             )
         })
         .collect();
-    lines.push(styled_line(Vec::new(), w));
-    lines.push(modal_buttons_line(&[("Esc / ? 关闭", false)], w));
+    lines.push(styled_line_bg(Vec::new(), w, theme.modal_bg));
+    lines.push(modal_buttons_line(&[("Esc / ? 关闭", false)], w, theme));
     lines
 }
 
-fn kv_line(key: &str, value: &str, val_color: ratatui::style::Color, w: usize) -> Line<'static> {
-    styled_line(
+fn kv_line(
+    key: &str,
+    value: &str,
+    val_color: Color,
+    w: usize,
+    theme: &SurfaceTheme,
+) -> Line<'static> {
+    styled_line_bg(
         vec![
-            Span::styled(display_pad(key, 10), Style::new().fg(MUTED_FG).bg(BG)),
+            Span::styled(
+                display_pad(key, 10),
+                Style::new().fg(theme.fg_muted).bg(theme.modal_bg),
+            ),
             Span::styled(
                 fit_ellipsis(value, w.saturating_sub(10)),
-                Style::new().fg(val_color).bg(BG),
+                Style::new().fg(val_color).bg(theme.modal_bg),
             ),
         ],
         w,
+        theme.modal_bg,
     )
 }

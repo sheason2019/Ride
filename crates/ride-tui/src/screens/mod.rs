@@ -8,9 +8,10 @@ mod daemon_modals;
 #[cfg(test)]
 mod daemon_tests;
 pub mod empty;
-mod kit;
+pub mod kit;
 
 pub use daemon::{
     DaemonAction, DaemonProbeStatus, DaemonScreen, DaemonSubView, DetailZone, SavedDaemon,
 };
 pub use empty::{EmptyAction, EmptyWorkspaceScreen};
+pub use kit::{SurfaceTheme, ThemeBrightness};

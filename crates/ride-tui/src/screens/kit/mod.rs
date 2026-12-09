@@ -1,20 +1,23 @@
-//! Terminal-native card primitives, CJK display-width alignment, and compact keybar.
+//! Borderless elevated surface primitives, CJK display-width alignment, and compact keybar.
 
 pub mod modal;
+pub mod surface;
+pub mod theme;
 
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, Clear, Paragraph};
 use ride_tui_widgets::text::{clip_display_width, truncate_to_display_width};
-use ride_tui_widgets::theme::{
-    BG, BORDER_FG, CODE_FG, ERROR_FG, MUTED_FG, RIDE_ORANGE, TOOL_WARN_FG,
-};
 use unicode_width::UnicodeWidthStr;
 
-/// Native terminal foreground so Layer 1 renders crisply on both light and dark terminals.
-pub const PRIMARY_FG: Color = Color::Reset;
+pub use surface::{
+    apply_backdrop_scrim, card_padding, paint_borderless_card, paint_card_shadow,
+    paint_two_tone_card,
+};
+pub use theme::{SurfaceTheme, ThemeBrightness};
+
 pub const FOCUS_RAIL: &str = "┃ ";
 pub const IDLE_RAIL: &str = "  ";
 
@@ -28,13 +31,13 @@ pub enum Tone {
 }
 
 impl Tone {
-    pub fn style(self) -> (&'static str, Color) {
+    pub fn style(self, theme: &SurfaceTheme) -> (&'static str, Color) {
         match self {
-            Self::Ok => ("●", CODE_FG),
-            Self::Sync => ("◐", RIDE_ORANGE),
-            Self::Warn => ("⚠", TOOL_WARN_FG),
-            Self::Err => ("!", ERROR_FG),
-            Self::Muted => ("○", MUTED_FG),
+            Self::Ok => ("●", theme.status_ok),
+            Self::Sync => ("◐", theme.accent),
+            Self::Warn => ("⚠", theme.status_warn),
+            Self::Err => ("!", theme.status_err),
+            Self::Muted => ("○", theme.fg_muted),
         }
     }
 }
@@ -64,12 +67,13 @@ pub struct CardLayout {
     pub max_content_h: usize,
 }
 
-/// Computes responsive horizontal/vertical card geometry centered inside `area`.
+/// Computes responsive horizontal/vertical borderless card geometry centered inside `area`,
+/// leaving margin on the right and bottom for the soft drop shadow when space permits.
 pub fn card_layout(area: Rect, max_w: u16) -> CardLayout {
-    let side_margin = if area.width >= max_w + 4 {
-        4
+    let side_margin = if area.width >= max_w + 6 {
+        6
     } else if area.width >= 20 {
-        2
+        4
     } else {
         0
     };
@@ -78,16 +82,20 @@ pub fn card_layout(area: Rect, max_w: u16) -> CardLayout {
         .saturating_sub(side_margin)
         .clamp(1, max_w)
         .min(area.width);
-    let h_pad: u16 = if w >= 34 {
+    let h_pad: u16 = if w >= 30 {
         2
     } else if w >= 12 {
         1
     } else {
         0
     };
-    let v_pad: u16 = if area.height >= 16 { 1 } else { 0 };
-    let inner_w = w.saturating_sub(2 + 2 * h_pad).max(1) as usize;
-    let max_content_h = area.height.saturating_sub(2 + 2 * v_pad).max(1) as usize;
+    let v_pad: u16 = u16::from(area.height >= 12);
+    let inner_w = w.saturating_sub(2 * h_pad).max(1) as usize;
+    let shadow_reserve = u16::from(area.height >= 6);
+    let max_content_h = area
+        .height
+        .saturating_sub(2 * v_pad + shadow_reserve)
+        .max(1) as usize;
     let x = area.x + area.width.saturating_sub(w) / 2;
     CardLayout {
         outer: Rect::new(x, area.y, w, area.height),
@@ -97,76 +105,105 @@ pub fn card_layout(area: Rect, max_w: u16) -> CardLayout {
     }
 }
 
-pub fn card_top_actions() -> Line<'static> {
-    Line::from(vec![
-        Span::styled(" [s] ", Style::new().fg(RIDE_ORANGE).bg(BG).bold()),
-        Span::styled("设置  ", Style::new().fg(MUTED_FG).bg(BG)),
-        Span::styled("[?] ", Style::new().fg(RIDE_ORANGE).bg(BG).bold()),
-    ])
+pub fn card_top_actions(header_bg: Color, theme: &SurfaceTheme) -> Vec<Span<'static>> {
+    vec![
+        Span::styled("s", Style::new().fg(theme.accent).bg(header_bg).bold()),
+        Span::styled(" 设置  ", Style::new().fg(theme.fg_muted).bg(header_bg)),
+        Span::styled("?", Style::new().fg(theme.accent).bg(header_bg).bold()),
+    ]
 }
 
-/// Renders a floating `BorderType::Plain` (`BORDER_FG`) card sized tightly to `lines`
-/// and centered inside `area`.
-pub fn render_card_frame(
+/// Renders a centered borderless two-tone card (`header_bg` top band + `body_bg` body)
+/// with soft outer drop shadow.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "renders a single composite two-tone card frame without extra wrapper structs"
+)]
+pub fn render_two_tone_card_frame(
     frame: &mut Frame,
     area: Rect,
     layout: &CardLayout,
-    title_left: Line<'static>,
-    title_right: Option<Line<'static>>,
-    lines: Vec<Line<'static>>,
+    header_left: Vec<Span<'static>>,
+    header_right: Option<Vec<Span<'static>>>,
+    body_lines: Vec<Line<'static>>,
+    body_bg: Color,
+    theme: &SurfaceTheme,
 ) {
-    let content_h = (lines.len() as u16).max(1);
-    let card_h = (content_h + 2 + 2 * layout.v_pad).min(area.height).max(3);
-    let y = area.y + area.height.saturating_sub(card_h) / 2;
-    let rect = Rect::new(layout.outer.x, y, layout.outer.width, card_h);
-
-    frame.render_widget(Clear, rect);
-    let mut block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Plain)
-        .border_style(Style::new().fg(BORDER_FG).bg(BG))
-        .style(Style::new().bg(BG).fg(PRIMARY_FG))
-        .title_top(title_left);
-    if rect.width >= 36
-        && let Some(right) = title_right
-    {
-        block = block.title_top(right.alignment(Alignment::Right));
-    }
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
-
-    if inner.width == 0 || inner.height == 0 {
-        return;
-    }
-    let h_pad: u16 = if rect.width >= 34 {
-        2
-    } else if rect.width >= 12 {
-        1
-    } else {
-        0
+    let w = layout.inner_w;
+    let header_line = match header_right {
+        Some(right) if layout.outer.width >= 36 => {
+            row_lr_bg(header_left, right, w, theme.card_header_bg)
+        }
+        _ => styled_line_bg(header_left, w, theme.card_header_bg),
     };
-    let top_pad = layout.v_pad.min(inner.height.saturating_sub(1) / 2);
-    let content_rect = Rect::new(
-        inner.x + h_pad.min(inner.width.saturating_sub(1)),
-        inner.y + top_pad,
-        inner.width.saturating_sub(2 * h_pad).max(1),
-        inner.height.saturating_sub(2 * top_pad).max(1),
-    );
-    frame.render_widget(
-        Paragraph::new(lines).style(Style::new().bg(BG).fg(PRIMARY_FG)),
-        content_rect,
+
+    let top_pad = u16::from(area.height >= 8);
+    let seam_pad = u16::from(area.height >= 12);
+    let header_outer_h = top_pad + 1 + seam_pad;
+    let body_top_pad = u16::from(area.height >= 14);
+    let bot_pad = u16::from(area.height >= 8);
+    let body_content_h = (body_lines.len() as u16).max(1);
+    let shadow_reserve = u16::from(area.height >= 6);
+    let avail_h = area.height.saturating_sub(shadow_reserve).max(1);
+    let card_h = (header_outer_h + body_top_pad + body_content_h + bot_pad)
+        .min(avail_h)
+        .max(3);
+    let y = area.y + avail_h.saturating_sub(card_h) / 2;
+    let rect = Rect::new(layout.outer.x, y, layout.outer.width, card_h);
+    render_two_tone_sections(
+        frame,
+        rect,
+        header_outer_h,
+        body_top_pad,
+        vec![header_line],
+        body_lines,
+        body_bg,
+        theme,
     );
 }
 
-pub fn divider_line(width: usize) -> Line<'static> {
-    Line::from(Span::styled(
-        "─".repeat(width.max(1)),
-        Style::new().fg(BORDER_FG).bg(BG),
-    ))
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared two-tone card section renderer reused across Page 1, Page 2, and Modals"
+)]
+pub fn render_two_tone_sections(
+    frame: &mut Frame,
+    rect: Rect,
+    header_outer_h: u16,
+    body_top_pad: u16,
+    header_lines: Vec<Line<'static>>,
+    body_lines: Vec<Line<'static>>,
+    body_bg: Color,
+    theme: &SurfaceTheme,
+) {
+    let (header_inner, body_inner) =
+        paint_two_tone_card(frame.buffer_mut(), rect, header_outer_h, body_bg, theme);
+
+    if header_inner.width > 0 && header_inner.height > 0 {
+        frame.render_widget(
+            Paragraph::new(header_lines).style(Style::new().bg(theme.card_header_bg)),
+            header_inner,
+        );
+    }
+
+    if body_inner.width > 0 && body_inner.height > 0 {
+        let pad = body_top_pad.min(body_inner.height.saturating_sub(1));
+        let content_y = body_inner.y + pad;
+        let content_h = body_inner.height.saturating_sub(pad).max(1);
+        frame.render_widget(
+            Paragraph::new(body_lines).style(Style::new().bg(body_bg).fg(theme.fg_primary)),
+            Rect::new(body_inner.x, content_y, body_inner.width, content_h),
+        );
+    }
 }
 
-/// Joins left and right span groups to exact `width` display columns, clipping `left` if needed.
-pub fn row_lr(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize) -> Line<'static> {
+/// Joins left and right span groups to exact `width` display columns on `row_bg`, clipping `left` if needed.
+pub fn row_lr_bg(
+    left: Vec<Span<'static>>,
+    right: Vec<Span<'static>>,
+    width: usize,
+    row_bg: Color,
+) -> Line<'static> {
     let right_w: usize = right.iter().map(Span::width).sum();
     let show_right = right_w > 0 && right_w + 2 <= width;
     let left_budget = if show_right {
@@ -182,7 +219,7 @@ pub fn row_lr(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize)
         width.saturating_sub(left_w)
     };
     if gap > 0 {
-        spans.push(Span::styled(" ".repeat(gap), Style::new().bg(BG)));
+        spans.push(Span::styled(" ".repeat(gap), Style::new().bg(row_bg)));
     }
     if show_right {
         spans.extend(right);
@@ -190,8 +227,8 @@ pub fn row_lr(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize)
     Line::from(spans)
 }
 
-pub fn styled_line(spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
-    row_lr(spans, Vec::new(), width)
+pub fn styled_line_bg(spans: Vec<Span<'static>>, width: usize, row_bg: Color) -> Line<'static> {
+    row_lr_bg(spans, Vec::new(), width, row_bg)
 }
 
 pub fn clip_spans(spans: Vec<Span<'static>>, max_w: usize) -> Vec<Span<'static>> {
@@ -216,38 +253,43 @@ pub fn clip_spans(spans: Vec<Span<'static>>, max_w: usize) -> Vec<Span<'static>>
     out
 }
 
-pub fn rail_span(focused: bool) -> Span<'static> {
+pub fn rail_span(focused: bool, row_bg: Color, theme: &SurfaceTheme) -> Span<'static> {
     if focused {
-        Span::styled(FOCUS_RAIL, Style::new().fg(RIDE_ORANGE).bg(BG).bold())
+        Span::styled(FOCUS_RAIL, Style::new().fg(theme.accent).bg(row_bg).bold())
     } else {
-        Span::styled(IDLE_RAIL, Style::new().bg(BG))
+        Span::styled(IDLE_RAIL, Style::new().bg(row_bg))
     }
 }
 
-pub fn status_spans(tone: Tone, label: &str) -> Vec<Span<'static>> {
-    let (dot, color) = tone.style();
+pub fn status_spans(
+    tone: Tone,
+    label: &str,
+    row_bg: Color,
+    theme: &SurfaceTheme,
+) -> Vec<Span<'static>> {
+    let (dot, color) = tone.style(theme);
     vec![
-        Span::styled(format!("{dot} "), Style::new().fg(color).bg(BG)),
-        Span::styled(label.to_string(), Style::new().fg(color).bg(BG)),
+        Span::styled(format!("{dot} "), Style::new().fg(color).bg(row_bg)),
+        Span::styled(label.to_string(), Style::new().fg(color).bg(row_bg)),
     ]
 }
 
-pub fn chip_span(key: &str, verb: &str, focused: bool) -> Span<'static> {
+pub fn chip_span(key: &str, verb: &str, focused: bool, theme: &SurfaceTheme) -> Span<'static> {
     if focused {
         Span::styled(
-            format!("[ {key} {verb} ]"),
-            Style::new().fg(RIDE_ORANGE).bg(BG).bold(),
+            format!(" {key} {verb} "),
+            Style::new().fg(theme.accent).bg(theme.row_focus_bg).bold(),
         )
     } else {
         Span::styled(
-            format!("  {key} {verb}  "),
-            Style::new().fg(MUTED_FG).bg(BG),
+            format!(" {key} {verb} "),
+            Style::new().fg(theme.fg_muted).bg(theme.chip_bg),
         )
     }
 }
 
-/// Compact keycap footer: `key` in accent/bold + short verb in muted grey, centered when space allows.
-pub fn render_keybar(frame: &mut Frame, area: Rect, items: &[(&str, &str)]) {
+/// Compact keycap footer: `key` in accent/bold + short verb in muted grey, centered on native `Color::Reset` canvas.
+pub fn render_keybar(frame: &mut Frame, area: Rect, items: &[(&str, &str)], theme: &SurfaceTheme) {
     if area.height == 0 || area.width == 0 {
         return;
     }
@@ -261,17 +303,17 @@ pub fn render_keybar(frame: &mut Frame, area: Rect, items: &[(&str, &str)]) {
             break;
         }
         if sep_w > 0 {
-            item_spans.push(Span::styled("  ", Style::new().bg(BG)));
+            item_spans.push(Span::styled("  ", Style::new().bg(Color::Reset)));
             items_w += 2;
         }
         item_spans.push(Span::styled(
             key.to_string(),
-            Style::new().fg(RIDE_ORANGE).bg(BG).bold(),
+            Style::new().fg(theme.accent).bg(Color::Reset).bold(),
         ));
         if !verb.is_empty() {
             item_spans.push(Span::styled(
                 format!(" {verb}"),
-                Style::new().fg(MUTED_FG).bg(BG),
+                Style::new().fg(theme.fg_muted).bg(Color::Reset),
             ));
         }
         items_w += piece_w;
@@ -280,21 +322,27 @@ pub fn render_keybar(frame: &mut Frame, area: Rect, items: &[(&str, &str)]) {
     let right_pad = w.saturating_sub(left_pad + items_w);
     let mut spans = Vec::with_capacity(item_spans.len() + 2);
     if left_pad > 0 {
-        spans.push(Span::styled(" ".repeat(left_pad), Style::new().bg(BG)));
+        spans.push(Span::styled(
+            " ".repeat(left_pad),
+            Style::new().bg(Color::Reset),
+        ));
     }
     spans.extend(item_spans);
     if right_pad > 0 {
-        spans.push(Span::styled(" ".repeat(right_pad), Style::new().bg(BG)));
+        spans.push(Span::styled(
+            " ".repeat(right_pad),
+            Style::new().bg(Color::Reset),
+        ));
     }
     frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::new().bg(BG)),
+        Paragraph::new(Line::from(spans)).style(Style::new().bg(Color::Reset)),
         area,
     );
 }
 
 pub fn split_page_areas(frame: &mut Frame, area: Rect) -> (Rect, Rect) {
     frame.render_widget(Clear, area);
-    frame.render_widget(Block::default().style(Style::new().bg(BG)), area);
+    frame.render_widget(Block::default().style(Style::new().bg(Color::Reset)), area);
     let footer_h = u16::from(area.height > 1);
     let [body_area, foot_area] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(footer_h)]).areas(area);
@@ -305,21 +353,32 @@ pub fn append_feedback_line(
     busy: Option<&str>,
     notice: Option<&(bool, String)>,
     w: usize,
+    row_bg: Color,
+    theme: &SurfaceTheme,
     lines: &mut Vec<Line<'static>>,
 ) {
     if let Some(label) = busy {
-        lines.push(styled_line(
+        lines.push(styled_line_bg(
             vec![Span::styled(
                 format!("◐ {label}"),
-                Style::new().fg(RIDE_ORANGE).bg(BG),
+                Style::new().fg(theme.accent).bg(row_bg),
             )],
             w,
+            row_bg,
         ));
     } else if let Some((is_err, text)) = notice {
-        let color = if *is_err { ERROR_FG } else { CODE_FG };
-        lines.push(styled_line(
-            vec![Span::styled(text.clone(), Style::new().fg(color).bg(BG))],
+        let color = if *is_err {
+            theme.status_err
+        } else {
+            theme.status_ok
+        };
+        lines.push(styled_line_bg(
+            vec![Span::styled(
+                text.clone(),
+                Style::new().fg(color).bg(row_bg),
+            )],
             w,
+            row_bg,
         ));
     }
 }
