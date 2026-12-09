@@ -124,13 +124,16 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     );
     let empty_footer = empty_screen.lines().last().unwrap_or_default();
     assert!(
-        empty_footer.contains("↵/Esc/Ctrl+D 返回节点") && empty_footer.contains("q 退出"),
+        empty_footer.contains("i 安装推荐扩展")
+            && empty_footer.contains("↵/Esc/Ctrl+D 返回节点")
+            && empty_footer.contains("q 退出"),
         "expected EmptyWorkspaceScreen footer on bottom row, got:\n{empty_footer}"
     );
     assert!(
         !empty_screen.contains("↵ 进入工作区")
             && !empty_screen.contains("t 鉴权")
-            && !empty_screen.contains("i 安装"),
+            && !empty_screen.contains("←→ 动作")
+            && !empty_screen.contains("w 工作区"),
         "DaemonScreen footer leaked into EmptyWorkspaceScreen:\n{empty_screen}"
     );
 
