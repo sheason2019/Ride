@@ -216,10 +216,18 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: android-actions/setup-android@v3
-
       - name: Install Android NDK 27.3.13750724
-        run: sdkmanager "ndk;27.3.13750724" "platforms;android-35" "build-tools;35.0.0"
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=${sdk_root}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${sdk_root}" >> "$GITHUB_ENV"
+          sdkmanager_bin="${sdk_root}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager_bin" ]; then
+            sdkmanager_bin=$(find "${sdk_root}/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)
+          fi
+          yes | "$sdkmanager_bin" --licenses >/dev/null || true
+          "$sdkmanager_bin" "ndk;27.3.13750724" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Setup pnpm and Node.js
         uses: pnpm/action-setup@v4

@@ -15,9 +15,10 @@ use tauri::{Manager, RunEvent, WindowEvent};
 
 #[cfg(target_os = "linux")]
 fn start_linux_media_proxy(app_handle: tauri::AppHandle) {
+    let resolver_handle = app_handle.clone();
     let resolver: protocol::media_proxy::MediaResolver =
         std::sync::Arc::new(move |scope: String, rel: String| {
-            let handle = app_handle.clone();
+            let handle = resolver_handle.clone();
             Box::pin(async move {
                 let client = handle
                     .try_state::<HostState>()
