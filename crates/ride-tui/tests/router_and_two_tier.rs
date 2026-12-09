@@ -44,12 +44,12 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     );
     let (screen_disconn, _) = render_wide_text(&mut disconnected_host, 100, 26).await;
     assert!(
-        screen_disconn.contains("Ride · Daemon 管理") && screen_disconn.contains("本机 Daemon"),
+        screen_disconn.contains("Ride") && screen_disconn.contains("本地守护进程"),
         "expected Layer 1 Daemon List when disconnected:\n{screen_disconn}"
     );
     assert!(
-        screen_disconn.contains("Enter 打开详情 · a 添加 · d 移除 · s 设置 · q 退出"),
-        "expected Daemon List footer:\n{screen_disconn}"
+        screen_disconn.contains("↑↓ 选择") && screen_disconn.contains("↵ 详情"),
+        "expected Daemon List keybar:\n{screen_disconn}"
     );
     assert!(
         !screen_disconn.contains("i 安装") && !screen_disconn.contains("u 升级"),
@@ -65,11 +65,11 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::List);
     let (list_view, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
-        list_view.contains("Ride · Daemon 管理") && list_view.contains("● 已就绪"),
+        list_view.contains("Ride") && list_view.contains("● 已连接"),
         "expected connected Local Daemon on Page 1:\n{list_view}"
     );
 
-    // Add a remote daemon on Page 1, return to List via Esc, and remove it via 'd'.
+    // Add a remote daemon on Page 1, return to List via Esc, and remove it via 'x'.
     host.handle_input(HostInput::Key(char_key('a')), area).await;
     for ch in "https://saved.example:17433".chars() {
         host.handle_input(HostInput::Key(char_key(ch)), area).await;
@@ -86,10 +86,10 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::List);
     let (with_saved, _) = render_frame_text(&mut host, 100, 26).await;
     assert!(with_saved.contains("saved.example:17433"), "{with_saved}");
-    // Select saved daemon (row 1) and remove with 'd', keeping Local Daemon at row 0.
+    // Select saved daemon (row 1) and remove with 'x', keeping Local Daemon at row 0.
     host.handle_input(HostInput::Key(key(KeyCode::Down)), area)
         .await;
-    host.handle_input(HostInput::Key(char_key('d')), area).await;
+    host.handle_input(HostInput::Key(char_key('x')), area).await;
     assert!(ride_kernel::list_daemons(home.path()).is_empty());
     host.handle_input(HostInput::Key(key(KeyCode::Up)), area)
         .await;
@@ -100,12 +100,12 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::Detail);
     let (detail_view, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
-        detail_view.contains("进入工作区") && detail_view.contains("已安装 Bundle"),
+        detail_view.contains("进入工作区") && detail_view.contains("扩展包 (0)"),
         "expected Daemon Detail page:\n{detail_view}"
     );
     assert!(
-        detail_view.contains("Esc 返回·c/Enter 工作区·Space 启停"),
-        "expected Daemon Detail footer:\n{detail_view}"
+        detail_view.contains("↵ 进入工作区") && detail_view.contains("Esc 返回"),
+        "expected Daemon Detail keybar:\n{detail_view}"
     );
     host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
         .await;
@@ -119,17 +119,17 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     assert!(!host.is_layer1_active());
     let (empty_screen, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
-        empty_screen.contains("当前工作区未启用任何 TUI 模块"),
+        empty_screen.contains("工作区暂无 TUI 视图"),
         "expected EmptyWorkspaceScreen with 0 TUI modules:\n{empty_screen}"
     );
     let empty_footer = empty_screen.lines().last().unwrap_or_default();
     assert!(
-        empty_footer.contains("Enter / Esc / Ctrl+D 返回 Daemon 详情 · q 退出"),
+        empty_footer.contains("↵/Esc/Ctrl+D 返回节点") && empty_footer.contains("q 退出"),
         "expected EmptyWorkspaceScreen footer on bottom row, got:\n{empty_footer}"
     );
     assert!(
-        !empty_screen.contains("c/Enter 工作区")
-            && !empty_screen.contains("t 认证")
+        !empty_screen.contains("↵ 进入工作区")
+            && !empty_screen.contains("t 鉴权")
             && !empty_screen.contains("i 安装"),
         "DaemonScreen footer leaked into EmptyWorkspaceScreen:\n{empty_screen}"
     );
@@ -143,7 +143,7 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     assert!(!host.is_layer1_active());
     let (empty_returned, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
-        !empty_returned.contains("c/Enter 工作区") && !empty_returned.contains("t 认证"),
+        !empty_returned.contains("↵ 进入工作区") && !empty_returned.contains("t 鉴权"),
         "DaemonScreen footer lingered after returning to EmptyWorkspaceScreen:\n{empty_returned}"
     );
 
@@ -188,7 +188,7 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     }
     assert!(layer1_view.contains("进入工作区"), "{layer1_view}");
     assert!(layer1_view.contains("test-bundle"), "{layer1_view}");
-    assert!(layer1_view.contains("2 模块 · 2 TUI"), "{layer1_view}");
+    assert!(layer1_view.contains("2 模块 · 2 视图"), "{layer1_view}");
 
     host.handle_input(HostInput::Key(ctrl('d')), area).await;
     assert!(!host.is_layer1_active());

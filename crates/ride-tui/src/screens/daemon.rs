@@ -1,8 +1,9 @@
-//! Layer 1: Centered two-step Daemon & Bundle management screen.
+//! Layer 1: Centered sparse two-page Daemon & Bundle management screen.
 //!
-//! Page 1 (`List`): Daemon Manager list (Local Daemon + saved remote daemons).
-//! Page 2 (`Detail`): Selected Daemon status, auth, installed bundles, and Enter Workspace CTA.
+//! Page 1 (`List`): Daemon Manager list (Local Daemon + saved remote nodes).
+//! Page 2 (`Detail`): Node overview / Primary CTA (`Zone 1`) + Installed Bundles (`Zone 2`).
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -13,13 +14,28 @@ use ride_kernel::DaemonEntry;
 use ride_kernel::bundle::{BundleReport, BundleView, permission_name};
 use ride_tui_widgets::editor::Editor;
 
-use super::daemon_forms::{Panel, PanelOutcome, handle_panel_key, paste_into_panel};
-use super::daemon_views::render_daemon_screen;
+use super::daemon_detail_view::render_detail_page;
+use super::daemon_forms::{Panel, handle_panel_key, paste_into_panel};
+use super::daemon_list_view::render_list_page;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DaemonSubView {
     List,
     Detail,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetailZone {
+    Node,
+    Bundles,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaemonProbeStatus {
+    Unknown,
+    Online,
+    AuthRequired,
+    Offline,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +62,7 @@ pub enum DaemonAction {
         url: String,
         secret: Option<String>,
     },
+    ProbeDaemons(Vec<String>),
     RefreshBundles,
     Install(String),
     Enable {
@@ -67,10 +84,18 @@ pub struct DaemonScreen {
     pub(super) active_url: String,
     pub(super) active_is_local: bool,
     pub(super) saved_daemons: Vec<SavedDaemon>,
+    pub(super) probe_cache: HashMap<String, DaemonProbeStatus>,
     pub(super) list_cursor: usize,
+    pub(super) list_add_focused: bool,
+    pub(super) list_scroll: Cell<usize>,
     pub(super) detail_is_local: bool,
     pub(super) detail_url: String,
-    pub(super) detail_cursor: usize,
+    pub(super) detail_zone: DetailZone,
+    pub(super) zone_action_idx: usize,
+    pub(super) bundle_cursor: usize,
+    pub(super) bundle_scroll: Cell<usize>,
+    pub(super) filter_active: bool,
+    pub(super) filter_query: Editor,
     pub(super) conn_state: ConnectionState,
     pub(super) sync_state: BundleSyncState,
     pub(super) tui_module_count: usize,
@@ -92,10 +117,18 @@ impl Default for DaemonScreen {
             active_url: local_url.clone(),
             active_is_local: true,
             saved_daemons: Vec::new(),
+            probe_cache: HashMap::new(),
             list_cursor: 0,
+            list_add_focused: false,
+            list_scroll: Cell::new(0),
             detail_is_local: true,
             detail_url: local_url,
-            detail_cursor: 0,
+            detail_zone: DetailZone::Node,
+            zone_action_idx: 0,
+            bundle_cursor: 0,
+            bundle_scroll: Cell::new(0),
+            filter_active: false,
+            filter_query: Editor::new(),
             conn_state: ConnectionState::Disconnected,
             sync_state: BundleSyncState::Connecting,
             tui_module_count: 0,
@@ -115,14 +148,41 @@ impl DaemonScreen {
         self.sub_view
     }
 
+    pub fn detail_zone(&self) -> DetailZone {
+        self.detail_zone
+    }
+
     pub fn open_detail(&mut self) {
         self.sub_view = DaemonSubView::Detail;
         self.detail_is_local = self.active_is_local;
         self.detail_url = self.active_url.clone();
-        self.detail_cursor = 0;
+        self.detail_zone = DetailZone::Node;
+        self.zone_action_idx = 0;
+        self.bundle_cursor = 0;
+        self.bundle_scroll.set(0);
+        self.filter_active = false;
+        self.filter_query.clear();
         self.panel = None;
         self.busy = None;
         self.notice = None;
+    }
+
+    pub fn open_from_workspace(&mut self) {
+        let same = self.detail_matches_active();
+        self.sub_view = DaemonSubView::Detail;
+        self.detail_is_local = self.active_is_local;
+        self.detail_url = self.active_url.clone();
+        self.panel = None;
+        self.busy = None;
+        self.notice = None;
+        if !same {
+            self.detail_zone = DetailZone::Node;
+            self.zone_action_idx = 0;
+            self.bundle_cursor = 0;
+            self.bundle_scroll.set(0);
+            self.filter_active = false;
+            self.filter_query.clear();
+        }
     }
 
     pub fn set_paths(&mut self, home_path: impl Into<String>, log_path: impl Into<String>) {
@@ -163,18 +223,62 @@ impl DaemonScreen {
                 url: e.url,
             })
             .collect();
-        let max_idx = self.saved_daemons.len() + 1;
+        self.probe_cache
+            .retain(|k, _| k == &self.local_url || self.saved_daemons.iter().any(|s| &s.url == k));
+        let max_idx = self.saved_daemons.len();
         if self.list_cursor > max_idx {
             self.list_cursor = max_idx;
         }
     }
 
+    pub fn set_probe_status(&mut self, url: &str, status: DaemonProbeStatus) {
+        self.probe_cache.insert(url.to_string(), status);
+    }
+
+    pub fn probe_targets(&self) -> Vec<String> {
+        let mut urls = Vec::new();
+        if !self.active_is_local {
+            urls.push(self.local_url.clone());
+        }
+        for saved in &self.saved_daemons {
+            if self.active_is_local || self.active_url != saved.url {
+                urls.push(saved.url.clone());
+            }
+        }
+        urls
+    }
+
     pub fn set_bundles(&mut self, bundles: Vec<BundleView>) {
         self.bundles = bundles;
-        let max_idx = self.bundles.len() + 1;
-        if self.detail_cursor > max_idx {
-            self.detail_cursor = max_idx;
+        self.clamp_bundle_cursor();
+    }
+
+    pub(super) fn clamp_bundle_cursor(&mut self) {
+        let count = self.filtered_bundles().len();
+        if count == 0 {
+            self.bundle_cursor = 0;
+            self.bundle_scroll.set(0);
+            if self.detail_zone == DetailZone::Bundles && !self.filter_active {
+                self.detail_zone = DetailZone::Node;
+            }
+        } else if self.bundle_cursor >= count {
+            self.bundle_cursor = count - 1;
         }
+    }
+
+    pub fn filtered_bundles(&self) -> Vec<(usize, &BundleView)> {
+        let needle = self.filter_query.input.trim().to_lowercase();
+        self.bundles
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| {
+                if needle.is_empty() {
+                    return true;
+                }
+                b.name.to_lowercase().contains(&needle)
+                    || b.modules.iter().any(|m| m.to_lowercase().contains(&needle))
+            })
+            .collect()
     }
 
     pub fn detail_matches_active(&self) -> bool {
@@ -212,14 +316,19 @@ impl DaemonScreen {
 
     pub fn apply_report(&mut self, report: BundleReport) {
         self.busy = None;
-        if let Some(pos) = self.bundles.iter().position(|b| b.name == report.name) {
-            self.detail_cursor = pos + 1;
+        if let Some(pos) = self
+            .filtered_bundles()
+            .iter()
+            .position(|(_, b)| b.name == report.name)
+        {
+            self.bundle_cursor = pos;
+            self.detail_zone = DetailZone::Bundles;
         }
         if !report.pending.is_empty() {
             let names: Vec<&str> = report.pending.iter().map(|p| permission_name(*p)).collect();
             self.notice = Some((
                 true,
-                format!("{} 需要权限审批：{}", report.name, names.join("、")),
+                format!("{} 待审批：{}", report.name, names.join("、")),
             ));
             self.panel = Some(Panel::Approve {
                 bundle: report.name,
@@ -248,6 +357,17 @@ impl DaemonScreen {
     pub fn paste(&mut self, text: &str) {
         if let Some(panel) = &mut self.panel {
             paste_into_panel(panel, text);
+            return;
+        }
+        if self.filter_active {
+            let clean: String = text
+                .trim()
+                .chars()
+                .filter(|c| !matches!(c, '\n' | '\r'))
+                .collect();
+            self.filter_query.insert(&clean);
+            self.bundle_cursor = 0;
+            self.bundle_scroll.set(0);
         }
     }
 
@@ -258,10 +378,10 @@ impl DaemonScreen {
         }
 
         if self.busy.is_some() {
-            if self.sub_view == DaemonSubView::Detail
-                && matches!(key.code, KeyCode::Esc | KeyCode::Backspace)
-            {
-                self.sub_view = DaemonSubView::List;
+            if matches!(key.code, KeyCode::Esc | KeyCode::Backspace) {
+                if self.sub_view == DaemonSubView::Detail {
+                    self.sub_view = DaemonSubView::List;
+                }
                 self.busy = None;
                 self.notice = None;
             }
@@ -274,120 +394,7 @@ impl DaemonScreen {
         }
     }
 
-    fn handle_panel_outcome(&mut self, outcome: PanelOutcome) -> DaemonAction {
-        match outcome {
-            PanelOutcome::Stay => DaemonAction::None,
-            PanelOutcome::Close => {
-                self.panel = None;
-                DaemonAction::None
-            }
-            PanelOutcome::AddDaemon { url, secret } => {
-                self.panel = None;
-                self.sub_view = DaemonSubView::Detail;
-                self.detail_is_local = false;
-                self.detail_url = url.clone();
-                self.detail_cursor = 0;
-                self.begin_busy(format!("正在连接 {url}…"));
-                DaemonAction::AddDaemon { url, secret }
-            }
-            PanelOutcome::Connect { url, secret } => {
-                self.panel = None;
-                self.detail_is_local = url == self.local_url;
-                self.detail_url = url.clone();
-                self.begin_busy(format!("正在连接 {url}…"));
-                DaemonAction::Connect { url, secret }
-            }
-            PanelOutcome::Install(spec) => {
-                self.panel = None;
-                self.begin_busy(format!("正在安装 {spec}…"));
-                DaemonAction::Install(spec)
-            }
-            PanelOutcome::Approve { bundle, perms } => {
-                self.panel = None;
-                self.begin_busy(format!("正在审批 {bundle}…"));
-                DaemonAction::Enable {
-                    bundle,
-                    approve: perms,
-                }
-            }
-            PanelOutcome::Disable(bundle) => {
-                self.panel = None;
-                self.begin_busy(format!("正在停用 {bundle}…"));
-                DaemonAction::Disable(bundle)
-            }
-            PanelOutcome::Remove { bundle, purge } => {
-                self.panel = None;
-                self.begin_busy(format!("正在卸载 {bundle}…"));
-                DaemonAction::Remove { bundle, purge }
-            }
-        }
-    }
-
-    fn handle_list_key(&mut self, key: KeyEvent) -> DaemonAction {
-        let total = self.saved_daemons.len() + 2; // Local + saved + "+ Add remote daemon…"
-        match key.code {
-            KeyCode::Char('q' | 'Q') => DaemonAction::Quit,
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.list_cursor = if self.list_cursor == 0 {
-                    total - 1
-                } else {
-                    self.list_cursor - 1
-                };
-                DaemonAction::None
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.list_cursor = (self.list_cursor + 1) % total;
-                DaemonAction::None
-            }
-            KeyCode::Char('a' | 'A' | 'n' | 'N') => {
-                self.open_add_daemon_panel();
-                DaemonAction::None
-            }
-            KeyCode::Char('s' | 'S') => {
-                self.panel = Some(Panel::Settings {
-                    home: self.home_path.clone(),
-                    log_path: self.log_path.clone(),
-                    default_port: ride_kernel::DEFAULT_PORT,
-                });
-                DaemonAction::None
-            }
-            KeyCode::Char('d' | 'D' | 'x' | 'X') => {
-                if self.list_cursor == 0 {
-                    self.notice = Some((false, "本机 Daemon 不可移除".to_string()));
-                    DaemonAction::None
-                } else if let Some(saved) = self.saved_daemons.get(self.list_cursor - 1) {
-                    let url = saved.url.clone();
-                    self.notice = Some((false, format!("已移除 {url}")));
-                    DaemonAction::ForgetDaemon(url)
-                } else {
-                    DaemonAction::None
-                }
-            }
-            KeyCode::Enter => {
-                if self.list_cursor == total - 1 {
-                    self.open_add_daemon_panel();
-                    return DaemonAction::None;
-                }
-                let is_local = self.list_cursor == 0;
-                let url = if is_local {
-                    self.local_url.clone()
-                } else if let Some(saved) = self.saved_daemons.get(self.list_cursor - 1) {
-                    saved.url.clone()
-                } else {
-                    return DaemonAction::None;
-                };
-                self.sub_view = DaemonSubView::Detail;
-                self.detail_is_local = is_local;
-                self.detail_url = url.clone();
-                self.detail_cursor = 0;
-                self.notice = None;
-                DaemonAction::SelectDaemon { url, is_local }
-            }
-            _ => DaemonAction::None,
-        }
-    }
-
-    fn open_add_daemon_panel(&mut self) {
+    pub(super) fn open_add_daemon_panel(&mut self) {
         self.panel = Some(Panel::AddDaemon {
             url_editor: Editor::new(),
             secret: String::new(),
@@ -396,7 +403,22 @@ impl DaemonScreen {
         });
     }
 
+    pub(super) fn open_settings_panel(&mut self) {
+        self.panel = Some(Panel::Settings {
+            home: self.home_path.clone(),
+            log_path: self.log_path.clone(),
+            default_port: ride_kernel::DEFAULT_PORT,
+        });
+    }
+
+    pub(super) fn open_help_panel(&mut self) {
+        self.panel = Some(Panel::Help);
+    }
+
     pub fn render(&self, frame: &mut Frame, area: Rect) {
-        render_daemon_screen(self, frame, area);
+        match self.sub_view {
+            DaemonSubView::List => render_list_page(self, frame, area),
+            DaemonSubView::Detail => render_detail_page(self, frame, area),
+        }
     }
 }

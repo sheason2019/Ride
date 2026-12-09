@@ -101,6 +101,7 @@ impl TuiAppHost {
         let initial_tuis = host.client.current_tui_modules();
         host.sync_tui_modules(initial_tuis);
         host.refresh_daemon_status();
+        host.enqueue_probe_daemons();
         Ok(host)
     }
 
@@ -263,9 +264,10 @@ impl TuiAppHost {
         self.daemon_page_open = true;
         self.palette.close();
         self.refresh_daemon_status();
-        self.daemon_screen.open_detail();
+        self.daemon_screen.open_from_workspace();
         if self.client.connection_ready() {
             self.enqueue_refresh_bundles();
         }
+        self.enqueue_probe_daemons();
     }
 }

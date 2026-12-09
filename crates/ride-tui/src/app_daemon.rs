@@ -11,7 +11,7 @@ use ride_kernel::bundle::{BundleReport, BundleView};
 use ride_tui_sdk::types::{Size, TuiEvent};
 
 use crate::runtime::{HostServices, SandboxLimits};
-use crate::screens::DaemonAction;
+use crate::screens::{DaemonAction, DaemonProbeStatus};
 use crate::shell::ShellRects;
 use crate::terminal::{HostInput, PasteBurst, ShutdownSignal, TerminalSession, crossterm_inputs};
 
@@ -21,6 +21,10 @@ pub(crate) enum DaemonJobResult {
     BundlesListed(Result<Vec<BundleView>, String>),
     BundleReport(Result<BundleReport, String>),
     BundleRemoved(Result<String, String>),
+    DaemonProbed {
+        url: String,
+        status: DaemonProbeStatus,
+    },
     Connected {
         url: String,
         is_local: bool,
@@ -37,6 +41,13 @@ impl TuiAppHost {
         self.jobs.push(Box::pin(async move {
             DaemonJobResult::BundlesListed(client.bundles().await.map_err(|e| e.to_string()))
         }));
+    }
+
+    pub(crate) fn enqueue_probe_daemons(&self) {
+        for url in self.daemon_screen.probe_targets() {
+            let paths = self.paths.clone();
+            self.jobs.push(Box::pin(probe_daemon_job(paths, url)));
+        }
     }
 
     pub(crate) fn apply_daemon_action(&mut self, action: DaemonAction) -> bool {
@@ -106,6 +117,13 @@ impl TuiAppHost {
                 self.jobs.push(Box::pin(connect_daemon_job(
                     paths, url, secret, is_local, remember,
                 )));
+                false
+            }
+            DaemonAction::ProbeDaemons(urls) => {
+                for url in urls {
+                    let paths = self.paths.clone();
+                    self.jobs.push(Box::pin(probe_daemon_job(paths, url)));
+                }
                 false
             }
             DaemonAction::Install(spec) => {
@@ -183,6 +201,9 @@ impl TuiAppHost {
             | DaemonJobResult::BundleRemoved(Err(e)) => {
                 self.daemon_screen.finish_err(e);
             }
+            DaemonJobResult::DaemonProbed { url, status } => {
+                self.daemon_screen.set_probe_status(&url, status);
+            }
             DaemonJobResult::Connected {
                 url,
                 is_local,
@@ -242,6 +263,23 @@ impl TuiAppHost {
         let tuis = self.client.current_tui_modules();
         self.sync_tui_modules(tuis);
     }
+}
+
+async fn probe_daemon_job(paths: ride_kernel::RidePaths, url: String) -> DaemonJobResult {
+    let status = match Client::probe(&url, None).await {
+        Ok(()) => DaemonProbeStatus::Online,
+        Err(err) if err.is_unauthorized() => {
+            if let Some(tok) = ride_kernel::auth::stored_token(paths.root(), &url)
+                && Client::probe(&url, Some(&tok)).await.is_ok()
+            {
+                DaemonProbeStatus::Online
+            } else {
+                DaemonProbeStatus::AuthRequired
+            }
+        }
+        Err(_) => DaemonProbeStatus::Offline,
+    };
+    DaemonJobResult::DaemonProbed { url, status }
 }
 
 async fn connect_daemon_job(

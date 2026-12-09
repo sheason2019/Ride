@@ -2,14 +2,13 @@
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Color, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
-use ride_tui_widgets::text::truncate_to_display_width;
-use ride_tui_widgets::theme::{BG, BORDER_FG, MUTED_FG, RIDE_ORANGE};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
+use ratatui::text::Span;
+use ratatui::widgets::{Block, Clear, Paragraph};
+use ride_tui_widgets::theme::{BG, MUTED_FG, RIDE_ORANGE};
 
-const PRIMARY_FG: Color = Color::Reset;
+use super::kit::{PRIMARY_FG, centered_stage, rail_span, render_keybar, styled_line};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmptyAction {
@@ -40,67 +39,51 @@ impl EmptyWorkspaceScreen {
         let [body_area, foot_area] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(footer_h)]).areas(area);
 
-        let card_w = body_area.width.saturating_sub(4).min(68);
-        let card_h = body_area.height.saturating_sub(2).min(9);
-        let [_, vmid, _] = Layout::vertical([
-            Constraint::Fill(1),
-            Constraint::Length(card_h),
-            Constraint::Fill(1),
-        ])
-        .areas(body_area);
-        let [_, center, _] = Layout::horizontal([
-            Constraint::Fill(1),
-            Constraint::Length(card_w),
-            Constraint::Fill(1),
-        ])
-        .areas(vmid);
-
-        let lines = vec![
-            Line::from(""),
-            Line::from(Span::styled(
-                "当前工作区未启用任何 TUI 模块",
-                Style::new().fg(PRIMARY_FG).bold(),
-            )),
-            Line::from(Span::styled(
-                format!("已连接到 {url}（已同步 {module_count} 个后端模块）"),
-                Style::new().fg(MUTED_FG),
-            )),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled(
-                    "[Enter / Esc / Ctrl+D]",
-                    Style::new().fg(RIDE_ORANGE).bold(),
+        if body_area.height >= 4 && body_area.width >= 18 {
+            let stage = centered_stage(body_area, 64, 5);
+            let w = stage.width as usize;
+            let lines = vec![
+                styled_line(
+                    vec![
+                        rail_span(true),
+                        Span::styled(
+                            "工作区暂无 TUI 视图",
+                            Style::new().fg(PRIMARY_FG).bg(BG).bold(),
+                        ),
+                    ],
+                    w,
                 ),
-                Span::styled(" 返回 Daemon 详情   ", Style::new().fg(PRIMARY_FG)),
-                Span::styled("[q]", Style::new().fg(MUTED_FG)),
-                Span::styled(" 退出", Style::new().fg(MUTED_FG)),
-            ]),
-        ];
-        let block = Block::default()
-            .title(" Ride 工作区（0 个 TUI 视图） ")
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::new().fg(BORDER_FG).bg(BG))
-            .style(Style::new().bg(BG).fg(PRIMARY_FG));
-        frame.render_widget(
-            Paragraph::new(lines)
-                .block(block)
-                .alignment(Alignment::Center),
-            center,
-        );
-
-        if foot_area.height > 0 {
-            let w = foot_area.width.max(1) as usize;
-            let hint = " Enter / Esc / Ctrl+D 返回 Daemon 详情 · q 退出";
+                styled_line(
+                    vec![
+                        rail_span(true),
+                        Span::styled(
+                            format!("{url} · {module_count} 个后端模块"),
+                            Style::new().fg(MUTED_FG).bg(BG),
+                        ),
+                    ],
+                    w,
+                ),
+                styled_line(Vec::new(), w),
+                styled_line(
+                    vec![
+                        rail_span(true),
+                        Span::styled("[ ↵ 返回节点 ]", Style::new().fg(RIDE_ORANGE).bg(BG).bold()),
+                        Span::styled("   [ q 退出 ]", Style::new().fg(MUTED_FG).bg(BG)),
+                    ],
+                    w,
+                ),
+            ];
             frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(
-                    truncate_to_display_width(hint, w),
-                    Style::new().fg(MUTED_FG).bg(BG),
-                )))
-                .style(Style::new().bg(BG)),
-                foot_area,
+                Paragraph::new(lines).style(Style::new().bg(BG).fg(PRIMARY_FG)),
+                stage,
             );
         }
+
+        render_keybar(
+            frame,
+            foot_area,
+            &[("↵/Esc/Ctrl+D", "返回节点"), ("q", "退出")],
+        );
     }
 }
 
@@ -145,18 +128,18 @@ mod tests {
         let last_line = text.lines().last().unwrap_or_default();
 
         assert!(
-            text.contains("当前工作区未启用任何 TUI 模块"),
+            text.contains("工作区暂无 TUI 视图"),
             "missing empty workspace body:\n{text}"
         );
         assert!(
-            last_line.contains("Enter / Esc / Ctrl+D 返回 Daemon 详情 · q 退出"),
+            last_line.contains("↵/Esc/Ctrl+D 返回节点") && last_line.contains("q 退出"),
             "expected EmptyWorkspaceScreen footer on bottom row, got:\n{last_line}"
         );
         assert!(
-            !text.contains("c/Enter 工作区")
+            !text.contains("进入工作区")
                 && !text.contains("i 安装")
                 && !text.contains("a 添加")
-                && !text.contains("t 认证"),
+                && !text.contains("t 鉴权"),
             "DaemonScreen footer leaked into EmptyWorkspaceScreen:\n{text}"
         );
     }

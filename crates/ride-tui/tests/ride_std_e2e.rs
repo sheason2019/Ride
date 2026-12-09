@@ -331,9 +331,8 @@ async fn bench_200x50_incremental_frames(host: &mut TuiAppHost) {
 
 async fn enter_workspace_via_layer1(host: &mut TuiAppHost, w: u16, h: u16, expected_detail: &str) {
     let area = Rect::new(0, 0, w, h);
-    let list =
-        wait_for_screen_contains(host, w, h, "Ride · Daemon 管理", Duration::from_secs(5)).await;
-    assert!(list.contains("本机 Daemon"), "{list}");
+    let list = wait_for_screen_contains(host, w, h, "本地守护进程", Duration::from_secs(5)).await;
+    assert!(list.contains("Ride"), "{list}");
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
         .await;
     let detail =
@@ -379,7 +378,7 @@ async fn real_daemon_ride_std_e2e_flows_and_latency() {
 
     let mut host = make_host(client.clone(), cache.path());
     let area = Rect::new(0, 0, 120, 36);
-    enter_workspace_via_layer1(&mut host, 120, 36, "（4 个 TUI 视图）").await;
+    enter_workspace_via_layer1(&mut host, 120, 36, "4 个 TUI 视图").await;
     verify_chat_and_workspace(&mut host, area).await;
     verify_models_and_persona_modals(&mut host, area).await;
     bench_200x50_incremental_frames(&mut host).await;
@@ -449,13 +448,13 @@ async fn disabling_ride_std_falls_back_to_empty_workspace_screen() {
         &mut host,
         100,
         30,
-        "当前工作区未启用任何 TUI 模块",
+        "工作区暂无 TUI 视图",
         Duration::from_secs(10),
     )
     .await;
-    assert!(empty.contains("当前工作区未启用任何 TUI 模块"), "{empty}");
+    assert!(empty.contains("工作区暂无 TUI 视图"), "{empty}");
     assert!(
-        empty.contains("Enter / Esc / Ctrl+D 返回 Daemon 详情 · q 退出"),
+        empty.contains("↵/Esc/Ctrl+D 返回节点") && empty.contains("q 退出"),
         "expected EmptyWorkspaceScreen footer:\n{empty}"
     );
 

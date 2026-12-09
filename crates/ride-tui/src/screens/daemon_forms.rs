@@ -1,9 +1,8 @@
-//! Inline sub-panels for Layer 1 [`super::DaemonScreen`] (add remote daemon,
-//! URL edit, token/`RIDE_SECRET` auth, settings, bundle install/approve/disable/remove).
+//! Modal dialog states & key handling for Layer 1 [`super::DaemonScreen`].
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ride_kernel::DangerousPermission;
-use ride_kernel::bundle::permission_name;
+use ride_kernel::bundle::{BundleView, permission_name};
 use ride_tui_widgets::editor::Editor;
 
 #[derive(Debug, Clone)]
@@ -49,6 +48,11 @@ pub enum Panel {
         essential: bool,
         choice: usize,
     },
+    BundleInspect {
+        view: BundleView,
+        tui_count: usize,
+    },
+    Help,
 }
 
 pub enum PanelOutcome {
@@ -96,7 +100,7 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
                     secret: Some(secret.clone()),
                 },
                 KeyCode::Enter => {
-                    *error = Some("请输入 Token 或 RIDE_SECRET".to_string());
+                    *error = Some("请输入密钥或 Token".to_string());
                     PanelOutcome::Stay
                 }
                 _ => {
@@ -111,6 +115,16 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
             }
             _ => PanelOutcome::Stay,
         },
+        Panel::Help => match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?' | 'q' | 'Q') => PanelOutcome::Close,
+            _ => PanelOutcome::Stay,
+        },
+        Panel::BundleInspect { .. } => match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('v' | 'V' | 'q' | 'Q') => {
+                PanelOutcome::Close
+            }
+            _ => PanelOutcome::Stay,
+        },
         Panel::Install { editor, error } => {
             *error = None;
             if key.code == KeyCode::Esc {
@@ -119,7 +133,7 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
             if key.code == KeyCode::Enter {
                 let spec = editor.input.trim().to_string();
                 if spec.is_empty() {
-                    *error = Some("请输入 .zip 路径、owner/repo 或 https:// URL".to_string());
+                    *error = Some("请输入 .zip 路径、owner/repo 或 URL".to_string());
                     return PanelOutcome::Stay;
                 }
                 return PanelOutcome::Install(spec);
@@ -240,6 +254,11 @@ fn handle_approve_key(
             }
             PanelOutcome::Stay
         }
+        KeyCode::Char('a' | 'A') => {
+            let all_checked = checked.iter().all(|v| *v);
+            checked.fill(!all_checked);
+            PanelOutcome::Stay
+        }
         KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
             if checked.iter().all(|v| *v) {
                 let perms = pending
@@ -251,7 +270,7 @@ fn handle_approve_key(
                     perms,
                 }
             } else {
-                *error = Some("必须勾选全部声明权限才能启用".to_string());
+                *error = Some("需勾选全部权限".to_string());
                 PanelOutcome::Stay
             }
         }
@@ -291,7 +310,9 @@ pub fn paste_into_panel(panel: &mut Panel, text: &str) {
         Panel::Settings { .. }
         | Panel::Approve { .. }
         | Panel::ConfirmDisable { .. }
-        | Panel::ConfirmRemove { .. } => {}
+        | Panel::ConfirmRemove { .. }
+        | Panel::BundleInspect { .. }
+        | Panel::Help => {}
     }
 }
 
@@ -307,7 +328,7 @@ fn edit_secret(secret: &mut String, key: KeyEvent) {
     }
 }
 
-fn edit_line(editor: &mut Editor, key: KeyEvent) {
+pub(super) fn edit_line(editor: &mut Editor, key: KeyEvent) {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     match key.code {
         KeyCode::Backspace => editor.backspace(),
