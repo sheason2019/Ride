@@ -819,4 +819,44 @@ mod tests {
         assert!(texts.last().unwrap().contains("上下文压缩完成"));
         assert_eq!(rendered.lines[0].spans[0].style.bg, Some(light.bg));
     }
+
+    #[test]
+    fn tool_call_without_output_keeps_one_gap_under_its_header() {
+        let tool = ToolPart {
+            call_id: "c3".into(),
+            name: "bash".into(),
+            verb: Some("run".into()),
+            summary: Some("true".into()),
+            location: None,
+            display_style: ToolDisplayStyle::Code,
+            tail_preview: false,
+            arguments: Some("true".into()),
+            media: vec![],
+            output: None,
+            stderr: None,
+            exit_code: None,
+            status: ToolStatus::Succeeded,
+            started_at: None,
+            elapsed_ms: None,
+        };
+        let dark = WidgetTheme::DARK_DEFAULT;
+        let collapsed = render_tool_part(&tool, 80, false, 0, 0, &dark);
+        assert_eq!(
+            collapsed.len(),
+            1,
+            "a folded card with no answer is its header alone"
+        );
+
+        let lines = render_tool_part(&tool, 80, true, 0, 0, &dark);
+        let rows: Vec<String> = lines.iter().map(line_text).collect();
+        assert!(rows.len() >= 2, "an opened card has a body: {rows:?}");
+        assert!(
+            rows[1].trim().is_empty(),
+            "one blank line holds the gap under the header: {rows:?}"
+        );
+        assert!(
+            rows.iter().skip(2).all(|r| !r.trim().is_empty()),
+            "nothing blank trails the gap: {rows:?}"
+        );
+    }
 }

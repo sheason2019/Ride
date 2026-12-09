@@ -3,7 +3,7 @@
 //!
 //! Hosts `DaemonClient`, the `Cache` of what this side has read, `row::row`
 //! semantic projection, `/slash` command resolution, and client-side tool
-//! dispatch without any native linkage in TUI (`ride-ratatui`) or GUI
+//! dispatch without any native linkage in TUI (`ride-tui`) or GUI
 //! (`ride-tauri`). The conversation itself is the persistence module's copy,
 //! asked for over `ride-std::persist::client`. A screen drives all of it
 //! through the typed `ride:std-client/{session,api,view}` interfaces — no JSON

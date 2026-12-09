@@ -830,12 +830,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "color_quant"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
-
-[[package]]
 name = "colorchoice"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2125,16 +2119,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gif"
-version = "0.14.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
-dependencies = [
- "color_quant",
- "weezl",
-]
-
-[[package]]
 name = "gimli"
 version = "0.33.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2666,8 +2650,6 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
- "color_quant",
- "gif",
  "image-webp",
  "moxcms",
  "num-traits",
@@ -3435,15 +3417,9 @@ checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags 2.13.0",
  "block2",
- "libc",
  "objc2",
- "objc2-cloud-kit",
- "objc2-core-data",
  "objc2-core-foundation",
  "objc2-core-graphics",
- "objc2-core-image",
- "objc2-core-text",
- "objc2-core-video",
  "objc2-foundation",
  "objc2-quartz-core",
  "objc2-uniform-type-identifiers",
@@ -3466,7 +3442,6 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b402a653efbb5e82ce4df10683b6b28027616a2715e90009947d50b8dd298fa"
 dependencies = [
- "bitflags 2.13.0",
  "objc2",
  "objc2-foundation",
 ]
@@ -3525,19 +3500,6 @@ dependencies = [
  "objc2",
  "objc2-core-foundation",
  "objc2-core-graphics",
-]
-
-[[package]]
-name = "objc2-core-video"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d425caf1df73233f29fd8a5c3e5edbc30d2d4307870f802d18f00d83dc5141a6"
-dependencies = [
- "bitflags 2.13.0",
- "objc2",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-io-surface",
 ]
 
 [[package]]
@@ -4519,7 +4481,6 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "ride-kernel",
- "ride-ratatui",
  "ride-tui",
  "rpassword",
  "serde_json",
@@ -4530,12 +4491,19 @@ dependencies = [
 name = "ride-client"
 version = "0.1.0"
 dependencies = [
+ "async-stream",
+ "axum",
  "base64 0.23.1",
  "futures",
  "ride-kernel",
+ "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
  "tokio",
+ "tokio-tungstenite 0.30.0",
+ "uuid",
  "zip",
 ]
 
@@ -4570,38 +4538,6 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
- "zip",
-]
-
-[[package]]
-name = "ride-ratatui"
-version = "0.1.0"
-dependencies = [
- "arboard",
- "async-stream",
- "axum",
- "base64 0.23.1",
- "chrono",
- "crossterm",
- "futures",
- "image",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "ratatui",
- "ride-kernel",
- "ride-std-client-adapter",
- "ride-tui-widgets",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "thiserror 2.0.18",
- "tokio",
- "tokio-tungstenite 0.30.0",
- "unicode-width",
- "uuid",
  "zip",
 ]
 
@@ -4648,21 +4584,6 @@ dependencies = [
  "tokio",
  "uuid",
  "wit-bindgen 0.64.0",
-]
-
-[[package]]
-name = "ride-std-client-adapter"
-version = "0.1.0"
-dependencies = [
- "async-stream",
- "base64 0.23.1",
- "futures",
- "ride-client",
- "ride-kernel",
- "serde",
- "serde_json",
- "tokio",
- "wasmtime",
 ]
 
 [[package]]

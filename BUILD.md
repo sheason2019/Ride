@@ -156,7 +156,7 @@ macOS 特有陷阱（**均实测**）：
 
 **以下命令未实测**（本仓库无 Windows 构建机）。依据：`crates/ride-kernel/src/host.rs`
 （`#[cfg(windows)]` 分支：进程、锁、路径）、`crates/ride-kernel/src/wasm.rs`、
-`crates/ride-ratatui/src/paste_burst.rs`（`#[cfg(windows)]`），以及 Rust/Tauri 的
+`crates/ride-tui/src/terminal/paste_burst.rs`（`#[cfg(windows)]`），以及 Rust/Tauri 的
 标准行为。
 
 ```powershell
@@ -227,12 +227,11 @@ done
 已安装 bundle，`checks` 全绿即安装成功。开发和测试用 `RIDE_BUNDLE_DIR` 指向构建目录
 可跳过落盘，但发布分发必须真正安装到 home。
 
-### 4.1 端到端测试（`crates/ride-ratatui/tests`）
+### 4.1 端到端测试（`crates/ride-client/tests` 与 `crates/ride-tui/tests`）
 
 所有 `ride-std-*` 组件 crate 都导入 `ride:kernel/*`，脱离内核直接用
 `wasmtime run` 跑测试会因为宿主接口未提供而链接失败。它们的代码要在 wasm 里执行，
-走 `crates/ride-ratatui/tests` 下的端到端测试，由内核当宿主；那些测试用的是 TUI
-自己的引擎客户端。
+走 `crates/ride-client/tests` 与 `crates/ride-tui/tests` 下的端到端测试，由内核当宿主。
 
 `instructions`、`persona`、`sources`、子 agent 的四个工具、以及 `bash` 与文件工具（`ride-std-dispatch`
 的 server 与 client 两个模块，连 `machines` 列表）全部属于 `ride-std` bundle 自己，都在第 ① 步的 10 个 wasm 里：
@@ -246,7 +245,7 @@ done
 |---|---|---|
 | `RIDE_BUNDLE_DIR names …, which is missing the declared ["ride_std_workspace.wasm"]` | 目录里少了某个模块 | 建全七个，或改对该目录 |
 | `no module handles \`ride:std-client/session@0.1.0\``（启动 TUI 或跑测试时） | 没导出 `RIDE_BUNDLE_DIR`，目标 home 里也没有已安装的 bundle；或者那个目录里只有 wasm、没有 `bundle.json` | 按 §4 安装 ride-std，或导出 `RIDE_BUNDLE_DIR`（目录里要有清单，见 §3 第 ① 步） |
-| 跑 `crates/ride-ratatui/tests` 时 `the bundle's wasm is built: … No such file or directory` | `RIDE_BUNDLE_DIR` 里没有那个测试要装的可选 bundle 的 wasm | 按 §4.1 把其余 `ride-mod-*` 也编进 ① 的输出目录 |
+| 跑 `crates/ride-client/tests` / `crates/ride-tui/tests` 时 `the bundle's wasm is built: … No such file or directory` | `RIDE_BUNDLE_DIR` 里没有那个测试要装的可选 bundle 的 wasm | 按 §1 把全部 15 个 wasm 编进 ① 的输出目录并运行 `package-ride-std.mjs --stage-only` |
 | `declares \`ride:…\` in accepts but does not export it` / `no module handles \`ride:std/…\`` | 磁盘 `bundle.json` 与 wasm 来自不同构建 | 按 §4 重装同一批 |
 | `Toolchain installation '/usr/lib/jvm/java-21-openjdk' does not provide the required capabilities: [JAVA_COMPILER]` | `JAVA_HOME`/`javac` 指向 **JRE** | `export JAVA_HOME=<JDK 17+>`，确认 `$JAVA_HOME/bin/javac -version` |
 | `link.exe not found`（Windows） | 缺 MSVC C++ 生成工具 | 装 Visual Studio Build Tools |

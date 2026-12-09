@@ -9,19 +9,14 @@ license.workspace = true
 name = "ride"
 path = "src/main.rs"
 
-[features]
-default = []
-modular-tui = ["dep:ride-tui"]
-
 [dependencies]
-# Argument parsing only. The terminal UI lives in `ride-ratatui` (or `ride-tui`
-# with `modular-tui`); the Wasmtime microkernel host & client proxy live in `ride-kernel`.
+# Argument parsing only. The terminal UI lives in `ride-tui` (thin host shell);
+# the Wasmtime microkernel host & client proxy live in `ride-kernel`.
 clap = { version = "4", features = ["derive"] }
 rpassword = "7"
 serde_json = "1"
 ride-kernel = { path = "../ride-kernel" }
-ride-ratatui = { path = "../ride-ratatui" }
-ride-tui = { path = "../ride-tui", optional = true }
+ride-tui = { path = "../ride-tui" }
 
 [dependencies.tokio]
 version = "1"

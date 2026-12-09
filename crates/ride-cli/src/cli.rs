@@ -158,20 +158,13 @@ impl Cli {
             Some(typed) => Self::sign_in(&typed).await?,
             None => (None, None),
         };
-        #[cfg(feature = "modular-tui")]
+        let mut initial_topics = Vec::new();
+        if let Some(agent) = args.agent.as_deref()
+            && let Ok(json) = serde_json::to_string(agent)
         {
-            let mut initial_topics = Vec::new();
-            if let Some(agent) = args.agent.as_deref()
-                && let Ok(json) = serde_json::to_string(agent)
-            {
-                initial_topics.push(("ride-std.active-agent".to_string(), json));
-            }
-            ride_tui::run_connect(url, token, &initial_topics).await
+            initial_topics.push(("ride-std.active-agent".to_string(), json));
         }
-        #[cfg(not(feature = "modular-tui"))]
-        {
-            ride_ratatui::app::run_connect(url, token, args.agent.as_deref()).await
-        }
+        ride_tui::run_connect(url, token, &initial_topics).await
     }
 
     async fn daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> {

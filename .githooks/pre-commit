@@ -10,7 +10,7 @@
 # The six gates, and what each one is for:
 #
 #   1. `cargo clippy --tests -- -D warnings` on the native crates (`ride-kernel`,
-#      `ride-client`, `ride-tui-widgets`, `ride-tui-sdk`, `ride-tui`, `ride-ratatui`, `ride-cli`, `ride-tauri`).
+#      `ride-client`, `ride-tui-widgets`, `ride-tui-sdk`, `ride-tui`, `ride-cli`, `ride-tauri`).
 #   2. The same on every wasm crate of `ride-std` (engine + TUI views) plus
 #      `ride-tui-widgets` and `ride-tui-sdk` (compiled for `wasm32-wasip2`).
 #   3. Copy-paste, via `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`
@@ -69,7 +69,7 @@ if command -v jscpd >/dev/null 2>&1; then
             crates/ride-std/ride-std-chat-tui/src crates/ride-std/ride-std-workspace-tui/src \
             crates/ride-std/ride-std-models-tui/src crates/ride-std/ride-std-persona-tui/src \
             crates/ride-tui-widgets/src crates/ride-tui-sdk/src crates/ride-tui/src \
-            crates/ride-ratatui/src crates/ride-cli/src crates/ride-tauri/src \
+            crates/ride-cli/src crates/ride-tauri/src \
             crates/ride-tauri/ui/apps/shell/src \
             crates/ride-tauri/ui/packages/sdk/src \
             crates/ride-tauri/ui/packages/ui/src 2>&1); then
@@ -90,7 +90,7 @@ fi
 # ---- File length, in production lines ---------------------------------------
 limit=1000
 slack=25
-frozen="crates/ride-ratatui/src/app.rs:1341"
+frozen=""
 
 production_lines() {
     total=$(wc -l <"$1")

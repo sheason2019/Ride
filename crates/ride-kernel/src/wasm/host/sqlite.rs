@@ -17,6 +17,12 @@ fn resolve_sandbox_path(sandbox_dir: &Path, virtual_path: &str) -> Result<PathBu
     if trimmed.is_empty() {
         return Err("sqlite path must not be empty".into());
     }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(format!(
+            "invalid sqlite path inside sandbox: {virtual_path}"
+        ));
+    }
     let rel = if let Some(rest) = trimmed.strip_prefix("/bundle/") {
         rest
     } else if trimmed == "/bundle" {

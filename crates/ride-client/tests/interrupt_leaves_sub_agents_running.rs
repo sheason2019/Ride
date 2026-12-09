@@ -1,0 +1,291 @@
+//! Whether an interrupt reaches beyond the agent it was sent to.
+//!
+//! A user can stop the agent they are talking to while its sub-agent works on
+//! a task of its own; what that stop is allowed to end is the one agent's run.
+//! The layers each claim single-agent scope on their own — the agent stops one
+//! run, the runtime stops one agent, the daemon routes one command — and the
+//! only way to tell whether anything between them leaks the stop to the
+//! sub-agent is to run the whole path: a daemon over a workspace whose only
+//! provider is a stub serving replies this test scripts, an agent that
+//! delegates real work through the real `sub_agent` tool, both runs held busy
+//! on streams the stub refuses to end, and an interrupt that travels the way a
+//! client's does — written into the agent's store and pushed to the daemon.
+
+#[path = "common/std_client.rs"]
+mod std_client;
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use async_stream::stream;
+use axum::Router;
+use axum::extract::State;
+use axum::response::sse::{Event, Sse};
+use axum::routing::post;
+use futures::Stream;
+use ride_kernel::{Daemon, DaemonConfig, RidePaths};
+use serde_json::{Value, json};
+use std_client::DaemonClient;
+use std_client::view::AgentView;
+use tokio::sync::watch;
+
+/// How long each wait in the test may take before it is called stuck.
+const WAIT: Duration = Duration::from_secs(20);
+
+/// The provider this test runs on: the first reply it serves opens a
+/// `sub_agent` call, and every reply after that is held open — one text
+/// increment, then silence — until the test releases it, so a run reading one
+/// stays busy as long as the test wants. How many replies were asked for is
+/// counted, for the test to wait on and to prove no run was restarted.
+#[derive(Clone)]
+struct Stub {
+    replies: Arc<AtomicUsize>,
+    released: watch::Sender<bool>,
+}
+
+/// One reply: the delegation on the first request, a held one after.
+async fn completions(
+    State(stub): State<Stub>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let reply = stub.replies.fetch_add(1, Ordering::SeqCst);
+    let mut released = stub.released.subscribe();
+    let events = stream! {
+        if reply == 0 {
+            yield Ok(Event::default().data(sub_agent_call()));
+            yield Ok(Event::default().data(finish("tool_calls")));
+        } else {
+            yield Ok(Event::default().data(text("working")));
+            while !*released.borrow_and_update() {
+                let _ = released.changed().await;
+            }
+            yield Ok(Event::default().data(text(" and done")));
+            yield Ok(Event::default().data(finish("stop")));
+        }
+        yield Ok(Event::default().data("[DONE]"));
+    };
+    Sse::new(events)
+}
+
+fn text(delta: &str) -> String {
+    json!({ "choices": [{ "index": 0, "delta": { "content": delta } }] }).to_string()
+}
+
+fn finish(reason: &str) -> String {
+    json!({ "choices": [{ "index": 0, "delta": json!({}), "finish_reason": reason }] }).to_string()
+}
+
+/// The reply that makes the caller delegate: a `sub_agent` call through the
+/// same wire shape a real endpoint streams one.
+fn sub_agent_call() -> String {
+    json!({
+        "choices": [{
+            "index": 0,
+            "delta": {
+                "role": "assistant",
+                "tool_calls": [{
+                    "index": 0,
+                    "id": "call_worker",
+                    "type": "function",
+                    "function": {
+                        "name": "sub_agent",
+                        "arguments": json!({
+                            "name": "worker",
+                            "prompt": "keep working until the test lets you finish"
+                        }).to_string()
+                    }
+                }]
+            }
+        }]
+    })
+    .to_string()
+}
+
+/// The id of agent `name` among `parent`'s sub-agents, from the workspace on
+/// disk — the sub-agent belongs to its parent, so no listing carries it, while
+/// its row names it and the id is all this is for: what the test asserts about
+/// the sub-agent it then asks the daemon itself.
+fn sub_agent_id(home: &Path, parent: &str, name: &str) -> Option<String> {
+    let agents = RidePaths::new(home)
+        .module_sandbox("ride-std", "ride-std-workspace")
+        .join("agents");
+    let entries = std::fs::read_dir(&agents).ok()?;
+    for entry in entries.flatten() {
+        let Ok(raw) = std::fs::read_to_string(entry.path().join("agent.json")) else {
+            continue;
+        };
+        let Ok(row) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        if row["parent_id"].as_str() == Some(parent) && row["name"] == json!(name) {
+            return row["id"].as_str().map(str::to_string);
+        }
+    }
+    None
+}
+
+/// The daemon's view of agent `id`, as a client asking about it reads it.
+async fn agent_view(client: &DaemonClient, id: &str) -> AgentView {
+    client.get_agent(id).await.expect("the agent answers")
+}
+
+#[tokio::test]
+async fn an_interrupted_agent_leaves_its_sub_agents_running() {
+    // The provider: replies scripted above, on an address of its own.
+    let stub = Stub {
+        replies: Arc::new(AtomicUsize::new(0)),
+        released: watch::channel(false).0,
+    };
+    let app = Router::new()
+        .route("/chat/completions", post(completions))
+        .with_state(stub.clone());
+    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .expect("a port for the stub");
+    let provider_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.expect("the stub serves") });
+
+    // The daemon: a workspace of its own whose only model is the stub.
+    let home = tempfile::tempdir().unwrap();
+    let daemon = Daemon::new(DaemonConfig {
+        home: home.path().to_path_buf(),
+        config: Some(json!({
+            "providers": {
+                "stub": {
+                    "apiType": "openai_chat_complete",
+                    "base_url": format!("http://{provider_addr}"),
+                    "api_key": "stub",
+                    "authHeader": "x_api_key",
+                    "models": { "stub-model": {} }
+                }
+            }
+        })),
+        port: 0,
+        ..DaemonConfig::default()
+    })
+    .await
+    .expect("the daemon starts");
+    let url = format!("http://127.0.0.1:{}", daemon.port);
+    let client = DaemonClient::with_files(RidePaths::new(home.path()), url);
+
+    // The user's agent, and the delegation that puts its sub-agent to work.
+    let main: AgentView = client
+        .create_agent("main", None, None)
+        .await
+        .expect("the agent is created");
+    let main_id = main.id.clone();
+    client.select(&main_id);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    client
+        .send_chat(&main_id, "delegate the work", &[])
+        .await
+        .expect("the prompt is sent");
+
+    // Three replies are asked for: the delegation, the sub-agent's held one,
+    // and the caller's own held one behind the tool's answer. Until the third
+    // arrives, the interrupt could still land between the rounds.
+    let deadline = Instant::now() + WAIT;
+    while stub.replies.load(Ordering::SeqCst) < 3 {
+        assert!(
+            Instant::now() < deadline,
+            "the runs never reached the stub: {} replies",
+            stub.replies.load(Ordering::SeqCst)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let worker_id = loop {
+        if let Some(id) = sub_agent_id(home.path(), &main_id, "worker") {
+            assert_eq!(
+                agent_view(&client, &id).await.parent_id,
+                Some(main_id.clone()),
+                "the worker is main's sub-agent"
+            );
+            break id;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the sub-agent never appeared in the workspace"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+
+    // Both runs are busy — the user's and its sub-agent's, on held replies.
+    let busy = |view: &AgentView| matches!(view.state_label(), "answering" | "compacting");
+    let main_now = agent_view(&client, &main_id).await;
+    let worker_now = agent_view(&client, &worker_id).await;
+    assert!(busy(&main_now), "main is busy: {}", main_now.state_label());
+    assert!(
+        busy(&worker_now),
+        "the worker is busy: {}",
+        worker_now.state_label()
+    );
+
+    // The stop, the way a client sends it: an action in the document. That a
+    // run was in flight is what the status says it settled from.
+    client
+        .interrupt(&main_id)
+        .await
+        .expect("the interrupt is asked for");
+
+    // The caller's run stopped; the sub-agent's did not.
+    let stopped = loop {
+        let stopped = agent_view(&client, &main_id).await;
+        if stopped.state_label() == "interrupted" {
+            break stopped;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the stop never settled: {}",
+            stopped.state_label()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(stopped.state_label(), "interrupted", "main settled");
+    let kept = agent_view(&client, &worker_id).await;
+    assert!(
+        busy(&kept),
+        "the worker keeps running after its parent was interrupted: {}",
+        kept.state_label()
+    );
+    // The stop had a moment to travel: the worker is still on its reply.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let still = agent_view(&client, &worker_id).await;
+    assert!(
+        busy(&still),
+        "the worker is on its reply all the while: {}",
+        still.state_label()
+    );
+
+    // What the stop left alone also finishes on its own: released, the
+    // sub-agent's run reads its reply to the end and settles idle — not cut,
+    // not failed — while the interrupted caller stays stopped and no run asks
+    // for another reply.
+    stub.released.send(true).expect("the stub is released");
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let worker = agent_view(&client, &worker_id).await;
+        if worker.state_label() == "idle" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the worker never finished: {}",
+            worker.state_label()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let ended = agent_view(&client, &main_id).await;
+    assert_eq!(
+        ended.state_label(),
+        "interrupted",
+        "the interrupted agent does not restart"
+    );
+    assert_eq!(
+        stub.replies.load(Ordering::SeqCst),
+        3,
+        "no run was started again"
+    );
+}

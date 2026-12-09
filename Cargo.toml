@@ -2,7 +2,6 @@
 members = [
     "crates/ride-kernel",
     "crates/ride-client",
-    "crates/ride-std-client-adapter",
     "crates/ride-std/ride-std-agent",
     "crates/ride-std/ride-std-instructions",
     "crates/ride-std/ride-std-provider",
@@ -21,21 +20,18 @@ members = [
     "crates/ride-tui-widgets",
     "crates/ride-tui-sdk",
     "crates/ride-tui",
-    "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-tauri",
 ]
 resolver = "2"
 # The ride-std modules are wasm-only components built for wasm32-wasip2 and
-# exercised through ride-kernel integration tests.
+# exercised through ride-kernel and ride-client integration tests.
 default-members = [
     "crates/ride-kernel",
     "crates/ride-client",
-    "crates/ride-std-client-adapter",
     "crates/ride-tui-widgets",
     "crates/ride-tui-sdk",
     "crates/ride-tui",
-    "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-tauri",
 ]

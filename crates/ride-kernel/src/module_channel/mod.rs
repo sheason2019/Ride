@@ -446,16 +446,19 @@ impl BusModule for KernelModuleDispatch {
         Box::pin(async move {
             match invocation.channel.as_str() {
                 LINK_GONE_CHANNEL => {
-                    let Some(peer) = bus
+                    if let Some(peer) = bus
                         .chain_value(invocation.chain_id, CHAIN_PEER)
                         .and_then(|b| String::from_utf8(b).ok())
-                    else {
-                        return Ok(());
-                    };
-                    subscriptions
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .retain(|sub| sub.peer != peer);
+                    {
+                        subscriptions
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .retain(|sub| sub.peer != peer);
+                    }
+                    let step = bus
+                        .chain_cursor(invocation.chain_id)
+                        .map_err(|err| err.reason())?;
+                    bus.run_network(invocation.chain_id, step).await?;
                 }
                 MODULE_STREAM_CHANNEL => {
                     self.handle_stream_emit(&bus, invocation.chain_id);

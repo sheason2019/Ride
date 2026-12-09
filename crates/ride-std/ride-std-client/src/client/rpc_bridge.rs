@@ -107,7 +107,13 @@ fn live_state_json(held: Option<&Snapshot>) -> Value {
             let inbox: Vec<Value> = snapshot
                 .inbox
                 .iter()
-                .map(|d| json!({ "text": d.display_text, "media": d.media }))
+                .map(|d| {
+                    json!({
+                        "text": d.text,
+                        "display_text": d.display_text,
+                        "media": d.media,
+                    })
+                })
                 .collect();
             json!({
                 "inbox": inbox,
@@ -436,7 +442,8 @@ async fn run_session_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value,
             let withdrawn = item.as_ref().map(crate::client::conversation::take_back);
             client.refresh_pending(&id).await;
             Ok(json!(withdrawn.map(|d| json!({
-                "text": d.display_text,
+                "text": d.text,
+                "display_text": d.display_text,
                 "media": d.media,
             }))))
         }

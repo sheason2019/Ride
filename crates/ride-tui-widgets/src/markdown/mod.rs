@@ -605,4 +605,22 @@ fn main() {\n\
             assert_block_highlights(label, &lines, md);
         }
     }
+
+    #[test]
+    fn markdown_table_fits_the_available_width() {
+        use unicode_width::UnicodeWidthStr as W;
+        for width in [20usize, 24, 30, 40, 60] {
+            let md = "| aaaaaaaaaa | bbbbbbbbbb | cccccccccc |\n\
+                      |------------|------------|------------|\n\
+                      | vvvvvvvvvv | wwwwwwwwww | xxxxxxxxxx |\n";
+            for line in render_lines(md, width) {
+                let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+                let w = W::width(text.trim_end());
+                assert!(
+                    w <= width,
+                    "table line is {w} wide but the block is {width}: {text:?}"
+                );
+            }
+        }
+    }
 }
