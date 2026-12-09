@@ -7,11 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag name (e.g. v0.1.0)
+        description: Release tag name (e.g. v0.1.1)
         required: true
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   meta:
@@ -44,6 +46,10 @@ jobs:
             target: aarch64-apple-darwin
             suffix: macos-arm64
             ext: ""
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            suffix: macos-x86_64
+            ext: ""
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             suffix: windows-x86_64
@@ -58,6 +64,11 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: cli-${{ matrix.target }}
+
       - name: Build lightweight ride CLI
         env:
           RIDE_BUILD_TIME: ${{ needs.meta.outputs.build_time }}
@@ -66,15 +77,22 @@ jobs:
 
       - name: Smoke check embedded build metadata
         shell: bash
-        run: ./target/${{ matrix.target }}/release/ride${{ matrix.ext }} --version
+        run: |
+          bin="./target/${{ matrix.target }}/release/ride${{ matrix.ext }}"
+          if [ "${{ matrix.target }}" = "x86_64-apple-darwin" ] && [ "$(uname -m)" = "arm64" ]; then
+            file "$bin"
+          else
+            "$bin" --version
+          fi
 
       - name: Archive CLI binary (Unix)
         if: runner.os != 'Windows'
         env:
           RELEASE_TAG: ${{ needs.meta.outputs.tag }}
+          COPYFILE_DISABLE: "1"
         run: |
           mkdir -p dist
-          tar -C target/${{ matrix.target }}/release -czf "dist/ride-${RELEASE_TAG}-${{ matrix.suffix }}.tar.gz" "ride${{ matrix.ext }}"
+          tar -C "target/${{ matrix.target }}/release" -czf "dist/ride-${RELEASE_TAG}-${{ matrix.suffix }}.tar.gz" "ride${{ matrix.ext }}"
 
       - name: Archive CLI binary (Windows)
         if: runner.os == 'Windows'
@@ -102,6 +120,9 @@ jobs:
           - os: macos-latest
             target: aarch64-apple-darwin
             suffix: macos-arm64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            suffix: macos-x86_64
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             suffix: windows-x86_64
@@ -138,24 +159,43 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: tauri-desktop-${{ matrix.target }}
+
       - name: Install frontend dependencies & verify UI
         run: |
           pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
-          pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck
+          pnpm --dir crates/ride-tauri/ui -r typecheck
           pnpm --dir crates/ride-tauri/ui --filter @ride/shell test
 
-      - name: Build Tauri desktop bundle
+      - name: Build Tauri desktop bundle (Linux)
+        if: runner.os == 'Linux'
         working-directory: crates/ride-tauri
         env:
           RIDE_BUILD_TIME: ${{ needs.meta.outputs.build_time }}
           RIDE_GIT_SHA: ${{ needs.meta.outputs.git_sha }}
-        run: node ./ui/node_modules/@tauri-apps/cli/tauri.js build --target ${{ matrix.target }}
+          NO_STRIP: "true"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target ${{ matrix.target }} --bundles deb,appimage
+
+      - name: Build Tauri desktop bundle (macOS / Windows)
+        if: runner.os != 'Linux'
+        working-directory: crates/ride-tauri
+        env:
+          RIDE_BUILD_TIME: ${{ needs.meta.outputs.build_time }}
+          RIDE_GIT_SHA: ${{ needs.meta.outputs.git_sha }}
+        run: node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target ${{ matrix.target }}
 
       - name: Collect desktop installers
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p dist
-          find target/${{ matrix.target }}/release/bundle -type f \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.msi' -o -name '*.exe' \) -exec cp {} dist/ \;
+          find "target/${{ matrix.target }}/release/bundle" -type f \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.msi' -o -name '*.exe' \) -exec cp {} dist/ \;
+          test -n "$(ls -A dist)"
+          ls -lh dist/
 
       - name: Upload desktop artifact
         uses: actions/upload-artifact@v4
@@ -197,6 +237,11 @@ jobs:
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
 
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: tauri-android
+
       - name: Install frontend dependencies
         run: pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
 
@@ -205,12 +250,67 @@ jobs:
         env:
           NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
-        run: node ./ui/node_modules/@tauri-apps/cli/tauri.js android build --apk --target aarch64 armv7
+          RIDE_BUILD_TIME: ${{ needs.meta.outputs.build_time }}
+          RIDE_GIT_SHA: ${{ needs.meta.outputs.git_sha }}
+        run: node ./ui/node_modules/@tauri-apps/cli/tauri.js android build --ci --apk --target aarch64 armv7
 
-      - name: Collect Android APK
+      - name: Sign and collect Android APK
+        env:
+          RELEASE_TAG: ${{ needs.meta.outputs.tag }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           mkdir -p dist
-          find crates/ride-tauri/gen/android/app/build/outputs/apk -name '*.apk' -exec cp {} dist/ \;
+          raw_apk=$(find crates/ride-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | sort | head -n 1)
+          if [ -z "$raw_apk" ]; then
+            echo "No APK produced by tauri android build" >&2
+            exit 1
+          fi
+
+          build_tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$build_tools/zipalign" -p -f 4 "$raw_apk" /tmp/ride-aligned.apk
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/ride-release.keystore
+            ks_path="/tmp/ride-release.keystore"
+            ks_pass="$ANDROID_KEYSTORE_PASSWORD"
+            key_alias="$ANDROID_KEY_ALIAS"
+            key_pass="$ANDROID_KEY_PASSWORD"
+            out_apk="dist/Ride-${RELEASE_TAG}-android-universal.apk"
+          else
+            ks_path="/tmp/ride-debug.keystore"
+            ks_pass="android"
+            key_alias="androiddebugkey"
+            key_pass="android"
+            keytool -genkeypair -noprompt \
+              -keystore "$ks_path" \
+              -storepass "$ks_pass" \
+              -alias "$key_alias" \
+              -keypass "$key_pass" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Ride CI Test Key,O=Ride,C=US"
+            out_apk="dist/Ride-${RELEASE_TAG}-android-universal-debugsigned.apk"
+          fi
+
+          "$build_tools/apksigner" sign \
+            --ks "$ks_path" \
+            --ks-pass "pass:${ks_pass}" \
+            --ks-key-alias "$key_alias" \
+            --key-pass "pass:${key_pass}" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$out_apk" \
+            /tmp/ride-aligned.apk
+
+          "$build_tools/apksigner" verify --verbose "$out_apk"
+          rm -f /tmp/ride-aligned.apk /tmp/ride-release.keystore /tmp/ride-debug.keystore
+          ls -lh dist/
 
       - name: Upload Android artifact
         uses: actions/upload-artifact@v4
@@ -241,6 +341,11 @@ jobs:
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
 
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: tauri-ios
+
       - name: Build frontend and verify iOS compilation
         run: |
           pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
@@ -249,7 +354,7 @@ jobs:
           cargo check -p ride-tauri --target aarch64-apple-ios
 
   publish:
-    needs: [meta, cli, tauri-desktop, tauri-android, tauri-ios]
+    needs: [meta, cli, tauri-desktop, tauri-android]
     runs-on: ubuntu-latest
     steps:
       - name: Download release artifacts
@@ -260,16 +365,47 @@ jobs:
 
       - name: Compute SHA-256 checksums
         run: |
+          set -euo pipefail
+          test -n "$(ls -A dist)"
           cd dist
+          rm -f SHA256SUMS.txt
           sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest build provenance
+        if: github.event.repository.private == false
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.meta.outputs.tag }}
+          BUILD_TIME: ${{ needs.meta.outputs.build_time }}
+          GIT_SHA: ${{ needs.meta.outputs.git_sha }}
         run: |
+          set -euo pipefail
+          {
+            echo "## Ride ${RELEASE_TAG}"
+            echo ""
+            echo "- Commit: \`${GIT_SHA}\`"
+            echo "- Build time: \`${BUILD_TIME}\`"
+            echo "- Default bundle catalog: \`ghcr.io/sheason2019/ride-std:protocol-0.1.0\` (embedded in \`ride-tauri\`)"
+            echo ""
+            echo "### Installation Notes"
+            echo "- **macOS**: Unsigned \`.dmg\` builds trigger Gatekeeper on first launch. After dragging \`Ride.app\` to \`/Applications\`, clear the quarantine attribute via \`xattr -cr /Applications/Ride.app\`."
+            if ls dist/*-debugsigned.apk >/dev/null 2>&1; then
+              echo "- **Android**: Signed with a CI test/debug keystore (\`apksigner\` v1/v2/v3) for direct sideload installation on devices without a release keystore; future release-key-signed updates require uninstalling the debug-signed build first."
+            fi
+          } > /tmp/release-notes.md
+
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" dist/* --clobber
+            gh release edit "$RELEASE_TAG" --notes-file /tmp/release-notes.md
           else
-            gh release create "$RELEASE_TAG" dist/* --title "$RELEASE_TAG" --generate-notes
+            gh release create "$RELEASE_TAG" dist/* \
+              --target "${{ github.sha }}" \
+              --title "$RELEASE_TAG" \
+              --notes-file /tmp/release-notes.md
           fi

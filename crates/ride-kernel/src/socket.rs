@@ -17,24 +17,31 @@ use crate::hub::{CONNECT_TIMEOUT, MAX_SOCKET_FRAME_BYTES, QUIET_AFTER, write_hal
 #[derive(Clone, Copy, Default)]
 pub struct ClientSocket;
 
+fn build_reqwest_client(no_proxy: bool) -> reqwest::Client {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut builder = reqwest::Client::builder();
+    if no_proxy {
+        builder = builder.no_proxy();
+    }
+    #[cfg(target_os = "android")]
+    {
+        let certs = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .iter()
+            .filter_map(|cert| reqwest::Certificate::from_der(cert.as_ref()).ok());
+        builder = builder.tls_certs_only(certs);
+    }
+    builder.build().expect("reqwest client")
+}
+
 pub(crate) fn http_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        reqwest::Client::new()
-    })
+    CLIENT.get_or_init(|| build_reqwest_client(false))
 }
 
 pub(crate) fn http_client_for(url: &str) -> &'static reqwest::Client {
     if crate::host::is_loopback(url) {
         static NO_PROXY: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-        return NO_PROXY.get_or_init(|| {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            reqwest::Client::builder()
-                .no_proxy()
-                .build()
-                .expect("no-proxy reqwest client")
-        });
+        return NO_PROXY.get_or_init(|| build_reqwest_client(true));
     }
     http_client()
 }

@@ -1,11 +1,11 @@
-#[cfg(desktop)]
-use tauri::Manager;
+use tauri::Theme;
 use tauri::utils::config::WindowEffectsConfig;
 #[cfg(target_os = "macos")]
 use tauri::window::EffectState;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use tauri::window::{Effect, EffectsBuilder};
-use tauri::{Theme, WebviewWindow};
+#[cfg(desktop)]
+use tauri::{Manager, WebviewWindow};
 
 pub const fn native_vibrancy_supported() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows"))

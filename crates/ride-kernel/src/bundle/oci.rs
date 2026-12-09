@@ -55,11 +55,22 @@ pub struct PulledOciBundle {
 
 fn build_client(protocol: ClientProtocol) -> Client {
     let _ = rustls::crypto::ring::default_provider().install_default();
+    #[cfg(target_os = "android")]
+    let tls_certs_only = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .map(|cert| oci_client::client::Certificate {
+            encoding: oci_client::client::CertificateEncoding::Der,
+            data: cert.as_ref().to_vec(),
+        })
+        .collect();
+    #[cfg(not(target_os = "android"))]
+    let tls_certs_only = Vec::new();
     Client::new(ClientConfig {
         protocol,
         read_timeout: Some(Duration::from_secs(60)),
         connect_timeout: Some(Duration::from_secs(15)),
         max_concurrent_download: LAYER_CONCURRENCY,
+        tls_certs_only,
         ..Default::default()
     })
 }
