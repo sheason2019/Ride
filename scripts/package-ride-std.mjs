@@ -244,6 +244,14 @@ function stageDir(root, targetDir) {
   }
 }
 
+function normalizeTag(rawTag, fallbackVersion) {
+  const trimmed = String(rawTag ?? "").trim();
+  if (!trimmed || trimmed === "dev") return fallbackVersion;
+  return trimmed.startsWith("ride-std-v")
+    ? trimmed.slice("ride-std-v".length)
+    : trimmed;
+}
+
 function packageOciRelease(
   root,
   wasmDir,
@@ -252,10 +260,13 @@ function packageOciRelease(
   builtAt,
   repoUrl,
   emitOciTar,
+  rawTag,
+  writeMetadata = true,
 ) {
   const { raw: configBytes, manifest } = readManifest(root);
   const name = manifest.name;
   const version = manifest.version;
+  const refName = normalizeTag(rawTag, version);
   const protocol = manifest.protocol;
   const dangerous = [...(manifest.permissions?.dangerous ?? [])].sort();
 
@@ -365,7 +376,7 @@ function packageOciRelease(
         digest: manifestDesc.digest,
         size: manifestDesc.size,
         annotations: {
-          "org.opencontainers.image.ref.name": version,
+          "org.opencontainers.image.ref.name": refName,
           "dev.ride.bundle.name": name,
           "dev.ride.protocol": protocol,
         },
@@ -376,11 +387,49 @@ function packageOciRelease(
   fs.writeFileSync(path.join(layoutDir, "index.json"), indexBytes);
   tarEntries.push({ rel: "index.json", data: indexBytes });
 
+  let tarPath = null;
   if (emitOciTar) {
-    const tarPath = path.join(distDir, `${name}-${version}.oci.tar`);
+    tarPath = path.join(distDir, `${name}-${refName}.oci.tar`);
     fs.writeFileSync(tarPath, buildDeterministicTar(tarEntries));
   }
-  return { layoutDir, manifestDigest: manifestDesc.digest };
+  const metadata = {
+    name,
+    version,
+    protocol,
+    refName,
+    manifestDigest: manifestDesc.digest,
+    layoutDir,
+    tarPath,
+  };
+  if (writeMetadata) {
+    fs.writeFileSync(
+      path.join(distDir, `${name}-metadata.json`),
+      `${JSON.stringify(metadata, null, 2)}\n`,
+      "utf8",
+    );
+  }
+  return metadata;
+}
+
+function assertDeterministicOutputs(firstDir, secondDir) {
+  const firstFiles = walkFilesSorted(firstDir);
+  const secondFiles = walkFilesSorted(secondDir);
+  const relFirst = firstFiles.map((f) => path.relative(firstDir, f));
+  const relSecond = secondFiles.map((f) => path.relative(secondDir, f));
+  if (JSON.stringify(relFirst) !== JSON.stringify(relSecond)) {
+    throw new Error(
+      `determinism check failed: file lists differ (${relFirst.length} vs ${relSecond.length})`,
+    );
+  }
+  for (let i = 0; i < firstFiles.length; i += 1) {
+    const h1 = sha256Hex(fs.readFileSync(firstFiles[i]));
+    const h2 = sha256Hex(fs.readFileSync(secondFiles[i]));
+    if (h1 !== h2) {
+      throw new Error(
+        `determinism check failed for ${relFirst[i]}: ${h1} !== ${h2}`,
+      );
+    }
+  }
 }
 
 function main() {
@@ -394,6 +443,7 @@ function main() {
       "dist-dir": { type: "string", default: "dist" },
       format: { type: "string", default: "oci" },
       "oci-tar": { type: "boolean", default: false },
+      "verify-determinism": { type: "boolean", default: false },
       "repo-url": { type: "string", default: "" },
       tag: { type: "string", default: "dev" },
       "git-sha": { type: "string", default: "00000000" },
@@ -406,7 +456,7 @@ function main() {
 
   if (values.help) {
     process.stdout.write(
-      "Usage: node scripts/package-ride-std.mjs [--root PATH] [--wasm-dir PATH] [--stage-only] [--skip-ui-build] [--dist-dir PATH] [--format oci] [--oci-tar] [--repo-url URL] [--tag TAG] [--git-sha SHA] [--built-at ISO]\n",
+      "Usage: node scripts/package-ride-std.mjs [--root PATH] [--wasm-dir PATH] [--stage-only] [--skip-ui-build] [--dist-dir PATH] [--format oci] [--oci-tar] [--verify-determinism] [--repo-url URL] [--tag TAG] [--git-sha SHA] [--built-at ISO]\n",
     );
     return;
   }
@@ -427,7 +477,7 @@ function main() {
 
   const distDir = path.resolve(root, values["dist-dir"]);
   const gitSha = String(values["git-sha"]).slice(0, 8);
-  packageOciRelease(
+  const first = packageOciRelease(
     root,
     wasmDir,
     distDir,
@@ -435,7 +485,39 @@ function main() {
     values["built-at"],
     values["repo-url"],
     values["oci-tar"],
+    values.tag,
+    true,
   );
+  if (values["verify-determinism"]) {
+    const verifyDir = path.join(distDir, ".determinism-check");
+    fs.rmSync(verifyDir, { recursive: true, force: true });
+    try {
+      const second = packageOciRelease(
+        root,
+        wasmDir,
+        verifyDir,
+        gitSha,
+        values["built-at"],
+        values["repo-url"],
+        values["oci-tar"],
+        values.tag,
+        true,
+      );
+      assertDeterministicOutputs(first.layoutDir, second.layoutDir);
+      if (first.tarPath && second.tarPath) {
+        const h1 = sha256Hex(fs.readFileSync(first.tarPath));
+        const h2 = sha256Hex(fs.readFileSync(second.tarPath));
+        if (h1 !== h2) {
+          throw new Error(`determinism check failed for oci.tar: ${h1} !== ${h2}`);
+        }
+      }
+      process.stdout.write(
+        `determinism verified: ${first.refName} (${first.manifestDigest})\n`,
+      );
+    } finally {
+      fs.rmSync(verifyDir, { recursive: true, force: true });
+    }
+  }
 }
 
 main();

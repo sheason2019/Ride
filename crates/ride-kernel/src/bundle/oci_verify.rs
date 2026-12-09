@@ -84,10 +84,23 @@ pub async fn verify_remote_signature(
     let subject_ref = target_ref.clone_with_digest(subject_digest.clone());
     // Ensure auth is stored for pull_referrers (pull_manifest already does this,
     // but calling pull_referrers directly relies on stored token).
-    let index = client
+    let index = match client
         .pull_referrers(&subject_ref, Some(RIDE_SIGNATURE_MEDIA_TYPE))
         .await
-        .map_err(|err| format!("failed to fetch OCI referrers for {subject_digest}: {err}"))?;
+    {
+        Ok(index) => index,
+        Err(err) => {
+            if policy.require_signed_bundles {
+                return Err(format!(
+                    "failed to fetch OCI referrers for {subject_digest}: {err}"
+                ));
+            }
+            eprintln!(
+                "warning: OCI referrers lookup failed for {subject_digest} (require_signed_bundles=false, continuing): {err}"
+            );
+            return Ok(false);
+        }
+    };
 
     for desc in &index.manifests {
         let is_sig = desc.artifact_type.as_deref() == Some(RIDE_SIGNATURE_MEDIA_TYPE)
@@ -252,5 +265,54 @@ mod tests {
         let mut forged = payload;
         forged.signature = base64::engine::general_purpose::STANDARD.encode([0u8; 64]);
         assert!(!verify_signature_payload(&forged, subject, &keys));
+    }
+
+    #[tokio::test]
+    async fn optional_signing_degrades_gracefully_when_referrers_unavailable() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = Client::new(oci_client::client::ClientConfig {
+            protocol: oci_client::client::ClientProtocol::HttpsExcept(vec![
+                "127.0.0.1:1".to_string(),
+            ]),
+            ..Default::default()
+        });
+        let target_ref: Reference = "127.0.0.1:1/org/demo:0.1.0".parse().unwrap();
+        let digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let key = TrustedBundleKey {
+            id: "test-key".into(),
+            public_key: base64::engine::general_purpose::STANDARD.encode([1u8; 32]),
+        };
+
+        let optional_policy = BundleTrustPolicy {
+            require_signed_bundles: false,
+            trusted_bundle_keys: vec![key.clone()],
+        };
+        assert!(
+            !verify_remote_signature(
+                &client,
+                &target_ref,
+                &RegistryAuth::Anonymous,
+                digest,
+                &optional_policy,
+            )
+            .await
+            .expect("optional policy should degrade to Ok(false)")
+        );
+
+        let strict_policy = BundleTrustPolicy {
+            require_signed_bundles: true,
+            trusted_bundle_keys: vec![key],
+        };
+        assert!(
+            verify_remote_signature(
+                &client,
+                &target_ref,
+                &RegistryAuth::Anonymous,
+                digest,
+                &strict_policy,
+            )
+            .await
+            .is_err()
+        );
     }
 }

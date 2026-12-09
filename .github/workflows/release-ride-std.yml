@@ -7,8 +7,19 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag name (defaults to github.ref_name)
-        required: true
+        description: Release tag or semver (defaults to github.ref_name or bundle.json version)
+        required: false
+        default: ""
+      channel:
+        description: Target GHCR channel
+        type: choice
+        options:
+          - auto
+          - stable
+          - nightly
+          - staging
+        required: false
+        default: auto
 
 permissions:
   contents: write
@@ -36,6 +47,70 @@ jobs:
         with:
           targets: wasm32-wasip2
 
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm32-wasip2
+
+      - name: Resolve release channel and validate semver
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_CHANNEL: ${{ inputs.channel || 'auto' }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          BUNDLE_VER=$(node -e "console.log(JSON.parse(require('fs').readFileSync('crates/ride-std/bundle.json', 'utf8')).version)")
+          RAW_TAG="${INPUT_TAG:-}"
+          if [ -z "$RAW_TAG" ] && [ "$REF_TYPE" = "tag" ]; then
+            RAW_TAG="$REF_NAME"
+          fi
+          SEMVER="${RAW_TAG#ride-std-v}"
+          CHANNEL="$INPUT_CHANNEL"
+          if [ "$CHANNEL" = "auto" ]; then
+            if [ -z "$SEMVER" ]; then
+              echo "error: tag is required when channel=auto" >&2
+              exit 1
+            elif [[ "$SEMVER" == *-* ]]; then
+              CHANNEL="nightly"
+            else
+              CHANNEL="stable"
+            fi
+          fi
+          if [ -z "$SEMVER" ]; then
+            SHORT_SHA="${GITHUB_SHA:0:8}"
+            if [ "$CHANNEL" = "staging" ]; then
+              SEMVER="${BUNDLE_VER}-staging.${SHORT_SHA}"
+            else
+              SEMVER="${BUNDLE_VER}-nightly.${SHORT_SHA}"
+            fi
+          fi
+          if [ "$CHANNEL" = "stable" ]; then
+            if [ "$SEMVER" != "$BUNDLE_VER" ]; then
+              echo "error: stable tag semver ($SEMVER) does not match bundle.json version ($BUNDLE_VER)" >&2
+              exit 1
+            fi
+            if [[ ! "$SEMVER" =~ ^([0-9]+\.[0-9]+)\.[0-9]+$ ]]; then
+              echo "error: stable semver ($SEMVER) must match X.Y.Z" >&2
+              exit 1
+            fi
+            MAJOR_MINOR="${BASH_REMATCH[1]}"
+            IMAGE="ghcr.io/${{ github.repository_owner }}/ride-std"
+          elif [ "$CHANNEL" = "nightly" ]; then
+            MAJOR_MINOR=""
+            IMAGE="ghcr.io/${{ github.repository_owner }}/ride-std"
+          else
+            MAJOR_MINOR=""
+            IMAGE="ghcr.io/${{ github.repository_owner }}/ride-std-staging"
+          fi
+          BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "semver=$SEMVER" >> "$GITHUB_OUTPUT"
+          echo "major_minor=$MAJOR_MINOR" >> "$GITHUB_OUTPUT"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$RAW_TAG" >> "$GITHUB_OUTPUT"
+          echo "built_at=$BUILT_AT" >> "$GITHUB_OUTPUT"
+
       - name: Install UI dependencies
         run: pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
 
@@ -58,17 +133,20 @@ jobs:
             -p ride-std-models-tui \
             -p ride-std-persona-tui
 
-      - name: Package deterministic OCI bundle layout
+      - name: Package and verify deterministic OCI bundle layout
         env:
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          SEMVER: ${{ steps.meta.outputs.semver }}
           RIDE_GIT_SHA: ${{ github.sha }}
+          BUILT_AT: ${{ steps.meta.outputs.built_at }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
           node scripts/package-ride-std.mjs \
             --format oci \
             --oci-tar \
-            --tag "$RELEASE_TAG" \
+            --verify-determinism \
+            --tag "$SEMVER" \
             --git-sha "$RIDE_GIT_SHA" \
+            --built-at "$BUILT_AT" \
             --repo-url "$REPO_URL"
 
       - name: Setup ORAS CLI
@@ -77,23 +155,46 @@ jobs:
       - name: Login to GHCR
         run: echo "${{ github.token }}" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
 
-      - name: Push OCI bundle to GHCR
+      - name: Push OCI bundle and channel tags to GHCR
         id: push
         env:
-          IMAGE: ghcr.io/${{ github.repository_owner }}/ride-std
+          IMAGE: ${{ steps.meta.outputs.image }}
+          CHANNEL: ${{ steps.meta.outputs.channel }}
+          MAJOR_MINOR: ${{ steps.meta.outputs.major_minor }}
         run: |
-          eval "$(node -e '
-            const fs = require("node:fs");
-            const idx = JSON.parse(fs.readFileSync("dist/ride-std.oci/index.json", "utf8"));
-            const desc = idx.manifests[0];
-            console.log(`VERSION=${desc.annotations["org.opencontainers.image.ref.name"]}`);
-            console.log(`PROTOCOL=${desc.annotations["dev.ride.protocol"]}`);
-            console.log(`DIGEST=${desc.digest}`);
-          ')"
-          oras cp --from-oci-layout "dist/ride-std.oci:${VERSION}" "${IMAGE}:${VERSION}"
-          oras tag "${IMAGE}@${DIGEST}" "protocol-${PROTOCOL}" "latest"
+          REF_NAME=$(node -e "console.log(JSON.parse(require('fs').readFileSync('dist/ride-std-metadata.json', 'utf8')).refName)")
+          PROTOCOL=$(node -e "console.log(JSON.parse(require('fs').readFileSync('dist/ride-std-metadata.json', 'utf8')).protocol)")
+          DIGEST=$(node -e "console.log(JSON.parse(require('fs').readFileSync('dist/ride-std-metadata.json', 'utf8')).manifestDigest)")
+          oras cp --from-oci-layout "dist/ride-std.oci:${REF_NAME}" "${IMAGE}:${REF_NAME}"
+          if [ "$CHANNEL" = "stable" ]; then
+            oras tag "${IMAGE}@${DIGEST}" "${MAJOR_MINOR}" "protocol-${PROTOCOL}" "stable" "latest"
+          elif [ "$CHANNEL" = "nightly" ]; then
+            oras tag "${IMAGE}@${DIGEST}" "nightly"
+          else
+            oras tag "${IMAGE}@${DIGEST}" "staging"
+          fi
           echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Sign and attach Ed25519 Referrer signature
+        env:
+          IMAGE: ${{ steps.push.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          RIDE_BUNDLE_SIGNING_KEY: ${{ secrets.RIDE_BUNDLE_SIGNING_KEY }}
+          RIDE_BUNDLE_SIGNING_KEY_ID: ${{ vars.RIDE_BUNDLE_SIGNING_KEY_ID || 'ride-std-ci-2026' }}
+        run: |
+          if [ -z "$RIDE_BUNDLE_SIGNING_KEY" ]; then
+            echo "::notice::RIDE_BUNDLE_SIGNING_KEY is not configured; skipping Ed25519 Referrer signature."
+            exit 0
+          fi
+          node scripts/sign-oci-manifest.mjs \
+            --digest "$DIGEST" \
+            --key-id "$RIDE_BUNDLE_SIGNING_KEY_ID" \
+            --out dist/ride-signature.json
+          oras attach \
+            --artifact-type application/vnd.ride.signature.v1+json \
+            "${IMAGE}@${DIGEST}" \
+            dist/ride-signature.json:application/vnd.ride.signature.v1+json
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v4
@@ -103,9 +204,10 @@ jobs:
           push-to-registry: true
 
       - name: Upload offline OCI archive to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/ride-std-v')
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
         run: |
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" dist/*.oci.tar --clobber
