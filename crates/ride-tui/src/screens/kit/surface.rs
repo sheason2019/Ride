@@ -93,7 +93,7 @@ pub fn paint_card_shadow(buf: &mut Buffer, card_area: Rect, theme: &SurfaceTheme
     let bounds = buf.area;
     let (right_alphas, bottom_main, bottom_tip) = match theme.brightness {
         ThemeBrightness::Light => ([0.55_f32, 0.30_f32], 0.52_f32, 0.26_f32),
-        ThemeBrightness::Dark => ([0.65_f32, 0.35_f32], 0.62_f32, 0.32_f32),
+        ThemeBrightness::Dark => ([0.55_f32, 0.28_f32], 0.55_f32, 0.28_f32),
     };
 
     for (col_offset, &alpha) in right_alphas.iter().enumerate() {

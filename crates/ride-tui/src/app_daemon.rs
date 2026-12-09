@@ -361,7 +361,7 @@ pub async fn run_connect(
     initial_topics: &[(String, String)],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut shutdown = ShutdownSignal::new()?;
-    let detected_theme = SurfaceTheme::detect(Some(ride_kernel::RidePaths::default().root()));
+    let detected_theme = SurfaceTheme::detect();
     let mut session = TerminalSession::enter()?;
 
     let client = match (url, token) {

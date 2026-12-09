@@ -2,7 +2,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ride_client::ConnectionState;
@@ -193,8 +193,9 @@ pub fn render_split_divider(
     } else {
         theme.fg_muted
     };
+    let canvas_bg = theme.canvas_bg();
     let lines: Vec<Line<'static>> = (0..divider.height)
-        .map(|_| Line::from(Span::styled("│", Style::new().fg(color).bg(Color::Reset))))
+        .map(|_| Line::from(Span::styled("│", Style::new().fg(color).bg(canvas_bg))))
         .collect();
     frame.render_widget(Paragraph::new(lines), divider);
 }

@@ -24,7 +24,7 @@ pub(super) fn render_detail_page(
     area: Rect,
     theme: &SurfaceTheme,
 ) {
-    let (body_area, foot_area) = split_page_areas(frame, area);
+    let (body_area, foot_area) = split_page_areas(frame, area, theme);
 
     render_detail_body(screen, frame, body_area, theme);
     render_detail_footer(screen, frame, foot_area, theme);

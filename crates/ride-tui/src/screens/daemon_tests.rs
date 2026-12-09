@@ -310,7 +310,11 @@ fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
 fn light_and_dark_surfaces_shadows_scrim_and_cjk_safety() {
     for theme in [
         SurfaceTheme::dark(None),
+        SurfaceTheme::dark(Some((40, 44, 52))),
+        SurfaceTheme::dark(Some((22, 24, 31))),
         SurfaceTheme::light(None),
+        SurfaceTheme::light(Some((255, 255, 255))),
+        SurfaceTheme::light(Some((242, 244, 248))),
         SurfaceTheme::light(Some((253, 246, 227))),
     ] {
         let mut screen = DaemonScreen::default();
@@ -434,4 +438,22 @@ fn shadow_and_scrim_preserve_cjk_width_invariants() {
     apply_backdrop_scrim(&mut buf, area, &theme);
     paint_card_shadow(&mut buf, Rect::new(5, 1, 14, 4), &theme);
     assert_cjk_invariants(&buf);
+}
+
+#[test]
+fn forced_theme_override_paints_full_screen_canvas_instead_of_reset() {
+    let mut screen = DaemonScreen::default();
+    connect_local(&mut screen);
+    let forced = SurfaceTheme::light(None).with_forced_canvas(true);
+    let buf = render_with_theme(&screen, 96, 26, &forced);
+    let expected = forced.canvas_bg();
+    assert!(matches!(expected, Color::Rgb(242, 244, 248)));
+    assert_eq!(buf[(0, 0)].bg, expected);
+    assert_eq!(buf[(0, 25)].bg, expected);
+    let half_shadow = buf
+        .content
+        .iter()
+        .find(|cell| cell.symbol() == "▀")
+        .expect("missing bottom shadow");
+    assert_eq!(half_shadow.bg, expected);
 }

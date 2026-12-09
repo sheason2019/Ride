@@ -5,7 +5,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Span;
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, Paragraph};
 use ride_client::ConnectionState;
 
 use crate::runtime::{composite_into, place_cursor, render_error_pane};
@@ -36,6 +36,12 @@ impl TuiAppHost {
             return;
         }
 
+        if self.theme.canvas_forced {
+            frame.render_widget(
+                Block::default().style(Style::new().bg(self.theme.canvas_bg())),
+                area,
+            );
+        }
         let rects = ShellRects::compute(area);
         let pages = self.router.page_routes();
         render_top_bar(

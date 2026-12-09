@@ -1,14 +1,13 @@
-//! Light/Dark terminal detection and Stained-Glass [`SurfaceTheme`] RGB ladders.
+//! Light/Dark terminal detection and adaptive Stained-Glass [`SurfaceTheme`] RGB ladders.
 
 use std::io::IsTerminal;
-use std::path::Path;
 use std::time::Duration;
 
 use ratatui::style::Color;
 use ride_tui_sdk::types::{ThemePalette, encode_color};
 use terminal_colorsaurus::{QueryOptions, background_color};
 
-const OSC11_TIMEOUT: Duration = Duration::from_millis(80);
+const OSC11_TIMEOUT: Duration = Duration::from_millis(180);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeBrightness {
@@ -20,6 +19,9 @@ pub enum ThemeBrightness {
 pub struct SurfaceTheme {
     pub brightness: ThemeBrightness,
     pub canvas_bg_rgb: (u8, u8, u8),
+    /// When `true` (explicit `RIDE_THEME`), fill the outer canvas with `canvas_bg_rgb`
+    /// instead of `Color::Reset` so forced theme previews stay visually coherent.
+    pub canvas_forced: bool,
     pub card_bg: Color,
     pub card_header_bg: Color,
     pub row_focus_bg: Color,
@@ -48,33 +50,39 @@ impl Default for SurfaceTheme {
 
 impl SurfaceTheme {
     pub fn light(term_bg: Option<(u8, u8, u8)>) -> Self {
-        let canvas_bg_rgb = term_bg.unwrap_or((243, 245, 248));
-        let shadow_tint = match term_bg {
-            Some(bg) => derive_light_shadow(bg),
-            None => (198, 206, 218),
+        let canvas_bg_rgb = term_bg.unwrap_or((242, 244, 248));
+        let avg = (canvas_bg_rgb.0 as u16 + canvas_bg_rgb.1 as u16 + canvas_bg_rgb.2 as u16) / 3;
+        let card = if avg >= 252 {
+            lerp_tuple(canvas_bg_rgb, (246, 248, 252), 0.45)
+        } else {
+            lerp_tuple(canvas_bg_rgb, (255, 255, 255), 0.70)
         };
-        let scrim_target = match term_bg {
-            Some(bg) => lerp_tuple(bg, (196, 204, 218), 0.65),
-            None => (207, 214, 226),
-        };
+        let card_header = lerp_tuple(card, (226, 232, 242), 0.48);
+        let modal = lerp_tuple(canvas_bg_rgb, (255, 255, 255), 0.90);
+        let input = lerp_tuple(modal, (234, 239, 247), 0.55);
+        let row_focus = lerp_tuple(card, (245, 224, 198), 0.40);
+        let chip = lerp_tuple(card_header, (216, 224, 236), 0.35);
+        let shadow_tint = derive_light_shadow(canvas_bg_rgb);
+        let scrim_target = lerp_tuple(canvas_bg_rgb, (196, 205, 220), 0.72);
         Self {
             brightness: ThemeBrightness::Light,
             canvas_bg_rgb,
-            card_bg: Color::Rgb(250, 251, 253),
-            card_header_bg: Color::Rgb(238, 242, 248),
-            row_focus_bg: Color::Rgb(255, 244, 235),
-            modal_bg: Color::Rgb(255, 255, 255),
-            input_bg: Color::Rgb(243, 245, 249),
-            chip_bg: Color::Rgb(235, 239, 246),
-            cta_bg: Color::Rgb(249, 115, 22),
+            canvas_forced: false,
+            card_bg: rgb(card),
+            card_header_bg: rgb(card_header),
+            row_focus_bg: rgb(row_focus),
+            modal_bg: rgb(modal),
+            input_bg: rgb(input),
+            chip_bg: rgb(chip),
+            cta_bg: Color::Rgb(176, 86, 20),
             cta_fg: Color::Rgb(255, 255, 255),
-            fg_primary: Color::Rgb(24, 24, 27),
-            fg_secondary: Color::Rgb(82, 82, 91),
-            fg_muted: Color::Rgb(113, 113, 122),
-            accent: Color::Rgb(234, 88, 12),
-            status_ok: Color::Rgb(22, 163, 74),
-            status_warn: Color::Rgb(217, 119, 6),
-            status_err: Color::Rgb(220, 38, 38),
+            fg_primary: Color::Rgb(24, 27, 34),
+            fg_secondary: Color::Rgb(74, 82, 96),
+            fg_muted: Color::Rgb(102, 110, 126),
+            accent: Color::Rgb(176, 86, 20),
+            status_ok: Color::Rgb(22, 148, 72),
+            status_warn: Color::Rgb(196, 112, 14),
+            status_err: Color::Rgb(204, 44, 44),
             shadow_tint,
             scrim_target,
             scrim_alpha: 0.52,
@@ -83,33 +91,60 @@ impl SurfaceTheme {
 
     pub fn dark(term_bg: Option<(u8, u8, u8)>) -> Self {
         let canvas_bg_rgb = term_bg.unwrap_or((16, 18, 24));
-        let shadow_tint = match term_bg {
-            Some(bg) => (
-                (bg.0 as f32 * 0.35).round() as u8,
-                (bg.1 as f32 * 0.35).round() as u8,
-                ((bg.2 as f32 * 0.38).round() as u8).max(4),
+        let card = (
+            canvas_bg_rgb.0.saturating_add(8).max(22),
+            canvas_bg_rgb.1.saturating_add(10).max(25),
+            canvas_bg_rgb.2.saturating_add(14).max(32),
+        );
+        let card_header = (
+            card.0.saturating_add(4),
+            card.1.saturating_add(6),
+            card.2.saturating_add(11),
+        );
+        let modal = (
+            card.0.saturating_add(7),
+            card.1.saturating_add(8),
+            card.2.saturating_add(11),
+        );
+        let input = (
+            canvas_bg_rgb.0.saturating_add(4).max(18),
+            canvas_bg_rgb.1.saturating_add(5).max(20),
+            canvas_bg_rgb.2.saturating_add(7).max(26),
+        );
+        let chip = (
+            card_header.0.saturating_add(8),
+            card_header.1.saturating_add(9),
+            card_header.2.saturating_add(12),
+        );
+        let row_focus = lerp_tuple(
+            (
+                card.0.saturating_add(14),
+                card.1.saturating_add(14),
+                card.2.saturating_add(14),
             ),
-            None => (6, 7, 11),
-        };
+            (128, 94, 56),
+            0.26,
+        );
         Self {
             brightness: ThemeBrightness::Dark,
             canvas_bg_rgb,
-            card_bg: Color::Rgb(24, 28, 36),
-            card_header_bg: Color::Rgb(27, 32, 43),
-            row_focus_bg: Color::Rgb(44, 32, 26),
-            modal_bg: Color::Rgb(31, 36, 48),
-            input_bg: Color::Rgb(22, 25, 34),
-            chip_bg: Color::Rgb(38, 44, 58),
-            cta_bg: Color::Rgb(249, 115, 22),
-            cta_fg: Color::Rgb(255, 255, 255),
-            fg_primary: Color::Rgb(244, 244, 245),
-            fg_secondary: Color::Rgb(161, 161, 170),
-            fg_muted: Color::Rgb(113, 113, 122),
-            accent: Color::Rgb(249, 115, 22),
-            status_ok: Color::Rgb(74, 222, 128),
-            status_warn: Color::Rgb(251, 191, 36),
-            status_err: Color::Rgb(248, 113, 113),
-            shadow_tint,
+            canvas_forced: false,
+            card_bg: rgb(card),
+            card_header_bg: rgb(card_header),
+            row_focus_bg: rgb(row_focus),
+            modal_bg: rgb(modal),
+            input_bg: rgb(input),
+            chip_bg: rgb(chip),
+            cta_bg: Color::Rgb(196, 138, 68),
+            cta_fg: Color::Rgb(18, 20, 26),
+            fg_primary: Color::Rgb(232, 236, 244),
+            fg_secondary: Color::Rgb(176, 184, 198),
+            fg_muted: Color::Rgb(144, 153, 170),
+            accent: Color::Rgb(218, 165, 96),
+            status_ok: Color::Rgb(106, 196, 144),
+            status_warn: Color::Rgb(224, 176, 86),
+            status_err: Color::Rgb(224, 114, 114),
+            shadow_tint: (0, 0, 0),
             scrim_target: (6, 7, 10),
             scrim_alpha: 0.60,
         }
@@ -122,52 +157,55 @@ impl SurfaceTheme {
         }
     }
 
+    pub fn with_forced_canvas(mut self, forced: bool) -> Self {
+        self.canvas_forced = forced;
+        self
+    }
+
+    /// Returns `Color::Reset` when blending seamlessly over the terminal's native canvas,
+    /// or `Color::Rgb(canvas_bg_rgb)` when `RIDE_THEME` explicitly overrides terminal polarity.
+    pub fn canvas_bg(&self) -> Color {
+        if self.canvas_forced {
+            rgb(self.canvas_bg_rgb)
+        } else {
+            Color::Reset
+        }
+    }
+
     /// Detects terminal brightness and background RGB before entering raw mode /
-    /// alternate screen: `RIDE_THEME` -> `<home>/gui-theme` -> OSC 11 -> fallback.
-    pub fn detect(ride_home: Option<&Path>) -> Self {
+    /// alternate screen: `RIDE_THEME` (explicit override) -> OSC 11 -> `COLORFGBG` -> `Dark`.
+    pub fn detect() -> Self {
         let env_theme = std::env::var("RIDE_THEME").ok();
-        let file_theme =
-            ride_home.and_then(|root| std::fs::read_to_string(root.join("gui-theme")).ok());
-        if let Some(explicit) =
-            resolve_explicit_override(env_theme.as_deref(), file_theme.as_deref())
-        {
-            return Self::from_brightness(explicit, None);
+        if let Some(explicit) = env_theme.as_deref().and_then(parse_theme_pref) {
+            return Self::from_brightness(explicit, None).with_forced_canvas(true);
         }
 
         let term_env = std::env::var("TERM").ok();
         let can_probe = std::io::stdin().is_terminal()
             && std::io::stdout().is_terminal()
             && term_env.as_deref() != Some("dumb");
-        if can_probe {
+        let osc11_bg = if can_probe {
             let mut opts = QueryOptions::default();
             opts.timeout = OSC11_TIMEOUT;
-            if let Ok(bg) = background_color(opts) {
-                let brightness = if bg.perceived_lightness() > 0.5 {
-                    ThemeBrightness::Light
-                } else {
-                    ThemeBrightness::Dark
-                };
-                return Self::from_brightness(brightness, Some(bg.scale_to_8bit()));
-            }
-        }
+            background_color(opts).ok().map(|c| c.scale_to_8bit())
+        } else {
+            None
+        };
 
         let colorfgbg = std::env::var("COLORFGBG").ok();
-        let fallback = fallback_brightness(colorfgbg.as_deref(), can_probe);
-        Self::from_brightness(fallback, None)
+        resolve_detect(env_theme.as_deref(), osc11_bg, colorfgbg.as_deref())
     }
 
-    pub fn from_env_or_home(ride_home: Option<&Path>) -> Self {
+    /// Deterministic environment-only theme resolution for `TuiAppHost::new` / tests.
+    pub fn from_env() -> Self {
         let env_theme = std::env::var("RIDE_THEME").ok();
-        let file_theme =
-            ride_home.and_then(|root| std::fs::read_to_string(root.join("gui-theme")).ok());
-        let brightness = resolve_explicit_override(env_theme.as_deref(), file_theme.as_deref())
-            .unwrap_or(ThemeBrightness::Dark);
-        Self::from_brightness(brightness, None)
+        let colorfgbg = std::env::var("COLORFGBG").ok();
+        resolve_detect(env_theme.as_deref(), None, colorfgbg.as_deref())
     }
 
     pub fn to_wit_palette(&self) -> ThemePalette {
         ThemePalette {
-            bg: encode_color(Color::Reset),
+            bg: encode_color(self.canvas_bg()),
             fg: encode_color(self.fg_primary),
             muted: encode_color(self.fg_muted),
             accent: encode_color(self.accent),
@@ -182,21 +220,34 @@ impl SurfaceTheme {
     }
 }
 
+pub fn resolve_detect(
+    env_theme: Option<&str>,
+    osc11_bg: Option<(u8, u8, u8)>,
+    colorfgbg: Option<&str>,
+) -> SurfaceTheme {
+    if let Some(explicit) = env_theme.and_then(parse_theme_pref) {
+        return SurfaceTheme::from_brightness(explicit, None).with_forced_canvas(true);
+    }
+    if let Some(bg) = osc11_bg {
+        let brightness = if is_light_rgb(bg) {
+            ThemeBrightness::Light
+        } else {
+            ThemeBrightness::Dark
+        };
+        return SurfaceTheme::from_brightness(brightness, Some(bg));
+    }
+    if let Some(brightness) = colorfgbg.and_then(parse_colorfgbg) {
+        return SurfaceTheme::from_brightness(brightness, None);
+    }
+    SurfaceTheme::dark(None)
+}
+
 pub fn parse_theme_pref(raw: &str) -> Option<ThemeBrightness> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "light" => Some(ThemeBrightness::Light),
         "dark" => Some(ThemeBrightness::Dark),
         _ => None,
     }
-}
-
-pub fn resolve_explicit_override(
-    env_theme: Option<&str>,
-    file_theme: Option<&str>,
-) -> Option<ThemeBrightness> {
-    env_theme
-        .and_then(parse_theme_pref)
-        .or_else(|| file_theme.and_then(parse_theme_pref))
 }
 
 pub fn parse_colorfgbg(raw: &str) -> Option<ThemeBrightness> {
@@ -213,45 +264,15 @@ pub fn parse_colorfgbg(raw: &str) -> Option<ThemeBrightness> {
     }
 }
 
-fn fallback_brightness(colorfgbg: Option<&str>, is_interactive_tty: bool) -> ThemeBrightness {
-    if let Some(b) = colorfgbg.and_then(parse_colorfgbg) {
-        return b;
-    }
-    #[cfg(target_os = "macos")]
-    if is_interactive_tty
-        && std::env::var_os("SSH_TTY").is_none()
-        && std::env::var_os("SSH_CONNECTION").is_none()
-        && let Some(b) = macos_appearance_brightness()
-    {
-        return b;
-    }
-    let _ = is_interactive_tty;
-    ThemeBrightness::Dark
+#[inline]
+pub fn is_light_rgb((r, g, b): (u8, u8, u8)) -> bool {
+    let luma = 0.2126 * (r as f32) + 0.7152 * (g as f32) + 0.0722 * (b as f32);
+    luma > 127.5
 }
 
-#[cfg(target_os = "macos")]
-fn macos_appearance_brightness() -> Option<ThemeBrightness> {
-    use std::process::{Command, Stdio};
-    let output = Command::new("defaults")
-        .args(["read", "-g", "AppleInterfaceStyle"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .ok()?;
-    if output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if stdout.trim().eq_ignore_ascii_case("dark") {
-            return Some(ThemeBrightness::Dark);
-        }
-        return None;
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if stderr.contains("does not exist") {
-        Some(ThemeBrightness::Light)
-    } else {
-        None
-    }
+#[inline]
+fn rgb((r, g, b): (u8, u8, u8)) -> Color {
+    Color::Rgb(r, g, b)
 }
 
 pub(crate) fn lerp_tuple(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
@@ -265,11 +286,11 @@ pub(crate) fn lerp_tuple(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (u8, u8, u
 }
 
 fn derive_light_shadow(bg: (u8, u8, u8)) -> (u8, u8, u8) {
-    let tinted = lerp_tuple(bg, (168, 178, 194), 0.60);
+    let tinted = lerp_tuple(bg, (158, 170, 190), 0.62);
     (
-        tinted.0.min((bg.0 as f32 * 0.85).round() as u8),
-        tinted.1.min((bg.1 as f32 * 0.85).round() as u8),
-        tinted.2.min((bg.2 as f32 * 0.85).round() as u8),
+        tinted.0.min((bg.0 as f32 * 0.82).round() as u8),
+        tinted.1.min((bg.1 as f32 * 0.82).round() as u8),
+        tinted.2.min((bg.2 as f32 * 0.84).round() as u8),
     )
 }
 
@@ -277,43 +298,105 @@ fn derive_light_shadow(bg: (u8, u8, u8)) -> (u8, u8, u8) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parses_theme_prefs_and_colorfgbg_cleanly() {
-        assert_eq!(parse_theme_pref("light"), Some(ThemeBrightness::Light));
-        assert_eq!(parse_theme_pref(" DARK "), Some(ThemeBrightness::Dark));
-        assert_eq!(parse_theme_pref("system"), None);
-        assert_eq!(parse_theme_pref(""), None);
+    fn rgb_tuple(c: Color) -> (u8, u8, u8) {
+        match c {
+            Color::Rgb(r, g, b) => (r, g, b),
+            other => panic!("expected Color::Rgb, got {other:?}"),
+        }
+    }
 
-        assert_eq!(
-            resolve_explicit_override(Some("light"), Some("dark")),
-            Some(ThemeBrightness::Light)
-        );
-        assert_eq!(
-            resolve_explicit_override(Some("system"), Some("light")),
-            Some(ThemeBrightness::Light)
-        );
-        assert_eq!(resolve_explicit_override(None, Some("system")), None);
+    fn rel_luminance((r, g, b): (u8, u8, u8)) -> f32 {
+        fn lin(v: u8) -> f32 {
+            let s = v as f32 / 255.0;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    }
 
-        assert_eq!(parse_colorfgbg("0;15"), Some(ThemeBrightness::Light));
-        assert_eq!(parse_colorfgbg("15;0"), Some(ThemeBrightness::Dark));
-        assert_eq!(parse_colorfgbg("0;7"), Some(ThemeBrightness::Light));
-        assert_eq!(parse_colorfgbg("15;default;8"), Some(ThemeBrightness::Dark));
-        assert_eq!(parse_colorfgbg("invalid"), None);
+    fn contrast_ratio(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
+        let la = rel_luminance(a);
+        let lb = rel_luminance(b);
+        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
     }
 
     #[test]
-    fn derives_light_and_dark_ladders_from_measured_terminal_bg() {
-        let light = SurfaceTheme::light(Some((253, 246, 227)));
-        assert_eq!(light.canvas_bg_rgb, (253, 246, 227));
-        assert!(light.shadow_tint.0 < 253 && light.shadow_tint.1 < 246);
-        assert!(light.scrim_target.0 > 180 && light.scrim_target.2 > 180);
+    fn detection_precedence_honors_env_then_osc11_then_colorfgbg_then_dark() {
+        assert_eq!(parse_theme_pref("light"), Some(ThemeBrightness::Light));
+        assert_eq!(parse_theme_pref(" DARK "), Some(ThemeBrightness::Dark));
+        assert_eq!(parse_theme_pref("system"), None);
+        assert_eq!(parse_colorfgbg("0;15"), Some(ThemeBrightness::Light));
+        assert_eq!(parse_colorfgbg("15;0"), Some(ThemeBrightness::Dark));
 
-        let dark = SurfaceTheme::dark(Some((30, 30, 46)));
-        assert_eq!(dark.canvas_bg_rgb, (30, 30, 46));
-        assert!(dark.shadow_tint.0 < 30 && dark.shadow_tint.2 < 46);
+        // 1. Explicit RIDE_THEME overrides OSC 11 and forces opaque canvas.
+        let forced = resolve_detect(Some("light"), Some((40, 44, 52)), Some("15;0"));
+        assert_eq!(forced.brightness, ThemeBrightness::Light);
+        assert!(forced.canvas_forced);
+        assert_eq!(forced.canvas_bg(), Color::Rgb(242, 244, 248));
 
-        let wit = light.to_wit_palette();
-        assert_eq!(wit.bg, encode_color(Color::Reset));
-        assert_eq!(wit.accent, encode_color(light.accent));
+        // 2. OSC 11 Ghostty dark (#282C34) wins over COLORFGBG light hint and uses Color::Reset.
+        let ghostty = resolve_detect(None, Some((40, 44, 52)), Some("0;15"));
+        assert_eq!(ghostty.brightness, ThemeBrightness::Dark);
+        assert!(!ghostty.canvas_forced);
+        assert_eq!(ghostty.canvas_bg(), Color::Reset);
+        assert_eq!(ghostty.canvas_bg_rgb, (40, 44, 52));
+
+        // 3. OSC 11 pure white (#FFFFFF) selects Light and keeps Color::Reset.
+        let light_osc = resolve_detect(None, Some((255, 255, 255)), Some("15;0"));
+        assert_eq!(light_osc.brightness, ThemeBrightness::Light);
+        assert!(!light_osc.canvas_forced);
+        assert_eq!(light_osc.canvas_bg(), Color::Reset);
+        assert_eq!(light_osc.canvas_bg_rgb, (255, 255, 255));
+
+        // 4. Invalid RIDE_THEME ("system") falls through to OSC 11, then COLORFGBG, then Dark.
+        let via_cfgbg = resolve_detect(Some("system"), None, Some("0;15"));
+        assert_eq!(via_cfgbg.brightness, ThemeBrightness::Light);
+        assert!(!via_cfgbg.canvas_forced);
+
+        let fallback = resolve_detect(None, None, None);
+        assert_eq!(fallback.brightness, ThemeBrightness::Dark);
+        assert!(!fallback.canvas_forced);
+        assert_eq!(fallback.canvas_bg(), Color::Reset);
+    }
+
+    #[test]
+    fn adaptive_surface_and_shadow_derivation_across_dark_and_light_terminals() {
+        for bg in [(40, 44, 52), (22, 24, 31)] {
+            let dark = SurfaceTheme::dark(Some(bg));
+            let card = rgb_tuple(dark.card_bg);
+            let header = rgb_tuple(dark.card_header_bg);
+            let modal = rgb_tuple(dark.modal_bg);
+            let focus = rgb_tuple(dark.row_focus_bg);
+            assert!(rel_luminance(card) > rel_luminance(bg));
+            assert!(rel_luminance(header) > rel_luminance(bg));
+            assert!(rel_luminance(modal) > rel_luminance(card));
+            assert!(rel_luminance(focus) > rel_luminance(card));
+            assert_eq!(dark.shadow_tint, (0, 0, 0));
+
+            let inner_shadow = lerp_tuple(bg, dark.shadow_tint, 0.55);
+            let outer_shadow = lerp_tuple(bg, dark.shadow_tint, 0.28);
+            assert!(rel_luminance(inner_shadow) < rel_luminance(outer_shadow));
+            assert!(rel_luminance(outer_shadow) < rel_luminance(bg));
+
+            assert!(contrast_ratio(rgb_tuple(dark.fg_muted), bg) >= 4.5);
+            assert!(contrast_ratio(rgb_tuple(dark.fg_primary), card) >= 7.0);
+            assert!(contrast_ratio(rgb_tuple(dark.cta_fg), rgb_tuple(dark.cta_bg)) >= 4.5);
+        }
+
+        for bg in [(255, 255, 255), (242, 244, 248)] {
+            let light = SurfaceTheme::light(Some(bg));
+            let card = rgb_tuple(light.card_bg);
+            let header = rgb_tuple(light.card_header_bg);
+            assert!(light.shadow_tint.0 < bg.0 && light.shadow_tint.1 < bg.1);
+            assert!(light.scrim_target.0 > 180 && light.scrim_target.2 > 180);
+            assert_ne!(card, header);
+            assert!(contrast_ratio(rgb_tuple(light.fg_muted), bg) >= 4.5);
+            assert!(contrast_ratio(rgb_tuple(light.fg_primary), card) >= 7.0);
+            assert!(contrast_ratio(rgb_tuple(light.cta_fg), rgb_tuple(light.cta_bg)) >= 4.5);
+        }
     }
 }

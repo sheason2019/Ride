@@ -288,11 +288,12 @@ pub fn chip_span(key: &str, verb: &str, focused: bool, theme: &SurfaceTheme) -> 
     }
 }
 
-/// Compact keycap footer: `key` in accent/bold + short verb in muted grey, centered on native `Color::Reset` canvas.
+/// Compact keycap footer: `key` in accent/bold + short verb in muted grey, centered on canvas.
 pub fn render_keybar(frame: &mut Frame, area: Rect, items: &[(&str, &str)], theme: &SurfaceTheme) {
     if area.height == 0 || area.width == 0 {
         return;
     }
+    let canvas_bg = theme.canvas_bg();
     let w = area.width as usize;
     let mut item_spans = Vec::new();
     let mut items_w = 0usize;
@@ -303,17 +304,17 @@ pub fn render_keybar(frame: &mut Frame, area: Rect, items: &[(&str, &str)], them
             break;
         }
         if sep_w > 0 {
-            item_spans.push(Span::styled("  ", Style::new().bg(Color::Reset)));
+            item_spans.push(Span::styled("  ", Style::new().bg(canvas_bg)));
             items_w += 2;
         }
         item_spans.push(Span::styled(
             key.to_string(),
-            Style::new().fg(theme.accent).bg(Color::Reset).bold(),
+            Style::new().fg(theme.accent).bg(canvas_bg).bold(),
         ));
         if !verb.is_empty() {
             item_spans.push(Span::styled(
                 format!(" {verb}"),
-                Style::new().fg(theme.fg_muted).bg(Color::Reset),
+                Style::new().fg(theme.fg_muted).bg(canvas_bg),
             ));
         }
         items_w += piece_w;
@@ -324,25 +325,28 @@ pub fn render_keybar(frame: &mut Frame, area: Rect, items: &[(&str, &str)], them
     if left_pad > 0 {
         spans.push(Span::styled(
             " ".repeat(left_pad),
-            Style::new().bg(Color::Reset),
+            Style::new().bg(canvas_bg),
         ));
     }
     spans.extend(item_spans);
     if right_pad > 0 {
         spans.push(Span::styled(
             " ".repeat(right_pad),
-            Style::new().bg(Color::Reset),
+            Style::new().bg(canvas_bg),
         ));
     }
     frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::new().bg(Color::Reset)),
+        Paragraph::new(Line::from(spans)).style(Style::new().bg(canvas_bg)),
         area,
     );
 }
 
-pub fn split_page_areas(frame: &mut Frame, area: Rect) -> (Rect, Rect) {
+pub fn split_page_areas(frame: &mut Frame, area: Rect, theme: &SurfaceTheme) -> (Rect, Rect) {
     frame.render_widget(Clear, area);
-    frame.render_widget(Block::default().style(Style::new().bg(Color::Reset)), area);
+    frame.render_widget(
+        Block::default().style(Style::new().bg(theme.canvas_bg())),
+        area,
+    );
     let footer_h = u16::from(area.height > 1);
     let [body_area, foot_area] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(footer_h)]).areas(area);

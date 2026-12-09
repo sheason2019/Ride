@@ -72,7 +72,7 @@ impl TuiAppHost {
 
         let active_is_local = ride_kernel::is_loopback(client.url());
         let paths = client.paths().clone();
-        let theme = SurfaceTheme::from_env_or_home(Some(paths.root()));
+        let theme = SurfaceTheme::from_env();
         let router = Router {
             theme: theme.to_wit_palette(),
             ..Router::default()

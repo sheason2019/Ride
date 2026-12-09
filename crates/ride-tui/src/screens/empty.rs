@@ -40,7 +40,7 @@ impl EmptyWorkspaceScreen {
         module_count: usize,
         theme: &SurfaceTheme,
     ) {
-        let (body_area, foot_area) = split_page_areas(frame, area);
+        let (body_area, foot_area) = split_page_areas(frame, area, theme);
 
         if body_area.height >= 5 && body_area.width >= 18 {
             let layout = card_layout(body_area, 64);
