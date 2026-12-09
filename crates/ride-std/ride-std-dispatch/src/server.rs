@@ -94,7 +94,12 @@ pub(crate) async fn serve(peer: &str, ctx: &Context) -> Result<(), String> {
                 let _ = owed.caller.send(Ok(response));
             }
         }
-        DispatchMessage::Request { request, cwd } => wire::answer_call(peer, request, cwd).await,
+        DispatchMessage::Request { request, cwd } => {
+            let peer = peer.to_string();
+            drop(wit_bindgen::rt::async_support::spawn_local(async move {
+                wire::answer_call(&peer, request, cwd).await;
+            }));
+        }
     }
     Ok(())
 }
