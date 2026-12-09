@@ -212,10 +212,19 @@ fn build_bundle_card(
         b.modules.join(", ")
     };
     let mut detail_info = format!("模块：{mods_joined} · {tui_n} 视图");
-    if let BundleSource::Remote { sha256, .. } = &b.source
-        && sha256.len() >= 8
-    {
-        detail_info.push_str(&format!(" · #{}", &sha256[..8]));
+    match &b.source {
+        BundleSource::Remote { sha256, .. } if sha256.len() >= 8 => {
+            detail_info.push_str(&format!(" · #{}", &sha256[..8]));
+        }
+        BundleSource::Oci { digest, .. } => {
+            let short = digest
+                .strip_prefix("sha256:")
+                .unwrap_or(digest)
+                .get(..8)
+                .unwrap_or(digest);
+            detail_info.push_str(&format!(" · #{short}"));
+        }
+        _ => {}
     }
     for chunk in wrap_chunks(&detail_info, w.saturating_sub(2).max(1))
         .into_iter()
@@ -269,7 +278,10 @@ fn build_bundle_card(
     } else {
         acts.push("[Space] 启用");
     }
-    if matches!(b.source, BundleSource::Remote { .. }) {
+    if matches!(
+        b.source,
+        BundleSource::Remote { .. } | BundleSource::Oci { .. }
+    ) {
         acts.push("[u] 升级");
     }
     acts.push("[x] 卸载");
@@ -296,5 +308,6 @@ fn bundle_source_short(source: &BundleSource, essential: bool) -> String {
             Some(t) => format!("{spec}@{t}"),
             None => spec.clone(),
         },
+        BundleSource::Oci { reference, .. } => reference.clone(),
     }
 }

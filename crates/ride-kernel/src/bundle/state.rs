@@ -43,6 +43,18 @@ pub enum BundleSource {
         /// Lowercase hex SHA-256 digest of the installed zip bytes.
         sha256: String,
     },
+    /// Installed from an OCI Image Manifest v1.1 artifact or local OCI Image Layout.
+    Oci {
+        /// User-facing OCI reference (`ghcr.io/org/pkg:tag`) or local layout source.
+        reference: String,
+        /// Verified manifest digest (`sha256:<64hex>`).
+        digest: String,
+        /// Verified config (`bundle.json`) digest (`sha256:<64hex>`).
+        config_digest: String,
+        /// Previous known-good manifest digest for zero-network rollback.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_good_digest: Option<String>,
+    },
 }
 
 /// The host's record of one installed bundle.
@@ -203,6 +215,29 @@ mod tests {
             url: "https://github.com/owner/ride/releases/download/v0.2.0/ride-std-0.2.0.zip".into(),
             tag: Some("v0.2.0".into()),
             sha256: "abc123".into(),
+        };
+        state.save(&path).expect("state saves");
+        let read = BundleState::load(&path)
+            .expect("state loads")
+            .expect("state exists");
+        assert_eq!(read, state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_oci_source_round_trips_through_state() {
+        let dir = scratch("oci-source");
+        let path = dir.join("state.json");
+        let mut state = BundleState::new("ride-std", "0.1.0");
+        state.source = BundleSource::Oci {
+            reference: "ghcr.io/ride-ai/ride-std:0.1.0".into(),
+            digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+                .into(),
+            config_digest:
+                "sha256:2222222222222222222222222222222222222222222222222222222222222222".into(),
+            last_good_digest: Some(
+                "sha256:3333333333333333333333333333333333333333333333333333333333333333".into(),
+            ),
         };
         state.save(&path).expect("state saves");
         let read = BundleState::load(&path)

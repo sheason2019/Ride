@@ -66,6 +66,16 @@ pub async fn bundle_install_path(
     path: String,
     approve: Vec<String>,
 ) -> Result<BundleReport, Failure> {
+    let p = std::path::Path::new(&path);
+    if ride_kernel::bundle::is_oci_layout_path(p) {
+        let abs = std::fs::canonicalize(p)
+            .map_err(|err| Failure::invalid(format!("cannot resolve OCI path `{path}`: {err}")))?;
+        return state
+            .client()?
+            .bundles_install_path(&abs.to_string_lossy(), &approve)
+            .await
+            .map_err(Failure::from);
+    }
     let bytes = std::fs::read(&path)
         .map_err(|err| Failure::invalid(format!("cannot read bundle `{path}`: {err}")))?;
     state

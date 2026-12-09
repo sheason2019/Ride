@@ -436,6 +436,18 @@ impl Client {
         Ok(report)
     }
 
+    pub async fn bundles_install_path(
+        &self,
+        path: &str,
+        approve: &[String],
+    ) -> Result<BundleReport, KernelError> {
+        let report = self.bundle_channel().install_path(path, approve).await?;
+        if !self.inner.override_mode && report.enabled {
+            let _ = self.sync_bundles().await;
+        }
+        Ok(report)
+    }
+
     pub async fn bundles_upgrade(
         &self,
         name: &str,

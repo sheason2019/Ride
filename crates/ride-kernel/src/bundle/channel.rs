@@ -65,6 +65,11 @@ pub enum BundleOp {
         #[serde(default)]
         approve: Vec<String>,
     },
+    InstallPath {
+        path: String,
+        #[serde(default)]
+        approve: Vec<String>,
+    },
     InstallUrl {
         spec: String,
         #[serde(default)]
@@ -234,6 +239,13 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
             let approve = approved(&approve)?;
             let zip = decode_zip(&zip_base64)?;
             let report = loader.install(bus, &zip, &approve).await?;
+            Ok(json!(report))
+        }
+        BundleOp::InstallPath { path, approve } => {
+            let approve = approved(&approve)?;
+            let report = loader
+                .install_path(bus, std::path::Path::new(&path), &approve)
+                .await?;
             Ok(json!(report))
         }
         BundleOp::InstallUrl { spec, approve } => {
@@ -559,6 +571,20 @@ impl BundleChannel {
         let value = self
             .rpc(BundleOp::InstallUrl {
                 spec: spec.to_string(),
+                approve: approve.to_vec(),
+            })
+            .await?;
+        report_of(value)
+    }
+
+    pub async fn install_path(
+        &self,
+        path: &str,
+        approve: &[String],
+    ) -> Result<BundleReport, KernelError> {
+        let value = self
+            .rpc(BundleOp::InstallPath {
+                path: path.to_string(),
                 approve: approve.to_vec(),
             })
             .await?;

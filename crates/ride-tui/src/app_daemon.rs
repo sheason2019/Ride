@@ -128,15 +128,33 @@ impl TuiAppHost {
             DaemonAction::Install(spec) => {
                 let client = self.client.clone();
                 self.jobs.push(Box::pin(async move {
-                    let res = if !std::path::Path::new(&spec).exists()
-                        && ride_kernel::bundle::is_remote_spec(&spec)
-                    {
+                    let local_path = std::path::Path::new(&spec);
+                    let res = if local_path.exists() {
+                        if ride_kernel::bundle::is_oci_layout_path(local_path) {
+                            match std::fs::canonicalize(local_path) {
+                                Ok(abs) => {
+                                    client
+                                        .bundles_install_path(&abs.to_string_lossy(), &[])
+                                        .await
+                                }
+                                Err(err) => {
+                                    Err(ride_kernel::KernelError::Transport(err.to_string()))
+                                }
+                            }
+                        } else {
+                            match tokio::fs::read(local_path).await {
+                                Ok(bytes) => client.bundles_install(bytes, &[]).await,
+                                Err(err) => {
+                                    Err(ride_kernel::KernelError::Transport(err.to_string()))
+                                }
+                            }
+                        }
+                    } else if ride_kernel::bundle::is_remote_spec(&spec) {
                         client.bundles_install_url(&spec, &[]).await
                     } else {
-                        match tokio::fs::read(&spec).await {
-                            Ok(bytes) => client.bundles_install(bytes, &[]).await,
-                            Err(err) => Err(ride_kernel::KernelError::Transport(err.to_string())),
-                        }
+                        Err(ride_kernel::KernelError::Transport(format!(
+                            "找不到本地文件或有效远程地址：{spec}"
+                        )))
                     };
                     DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
                 }));

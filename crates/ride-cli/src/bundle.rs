@@ -155,8 +155,21 @@ async fn install(
     let ask_or_auto = !no_mount && approve.is_empty();
     let initial = if ask_or_auto { &[][..] } else { &approve[..] };
     let report = if std::path::Path::new(source).exists() {
-        let zip = std::fs::read(source)?;
-        client.bundles_install(zip, initial).await?
+        let abs = std::fs::canonicalize(source)?;
+        if ride_kernel::bundle::is_oci_layout_path(&abs) {
+            if !ride_kernel::host::is_loopback(client.url()) {
+                return Err(
+                    "remote daemon cannot read a local OCI layout path directly; push to an OCI registry instead"
+                        .into(),
+                );
+            }
+            client
+                .bundles_install_path(&abs.to_string_lossy(), initial)
+                .await?
+        } else {
+            let zip = std::fs::read(&abs)?;
+            client.bundles_install(zip, initial).await?
+        }
     } else if is_remote_spec(source) {
         client.bundles_install_url(source, initial).await?
     } else {
@@ -311,11 +324,18 @@ fn print_bundles(bundles: &[BundleView]) {
                 );
             }
         }
-        if let BundleSource::Remote { spec, tag, .. } = &bundle.source {
-            match tag {
+        match &bundle.source {
+            BundleSource::Remote { spec, tag, .. } => match tag {
                 Some(tag) => println!("  source: {spec} ({tag})"),
                 None => println!("  source: {spec}"),
+            },
+            BundleSource::Oci {
+                reference, digest, ..
+            } => {
+                let short = digest.get(..19).unwrap_or(digest);
+                println!("  source: oci {reference} ({short})");
             }
+            BundleSource::Binary => {}
         }
         if let Some(error) = &bundle.last_error {
             println!("  last error: {error}");

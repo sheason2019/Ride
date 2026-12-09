@@ -383,7 +383,10 @@ impl DaemonScreen {
         let Some(view) = self.selected_bundle() else {
             return DaemonAction::None;
         };
-        if matches!(view.source, BundleSource::Remote { .. }) {
+        if matches!(
+            view.source,
+            BundleSource::Remote { .. } | BundleSource::Oci { .. }
+        ) {
             let name = view.name.clone();
             self.begin_busy(format!("正在升级 {name}…"));
             DaemonAction::Upgrade(name)

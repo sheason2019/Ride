@@ -334,6 +334,13 @@ fn inspect_body(
             };
             format!("{spec} ({ver}) · #{hash}")
         }
+        BundleSource::Oci {
+            reference, digest, ..
+        } => {
+            let hex = digest.strip_prefix("sha256:").unwrap_or(digest);
+            let hash = hex.get(..12).unwrap_or(hex);
+            format!("OCI {reference} · #{hash}")
+        }
     };
     let mods = if view.modules.is_empty() {
         "-".to_string()

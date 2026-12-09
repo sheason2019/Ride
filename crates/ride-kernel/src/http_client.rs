@@ -174,6 +174,18 @@ impl KernelHttpClient {
         .await
     }
 
+    pub async fn bundles_install_path(
+        &self,
+        path: &str,
+        approve: &[String],
+    ) -> Result<BundleReport, KernelError> {
+        self.rpc_typed(BundleOp::InstallPath {
+            path: path.to_string(),
+            approve: approve.to_vec(),
+        })
+        .await
+    }
+
     pub async fn bundles_upgrade(
         &self,
         name: &str,
