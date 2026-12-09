@@ -1360,4 +1360,189 @@ mod tests {
         assert!(!text.contains("正在回复"), "{text}");
         assert!(!view.history.has_live_clock());
     }
+
+    fn find_cell_style(buf: &ratatui::buffer::Buffer, needle: &str) -> ratatui::style::Style {
+        let area = buf.area;
+        for y in area.y..area.bottom() {
+            let row: String = (area.x..area.right())
+                .map(|x| buf[(x, y)].symbol())
+                .collect();
+            if let Some(byte_idx) = row.find(needle) {
+                let col = area.x + row[..byte_idx].chars().count() as u16;
+                let c = &buf[(col, y)];
+                return ratatui::style::Style::new()
+                    .fg(c.fg)
+                    .bg(c.bg)
+                    .add_modifier(c.modifier);
+            }
+        }
+        panic!("needle {needle:?} not found in buffer");
+    }
+
+    #[test]
+    fn chat_view_preserves_markdown_highlight_colors_and_modifiers_in_final_cells() {
+        use ratatui::Terminal;
+        use ratatui::style::Modifier;
+        use ride_tui_sdk::backend::VirtualBackend;
+        use ride_tui_sdk::types::decode_color;
+
+        let md_body = "\
+# HeadingTitle\n\
+\n\
+Inline `code_sym`, **BoldTxt**, *EmTxt*, [LinkTxt](https://x.test).\n\
+\n\
+- BulletItem\n\
+\n\
+> QuoteTxt\n\
+\n\
+| TblHead | Val |\n\
+|---|---|\n\
+| a | b |\n\
+\n\
+```rust\n\
+fn demo() { let s = \"ok\"; }\n\
+```";
+
+        let reply: PromptView = serde_json::from_value(json!({
+            "id": "p-md",
+            "role": "Assistant",
+            "status": "Complete",
+            "sender": null,
+            "images": [],
+            "parts": [
+                { "Content": { "text": md_body, "image_sizes": [] } }
+            ]
+        }))
+        .unwrap();
+
+        for (label, theme) in [
+            ("dark", WidgetTheme::DARK_DEFAULT),
+            ("light", WidgetTheme::LIGHT_DEFAULT),
+        ] {
+            let mut view = ChatView {
+                active_agent_id: Some("agent-1".into()),
+                theme,
+                show_help: false,
+                ..Default::default()
+            };
+            assert!(
+                view.apply_stream_payload(
+                    &json!({
+                        "type": "conversation_step",
+                        "selected": "agent-1",
+                        "step": { "kind": "moved", "data": { "listing": 1, "changed": [0] } },
+                        "live": {
+                            "inbox": [],
+                            "busy": false,
+                            "state_label": null,
+                            "started": true,
+                            "row_count": 1
+                        }
+                    })
+                    .to_string()
+                )
+            );
+
+            let mut terminal = Terminal::new(VirtualBackend::new(80, 28)).unwrap();
+            let mut ctx = RenderContext {
+                width: 80,
+                height: 28,
+                force_full: true,
+                capturing_text_input: false,
+            };
+            terminal
+                .draw(|frame| {
+                    view.render_frame_with(frame, &mut ctx, &|i| (i == 0).then(|| reply.clone()))
+                        .unwrap();
+                })
+                .unwrap();
+
+            // Simulate the exact wire patch transport from WASM guest -> host buffer.
+            let patch = terminal.backend_mut().take_patch(false, false);
+            let mut host_buf =
+                ratatui::buffer::Buffer::empty(Rect::new(0, 0, patch.width, patch.height));
+            for u in &patch.cells {
+                let cell = &mut host_buf[(u.x, u.y)];
+                cell.set_symbol(&u.symbol);
+                cell.set_fg(decode_color(u.fg));
+                cell.set_bg(decode_color(u.bg));
+                cell.modifier = ratatui::style::Modifier::from_bits_truncate(u.modifiers);
+            }
+
+            let md = theme.markdown_normal();
+            let heading = find_cell_style(&host_buf, "HeadingTitle");
+            assert_eq!(heading.fg, Some(md.heading_fg), "{label} heading cell");
+            assert!(
+                heading.add_modifier.contains(Modifier::BOLD),
+                "{label} heading bold"
+            );
+
+            let inline = find_cell_style(&host_buf, "code_sym");
+            assert_eq!(
+                inline.fg,
+                Some(md.inline_code_fg),
+                "{label} inline code cell"
+            );
+            assert_eq!(
+                inline.bg,
+                Some(md.inline_code_bg),
+                "{label} inline code bg cell"
+            );
+
+            let bold = find_cell_style(&host_buf, "BoldTxt");
+            assert!(
+                bold.add_modifier.contains(Modifier::BOLD),
+                "{label} bold cell"
+            );
+
+            let em = find_cell_style(&host_buf, "EmTxt");
+            assert!(
+                em.add_modifier.contains(Modifier::ITALIC),
+                "{label} italic cell"
+            );
+
+            let link = find_cell_style(&host_buf, "LinkTxt");
+            assert_eq!(link.fg, Some(md.link_fg), "{label} link cell");
+            assert!(
+                link.add_modifier.contains(Modifier::UNDERLINED),
+                "{label} link underline"
+            );
+
+            let bullet = find_cell_style(&host_buf, "• BulletItem");
+            assert_eq!(bullet.fg, Some(md.marker_fg), "{label} bullet cell");
+
+            let quote = find_cell_style(&host_buf, "QuoteTxt");
+            assert_eq!(quote.fg, Some(md.quote_fg), "{label} quote cell");
+            assert!(
+                quote.add_modifier.contains(Modifier::ITALIC),
+                "{label} quote italic"
+            );
+
+            let tbl_head = find_cell_style(&host_buf, "TblHead");
+            assert_eq!(
+                tbl_head.fg,
+                Some(md.heading_fg),
+                "{label} table header cell"
+            );
+
+            let fn_kw = find_cell_style(&host_buf, "fn demo");
+            assert_eq!(
+                fn_kw.fg,
+                Some(md.syntax.keyword),
+                "{label} rust fn keyword cell"
+            );
+            assert_eq!(
+                fn_kw.bg,
+                Some(md.code_block_bg),
+                "{label} rust code bg cell"
+            );
+
+            let str_cell = find_cell_style(&host_buf, "\"ok\"");
+            assert_eq!(
+                str_cell.fg,
+                Some(md.syntax.string),
+                "{label} rust string cell"
+            );
+        }
+    }
 }

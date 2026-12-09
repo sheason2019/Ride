@@ -49,38 +49,38 @@ struct InlineStyle {
 
 impl InlineStyle {
     fn to_style(self, heading_level: usize, quote: bool, theme: MarkdownTheme) -> Style {
-        if self.code {
-            return Style::default()
-                .bg(theme.inline_code_bg)
-                .fg(theme.inline_code_fg);
-        }
-        let fg = if self.link {
-            theme.link_fg
-        } else if heading_level > 0 {
-            if heading_level <= 3 {
-                theme.heading_fg
-            } else {
-                theme.text_fg
-            }
-        } else if quote {
-            theme.quote_fg
-        } else {
-            theme.text_fg
-        };
         let mut m = Modifier::empty();
         if self.bold || heading_level > 0 {
             m |= Modifier::BOLD;
         }
-        if self.italic || quote {
+        if self.italic || (quote && heading_level == 0 && !self.code) {
             m |= Modifier::ITALIC;
         }
         if self.strike {
             m |= Modifier::CROSSED_OUT;
         }
-        let mut s = Style::default().bg(theme.bg).fg(fg);
         if self.link {
-            s = s.add_modifier(Modifier::UNDERLINED);
+            m |= Modifier::UNDERLINED;
         }
+
+        let (fg, bg) = if self.code {
+            let fg = if self.link {
+                theme.link_fg
+            } else {
+                theme.inline_code_fg
+            };
+            (fg, theme.inline_code_bg)
+        } else if self.link {
+            (theme.link_fg, theme.bg)
+        } else if heading_level > 0 {
+            (theme.heading_fg, theme.bg)
+        } else if self.strike || quote {
+            (theme.quote_fg, theme.bg)
+        } else {
+            (theme.text_fg, theme.bg)
+        };
+
+        let mut s = Style::default().bg(bg).fg(fg);
         if !m.is_empty() {
             s = s.add_modifier(m);
         }
@@ -88,6 +88,7 @@ impl InlineStyle {
     }
 }
 
+mod highlight;
 mod renderer;
 mod table;
 mod wrap;
@@ -405,6 +406,203 @@ mod tests {
             for span in &line.spans {
                 assert_eq!(span.style.bg, Some(light_bg), "span={span:?}");
             }
+        }
+    }
+
+    fn find_span<'a>(lines: &'a [Line<'static>], needle: &str) -> &'a ratatui::text::Span<'static> {
+        lines
+            .iter()
+            .flat_map(|l| l.spans.iter())
+            .find(|s| s.content.contains(needle))
+            .unwrap_or_else(|| panic!("missing span containing {needle:?} in {lines:?}"))
+    }
+
+    fn assert_inline_highlights(label: &str, lines: &[Line<'static>], md: MarkdownTheme) {
+        let h1 = find_span(lines, "Top Heading");
+        assert_eq!(h1.style.fg, Some(md.heading_fg), "{label} h1 fg");
+        assert!(
+            h1.style.add_modifier.contains(Modifier::BOLD),
+            "{label} h1 bold"
+        );
+
+        let h4 = find_span(lines, "Sub Heading");
+        assert_eq!(h4.style.fg, Some(md.heading_fg), "{label} h4 fg");
+        assert!(
+            h4.style.add_modifier.contains(Modifier::BOLD),
+            "{label} h4 bold"
+        );
+
+        let inline_code = find_span(lines, "cargo check");
+        assert_eq!(
+            inline_code.style.fg,
+            Some(md.inline_code_fg),
+            "{label} inline code fg"
+        );
+        assert_ne!(
+            inline_code.style.fg,
+            Some(md.text_fg),
+            "{label} inline code must differ from body text"
+        );
+        assert_eq!(
+            inline_code.style.bg,
+            Some(md.inline_code_bg),
+            "{label} inline code bg"
+        );
+
+        let strong = find_span(lines, "strong");
+        assert!(
+            strong.style.add_modifier.contains(Modifier::BOLD),
+            "{label} strong"
+        );
+
+        let em = find_span(lines, "italic");
+        assert!(
+            em.style.add_modifier.contains(Modifier::ITALIC),
+            "{label} italic"
+        );
+
+        let strike = find_span(lines, "old");
+        assert_eq!(strike.style.fg, Some(md.quote_fg), "{label} strike fg");
+        assert!(
+            strike.style.add_modifier.contains(Modifier::CROSSED_OUT),
+            "{label} strike modifier"
+        );
+
+        let link = find_span(lines, "docs");
+        assert_eq!(link.style.fg, Some(md.link_fg), "{label} link fg");
+        assert!(
+            link.style.add_modifier.contains(Modifier::UNDERLINED),
+            "{label} link underline"
+        );
+    }
+
+    fn assert_block_highlights(label: &str, lines: &[Line<'static>], md: MarkdownTheme) {
+        let quote_line = lines
+            .iter()
+            .find(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+                    .contains("quoted wisdom")
+            })
+            .expect("quote line");
+        let quote_bar = quote_line
+            .spans
+            .iter()
+            .find(|s| s.content.as_ref() == "│")
+            .expect("quote bar span");
+        assert_eq!(quote_bar.style.fg, Some(md.quote_fg), "{label} quote bar");
+        let quote_body = quote_line
+            .spans
+            .iter()
+            .find(|s| s.content.as_ref() == "q")
+            .expect("quote body span");
+        assert_eq!(quote_body.style.fg, Some(md.quote_fg), "{label} quote body");
+        assert!(
+            quote_body.style.add_modifier.contains(Modifier::ITALIC),
+            "{label} quote italic"
+        );
+
+        let bullet = find_span(lines, "• ");
+        assert_eq!(bullet.style.fg, Some(md.marker_fg), "{label} bullet marker");
+        let ordered = find_span(lines, "1. ");
+        assert_eq!(
+            ordered.style.fg,
+            Some(md.marker_fg),
+            "{label} ordered marker"
+        );
+
+        let th = find_span(lines, "ColA");
+        assert_eq!(th.style.fg, Some(md.heading_fg), "{label} table header fg");
+        assert!(
+            th.style.add_modifier.contains(Modifier::BOLD),
+            "{label} table header bold"
+        );
+
+        let rule = find_span(lines, "───");
+        assert_eq!(rule.style.fg, Some(md.border), "{label} hr border fg");
+
+        let kw = find_span(lines, "fn");
+        assert_eq!(
+            kw.style.fg,
+            Some(md.syntax.keyword),
+            "{label} rust fn keyword"
+        );
+        assert_eq!(kw.style.bg, Some(md.code_block_bg), "{label} code bg");
+
+        let func = find_span(lines, "main");
+        assert_eq!(
+            func.style.fg,
+            Some(md.syntax.function),
+            "{label} rust fn name"
+        );
+
+        let str_tok = find_span(lines, "\"hi\"");
+        assert_eq!(
+            str_tok.style.fg,
+            Some(md.syntax.string),
+            "{label} rust string"
+        );
+
+        let block_comment_cont = find_span(lines, "comment */");
+        assert_eq!(
+            block_comment_cont.style.fg,
+            Some(md.syntax.comment),
+            "{label} multiline block comment"
+        );
+        assert!(
+            block_comment_cont
+                .style
+                .add_modifier
+                .contains(Modifier::ITALIC),
+            "{label} comment italic"
+        );
+
+        let line_comment = find_span(lines, "// inline");
+        assert_eq!(
+            line_comment.style.fg,
+            Some(md.syntax.comment),
+            "{label} line comment"
+        );
+    }
+
+    #[test]
+    fn restores_highlight_colors_and_modifiers_across_dark_and_light_themes() {
+        let sample = "\
+# Top Heading\n\
+\n\
+#### Sub Heading\n\
+\n\
+Use `cargo check`, **strong**, *italic*, ~~old~~, and [docs](https://example.com).\n\
+\n\
+> quoted wisdom\n\
+\n\
+- bullet item\n\
+1. ordered item\n\
+\n\
+| ColA | ColB |\n\
+|------|------|\n\
+| val1 | val2 |\n\
+\n\
+---\n\
+\n\
+```rust\n\
+/* block\n\
+   comment */\n\
+fn main() {\n\
+    let msg = \"hi\"; // inline\n\
+}\n\
+```";
+
+        for (label, widget_theme) in [
+            ("dark", WidgetTheme::DARK_DEFAULT),
+            ("light", WidgetTheme::LIGHT_DEFAULT),
+        ] {
+            let md = widget_theme.markdown_normal();
+            let lines = render_lines_at(sample, 72, md, CONTENT_PAD);
+            assert_inline_highlights(label, &lines, md);
+            assert_block_highlights(label, &lines, md);
         }
     }
 }

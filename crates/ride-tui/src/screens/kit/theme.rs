@@ -201,6 +201,10 @@ impl SurfaceTheme {
     }
 
     pub fn to_wit_palette(&self) -> ThemePalette {
+        let (border, code_fg) = match self.brightness {
+            ThemeBrightness::Light => (Color::Rgb(156, 168, 188), Color::Rgb(36, 41, 47)),
+            ThemeBrightness::Dark => (Color::Rgb(74, 80, 96), Color::Rgb(205, 212, 224)),
+        };
         ThemePalette {
             bg: encode_color(self.canvas_bg()),
             fg: encode_color(self.fg_primary),
@@ -211,7 +215,7 @@ impl SurfaceTheme {
             success: encode_color(self.status_ok),
             user_fg: encode_color(self.accent),
             assistant_fg: encode_color(self.fg_primary),
-            border: encode_color(self.chip_bg),
+            border: encode_color(border),
             surface_elevated: encode_color(self.card_bg),
             card_header_bg: encode_color(self.card_header_bg),
             row_focus_bg: encode_color(self.row_focus_bg),
@@ -221,7 +225,7 @@ impl SurfaceTheme {
             cta_fg: encode_color(self.cta_fg),
             fg_secondary: encode_color(self.fg_secondary),
             code_bg: encode_color(self.input_bg),
-            code_fg: encode_color(self.fg_secondary),
+            code_fg: encode_color(code_fg),
             is_light: self.brightness == ThemeBrightness::Light,
         }
     }
@@ -405,6 +409,33 @@ mod tests {
             assert!(contrast_ratio(rgb_tuple(light.fg_muted), bg) >= 4.5);
             assert!(contrast_ratio(rgb_tuple(light.fg_primary), card) >= 7.0);
             assert!(contrast_ratio(rgb_tuple(light.cta_fg), rgb_tuple(light.cta_bg)) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn wit_palette_preserves_markdown_highlight_and_border_contrast() {
+        use ride_tui_widgets::theme::WidgetTheme;
+
+        for (surface, bg_rgb) in [
+            (SurfaceTheme::dark(None), (16, 18, 24)),
+            (SurfaceTheme::light(None), (242, 244, 248)),
+        ] {
+            let wt = WidgetTheme::from_palette(&surface.to_wit_palette());
+            let md = wt.markdown_normal();
+            assert_ne!(md.inline_code_fg, md.text_fg);
+            assert_ne!(md.inline_code_fg, wt.fg_secondary);
+            assert_ne!(md.heading_fg, md.text_fg);
+            assert_ne!(md.link_fg, md.text_fg);
+            assert_ne!(md.marker_fg, md.text_fg);
+
+            let inline_fg = rgb_tuple(md.inline_code_fg);
+            let code_bg = rgb_tuple(md.code_block_bg);
+            assert!(contrast_ratio(inline_fg, code_bg) >= 4.5);
+            assert!(contrast_ratio(inline_fg, bg_rgb) >= 4.5);
+            assert!(contrast_ratio(rgb_tuple(md.border), bg_rgb) >= 1.8);
+            assert!(contrast_ratio(rgb_tuple(md.syntax.keyword), code_bg) >= 4.5);
+            assert!(contrast_ratio(rgb_tuple(md.syntax.string), code_bg) >= 4.5);
+            assert!(contrast_ratio(rgb_tuple(md.syntax.comment), code_bg) >= 3.0);
         }
     }
 }

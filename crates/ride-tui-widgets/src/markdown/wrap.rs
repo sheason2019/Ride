@@ -35,6 +35,27 @@ pub(super) fn code_block_line(
     content_style: Style,
     bg: Color,
 ) -> Line<'static> {
+    let chars: Vec<(char, Style)> = content.chars().map(|ch| (ch, content_style)).collect();
+    code_block_styled_line(
+        gutter,
+        outer_bg,
+        inner_pad,
+        &chars,
+        width,
+        content_style,
+        bg,
+    )
+}
+
+pub(super) fn code_block_styled_line(
+    gutter: &str,
+    outer_bg: Color,
+    inner_pad: usize,
+    chars: &[(char, Style)],
+    width: usize,
+    fill_style: Style,
+    bg: Color,
+) -> Line<'static> {
     let mut spans = Vec::new();
     if !gutter.is_empty() {
         spans.push(Span::styled(
@@ -42,11 +63,24 @@ pub(super) fn code_block_line(
             Style::default().bg(outer_bg),
         ));
     }
-    let used = gutter.width() + inner_pad + content.width();
-    spans.push(Span::styled(
-        format!("{}{}", " ".repeat(inner_pad), content),
-        content_style,
-    ));
+    spans.push(Span::styled(" ".repeat(inner_pad), fill_style));
+    let mut used = gutter.width() + inner_pad;
+    let mut buf = String::new();
+    let mut cur = chars.first().map(|(_, s)| *s).unwrap_or(fill_style);
+    for (ch, style) in chars {
+        if *style != cur {
+            if !buf.is_empty() {
+                used += buf.width();
+                spans.push(Span::styled(std::mem::take(&mut buf), cur));
+            }
+            cur = *style;
+        }
+        buf.push(*ch);
+    }
+    if !buf.is_empty() {
+        used += buf.width();
+        spans.push(Span::styled(buf, cur));
+    }
     if used < width {
         spans.push(Span::styled(
             " ".repeat(width - used),
@@ -88,18 +122,21 @@ pub(super) fn is_box_drawing(c: char) -> bool {
     )
 }
 
-pub(super) fn wrap_code_line(s: &str, max_w: usize) -> Vec<String> {
+pub(super) fn wrap_styled_code_line(
+    chars: &[(char, Style)],
+    max_w: usize,
+) -> Vec<Vec<(char, Style)>> {
     let max_w = max_w.max(1);
     let mut out = Vec::new();
-    let mut buf = String::new();
+    let mut buf = Vec::new();
     let mut w = 0usize;
-    for ch in s.chars() {
+    for &(ch, style) in chars {
         let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
         if w + cw > max_w && !buf.is_empty() {
             out.push(std::mem::take(&mut buf));
             w = 0;
         }
-        buf.push(ch);
+        buf.push((ch, style));
         w += cw;
     }
     if !buf.is_empty() || out.is_empty() {

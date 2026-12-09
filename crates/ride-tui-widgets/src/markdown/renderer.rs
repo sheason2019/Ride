@@ -4,10 +4,11 @@ use ratatui::text::Line;
 use unicode_width::UnicodeWidthStr;
 
 use super::InlineStyle;
+use super::highlight::CodeHighlighter;
 use super::table::{TableBuild, table_row_line};
 use super::wrap::{
-    blank_line, code_block_line, full_width_line, is_box_drawing, preserved_line, wrap_code_line,
-    wrap_inline,
+    blank_line, code_block_line, code_block_styled_line, full_width_line, is_box_drawing,
+    preserved_line, wrap_inline, wrap_styled_code_line,
 };
 use crate::text::CONTENT_PAD;
 use crate::theme::MarkdownTheme;
@@ -295,6 +296,8 @@ impl Renderer {
 
         let prefix_style = if self.quote_depth > 0 {
             Style::default().bg(self.theme.bg).fg(self.theme.quote_fg)
+        } else if !prefix.is_empty() {
+            Style::default().bg(self.theme.bg).fg(self.theme.marker_fg)
         } else {
             Style::default().bg(self.theme.bg).fg(self.theme.text_fg)
         };
@@ -357,9 +360,12 @@ impl Renderer {
             bg,
         ));
 
+        let mut highlighter = CodeHighlighter::new(&self.code_lang);
+        let max_w = self.block_inner.saturating_sub(INNER_PAD);
         for raw in self.code_buf.lines() {
-            for segment in wrap_code_line(raw, self.block_inner.saturating_sub(INNER_PAD)) {
-                self.out.push(code_block_line(
+            let styled = highlighter.highlight_line(raw, self.theme);
+            for segment in wrap_styled_code_line(&styled, max_w) {
+                self.out.push(code_block_styled_line(
                     &self.block_pad,
                     self.theme.bg,
                     INNER_PAD,
@@ -437,7 +443,7 @@ impl Renderer {
         let border_st = Style::default().bg(outer_bg).fg(self.theme.border);
         let head_st = Style::default()
             .bg(outer_bg)
-            .fg(self.theme.text_fg)
+            .fg(self.theme.heading_fg)
             .add_modifier(Modifier::BOLD);
         let cell_st = Style::default().bg(outer_bg).fg(self.theme.text_fg);
 
