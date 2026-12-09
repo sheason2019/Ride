@@ -20,6 +20,7 @@ use ride_tui::{HostInput, TuiAppHost};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use unicode_width::UnicodeWidthStr;
 
 use common::{char_key, ctrl, key, make_host, render_buffer, render_wide_text, wait_until};
 
@@ -192,6 +193,13 @@ async fn verify_chat_and_workspace(host: &mut TuiAppHost, area: Rect) {
     assert!(!chat_init.contains("[F3 模型]"), "{chat_init}");
     assert!(!chat_init.contains("Ctrl+K 命令面板"), "{chat_init}");
     assert!(chat_init.contains("◆"), "{chat_init}");
+    assert!(
+        chat_init
+            .lines()
+            .next()
+            .is_some_and(|l| l.contains("尚未选择会话")),
+        "expected top-aligned empty state:\n{chat_init}"
+    );
 
     // 2. Light & Dark SurfaceTheme switches update WASM guest palette cleanly without dark fills.
     host.set_theme(SurfaceTheme::light(Some((246, 246, 246))).with_forced_canvas(true));
@@ -236,6 +244,10 @@ async fn verify_chat_and_workspace(host: &mut TuiAppHost, area: Rect) {
         wait_for_screen_contains(host, 120, 36, "工作区 · 会话", Duration::from_secs(10)).await;
     assert!(ws_screen.contains("+ 新建对话"), "{ws_screen}");
     assert!(ws_screen.contains("执行节点："), "{ws_screen}");
+    assert!(
+        !ws_screen.contains("( · )") && !ws_screen.contains("（ · ）"),
+        "{ws_screen}"
+    );
     assert!(!ws_screen.contains('╭') && !ws_screen.contains('│'));
 
     host.handle_input(HostInput::Key(key(KeyCode::Right)), area)
@@ -322,8 +334,24 @@ async fn verify_slash_and_streaming(host: &mut TuiAppHost, area: Rect) {
     .await;
     assert!(back_to_chat.contains("会话已就绪"), "{back_to_chat}");
 
-    // 6. SlashMenu Tab completion + /help adaptive HelpCard.
-    send_chars(host, "/hel", area).await;
+    // 6. SlashMenu Tab completion + column alignment + /help adaptive HelpCard.
+    send_chars(host, "/", area).await;
+    let slash_screen =
+        wait_for_screen_contains(host, 120, 36, "/help", Duration::from_secs(5)).await;
+    let slash_lines: Vec<&str> = slash_screen.lines().collect();
+    let sel_row = slash_lines
+        .iter()
+        .find(|l| l.contains("┃ /"))
+        .expect("selected slash row");
+    let unsel_row = slash_lines
+        .iter()
+        .find(|l| l.contains("  /") && !l.contains("┃ /"))
+        .expect("unselected slash row");
+    let sel_col = sel_row.split_once('/').unwrap().0.width();
+    let unsel_col = unsel_row.split_once('/').unwrap().0.width();
+    assert_eq!(sel_col, unsel_col, "{slash_screen}");
+
+    send_chars(host, "hel", area).await;
     wait_for_screen_contains(host, 120, 36, "/help", Duration::from_secs(5)).await;
     host.handle_input(HostInput::Key(key(KeyCode::Tab)), area)
         .await;
@@ -334,6 +362,13 @@ async fn verify_slash_and_streaming(host: &mut TuiAppHost, area: Rect) {
     assert!(
         with_help.contains("空输入按 ← — 切换工作区会话"),
         "{with_help}"
+    );
+    assert!(
+        with_help
+            .lines()
+            .next()
+            .is_some_and(|l| !l.trim().is_empty()),
+        "expected top-aligned HelpCard:\n{with_help}"
     );
 
     // 7. Multiline composer + streaming Thinking + minimal ToolCard (no raw JSON dump).
@@ -443,6 +478,31 @@ async fn verify_models_and_persona_modals(host: &mut TuiAppHost, area: Rect) {
     );
 }
 
+async fn verify_direct_start_agent_from_empty_chat(host: &mut TuiAppHost, area: Rect) {
+    // Regression for Screenshot 5: submitting a prompt directly from `尚未选择会话`
+    // (`start_agent`) must select the newly created agent and render BOTH user prompt
+    // and assistant reply in the transcript (never stuck on `会话已就绪`).
+    host.handle_input(HostInput::Key(ctrl('n')), area).await;
+    wait_for_screen_contains(host, 120, 36, "尚未选择会话", Duration::from_secs(10)).await;
+
+    send_chars(host, "直接首轮对话测试", area).await;
+    host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
+        .await;
+
+    let reply = wait_for_screen_contains(
+        host,
+        120,
+        36,
+        "English Markdown 正常渲染",
+        Duration::from_secs(15),
+    )
+    .await;
+    assert!(reply.contains("直接首轮对话测试"), "{reply}");
+    assert!(reply.contains("你好 Ride 🚀"), "{reply}");
+    assert!(!reply.contains("会话已就绪"), "{reply}");
+    assert!(!reply.contains("尚未选择会话"), "{reply}");
+}
+
 async fn bench_200x50_incremental_frames(host: &mut TuiAppHost) {
     let bench_area = Rect::new(0, 0, 200, 50);
     host.prepare_frame(bench_area).await;
@@ -537,6 +597,7 @@ async fn real_daemon_ride_std_e2e_flows_and_latency() {
     verify_chat_and_workspace(&mut host, area).await;
     verify_slash_and_streaming(&mut host, area).await;
     verify_models_and_persona_modals(&mut host, area).await;
+    verify_direct_start_agent_from_empty_chat(&mut host, area).await;
     bench_200x50_incremental_frames(&mut host).await;
 
     drop(daemon);

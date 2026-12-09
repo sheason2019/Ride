@@ -549,12 +549,13 @@ impl ComposerState {
         let muted = Style::new().fg(theme.muted).bg(theme.bg);
         let normal = Style::new().fg(theme.fg).bg(theme.bg);
         let accent = Style::new().fg(theme.accent).bg(theme.row_focus_bg).bold();
-        let pad_str = " ".repeat(CONTENT_PAD);
+        const RAIL_IDLE: &str = "  ";
+        const RAIL_W: usize = 2;
         if filtered.is_empty() {
             let text = "（无匹配指令）";
-            let rest = width.saturating_sub(CONTENT_PAD + text.width());
+            let rest = width.saturating_sub(RAIL_W + text.width());
             return vec![Line::from(vec![
-                Span::styled(pad_str, muted),
+                Span::styled(RAIL_IDLE, muted),
                 Span::styled(text, muted),
                 Span::styled(" ".repeat(rest), muted),
             ])];
@@ -568,7 +569,7 @@ impl ComposerState {
             SLASH_MAX_ROWS,
             SLASH_MARGIN,
         );
-        let content_w = width.saturating_sub(CONTENT_PAD).max(1);
+        let content_w = width.saturating_sub(RAIL_W).max(1);
         let mut out = Vec::new();
         for (i, cmd) in filtered.iter().enumerate().skip(start).take(SLASH_MAX_ROWS) {
             let is_sel = i == selected;
@@ -578,12 +579,12 @@ impl ComposerState {
             let rail = if is_sel {
                 Span::styled("┃ ", Style::new().fg(theme.accent).bg(row_bg))
             } else {
-                Span::styled(pad_str.clone(), Style::new().bg(row_bg))
+                Span::styled(RAIL_IDLE, Style::new().bg(row_bg))
             };
             let name_txt = format!("/{}", cmd.name);
             let gap = SLASH_NAME_WIDTH.saturating_sub(name_txt.width()).max(1) + 1;
             let primary = format!("{name_txt}{}", " ".repeat(gap));
-            let desc_budget = content_w.saturating_sub(primary.width() + 1);
+            let desc_budget = content_w.saturating_sub(primary.width());
             let desc = truncate_to_display_width(&cmd.description, desc_budget);
             let mut spans = vec![
                 rail,
@@ -597,7 +598,7 @@ impl ComposerState {
             out.push(Line::from(spans));
         }
 
-        let count = format!("{pad_str}{}/{}", selected + 1, filtered.len());
+        let count = format!("{RAIL_IDLE}{}/{}", selected + 1, filtered.len());
         let tail = width.saturating_sub(count.width());
         out.push(Line::from(vec![
             Span::styled(count, muted),
@@ -720,5 +721,36 @@ mod tests {
         assert_eq!(c.editor.cursor, 3);
         c.handle_key(&key("p", MOD_CTRL), &[], false, false, false);
         assert_eq!(c.editor.cursor, 0);
+    }
+
+    #[test]
+    fn slash_menu_aligns_selected_and_unselected_rows_at_same_column() {
+        let cmds = sample_commands();
+        let mut c = ComposerState::default();
+        c.set_text("/".into());
+        let lines = c.render_slash_lines(48, &WidgetTheme::DARK_DEFAULT, &cmds);
+        let texts: Vec<String> = lines
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect();
+        assert!(texts[0].starts_with("┃ /help"), "{texts:?}");
+        assert!(texts[1].starts_with("  /models"), "{texts:?}");
+        assert!(texts[2].starts_with("  /new"), "{texts:?}");
+        assert!(texts[3].starts_with("  1/3"), "{texts:?}");
+        let col0 = texts[0].split_once("查看帮助").unwrap().0.width();
+        let col1 = texts[1].split_once("切换模型").unwrap().0.width();
+        let col2 = texts[2].split_once("新建会话").unwrap().0.width();
+        assert_eq!(col0, col1, "{texts:?}");
+        assert_eq!(col1, col2, "{texts:?}");
+        assert_eq!(
+            texts[0].split_once("/help").unwrap().0.width(),
+            texts[1].split_once("/models").unwrap().0.width(),
+            "{texts:?}"
+        );
     }
 }

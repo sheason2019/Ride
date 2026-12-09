@@ -288,13 +288,6 @@ impl ModelsView {
             .iter()
             .map(|m| {
                 let is_active = active_model == Some(m.name.as_str());
-                let mark = if is_active {
-                    "● "
-                } else if m.default {
-                    "★ "
-                } else {
-                    "  "
-                };
                 let ctx = m
                     .context_length
                     .map(|c| format!("{}k", c / 1000))
@@ -304,24 +297,32 @@ impl ModelsView {
                 } else {
                     format!(" · [{}]", m.effort.join(","))
                 };
-                GlassRow::new(vec![
-                    Span::styled(mark, Style::new().fg(self.theme.accent).bg(bg)),
-                    Span::styled(
-                        m.name.clone(),
-                        Style::new()
-                            .fg(if is_active {
-                                self.theme.accent
-                            } else {
-                                self.theme.fg
-                            })
-                            .bg(bg),
-                    ),
-                    Span::styled(
-                        format!("  ({})", m.provider),
+                let mut primary = vec![Span::styled(
+                    m.name.clone(),
+                    Style::new()
+                        .fg(if is_active {
+                            self.theme.accent
+                        } else {
+                            self.theme.fg
+                        })
+                        .bg(bg),
+                )];
+                if is_active {
+                    primary.push(Span::styled(
+                        " ✓",
+                        Style::new().fg(self.theme.accent).bg(bg),
+                    ));
+                } else if m.default {
+                    primary.push(Span::styled(
+                        " · 默认",
                         Style::new().fg(self.theme.muted).bg(bg),
-                    ),
-                ])
-                .right(vec![Span::styled(
+                    ));
+                }
+                primary.push(Span::styled(
+                    format!("  ({})", m.provider),
+                    Style::new().fg(self.theme.muted).bg(bg),
+                ));
+                GlassRow::new(primary).right(vec![Span::styled(
                     format!("ctx {ctx}{eff}"),
                     Style::new().fg(self.theme.muted).bg(bg),
                 )])
@@ -489,8 +490,10 @@ mod tests {
         v.render_provider_details(&mut buf, chunks[1]);
 
         let text = ride_tui_widgets::text::buffer_plain_text(&buf, area);
+        let lines: Vec<&str> = text.lines().collect();
         assert!(text.contains("模型 · 新会话预设（claude）"), "{text}");
-        assert!(text.contains("● claude"), "{text}");
+        assert!(lines[1].starts_with("┃ gpt-5 · 默认"), "{text}");
+        assert!(lines[2].starts_with("  claude ✓"), "{text}");
         assert!(!text.contains('╭') && !text.contains('│'));
         assert_eq!(buf[(0, 7)].style().bg, Some(v.theme.surface_elevated));
         assert!(!v.on_key(&KeyEvent {

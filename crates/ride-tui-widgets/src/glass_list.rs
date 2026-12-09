@@ -89,15 +89,19 @@ impl GlassList<'_> {
 
         if body_h > 0 {
             if self.rows.is_empty() {
-                let mid = body_h / 2;
                 for row_idx in 0..body_h {
-                    if row_idx == mid && !self.empty.is_empty() {
-                        out.push(center_text(
-                            self.empty,
-                            w,
-                            Style::new().fg(self.theme.muted).bg(self.surface_bg),
-                            self.surface_bg,
-                        ));
+                    if row_idx == 0 && !self.empty.is_empty() {
+                        let budget = w.saturating_sub(RAIL_IDLE.width());
+                        let clipped = clip_display_width(self.empty, budget);
+                        let pad = w.saturating_sub(RAIL_IDLE.width() + clipped.width());
+                        out.push(Line::from(vec![
+                            Span::styled(RAIL_IDLE, Style::new().bg(self.surface_bg)),
+                            Span::styled(
+                                clipped,
+                                Style::new().fg(self.theme.muted).bg(self.surface_bg),
+                            ),
+                            Span::styled(" ".repeat(pad), Style::new().bg(self.surface_bg)),
+                        ]));
                     } else {
                         out.push(blank_line_bg(w, self.surface_bg));
                     }
@@ -315,22 +319,6 @@ fn clip_span_vec(spans: Vec<Span<'static>>, max_w: usize) -> Vec<Span<'static>> 
     out
 }
 
-fn center_text(text: &str, width: usize, style: Style, bg: Color) -> Line<'static> {
-    let clipped = clip_display_width(text, width);
-    let tw = clipped.width();
-    let left = width.saturating_sub(tw) / 2;
-    let right = width.saturating_sub(left + tw);
-    let mut spans = Vec::with_capacity(3);
-    if left > 0 {
-        spans.push(Span::styled(" ".repeat(left), Style::new().bg(bg)));
-    }
-    spans.push(Span::styled(clipped, style));
-    if right > 0 {
-        spans.push(Span::styled(" ".repeat(right), Style::new().bg(bg)));
-    }
-    Line::from(spans)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,9 +362,10 @@ mod tests {
             }
             assert!(rendered[0].contains("工作区 · 会话"), "{rendered:?}");
             assert!(rendered[1].starts_with("  Alpha"), "{rendered:?}");
+            assert!(rendered[2].starts_with("  第一条描述信息"), "{rendered:?}");
             assert!(rendered[3].starts_with("┃ Beta 中文名称"), "{rendered:?}");
             assert!(rendered[3].ends_with("2m ago "), "{rendered:?}");
-            assert!(rendered[4].contains("第二条描述信息"), "{rendered:?}");
+            assert!(rendered[4].starts_with("  第二条描述信息"), "{rendered:?}");
             assert!(
                 rendered[6].contains("↵ 打开") && rendered[6].contains("Esc 返回"),
                 "{rendered:?}"
@@ -387,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn glass_list_centers_empty_state_and_handles_narrow_cjk() {
+    fn glass_list_aligns_empty_state_at_top_and_handles_narrow_cjk() {
         let top = Cell::new(0);
         let list = GlassList {
             title: Some("模型"),
@@ -405,7 +394,7 @@ mod tests {
         for row in &text {
             assert_eq!(row.width(), 25, "{row:?}");
         }
-        assert!(text.iter().any(|l| l.contains("暂无可用模型")), "{text:?}");
+        assert!(text[1].starts_with("  暂无可用模型"), "{text:?}");
         assert!(text[5].contains("Esc 关闭"), "{text:?}");
     }
 }

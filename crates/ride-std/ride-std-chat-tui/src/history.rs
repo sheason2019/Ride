@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::chat_scroll::ChatScroll;
 use crate::help_card::{self, HelpCard};
-use crate::model::{CLIENT_BUNDLE, CLIENT_MODULE, PromptStatus, PromptView, StepMove, now_utc_ms};
+use crate::model::{CLIENT_BUNDLE, CLIENT_MODULE, PromptStatus, PromptView, StepMove};
 use crate::row_render::{
     CachedPart, RenderCtx, RenderedRow, part_has_live_clock, render_prompt_row,
 };
@@ -145,7 +145,10 @@ impl HistoryState {
 
     pub fn apply_step(&mut self, row_count: usize, step: &StepMove) {
         match step {
-            StepMove::Whole => self.whole = true,
+            StepMove::Whole => {
+                self.resize_slots(row_count);
+                self.whole = true;
+            }
             StepMove::Moved { data } => {
                 self.resize_slots(row_count);
                 for &idx in &data.changed {
@@ -218,27 +221,6 @@ impl HistoryState {
         Some(self.toggle_key(&key))
     }
 
-    pub fn render_viewport(
-        &mut self,
-        buf: &mut Buffer,
-        area: Rect,
-        agent_id: Option<&str>,
-        theme: &WidgetTheme,
-        help: Option<&HelpCard>,
-        tick_ms: u64,
-    ) {
-        self.render_viewport_with(
-            buf,
-            area,
-            agent_id,
-            theme,
-            help,
-            tick_ms,
-            now_utc_ms(),
-            &|idx| agent_id.and_then(|aid| fetch_prompt_at(aid, idx)),
-        );
-    }
-
     #[allow(
         clippy::too_many_arguments,
         reason = "viewport render takes target buffer, frame state, and lazy fetch closure"
@@ -268,7 +250,7 @@ impl HistoryState {
             };
             buf.set_stringn(
                 area.x + 2,
-                area.y + area.height / 2,
+                area.y,
                 msg,
                 area.width.saturating_sub(4) as usize,
                 Style::new().fg(theme.muted).bg(theme.bg),
@@ -291,8 +273,6 @@ impl HistoryState {
 
         let start = self.scroll.top_line();
         let end = (start + area.height as usize).min(self.total_lines);
-        let visible_len = end.saturating_sub(start);
-        let top_pad = (area.height as usize).saturating_sub(visible_len);
         let blank = blank_line_bg(area.width as usize, theme.bg);
 
         let start_idx = self.ordered.partition_point(|(_, r, _)| r.end <= start);
@@ -306,7 +286,7 @@ impl HistoryState {
                 let offset = abs_line - start;
                 let local_idx = abs_line - range.start;
                 let line = rendered.lines.get(local_idx).unwrap_or(&blank);
-                let y = area.y + (top_pad + offset) as u16;
+                let y = area.y + offset as u16;
                 buf.set_line(area.x, y, line, area.width);
                 if let Some(toggle) = rendered.toggles.iter().find(|t| t.local_line == local_idx) {
                     self.visible_toggles.push(VisibleToggle {
@@ -549,7 +529,7 @@ fn ensure_slot_rendered(
         .map_or(0, |slot| slot.render_into(is_last, ctx))
 }
 
-fn fetch_prompt_at(agent_id: &str, index: usize) -> Option<PromptView> {
+pub(crate) fn fetch_prompt_at(agent_id: &str, index: usize) -> Option<PromptView> {
     let payload = json!({
         "op": "prompt_at",
         "agent_id": agent_id,
@@ -645,5 +625,122 @@ mod tests {
         });
         let text = buf_text(&buf, area);
         assert!(text.contains("▾ 思考"), "{text}");
+    }
+
+    #[test]
+    fn empty_state_and_short_transcript_render_from_top_row() {
+        let mut h = HistoryState::default();
+        let area = Rect::new(0, 0, 72, 12);
+        let mut buf = Buffer::empty(area);
+        let dark = WidgetTheme::DARK_DEFAULT;
+
+        h.render_viewport_with(&mut buf, area, Some("a1"), &dark, None, 0, 0, &|_| None);
+        let empty_text = buf_text(&buf, area);
+        let empty_lines: Vec<&str> = empty_text.lines().collect();
+        assert!(
+            empty_lines[0].contains("会话已就绪"),
+            "expected empty hint at row 0, got:\n{empty_text}"
+        );
+
+        let rows = [user_row("u0", "top aligned message")];
+        h.reset(1);
+        h.render_viewport_with(&mut buf, area, Some("a1"), &dark, None, 0, 0, &|i| {
+            rows.get(i).cloned()
+        });
+        let short_text = buf_text(&buf, area);
+        let short_lines: Vec<&str> = short_text.lines().collect();
+        assert!(
+            short_lines[0].contains("top aligned message"),
+            "expected short transcript at row 0, got:\n{short_text}"
+        );
+    }
+
+    #[test]
+    fn whole_step_resizes_slots_and_prompt_view_json_contract_renders_all_roles() {
+        let payloads = [
+            json!({
+                "id": "u0",
+                "role": "User",
+                "status": "Complete",
+                "sender": { "label": "alice", "sent_at": "2026-12-09T06:00:00Z" },
+                "images": [{ "url": "media/1.png", "width": 100, "height": 80 }],
+                "parts": [{ "Content": { "text": "帮我查一下 main.rs", "image_sizes": [] } }]
+            }),
+            json!({
+                "id": "a1",
+                "role": "Assistant",
+                "status": "Complete",
+                "sender": null,
+                "images": [],
+                "parts": [
+                    {
+                        "Thinking": {
+                            "text": "analyzing",
+                            "started_at": "2026-12-09T06:00:01Z",
+                            "ended_at": "2026-12-09T06:00:02Z",
+                            "ended": true
+                        }
+                    },
+                    {
+                        "Tool": {
+                            "call_id": "call_1",
+                            "name": "bash",
+                            "verb": "Run",
+                            "summary": "cargo test",
+                            "location": "crates/ride-tui",
+                            "display_style": "Code",
+                            "tail_preview": false,
+                            "arguments": "{\"cmd\":\"cargo test\"}",
+                            "media": [],
+                            "output": "ok",
+                            "stderr": null,
+                            "exit_code": 0,
+                            "status": "Succeeded",
+                            "started_at": "2026-12-09T06:00:02Z",
+                            "elapsed_ms": 120
+                        }
+                    },
+                    { "Content": { "text": "## 结果\n已找到问题。", "image_sizes": [] } }
+                ]
+            }),
+            json!({
+                "id": "r2",
+                "role": "Report",
+                "status": "Complete",
+                "sender": null,
+                "images": [],
+                "parts": [{ "Content": { "text": "子任务完成", "image_sizes": [] } }]
+            }),
+            json!({
+                "id": "c3",
+                "role": "Compaction",
+                "status": "Complete",
+                "sender": null,
+                "images": [],
+                "parts": [{ "Content": { "text": "已压缩上下文", "image_sizes": [] } }]
+            }),
+        ];
+        let rows: Vec<PromptView> = payloads
+            .iter()
+            .map(|v| serde_json::from_value(v.clone()).expect("PromptView json contract"))
+            .collect();
+
+        let mut h = HistoryState::default();
+        h.reset(0);
+        // Simulate ConversationStep { step: StepMove::Whole, live: { row_count: 4 } }
+        h.apply_step(rows.len(), &StepMove::Whole);
+
+        let area = Rect::new(0, 0, 72, 20);
+        let mut buf = Buffer::empty(area);
+        let dark = WidgetTheme::DARK_DEFAULT;
+        h.render_viewport_with(&mut buf, area, Some("agent-1"), &dark, None, 0, 0, &|i| {
+            rows.get(i).cloned()
+        });
+        let text = buf_text(&buf, area);
+        assert!(text.contains("帮我查一下 main.rs"), "{text}");
+        assert!(text.contains("已找到问题。"), "{text}");
+        assert!(text.contains("▸ 新进度汇报 子任务"), "{text}");
+        assert!(text.contains("已压缩上下文"), "{text}");
+        assert!(!text.contains("会话已就绪"), "{text}");
     }
 }

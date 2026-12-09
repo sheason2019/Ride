@@ -369,12 +369,14 @@ fn light_and_dark_surfaces_shadows_scrim_and_cjk_safety() {
         assert_eq!(buf[(rx, ry)].bg, theme.row_focus_bg);
         assert!(buf[(rx, ry)].modifier.contains(Modifier::BOLD));
 
-        // Verify 2-col right shadow beside the card (card right edge is where `card_bg` ends on `ry`).
+        // Verify 2-col uniform single-color right shadow beside the card.
         let card_right = (rx..buf.area.width)
             .find(|&x| buf[(x, ry)].bg != theme.row_focus_bg && buf[(x, ry)].bg != theme.card_bg)
             .expect("card right edge");
-        assert!(matches!(buf[(card_right, ry)].bg, Color::Rgb(_, _, _)));
-        assert!(matches!(buf[(card_right + 1, ry)].bg, Color::Rgb(_, _, _)));
+        assert_eq!(buf[(card_right, ry)].bg, theme.shadow_color());
+        assert_eq!(buf[(card_right + 1, ry)].bg, theme.shadow_color());
+        assert_eq!(theme.card_bg, theme.card_header_bg);
+        assert_eq!(theme.card_bg, theme.modal_bg);
 
         // Page 2 seamless two-tone Stained-Glass card + solid CTA button.
         screen.handle_key(key(KeyCode::Enter), true);

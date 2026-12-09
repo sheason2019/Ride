@@ -960,4 +960,96 @@ mod tests {
 
         assert!(resolve_slash_json("plain text", 0).is_null());
     }
+
+    #[test]
+    fn prompt_view_json_contract_uses_pascal_variants_and_snake_fields() {
+        use crate::exports::ride::std_client::view::{
+            ChatPart, ContentPart, FilePart, ImageAttachment, ImageDimension, NoticePart,
+            PromptRole, PromptStatus, PromptView, SenderView, ThinkingPart, ToolDisplayStyle,
+            ToolPart, ToolStatus, VideoPart,
+        };
+        let samples = vec![
+            PromptView {
+                id: "u0".into(),
+                role: PromptRole::User,
+                status: PromptStatus::Complete,
+                sender: Some(SenderView {
+                    label: "alice".into(),
+                    sent_at: Some("2026-12-09T06:00:00Z".into()),
+                }),
+                images: vec![ImageAttachment {
+                    url: "media/1.png".into(),
+                    width: Some(100),
+                    height: Some(80),
+                }],
+                parts: vec![ChatPart::Content(ContentPart {
+                    text: "hello world".into(),
+                    image_sizes: vec![ImageDimension {
+                        path: "media/1.png".into(),
+                        width: 100,
+                        height: 80,
+                    }],
+                })],
+            },
+            PromptView {
+                id: "a1".into(),
+                role: PromptRole::Assistant,
+                status: PromptStatus::Complete,
+                sender: None,
+                images: vec![],
+                parts: vec![
+                    ChatPart::Thinking(ThinkingPart {
+                        text: "step by step".into(),
+                        started_at: Some("2026-12-09T06:00:01Z".into()),
+                        ended_at: Some("2026-12-09T06:00:02Z".into()),
+                        ended: true,
+                    }),
+                    ChatPart::Tool(ToolPart {
+                        call_id: "call_1".into(),
+                        name: "bash".into(),
+                        verb: Some("Run".into()),
+                        summary: Some("cargo test".into()),
+                        location: Some("crates/ride-tui".into()),
+                        display_style: ToolDisplayStyle::Code,
+                        tail_preview: false,
+                        arguments: Some("{\"cmd\":\"cargo test\"}".into()),
+                        media: vec![],
+                        output: Some("ok".into()),
+                        stderr: None,
+                        exit_code: Some(0),
+                        status: ToolStatus::Succeeded,
+                        started_at: Some("2026-12-09T06:00:02Z".into()),
+                        elapsed_ms: Some(120),
+                    }),
+                    ChatPart::Content(ContentPart {
+                        text: "**Final** answer".into(),
+                        image_sizes: vec![],
+                    }),
+                    ChatPart::Video(VideoPart {
+                        url: "v.mp4".into(),
+                        alt: "demo".into(),
+                        width: None,
+                        height: None,
+                        size: None,
+                    }),
+                    ChatPart::File(FilePart {
+                        url: "f.txt".into(),
+                        name: "f.txt".into(),
+                        size: Some(42),
+                    }),
+                    ChatPart::Notice(NoticePart::Failed("boom".into())),
+                ],
+            },
+        ];
+        let v = serde_json::to_value(&samples).expect("serialize PromptView");
+        assert_eq!(v[0]["role"], "User");
+        assert_eq!(v[0]["status"], "Complete");
+        assert_eq!(v[0]["sender"]["sent_at"], "2026-12-09T06:00:00Z");
+        assert!(v[0]["parts"][0]["Content"]["text"].is_string());
+        assert_eq!(v[1]["role"], "Assistant");
+        assert!(v[1]["parts"][0]["Thinking"]["started_at"].is_string());
+        assert_eq!(v[1]["parts"][1]["Tool"]["display_style"], "Code");
+        assert_eq!(v[1]["parts"][1]["Tool"]["status"], "Succeeded");
+        assert_eq!(v[1]["parts"][5]["Notice"]["Failed"], "boom");
+    }
 }

@@ -52,26 +52,24 @@ impl SurfaceTheme {
     pub fn light(term_bg: Option<(u8, u8, u8)>) -> Self {
         let canvas_bg_rgb = term_bg.unwrap_or((242, 244, 248));
         let avg = (canvas_bg_rgb.0 as u16 + canvas_bg_rgb.1 as u16 + canvas_bg_rgb.2 as u16) / 3;
-        let card = if avg >= 252 {
-            lerp_tuple(canvas_bg_rgb, (246, 248, 252), 0.45)
+        let panel = if avg >= 252 {
+            lerp_tuple(canvas_bg_rgb, (244, 246, 250), 0.55)
         } else {
-            lerp_tuple(canvas_bg_rgb, (255, 255, 255), 0.70)
+            lerp_tuple(canvas_bg_rgb, (255, 255, 255), 0.78)
         };
-        let card_header = lerp_tuple(card, (226, 232, 242), 0.48);
-        let modal = lerp_tuple(canvas_bg_rgb, (255, 255, 255), 0.90);
-        let input = lerp_tuple(modal, (234, 239, 247), 0.55);
-        let row_focus = lerp_tuple(card, (245, 224, 198), 0.40);
-        let chip = lerp_tuple(card_header, (216, 224, 236), 0.35);
+        let input = lerp_tuple(panel, (232, 238, 246), 0.55);
+        let row_focus = lerp_tuple(panel, (245, 224, 198), 0.42);
+        let chip = lerp_tuple(panel, (216, 224, 236), 0.42);
         let shadow_tint = derive_light_shadow(canvas_bg_rgb);
         let scrim_target = lerp_tuple(canvas_bg_rgb, (196, 205, 220), 0.72);
         Self {
             brightness: ThemeBrightness::Light,
             canvas_bg_rgb,
             canvas_forced: false,
-            card_bg: rgb(card),
-            card_header_bg: rgb(card_header),
+            card_bg: rgb(panel),
+            card_header_bg: rgb(panel),
             row_focus_bg: rgb(row_focus),
-            modal_bg: rgb(modal),
+            modal_bg: rgb(panel),
             input_bg: rgb(input),
             chip_bg: rgb(chip),
             cta_bg: Color::Rgb(176, 86, 20),
@@ -91,20 +89,10 @@ impl SurfaceTheme {
 
     pub fn dark(term_bg: Option<(u8, u8, u8)>) -> Self {
         let canvas_bg_rgb = term_bg.unwrap_or((16, 18, 24));
-        let card = (
-            canvas_bg_rgb.0.saturating_add(8).max(22),
-            canvas_bg_rgb.1.saturating_add(10).max(25),
-            canvas_bg_rgb.2.saturating_add(14).max(32),
-        );
-        let card_header = (
-            card.0.saturating_add(4),
-            card.1.saturating_add(6),
-            card.2.saturating_add(11),
-        );
-        let modal = (
-            card.0.saturating_add(7),
-            card.1.saturating_add(8),
-            card.2.saturating_add(11),
+        let panel = (
+            canvas_bg_rgb.0.saturating_add(10).max(24),
+            canvas_bg_rgb.1.saturating_add(12).max(27),
+            canvas_bg_rgb.2.saturating_add(16).max(34),
         );
         let input = (
             canvas_bg_rgb.0.saturating_add(4).max(18),
@@ -112,15 +100,15 @@ impl SurfaceTheme {
             canvas_bg_rgb.2.saturating_add(7).max(26),
         );
         let chip = (
-            card_header.0.saturating_add(8),
-            card_header.1.saturating_add(9),
-            card_header.2.saturating_add(12),
+            panel.0.saturating_add(10),
+            panel.1.saturating_add(12),
+            panel.2.saturating_add(16),
         );
         let row_focus = lerp_tuple(
             (
-                card.0.saturating_add(14),
-                card.1.saturating_add(14),
-                card.2.saturating_add(14),
+                panel.0.saturating_add(14),
+                panel.1.saturating_add(14),
+                panel.2.saturating_add(14),
             ),
             (128, 94, 56),
             0.26,
@@ -129,10 +117,10 @@ impl SurfaceTheme {
             brightness: ThemeBrightness::Dark,
             canvas_bg_rgb,
             canvas_forced: false,
-            card_bg: rgb(card),
-            card_header_bg: rgb(card_header),
+            card_bg: rgb(panel),
+            card_header_bg: rgb(panel),
             row_focus_bg: rgb(row_focus),
-            modal_bg: rgb(modal),
+            modal_bg: rgb(panel),
             input_bg: rgb(input),
             chip_bg: rgb(chip),
             cta_bg: Color::Rgb(196, 138, 68),
@@ -170,6 +158,15 @@ impl SurfaceTheme {
         } else {
             Color::Reset
         }
+    }
+
+    /// Single uniform solid shadow color used for all panel and modal drop shadows.
+    pub fn shadow_color(&self) -> Color {
+        let alpha = match self.brightness {
+            ThemeBrightness::Light => 0.42_f32,
+            ThemeBrightness::Dark => 0.50_f32,
+        };
+        rgb(lerp_tuple(self.canvas_bg_rgb, self.shadow_tint, alpha))
     }
 
     /// Detects terminal brightness and background RGB before entering raw mode /
@@ -381,16 +378,13 @@ mod tests {
             let header = rgb_tuple(dark.card_header_bg);
             let modal = rgb_tuple(dark.modal_bg);
             let focus = rgb_tuple(dark.row_focus_bg);
+            let shadow = rgb_tuple(dark.shadow_color());
             assert!(rel_luminance(card) > rel_luminance(bg));
-            assert!(rel_luminance(header) > rel_luminance(bg));
-            assert!(rel_luminance(modal) > rel_luminance(card));
+            assert_eq!(card, header);
+            assert_eq!(card, modal);
             assert!(rel_luminance(focus) > rel_luminance(card));
             assert_eq!(dark.shadow_tint, (0, 0, 0));
-
-            let inner_shadow = lerp_tuple(bg, dark.shadow_tint, 0.55);
-            let outer_shadow = lerp_tuple(bg, dark.shadow_tint, 0.28);
-            assert!(rel_luminance(inner_shadow) < rel_luminance(outer_shadow));
-            assert!(rel_luminance(outer_shadow) < rel_luminance(bg));
+            assert!(rel_luminance(shadow) < rel_luminance(bg));
 
             assert!(contrast_ratio(rgb_tuple(dark.fg_muted), bg) >= 4.5);
             assert!(contrast_ratio(rgb_tuple(dark.fg_primary), card) >= 7.0);
@@ -401,9 +395,13 @@ mod tests {
             let light = SurfaceTheme::light(Some(bg));
             let card = rgb_tuple(light.card_bg);
             let header = rgb_tuple(light.card_header_bg);
+            let modal = rgb_tuple(light.modal_bg);
+            let shadow = rgb_tuple(light.shadow_color());
             assert!(light.shadow_tint.0 < bg.0 && light.shadow_tint.1 < bg.1);
             assert!(light.scrim_target.0 > 180 && light.scrim_target.2 > 180);
-            assert_ne!(card, header);
+            assert_eq!(card, header);
+            assert_eq!(card, modal);
+            assert!(rel_luminance(shadow) < rel_luminance(bg));
             assert!(contrast_ratio(rgb_tuple(light.fg_muted), bg) >= 4.5);
             assert!(contrast_ratio(rgb_tuple(light.fg_primary), card) >= 7.0);
             assert!(contrast_ratio(rgb_tuple(light.cta_fg), rgb_tuple(light.cta_bg)) >= 4.5);

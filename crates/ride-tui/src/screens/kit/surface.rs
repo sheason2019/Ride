@@ -84,20 +84,17 @@ pub fn apply_backdrop_scrim(buf: &mut Buffer, area: Rect, theme: &SurfaceTheme) 
     }
 }
 
-/// Renders a 2-column feathered right shadow (symbol-preserving) and a 0.5-row `▀`
-/// bottom drop shadow compensating for 1:2 terminal cell aspect ratio.
+/// Renders a single-color 2-column right shadow and 0.5-row `▀` bottom drop shadow
+/// compensating for 1:2 terminal cell aspect ratio while preserving CJK wide-glyph safety.
 pub fn paint_card_shadow(buf: &mut Buffer, card_area: Rect, theme: &SurfaceTheme) {
     if card_area.width == 0 || card_area.height == 0 {
         return;
     }
     let bounds = buf.area;
-    let (right_alphas, bottom_main, bottom_tip) = match theme.brightness {
-        ThemeBrightness::Light => ([0.55_f32, 0.30_f32], 0.52_f32, 0.26_f32),
-        ThemeBrightness::Dark => ([0.55_f32, 0.28_f32], 0.55_f32, 0.28_f32),
-    };
+    let shadow = theme.shadow_color();
 
-    for (col_offset, &alpha) in right_alphas.iter().enumerate() {
-        let x = card_area.right().saturating_add(col_offset as u16);
+    for col_offset in 0..2u16 {
+        let x = card_area.right().saturating_add(col_offset);
         if x >= bounds.right() {
             break;
         }
@@ -105,10 +102,8 @@ pub fn paint_card_shadow(buf: &mut Buffer, card_area: Rect, theme: &SurfaceTheme
         let y_end = card_area.bottom().min(bounds.bottom());
         for y in y_start..y_end {
             if let Some(cell) = buf.cell_mut((x, y)) {
-                let bg = resolve_rgb(cell.bg, theme.canvas_bg_rgb);
-                let fg = resolve_rgb(cell.fg, bg);
-                cell.bg = lerp_rgb(bg, theme.shadow_tint, alpha);
-                cell.fg = lerp_rgb(fg, theme.shadow_tint, alpha);
+                cell.bg = shadow;
+                cell.fg = shadow;
             }
         }
     }
@@ -121,17 +116,11 @@ pub fn paint_card_shadow(buf: &mut Buffer, card_area: Rect, theme: &SurfaceTheme
             guard_wide_glyph_at(buf, x, bottom_y, bounds);
             if let Some(cell) = buf.cell_mut((x, bottom_y)) {
                 let underlying_bg = resolve_rgb(cell.bg, theme.canvas_bg_rgb);
-                let alpha = if x >= card_area.right().saturating_add(1) {
-                    bottom_tip
-                } else {
-                    bottom_main
-                };
-                let shadow_fg = lerp_rgb(underlying_bg, theme.shadow_tint, alpha);
                 let preserved_bg = match cell.bg {
                     Color::Reset => Color::Reset,
                     _ => Color::Rgb(underlying_bg.0, underlying_bg.1, underlying_bg.2),
                 };
-                cell.set_symbol("▀").set_fg(shadow_fg).set_bg(preserved_bg);
+                cell.set_symbol("▀").set_fg(shadow).set_bg(preserved_bg);
                 cell.modifier = Modifier::empty();
             }
         }

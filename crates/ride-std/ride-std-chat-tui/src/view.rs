@@ -11,13 +11,13 @@ use serde_json::{Value, json};
 
 use crate::composer::{ComposerAction, ComposerState, StagedAttachment, detect_image_path};
 use crate::help_card::HelpCard;
-use crate::history::HistoryState;
+use crate::history::{HistoryState, fetch_prompt_at};
 use crate::inbox;
 use crate::model::{
     AgentInfo, CLIENT_BUNDLE, CLIENT_MODULE, CLIENT_STREAM, ClientSnapshot, ClientStreamEvent,
-    CommandAction, LiveState, ROUTE_MODELS, ROUTE_PERSONA, ROUTE_WORKSPACE, SlashAnswer,
-    SlashCommandItem, StepMove, TOPIC_ACTIVE_AGENT, TOPIC_PENDING_MODEL, WORKSPACE_BUNDLE,
-    WORKSPACE_MODULE, WithdrawReply, WorkspaceMeta, spinner_frame,
+    CommandAction, LiveState, PromptView, ROUTE_MODELS, ROUTE_PERSONA, ROUTE_WORKSPACE,
+    SlashAnswer, SlashCommandItem, StepMove, TOPIC_ACTIVE_AGENT, TOPIC_PENDING_MODEL,
+    WORKSPACE_BUNDLE, WORKSPACE_MODULE, WithdrawReply, WorkspaceMeta, now_utc_ms, spinner_frame,
 };
 use crate::status_bar::{self, StatusBarInput};
 use crate::sub_agent_panel::{SubAgentAction, SubAgentPanel};
@@ -176,6 +176,20 @@ impl TuiView for ChatView {
     }
 
     fn render(&mut self, frame: &mut Frame, ctx: &mut RenderContext) -> Result<(), String> {
+        let aid = self.active_agent_id.clone();
+        self.render_frame_with(frame, ctx, &|idx| {
+            aid.as_deref().and_then(|id| fetch_prompt_at(id, idx))
+        })
+    }
+}
+
+impl ChatView {
+    pub(crate) fn render_frame_with(
+        &mut self,
+        frame: &mut Frame,
+        ctx: &mut RenderContext,
+        fetch: &dyn Fn(usize) -> Option<PromptView>,
+    ) -> Result<(), String> {
         ctx.capturing_text_input = self.composer.focused && !self.sub_agents.is_focused();
         let area = frame.area();
         self.last_area = area;
@@ -220,13 +234,15 @@ impl TuiView for ChatView {
         status_bar::fill_rect(buf, bottom_fill, self.theme.bg);
 
         let help_card = self.active_help_card();
-        self.history.render_viewport(
+        self.history.render_viewport_with(
             buf,
             chunks[0],
             self.active_agent_id.as_deref(),
             &self.theme,
             help_card.as_ref(),
             self.tick_ms,
+            now_utc_ms(),
+            fetch,
         );
 
         if queue_h > 0 {
@@ -268,9 +284,7 @@ impl TuiView for ChatView {
         }
         Ok(())
     }
-}
 
-impl ChatView {
     fn init_session(&mut self) {
         if self.stream_sub.is_none()
             && let Ok(sub_id) =
@@ -749,11 +763,10 @@ impl ChatView {
         ) {
             Ok(agent) => {
                 let id = agent.id;
-                self.active_agent_id = Some(id.clone());
+                let busy_until = self.optimistic_busy_until;
+                self.switch_selected_agent(Some(id.clone()));
+                self.optimistic_busy_until = busy_until;
                 let _ = host_api::topic_set_json(TOPIC_ACTIVE_AGENT, &id);
-                self.refresh_live_state();
-                self.history.reset(self.live_state.row_count);
-                self.sync_sub_agents();
             }
             Err(err) => {
                 self.optimistic_busy_until = None;
@@ -845,11 +858,8 @@ impl ChatView {
                 ) {
                     Ok(agent) => {
                         let id = agent.id;
-                        self.active_agent_id = Some(id.clone());
+                        self.switch_selected_agent(Some(id.clone()));
                         let _ = host_api::topic_set_json(TOPIC_ACTIVE_AGENT, &id);
-                        self.refresh_live_state();
-                        self.history.reset(self.live_state.row_count);
-                        self.sync_sub_agents();
                     }
                     Err(err) => self.last_error = Some(err),
                 }
@@ -1094,5 +1104,98 @@ mod tests {
         assert!(row1.contains("/tmp/repo (main)"), "{row1}");
         assert!(row1.contains("(新会话) gpt-5"), "{row1}");
         assert_eq!(buf[(0, 18)].style().bg, Some(view.theme.bg));
+    }
+
+    #[test]
+    fn chat_view_stream_sync_and_render_shows_user_prompt_and_assistant_reply() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut view = ChatView {
+            active_agent_id: Some("agent-14bbfbb3".into()),
+            ..Default::default()
+        };
+        view.history.reset(0);
+
+        // Simulate `Agents` stream updating bottom status bar + `ConversationStep` with `Whole`.
+        assert!(
+            view.apply_stream_payload(
+                &json!({
+                    "type": "agents",
+                    "data": [{
+                        "id": "agent-14bbfbb3",
+                        "name": "agent-14bbfbb3",
+                        "model": "glm-5.3-flash-anthropic",
+                    "state_label": "idle",
+                    "status_label": "↑13.8k ↓212 · 13.8k/1M"
+                }]
+                })
+                .to_string(),
+            )
+        );
+        assert!(
+            view.apply_stream_payload(
+                &json!({
+                    "type": "conversation_step",
+                    "selected": "agent-14bbfbb3",
+                    "step": { "kind": "whole" },
+                    "live": {
+                        "inbox": [],
+                        "busy": false,
+                        "state_label": "idle",
+                        "started": true,
+                        "row_count": 2
+                    }
+                })
+                .to_string(),
+            )
+        );
+
+        let prompts: Vec<PromptView> = vec![
+            serde_json::from_value(json!({
+                "id": "p0",
+                "role": "User",
+                "status": "Complete",
+                "sender": null,
+                "images": [],
+                "parts": [{ "Content": { "text": "用户发送的问题文本", "image_sizes": [] } }]
+            }))
+            .unwrap(),
+            serde_json::from_value(json!({
+                "id": "p1",
+                "role": "Assistant",
+                "status": "Complete",
+                "sender": null,
+                "images": [],
+                "parts": [{ "Content": { "text": "助手返回的完整回答", "image_sizes": [] } }]
+            }))
+            .unwrap(),
+        ];
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+        let mut ctx = RenderContext {
+            width: 80,
+            height: 16,
+            force_full: true,
+            capturing_text_input: false,
+        };
+        terminal
+            .draw(|frame| {
+                view.render_frame_with(frame, &mut ctx, &|i| prompts.get(i).cloned())
+                    .unwrap();
+            })
+            .unwrap();
+        let text = ride_tui_widgets::text::buffer_plain_text(
+            terminal.backend().buffer(),
+            Rect::new(0, 0, 80, 16),
+        );
+        assert!(text.contains("用户发送的问题文本"), "{text}");
+        assert!(text.contains("助手返回的完整回答"), "{text}");
+        assert!(
+            text.contains("(agent-14bbfbb3) glm-5.3-flash-anthropic"),
+            "{text}"
+        );
+        assert!(text.contains("↑13.8k ↓212 · 13.8k/1M"), "{text}");
+        assert!(!text.contains("会话已就绪"), "{text}");
     }
 }

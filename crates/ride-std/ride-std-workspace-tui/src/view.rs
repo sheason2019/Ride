@@ -497,7 +497,6 @@ impl WorkspaceView {
 
         for agent in &top_agents {
             let is_active = self.active_agent_id.as_deref() == Some(agent.id.as_str());
-            let marker = if is_active { "● " } else { "  " };
             let name = if agent.name.is_empty() {
                 &agent.id
             } else {
@@ -524,10 +523,16 @@ impl WorkspaceView {
                 self.theme.muted
             };
 
-            let mut primary = vec![
-                Span::styled(marker, Style::new().fg(self.theme.accent).bg(bg)),
-                Span::styled(name.to_string(), Style::new().fg(name_fg).bg(bg)),
-            ];
+            let mut primary = vec![Span::styled(
+                name.to_string(),
+                Style::new().fg(name_fg).bg(bg),
+            )];
+            if is_active {
+                primary.push(Span::styled(
+                    " ●",
+                    Style::new().fg(self.theme.accent).bg(bg),
+                ));
+            }
             if let Some(model) = agent.model.as_deref().filter(|m| !m.is_empty()) {
                 primary.push(Span::styled(
                     format!("  {model}"),
@@ -674,28 +679,28 @@ impl WorkspaceView {
         let summary = if self.machines.is_empty() {
             "  执行节点：暂无远程节点".to_string()
         } else {
-            let online = self.machines.iter().filter(|m| m.online).count();
+            let online = self
+                .machines
+                .iter()
+                .filter(|m| m.online.unwrap_or(true))
+                .count();
             let names: Vec<&str> = self
                 .machines
                 .iter()
+                .filter_map(machine_display_label)
                 .take(3)
-                .map(|m| {
-                    if !m.name.is_empty() {
-                        m.name.as_str()
-                    } else if !m.host.is_empty() {
-                        m.host.as_str()
-                    } else {
-                        m.id.as_str()
-                    }
-                })
                 .collect();
             let suffix = if self.machines.len() > 3 { "…" } else { "" };
-            format!(
-                "  执行节点：{}/{} 在线（{}{suffix}）",
-                online,
-                self.machines.len(),
-                names.join(" · ")
-            )
+            if names.is_empty() {
+                format!("  执行节点：{}/{} 在线", online, self.machines.len())
+            } else {
+                format!(
+                    "  执行节点：{}/{} 在线（{}{suffix}）",
+                    online,
+                    self.machines.len(),
+                    names.join(" · ")
+                )
+            }
         };
         let clipped = clip_display_width(&summary, w);
         buf.set_stringn(
@@ -706,6 +711,27 @@ impl WorkspaceView {
             Style::new().fg(self.theme.muted).bg(bg),
         );
     }
+}
+
+fn machine_display_label(m: &MachineEntry) -> Option<&str> {
+    let from_name = m.name.trim();
+    if !from_name.is_empty() {
+        return Some(from_name);
+    }
+    let from_host = m.host.trim();
+    if !from_host.is_empty() {
+        return Some(from_host);
+    }
+    let from_machine = m.machine.trim();
+    if !from_machine.is_empty() {
+        return Some(
+            from_machine
+                .split_once(':')
+                .map_or(from_machine, |(uid, _)| uid),
+        );
+    }
+    let from_id = m.id.trim();
+    (!from_id.is_empty()).then_some(from_id)
 }
 
 fn parse_opt_string(payload_json: &str) -> Option<String> {
@@ -745,12 +771,18 @@ mod tests {
                     context_label: None,
                 },
             ],
-            machines: vec![MachineEntry {
-                id: "m1".into(),
-                name: "local".into(),
-                online: true,
-                ..Default::default()
-            }],
+            machines: vec![
+                MachineEntry {
+                    id: "m1".into(),
+                    name: "local".into(),
+                    online: Some(true),
+                    ..Default::default()
+                },
+                MachineEntry {
+                    machine: "mq7f3a@a1b2:/home/user/work".into(),
+                    ..Default::default()
+                },
+            ],
             active_agent_id: Some("root-1".into()),
             ..Default::default()
         };
@@ -767,7 +799,17 @@ mod tests {
 
     #[test]
     fn lists_only_top_level_sessions_with_description_trailing_new_and_compact_nodes() {
-        let v = sample_view(true);
+        let mut v = sample_view(true);
+        v.agents.push(WorkspaceAgent {
+            id: "root-2".into(),
+            name: "次会话".into(),
+            description: Some("次级描述".into()),
+            model: None,
+            parent_id: None,
+            state_label: "idle".into(),
+            time_label: "5m".into(),
+            context_label: None,
+        });
         let area = Rect::new(0, 0, 72, 12);
         let mut buf = Buffer::empty(area);
         let chunks = Layout::vertical([Constraint::Min(4), Constraint::Length(1)]).split(area);
@@ -775,14 +817,29 @@ mod tests {
         v.render_machines_summary(&mut buf, chunks[1], v.surface_bg());
 
         let text = ride_tui_widgets::text::buffer_plain_text(&buf, area);
-        assert!(text.contains("主会话"), "{text}");
-        assert!(text.contains("代码审计与重构"), "{text}");
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[1].starts_with("┃ 主会话"), "{text}");
+        assert!(lines[2].starts_with("  代码审计与重构"), "{text}");
+        assert!(lines[3].starts_with("  次会话"), "{text}");
+        assert!(lines[4].starts_with("  次级描述"), "{text}");
+        assert!(lines[5].starts_with("  + 新建对话"), "{text}");
+        assert!(lines[6].starts_with("  以空草稿启动全新对话"), "{text}");
         assert!(text.contains("空闲 · 2m"), "{text}");
-        assert!(text.contains("+ 新建对话"), "{text}");
-        assert!(text.contains("1 个会话 · 1 个子任务"), "{text}");
-        assert!(text.contains("执行节点：1/1 在线（local）"), "{text}");
+        assert!(text.contains("2 个会话 · 1 个子任务"), "{text}");
+        assert!(
+            text.contains("执行节点：2/2 在线（local · mq7f3a@a1b2）"),
+            "{text}"
+        );
         assert!(!text.contains('╭') && !text.contains('│'));
+        assert!(!text.contains("( · )") && !text.contains("（ · ）"));
         assert_eq!(buf[(0, 0)].style().bg, Some(v.theme.bg));
+
+        // Blank machine entries never produce `( · )` / `（ · ）`.
+        v.machines = vec![MachineEntry::default(), MachineEntry::default()];
+        v.render_machines_summary(&mut buf, chunks[1], v.surface_bg());
+        let blank_text = ride_tui_widgets::text::buffer_plain_text(&buf, chunks[1]);
+        assert!(blank_text.contains("执行节点：2/2 在线"), "{blank_text}");
+        assert!(!blank_text.contains("（"), "{blank_text}");
     }
 
     fn key(code: &str) -> KeyEvent {

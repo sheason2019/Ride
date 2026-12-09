@@ -444,6 +444,7 @@ pub(crate) async fn start_agent(
         let _ = client.agents.delete(&agent.id).await;
         return Err(err);
     }
+    let _ = client.select(&agent.id).await;
     Ok(agent)
 }
 

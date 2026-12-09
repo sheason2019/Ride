@@ -32,13 +32,14 @@ pub struct WorkspaceSnapshot {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct MachineEntry {
+    pub machine: String,
     pub id: String,
     pub name: String,
     pub host: String,
     pub os: String,
     pub arch: String,
     pub status: String,
-    pub online: bool,
+    pub online: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
