@@ -71,7 +71,17 @@ async fn start_mock_openai_sse() -> SocketAddr {
                     let tool = json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"now","arguments":"{}"}}]}}]});
                     let fin =
                         json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]});
-                    format!("data: {think}\n\ndata: {tool}\n\ndata: {fin}\n\ndata: [DONE]\n\n")
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                    let part1 = format!("data: {think}\n\n");
+                    let part2 = format!("data: {tool}\n\ndata: {fin}\n\ndata: [DONE]\n\n");
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let chunk1 = format!("{:x}\r\n{part1}\r\n", part1.len());
+                    let _ = sock.write_all(chunk1.as_bytes()).await;
+                    // Hold stream in thinking state across multiple 50ms/100ms TUI ticks!
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    let chunk2 = format!("{:x}\r\n{part2}\r\n0\r\n\r\n", part2.len());
+                    let _ = sock.write_all(chunk2.as_bytes()).await;
+                    return;
                 } else {
                     let md1 = json!({"choices":[{"index":0,"delta":{"content":"你好 **Ride** 🚀\n\n- 中文与 "}}]});
                     let md2 = json!({"choices":[{"index":0,"delta":{"content":"English Markdown 正常渲染！"}}]});
@@ -116,7 +126,24 @@ async fn wait_for_screen_contains(
     timeout: Duration,
 ) -> String {
     let deadline = Instant::now() + timeout;
+    let started = Instant::now();
+    let area = Rect::new(0, 0, width, height);
     loop {
+        if !host.is_layer1_active() && host.router.has_modules() {
+            let rects = host.shell_rects(area);
+            let content_size = ride_tui_sdk::types::Size {
+                width: rects.content.width.max(1),
+                height: rects.content.height.max(1),
+            };
+            host.router
+                .dispatch_focused_event(
+                    &host.engine,
+                    &host.services,
+                    ride_tui_sdk::types::TuiEvent::Tick(started.elapsed().as_millis() as u64),
+                    content_size,
+                )
+                .await;
+        }
         let (screen, _) = render_wide_text(host, width, height).await;
         if screen.contains(needle) {
             return screen;
@@ -125,7 +152,7 @@ async fn wait_for_screen_contains(
             Instant::now() < deadline,
             "timed out waiting for `{needle}` in screen:\n{screen}"
         );
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -501,6 +528,9 @@ async fn verify_direct_start_agent_from_empty_chat(host: &mut TuiAppHost, area: 
     assert!(reply.contains("你好 Ride 🚀"), "{reply}");
     assert!(!reply.contains("会话已就绪"), "{reply}");
     assert!(!reply.contains("尚未选择会话"), "{reply}");
+
+    let settled = wait_for_screen_contains(host, 120, 36, "▸ 思考", Duration::from_secs(10)).await;
+    assert!(settled.contains("English Markdown 正常渲染"), "{settled}");
 }
 
 async fn bench_200x50_incremental_frames(host: &mut TuiAppHost) {

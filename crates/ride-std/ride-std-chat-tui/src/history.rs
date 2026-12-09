@@ -107,6 +107,7 @@ impl HistoryState {
             slot.parts.clear();
         }
         self.cached_help = None;
+        self.clocks_only = false;
     }
 
     pub fn is_following_tail(&self) -> bool {
@@ -144,6 +145,7 @@ impl HistoryState {
     }
 
     pub fn apply_step(&mut self, row_count: usize, step: &StepMove) {
+        self.clocks_only = false;
         match step {
             StepMove::Whole => {
                 self.resize_slots(row_count);
@@ -188,7 +190,7 @@ impl HistoryState {
                 moved = true;
             }
         }
-        if moved {
+        if moved && self.changed.is_empty() && !self.whole {
             self.clocks_only = true;
         }
         moved
@@ -197,6 +199,7 @@ impl HistoryState {
     pub fn toggle_key(&mut self, key: &str) -> bool {
         let next = !self.open_activity.get(key).copied().unwrap_or(false);
         self.open_activity.insert(key.to_string(), next);
+        self.clocks_only = false;
         for slot in self.slots.iter_mut().flatten() {
             if let Some(rendered) = &slot.rendered
                 && rendered.toggles.iter().any(|t| t.key == key)
@@ -350,7 +353,7 @@ impl HistoryState {
         }
 
         let total = self.slots.len();
-        let clocks_only = std::mem::take(&mut self.clocks_only);
+        let clocks_only = std::mem::take(&mut self.clocks_only) && self.changed.is_empty();
         let anchor_row = self.scroll.top_row_id();
         if anchor_row.is_none() && self.extra_above == 0 {
             self.first_loaded = total;
@@ -506,8 +509,9 @@ fn ensure_slot_rendered(
     let is_last = index + 1 == total;
     let should_fetch = match &slots[index] {
         None => true,
+        Some(existing) if existing.was_last != is_last || changed.contains(&index) => true,
         Some(_) if ctx.clocks_only => false,
-        Some(existing) => existing.was_last != is_last || changed.contains(&index),
+        Some(_) => false,
     };
     if should_fetch {
         changed.remove(&index);
@@ -548,7 +552,7 @@ pub(crate) fn fetch_prompt_at(agent_id: &str, index: usize) -> Option<PromptView
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ChatPart, ContentPart, PromptRole, ThinkingPart};
+    use crate::model::{ChatPart, ContentPart, PromptRole, ThinkingPart, parse_rfc3339_ms};
 
     fn user_row(id: &str, text: &str) -> PromptView {
         PromptView {
@@ -742,5 +746,94 @@ mod tests {
         assert!(text.contains("▸ 新进度汇报 子任务"), "{text}");
         assert!(text.contains("已压缩上下文"), "{text}");
         assert!(!text.contains("会话已就绪"), "{text}");
+    }
+
+    #[test]
+    fn tick_clocks_before_or_after_apply_step_never_suppresses_thinking_completion_fetch() {
+        let mut h = HistoryState::default();
+        h.reset(2);
+
+        let user = user_row("u0", "为什么一直显示思考中");
+        let thinking_streaming = PromptView {
+            id: "a1".into(),
+            role: PromptRole::Assistant,
+            status: PromptStatus::Streaming,
+            sender: None,
+            images: vec![],
+            parts: vec![ChatPart::Thinking(ThinkingPart {
+                text: "正在分析原因".into(),
+                started_at: Some("2026-12-09T06:00:00Z".into()),
+                ended_at: None,
+                ended: false,
+            })],
+        };
+        let completed_reply = PromptView {
+            id: "a1".into(),
+            role: PromptRole::Assistant,
+            status: PromptStatus::Complete,
+            sender: None,
+            images: vec![],
+            parts: vec![
+                ChatPart::Thinking(ThinkingPart {
+                    text: "正在分析原因".into(),
+                    started_at: Some("2026-12-09T06:00:00Z".into()),
+                    ended_at: Some("2026-12-09T06:00:02Z".into()),
+                    ended: true,
+                }),
+                ChatPart::Content(ContentPart {
+                    text: "思考已结束，这是完整回复内容。".into(),
+                }),
+            ],
+        };
+
+        let area = Rect::new(0, 0, 72, 16);
+        let mut buf = Buffer::empty(area);
+        let dark = WidgetTheme::DARK_DEFAULT;
+        let t_start = parse_rfc3339_ms("2026-12-09T06:00:00Z").unwrap();
+
+        // Frame 1: streaming thinking with live clock.
+        let step1 = [user.clone(), thinking_streaming];
+        h.render_viewport_with(
+            &mut buf,
+            area,
+            Some("a"),
+            &dark,
+            None,
+            100,
+            t_start + 500,
+            &|i| step1.get(i).cloned(),
+        );
+        assert!(h.has_live_clock());
+
+        // Simulate idle 100ms tick setting `clocks_only = true` BEFORE stream step arrives,
+        // AND another tick AFTER `apply_step` before the next `render_viewport_with`.
+        assert!(h.tick_clocks());
+        h.apply_step(
+            2,
+            &StepMove::Moved {
+                data: crate::model::MovedData {
+                    listing: None,
+                    changed: vec![1],
+                },
+            },
+        );
+        assert!(h.tick_clocks());
+
+        // Frame 2: with ZERO mouse clicks or key presses, render MUST fetch row 1 and exit thinking.
+        let step2 = [user, completed_reply];
+        h.render_viewport_with(
+            &mut buf,
+            area,
+            Some("a"),
+            &dark,
+            None,
+            200,
+            t_start + 2_500,
+            &|i| step2.get(i).cloned(),
+        );
+        let text = buf_text(&buf, area);
+        assert!(text.contains("思考 · 2.0s"), "{text}");
+        assert!(text.contains("思考已结束，这是完整回复内容。"), "{text}");
+        assert!(!h.has_live_clock());
     }
 }

@@ -211,23 +211,32 @@ impl TuiAppHost {
         }
     }
 
-    pub async fn drain_async(&mut self, area: Rect) {
+    pub async fn next_stream_wake(&mut self) -> Option<StreamWake> {
+        self.stream_rx.recv().await
+    }
+
+    pub async fn deliver_stream_wake(&mut self, wake: StreamWake, area: Rect) {
         let rects = self.shell_rects(area);
         let content_size = Size {
             width: rects.content.width.max(1),
             height: rects.content.height.max(1),
         };
+        self.router
+            .deliver_stream_event(
+                &self.engine,
+                &self.services,
+                wake.instance_id,
+                wake.sub_id,
+                wake.payload_json,
+                content_size,
+            )
+            .await;
+        let _ = self.drain_host_actions();
+    }
+
+    pub async fn drain_async(&mut self, area: Rect) {
         while let Ok(wake) = self.stream_rx.try_recv() {
-            self.router
-                .deliver_stream_event(
-                    &self.engine,
-                    &self.services,
-                    wake.instance_id,
-                    wake.sub_id,
-                    wake.payload_json,
-                    content_size,
-                )
-                .await;
+            self.deliver_stream_wake(wake, area).await;
         }
         while let Some(Some(job)) = futures::FutureExt::now_or_never(self.jobs.next()) {
             self.handle_job_result(job);

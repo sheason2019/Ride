@@ -400,6 +400,10 @@ pub async fn run_connect(
         let deadline = burst.next_deadline();
         let quit = tokio::select! {
             _ = shutdown.wait() => true,
+            Some(wake) = host.next_stream_wake() => {
+                host.deliver_stream_wake(wake, area).await;
+                false
+            }
             _ = tick.tick() => {
                 if !host.is_layer1_active() && host.router.has_modules() {
                     let rects = host.shell_rects(area);

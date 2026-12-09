@@ -33,6 +33,7 @@ pub struct CachedPart {
     pub part: ChatPart,
     pub opened: bool,
     pub is_lead: bool,
+    pub streaming: bool,
     pub lines: Arc<[Line<'static>]>,
     pub stream: StreamMarkdownCache,
 }
@@ -154,6 +155,7 @@ fn render_assistant_row(
             prev.part == *part
                 && prev.opened == opened
                 && prev.is_lead == is_lead
+                && prev.streaming == streaming
                 && (!live_clock || (ctx.clocks_only && matches!(part, ChatPart::Thinking(_))))
         });
 
@@ -218,6 +220,7 @@ fn render_assistant_row(
                 part: part.clone(),
                 opened,
                 is_lead,
+                streaming,
                 lines: fresh.clone(),
                 stream: stream.keep_while_streaming(streaming),
             };

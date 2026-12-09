@@ -477,7 +477,8 @@ impl ChatView {
         if spinner_moved {
             self.last_spinner_step = step;
         }
-        let clock_dirty = self.history.has_live_clock() && self.history.tick_clocks();
+        let clock_dirty =
+            spinner_moved && self.history.has_live_clock() && self.history.tick_clocks();
         let spinner_dirty =
             spinner_moved && (self.is_busy() || self.sub_agents.is_busy() || clock_dirty);
         redraw || clock_dirty || spinner_dirty
@@ -1197,5 +1198,166 @@ mod tests {
         );
         assert!(text.contains("↑13.8k ↓212 · 13.8k/1M"), "{text}");
         assert!(!text.contains("会话已就绪"), "{text}");
+    }
+
+    #[test]
+    fn chat_view_exits_live_thinking_and_renders_reply_on_ticks_without_user_input() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut view = ChatView {
+            active_agent_id: Some("agent-1".into()),
+            ..Default::default()
+        };
+        view.history.reset(0);
+
+        let user_prompt: PromptView = serde_json::from_value(json!({
+            "id": "p0",
+            "role": "User",
+            "status": "Complete",
+            "sender": null,
+            "images": [],
+            "parts": [{ "Content": { "text": "帮我检查这个问题", "image_sizes": [] } }]
+        }))
+        .unwrap();
+        let streaming_thinking: PromptView = serde_json::from_value(json!({
+            "id": "p1",
+            "role": "Assistant",
+            "status": "Streaming",
+            "sender": null,
+            "images": [],
+            "parts": [{
+                "Thinking": {
+                    "text": "深度推理中",
+                    "started_at": "2026-12-09T06:00:00Z",
+                    "ended_at": null,
+                    "ended": false
+                }
+            }]
+        }))
+        .unwrap();
+        let finished_reply: PromptView = serde_json::from_value(json!({
+            "id": "p1",
+            "role": "Assistant",
+            "status": "Complete",
+            "sender": null,
+            "images": [],
+            "parts": [
+                {
+                    "Thinking": {
+                        "text": "深度推理中",
+                        "started_at": "2026-12-09T06:00:00Z",
+                        "ended_at": "2026-12-09T06:00:02Z",
+                        "ended": true
+                    }
+                },
+                { "Content": { "text": "问题已定位并解决。", "image_sizes": [] } }
+            ]
+        }))
+        .unwrap();
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+        let mut ctx = RenderContext {
+            width: 80,
+            height: 16,
+            force_full: true,
+            capturing_text_input: false,
+        };
+
+        assert!(
+            view.apply_stream_payload(
+                &json!({
+                    "type": "agents",
+                    "data": [{
+                        "id": "agent-1",
+                        "name": "agent-1",
+                        "model": "glm-5",
+                        "busy": true,
+                        "state_label": "answering"
+                    }]
+                })
+                .to_string(),
+            )
+        );
+        assert!(
+            view.apply_stream_payload(
+                &json!({
+                    "type": "conversation_step",
+                    "selected": "agent-1",
+                    "step": { "kind": "moved", "data": { "listing": 2, "changed": [0, 1] } },
+                    "live": {
+                        "inbox": [],
+                        "busy": true,
+                        "state_label": "answering",
+                        "started": true,
+                        "row_count": 2
+                    }
+                })
+                .to_string(),
+            )
+        );
+
+        let step1 = [user_prompt.clone(), streaming_thinking];
+        terminal
+            .draw(|frame| {
+                view.render_frame_with(frame, &mut ctx, &|i| step1.get(i).cloned())
+                    .unwrap();
+            })
+            .unwrap();
+        assert!(view.history.has_live_clock());
+
+        assert!(view.on_tick(100));
+        assert!(view.on_tick(200));
+
+        assert!(
+            view.apply_stream_payload(
+                &json!({
+                    "type": "conversation_step",
+                    "selected": "agent-1",
+                    "step": { "kind": "moved", "data": { "listing": null, "changed": [1] } },
+                    "live": {
+                        "inbox": [],
+                        "busy": false,
+                        "state_label": null,
+                        "started": true,
+                        "row_count": 2
+                    }
+                })
+                .to_string(),
+            )
+        );
+        assert!(
+            view.apply_stream_payload(
+                &json!({
+                    "type": "agents",
+                    "data": [{
+                        "id": "agent-1",
+                        "name": "agent-1",
+                        "model": "glm-5",
+                        "busy": false,
+                        "state_label": "idle"
+                    }]
+                })
+                .to_string(),
+            )
+        );
+        let _ = view.on_tick(300);
+
+        let step2 = [user_prompt, finished_reply];
+        terminal
+            .draw(|frame| {
+                view.render_frame_with(frame, &mut ctx, &|i| step2.get(i).cloned())
+                    .unwrap();
+            })
+            .unwrap();
+        let text = ride_tui_widgets::text::buffer_plain_text(
+            terminal.backend().buffer(),
+            Rect::new(0, 0, 80, 16),
+        );
+        assert!(text.contains("帮我检查这个问题"), "{text}");
+        assert!(text.contains("问题已定位并解决。"), "{text}");
+        assert!(text.contains("空闲"), "{text}");
+        assert!(!text.contains("正在回复"), "{text}");
+        assert!(!view.history.has_live_clock());
     }
 }
