@@ -5,6 +5,7 @@
 mod runtime;
 pub mod storage;
 mod sync;
+mod sync_cache;
 
 pub use ride_kernel::KernelError;
 pub use ride_kernel::module_channel::{
@@ -16,7 +17,10 @@ pub use runtime::{
     CLIENT_FLUSH_CHANNEL, ClientModuleRuntime, MountedClientModule, authorize_module_call,
     authorize_module_call_with_tui, capability_matches,
 };
-pub use sync::{BundleSyncState, SyncedClientModule, SyncedTuiModule, SyncedUiModule};
+pub use sync::{
+    BundleModulesUpdated, BundleSyncState, SyncReason, SyncedClientModule, SyncedTuiModule,
+    SyncedUiModule,
+};
 
 use ride_kernel::auth::ClientCredential;
 use ride_kernel::bundle::channel::BundleChannel;
@@ -30,7 +34,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::sync::watch;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::sync::{broadcast, watch};
 
 fn block_on_here<F: std::future::Future>(future: F) -> F::Output {
     futures::executor::block_on(tokio::task::coop::unconstrained(future))
@@ -100,6 +105,8 @@ pub(crate) struct ClientInner {
     pub(crate) ui_modules_tx: watch::Sender<Vec<SyncedUiModule>>,
     pub(crate) tui_modules: watch::Receiver<Vec<SyncedTuiModule>>,
     pub(crate) tui_modules_tx: watch::Sender<Vec<SyncedTuiModule>>,
+    pub(crate) applied_generation: AtomicU64,
+    pub(crate) modules_updated_tx: broadcast::Sender<BundleModulesUpdated>,
     pub(crate) sync_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) _sync_abort: Option<AbortGuard>,
 }
@@ -187,6 +194,7 @@ impl Client {
         let (client_modules_tx, client_modules) = watch::channel(initial_clients);
         let (ui_modules_tx, ui_modules) = watch::channel(initial_uis);
         let (tui_modules_tx, tui_modules) = watch::channel(initial_tuis);
+        let (modules_updated_tx, _) = broadcast::channel(32);
         let inner = Arc::new_cyclic(|weak| {
             let sync_abort = (!override_mode).then(|| sync::spawn_sync_loop(weak.clone()));
             ClientInner {
@@ -205,6 +213,8 @@ impl Client {
                 ui_modules_tx,
                 tui_modules,
                 tui_modules_tx,
+                applied_generation: AtomicU64::new(0),
+                modules_updated_tx,
                 sync_lock: Arc::new(tokio::sync::Mutex::new(())),
                 _sync_abort: sync_abort,
             }
@@ -260,6 +270,14 @@ impl Client {
 
     pub fn is_override_mode(&self) -> bool {
         self.inner.override_mode
+    }
+
+    pub fn applied_generation(&self) -> u64 {
+        self.inner.applied_generation.load(Ordering::Acquire)
+    }
+
+    pub fn modules_updated(&self) -> broadcast::Receiver<BundleModulesUpdated> {
+        self.inner.modules_updated_tx.subscribe()
     }
 
     pub fn connection_state(&self) -> watch::Receiver<ConnectionState> {
@@ -549,7 +567,7 @@ mod tests {
             Some(&payload[..])
         );
 
-        let path = sync::blob_path(&dir, &digest).expect("valid digest path");
+        let path = sync_cache::blob_path(&dir, &digest).expect("valid digest path");
         std::fs::write(&path, b"corrupted").expect("corrupt blob");
         assert_eq!(sync::read_cached_blob(&dir, &digest), None);
         assert!(!path.exists(), "corrupt blob must be evicted from cache");

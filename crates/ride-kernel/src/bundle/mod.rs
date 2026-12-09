@@ -38,7 +38,7 @@ mod remote;
 mod state;
 
 pub use archive::{MAX_BUNDLE_ARTIFACT_BYTES, MAX_BUNDLE_ENTRIES, safe_relative};
-pub use channel::{BUNDLES_CHANNEL, ClientBundleModule, KernelBundleModule};
+pub use channel::{BUNDLES_CHANNEL, BundleChangeNotice, ClientBundleModule, KernelBundleModule};
 pub use install::{BundleReport, ModuleLoader};
 pub use remote::is_remote_spec;
 pub use state::{BundleSource, BundleState};
@@ -76,6 +76,8 @@ pub struct ClientBundleModuleEntry {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClientBundleManifest {
+    #[serde(default)]
+    pub generation: u64,
     pub modules: Vec<ClientBundleModuleEntry>,
 }
 

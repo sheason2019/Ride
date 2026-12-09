@@ -27,6 +27,7 @@ pub const MODULE_DISPATCH_CHANNEL: &str = "kernel::modules";
 pub const MODULE_HTTP_CHANNEL: &str = "kernel::ext_http";
 pub const MODULE_RPC_CHANNEL: &str = "kernel::module_rpc";
 pub const MODULE_STREAM_CHANNEL: &str = "kernel::module_stream";
+pub(crate) const MODULE_RETIRED_CHANNEL: &str = "kernel::module_retired";
 
 pub(crate) const RPC_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const LINK_WAIT: Duration = Duration::from_secs(15);
@@ -424,6 +425,48 @@ impl KernelModuleDispatch {
             Self::send_to_peer(bus, &sub.peer, &msg);
         }
     }
+
+    fn handle_module_retired(&self, bus: &Bus, chain_id: u64) {
+        let Some(raw) = bus.chain_value(chain_id, CHAIN_REQUEST) else {
+            return;
+        };
+        let Ok(val) = serde_json::from_slice::<Value>(&raw) else {
+            return;
+        };
+        let Some(bundle) = val.get("bundle").and_then(|v| v.as_str()) else {
+            return;
+        };
+        let Some(module) = val.get("module").and_then(|v| v.as_str()) else {
+            return;
+        };
+        let reason = val
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let removed: Vec<DaemonStreamSubscription> = {
+            let mut guard = self.subscriptions.lock().unwrap_or_else(|e| e.into_inner());
+            let mut drained = Vec::new();
+            let mut idx = 0;
+            while idx < guard.len() {
+                if guard[idx].target.bundle == bundle && guard[idx].target.module == module {
+                    drained.push(guard.remove(idx));
+                } else {
+                    idx += 1;
+                }
+            }
+            drained
+        };
+        for sub in removed {
+            Self::send_to_peer(
+                bus,
+                &sub.peer,
+                &ModuleDispatchMessage::StreamClosed {
+                    subscription_id: sub.subscription_id,
+                    reason: reason.clone(),
+                },
+            );
+        }
+    }
 }
 
 impl BusModule for KernelModuleDispatch {
@@ -433,6 +476,7 @@ impl BusModule for KernelModuleDispatch {
             .with_phase(ModulePhase::Core)
             .with_listen(MODULE_DISPATCH_CHANNEL)
             .with_listen(MODULE_STREAM_CHANNEL)
+            .with_listen(MODULE_RETIRED_CHANNEL)
             .with_listen(LINK_GONE_CHANNEL)
     }
 
@@ -462,6 +506,9 @@ impl BusModule for KernelModuleDispatch {
                 }
                 MODULE_STREAM_CHANNEL => {
                     self.handle_stream_emit(&bus, invocation.chain_id);
+                }
+                MODULE_RETIRED_CHANNEL => {
+                    self.handle_module_retired(&bus, invocation.chain_id);
                 }
                 _ => {
                     let Some(peer) = bus

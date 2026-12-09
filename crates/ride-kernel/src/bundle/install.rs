@@ -24,6 +24,7 @@
 //! module has no `BundleContext` to read permissions from.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::archive::{self, Unpacked};
 use super::state::{BundleSource, BundleState};
@@ -59,6 +60,8 @@ pub struct ModuleLoader {
     context: LoaderContext,
     lock: tokio::sync::Mutex<()>,
     pub(super) override_dirs: std::sync::Mutex<Vec<(String, std::path::PathBuf)>>,
+    generation: AtomicU64,
+    pub(super) manifest_cache: std::sync::Mutex<Option<super::distribute::ClientManifestCache>>,
 }
 
 impl ModuleLoader {
@@ -67,7 +70,22 @@ impl ModuleLoader {
             context,
             lock: tokio::sync::Mutex::new(()),
             override_dirs: std::sync::Mutex::new(Vec::new()),
+            generation: AtomicU64::new(1),
+            manifest_cache: std::sync::Mutex::new(None),
         }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn bump_generation(&self) -> u64 {
+        let next = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        *self
+            .manifest_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        next
     }
 
     pub fn context(&self) -> &LoaderContext {
@@ -104,6 +122,7 @@ impl ModuleLoader {
                 dir.display()
             ));
         }
+        self.bump_generation();
         Ok(names)
     }
 
@@ -269,6 +288,7 @@ impl ModuleLoader {
         let staging = self.stage(&manifest, &unpacked)?;
         if !pending.is_empty() {
             self.commit(&manifest, &dirs, existing.as_ref(), approve, source)?;
+            self.bump_generation();
             return Ok(self.report(&manifest, false, pending, Vec::new()));
         }
         // Compile and health-probe every matching module against the staged
@@ -300,6 +320,7 @@ impl ModuleLoader {
                 state.module_orders = orders;
                 state.last_error = None;
                 state.save(&dirs.state())?;
+                self.bump_generation();
                 Ok(self.report(&manifest, true, Vec::new(), warnings))
             }
             Err(err) => {
@@ -307,6 +328,7 @@ impl ModuleLoader {
                 state.enabled = false;
                 state.last_error = Some(err.clone());
                 state.save(&dirs.state())?;
+                self.bump_generation();
                 Err(err)
             }
         }
@@ -345,6 +367,7 @@ impl ModuleLoader {
             }
             state.enabled = false;
             state.save(&dirs.state())?;
+            self.bump_generation();
             return Ok(report);
         }
         // An approval arrives with the enable that asks for it. Only what the
@@ -380,6 +403,7 @@ impl ModuleLoader {
         state.module_orders = orders;
         state.last_error = None;
         state.save(&dirs.state())?;
+        self.bump_generation();
         Ok(self.report(&manifest, true, Vec::new(), warnings))
     }
 
@@ -443,6 +467,7 @@ impl ModuleLoader {
                 let _ = std::fs::remove_dir(&encoded_root);
             }
         }
+        self.bump_generation();
         Ok(())
     }
 

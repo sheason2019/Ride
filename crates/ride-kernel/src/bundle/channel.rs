@@ -20,7 +20,7 @@ use base64::Engine as _;
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{broadcast, oneshot, watch};
 
 use crate::bundle::{BundleReport, BundleView, MAX_BUNDLE_ARTIFACT_BYTES, parse_permission};
 use crate::hub::ConnectionHub;
@@ -96,6 +96,16 @@ impl BundleOp {
     fn mutates(&self) -> bool {
         !matches!(self, Self::List | Self::Version | Self::ClientManifest)
     }
+
+    fn bundle_name_hint(&self) -> Option<String> {
+        match self {
+            Self::Upgrade { name, .. }
+            | Self::Enable { name, .. }
+            | Self::Disable { name }
+            | Self::Remove { name, .. } => Some(name.clone()),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,8 +120,19 @@ pub enum BundleMessage {
         error: Option<String>,
     },
     Changed {
+        #[serde(default)]
+        generation: u64,
+        #[serde(default)]
+        changed_bundles: Vec<String>,
         bundles: Vec<BundleView>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleChangeNotice {
+    pub generation: u64,
+    pub changed_bundles: Vec<String>,
+    pub bundles: Vec<BundleView>,
 }
 
 /// The daemon's end: parses a request off the chain, runs it against the
@@ -147,13 +168,27 @@ impl BusModule for KernelBundleModule {
                 .connections()
                 .ok_or_else(|| "no socket hub on this host".to_string())?;
             let mutates = op.mutates();
+            let name_hint = op.bundle_name_hint();
+            let old_gen = bus.loader().map_or(0, |loader| loader.generation());
+            let mut changed_bundles = Vec::new();
+            let mut succeeded = false;
             let reply = match answer(&bus, op).await {
-                Ok(data) => BundleMessage::Reply {
-                    id,
-                    ok: true,
-                    data: Some(data),
-                    error: None,
-                },
+                Ok(data) => {
+                    succeeded = true;
+                    if let Some(name) = name_hint.or_else(|| {
+                        data.get("name")
+                            .and_then(|value| value.as_str())
+                            .map(str::to_string)
+                    }) {
+                        changed_bundles.push(name);
+                    }
+                    BundleMessage::Reply {
+                        id,
+                        ok: true,
+                        data: Some(data),
+                        error: None,
+                    }
+                }
                 Err(err) => BundleMessage::Reply {
                     id,
                     ok: false,
@@ -164,8 +199,11 @@ impl BusModule for KernelBundleModule {
             let text = serde_json::to_string(&reply).map_err(|err| err.to_string())?;
             hub.deliver(Some(&peer), BUNDLES_CHANNEL, text)
                 .map_err(|err| err.reason())?;
-            if mutates {
-                broadcast(&bus, &hub);
+            if succeeded && mutates {
+                let new_gen = bus.loader().map_or(0, |loader| loader.generation());
+                if new_gen > old_gen {
+                    broadcast(&bus, &hub, new_gen, changed_bundles);
+                }
             }
             Ok(())
         })
@@ -226,17 +264,28 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
 
 /// Fan the fresh listing out to every live link. No client connected is not an
 /// error: the next one asks for its own copy.
-fn broadcast(bus: &Bus, hub: &ConnectionHub) {
+fn broadcast(bus: &Bus, hub: &ConnectionHub, generation: u64, changed_bundles: Vec<String>) {
     let Some(loader) = bus.loader() else {
         return;
     };
     let Ok(bundles) = loader.list_views() else {
         return;
     };
-    let Ok(text) = serde_json::to_string(&BundleMessage::Changed { bundles }) else {
+    let Ok(text) = serde_json::to_string(&BundleMessage::Changed {
+        generation,
+        changed_bundles,
+        bundles,
+    }) else {
         return;
     };
     let _ = hub.deliver(None, BUNDLES_CHANNEL, text);
+}
+
+pub fn notify_bundles_changed(bus: &Bus, changed_bundles: Vec<String>) {
+    let (Some(loader), Some(hub)) = (bus.loader(), bus.connections()) else {
+        return;
+    };
+    broadcast(bus, &hub, loader.generation(), changed_bundles);
 }
 
 /// The approvals a request carries, by the spelling a manifest uses. An
@@ -284,6 +333,7 @@ fn decode_zip(encoded: &str) -> Result<Vec<u8>, String> {
 pub(crate) struct BundleChannelState {
     pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, KernelError>>>>,
     bundles: watch::Sender<Option<Vec<BundleView>>>,
+    changes: broadcast::Sender<BundleChangeNotice>,
     linked: watch::Sender<bool>,
     link_error: watch::Sender<Option<String>>,
 }
@@ -291,11 +341,13 @@ pub(crate) struct BundleChannelState {
 impl BundleChannelState {
     pub(crate) fn new() -> Self {
         let (bundles, _) = watch::channel(None);
+        let (changes, _) = broadcast::channel(64);
         let (linked, _) = watch::channel(false);
         let (link_error, _) = watch::channel(None);
         Self {
             pending: Mutex::new(HashMap::new()),
             bundles,
+            changes,
             linked,
             link_error,
         }
@@ -415,7 +467,16 @@ impl BusModule for ClientBundleModule {
                             };
                             let _ = waiter.send(result);
                         }
-                        BundleMessage::Changed { bundles } => {
+                        BundleMessage::Changed {
+                            generation,
+                            changed_bundles,
+                            bundles,
+                        } => {
+                            let _ = state.changes.send(BundleChangeNotice {
+                                generation,
+                                changed_bundles,
+                                bundles: bundles.clone(),
+                            });
                             state.bundles.send_replace(Some(bundles));
                         }
                     }
@@ -442,6 +503,10 @@ impl BundleChannel {
     /// The latest listing, pushed whenever the daemon broadcasts a change.
     pub fn watch(&self) -> watch::Receiver<Option<Vec<BundleView>>> {
         self.state.bundles.subscribe()
+    }
+
+    pub fn changes(&self) -> broadcast::Receiver<BundleChangeNotice> {
+        self.state.changes.subscribe()
     }
 
     pub fn linked_watch(&self) -> watch::Receiver<bool> {

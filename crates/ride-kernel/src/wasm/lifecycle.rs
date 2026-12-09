@@ -165,7 +165,7 @@ fn replace_entry(
     name: &str,
     module: Arc<dyn BusModule>,
     busy: Busy<'_>,
-) -> Result<(), String> {
+) -> Arc<dyn BusModule> {
     let manifest = module.manifest();
     let permissions = module.permissions();
     let old = {
@@ -188,10 +188,30 @@ fn replace_entry(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .push(Arc::clone(&old));
     drop(busy);
-    let bus = bus.clone();
-    let name = name.to_string();
-    super::host::wasm_executor().spawn(async move { retire(bus, name, old).await });
-    Ok(())
+    old
+}
+
+fn spawn_module_retired(bus: &Bus, old: &Arc<dyn BusModule>, name: &str, reason: &str) {
+    if bus.connections().is_some()
+        && let Some(bundle) = old.bundle_name().map(str::to_string)
+    {
+        let bus = bus.clone();
+        let name = name.to_string();
+        let reason = reason.to_string();
+        super::host::wasm_executor().spawn(async move {
+            bus.broadcast(
+                crate::module_channel::MODULE_RETIRED_CHANNEL,
+                "",
+                serde_json::json!({
+                    "bundle": bundle,
+                    "module": name,
+                    "reason": reason,
+                })
+                .to_string(),
+            )
+            .await;
+        });
+    }
 }
 
 /// Replace the entry `name` with `module`, running its `init` first as the
@@ -202,7 +222,12 @@ pub(super) async fn swap(bus: &Bus, name: &str, module: Arc<dyn BusModule>) -> R
     if let Some(Err(err)) = module.init(bus).await {
         return Err(format!("module `{name}` init failed: {err}"));
     }
-    replace_entry(bus, name, module, busy)
+    let old = replace_entry(bus, name, module, busy);
+    spawn_module_retired(bus, &old, name, "module_reloaded");
+    let bus_retire = bus.clone();
+    let module_name = name.to_string();
+    super::host::wasm_executor().spawn(async move { retire(bus_retire, module_name, old).await });
+    Ok(())
 }
 
 /// Replace the entry with an instance whose `init` already ran in [`probe`],
@@ -214,7 +239,12 @@ pub(crate) async fn swap_probed(
 ) -> Result<(), String> {
     check_replacement(bus, name, &module)?;
     let busy = Busy::mark(bus, name, Lifecycle::Installing)?;
-    replace_entry(bus, name, module, busy)
+    let old = replace_entry(bus, name, module, busy);
+    spawn_module_retired(bus, &old, name, "module_reloaded");
+    let bus_retire = bus.clone();
+    let module_name = name.to_string();
+    super::host::wasm_executor().spawn(async move { retire(bus_retire, module_name, old).await });
+    Ok(())
 }
 
 /// Remove the entry `name` and retire its instance. Its onion position stays
@@ -234,9 +264,10 @@ pub(super) async fn unmount(bus: &Bus, name: &str) -> Result<(), String> {
         entry.module
     };
     drop(busy);
-    let bus = bus.clone();
-    let name = name.to_string();
-    super::host::wasm_executor().spawn(async move { retire(bus, name, old).await });
+    spawn_module_retired(bus, &old, name, "module_unmounted");
+    let bus_retire = bus.clone();
+    let module_name = name.to_string();
+    super::host::wasm_executor().spawn(async move { retire(bus_retire, module_name, old).await });
     Ok(())
 }
 

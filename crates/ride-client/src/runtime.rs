@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use ride_kernel::bundle::{ClientBundleModuleEntry, ModuleLoader};
 use ride_kernel::host::{Daemon, RidePaths};
 use ride_kernel::module_channel::ModuleAddress;
-use ride_kernel::wasm::Placement;
+use ride_kernel::wasm::{DangerousPermission, Placement};
 use ride_kernel::{Bus, KernelError};
 
 use crate::sync::{SyncedClientModule, SyncedTuiModule, SyncedUiModule};
@@ -19,9 +19,20 @@ pub const CLIENT_FLUSH_CHANNEL: &str = "kernel::flush";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MountedClientModule {
     pub bundle: String,
+    pub version: String,
     pub module: String,
     pub sha256: String,
+    pub approved: Vec<DangerousPermission>,
+    pub capabilities: Vec<String>,
     pub sandbox_dir: PathBuf,
+}
+
+pub(crate) fn entry_capabilities(entry: &ClientBundleModuleEntry) -> Vec<String> {
+    let mut capabilities = entry.manifest.capabilities.clone();
+    if let Some(ui) = entry.manifest.ui.as_ref() {
+        capabilities.extend(ui.capabilities.iter().cloned());
+    }
+    capabilities
 }
 
 #[derive(Default)]
@@ -49,12 +60,25 @@ impl ClientModuleRuntime {
             .collect()
     }
 
-    pub fn is_mounted_with_sha(&self, bundle: &str, module: &str, sha256: &str) -> bool {
+    pub fn matches_entry(&self, entry: &ClientBundleModuleEntry) -> bool {
+        let capabilities = entry_capabilities(entry);
+        self.mounted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(entry.bundle.clone(), entry.manifest.name.clone()))
+            .is_some_and(|mounted| {
+                mounted.sha256 == entry.sha256
+                    && mounted.approved == entry.approved
+                    && mounted.capabilities == capabilities
+            })
+    }
+
+    pub fn mounted_entry(&self, bundle: &str, module: &str) -> Option<MountedClientModule> {
         self.mounted
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&(bundle.to_string(), module.to_string()))
-            .is_some_and(|entry| entry.sha256 == sha256)
+            .cloned()
     }
 
     /// Loads or hot-swaps a `target = client` WASM module inside its isolated
@@ -91,8 +115,11 @@ impl ClientModuleRuntime {
                 (entry.bundle.clone(), module_name.clone()),
                 MountedClientModule {
                     bundle: entry.bundle.clone(),
+                    version: entry.version.clone(),
                     module: module_name.clone(),
                     sha256: entry.sha256.clone(),
+                    approved: entry.approved.clone(),
+                    capabilities: entry_capabilities(entry),
                     sandbox_dir: resolved_sandbox.clone(),
                 },
             );

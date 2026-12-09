@@ -368,6 +368,7 @@ async fn a_swap_during_init_is_refused() {
     gate.notify_waiters();
     first.await.unwrap().expect("first swap finishes");
     // And after it settles the name is free again.
+    eventually("old instance retired", || old.module.is_finished()).await;
     orch.unmount_module("worker")
         .await
         .expect("unmount after settle");

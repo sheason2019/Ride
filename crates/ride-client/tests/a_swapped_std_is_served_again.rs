@@ -590,7 +590,7 @@ async fn a_turn_in_flight_finishes_before_the_old_instance_retires() {
                 if turn == 0 {
                     eprintln!("PROVIDER: turn 0 held");
                     while !gate.load(Ordering::SeqCst) {
-                        std::thread::sleep(Duration::from_millis(20));
+                        tokio::time::sleep(Duration::from_millis(20)).await;
                     }
                     eprintln!("PROVIDER: turn 0 released");
                 }

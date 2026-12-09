@@ -259,6 +259,14 @@ impl ModuleDispatchChannel {
         Self { bus, state }
     }
 
+    pub fn invalidate_target(&self, bundle: &str, module: &str) {
+        self.state
+            .streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, entry| !(entry.target.bundle == bundle && entry.target.module == module));
+    }
+
     pub async fn ext_http(
         &self,
         caller: &ModuleAddress,

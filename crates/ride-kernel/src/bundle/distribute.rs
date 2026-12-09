@@ -1,7 +1,7 @@
 //! Client-target bundle manifest generation, content-addressed blob lookup,
 //! and guest preparation for thin clients pulling modules from the daemon.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,6 +15,14 @@ use super::{
     pending_permissions, sha256_hex,
 };
 use crate::wasm::{BundleManifest, DangerousPermission, ModuleManifest, ModuleTarget};
+
+#[derive(Clone)]
+pub(super) struct ClientManifestCache {
+    generation: u64,
+    manifest: ClientBundleManifest,
+    ui_blobs: HashMap<String, Vec<u8>>,
+    blob_paths: HashMap<String, PathBuf>,
+}
 
 impl ModuleLoader {
     fn collect_client_sources(
@@ -53,10 +61,22 @@ impl ModuleLoader {
         Ok(out)
     }
 
-    pub fn client_manifest(&self) -> Result<ClientBundleManifest, String> {
+    fn build_client_manifest_cache(&self) -> Result<ClientManifestCache, String> {
+        let generation = self.generation();
+        if let Some(cached) = self
+            .manifest_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|c| c.generation == generation)
+        {
+            return Ok(cached.clone());
+        }
         let mut modules = Vec::new();
         let mut ui_cache: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
         let mut tui_cache: BTreeMap<PathBuf, (String, u64)> = BTreeMap::new();
+        let mut ui_blobs: HashMap<String, Vec<u8>> = HashMap::new();
+        let mut blob_paths: HashMap<String, PathBuf> = HashMap::new();
         for (manifest, code_dir, bundle_approved) in self.collect_client_sources()? {
             for module in manifest
                 .modules
@@ -70,7 +90,9 @@ impl ModuleLoader {
                     let path = code_dir.join(wasm);
                     let bytes =
                         std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-                    (sha256_hex(&bytes), bytes.len() as u64)
+                    let digest = sha256_hex(&bytes);
+                    blob_paths.entry(digest.clone()).or_insert(path);
+                    (digest, bytes.len() as u64)
                 } else {
                     (String::new(), 0)
                 };
@@ -85,11 +107,10 @@ impl ModuleLoader {
                             packed
                         }
                     };
-                    (
-                        Some(sha256_hex(&blob)),
-                        Some(blob.len() as u64),
-                        ui.routes.clone(),
-                    )
+                    let digest = sha256_hex(&blob);
+                    let len = blob.len() as u64;
+                    ui_blobs.entry(digest.clone()).or_insert(blob);
+                    (Some(digest), Some(len), ui.routes.clone())
                 } else {
                     (None, None, Vec::new())
                 };
@@ -108,10 +129,11 @@ impl ModuleLoader {
                         None => {
                             let bytes = read_confined_file(&code_dir, &tui_path)?;
                             let info = (sha256_hex(&bytes), bytes.len() as u64);
-                            tui_cache.insert(tui_path, info.clone());
+                            tui_cache.insert(tui_path.clone(), info.clone());
                             info
                         }
                     };
+                    blob_paths.entry(digest.clone()).or_insert(tui_path);
                     (
                         Some(digest),
                         Some(len),
@@ -145,52 +167,40 @@ impl ModuleLoader {
                 });
             }
         }
-        Ok(ClientBundleManifest { modules })
+        let cached = ClientManifestCache {
+            generation,
+            manifest: ClientBundleManifest {
+                generation,
+                modules,
+            },
+            ui_blobs,
+            blob_paths,
+        };
+        if self.generation() == generation {
+            *self
+                .manifest_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(cached.clone());
+        }
+        Ok(cached)
+    }
+
+    pub fn client_manifest(&self) -> Result<ClientBundleManifest, String> {
+        Ok(self.build_client_manifest_cache()?.manifest)
     }
 
     pub fn client_blob(&self, sha256: &str) -> Result<Option<Vec<u8>>, String> {
         if !is_valid_sha256_hex(sha256) {
             return Ok(None);
         }
-        let mut seen = HashSet::new();
-        for (manifest, code_dir, _) in self.collect_client_sources()? {
-            for module in manifest
-                .modules
-                .iter()
-                .filter(|m| m.target == ModuleTarget::Client || m.ui.is_some() || m.tui.is_some())
-            {
-                if module.target == ModuleTarget::Client
-                    && let Some(wasm) = module.wasm.as_deref()
-                {
-                    let path = code_dir.join(wasm);
-                    if seen.insert(path.clone()) {
-                        let bytes = std::fs::read(&path)
-                            .map_err(|err| format!("{}: {err}", path.display()))?;
-                        if sha256_hex(&bytes) == sha256 {
-                            return Ok(Some(bytes));
-                        }
-                    }
-                }
-                if let Some(ui) = module.ui.as_ref() {
-                    let assets_rel = archive::safe_relative(&ui.normalized_assets())?;
-                    let assets_dir = code_dir.join(&assets_rel);
-                    if seen.insert(assets_dir.clone()) {
-                        let blob = pack_ui_blob(&code_dir, &assets_dir)?;
-                        if sha256_hex(&blob) == sha256 {
-                            return Ok(Some(blob));
-                        }
-                    }
-                }
-                if let Some(tui) = module.tui.as_ref() {
-                    let tui_rel = archive::safe_relative(&tui.normalized_wasm())?;
-                    let tui_path = code_dir.join(&tui_rel);
-                    if seen.insert(tui_path.clone()) {
-                        let bytes = read_confined_file(&code_dir, &tui_path)?;
-                        if sha256_hex(&bytes) == sha256 {
-                            return Ok(Some(bytes));
-                        }
-                    }
-                }
+        let cached = self.build_client_manifest_cache()?;
+        if let Some(bytes) = cached.ui_blobs.get(sha256) {
+            return Ok(Some(bytes.clone()));
+        }
+        if let Some(path) = cached.blob_paths.get(sha256) {
+            let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+            if sha256_hex(&bytes) == sha256 {
+                return Ok(Some(bytes));
             }
         }
         Ok(None)
