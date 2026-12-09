@@ -254,6 +254,7 @@ impl TuiAppHost {
         self.sync_rx = new_client.sync_state();
         self.tui_rx = new_client.tui_modules();
         self.bundles_rx = new_client.bundles_stream();
+        self.modules_updated_rx = new_client.modules_updated();
         self.services = Arc::new(HostServices::new(
             new_client,
             Arc::clone(&self.services.clipboard),
@@ -400,7 +401,12 @@ pub async fn run_connect(
         let deadline = burst.next_deadline();
         let quit = tokio::select! {
             _ = shutdown.wait() => true,
-            Some(wake) = host.next_stream_wake() => {
+            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) =
+                host.modules_updated_rx.recv() => false,
+            Ok(()) = host.tui_rx.changed() => false,
+            Ok(()) = host.conn_rx.changed() => false,
+            Ok(()) = host.bundles_rx.changed() => false,
+            Some(wake) = host.stream_rx.recv() => {
                 host.deliver_stream_wake(wake, area).await;
                 false
             }

@@ -66,6 +66,8 @@ pub struct RouteSlot {
     pub mode: RouteMode,
     pub last_size: Size,
     pub state: SlotState,
+    pub(crate) params_json: Option<String>,
+    pub(crate) needs_remount: bool,
 }
 
 impl RouteSlot {
@@ -112,6 +114,7 @@ pub struct Router {
     pub theme_dirty: bool,
     pub pending_toasts: Vec<(ride_tui_sdk::types::LogLevel, String)>,
     pub pending_host_actions: Vec<ride_tui_sdk::types::HostAction>,
+    pub(crate) deferred_upgrades: HashMap<RouteId, RegisteredRoute>,
 }
 
 impl Router {
@@ -174,9 +177,12 @@ impl Router {
         Some(first.clone())
     }
 
-    /// Synchronizes route catalog from `SyncedTuiModule`s and atomically drops
-    /// Keep-Alive / modal instances whose bundle was disabled, removed, or upgraded.
+    /// Synchronizes route catalog from `SyncedTuiModule`s, preserving metadata-only
+    /// updates in-place, deferring swaps for slots actively capturing text input,
+    /// marking existing modals for in-place hot-remount, and evicting removed slots.
     pub fn sync_modules(&mut self, modules: &[SyncedTuiModule]) {
+        use ride_tui_sdk::types::LogLevel;
+
         let mut new_routes = Vec::new();
         let mut new_commands = Vec::new();
         for m in modules {
@@ -202,10 +208,62 @@ impl Router {
         let route_map: HashMap<&RouteId, &RegisteredRoute> =
             new_routes.iter().map(|r| (&r.id, r)).collect();
 
-        self.keep_alive
-            .retain(|id, slot| slot_matches_route(slot, route_map.get(id).copied()));
-        self.modal_stack
-            .retain(|slot| slot_matches_route(slot, route_map.get(&slot.route.id).copied()));
+        let mut deferred_notified = Vec::new();
+        let mut next_deferred = HashMap::new();
+        let mut next_keep_alive = HashMap::with_capacity(self.keep_alive.len());
+        for (id, mut slot) in self.keep_alive.drain() {
+            if let Some(&next) = route_map.get(&id) {
+                if slot_matches_route(&slot, Some(next)) {
+                    slot.route = next.clone();
+                    next_keep_alive.insert(id, slot);
+                } else if slot.is_capturing_text() {
+                    if !self.deferred_upgrades.contains_key(&id) {
+                        deferred_notified.push(next.id.bundle.clone());
+                    }
+                    next_deferred.insert(id.clone(), next.clone());
+                    next_keep_alive.insert(id, slot);
+                }
+            }
+        }
+        self.keep_alive = next_keep_alive;
+
+        let mut next_modals = Vec::with_capacity(self.modal_stack.len());
+        let mut dropped_modal_bundles = Vec::new();
+        for mut slot in self.modal_stack.drain(..) {
+            if let Some(&next) = route_map.get(&slot.route.id) {
+                if slot_matches_route(&slot, Some(next)) {
+                    slot.route = next.clone();
+                    next_modals.push(slot);
+                } else if slot.is_capturing_text() {
+                    if !self.deferred_upgrades.contains_key(&slot.route.id) {
+                        deferred_notified.push(next.id.bundle.clone());
+                    }
+                    next_deferred.insert(slot.route.id.clone(), next.clone());
+                    next_modals.push(slot);
+                } else {
+                    slot.route = next.clone();
+                    slot.needs_remount = true;
+                    next_modals.push(slot);
+                }
+            } else {
+                dropped_modal_bundles.push(slot.route.id.bundle);
+            }
+        }
+        self.modal_stack = next_modals;
+        self.deferred_upgrades = next_deferred;
+
+        for bundle in deferred_notified {
+            self.pending_toasts.push((
+                LogLevel::Info,
+                format!("「{bundle}」新版本已就绪，Esc 或提交输入后自动更新"),
+            ));
+        }
+        for bundle in dropped_modal_bundles {
+            self.pending_toasts.push((
+                LogLevel::Warn,
+                format!("弹窗所属模块「{bundle}」已停用，已关闭弹窗"),
+            ));
+        }
 
         self.routes = new_routes;
         self.commands = new_commands;
@@ -214,8 +272,13 @@ impl Router {
             && (self.find_route(&split.left).is_none() || self.find_route(&split.right).is_none())
         {
             self.split = None;
+            self.pending_toasts.push((
+                LogLevel::Warn,
+                "分屏中的模块已停用，已退回单页视图".to_string(),
+            ));
         }
 
+        let prev_active = self.active_page.clone();
         let active_valid = self.active_page.as_ref().is_some_and(|id| {
             self.routes
                 .iter()
@@ -232,9 +295,54 @@ impl Router {
                         .find(|r| r.presentation == ModuleTuiPresentation::Page)
                 })
                 .map(|r| r.id.clone());
+            if let Some(prev) = prev_active
+                && self.active_page.is_some()
+            {
+                self.pending_toasts.push((
+                    LogLevel::Warn,
+                    format!("「{}」视图已停用，已切换至默认页面", prev.bundle),
+                ));
+            }
         }
         self.history
             .retain(|id| self.routes.iter().any(|r| &r.id == id));
+    }
+
+    pub fn flush_deferred_upgrades(&mut self) {
+        if self.deferred_upgrades.is_empty() {
+            return;
+        }
+        let ready_ids: Vec<RouteId> = self
+            .deferred_upgrades
+            .keys()
+            .filter(|id| {
+                let ka_capturing = self
+                    .keep_alive
+                    .get(*id)
+                    .is_some_and(RouteSlot::is_capturing_text);
+                let modal_capturing = self
+                    .modal_stack
+                    .iter()
+                    .any(|s| &s.route.id == *id && s.is_capturing_text());
+                !ka_capturing && !modal_capturing
+            })
+            .cloned()
+            .collect();
+        for id in ready_ids {
+            if let Some(next_route) = self.deferred_upgrades.remove(&id) {
+                self.keep_alive.remove(&id);
+                for slot in &mut self.modal_stack {
+                    if slot.route.id == id {
+                        slot.route = next_route.clone();
+                        slot.needs_remount = true;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn has_deferred_upgrades(&self) -> bool {
+        !self.deferred_upgrades.is_empty()
     }
 
     pub fn focused_route_id(&self) -> Option<&RouteId> {

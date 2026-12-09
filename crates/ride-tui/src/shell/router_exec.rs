@@ -39,6 +39,8 @@ impl Router {
                         mode,
                         last_size: size,
                         state: SlotState::Faulted { message: err },
+                        params_json,
+                        needs_remount: false,
                     },
                     Vec::new(),
                 );
@@ -56,6 +58,8 @@ impl Router {
                 capturing_text_input: false,
                 dirty: true,
             },
+            params_json: params_json.clone(),
+            needs_remount: false,
         };
         let mount_ev = TuiEvent::Mount {
             route_path: route.id.path,
@@ -379,11 +383,14 @@ impl Router {
         services: &Arc<HostServices>,
         rects: ShellRects,
     ) {
+        self.flush_deferred_upgrades();
         let content_size = Size {
             width: rects.content.width.max(1),
             height: rects.content.height.max(1),
         };
         let mut cmds = Vec::new();
+        self.remount_flagged_modals(engine, services, rects, &mut cmds)
+            .await;
         if std::mem::take(&mut self.theme_dirty) {
             let theme = self.theme;
             for slot in self
@@ -395,6 +402,58 @@ impl Router {
                 cmds.extend(slot_cmds);
             }
         }
+        self.render_visible_slots(engine, services, rects, &mut cmds)
+            .await;
+        if !self.deferred_upgrades.is_empty() {
+            let before = self.deferred_upgrades.len();
+            self.flush_deferred_upgrades();
+            if self.deferred_upgrades.len() < before {
+                self.remount_flagged_modals(engine, services, rects, &mut cmds)
+                    .await;
+                self.render_visible_slots(engine, services, rects, &mut cmds)
+                    .await;
+            }
+        }
+        self.apply_commands(engine, services, cmds, content_size, 0)
+            .await;
+    }
+
+    async fn remount_flagged_modals(
+        &mut self,
+        engine: &WasmTuiEngine,
+        services: &Arc<HostServices>,
+        rects: ShellRects,
+        cmds: &mut Vec<RouterCommand>,
+    ) {
+        for slot in &mut self.modal_stack {
+            if slot.needs_remount {
+                let modal_size = Size {
+                    width: rects.modal_inner.width.max(1),
+                    height: rects.modal_inner.height.max(1),
+                };
+                let (fresh, mount_cmds) = Self::mount_slot(
+                    engine,
+                    services,
+                    slot.route.clone(),
+                    RouteMode::Modal,
+                    modal_size,
+                    slot.params_json.clone(),
+                    self.theme,
+                )
+                .await;
+                *slot = fresh;
+                cmds.extend(mount_cmds);
+            }
+        }
+    }
+
+    async fn render_visible_slots(
+        &mut self,
+        engine: &WasmTuiEngine,
+        services: &Arc<HostServices>,
+        rects: ShellRects,
+        cmds: &mut Vec<RouterCommand>,
+    ) {
         if let Some(split) = self.split.clone() {
             let (left_r, _, right_r) = ShellRects::split_panes(rects.content, split.left_pct);
             cmds.extend(
@@ -433,8 +492,6 @@ impl Router {
         if let Some(top) = self.modal_stack.last_mut() {
             cmds.extend(render_slot_for_rect(top, rects.modal_inner).await);
         }
-        self.apply_commands(engine, services, cmds, content_size, 0)
-            .await;
     }
 
     async fn ensure_and_render_keep_alive(

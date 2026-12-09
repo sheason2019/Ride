@@ -14,10 +14,12 @@ use std::time::Instant;
 
 use futures::stream::{FuturesUnordered, StreamExt};
 use ratatui::layout::Rect;
-use ride_client::{BundleSyncState, Client, ConnectionState, SyncedTuiModule};
+use ride_client::{
+    BundleModulesUpdated, BundleSyncState, Client, ConnectionState, SyncReason, SyncedTuiModule,
+};
 use ride_kernel::bundle::BundleView;
-use ride_tui_sdk::types::{HostAction, Size, TuiEvent};
-use tokio::sync::{mpsc, watch};
+use ride_tui_sdk::types::{HostAction, LogLevel, Size, TuiEvent};
+use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::platform::ClipboardProvider;
 use crate::runtime::{HostServices, SandboxLimits, StreamWake, WasmTuiEngine};
@@ -44,11 +46,12 @@ pub struct TuiAppHost {
     pub(crate) active_is_local: bool,
     pub(crate) paths: ride_kernel::RidePaths,
     pub(crate) stream_tx: mpsc::UnboundedSender<StreamWake>,
-    stream_rx: mpsc::UnboundedReceiver<StreamWake>,
+    pub(crate) stream_rx: mpsc::UnboundedReceiver<StreamWake>,
     pub(crate) conn_rx: watch::Receiver<ConnectionState>,
     pub(crate) sync_rx: watch::Receiver<BundleSyncState>,
     pub(crate) tui_rx: watch::Receiver<Vec<SyncedTuiModule>>,
     pub(crate) bundles_rx: watch::Receiver<Option<Vec<BundleView>>>,
+    pub(crate) modules_updated_rx: broadcast::Receiver<BundleModulesUpdated>,
     pub(crate) jobs: FuturesUnordered<DaemonJob>,
 }
 
@@ -70,6 +73,7 @@ impl TuiAppHost {
         let sync_rx = client.sync_state();
         let tui_rx = client.tui_modules();
         let bundles_rx = client.bundles_stream();
+        let modules_updated_rx = client.modules_updated();
 
         let active_is_local = ride_kernel::is_loopback(client.url());
         let paths = client.paths().clone();
@@ -99,6 +103,7 @@ impl TuiAppHost {
             sync_rx,
             tui_rx,
             bundles_rx,
+            modules_updated_rx,
             jobs: FuturesUnordered::new(),
         };
         host.daemon_screen.set_paths(
@@ -131,6 +136,10 @@ impl TuiAppHost {
     pub fn sync_tui_modules(&mut self, modules: Vec<SyncedTuiModule>) {
         self.services.set_tui_modules(modules.clone());
         self.router.sync_modules(&modules);
+        if self.palette.is_open() {
+            self.palette
+                .refresh_entries(self.router.build_palette_entries());
+        }
         self.refresh_daemon_status();
     }
 
@@ -179,6 +188,53 @@ impl TuiAppHost {
         {
             self.daemon_screen.set_bundles(list);
         }
+        loop {
+            match self.modules_updated_rx.try_recv() {
+                Ok(update) => self.handle_modules_updated_toast(&update),
+                Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            }
+        }
+    }
+
+    fn handle_modules_updated_toast(&mut self, update: &BundleModulesUpdated) {
+        if update.reason != SyncReason::HotReload {
+            return;
+        }
+        if let Some(warn) = update.warning.as_deref() {
+            self.toast.push(
+                LogLevel::Warn,
+                format!("热更新部分异常：{warn}"),
+                Instant::now(),
+            );
+            return;
+        }
+        for bundle in &update.changed_bundles {
+            let version = update
+                .tui_modules
+                .iter()
+                .find(|m| &m.bundle == bundle)
+                .map(|m| m.version.as_str())
+                .or_else(|| {
+                    update
+                        .ui_modules
+                        .iter()
+                        .find(|m| &m.bundle == bundle)
+                        .map(|m| m.version.as_str())
+                })
+                .or_else(|| {
+                    update
+                        .client_modules
+                        .iter()
+                        .find(|m| &m.bundle == bundle)
+                        .map(|m| m.version.as_str())
+                });
+            let msg = match version {
+                Some(ver) => format!("已热更新 {bundle} v{ver}"),
+                None => format!("已停用/卸载 {bundle}"),
+            };
+            self.toast.push(LogLevel::Info, msg, Instant::now());
+        }
     }
 
     pub fn shell_rects(&self, area: Rect) -> ShellRects {
@@ -204,10 +260,10 @@ impl TuiAppHost {
             self.router
                 .prepare_frame(&self.engine, &self.services, rects)
                 .await;
-            for (level, msg) in self.router.pending_toasts.drain(..) {
-                self.toast.push(level, msg, Instant::now());
-            }
             let _ = self.drain_host_actions();
+        }
+        for (level, msg) in self.router.pending_toasts.drain(..) {
+            self.toast.push(level, msg, Instant::now());
         }
     }
 
@@ -298,6 +354,7 @@ impl TuiAppHost {
             }
             HostInput::Key(key) => self.handle_key(key, rects, content_size).await,
         };
+        self.router.flush_deferred_upgrades();
         self.drain_host_actions() || quit
     }
 

@@ -64,6 +64,16 @@ impl CommandPalette {
         self.selected = 0;
     }
 
+    pub fn refresh_entries(&mut self, entries: Vec<PaletteEntry>) {
+        self.entries = entries;
+        let count = self.filtered().len();
+        if count == 0 {
+            self.selected = 0;
+        } else if self.selected >= count {
+            self.selected = count - 1;
+        }
+    }
+
     pub fn paste(&mut self, text: &str) {
         if !self.open {
             return;
