@@ -39,19 +39,18 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+            targets: x86_64-unknown-linux-gnu
+            pairs: "x86_64-unknown-linux-gnu:linux-x86_64"
             suffix: linux-x86_64
             ext: ""
           - os: macos-latest
-            target: aarch64-apple-darwin
-            suffix: macos-arm64
-            ext: ""
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            suffix: macos-x86_64
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+            pairs: "aarch64-apple-darwin:macos-arm64 x86_64-apple-darwin:macos-x86_64"
+            suffix: macos
             ext: ""
           - os: windows-latest
-            target: x86_64-pc-windows-msvc
+            targets: x86_64-pc-windows-msvc
+            pairs: "x86_64-pc-windows-msvc:windows-x86_64"
             suffix: windows-x86_64
             ext: ".exe"
     runs-on: ${{ matrix.os }}
@@ -62,45 +61,39 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: cli-${{ matrix.target }}
+          key: cli-${{ matrix.suffix }}
 
-      - name: Build lightweight ride CLI
+      - name: Build, verify, and archive ride CLI
+        shell: bash
         env:
           RIDE_BUILD_TIME: ${{ needs.meta.outputs.build_time }}
           RIDE_GIT_SHA: ${{ needs.meta.outputs.git_sha }}
-        run: cargo build --release --target ${{ matrix.target }} -p ride-cli
-
-      - name: Smoke check embedded build metadata
-        shell: bash
-        run: |
-          bin="./target/${{ matrix.target }}/release/ride${{ matrix.ext }}"
-          if [ "${{ matrix.target }}" = "x86_64-apple-darwin" ] && [ "$(uname -m)" = "arm64" ]; then
-            file "$bin"
-          else
-            "$bin" --version
-          fi
-
-      - name: Archive CLI binary (Unix)
-        if: runner.os != 'Windows'
-        env:
           RELEASE_TAG: ${{ needs.meta.outputs.tag }}
-          COPYFILE_DISABLE: "1"
         run: |
+          set -euo pipefail
           mkdir -p dist
-          tar -C "target/${{ matrix.target }}/release" -czf "dist/ride-${RELEASE_TAG}-${{ matrix.suffix }}.tar.gz" "ride${{ matrix.ext }}"
-
-      - name: Archive CLI binary (Windows)
-        if: runner.os == 'Windows'
-        env:
-          RELEASE_TAG: ${{ needs.meta.outputs.tag }}
-        run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path "target/${{ matrix.target }}/release/ride${{ matrix.ext }}" -DestinationPath "dist/ride-$($env:RELEASE_TAG)-${{ matrix.suffix }}.zip" -Force
+          for pair in ${{ matrix.pairs }}; do
+            target="${pair%%:*}"
+            arch_suffix="${pair##*:}"
+            cargo build --release --target "$target" -p ride-cli
+            bin="./target/${target}/release/ride${{ matrix.ext }}"
+            if [ "$target" = "x86_64-apple-darwin" ] && [ "$(uname -m)" = "arm64" ]; then
+              file "$bin"
+            else
+              "$bin" --version
+            fi
+            if [ "${{ runner.os }}" = "Windows" ]; then
+              pwsh -NoLogo -NoProfile -Command "Compress-Archive -Path 'target/${target}/release/ride.exe' -DestinationPath 'dist/ride-${RELEASE_TAG}-${arch_suffix}.zip' -Force"
+            else
+              COPYFILE_DISABLE=1 tar -C "target/${target}/release" -czf "dist/ride-${RELEASE_TAG}-${arch_suffix}.tar.gz" "ride"
+            fi
+          done
+          ls -lh dist/
 
       - name: Upload CLI artifact
         uses: actions/upload-artifact@v4
@@ -115,16 +108,13 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+            targets: x86_64-unknown-linux-gnu
             suffix: linux-x86_64
           - os: macos-latest
-            target: aarch64-apple-darwin
-            suffix: macos-arm64
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            suffix: macos-x86_64
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+            suffix: macos
           - os: windows-latest
-            target: x86_64-pc-windows-msvc
+            targets: x86_64-pc-windows-msvc
             suffix: windows-x86_64
     runs-on: ${{ matrix.os }}
     steps:
@@ -157,12 +147,12 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: tauri-desktop-${{ matrix.target }}
+          key: tauri-desktop-${{ matrix.suffix }}
 
       - name: Install frontend dependencies & verify UI
         run: |
@@ -178,22 +168,35 @@ jobs:
           RIDE_GIT_SHA: ${{ needs.meta.outputs.git_sha }}
           NO_STRIP: "true"
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target ${{ matrix.target }} --bundles deb,appimage
+        run: node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target x86_64-unknown-linux-gnu --bundles deb,appimage
 
-      - name: Build Tauri desktop bundle (macOS / Windows)
-        if: runner.os != 'Linux'
+      - name: Build Tauri desktop bundles (macOS arm64 + x64)
+        if: runner.os == 'macOS'
         working-directory: crates/ride-tauri
         env:
           RIDE_BUILD_TIME: ${{ needs.meta.outputs.build_time }}
           RIDE_GIT_SHA: ${{ needs.meta.outputs.git_sha }}
-        run: node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target aarch64-apple-darwin
+          node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target x86_64-apple-darwin
+
+      - name: Build Tauri desktop bundle (Windows)
+        if: runner.os == 'Windows'
+        working-directory: crates/ride-tauri
+        env:
+          RIDE_BUILD_TIME: ${{ needs.meta.outputs.build_time }}
+          RIDE_GIT_SHA: ${{ needs.meta.outputs.git_sha }}
+        run: node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target x86_64-pc-windows-msvc
 
       - name: Collect desktop installers
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist
-          find "target/${{ matrix.target }}/release/bundle" -type f \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.msi' -o -name '*.exe' \) -exec cp {} dist/ \;
+          for target in $(printf '%s' "${{ matrix.targets }}" | tr ',' ' '); do
+            find "target/${target}/release/bundle" -type f \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.msi' -o -name '*.exe' \) -exec cp {} dist/ \;
+          done
           test -n "$(ls -A dist)"
           ls -lh dist/
 
@@ -227,7 +230,7 @@ jobs:
             sdkmanager_bin=$(find "${sdk_root}/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)
           fi
           yes | "$sdkmanager_bin" --licenses >/dev/null || true
-          "$sdkmanager_bin" "ndk;27.3.13750724" "platforms;android-35" "build-tools;35.0.0"
+          "$sdkmanager_bin" "ndk;27.3.13750724" "platforms;android-36" "build-tools;35.0.0"
 
       - name: Setup pnpm and Node.js
         uses: pnpm/action-setup@v4
@@ -256,6 +259,7 @@ jobs:
       - name: Build Android APK
         working-directory: crates/ride-tauri
         env:
+          ANDROID_COMPILE_SDK: "36"
           NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
           RIDE_BUILD_TIME: ${{ needs.meta.outputs.build_time }}
@@ -327,7 +331,7 @@ jobs:
           path: dist/*
 
   tauri-ios:
-    needs: meta
+    needs: [meta, tauri-desktop]
     runs-on: macos-latest
     steps:
       - name: Checkout repository

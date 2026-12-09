@@ -15,7 +15,7 @@ val tauriProperties = Properties().apply {
 }
 
 android {
-    compileSdk = System.getenv("ANDROID_COMPILE_SDK")?.toIntOrNull() ?: 35
+    compileSdk = System.getenv("ANDROID_COMPILE_SDK")?.toIntOrNull() ?: 36
     namespace = "com.ride.app"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
