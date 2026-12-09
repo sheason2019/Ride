@@ -30,69 +30,6 @@ jobs:
           echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
           echo "git_sha=${GITHUB_SHA:0:8}" >> "$GITHUB_OUTPUT"
 
-  ride-std:
-    needs: meta
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install Rust toolchain (wasm32-wasip2)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-wasip2
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Install UI dependencies
-        run: pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
-
-      - name: Build ride-std wasm modules
-        run: |
-          cargo build --release --target wasm32-wasip2 \
-            -p ride-std-agent \
-            -p ride-std-instructions \
-            -p ride-std-provider \
-            -p ride-std-workspace \
-            -p ride-std-client \
-            -p ride-std-dispatch \
-            -p ride-std-persist \
-            -p ride-std-subagents \
-            -p ride-std-persona \
-            -p ride-std-sources \
-            -p ride-std-time \
-            -p ride-std-chat-tui \
-            -p ride-std-workspace-tui \
-            -p ride-std-models-tui \
-            -p ride-std-persona-tui
-
-      - name: Package deterministic OCI bundle layout
-        env:
-          RELEASE_TAG: ${{ needs.meta.outputs.tag }}
-          RIDE_BUILD_TIME: ${{ needs.meta.outputs.build_time }}
-          RIDE_GIT_SHA: ${{ needs.meta.outputs.git_sha }}
-          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
-        run: |
-          node scripts/package-ride-std.mjs \
-            --format oci \
-            --oci-tar \
-            --tag "$RELEASE_TAG" \
-            --git-sha "$RIDE_GIT_SHA" \
-            --built-at "$RIDE_BUILD_TIME" \
-            --repo-url "$REPO_URL"
-
-      - name: Upload ride-std artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ride-std
-          path: dist/*.oci.tar
-
   cli:
     needs: meta
     strategy:
@@ -312,7 +249,7 @@ jobs:
           cargo check -p ride-tauri --target aarch64-apple-ios
 
   publish:
-    needs: [meta, ride-std, cli, tauri-desktop, tauri-android, tauri-ios]
+    needs: [meta, cli, tauri-desktop, tauri-android, tauri-ios]
     runs-on: ubuntu-latest
     steps:
       - name: Download release artifacts
