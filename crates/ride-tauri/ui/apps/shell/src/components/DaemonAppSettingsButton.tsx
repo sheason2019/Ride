@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Languages, Monitor, Settings } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { ThemePreference } from '@ride/tokens';
-import { Popover, PopoverContent, PopoverTrigger, Tooltip, TooltipContent, TooltipTrigger } from '@ride/ui';
+import { Popover, PopoverContent, PopoverTrigger, SafeArea, Tooltip, TooltipContent, TooltipTrigger } from '@ride/ui';
 import type { LocalePreference } from '../i18n';
 import { useBackHandler } from '../state/backStack';
 import { PreferenceRadioGroup, getLocaleOptions, getThemeOptions } from './PreferenceMenus';
@@ -34,18 +34,20 @@ export function DaemonAppSettingsButton({
       type="button"
       aria-label={t('appSettings')}
       data-testid="daemon-settings-btn"
-      style={{
-        right: 'calc(20px + var(--inset-right, 0px))',
-        bottom: 'calc(20px + var(--inset-bottom, 0px))',
-        transform: 'translateY(var(--keyboard-height, 0px))',
-      }}
-      className="glass-pane-card ride-pressable fixed z-30 flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground cursor-pointer outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+      className="glass-pane-card ride-pressable pointer-events-auto flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground cursor-pointer outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
     >
       <Settings size={16} strokeWidth={1.75} />
     </button>
   );
 
   return (
+    <SafeArea
+      top={false}
+      left={false}
+      minimum={{ right: 16, bottom: 16 }}
+      className="pointer-events-none fixed right-0 bottom-0 z-30"
+      style={{ transform: 'translateY(var(--keyboard-height, 0px))' }}
+    >
     <Popover open={open} onOpenChange={setOpen}>
       <Tooltip>
         <TooltipTrigger render={<PopoverTrigger render={triggerBtn} />} />
@@ -78,5 +80,6 @@ export function DaemonAppSettingsButton({
         />
       </PopoverContent>
     </Popover>
+    </SafeArea>
   );
 }

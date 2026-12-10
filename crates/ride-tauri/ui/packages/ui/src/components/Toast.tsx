@@ -103,17 +103,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       <div
         aria-live="polite"
         data-slot="toast-viewport"
-        className="pointer-events-none fixed inset-x-0 top-[max(3rem,calc(var(--inset-top,0px)+0.75rem))] z-70 flex flex-col items-center gap-2 px-4"
-        style={{
-          paddingLeft: 'calc(1rem + var(--inset-left, 0px))',
-          paddingRight: 'calc(1rem + var(--inset-right, 0px))',
-        }}
+        className="ride-toast-viewport pointer-events-none fixed inset-x-0 z-70 flex flex-col items-center gap-2 px-4"
       >
-        <AnimatePresence mode="popLayout">
-          {toasts.map((item) => (
-            <Snackbar key={item.id} item={item} onDismiss={() => dismiss(item.id)} />
-          ))}
-        </AnimatePresence>
+        <div className="contents ride-consume-top ride-consume-left ride-consume-right">
+          <AnimatePresence mode="popLayout">
+            {toasts.map((item) => (
+              <Snackbar key={item.id} item={item} onDismiss={() => dismiss(item.id)} />
+            ))}
+          </AnimatePresence>
+        </div>
       </div>
     </ToastContext.Provider>
   );

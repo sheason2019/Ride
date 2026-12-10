@@ -8,7 +8,22 @@ import type {
   RideThemeSnapshot,
   SandboxShortcutEvent,
   SlotEntry,
+  SystemInsets,
 } from './types';
+
+import {
+  applyRemainingInsets,
+  normalizeSystemInsets,
+  sameSystemInsets,
+} from './insets';
+
+export {
+  applyRemainingInsets,
+  computeRemainingInsets,
+  normalizeSystemInsets,
+  sameSystemInsets,
+  ZERO_SYSTEM_INSETS,
+} from './insets';
 
 export interface SandboxInitPayload {
   type: 'ride:init';
@@ -24,6 +39,8 @@ export interface SandboxInitPayload {
   locale: string;
   nativeVibrancy?: boolean;
   subPath: string;
+  /** First-frame remaining insets for the guest box; later updates use ride:insets. */
+  insets?: SystemInsets;
 }
 
 export interface SandboxRpcRequest {
@@ -375,6 +392,7 @@ export interface SandboxChannelHandle {
   pushLocale: (locale: string) => void;
   pushSubPath: (subPath: string) => void;
   pushTopic: (topic: string, value: unknown) => void;
+  pushInsets: (insets: SystemInsets) => void;
   dispose: () => void;
 }
 
@@ -416,6 +434,7 @@ export function attachSandboxChannel(opts: {
   locale: string;
   nativeVibrancy?: boolean;
   subPath?: string;
+  insets?: SystemInsets;
   topicBroker?: TopicBroker;
   onStreamSubscribe?: (
     req: {
@@ -610,6 +629,7 @@ export function attachSandboxChannel(opts: {
     locale: opts.locale,
     nativeVibrancy: opts.nativeVibrancy ?? opts.context.nativeVibrancy,
     subPath: opts.subPath ?? '/',
+    insets: opts.insets ? normalizeSystemInsets(opts.insets) : undefined,
   };
 
   opts.iframe.contentWindow?.postMessage(initPayload, '*', [channel.port2]);
@@ -629,6 +649,9 @@ export function attachSandboxChannel(opts: {
     },
     pushTopic(topic, value) {
       channel.port1.postMessage({ type: 'ride:topic', topic, value });
+    },
+    pushInsets(insets) {
+      channel.port1.postMessage({ type: 'ride:insets', insets: normalizeSystemInsets(insets) });
     },
     dispose() {
       for (const unsub of topicUnsubs.values()) {
@@ -687,6 +710,7 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
       let currentContext = data.context;
       let currentLocale = data.locale;
       let subPath = data.subPath || '/';
+      let currentInsets = normalizeSystemInsets(data.insets);
       const declared = new Set(data.capabilities);
       const caller: CapabilityCaller = {
         bundle: data.bundle,
@@ -701,8 +725,12 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
       const contextListeners = new Set<(ctx: RideModuleContext) => void>();
       const topicListeners = new Map<string, Set<(value: unknown) => void>>();
       const streamListeners = new Map<string, (ev: ModuleStreamEvent) => void>();
+      const insetListeners = new Set<(insets: SystemInsets) => void>();
 
       applyThemeTokenSnapshot(currentTheme);
+      // The theme snapshot carries inset variable expressions; the pushed
+      // remaining values must win over them from the first frame on.
+      applyRemainingInsets(currentInsets);
 
       const onKeyDown = (e: KeyboardEvent) => {
         if (e.defaultPrevented) return;
@@ -737,6 +765,7 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           | { type: 'ride:subpath'; subPath: string }
           | { type: 'ride:topic'; topic: string; value: unknown }
           | { type: 'ride:stream'; streamId: string; event: ModuleStreamEvent }
+          | { type: 'ride:insets'; insets: SystemInsets }
           | { type: 'ride:dispose' }
           | undefined;
         if (!payload) return;
@@ -762,7 +791,15 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           if (payload.type === 'ride:theme') {
             currentTheme = payload.snapshot;
             applyThemeTokenSnapshot(currentTheme);
+            applyRemainingInsets(currentInsets);
             for (const cb of themeListeners) cb(currentTheme);
+          } else if (payload.type === 'ride:insets') {
+            const next = normalizeSystemInsets(payload.insets);
+            if (!sameSystemInsets(next, currentInsets)) {
+              currentInsets = next;
+              applyRemainingInsets(currentInsets);
+              for (const cb of [...insetListeners]) cb({ ...currentInsets });
+            }
           } else if (payload.type === 'ride:context') {
             currentContext = payload.context;
             if (currentContext.locale) {
@@ -900,7 +937,20 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           previewImage: (src, alt) => call<void>('ui:previewImage', { src, alt }),
         },
         layout: {
-          getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+          getSafeAreaInsets: () => ({
+            top: currentInsets.top,
+            right: currentInsets.right,
+            bottom: currentInsets.bottom,
+            left: currentInsets.left,
+          }),
+          getKeyboardHeight: () => currentInsets.ime,
+          subscribeInsets: (cb) => {
+            insetListeners.add(cb);
+            cb({ ...currentInsets });
+            return () => {
+              insetListeners.delete(cb);
+            };
+          },
           getPlatform: () => data.platform,
           getLocale: () => currentLocale,
         },

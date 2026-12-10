@@ -20,6 +20,7 @@ import {
   ListDivider,
   ListItem,
   ProgressRing,
+  SafeArea,
   useToast,
 } from '@ride/ui';
 import type { RideModuleSdk, SlotEntry } from '@ride/sdk';
@@ -255,6 +256,7 @@ export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
   };
 
   return (
+    <SafeArea className="flex min-h-0 flex-1 flex-col">
     <div data-testid="workspace-screen" className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
       <div className="mx-auto flex w-full max-w-[960px] flex-col gap-5">
         <div
@@ -369,5 +371,6 @@ export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
         </Dialog>
       </div>
     </div>
+    </SafeArea>
   );
 }

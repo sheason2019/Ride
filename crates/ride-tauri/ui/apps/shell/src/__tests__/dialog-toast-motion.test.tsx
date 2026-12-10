@@ -285,7 +285,7 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
     const motionEl = popup.querySelector('[data-slot="dialog-motion"]') as HTMLElement;
     const viewport = document.querySelector('[data-slot="dialog-viewport"]') as HTMLElement;
     expect(viewport.className).toContain('items-start');
-    expect(viewport.className).toContain('pt-[14vh]');
+    expect(viewport.className).toContain('ride-dialog-viewport-top');
     expect(motionEl.className).toContain('max-w-xl');
     expect(motionEl.className).toContain('overflow-hidden');
     expect(motionEl.className).toContain('p-0');
@@ -366,7 +366,7 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
     expect(viewport).toBeInTheDocument();
     expect(viewport.className).toContain('fixed');
     expect(viewport.className).toContain('inset-x-0');
-    expect(viewport.className).toContain('top-[max(3rem,calc(var(--inset-top,0px)+0.75rem))]');
+    expect(viewport.className).toContain('ride-toast-viewport');
     expect(viewport.className).toContain('items-center');
     expect(viewport.className).toContain('pointer-events-none');
     expect(viewport.className).not.toContain('bottom-');

@@ -367,7 +367,14 @@ export interface RideModuleSdk {
     previewImage?(src: string, alt?: string): Promise<void>;
   };
   layout: {
+    /** Remaining system-bar/cutout insets for this module's box (already
+     *  reduced by whatever the host chrome consumed), in CSS px. */
     getSafeAreaInsets(): { top: number; right: number; bottom: number; left: number };
+    /** Remaining IME (keyboard) height in CSS px. */
+    getKeyboardHeight(): number;
+    /** Notifies on every remaining-inset change; invokes cb once immediately
+     *  with the current value. Returns the unsubscribe function. */
+    subscribeInsets(cb: (insets: SystemInsets) => void): () => void;
     getPlatform(): PlatformName;
     getLocale(): string;
   };

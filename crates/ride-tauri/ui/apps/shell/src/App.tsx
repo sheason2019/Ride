@@ -29,11 +29,7 @@ import { ImageLightbox, type LightboxImage } from './components/ImageLightbox';
 import { ResponsiveScaffold } from './layout/ResponsiveScaffold';
 import { L2SandboxHost } from './microfrontends/L2SandboxHost';
 import { collectSortedSlotEntries, ModuleSlotHost } from './microfrontends/ModuleSlotHost';
-import {
-  SandboxPoolContext,
-  SandboxPoolManager,
-  withEmbeddedInsets,
-} from './microfrontends/SandboxPoolManager';
+import { SandboxPoolContext, SandboxPoolManager } from './microfrontends/SandboxPoolManager';
 import { SettingsScreen, type SettingsTabId } from './modules/settings/SettingsScreen';
 import { DaemonScreen } from './screens/DaemonScreen';
 import { EmptyWorkspaceScreen } from './screens/EmptyWorkspaceScreen';
@@ -205,7 +201,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const poolManagerRef = useRef<SandboxPoolManager | null>(null);
   if (!poolManagerRef.current) {
     poolManagerRef.current = new SandboxPoolManager(maxPool, {
-      themeSnapshot: withEmbeddedInsets(themeSnapshot),
+      themeSnapshot,
       locale: i18n.language,
       baseContext: moduleContext,
       platform,
@@ -219,7 +215,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
   useEffect(() => {
     poolManager.syncEnvironment({
-      themeSnapshot: withEmbeddedInsets(themeSnapshot),
+      themeSnapshot,
       locale: i18n.language,
       baseContext: moduleContext,
       platform,
@@ -461,6 +457,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           bottom: insetsRef.current.bottom,
           left: insetsRef.current.left,
         }),
+        getKeyboardHeight: () => insetsRef.current.ime,
         platform: detectPlatform(),
         locale: i18n.language,
       }),

@@ -132,6 +132,8 @@ function makeSdk(
     },
     layout: {
       getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+      getKeyboardHeight: () => 0,
+      subscribeInsets: (cb: (i: { top: number; right: number; bottom: number; left: number; ime: number }) => void) => { cb({ top: 0, right: 0, bottom: 0, left: 0, ime: 0 }); return () => {}; },
       getPlatform: () => platform,
       getLocale: () => 'en',
     },

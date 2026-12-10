@@ -19,7 +19,7 @@ const L2_ESM_WRAPPER_HTML_BODY: &str = r#"<!doctype html>
 <html>
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <style>
       html, body {
         margin: 0;
@@ -66,6 +66,34 @@ const L2_ESM_WRAPPER_JS_BODY: &str = r#"function applyTokens(snapshot, nativeVib
   for (const [k, v] of Object.entries(tokens)) {
     root.style.setProperty(k, v);
   }
+}
+
+function normalizeInsets(raw) {
+  const num = (v) => {
+    const n = Number(v ?? 0);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  if (!raw || typeof raw !== 'object') return { top: 0, right: 0, bottom: 0, left: 0, ime: 0 };
+  return { top: num(raw.top), right: num(raw.right), bottom: num(raw.bottom), left: num(raw.left), ime: num(raw.ime) };
+}
+
+function applyInsets(insets) {
+  const root = document.documentElement;
+  if (!root) return;
+  const n = normalizeInsets(insets);
+  root.style.setProperty('--safe-area-top', `${n.top}px`);
+  root.style.setProperty('--safe-area-right', `${n.right}px`);
+  root.style.setProperty('--safe-area-bottom', `${n.bottom}px`);
+  root.style.setProperty('--safe-area-left', `${n.left}px`);
+  root.style.setProperty('--ride-raw-inset-top', `${n.top}px`);
+  root.style.setProperty('--ride-raw-inset-right', `${n.right}px`);
+  root.style.setProperty('--ride-raw-inset-bottom', `${n.bottom}px`);
+  root.style.setProperty('--ride-raw-inset-left', `${n.left}px`);
+  root.style.setProperty('--inset-top', `${n.top}px`);
+  root.style.setProperty('--inset-right', `${n.right}px`);
+  root.style.setProperty('--inset-bottom', `${n.bottom}px`);
+  root.style.setProperty('--inset-left', `${n.left}px`);
+  root.style.setProperty('--keyboard-height', `${n.ime}px`);
 }
 
 function isSafeEntryRelPath(raw) {
@@ -116,9 +144,12 @@ function createGuestSdk(port, data) {
   const contextListeners = new Set();
   const topicListeners = new Map();
   const streamListeners = new Map();
+  const insetListeners = new Set();
   let nextStreamSeq = 1;
+  let currentInsets = normalizeInsets(data.insets);
 
   applyTokens(currentTheme, data.nativeVibrancy ?? currentContext?.nativeVibrancy);
+  applyInsets(currentInsets);
   if (document.documentElement) {
     document.documentElement.lang = currentLocale;
   }
@@ -140,7 +171,15 @@ function createGuestSdk(port, data) {
     if (payload.type === 'ride:theme') {
       currentTheme = payload.snapshot;
       applyTokens(currentTheme, currentContext?.nativeVibrancy);
+      applyInsets(currentInsets);
       for (const cb of themeListeners) cb(currentTheme);
+    } else if (payload.type === 'ride:insets') {
+      const next = normalizeInsets(payload.insets);
+      if (next.top !== currentInsets.top || next.right !== currentInsets.right || next.bottom !== currentInsets.bottom || next.left !== currentInsets.left || next.ime !== currentInsets.ime) {
+        currentInsets = next;
+        applyInsets(currentInsets);
+        for (const cb of [...insetListeners]) cb({ ...currentInsets });
+      }
     } else if (payload.type === 'ride:context') {
       currentContext = payload.context;
       if (currentContext?.locale) {
@@ -287,7 +326,13 @@ function createGuestSdk(port, data) {
       previewImage: (src, alt) => call('ui:previewImage', { src, alt }),
     },
     layout: {
-      getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+      getSafeAreaInsets: () => ({ top: currentInsets.top, right: currentInsets.right, bottom: currentInsets.bottom, left: currentInsets.left }),
+      getKeyboardHeight: () => currentInsets.ime,
+      subscribeInsets: (cb) => {
+        insetListeners.add(cb);
+        cb({ ...currentInsets });
+        return () => insetListeners.delete(cb);
+      },
       getPlatform: () => data.platform,
       getLocale: () => currentLocale,
     },
@@ -911,6 +956,8 @@ mod tests {
         );
         let js_body = String::from_utf8_lossy(js_res.body());
         assert!(js_body.contains("ride:init"));
+        assert!(js_body.contains("ride:insets"));
+        assert!(js_body.contains("subscribeInsets"));
         assert!(js_body.contains("ride:shortcut"));
         assert!(js_body.contains("isAllowedEntryUrl"));
         assert_eq!(

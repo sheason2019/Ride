@@ -182,6 +182,7 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       pushLocale: vi.fn(),
       pushSubPath: vi.fn(),
       pushTopic: vi.fn(),
+      pushInsets: vi.fn(),
       dispose: disposeA,
     };
     slotB1.channel = {
@@ -190,6 +191,7 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       pushLocale: vi.fn(),
       pushSubPath: vi.fn(),
       pushTopic: vi.fn(),
+      pushInsets: vi.fn(),
       dispose: vi.fn(),
     };
     manager.topicBroker.publish('ride-std.active-agent', { agentId: 'agent-42' });

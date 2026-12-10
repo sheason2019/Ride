@@ -8,6 +8,7 @@ import {
   Dialog,
   IconButton,
   ProgressRing,
+  SafeArea,
   Select,
   SelectContent,
   SelectItem,
@@ -316,6 +317,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
   }
 
   return (
+    <SafeArea bottomInset="keyboard">
     <div data-testid="settings-models-tab" className="flex flex-col gap-4 p-1">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
@@ -750,5 +752,6 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
         </div>
       </Dialog>
     </div>
+    </SafeArea>
   );
 }

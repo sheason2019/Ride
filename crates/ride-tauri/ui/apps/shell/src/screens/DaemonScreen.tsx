@@ -24,6 +24,7 @@ import {
   IconButton,
   ProgressRing,
   SPRING_DISCLOSURE,
+  SafeArea,
   TextField,
   Tooltip,
   TooltipContent,
@@ -397,7 +398,7 @@ export function DaemonScreen({
       className="relative z-10 flex h-full w-full flex-col overflow-hidden text-foreground"
     >
       {isMobile ? (
-        <div className="shrink-0" style={{ paddingTop: 'var(--inset-top, 0px)' }} />
+        <SafeArea top right={false} bottom={false} left={false} className="shrink-0" />
       ) : (
         <div
           data-tauri-drag-region
@@ -421,6 +422,9 @@ export function DaemonScreen({
           paddingBottom: 'calc(var(--inset-bottom, 0px) + var(--keyboard-height, 0px))',
         }}
       >
+        {/* Spacer/drag strip consumed top (mobile) and the scroller above
+            consumes left/right/bottom/keyboard; zero all for the subtree. */}
+        <div className="contents ride-consume-top ride-consume-right ride-consume-bottom ride-consume-left ride-consume-keyboard">
         <AnimatePresence mode="wait" initial={false} custom={drillDirection}>
           {subView === 'list' ? (
             <m.section
@@ -844,6 +848,7 @@ export function DaemonScreen({
             </m.section>
           )}
         </AnimatePresence>
+        </div>
       </main>
 
       <DaemonAppSettingsButton

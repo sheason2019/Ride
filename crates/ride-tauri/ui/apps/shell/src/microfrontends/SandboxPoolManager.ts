@@ -50,21 +50,6 @@ export function dispatchWindowShortcut(shortcut: SandboxShortcutEvent): void {
   );
 }
 
-export function withEmbeddedInsets(snapshot: RideThemeSnapshot): RideThemeSnapshot {
-  return {
-    mode: snapshot.mode,
-    nativeVibrancy: snapshot.nativeVibrancy,
-    tokens: {
-      '--inset-top': '0px',
-      '--inset-right': '0px',
-      '--inset-bottom': '0px',
-      '--inset-left': '0px',
-      '--keyboard-height': '0px',
-      ...snapshot.tokens,
-    },
-  };
-}
-
 export class SandboxPoolManager {
   private pool: SandboxLruPool<SandboxSlot>;
   readonly topicBroker = new TopicBroker();
@@ -242,11 +227,12 @@ export class SandboxPoolManager {
     const ctxChanged =
       this.env.baseContext !== next.baseContext || themeChanged || localeChanged;
     this.env = next;
-    const embedded = withEmbeddedInsets(next.themeSnapshot);
     for (const entry of this.pool.values()) {
       const slot = entry.value;
       if (themeChanged) {
-        slot.channel?.pushTheme(embedded);
+        // Insets are not part of the theme snapshot: the guest SDK keeps
+        // its pushed remaining values across theme pushes.
+        slot.channel?.pushTheme(next.themeSnapshot);
       }
       if (localeChanged) {
         slot.channel?.pushLocale(next.locale);

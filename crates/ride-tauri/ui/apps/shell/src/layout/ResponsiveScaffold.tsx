@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   Bot,
   FileText,
@@ -194,6 +194,24 @@ export function ResponsiveScaffold({
               paddingLeft: 'var(--inset-left, 0px)',
             }}
           >
+            {/* The rail padding itself consumes top/bottom/left (top stays
+                unconsumed under the Mac overlay); zero them for the subtree
+                so no nested layer pads the same inset twice. The additive
+                constants keep this on the variable contract, not <SafeArea>,
+                whose max(minimum, inset) cannot express constant + inset. */}
+            <div
+              data-slot="rail-inset-consumer"
+              className="contents"
+              style={
+                {
+                  ...(isMacOverlay && !windowState.fullscreen
+                    ? {}
+                    : { '--inset-top': '0px' }),
+                  '--inset-bottom': '0px',
+                  '--inset-left': '0px',
+                } as CSSProperties
+              }
+            >
             {isMacOverlay && !windowState.fullscreen && <MacTrafficLightSpacer />}
 
             <div
@@ -341,19 +359,19 @@ export function ResponsiveScaffold({
                 </div>
               )}
             </div>
+            </div>
           </aside>
         )}
 
+        {/* Edge-to-edge: <main> itself carries no inset padding, so the
+            glass pane and ambient canvas reach every screen edge. The
+            compact header absorbs the top inset; the content wrapper below
+            carries only the edges the shell chrome has not already taken
+            (non-compact top, right/bottom system insets, and in compact the
+            floating bar's static footprint instead of per-frame keyboard
+            shrinkage — L2 iframes avoid the keyboard via ride:insets). */}
         <main
           className={cn('glass-pane-vellum flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-0')}
-          style={{
-            paddingTop: 'var(--inset-top, 0px)',
-            paddingLeft: isCompact ? 'var(--inset-left, 0px)' : undefined,
-            paddingRight: 'var(--inset-right, 0px)',
-            paddingBottom: isCompact
-              ? 'var(--compact-main-pb, calc(var(--inset-bottom, 0px) + max(4.5rem + 10px, var(--keyboard-height, 0px))))'
-              : 'calc(var(--inset-bottom, 0px) + var(--keyboard-height, 0px))',
-          }}
         >
           {!isCompact && isMacOverlay && !windowState.fullscreen && (
             <MacTrafficLightSpacer testId="main-drag-region" />
@@ -363,8 +381,9 @@ export function ResponsiveScaffold({
             <header
               data-testid="compact-header"
               data-tauri-drag-region={isMacOverlay && !windowState.fullscreen ? '' : undefined}
+              style={{ paddingTop: 'var(--inset-top, 0px)' }}
               className={cn(
-                'glass-pane-cobalt flex h-12 min-w-0 shrink-0 items-center justify-between gap-2 border-x-0 border-t-0 px-3',
+                'glass-pane-cobalt flex min-h-12 min-w-0 shrink-0 items-center justify-between gap-2 border-x-0 border-t-0 px-3',
                 isMacOverlay && !windowState.fullscreen && 'pl-20 select-none',
               )}
             >
@@ -418,7 +437,45 @@ export function ResponsiveScaffold({
             </header>
           )}
 
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</div>
+          {/* Content wrapper: carries the residual edges listed on <main>
+              above and zeroes every consumed variable (plus the keyboard,
+              which compact no longer folds into layout) for the subtree so
+              nested layers never pad the same inset twice. L2 iframes are
+              unaffected by these shell-side variables — they receive the
+              geometric remainder over ride:insets instead. */}
+          <div
+            data-slot="scaffold-main-content"
+            className="flex min-h-0 flex-1 flex-col overflow-hidden"
+            style={
+              {
+                paddingTop: isCompact ? undefined : 'var(--inset-top, 0px)',
+                paddingLeft: isCompact ? 'var(--inset-left, 0px)' : undefined,
+                paddingRight: 'var(--inset-right, 0px)',
+                paddingBottom: isCompact
+                  ? 'calc(var(--nav-bar-footprint) + var(--inset-bottom, 0px))'
+                  : 'var(--inset-bottom, 0px)',
+              } as CSSProperties
+            }
+          >
+            {/* Zeroing lives on the inner contents node: on the padding node
+                itself the 0px would shadow the very variables its padding
+                reads. */}
+            <div
+              data-slot="scaffold-main-content-insets"
+              className="contents"
+              style={
+                {
+                  '--inset-top': '0px',
+                  '--inset-right': '0px',
+                  '--inset-bottom': '0px',
+                  '--keyboard-height': '0px',
+                  ...(isCompact ? { '--inset-left': '0px' } : {}),
+                } as CSSProperties
+              }
+            >
+              {children}
+            </div>
+          </div>
         </main>
 
         {isCompact && (
@@ -429,7 +486,7 @@ export function ResponsiveScaffold({
               style={{
                 marginLeft: 'calc(0.75rem + var(--inset-left, 0px))',
                 marginRight: 'calc(0.75rem + var(--inset-right, 0px))',
-                marginBottom: 'calc(10px + var(--inset-bottom, 0px))',
+                marginBottom: 'calc(var(--nav-bar-gap) + var(--inset-bottom, 0px))',
                 transform: 'translateY(var(--keyboard-height, 0px))',
               }}
               className="glass-pane-elevated absolute inset-x-0 bottom-0 z-30 flex max-w-full min-w-0 shrink-0 items-center gap-1 overflow-x-auto rounded-[24px] px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"

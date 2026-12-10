@@ -35,7 +35,11 @@ for (const [key, val] of Object.entries(rootVars)) {
   if (key in DARK_TOKENS) {
     LIGHT_TOKENS[key] = val;
   } else {
-    STATIC_TOKENS[key] = key.startsWith('--inset-') ? '0px' : val;
+    // Inset layers keep their raw expressions here; the sandbox SDK writes
+    // the pushed remaining values over the snapshot on the guest :root, so
+    // an L2 reads 0 until the first ride:insets push and true remaining
+    // values afterwards.
+    STATIC_TOKENS[key] = val;
   }
 }
 

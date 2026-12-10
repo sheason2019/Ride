@@ -259,10 +259,16 @@ const STATIC_VARS: Array<[string, string]> = [
   ['--safe-area-right', '0px'],
   ['--safe-area-bottom', '0px'],
   ['--safe-area-left', '0px'],
-  ['--inset-top', 'max(env(safe-area-inset-top, 0px), var(--safe-area-top, 0px))'],
-  ['--inset-right', 'max(env(safe-area-inset-right, 0px), var(--safe-area-right, 0px))'],
-  ['--inset-bottom', 'max(env(safe-area-inset-bottom, 0px), var(--safe-area-bottom, 0px))'],
-  ['--inset-left', 'max(env(safe-area-inset-left, 0px), var(--safe-area-left, 0px))'],
+  // Raw layer: read-only true insets. Remaining layer (--inset-*) defaults to
+  // raw and is what <SafeArea> zeroes per consumed edge for its subtree.
+  ['--ride-raw-inset-top', 'max(env(safe-area-inset-top, 0px), var(--safe-area-top, 0px))'],
+  ['--ride-raw-inset-right', 'max(env(safe-area-inset-right, 0px), var(--safe-area-right, 0px))'],
+  ['--ride-raw-inset-bottom', 'max(env(safe-area-inset-bottom, 0px), var(--safe-area-bottom, 0px))'],
+  ['--ride-raw-inset-left', 'max(env(safe-area-inset-left, 0px), var(--safe-area-left, 0px))'],
+  ['--inset-top', 'var(--ride-raw-inset-top)'],
+  ['--inset-right', 'var(--ride-raw-inset-right)'],
+  ['--inset-bottom', 'var(--ride-raw-inset-bottom)'],
+  ['--inset-left', 'var(--ride-raw-inset-left)'],
   ['--keyboard-height', '0px'],
 ];
 

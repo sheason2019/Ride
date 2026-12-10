@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { IconButton } from '@ride/ui';
+import { IconButton, SafeArea } from '@ride/ui';
 import { useBackHandler } from '../state/backStack';
 
 export interface LightboxImage {
@@ -70,13 +70,10 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
         setScale((s) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, Number((s + delta).toFixed(2)))));
       }}
       className="fixed inset-0 z-120 flex flex-col items-center justify-center bg-black/80 p-6 backdrop-blur-md"
-      style={{
-        paddingTop: 'calc(1.5rem + var(--inset-top, 0px))',
-        paddingRight: 'calc(1.5rem + var(--inset-right, 0px))',
-        paddingBottom: 'calc(5rem + var(--inset-bottom, 0px))',
-        paddingLeft: 'calc(1.5rem + var(--inset-left, 0px))',
-      }}
+      style={{ paddingBottom: '5rem' }}
     >
+      {/* Fullscreen media extends under the system bars by design; only the
+          toolbar below avoids the bottom/left/right insets. */}
       <img
         src={image.src}
         alt={image.alt || t('preview')}
@@ -87,8 +84,10 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
 
       <div
         onClick={(e) => e.stopPropagation()}
-        className="glass-pane-elevated fixed bottom-[calc(20px+var(--inset-bottom,0px))] left-1/2 flex max-w-[calc(100vw-2rem-var(--inset-left,0px)-var(--inset-right,0px))] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-full px-2.5 py-1.5 text-foreground [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="fixed bottom-5 left-1/2 max-w-[calc(100vw-2rem-var(--inset-left,0px)-var(--inset-right,0px))] -translate-x-1/2"
       >
+        <SafeArea top={false}>
+          <div className="glass-pane-elevated flex items-center gap-1 overflow-x-auto rounded-full px-2.5 py-1.5 text-foreground [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <IconButton
           label={t('zoomOut')}
           data-testid="lightbox-zoom-out"
@@ -124,6 +123,8 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
         >
           <X size={16} />
         </IconButton>
+          </div>
+        </SafeArea>
       </div>
     </div>
   );

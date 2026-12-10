@@ -367,12 +367,32 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
     expect(navBar.className).toContain('absolute');
     expect(navBar.style.marginLeft).toContain('--inset-left');
     expect(navBar.style.marginRight).toContain('--inset-right');
+    expect(navBar.style.marginBottom).toContain('--nav-bar-gap');
     expect(navBar.style.transform).toContain('--keyboard-height');
 
+    // Edge-to-edge: <main> carries no inset padding of its own; the compact
+    // header absorbs the top inset and the content wrapper carries the
+    // residual edges plus the floating bar's static footprint reserve.
     const mainEl = document.querySelector('main') as HTMLElement;
-    expect(mainEl.style.paddingLeft).toContain('--inset-left');
-    expect(mainEl.style.paddingRight).toContain('--inset-right');
-    expect(mainEl.style.paddingBottom).toContain('--compact-main-pb');
+    expect(mainEl.style.paddingTop).toBe('');
+    expect(mainEl.style.paddingBottom).toBe('');
+    const compactHeader = screen.getByTestId('compact-header');
+    expect(compactHeader.style.paddingTop).toContain('--inset-top');
+    const mainContent = document.querySelector('[data-slot="scaffold-main-content"]') as HTMLElement;
+    expect(mainContent.style.paddingLeft).toContain('--inset-left');
+    expect(mainContent.style.paddingRight).toContain('--inset-right');
+    expect(mainContent.style.paddingBottom).toContain('--nav-bar-footprint');
+    // The wrapper's inner contents node zeroes the consumed edges for its
+    // content subtree (compact consumes all four edges plus the keyboard);
+    // zeroing on the padding node itself would shadow its own padding vars.
+    const mainInsets = document.querySelector(
+      '[data-slot="scaffold-main-content-insets"]',
+    ) as HTMLElement;
+    expect(mainInsets.style.getPropertyValue('--inset-top')).toBe('0px');
+    expect(mainInsets.style.getPropertyValue('--inset-left')).toBe('0px');
+    expect(mainInsets.style.getPropertyValue('--inset-bottom')).toBe('0px');
+    expect(mainInsets.style.getPropertyValue('--keyboard-height')).toBe('0px');
+    expect(mainContent.style.getPropertyValue('--inset-bottom')).toBe('');
 
     const catalogBtn = screen.getByTestId('empty-workspace-install-starter');
     expect(catalogBtn.className).toContain('whitespace-normal');
@@ -387,24 +407,31 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
 
     const sheetEl = document.querySelector('[data-slot="sheet-content"]') as HTMLElement;
     expect(sheetEl.className).toContain('ride-sheet-bottom-bounds');
-    expect(sheetEl.className).toContain('--inset-left');
-    expect(sheetEl.className).toContain('--inset-right');
-    expect(sheetEl.className).toContain('--keyboard-height');
+    // The bounds class (ui.css) carries the inset/keyboard paddings; the
+    // consumed edges are zeroed for the sheet content subtree.
+    expect(sheetEl.className).not.toContain('--keyboard-height');
+    expect(sheetEl.querySelector('.ride-consume-bottom')).not.toBeNull();
+    expect(sheetEl.querySelector('.ride-consume-keyboard')).not.toBeNull();
 
+    // Dialog viewport padding lives in the ride-dialog-viewport class and
+    // the motion surface zeroes every consumed edge for its children.
     const dialogViewport = document.querySelector('[data-slot="dialog-viewport"]') as HTMLElement;
-    expect(dialogViewport.style.paddingTop).toContain('--inset-top');
-    expect(dialogViewport.style.paddingRight).toContain('--inset-right');
-    expect(dialogViewport.style.paddingBottom).toContain('--keyboard-height');
-    expect(dialogViewport.style.paddingLeft).toContain('--inset-left');
+    expect(dialogViewport.className).toContain('ride-dialog-viewport');
+    expect(dialogViewport.style.paddingTop).toBe('');
+    expect(dialogViewport.querySelector('.ride-consume-top')).not.toBeNull();
+    expect(dialogViewport.querySelector('.ride-consume-keyboard')).not.toBeNull();
 
     const toastViewport = document.querySelector('[data-slot="toast-viewport"]') as HTMLElement;
-    expect(toastViewport.style.paddingLeft).toContain('--inset-left');
-    expect(toastViewport.style.paddingRight).toContain('--inset-right');
+    expect(toastViewport.className).toContain('ride-toast-viewport');
+    expect(toastViewport.style.paddingLeft).toBe('');
 
+    // Fullscreen media extends under the system bars; only the toolbar
+    // avoids the insets via <SafeArea>.
     const lightbox = screen.getByTestId('image-lightbox');
-    expect(lightbox.style.paddingTop).toContain('--inset-top');
-    expect(lightbox.style.paddingLeft).toContain('--inset-left');
-    expect(lightbox.style.paddingRight).toContain('--inset-right');
+    expect(lightbox.style.paddingTop).not.toContain('--inset-top');
+    expect(lightbox.style.paddingLeft).not.toContain('--inset-left');
+    const lightboxSafeArea = lightbox.querySelector('[data-slot="safe-area"]') as HTMLElement;
+    expect(lightboxSafeArea.style.paddingBottom).toContain('--inset-bottom');
 
     // Non-compact rail carries --inset-left
     rerender(
@@ -431,5 +458,9 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
     const rail = screen.getByTestId('navigation-rail');
     expect(rail.style.paddingLeft).toContain('--inset-left');
     expect(rail.style.width).toContain('--inset-left');
+    // Rail consumed top/bottom/left; its subtree reads them zeroed.
+    const railConsumer = rail.querySelector('[data-slot="rail-inset-consumer"]') as HTMLElement;
+    expect(railConsumer.style.getPropertyValue('--inset-left')).toBe('0px');
+    expect(railConsumer.style.getPropertyValue('--inset-bottom')).toBe('0px');
   });
 });

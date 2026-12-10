@@ -151,18 +151,9 @@ export function DialogContent({
             key="dialog-viewport"
             data-slot="dialog-viewport"
             className={cn(
-              'pointer-events-none fixed inset-0 z-50 flex justify-center p-4',
-              placement === 'top' ? 'items-start pt-[14vh]' : 'items-center',
+              'ride-dialog-viewport pointer-events-none fixed inset-0 z-50 flex justify-center',
+              placement === 'top' ? 'ride-dialog-viewport-top items-start' : 'items-center',
             )}
-            style={{
-              paddingTop:
-                placement === 'top'
-                  ? 'max(14vh, calc(1rem + var(--inset-top, 0px)))'
-                  : 'calc(1rem + var(--inset-top, 0px))',
-              paddingRight: 'calc(1rem + var(--inset-right, 0px))',
-              paddingBottom: 'calc(1rem + var(--inset-bottom, 0px) + var(--keyboard-height, 0px))',
-              paddingLeft: 'calc(1rem + var(--inset-left, 0px))',
-            }}
           >
             <BaseDialog.Popup
               data-slot="dialog-content"
@@ -193,7 +184,9 @@ export function DialogContent({
                   className,
                 )}
               >
-                {children}
+                <div className="contents ride-consume-top ride-consume-right ride-consume-bottom ride-consume-left ride-consume-keyboard">
+                  {children}
+                </div>
                 {showCloseButton && (
                   <BaseDialog.Close
                     aria-label="Close"

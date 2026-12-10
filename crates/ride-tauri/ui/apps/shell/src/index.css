@@ -148,10 +148,13 @@
 
 @layer base {
   :root {
-    /* Single formula for both keyboard states so per-frame --keyboard-height
-       updates move the compact main area without a branch-switch jump. The
-       4.5rem + 10px term reserves the floating bottom bar's footprint. */
-    --compact-main-pb: calc(var(--inset-bottom, 0px) + max(4.5rem + 10px, var(--keyboard-height, 0px)));
+    /* Floating bottom bar footprint: the single source for the bar height,
+       its 10px bottom gap, and the compact content-area reserve above it
+       (ResponsiveScaffold's content wrapper). Keyboard avoidance no longer
+       folds into this reserve — modules ride the keyboard themselves. */
+    --nav-bar-height: 4.5rem;
+    --nav-bar-gap: 10px;
+    --nav-bar-footprint: calc(var(--nav-bar-height) + var(--nav-bar-gap));
   }
 
   :root[data-keyboard-open="true"] [data-testid="navigation-bar"] {

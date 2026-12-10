@@ -8,6 +8,7 @@ import {
   IconButton,
   PopupMenu,
   ProgressRing,
+  SafeArea,
   TextField,
   useToast,
 } from '@ride/ui';
@@ -474,7 +475,8 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         </div>
       )}
 
-      <div className="px-4 pt-2 pb-1 shrink-0">
+      <SafeArea bottom={false} className="shrink-0">
+      <div className="px-4 pt-2 pb-1">
         <div
           data-testid="chat-header"
           className="glass-pane-vellum mx-auto flex w-full max-w-[760px] flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2"
@@ -569,6 +571,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           </div>
         </div>
       </div>
+      </SafeArea>
 
       {findOpen && (
         <div className="px-4 pt-1 shrink-0">
@@ -709,7 +712,13 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         )}
       </div>
 
-      <div className="relative px-4 pt-1 pb-3 shrink-0">
+      <SafeArea
+        top={false}
+        bottomInset="keyboard"
+        minimum={{ bottom: 12 }}
+        className="relative shrink-0"
+      >
+        <div className="px-4 pt-1">
         {showScrollBottom && (
           <div className="mx-auto flex w-full max-w-[760px] justify-end pb-2">
             <IconButton
@@ -788,8 +797,9 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           }}
           commands={commands}
           uploading={uploading}
-        />
-      </div>
+          />
+        </div>
+      </SafeArea>
     </div>
   );
 }

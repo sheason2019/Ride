@@ -14,12 +14,12 @@ const sheetVariants = cva(
   {
     variants: {
       side: {
-        top: 'inset-x-0 top-0 ride-sheet-top-bounds rounded-b-2xl pt-[calc(1.25rem+var(--inset-top,0px))] pr-[calc(1.25rem+var(--inset-right,0px))] pl-[calc(1.25rem+var(--inset-left,0px))] data-[closed]:slide-out-to-top data-[open]:slide-in-from-top',
+        top: 'inset-x-0 top-0 ride-sheet-top-bounds rounded-b-2xl data-[closed]:slide-out-to-top data-[open]:slide-in-from-top',
         bottom:
-          'inset-x-0 bottom-0 ride-sheet-bottom-bounds rounded-t-2xl pr-[calc(1.25rem+var(--inset-right,0px))] pb-[calc(1.25rem+var(--inset-bottom,0px)+var(--keyboard-height,0px))] pl-[calc(1.25rem+var(--inset-left,0px))] data-[closed]:slide-out-to-bottom data-[open]:slide-in-from-bottom',
-        left: 'inset-y-0 left-0 h-full w-3/4 max-w-xs rounded-r-2xl pt-[calc(1.25rem+var(--inset-top,0px))] pb-[calc(1.25rem+var(--inset-bottom,0px))] pl-[calc(1.25rem+var(--inset-left,0px))] data-[closed]:slide-out-to-left data-[open]:slide-in-from-left',
+          'inset-x-0 bottom-0 ride-sheet-bottom-bounds rounded-t-2xl data-[closed]:slide-out-to-bottom data-[open]:slide-in-from-bottom',
+        left: 'inset-y-0 left-0 h-full w-3/4 max-w-xs ride-sheet-left-bounds rounded-r-2xl data-[closed]:slide-out-to-left data-[open]:slide-in-from-left',
         right:
-          'inset-y-0 right-0 h-full w-3/4 max-w-sm rounded-l-2xl pt-[calc(1.25rem+var(--inset-top,0px))] pr-[calc(1.25rem+var(--inset-right,0px))] pb-[calc(1.25rem+var(--inset-bottom,0px))] data-[closed]:slide-out-to-right data-[open]:slide-in-from-right',
+          'inset-y-0 right-0 h-full w-3/4 max-w-sm ride-sheet-right-bounds rounded-l-2xl data-[closed]:slide-out-to-right data-[open]:slide-in-from-right',
       },
     },
     defaultVariants: {
@@ -43,6 +43,15 @@ export function SheetContent({
         ? 'top-[calc(1rem+var(--inset-top,0px))] right-4'
         : 'top-[calc(1rem+var(--inset-top,0px))] right-[calc(1rem+var(--inset-right,0px))]';
 
+  const consumedClass =
+    side === 'bottom'
+      ? 'contents ride-consume-bottom ride-consume-left ride-consume-right ride-consume-keyboard'
+      : side === 'top'
+        ? 'contents ride-consume-top ride-consume-left ride-consume-right'
+        : side === 'left'
+          ? 'contents ride-consume-left ride-consume-top ride-consume-bottom ride-consume-keyboard'
+          : 'contents ride-consume-right ride-consume-top ride-consume-bottom ride-consume-keyboard';
+
   return (
     <BaseDialog.Portal>
       <BaseDialog.Backdrop className="fixed inset-0 z-50 bg-black/30 backdrop-blur-xs" />
@@ -51,7 +60,7 @@ export function SheetContent({
         className={cn(sheetVariants({ side }), className)}
         {...props}
       >
-        {children}
+        <div className={consumedClass}>{children}</div>
         {showCloseButton && (
           <BaseDialog.Close
             aria-label="Close"

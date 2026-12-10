@@ -41,6 +41,30 @@
 }
 
 @layer components {
+  /* Consumption clearing: a container pads by the remaining --inset-*
+     variables, then a display:contents wrapper carrying these classes
+     zeroes the consumed edges for its subtree so descendants never pad
+     the same system inset twice (the CSS layer <SafeArea> builds on). */
+  .ride-consume-top {
+    --inset-top: 0px;
+  }
+
+  .ride-consume-right {
+    --inset-right: 0px;
+  }
+
+  .ride-consume-bottom {
+    --inset-bottom: 0px;
+  }
+
+  .ride-consume-left {
+    --inset-left: 0px;
+  }
+
+  .ride-consume-keyboard {
+    --keyboard-height: 0px;
+  }
+
   .ride-dialog-surface {
     max-width: min(560px, calc(100vw - 2rem - var(--inset-left, 0px) - var(--inset-right, 0px)));
     max-width: min(560px, calc(100dvw - 2rem - var(--inset-left, 0px) - var(--inset-right, 0px)));
@@ -48,13 +72,50 @@
     max-height: calc(100dvh - 2rem - var(--inset-top, 0px) - var(--inset-bottom, 0px) - var(--keyboard-height, 0px));
   }
 
+  .ride-dialog-viewport {
+    padding-top: calc(1rem + var(--inset-top, 0px));
+    padding-right: calc(1rem + var(--inset-right, 0px));
+    padding-bottom: calc(1rem + var(--inset-bottom, 0px) + var(--keyboard-height, 0px));
+    padding-left: calc(1rem + var(--inset-left, 0px));
+  }
+
+  .ride-dialog-viewport-top {
+    padding-top: max(14vh, calc(1rem + var(--inset-top, 0px)));
+  }
+
   .ride-sheet-top-bounds {
     max-height: calc(100vh - 1rem - var(--inset-bottom, 0px) - var(--keyboard-height, 0px));
     max-height: calc(100dvh - 1rem - var(--inset-bottom, 0px) - var(--keyboard-height, 0px));
+    padding-top: calc(1.25rem + var(--inset-top, 0px));
+    padding-right: calc(1.25rem + var(--inset-right, 0px));
+    padding-left: calc(1.25rem + var(--inset-left, 0px));
   }
 
   .ride-sheet-bottom-bounds {
     max-height: calc(100vh - 1rem - var(--inset-top, 0px));
     max-height: calc(100dvh - 1rem - var(--inset-top, 0px));
+    padding-right: calc(1.25rem + var(--inset-right, 0px));
+    padding-bottom: calc(1.25rem + var(--inset-bottom, 0px) + var(--keyboard-height, 0px));
+    padding-left: calc(1.25rem + var(--inset-left, 0px));
+  }
+
+  /* Side sheets span the full height (background extends to the edges);
+     only the bottom padding folds in the keyboard so content clears it. */
+  .ride-sheet-left-bounds {
+    padding-top: calc(1.25rem + var(--inset-top, 0px));
+    padding-bottom: calc(1.25rem + var(--inset-bottom, 0px) + var(--keyboard-height, 0px));
+    padding-left: calc(1.25rem + var(--inset-left, 0px));
+  }
+
+  .ride-sheet-right-bounds {
+    padding-top: calc(1.25rem + var(--inset-top, 0px));
+    padding-right: calc(1.25rem + var(--inset-right, 0px));
+    padding-bottom: calc(1.25rem + var(--inset-bottom, 0px) + var(--keyboard-height, 0px));
+  }
+
+  .ride-toast-viewport {
+    top: max(3rem, calc(var(--inset-top, 0px) + 0.75rem));
+    padding-right: calc(1rem + var(--inset-right, 0px));
+    padding-left: calc(1rem + var(--inset-left, 0px));
   }
 }

@@ -12,6 +12,7 @@ export {
   rideMotion,
 } from './motion';
 export { RideMotionProvider } from './components/MotionProvider';
+export { SafeArea, type SafeAreaMinimum, type SafeAreaProps } from './components/SafeArea';
 
 export {
   Button,

@@ -460,6 +460,8 @@ export function createHostModuleSdk(opts: {
   pickFiles?: (opts?: { multiple?: boolean; accept?: string[] }) => Promise<PickedFileMeta[]>;
   previewImage?: (src: string, alt?: string) => Promise<void>;
   getSafeAreaInsets?: () => { top: number; right: number; bottom: number; left: number };
+  getKeyboardHeight?: () => number;
+  subscribeInsets?: (cb: (insets: SystemInsets) => void) => () => void;
   platform: PlatformName;
   locale: string;
 }): RideModuleSdk {
@@ -701,6 +703,15 @@ export function createHostModuleSdk(opts: {
     layout: {
       getSafeAreaInsets:
         opts.getSafeAreaInsets ?? (() => ({ top: 0, right: 0, bottom: 0, left: 0 })),
+      getKeyboardHeight: opts.getKeyboardHeight ?? (() => 0),
+      subscribeInsets: (cb) => {
+        if (opts.subscribeInsets) {
+          return opts.subscribeInsets(cb);
+        }
+        const edges = opts.getSafeAreaInsets?.() ?? { top: 0, right: 0, bottom: 0, left: 0 };
+        cb({ ...edges, ime: opts.getKeyboardHeight?.() ?? 0 });
+        return () => {};
+      },
       getPlatform: () => opts.platform,
       getLocale: () => opts.locale,
     },

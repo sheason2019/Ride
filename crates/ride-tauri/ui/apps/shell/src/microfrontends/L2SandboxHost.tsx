@@ -1,25 +1,39 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import {
   attachSandboxChannel,
+  computeRemainingInsets,
   createHostModuleSdk,
   detectPlatform,
   hostApi,
   isTauriEnvironment,
+  normalizeSystemInsets,
   type RideModuleContext,
   type RideModuleSdk,
   type RideThemeSnapshot,
   type SandboxRpcRequest,
   type SandboxShortcutEvent,
   type SyncedUiModule,
+  type SystemInsets,
 } from '@ride/sdk';
 import { cn } from '@ride/ui';
-import {
-  dispatchWindowShortcut,
-  SandboxPoolManager,
-  useSandboxPool,
-  withEmbeddedInsets,
-  type SandboxSlot,
-} from './SandboxPoolManager';
+import { dispatchWindowShortcut, SandboxPoolManager, useSandboxPool, type SandboxSlot } from './SandboxPoolManager';
+
+/** Raw window insets as the shell itself last applied them to :root
+ *  (--safe-area-* / --keyboard-height inline styles). */
+function readShellRawInsets(): SystemInsets {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return normalizeSystemInsets(undefined);
+  }
+  const style = getComputedStyle(document.documentElement);
+  const px = (name: string) => Number.parseFloat(style.getPropertyValue(name)) || 0;
+  return normalizeSystemInsets({
+    top: px('--safe-area-top'),
+    right: px('--safe-area-right'),
+    bottom: px('--safe-area-bottom'),
+    left: px('--safe-area-left'),
+    ime: px('--keyboard-height'),
+  });
+}
 
 export interface L2SandboxHostProps {
   mod: SyncedUiModule | null;
@@ -55,7 +69,7 @@ export function L2SandboxHost({
   const localManagerRef = useRef<SandboxPoolManager | null>(null);
   if (!poolRuntime && !localManagerRef.current) {
     localManagerRef.current = new SandboxPoolManager(maxPool, {
-      themeSnapshot: withEmbeddedInsets(themeSnapshot),
+      themeSnapshot,
       locale: sdk?.layout.getLocale() ?? context.locale ?? 'en',
       baseContext: context,
       platform,
@@ -82,12 +96,116 @@ export function L2SandboxHost({
   const slotSdksRef = useRef(new Map<string, RideModuleSdk>());
   const sdkRef = useRef<RideModuleSdk | undefined>(sdk);
   sdkRef.current = sdk;
-  const themeRef = useRef(withEmbeddedInsets(themeSnapshot));
-  themeRef.current = withEmbeddedInsets(themeSnapshot);
+  const themeRef = useRef(themeSnapshot);
+  themeRef.current = themeSnapshot;
   const contextRef = useRef(context);
   contextRef.current = context;
   const onShortcutRef = useRef(onShortcut ?? poolRuntime?.onShortcut);
   onShortcutRef.current = onShortcut ?? poolRuntime?.onShortcut;
+
+  // Remaining-inset push pipeline: raw shell insets (tracked from the
+  // native ride:insets event) reduced by each iframe's geometry. Deduped
+  // per slot so steady-state resizes and observer ticks stay silent.
+  const rawInsetsRef = useRef<SystemInsets>(readShellRawInsets());
+  const iframeRefs = useRef(new Map<string, HTMLIFrameElement>());
+  const resizeObserverRef = useRef<ResizeObserver | null>(null);
+  const lastPushedInsetsRef = useRef(new Map<string, string>());
+
+  const computeSlotRemaining = (key: string): SystemInsets | null => {
+    const el = iframeRefs.current.get(key);
+    if (!el || typeof window === 'undefined') return null;
+    return computeRemainingInsets(
+      rawInsetsRef.current,
+      el.getBoundingClientRect(),
+      window.innerWidth,
+      window.innerHeight,
+    );
+  };
+
+  const pushSlotInsets = (slot: SandboxSlot): void => {
+    const remaining = computeSlotRemaining(slot.key);
+    if (!remaining || !slot.channel) return;
+    const fingerprint = JSON.stringify(remaining);
+    if (lastPushedInsetsRef.current.get(slot.key) === fingerprint) return;
+    lastPushedInsetsRef.current.set(slot.key, fingerprint);
+    slot.channel.pushInsets(remaining);
+  };
+
+  const pushAllSlotInsets = (): void => {
+    for (const slot of manager.getSlots(scope)) {
+      pushSlotInsets(slot);
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onNativeInsets = (ev: Event) => {
+      rawInsetsRef.current = normalizeSystemInsets(
+        (ev as CustomEvent<Partial<SystemInsets>>).detail,
+      );
+      pushAllSlotInsets();
+    };
+    const onResize = () => pushAllSlotInsets();
+    window.addEventListener('ride:insets', onNativeInsets);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('ride:insets', onNativeInsets);
+      window.removeEventListener('resize', onResize);
+    };
+    // pushAllSlotInsets reads refs + manager/scope only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [manager, scope]);
+
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const key = (entry.target as HTMLElement).dataset.rideSlotKey;
+        if (!key) continue;
+        const slot = manager.getSlots(scope).find((s) => s.key === key);
+        if (slot) pushSlotInsets(slot);
+      }
+    });
+    resizeObserverRef.current = observer;
+    for (const el of iframeRefs.current.values()) {
+      observer.observe(el);
+    }
+    return () => {
+      observer.disconnect();
+      resizeObserverRef.current = null;
+    };
+    // pushSlotInsets reads refs + manager/scope only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [manager, scope]);
+
+  // A slot hosted in a Sheet/drawer is measured while the slide animation
+  // still has it off-viewport, and neither resize nor ResizeObserver fires
+  // once it settles — re-sync on transition/animation end (capture, since
+  // the animating ancestor is outside this subtree) at the settled rect.
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    let raf = 0;
+    const resyncAfterAnimation = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => pushAllSlotInsets());
+    };
+    document.addEventListener('transitionend', resyncAfterAnimation, true);
+    document.addEventListener('animationend', resyncAfterAnimation, true);
+    return () => {
+      document.removeEventListener('transitionend', resyncAfterAnimation, true);
+      document.removeEventListener('animationend', resyncAfterAnimation, true);
+      cancelAnimationFrame(raf);
+    };
+    // pushAllSlotInsets reads refs + manager/scope only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [manager, scope]);
+
+  useEffect(() => {
+    pushAllSlotInsets();
+    // Breakpoint / active-module switches move the iframe box; recompute
+    // once the new layout is committed. ResizeObserver covers the rest.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isCompact, mod]);
 
   const activeKey = mod ? `${scope}:${mod.bundle}/${mod.module}` : null;
   if (mod && activeKey) {
@@ -113,7 +231,7 @@ export function L2SandboxHost({
   useEffect(() => {
     if (!poolRuntime) {
       manager.syncEnvironment({
-        themeSnapshot: withEmbeddedInsets(themeSnapshot),
+        themeSnapshot,
         locale: sdk?.layout.getLocale() ?? context.locale ?? 'en',
         baseContext: context,
         platform,
@@ -330,12 +448,22 @@ export function L2SandboxHost({
         return (
           <iframe
             key={`${slot.key}:${slot.src}:${slot.mod.version}:${slot.mod.ui_sha256 ?? ''}`}
+            ref={(el) => {
+              if (el) {
+                el.dataset.rideSlotKey = slot.key;
+                iframeRefs.current.set(slot.key, el);
+                resizeObserverRef.current?.observe(el);
+              } else {
+                iframeRefs.current.delete(slot.key);
+              }
+            }}
             data-testid={`l2-sandbox-iframe-${slot.mod.module}`}
             title={slot.mod.module}
             src={slot.src}
             sandbox="allow-scripts"
             onLoad={(event) => {
               slot.channel?.dispose();
+              const initialRemaining = computeSlotRemaining(slot.key);
               slot.channel = attachSandboxChannel({
                 iframe: event.currentTarget,
                 bundle: slot.mod.bundle,
@@ -355,6 +483,7 @@ export function L2SandboxHost({
                   themeRef.current.nativeVibrancy ??
                   manager.getEnvironment().baseContext.nativeVibrancy,
                 subPath: slot.subPath,
+                insets: initialRemaining ?? undefined,
                 topicBroker: manager.topicBroker,
                 onStreamSubscribe: async (req, onEvent) => {
                   const slotSdk = resolveSlotSdk(slot);
@@ -395,6 +524,12 @@ export function L2SandboxHost({
                 },
                 onRequest: (req) => handleRpc(slot, req),
               });
+              if (initialRemaining) {
+                lastPushedInsetsRef.current.set(
+                  slot.key,
+                  JSON.stringify(initialRemaining),
+                );
+              }
             }}
             className="h-full min-h-0 w-full flex-1 border-0 bg-transparent"
             style={{
