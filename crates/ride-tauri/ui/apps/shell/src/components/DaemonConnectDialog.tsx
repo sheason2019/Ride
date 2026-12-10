@@ -3,6 +3,7 @@ import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
 import { Button, Dialog, ProgressRing, TextField } from '@ride/ui';
 import type { HostFailure } from '@ride/sdk';
+import { useBackHandler } from '../state/backStack';
 import { formatFailureSummary } from '../state/hostFailure';
 
 export function DaemonConnectDialog({
@@ -47,6 +48,16 @@ export function DaemonConnectDialog({
     setFailure(err);
     setShakeTick((n) => n + 1);
   };
+
+  useBackHandler(
+    () => {
+      if (!busy) {
+        onOpenChange(false);
+      }
+      return true;
+    },
+    open,
+  );
 
   return (
     <Dialog

@@ -34,6 +34,7 @@ import {
 import type { SyncedUiModule } from '@ride/sdk';
 import type { ThemePreference } from '@ride/tokens';
 import { LocaleMenu, ThemeMenu } from '../components/PreferenceMenus';
+import { useBackHandler } from '../state/backStack';
 import type { LocalePreference } from '../i18n';
 import {
   collectSortedModuleRoutes,
@@ -128,6 +129,14 @@ export function ResponsiveScaffold({
   const isConnected = connectionReady ?? daemonReady;
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+
+  useBackHandler(
+    () => {
+      setMobileDrawerOpen(false);
+      return true;
+    },
+    mobileDrawerOpen,
+  );
 
   useEffect(() => {
     if (!canExpandRail) return;

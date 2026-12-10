@@ -118,7 +118,11 @@ impl BlobCas {
         Ok(target)
     }
 
-    /// Hardlinks (or copies across filesystems) cached blob `hex` to `dst`.
+    /// Places cached blob `hex` at `dst`: a hard link when the filesystem
+    /// allows it, otherwise an atomic copy (temp file + rename in `dst`'s
+    /// directory). Android's app sandbox denies `link` under SELinux
+    /// (`denied { link }`), and a cross-device stage denies it with
+    /// `EXDEV`; both degrade to the copy instead of failing the install.
     pub fn link_or_copy_to(&self, hex: &str, dst: &Path) -> Result<(), String> {
         let src = self.path_for(hex)?;
         if !src.is_file() {
@@ -128,14 +132,12 @@ impl BlobCas {
             std::fs::create_dir_all(parent)
                 .map_err(|err| format!("{}: {err}", parent.display()))?;
         }
-        if dst.exists() {
-            let _ = std::fs::remove_file(dst);
+        if let Err(err) = std::fs::remove_file(dst)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("{}: {err}", dst.display()));
         }
-        if std::fs::hard_link(&src, dst).is_ok() {
-            return Ok(());
-        }
-        std::fs::copy(&src, dst).map_err(|err| format!("{}: {err}", dst.display()))?;
-        Ok(())
+        place_with_link(&src, dst, try_hard_link)
     }
 
     pub fn list_digests(&self) -> Result<Vec<(String, u64)>, String> {
@@ -166,6 +168,74 @@ impl BlobCas {
             Err(err) => Err(format!("{}: {err}", path.display())),
         }
     }
+}
+
+/// The link attempt `place_with_link` falls back from. On Android the app
+/// sandbox's SELinux policy denies `link` outright, so the attempt is
+/// skipped entirely — asking anyway only earns a `denied { link }` audit
+/// line per blob — and the copy path runs directly.
+fn try_hard_link(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = (src, dst);
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    }
+    #[cfg(not(target_os = "android"))]
+    std::fs::hard_link(src, dst)
+}
+
+/// Whether a failed link falls back to copying: the link was *denied*
+/// (Android SELinux, a read-only or no-hardlink mount: `EACCES`/`EPERM`)
+/// or the stage lives on another device (`EXDEV`). Any other failure —
+/// a missing source, a vanished parent — is a real error and surfaces.
+fn link_denied(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::PermissionDenied {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        // EPERM | EACCES | EXDEV: `kind()` reports some of these as
+        // `Uncategorized`, so the raw errno is checked too.
+        matches!(err.raw_os_error(), Some(1 | 13 | 18))
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// Links `src` to `dst` with `link`; when the link is denied, copies
+/// atomically instead. `link` is a parameter so tests can stage a denial
+/// on any host.
+fn place_with_link(
+    src: &Path,
+    dst: &Path,
+    link: fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    match link(src, dst) {
+        Ok(()) => Ok(()),
+        Err(err) if link_denied(&err) => copy_atomic(src, dst),
+        Err(err) => Err(format!("{}: {err}", dst.display())),
+    }
+}
+
+/// Copies `src` onto `dst` atomically: a temp file in `dst`'s directory,
+/// then one rename, so a reader never sees a half-staged blob.
+fn copy_atomic(src: &Path, dst: &Path) -> Result<(), String> {
+    let parent = dst
+        .parent()
+        .ok_or_else(|| format!("{} has no parent directory", dst.display()))?;
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let name = dst.file_name().and_then(|s| s.to_str()).unwrap_or("blob");
+    let tmp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    if let Err(err) = std::fs::copy(src, &tmp) {
+        return Err(format!("{}: {err}", tmp.display()));
+    }
+    if let Err(err) = std::fs::rename(&tmp, dst) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{}: {err}", dst.display()));
+    }
+    Ok(())
 }
 
 pub fn write_atomic_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -216,5 +286,81 @@ mod tests {
         std::fs::write(cas.path_for(&hex).unwrap(), b"bad").unwrap();
         assert!(!cas.has_verified(&hex, None));
         assert!(cas.read_verified(&hex).unwrap().is_none());
+    }
+
+    fn denied_link(_: &Path, _: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    }
+
+    #[cfg(unix)]
+    fn exdev_link(_: &Path, _: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::from_raw_os_error(18))
+    }
+
+    fn missing_source_link(_: &Path, _: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+    }
+
+    #[test]
+    fn a_denied_link_falls_back_to_an_atomic_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("blob");
+        std::fs::write(&src, b"staged bytes").unwrap();
+        let dst = tmp.path().join("code/staged.wasm");
+        std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+
+        place_with_link(&src, &dst, denied_link).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"staged bytes");
+        // The temp file was renamed into place, not left beside it.
+        let leftovers: Vec<_> = std::fs::read_dir(dst.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "no temp leftovers: {leftovers:?}");
+
+        // A fresh stage replaces the previous file rather than failing.
+        std::fs::write(&src, b"newer bytes").unwrap();
+        place_with_link(&src, &dst, denied_link).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"newer bytes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cross_device_link_falls_back_to_a_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("blob");
+        std::fs::write(&src, b"cross device").unwrap();
+        let dst = tmp.path().join("staged.wasm");
+        place_with_link(&src, &dst, exdev_link).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"cross device");
+    }
+
+    #[test]
+    fn a_real_link_error_is_not_masked_by_a_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("blob");
+        std::fs::write(&src, b"bytes").unwrap();
+        let dst = tmp.path().join("staged.wasm");
+        let err = place_with_link(&src, &dst, missing_source_link).unwrap_err();
+        assert!(err.contains("staged.wasm"), "{err}");
+        assert!(!dst.exists(), "nothing is staged on a real error");
+    }
+
+    #[test]
+    fn link_denied_classifies_errno() {
+        assert!(link_denied(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
+        assert!(!link_denied(&std::io::Error::from(
+            std::io::ErrorKind::NotFound
+        )));
+        #[cfg(unix)]
+        for errno in [1, 13, 18] {
+            assert!(
+                link_denied(&std::io::Error::from_raw_os_error(errno)),
+                "errno {errno} falls back to a copy"
+            );
+        }
     }
 }

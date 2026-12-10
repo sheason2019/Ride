@@ -47,7 +47,7 @@ export function StatusMosaicPane({
         <div className="min-w-0 flex-1">
           <div className="font-medium leading-relaxed">{title}</div>
           {subtitle && (
-            <div className="mt-0.5 text-xs leading-relaxed text-foreground/85">{subtitle}</div>
+            <div className="mt-0.5 text-xs leading-relaxed text-foreground/85 select-text">{subtitle}</div>
           )}
         </div>
       </div>

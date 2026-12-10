@@ -496,6 +496,124 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     });
   });
 
+  it('shows the clean daemon version without git hash or client version on local detail when versions match', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    const bridge = makeBridge({
+      prefsLoad: vi.fn().mockResolvedValue({
+        sidebar: 'shown',
+        sidebar_mode: '',
+        theme: 'light',
+        locale: 'zh',
+        daemons: [],
+        current: '',
+        token: '',
+      }),
+      bootStart: vi.fn().mockResolvedValue({
+        ready: true,
+        connection_ready: true,
+        ui_module_count: 0,
+        url: 'http://127.0.0.1:17433',
+        bundle_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
+      }),
+      bundleVersion: vi.fn().mockResolvedValue({
+        client: { version: '0.1.1', git_sha: 'cafe0101dead' },
+        daemon: { version: '0.1.1-debug', git_sha: 'beef0202beef' },
+      }),
+    });
+
+    render(<App bridge={bridge} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-header')).toHaveTextContent('Daemon 版本 0.1.1');
+    });
+
+    const header = screen.getByTestId('daemon-header');
+    expect(header).toHaveTextContent('本机');
+    expect(header).not.toHaveTextContent('cafe0101');
+    expect(header).not.toHaveTextContent('beef0202');
+    expect(header).not.toHaveTextContent('0.1.1-debug');
+    expect(header).not.toHaveTextContent('client');
+    expect(header).not.toHaveTextContent('客户端');
+    expect(screen.queryByTestId('daemon-version-mismatch')).not.toBeInTheDocument();
+  });
+
+  it('refetches the daemon version on switch and warns only when the remote daemon version mismatches the client', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    let daemonInfo: { version: string; git_sha: string } = {
+      version: '0.1.1',
+      git_sha: 'cafe0101dead',
+    };
+    const bridge = makeBridge({
+      prefsLoad: vi.fn().mockResolvedValue({
+        sidebar: 'shown',
+        sidebar_mode: '',
+        theme: 'light',
+        locale: 'zh',
+        daemons: [{ url: 'https://daemon.example', token: 'tok', last_used: '2026-12-07T00:00:00Z' }],
+        current: '',
+        token: '',
+      }),
+      bootStart: vi.fn().mockResolvedValue({
+        ready: true,
+        connection_ready: true,
+        ui_module_count: 0,
+        url: 'http://127.0.0.1:17433',
+        bundle_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
+      }),
+      daemonSwitch: vi.fn().mockImplementation(async (targetUrl: string) => {
+        daemonInfo = targetUrl
+          ? { version: '0.1.0', git_sha: 'beef0202beef' }
+          : { version: '0.1.1', git_sha: 'cafe0101dead' };
+        return {
+          ready: true,
+          connection_ready: true,
+          ui_module_count: 1,
+          url: targetUrl || 'http://127.0.0.1:17433',
+          bundle_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
+        };
+      }),
+      bundleVersion: vi.fn().mockImplementation(async () => ({
+        client: { version: '0.1.1', git_sha: 'cafe0101dead' },
+        daemon: daemonInfo,
+      })),
+    });
+
+    render(<App bridge={bridge} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-header')).toHaveTextContent('Daemon 版本 0.1.1');
+    });
+    expect(screen.queryByTestId('daemon-version-mismatch')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('daemon-back-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByTestId('daemon-item-https://daemon.example'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-header')).toHaveTextContent('Daemon 版本 0.1.0');
+      expect(screen.getByTestId('daemon-version-mismatch')).toBeInTheDocument();
+    });
+
+    const header = screen.getByTestId('daemon-header');
+    expect(header).not.toHaveTextContent('cafe0101');
+    expect(header).not.toHaveTextContent('beef0202');
+    expect(screen.getByTestId('daemon-version-mismatch')).toHaveTextContent('版本不匹配');
+    expect(screen.getByTestId('daemon-version-mismatch')).toHaveTextContent('0.1.0');
+    expect(screen.getByTestId('daemon-version-mismatch')).toHaveTextContent('0.1.1');
+  });
+
   it('stays on standalone Daemon management page when initial daemon boot fails and recovers on Retry in Detail view', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
@@ -588,7 +706,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-bundle-install-dialog')).toBeInTheDocument();
     });
 
-    const input = await screen.findByLabelText('OCI reference, GitHub repo, or URL');
+    const input = await screen.findByLabelText('Extension link');
     await user.type(input, 'ride-org/ride-std');
     await user.click(screen.getByTestId('bundle-install-url-btn'));
 
@@ -658,7 +776,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
     });
     await user.click(screen.getByTestId('daemon-install-toggle-btn'));
-    const input = await screen.findByLabelText('OCI reference, GitHub repo, or URL');
+    const input = await screen.findByLabelText('Extension link');
     await user.type(input, 'ghcr.io/ride/oci-demo');
     await user.click(screen.getByTestId('bundle-install-url-btn'));
 
@@ -675,6 +793,128 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         'host_net',
       ]);
     });
+  });
+
+  it('shows the real backend error inside the approval dialog on failure', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const bridge = makeBridge({
+      bundleInspectRemote: vi.fn().mockResolvedValue({
+        name: 'oci-demo',
+        version: '0.2.0',
+        protocol: '0.1.0',
+        reference: 'ghcr.io/ride/oci-demo:protocol-0.1.0',
+        digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        config_digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        dangerous_permissions: ['host_fs'],
+        modules: ['demo-agent'],
+        total_layer_bytes: 1024,
+        missing_layer_bytes: 512,
+        layer_count: 2,
+        missing_layer_count: 1,
+        signed: false,
+      }),
+      bundleInstallUrl: vi.fn().mockRejectedValue({
+        code: 'refused',
+        message: 'module `oci-demo` init failed: Operation not permitted (os error 63)',
+        status: null,
+        detail: null,
+      }),
+    });
+
+    render(<App bridge={bridge} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-install-toggle-btn'));
+    const input = await screen.findByLabelText('Extension link');
+    await user.type(input, 'ghcr.io/ride/oci-demo');
+    await user.click(screen.getByTestId('bundle-install-url-btn'));
+    await waitFor(() => {
+      expect(screen.getByText('Approve oci-demo')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByTestId('bundle-approve-confirm-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('bundle-approval-error')).toHaveTextContent(
+        'module `oci-demo` init failed: Operation not permitted (os error 63)',
+      );
+    });
+    expect(screen.queryByText('[object Object]')).not.toBeInTheDocument();
+    expect(screen.getByText('Approve oci-demo')).toBeInTheDocument();
+    expect(screen.getByTestId('bundle-approve-confirm-btn')).not.toBeDisabled();
+    expect(bridge.bundleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', ['host_fs']);
+  });
+
+  it('disables approve and cancel while the approval install is in flight', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    let resolveInstall: (value: unknown) => void = () => {};
+    const bundleInstallUrl = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveInstall = resolve;
+        }),
+    );
+    const bridge = makeBridge({
+      bundleInspectRemote: vi.fn().mockResolvedValue({
+        name: 'oci-demo',
+        version: '0.2.0',
+        protocol: '0.1.0',
+        reference: 'ghcr.io/ride/oci-demo:protocol-0.1.0',
+        digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        config_digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        dangerous_permissions: ['host_fs'],
+        modules: ['demo-agent'],
+        total_layer_bytes: 1024,
+        missing_layer_bytes: 512,
+        layer_count: 2,
+        missing_layer_count: 1,
+        signed: false,
+      }),
+      bundleInstallUrl,
+    });
+
+    render(<App bridge={bridge} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-install-toggle-btn'));
+    const input = await screen.findByLabelText('Extension link');
+    await user.type(input, 'ghcr.io/ride/oci-demo');
+    await user.click(screen.getByTestId('bundle-install-url-btn'));
+    await waitFor(() => {
+      expect(screen.getByText('Approve oci-demo')).toBeInTheDocument();
+    });
+
+    const confirm = screen.getByTestId('bundle-approve-confirm-btn');
+    await user.click(confirm);
+    await waitFor(() => {
+      expect(confirm).toBeDisabled();
+    });
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    const approveRing = confirm.querySelector('[role="progressbar"]')!;
+    expect(approveRing.getAttribute('class')?.split(/\s+/)).toContain('ride-spinner');
+    expect(approveRing.getAttribute('class')?.split(/\s+/)).not.toContain('text-primary');
+    expect(approveRing.querySelector('path')?.getAttribute('stroke')).toBe('currentColor');
+
+    await user.click(confirm);
+    expect(bundleInstallUrl).toHaveBeenCalledTimes(1);
+
+    resolveInstall({ name: 'oci-demo', version: '0.2.0', enabled: true, pending: [] });
+    await waitFor(() => {
+      expect(screen.queryByTestId('bundle-approve-confirm-btn')).not.toBeInTheDocument();
+    });
+    expect(bundleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', ['host_fs']);
   });
 
   it('keeps the bundle install dialog closed by default and shows the full form on demand', async () => {
@@ -726,7 +966,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
     });
     await user.click(screen.getByTestId('daemon-install-toggle-btn'));
-    const input = await screen.findByLabelText('OCI reference, GitHub repo, or URL');
+    const input = await screen.findByLabelText('Extension link');
     await user.type(input, 'org/demo');
     await user.click(screen.getByTestId('bundle-install-url-btn'));
 
@@ -766,7 +1006,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
     });
     await user.click(screen.getByTestId('daemon-install-toggle-btn'));
-    const input = await screen.findByLabelText('OCI reference, GitHub repo, or URL');
+    const input = await screen.findByLabelText('Extension link');
     await user.type(input, 'org/demo');
     await user.click(screen.getByTestId('bundle-install-url-btn'));
 
@@ -775,6 +1015,12 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     });
     expect(screen.getByTestId('daemon-bundle-install-cancel-btn')).toBeDisabled();
     expect(screen.getByTestId('daemon-bundle-install-input')).toBeDisabled();
+    const installRing = screen
+      .getByTestId('bundle-install-url-btn')
+      .querySelector('[role="progressbar"]')!;
+    expect(installRing.getAttribute('class')?.split(/\s+/)).toContain('ride-spinner');
+    expect(installRing.getAttribute('class')?.split(/\s+/)).not.toContain('text-primary');
+    expect(installRing.querySelector('path')?.getAttribute('stroke')).toBe('currentColor');
 
     resolveInstall({ name: 'demo', version: '0.1.0', enabled: true, pending: [] });
     await waitFor(() => {

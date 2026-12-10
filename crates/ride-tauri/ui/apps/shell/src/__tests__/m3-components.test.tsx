@@ -99,4 +99,33 @@ describe('@ride/ui M3 Expressive components', () => {
     await user.click(screen.getByRole('button', { name: 'Open Dialog' }));
     expect(screen.getByText('Dialog body')).toBeInTheDocument();
   });
+
+  it('paints a filled button spinner with the button text color, not primary on primary', () => {
+    render(
+      <>
+        <Button variant="filled" leadingIcon={<ProgressRing size={14} />}>
+          Installing
+        </Button>
+        <Button variant="destructive" leadingIcon={<ProgressRing size={14} />}>
+          Removing
+        </Button>
+        <ProgressRing label="Accent busy" className="text-primary" />
+      </>,
+    );
+
+    for (const name of ['Installing', 'Removing']) {
+      const button = screen.getByRole('button', { name });
+      const ring = button.querySelector('[role="progressbar"]')!;
+      expect(ring.getAttribute('class')?.split(/\s+/)).toContain('ride-spinner');
+      expect(ring.getAttribute('class')?.split(/\s+/)).not.toContain('text-primary');
+      expect(ring.querySelector('circle')?.getAttribute('stroke')).toBe('currentColor');
+      expect(ring.querySelector('path')?.getAttribute('stroke')).toBe('currentColor');
+    }
+    expect(screen.getByRole('button', { name: 'Installing' }).className).toContain(
+      'text-primary-foreground',
+    );
+    expect(
+      screen.getByRole('progressbar', { name: 'Accent busy' }).getAttribute('class')?.split(/\s+/),
+    ).toContain('text-primary');
+  });
 });

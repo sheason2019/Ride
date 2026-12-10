@@ -13,6 +13,7 @@ import {
 import type { SyncedUiModule } from '@ride/sdk';
 import type { ThemePreference } from '@ride/tokens';
 import type { SettingsTabId } from '../modules/settings/SettingsScreen';
+import { useBackHandler } from '../state/backStack';
 import {
   collectSortedModuleRoutes,
   resolveLocalizedTitle,
@@ -125,6 +126,14 @@ export function CommandPalette({
     t,
     i18n.language,
   ]);
+
+  useBackHandler(
+    () => {
+      onOpenChange(false);
+      return true;
+    },
+    open,
+  );
 
   const runItem = (item: CommandPaletteItem) => {
     onOpenChange(false);

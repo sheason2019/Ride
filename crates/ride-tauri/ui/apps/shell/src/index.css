@@ -170,6 +170,29 @@
     width: 100%;
     margin: 0;
     padding: 0;
+    /* Shell chrome is an app surface, not a document: without this the
+       WebView long-press on blank background snaps to the nearest text
+       node (status labels inside buttons included). Interactive controls
+       keep their own select-none utilities on top of this default. */
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  /* Only real editing/copying surfaces re-enable selection. Buttons and
+     badges inside these regions keep their utility-level select-none. */
+  input,
+  textarea,
+  [contenteditable="true"],
+  [contenteditable=""],
+  .select-text,
+  [data-selectable],
+  pre,
+  code,
+  [role="alert"] {
+    user-select: text;
+    -webkit-user-select: text;
+    -webkit-touch-callout: default;
   }
 
   :focus-visible {

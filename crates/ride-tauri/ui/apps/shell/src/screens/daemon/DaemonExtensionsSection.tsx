@@ -16,6 +16,7 @@ import {
 import type { BundleSyncState, BundleView } from '@ride/sdk';
 import { BundleExpandedDetails, getBundleStatus } from '../../components/BundleManagement';
 import type { BundleManagerState } from '../../modules/settings/useBundleManager';
+import { useBackHandler } from '../../state/backStack';
 
 export const INCOMPATIBLE_MESSAGE_PATTERN = /abi|mismatch|version|incompatib|protocol/i;
 
@@ -138,6 +139,24 @@ export function DaemonExtensionsSection({
     setIncompatibleBundleName(null);
     setIncompatibleDetailsOpen(false);
   };
+
+  useBackHandler(
+    () => {
+      if (!installBusy) {
+        setInstallOpen(false);
+      }
+      return true;
+    },
+    installOpen,
+  );
+
+  useBackHandler(
+    () => {
+      closeIncompatibleDialog();
+      return true;
+    },
+    incompatibleBundle !== null,
+  );
 
   return (
     <>
@@ -308,7 +327,7 @@ export function DaemonExtensionsSection({
                         >
                           <div className="flex flex-col gap-4 border-t border-foreground/[0.06] bg-foreground/[0.02] px-4 py-3.5 text-xs">
                             {bundle.last_error && (
-                              <div className="text-destructive">{bundle.last_error}</div>
+                              <div className="text-destructive select-text">{bundle.last_error}</div>
                             )}
                             <BundleExpandedDetails
                               permissions={bundle.approved}

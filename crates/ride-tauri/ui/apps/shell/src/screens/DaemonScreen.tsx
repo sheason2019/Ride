@@ -38,6 +38,7 @@ import type { LocalePreference } from '../i18n';
 import { DesktopWindowControls, useDesktopWindowChrome } from '../layout/DesktopWindowChrome';
 import { useBundleManager } from '../modules/settings/useBundleManager';
 import type { HostBridge } from '../state/hostBridge';
+import { useBackHandler } from '../state/backStack';
 import { formatFailureSummary } from '../state/hostFailure';
 import {
   DaemonExtensionsSection,
@@ -141,6 +142,7 @@ export function DaemonScreen({
     uiModules,
     aliases: bundleAliases,
     onRefreshBundles,
+    versionKey: remoteUrl || url,
   });
 
   const [subView, setSubView] = useState<DaemonSubView>('list');
@@ -289,6 +291,22 @@ export function DaemonScreen({
     setDrillDirection(-1);
     setSubView('list');
   };
+
+  useBackHandler(
+    () => {
+      setAddOpen(false);
+      return true;
+    },
+    addOpen,
+  );
+
+  useBackHandler(
+    () => {
+      backToList();
+      return true;
+    },
+    subView === 'detail',
+  );
 
   const handleSelectDaemon = async (targetUrl: string) => {
     if (switchingUrl !== null) return;
@@ -618,7 +636,7 @@ export function DaemonScreen({
                       >
                         <span className="inline-flex size-4 shrink-0 items-center justify-center">
                           {isSwitching ? (
-                            <ProgressRing size={13} />
+                            <ProgressRing size={13} className="text-primary" />
                           ) : (
                             renderStatusDot(isSelected ? activeDotTone : 'slate')
                           )}
@@ -692,15 +710,28 @@ export function DaemonScreen({
                     <h1 className="m-0 truncate text-[24px] leading-snug font-medium tracking-tight text-foreground">
                       {selectedDaemonName}
                     </h1>
-                    <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5 font-mono text-[12px] text-muted-foreground tabular-nums">
+                    <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5 font-mono text-[12px] text-muted-foreground tabular-nums select-text">
                       <span className="min-w-0 break-all">{displayEndpoint}</span>
-                      {mgr.versionInfo && (
+                      {mgr.daemonVersion && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span>{mgr.versionInfo}</span>
+                          <span>
+                            {t('daemonVersionLabel', { version: mgr.daemonVersion })}
+                          </span>
                         </>
                       )}
                     </div>
+                    {mgr.versionMismatch && mgr.daemonVersion && mgr.clientVersion && (
+                      <p
+                        data-testid="daemon-version-mismatch"
+                        className="mt-1.5 text-xs text-amber-600 dark:text-amber-400 select-text"
+                      >
+                        {t('daemonVersionMismatch', {
+                          daemon: mgr.daemonVersion,
+                          client: mgr.clientVersion,
+                        })}
+                      </p>
+                    )}
                   </div>
 
                   {remoteUrl !== '' && (

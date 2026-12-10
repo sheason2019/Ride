@@ -180,10 +180,10 @@ export function SettingsScreen({
                 <Server size={18} />
               </div>
               <div>
-                <div className="text-sm font-semibold text-foreground">
+                <div className="text-sm font-semibold text-foreground select-text">
                   {remoteUrl || t('daemonLocal')}
                 </div>
-                <div className="font-mono text-xs text-muted-foreground">{daemonUrl}</div>
+                <div className="font-mono text-xs text-muted-foreground select-text">{daemonUrl}</div>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">

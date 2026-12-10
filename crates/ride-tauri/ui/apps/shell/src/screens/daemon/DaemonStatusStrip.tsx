@@ -73,7 +73,7 @@ export function DaemonStatusStrip({
         className="glass-mosaic-cobalt flex flex-col gap-2 px-4 py-3"
       >
         <div className="flex items-center gap-2.5 text-[13px] font-medium text-foreground">
-          <ProgressRing size={14} label={t('startingRide')} />
+          <ProgressRing size={14} label={t('startingRide')} className="text-primary" />
           <span>{t('startingRide')}</span>
         </div>
         <LinearProgress value={null} label={t('startingRide')} />
@@ -149,7 +149,7 @@ export function DaemonStatusStrip({
       >
         <div className="flex items-center justify-between gap-2 text-[13px]">
           <div className="flex min-w-0 items-center gap-2 font-medium text-foreground">
-            <ProgressRing size={14} label={syncProgress.label} />
+            <ProgressRing size={14} label={syncProgress.label} className="text-primary" />
             <span className="leading-snug">{syncProgress.label}</span>
           </div>
           {syncProgress.value !== null && (

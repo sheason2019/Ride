@@ -8,8 +8,6 @@ import android.provider.Settings
 import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
@@ -25,7 +23,6 @@ class MainActivity : TauriActivity() {
   }
 
   private var rideWebView: WebView? = null
-  private var predictiveBackCallback: OnBackInvokedCallback? = null
   private val cachedInsets = AtomicReference<CachedInsets?>(null)
 
   // While an IME window-insets animation runs, per-frame keyboard heights are pushed
@@ -331,18 +328,14 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  // Single AndroidX dispatcher callback: on API 33+ the dispatcher bridges
+  // predictive back (the manifest enables OnBackInvokedCallback) into this
+  // callback, and on older releases it receives the legacy KEYCODE_BACK path.
+  // Registering an additional raw OnBackInvokedCallback would race the
+  // dispatcher's own bridge and could consume one press twice. This callback
+  // is added after super.onCreate, so it sits above Tauri's AppPlugin
+  // callback (disabled unless the WebView can go back in history).
   private fun registerBackHandling() {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      val callback = OnBackInvokedCallback {
-        dispatchBackToHost()
-      }
-      predictiveBackCallback = callback
-      onBackInvokedDispatcher.registerOnBackInvokedCallback(
-        OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-        callback,
-      )
-    }
-
     onBackPressedDispatcher.addCallback(
       this,
       object : OnBackPressedCallback(true) {
@@ -360,21 +353,15 @@ class MainActivity : TauriActivity() {
       return
     }
     webView.evaluateJavascript(
-      "(function(){ return Boolean(window.__RIDE_HANDLE_BACK__ && window.__RIDE_HANDLE_BACK__()); })()",
+      "(function(){ return Boolean(window.__rideHandleBack && window.__rideHandleBack()); })()",
     ) { result ->
-      if (result?.trim() != "true") {
+      if (result?.trim() != "true" && !isDestroyed && !isFinishing) {
         moveTaskToBack(true)
       }
     }
   }
 
   override fun onDestroy() {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      predictiveBackCallback?.let { cb ->
-        onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb)
-      }
-      predictiveBackCallback = null
-    }
     imeAnimationActive = false
     liveImeDp = 0.0
     rideWebView = null

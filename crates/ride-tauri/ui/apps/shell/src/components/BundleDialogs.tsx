@@ -1,15 +1,18 @@
 import { ShieldAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Button, Dialog, Switch } from '@ride/ui';
+import { Badge, Button, Dialog, ProgressRing, Switch } from '@ride/ui';
 import {
   describeBundlePermission,
   type BundleManagerState,
 } from '../modules/settings/useBundleManager';
+import { useBackHandler } from '../state/backStack';
 
 export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
   const { t } = useTranslation();
   const {
     approvalBundle,
+    approveError,
+    busyName,
     remoteDownloadInfo,
     setApprovalBundle,
     handleApprove,
@@ -23,14 +26,37 @@ export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
   const downloadSummary = remoteDownloadInfo
     ? `${Math.ceil(remoteDownloadInfo.missingBytes / 1024)} KB / ${Math.ceil(remoteDownloadInfo.totalBytes / 1024)} KB`
     : null;
+  const approving = approvalBundle !== null && busyName === approvalBundle.name;
+
+  // A non-dismissible busy approval consumes back without closing, so the
+  // press cannot fall through and unwind the page underneath the dialog.
+  useBackHandler(
+    () => {
+      if (!approving) {
+        setApprovalBundle(null);
+      }
+      return true;
+    },
+    approvalBundle !== null,
+  );
+
+  useBackHandler(
+    () => {
+      setRemoveTarget(null);
+      setPurgeData(false);
+      return true;
+    },
+    removeTarget !== null,
+  );
 
   return (
     <>
       <Dialog
         open={approvalBundle !== null}
         onOpenChange={(open) => {
-          if (!open) setApprovalBundle(null);
+          if (!open && !approving) setApprovalBundle(null);
         }}
+        dismissible={!approving}
         icon={<ShieldAlert size={22} />}
         title={t('bundleApprovalTitle', { name: approvalBundle?.name ?? '' })}
         description={t('bundleApprovalBody', {
@@ -39,10 +65,20 @@ export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
         })}
         actions={
           <>
-            <Button variant="ghost" onClick={() => setApprovalBundle(null)}>
+            <Button
+              variant="ghost"
+              disabled={approving}
+              onClick={() => setApprovalBundle(null)}
+            >
               {t('bundleCancel')}
             </Button>
-            <Button variant="filled" onClick={() => void handleApprove()}>
+            <Button
+              variant="filled"
+              data-testid="bundle-approve-confirm-btn"
+              disabled={approving}
+              leadingIcon={approving ? <ProgressRing size={14} /> : undefined}
+              onClick={() => void handleApprove()}
+            >
               {t('bundleApproveAndEnable')}
             </Button>
           </>
@@ -61,6 +97,15 @@ export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
               </Badge>
             ))}
           </div>
+          {approveError && (
+            <p
+              role="alert"
+              data-testid="bundle-approval-error"
+              className="m-0 text-xs leading-relaxed text-destructive"
+            >
+              {approveError}
+            </p>
+          )}
         </div>
       </Dialog>
 

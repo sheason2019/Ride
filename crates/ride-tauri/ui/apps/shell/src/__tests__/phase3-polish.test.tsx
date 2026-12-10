@@ -431,27 +431,35 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
       expect(screen.getByTestId('l2-sandbox-iframe-workspace-mod')).toBeInTheDocument();
     });
 
-    // Android predictive back callback unwinds non-default route -> default route -> returns false at root
-    const win = window as unknown as { __RIDE_HANDLE_BACK__?: () => boolean };
-    expect(typeof win.__RIDE_HANDLE_BACK__).toBe('function');
+    // Android predictive back callback unwinds palette -> non-default route -> default
+    // route -> daemon page -> returns false at the daemon list root
+    const win = window as unknown as { __rideHandleBack?: () => boolean };
+    expect(typeof win.__rideHandleBack).toBe('function');
 
     fireEvent.keyDown(window, { key: 'k', metaKey: true });
     expect(screen.getByTestId('command-palette')).toBeInTheDocument();
     act(() => {
-      expect(win.__RIDE_HANDLE_BACK__!()).toBe(true);
+      expect(win.__rideHandleBack!()).toBe(true);
     });
     await waitFor(() => {
       expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument();
     });
 
     act(() => {
-      expect(win.__RIDE_HANDLE_BACK__!()).toBe(true);
+      expect(win.__rideHandleBack!()).toBe(true);
     });
     await waitFor(() => {
       const chatFrame = screen.getByTestId('l2-sandbox-iframe-chat-mod') as HTMLIFrameElement;
       expect(chatFrame.style.display).toBe('block');
     });
 
-    expect(win.__RIDE_HANDLE_BACK__!()).toBe(false);
+    act(() => {
+      expect(win.__rideHandleBack!()).toBe(true);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-screen').closest('[aria-hidden="true"]')).toBeNull();
+    });
+
+    expect(win.__rideHandleBack!()).toBe(false);
   });
 });

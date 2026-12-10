@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { IconButton } from '@ride/ui';
+import { useBackHandler } from '../state/backStack';
 
 export interface LightboxImage {
   src: string;
@@ -23,6 +24,14 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
   useEffect(() => {
     setScale(1);
   }, [image?.src]);
+
+  useBackHandler(
+    () => {
+      onClose();
+      return true;
+    },
+    image !== null,
+  );
 
   useEffect(() => {
     if (!image) return;

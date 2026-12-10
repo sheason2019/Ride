@@ -56,7 +56,7 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
         {trailingIcon && <span className="inline-flex items-center">{trailingIcon}</span>}
       </div>
       {errorText ? (
-        <Field.Error match={true} data-invalid="true" className="text-xs text-destructive">
+        <Field.Error match={true} data-invalid="true" className="text-xs text-destructive select-text">
           {errorText}
         </Field.Error>
       ) : supportingText ? (

@@ -2,7 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useToast } from '@ride/ui';
 import type { BundleView, SyncedUiModule } from '@ride/sdk';
-import type { HostBridge } from '../../state/hostBridge';
+import { asHostFailure, type HostBridge } from '../../state/hostBridge';
+
+function errorMessage(err: unknown): string {
+  return asHostFailure(err).message;
+}
 
 export function describeBundlePermission(t: (k: string) => string, perm: string): string {
   switch (perm) {
@@ -74,16 +78,22 @@ export function looksLikeOciSpec(raw: string): boolean {
   return !/\.(oci|oci\.tar|oci\.tar\.gz)$/i.test(s);
 }
 
+export function normalizeVersion(raw: string): string {
+  return raw.trim().replace(/-debug$/i, '');
+}
+
 export function useBundleManager({
   bridge,
   uiModules,
   aliases,
   onRefreshBundles,
+  versionKey,
 }: {
   bridge: HostBridge;
   uiModules: SyncedUiModule[];
   aliases?: Record<string, string>;
   onRefreshBundles: () => Promise<void>;
+  versionKey?: string;
 }) {
   const { t } = useTranslation();
   const { showToast } = useToast();
@@ -92,6 +102,7 @@ export function useBundleManager({
   const [installError, setInstallError] = useState('');
   const [busyName, setBusyName] = useState<string | null>(null);
   const [approvalBundle, setApprovalBundle] = useState<BundleView | null>(null);
+  const [approveError, setApproveError] = useState('');
   const [pendingRemoteSpec, setPendingRemoteSpec] = useState<string | null>(null);
   const [remoteDownloadInfo, setRemoteDownloadInfo] = useState<{
     missingBytes: number;
@@ -99,19 +110,35 @@ export function useBundleManager({
   } | null>(null);
   const [removeTarget, setRemoveTarget] = useState<BundleView | null>(null);
   const [purgeData, setPurgeData] = useState(false);
-  const [versionInfo, setVersionInfo] = useState<string | null>(null);
+  const [daemonVersion, setDaemonVersion] = useState<string | null>(null);
+  const [clientVersion, setClientVersion] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    setDaemonVersion(null);
+    setClientVersion(null);
     void bridge
       .bundleVersion?.()
       .then((info) => {
-        const c = info?.client as { version?: string; git_sha?: string } | undefined;
-        if (c?.version) {
-          setVersionInfo(`client ${c.version}${c.git_sha ? ` (${c.git_sha.slice(0, 7)})` : ''}`);
-        }
+        if (cancelled) return;
+        const client = info?.client as { version?: string } | undefined;
+        const daemon = info?.daemon as { version?: string } | null | undefined;
+        setClientVersion(
+          client?.version ? normalizeVersion(client.version) || null : null,
+        );
+        setDaemonVersion(
+          daemon?.version ? normalizeVersion(daemon.version) || null : null,
+        );
       })
       .catch(() => {});
-  }, [bridge]);
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, versionKey]);
+
+  const versionMismatch = Boolean(
+    daemonVersion && clientVersion && daemonVersion !== clientVersion,
+  );
 
   const uiModuleNamesByBundle = useMemo(() => {
     const map = new Map<string, Set<string>>();
@@ -129,6 +156,7 @@ export function useBundleManager({
     pending: string[];
   }) => {
     if (report.pending && report.pending.length > 0) {
+      setApproveError('');
       setApprovalBundle({
         name: report.name,
         version: report.version,
@@ -155,6 +183,7 @@ export function useBundleManager({
       if (bridge.bundleInspectRemote && looksLikeOciSpec(spec)) {
         const preview = await bridge.bundleInspectRemote(spec);
         if (preview.dangerous_permissions.length > 0) {
+          setApproveError('');
           setPendingRemoteSpec(spec);
           setRemoteDownloadInfo({
             missingBytes: preview.missing_layer_bytes,
@@ -184,7 +213,7 @@ export function useBundleManager({
       promptPendingApproval(report);
       return true;
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorMessage(err);
       setInstallError(message);
       showToast(message, 'error');
       return false;
@@ -215,7 +244,7 @@ export function useBundleManager({
       }
       return false;
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorMessage(err);
       setInstallError(message);
       showToast(message, 'error');
       return false;
@@ -240,14 +269,15 @@ export function useBundleManager({
       );
       await onRefreshBundles();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
+      showToast(errorMessage(err), 'error');
     } finally {
       setBusyName(null);
     }
   };
 
   const handleApprove = async () => {
-    if (!approvalBundle) return;
+    if (!approvalBundle || busyName) return;
+    setApproveError('');
     setBusyName(approvalBundle.name);
     try {
       const all = Array.from(new Set([...approvalBundle.approved, ...approvalBundle.pending]));
@@ -264,7 +294,9 @@ export function useBundleManager({
       setApprovalBundle(null);
       await onRefreshBundles();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
+      const message = errorMessage(err);
+      setApproveError(message);
+      showToast(message, 'error');
     } finally {
       setBusyName(null);
     }
@@ -282,7 +314,7 @@ export function useBundleManager({
       }
       await onRefreshBundles();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
+      showToast(errorMessage(err), 'error');
     } finally {
       setBusyName(null);
     }
@@ -296,7 +328,7 @@ export function useBundleManager({
       showToast(t('bundleRolledBackNotice', { name: bundle.name }), 'success');
       await onRefreshBundles();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
+      showToast(errorMessage(err), 'error');
     } finally {
       setBusyName(null);
     }
@@ -312,7 +344,7 @@ export function useBundleManager({
       setPurgeData(false);
       await onRefreshBundles();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
+      showToast(errorMessage(err), 'error');
     } finally {
       setBusyName(null);
     }
@@ -325,8 +357,10 @@ export function useBundleManager({
     setInstallError,
     busyName,
     approvalBundle,
+    approveError,
     remoteDownloadInfo,
     setApprovalBundle: (bundle: BundleView | null) => {
+      setApproveError('');
       if (!bundle) {
         setPendingRemoteSpec(null);
         setRemoteDownloadInfo(null);
@@ -337,7 +371,9 @@ export function useBundleManager({
     setRemoveTarget,
     purgeData,
     setPurgeData,
-    versionInfo,
+    daemonVersion,
+    clientVersion,
+    versionMismatch,
     uiModuleNamesByBundle,
     handleInstallSpec,
     handleInstallUrl,

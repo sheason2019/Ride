@@ -265,43 +265,95 @@ impl HostState {
                 }
             }
         }
-        let _ = std::fs::create_dir_all(&bundle_ctx.sandbox_dir);
-        let _ = builder.preopened_dir(&bundle_ctx.sandbox_dir, "/bundle", FsPerms::ReadWrite);
+        if let Err(err) = std::fs::create_dir_all(&bundle_ctx.sandbox_dir) {
+            eprintln!(
+                "warning: cannot create sandbox dir `{}`: {err}",
+                bundle_ctx.sandbox_dir.display()
+            );
+        }
+        // Canonical spelling: a sandbox reached through a symlink (Android's
+        // `/data/user/0/<pkg>` -> `/data/data/<pkg>`) otherwise makes the
+        // guest cross an absolute symlink inside its preopen, which the WASI
+        // sandbox answers with PERM.
+        let sandbox_dir = sys_env::canonical_dir(&bundle_ctx.sandbox_dir);
+        if let Err(err) = builder.preopened_dir(&sandbox_dir, "/bundle", FsPerms::ReadWrite) {
+            eprintln!(
+                "warning: cannot preopen sandbox dir `{}` as `/bundle`: {err}",
+                sandbox_dir.display()
+            );
+        }
         // The guest sees only its own sandbox here. The host's `RIDE_BUNDLE_DIR`
         // names the development bundle directory and must not leak into the
         // guest, where it would mean something entirely different.
         builder.env("RIDE_SANDBOX_DIR", "/bundle");
         if bundle_ctx.allows(DangerousPermission::HostFs) {
-            // Temp files land under /host when host_fs is granted so host tool
-            // runs can share them, while restricted bundles keep TMPDIR inside
-            // /bundle/tmp without leaking host paths.
-            let host_tmp = std::env::temp_dir();
-            let guest_tmp = sys_env::host_fs_path_of(&host_tmp.to_string_lossy());
-            builder.env("TMPDIR", &guest_tmp);
+            // The ride home in canonical spelling: `RIDE_HOME` reaches the
+            // guest as a host path it maps through `/host`, and a spelling
+            // that crosses a symlink (Android `/data/user/0/<pkg>`) makes
+            // that traversal fail with PERM inside the sandbox.
+            let ride_root = sys_env::canonical_dir(bundle_ctx.paths.root());
+            #[cfg(unix)]
+            let plan = match builder.preopened_dir("/", "/host", FsPerms::ReadWrite) {
+                Ok(_) => sys_env::HostMountPlan::SystemRoot,
+                Err(err) => {
+                    // The Android app sandbox may refuse to open `/` at
+                    // all. Shrink the mount to the ride home — the one tree
+                    // a host_fs guest must reach — and re-root its paths
+                    // there instead of mounting nothing.
+                    eprintln!(
+                        "warning: cannot preopen `/` as `/host` ({err}); \
+                         mounting the ride home `{}` as `/host` instead",
+                        ride_root.display()
+                    );
+                    let _ = std::fs::create_dir_all(ride_root.join("tmp"));
+                    if let Err(err) = builder.preopened_dir(&ride_root, "/host", FsPerms::ReadWrite)
+                    {
+                        eprintln!(
+                            "warning: cannot preopen the ride home `{}` as `/host`: {err}",
+                            ride_root.display()
+                        );
+                    }
+                    sys_env::HostMountPlan::RideHome
+                }
+            };
+            #[cfg(windows)]
+            let plan = {
+                for letter in b'A'..=b'Z' {
+                    let drive = char::from(letter);
+                    let root = format!("{drive}:\\");
+                    if std::path::Path::new(&root).is_dir()
+                        && let Err(err) = builder.preopened_dir(
+                            &root,
+                            format!("/host/{drive}"),
+                            FsPerms::ReadWrite,
+                        )
+                    {
+                        eprintln!(
+                            "warning: cannot preopen drive `{root}` as `/host/{drive}`: {err}"
+                        );
+                    }
+                }
+                sys_env::HostMountPlan::SystemRoot
+            };
+            #[cfg(not(any(unix, windows)))]
+            let plan = sys_env::HostMountPlan::SystemRoot;
             // A bundle with the host filesystem may run the workspace: tell
             // it where its home is, so an unparameterised `init()` can open
             // the workspace from disk without a workspace-open channel
             // carrying the path in. It is a host path; the guest maps it
             // through its `/host` mount itself.
-            builder.env("RIDE_HOME", bundle_ctx.paths.root().display().to_string());
-            #[cfg(unix)]
-            {
-                let _ = builder.preopened_dir("/", "/host", FsPerms::ReadWrite);
-            }
-            #[cfg(windows)]
-            {
-                for letter in b'A'..=b'Z' {
-                    let drive = char::from(letter);
-                    let root = format!("{drive}:\\");
-                    if std::path::Path::new(&root).is_dir() {
-                        let _ = builder.preopened_dir(
-                            &root,
-                            format!("/host/{drive}"),
-                            FsPerms::ReadWrite,
-                        );
-                    }
-                }
-            }
+            builder.env("RIDE_HOME", sys_env::guest_ride_home(&plan, &ride_root));
+            // Temp files land under /host when host_fs is granted so host tool
+            // runs can share them, while restricted bundles keep TMPDIR inside
+            // /bundle/tmp without leaking host paths. On Android the temp
+            // dir is canonicalised for the same symlink reason as the ride
+            // home; elsewhere the spelling the host already uses is kept.
+            let host_tmp = if cfg!(target_os = "android") {
+                sys_env::canonical_dir(&std::env::temp_dir())
+            } else {
+                std::env::temp_dir()
+            };
+            builder.env("TMPDIR", sys_env::guest_tmp_dir(&plan, &host_tmp));
         } else {
             let _ = std::fs::create_dir_all(bundle_ctx.sandbox_dir.join("tmp"));
             builder.env("TMPDIR", "/bundle/tmp");

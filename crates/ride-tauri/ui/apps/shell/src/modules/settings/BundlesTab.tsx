@@ -42,9 +42,9 @@ export function BundlesTab({
           <div className="text-xs text-muted-foreground">{t('bundlesDescription')}</div>
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          {mgr.versionInfo && (
+          {mgr.daemonVersion && (
             <span className="font-mono text-xs text-muted-foreground tabular-nums">
-              {mgr.versionInfo}
+              {t('daemonVersionLabel', { version: mgr.daemonVersion })}
             </span>
           )}
           <IconButton
@@ -141,7 +141,7 @@ export function BundlesTab({
               </div>
 
               {bundle.last_error && (
-                <div className="text-xs text-destructive">{bundle.last_error}</div>
+                <div className="text-xs text-destructive select-text">{bundle.last_error}</div>
               )}
 
               <BundleExpandedDetails

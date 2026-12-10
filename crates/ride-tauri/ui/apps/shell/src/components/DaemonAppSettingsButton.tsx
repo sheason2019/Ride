@@ -1,8 +1,10 @@
+import { useState } from 'react';
 import { Languages, Monitor, Settings } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { ThemePreference } from '@ride/tokens';
 import { Popover, PopoverContent, PopoverTrigger, Tooltip, TooltipContent, TooltipTrigger } from '@ride/ui';
 import type { LocalePreference } from '../i18n';
+import { useBackHandler } from '../state/backStack';
 import { PreferenceRadioGroup, getLocaleOptions, getThemeOptions } from './PreferenceMenus';
 
 export function DaemonAppSettingsButton({
@@ -17,6 +19,15 @@ export function DaemonAppSettingsButton({
   onChangeLocale: (locale: LocalePreference) => void;
 }) {
   const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+
+  useBackHandler(
+    () => {
+      setOpen(false);
+      return true;
+    },
+    open,
+  );
 
   const triggerBtn = (
     <button
@@ -35,7 +46,7 @@ export function DaemonAppSettingsButton({
   );
 
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <Tooltip>
         <TooltipTrigger render={<PopoverTrigger render={triggerBtn} />} />
         <TooltipContent side="left">{t('appSettings')}</TooltipContent>

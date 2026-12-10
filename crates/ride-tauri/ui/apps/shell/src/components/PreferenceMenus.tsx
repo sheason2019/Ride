@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Check, Languages, Monitor, Moon, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -15,6 +15,7 @@ import {
 } from '@ride/ui';
 import type { ThemePreference } from '@ride/tokens';
 import type { LocalePreference } from '../i18n';
+import { useBackHandler } from '../state/backStack';
 
 export type PreferenceOption<T extends string> = {
   value: T;
@@ -126,6 +127,16 @@ function PreferenceDropdown<T extends string>({
   align: 'start' | 'end';
   iconOnly: boolean;
 }) {
+  const [open, setOpen] = useState(false);
+
+  useBackHandler(
+    () => {
+      setOpen(false);
+      return true;
+    },
+    open,
+  );
+
   const triggerButton = (
     <button
       type="button"
@@ -142,7 +153,7 @@ function PreferenceDropdown<T extends string>({
   );
 
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       {iconOnly ? (
         <Tooltip>
           <TooltipTrigger render={<DropdownMenuTrigger render={triggerButton} />} />

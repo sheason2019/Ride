@@ -209,7 +209,10 @@ fn android_files_dir() -> Option<PathBuf> {
         if base.exists() {
             let files = base.join("files");
             let _ = std::fs::create_dir_all(&files);
-            return Some(files);
+            // `/data/user/<id>/<pkg>` is a symlink to `/data/data/<pkg>`.
+            // Hand out the canonical spelling so nothing downstream — least
+            // of all a wasm preopen the guest traverses — crosses it.
+            return Some(files.canonicalize().unwrap_or(files));
         }
     }
     None

@@ -45,6 +45,7 @@ import {
   parseModuleNavKey,
   resolveAppRouteTarget,
 } from './state/moduleRoutes';
+import { installRideBackHandler, useBackHandler } from './state/backStack';
 import { useBreakpoint } from './state/useBreakpoint';
 import { useHostShell } from './state/useHostShell';
 import { useTheme } from './state/useTheme';
@@ -149,38 +150,30 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [showDaemonScreen, handleGlobalShortcut]);
 
-  useEffect(() => {
-    const win = window as unknown as { __RIDE_HANDLE_BACK__?: () => boolean };
-    win.__RIDE_HANDLE_BACK__ = () => {
-      if (lightboxImage) {
-        setLightboxImage(null);
-        return true;
-      }
-      if (activeSlotDrawer) {
-        setActiveSlotDrawer(null);
-        return true;
-      }
-      if (commandPaletteOpen) {
-        setCommandPaletteOpen(false);
-        return true;
-      }
-      if (showDaemonScreen) {
-        if (shell.canEnterWorkspace && shell.hasEnteredWorkspace) {
-          shell.enterWorkspace();
-          return true;
-        }
-        return false;
-      }
-      if (shell.activeNav !== shell.defaultNav) {
-        shell.setActiveNav(shell.defaultNav);
-        return true;
-      }
+  useEffect(() => installRideBackHandler(), []);
+
+  useBackHandler(
+    () => {
+      setActiveSlotDrawer(null);
+      return true;
+    },
+    activeSlotDrawer !== null,
+  );
+
+  // Bottom of the back stack: unwind workspace nav to its default route, then
+  // back to the daemon page. At the daemon list root this returns false so
+  // the native side backgrounds the app instead.
+  useBackHandler(() => {
+    if (showDaemonScreen) {
       return false;
-    };
-    return () => {
-      delete win.__RIDE_HANDLE_BACK__;
-    };
-  }, [lightboxImage, activeSlotDrawer, commandPaletteOpen, showDaemonScreen, shell]);
+    }
+    if (shell.activeNav !== shell.defaultNav) {
+      shell.setActiveNav(shell.defaultNav);
+      return true;
+    }
+    shell.openDaemonPage();
+    return true;
+  });
 
   const themeSnapshot: RideThemeSnapshot = useMemo(
     () => ({
