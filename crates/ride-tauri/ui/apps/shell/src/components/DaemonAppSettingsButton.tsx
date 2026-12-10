@@ -26,6 +26,7 @@ export function DaemonAppSettingsButton({
       style={{
         right: 'calc(20px + var(--inset-right, 0px))',
         bottom: 'calc(20px + var(--inset-bottom, 0px))',
+        transform: 'translateY(var(--keyboard-height, 0px))',
       }}
       className="glass-pane-card ride-pressable fixed z-30 flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground cursor-pointer outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
     >

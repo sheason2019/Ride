@@ -20,6 +20,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "Ride",
         "width": 1200,
         "height": 820,
@@ -32,7 +33,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' ride-mod: https://ride-mod.localhost; style-src 'self' 'unsafe-inline' ride-mod: https://ride-mod.localhost; img-src 'self' ride-media: https://ride-media.localhost ride-mod: https://ride-mod.localhost http://127.0.0.1:* data: blob:; media-src 'self' ride-media: https://ride-media.localhost http://127.0.0.1:* blob:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; frame-src 'self' ride-mod: https://ride-mod.localhost"
+      "csp": "default-src 'self'; script-src 'self' ride-mod: https://ride-mod.localhost; style-src 'self' 'unsafe-inline' ride-mod: https://ride-mod.localhost; img-src 'self' ride-media: https://ride-media.localhost ride-mod: https://ride-mod.localhost http://127.0.0.1:* data: blob:; media-src 'self' ride-media: https://ride-media.localhost http://127.0.0.1:* blob:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; frame-src 'self' ride-mod: https://ride-mod.localhost",
+      "devCsp": "default-src 'self'; script-src 'self' ride-mod: https://ride-mod.localhost http://ride-mod.localhost; style-src 'self' 'unsafe-inline' ride-mod: https://ride-mod.localhost http://ride-mod.localhost; img-src 'self' ride-media: https://ride-media.localhost http://ride-media.localhost ride-mod: https://ride-mod.localhost http://ride-mod.localhost http://127.0.0.1:* data: blob:; media-src 'self' ride-media: https://ride-media.localhost http://ride-media.localhost http://127.0.0.1:* blob:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost ws: http:; frame-src 'self' ride-mod: https://ride-mod.localhost http://ride-mod.localhost"
     }
   },
   "bundle": {
@@ -44,6 +46,9 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "android": {
+      "debugApplicationIdSuffix": ".debug"
+    }
   }
 }

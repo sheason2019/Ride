@@ -151,12 +151,12 @@ impl KernelHttpClient {
 
     pub async fn bundles_install(
         &self,
-        zip: Vec<u8>,
+        archive: Vec<u8>,
         approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         use base64::Engine as _;
         self.rpc_typed(BundleOp::Install {
-            zip_base64: base64::engine::general_purpose::STANDARD.encode(zip),
+            archive_base64: base64::engine::general_purpose::STANDARD.encode(archive),
             approve: approve.to_vec(),
         })
         .await

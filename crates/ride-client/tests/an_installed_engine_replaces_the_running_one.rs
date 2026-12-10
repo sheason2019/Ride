@@ -23,14 +23,20 @@
 #[path = "common/std_client.rs"]
 mod std_client;
 
-use std::io::{Cursor, Write};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
+#[path = "../../ride-kernel/tests/common/oci_tar.rs"]
+#[allow(
+    dead_code,
+    reason = "helpers are shared across multiple integration test binaries"
+)]
+mod oci_tar;
 #[path = "common/wasm_engine.rs"]
 mod wasm_engine;
 
+use oci_tar::bundle_dir_oci_tar;
 use ride_kernel::RidePaths;
 use ride_kernel::host::{HostedWasmServer, serve_wasm_daemon};
 use serde_json::{Value, json};
@@ -39,71 +45,12 @@ use std_client::DaemonClient;
 /// Long enough for a 12 MB component to instantiate and reopen a workspace.
 const WITHIN: Duration = Duration::from_secs(120);
 
-/// The built engine's `bundle.json`, which is the manifest an engine zip carries.
-fn bundle_manifest() -> Value {
-    let raw = std::fs::read_to_string(wasm_engine::engine_dir().join("bundle.json"))
-        .expect("bundle.json beside the built wasm");
-    serde_json::from_str(&raw).expect("the bundle manifest parses")
-}
-
-fn collect_dir_entries(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
-    let mut items: Vec<_> = std::fs::read_dir(dir)
-        .unwrap_or_else(|err| panic!("{}: {err}", dir.display()))
-        .map(|entry| entry.expect("dir entry").path())
-        .collect();
-    items.sort();
-    for path in items {
-        if path.is_dir() {
-            collect_dir_entries(root, &path, out);
-        } else if path.is_file() {
-            let rel = path
-                .strip_prefix(root)
-                .expect("relative to engine_dir")
-                .to_string_lossy()
-                .replace('\\', "/");
-            let bytes = std::fs::read(&path).expect("read ui asset");
-            out.push((rel, bytes));
-        }
-    }
-}
-
-/// An engine as a code bundle: the same zip any other bundle is installed from.
-fn engine_zip() -> Vec<u8> {
-    // The engine is its declared files, whatever the count: the zip carries
-    // the manifest, every wasm, and every module UI directory the manifest names,
-    // which is exactly what an install unpacks into `code/`.
-    let engine_dir = wasm_engine::engine_dir();
-    let manifest = bundle_manifest();
-    let modules = wasm_engine::engine_wasm_modules();
-    let mut names: Vec<&String> = modules.keys().collect();
-    names.sort();
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let mut entries: Vec<(String, Vec<u8>)> =
-        vec![("bundle.json".to_string(), manifest.to_string().into_bytes())];
-    entries.extend(
-        names
-            .into_iter()
-            .map(|name| (name.clone(), modules[name].clone())),
-    );
-    let mut seen_ui = std::collections::BTreeSet::new();
-    if let Some(mods) = manifest["modules"].as_array() {
-        for m in mods {
-            if let Some(assets) = m["ui"]["assets"].as_str() {
-                let rel = assets.trim_matches('/');
-                if seen_ui.insert(rel.to_string()) {
-                    let dir = engine_dir.join(rel);
-                    collect_dir_entries(&engine_dir, &dir, &mut entries);
-                }
-            }
-        }
-    }
-    for (name, bytes) in entries {
-        writer
-            .start_file(name, zip::write::SimpleFileOptions::default())
-            .expect("zip entry");
-        writer.write_all(&bytes).expect("zip body");
-    }
-    writer.finish().expect("zip finishes").into_inner()
+/// An engine as a code bundle: the same OCI tar any other bundle is installed from.
+fn engine_tar() -> Vec<u8> {
+    // The engine is its declared files, whatever the count: the tar carries
+    // the manifest config, every wasm layer, and every module UI layer the
+    // manifest names, which is exactly what an install stages into `code/`.
+    bundle_dir_oci_tar(&wasm_engine::engine_dir())
 }
 
 /// Boot a daemon on `home` from this checkout's fresh wasm, with the engine
@@ -193,7 +140,7 @@ async fn an_installed_engine_replaces_the_running_one_and_keeps_the_workspace() 
     // separate command: the install surface is the whole of the privilege.
     let report = client
         .bundles_install(
-            engine_zip(),
+            engine_tar(),
             &["host_fs", "host_exec", "host_env", "host_net"].map(str::to_string),
         )
         .await
@@ -320,7 +267,7 @@ async fn an_engine_that_cannot_open_the_workspace_never_replaces_the_running_one
     std::fs::write(home.path().join("config.json"), "{ not json").unwrap();
     let refused = client
         .bundles_install(
-            engine_zip(),
+            engine_tar(),
             &["host_fs", "host_exec", "host_env", "host_net"].map(str::to_string),
         )
         .await;

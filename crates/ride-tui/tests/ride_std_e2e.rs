@@ -3,7 +3,6 @@
 
 mod common;
 
-use std::io::{Cursor, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -22,7 +21,10 @@ use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use unicode_width::UnicodeWidthStr;
 
-use common::{char_key, ctrl, key, make_host, render_buffer, render_wide_text, wait_until};
+use common::{
+    char_key, ctrl, key, make_host, oci_tar::bundle_dir_oci_tar, render_buffer, render_wide_text,
+    wait_until,
+};
 
 fn staged_bundle_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("RIDE_BUNDLE_DIR") {
@@ -162,54 +164,8 @@ async fn send_chars(host: &mut TuiAppHost, text: &str, area: Rect) {
     }
 }
 
-fn add_dir_to_zip<W: std::io::Write + std::io::Seek>(
-    writer: &mut zip::ZipWriter<W>,
-    base: &Path,
-    rel: &Path,
-    opts: zip::write::SimpleFileOptions,
-) {
-    for entry in std::fs::read_dir(base.join(rel)).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        let next_rel = rel.join(name);
-        let full = base.join(&next_rel);
-        if full.is_dir() {
-            add_dir_to_zip(writer, base, &next_rel, opts);
-        } else {
-            let arcname = next_rel.to_string_lossy().replace('\\', "/");
-            writer.start_file(arcname, opts).unwrap();
-            writer.write_all(&std::fs::read(full).unwrap()).unwrap();
-        }
-    }
-}
-
-fn build_staged_ride_std_zip(dir: &Path) -> Vec<u8> {
-    let manifest_raw = std::fs::read_to_string(dir.join("bundle.json")).unwrap();
-    let manifest: Value = serde_json::from_str(&manifest_raw).unwrap();
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let opts = zip::write::SimpleFileOptions::default();
-
-    writer.start_file("bundle.json", opts).unwrap();
-    writer.write_all(manifest_raw.as_bytes()).unwrap();
-
-    let mut seen = std::collections::HashSet::new();
-    for m in manifest["modules"].as_array().unwrap() {
-        for field in [m["wasm"].as_str(), m["tui"]["wasm"].as_str()]
-            .into_iter()
-            .flatten()
-        {
-            if seen.insert(field.to_string()) {
-                writer.start_file(field, opts).unwrap();
-                writer
-                    .write_all(&std::fs::read(dir.join(field)).unwrap())
-                    .unwrap();
-            }
-        }
-    }
-    if dir.join("ui").is_dir() {
-        add_dir_to_zip(&mut writer, dir, Path::new("ui"), opts);
-    }
-    writer.finish().unwrap().into_inner()
+fn build_staged_ride_std_tar(dir: &Path) -> Vec<u8> {
+    bundle_dir_oci_tar(dir)
 }
 
 async fn verify_chat_and_workspace(host: &mut TuiAppHost, area: Rect) {
@@ -662,10 +618,10 @@ async fn disabling_ride_std_falls_back_to_empty_workspace_screen() {
     let client = Client::with_syncing_files(RidePaths::new(home.path()), url);
     wait_until(Duration::from_secs(10), || client.connection_ready()).await;
 
-    let zip_bytes = build_staged_ride_std_zip(&bundle_dir);
+    let archive_bytes = build_staged_ride_std_tar(&bundle_dir);
     let report = client
         .bundles_install(
-            zip_bytes,
+            archive_bytes,
             &[
                 "host_fs".to_string(),
                 "host_exec".to_string(),
@@ -674,7 +630,7 @@ async fn disabling_ride_std_falls_back_to_empty_workspace_screen() {
             ],
         )
         .await
-        .expect("install ride-std zip");
+        .expect("install ride-std tar");
     assert!(report.enabled, "expected ride-std enabled: {report:?}");
     client.sync_bundles().await.unwrap();
     wait_until(Duration::from_secs(10), || {

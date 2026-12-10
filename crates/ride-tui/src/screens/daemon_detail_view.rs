@@ -168,13 +168,18 @@ fn build_zone1_lines(
         lines.push(styled_line_bg(Vec::new(), w, hdr_bg));
     }
 
-    let cta_label = if ready {
+    let enter_disabled = ready && !screen.has_available_routes;
+    let cta_label = if enter_disabled {
+        "↵ 进入工作区（无可用路由）"
+    } else if ready {
         "↵ 进入工作区"
     } else {
         "↵ 连接节点"
     };
-    let cta_primary = !focused || screen.zone_action_idx == 0;
-    let cta_style = if cta_primary {
+    let cta_primary = !enter_disabled && (!focused || screen.zone_action_idx == 0);
+    let cta_style = if enter_disabled {
+        Style::new().fg(theme.fg_muted).bg(theme.chip_bg)
+    } else if cta_primary {
         Style::new().fg(theme.cta_fg).bg(theme.cta_bg).bold()
     } else {
         Style::new().fg(theme.accent).bg(theme.chip_bg).bold()
@@ -296,8 +301,10 @@ fn render_detail_footer(
     match screen.detail_zone {
         DetailZone::Node => {
             let ready = screen.detail_matches_active() && screen.conn_state.is_ready();
-            let primary_verb = if ready {
+            let primary_verb = if ready && screen.has_available_routes {
                 "进入工作区"
+            } else if ready {
+                "进入工作区（无可用路由）"
             } else {
                 "连接节点"
             };
@@ -315,6 +322,14 @@ fn render_detail_footer(
             );
         }
         DetailZone::Bundles => {
+            let workspace_verb = if screen.detail_matches_active()
+                && screen.conn_state.is_ready()
+                && !screen.has_available_routes
+            {
+                "进入工作区（无可用路由）"
+            } else {
+                "工作区"
+            };
             let has_pending = screen
                 .filtered_bundles()
                 .get(screen.bundle_cursor)
@@ -329,7 +344,7 @@ fn render_detail_footer(
                         ("x", "卸载"),
                         ("i", "安装"),
                         ("/", "过滤"),
-                        ("w", "工作区"),
+                        ("w", workspace_verb),
                         ("?", ""),
                     ],
                     theme,
@@ -344,7 +359,7 @@ fn render_detail_footer(
                         ("i", "安装"),
                         ("x", "卸载"),
                         ("/", "过滤"),
-                        ("w", "工作区"),
+                        ("w", workspace_verb),
                         ("?", ""),
                     ],
                     theme,

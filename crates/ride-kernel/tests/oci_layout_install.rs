@@ -1,6 +1,8 @@
-//! Phase 1 verification: OCI Image Layout directory and `.oci.tar` installation,
-//! strict manifest/config/layer/tar.gz validation, and coexistence with zip.
+//! Phase 1 verification: OCI Image Layout directory and `.oci.tar` /
+//! `.oci.tar.gz` installation (path and bytes), plus strict
+//! manifest/config/layer/tar.gz validation.
 
+use std::io::Write as _;
 use std::sync::Arc;
 
 use flate2::Compression;
@@ -269,4 +271,80 @@ async fn rejects_incompatible_protocol_unreferenced_layers_and_corrupt_blobs() {
         err.contains("digest mismatch") || err.contains("size mismatch"),
         "{err}"
     );
+}
+
+#[tokio::test]
+async fn installs_from_oci_tar_and_tar_gz_bytes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layout_dir = tmp.path().join("hello.oci");
+    write_oci_layout(&layout_dir, ride_kernel::wasm::PROTOCOL_VERSION, false);
+    let tar_path = tmp.path().join("hello-oci.oci.tar");
+    archive_dir_to_tar(&layout_dir, &tar_path);
+    let tar_bytes = std::fs::read(&tar_path).unwrap();
+
+    let gz_bytes = {
+        let mut gz = Vec::new();
+        {
+            let mut encoder = GzEncoder::new(&mut gz, Compression::default());
+            encoder.write_all(&tar_bytes).unwrap();
+            encoder.finish().unwrap();
+        }
+        gz
+    };
+    assert!(gz_bytes.starts_with(&[0x1f, 0x8b]));
+
+    for (label, bytes) in [
+        ("tar", tar_bytes.as_slice()),
+        ("tar.gz", gz_bytes.as_slice()),
+    ] {
+        let home = tmp.path().join(label);
+        let loader = Arc::new(ModuleLoader::new(ride_kernel::bundle::LoaderContext::new(
+            WasmRuntime::new().unwrap(),
+            RidePaths::new(&home),
+            ModuleTarget::Kernel,
+        )));
+        let orch = Orchestrator::new();
+        let report = loader
+            .install(&orch.bus(), bytes, &[DangerousPermission::HostFs])
+            .await
+            .unwrap_or_else(|err| panic!("install {label} bytes: {err}"));
+        assert!(report.installed && report.enabled, "{label}: {report:?}");
+        assert!(
+            home.join("bundles/hello-oci/code/ui/hello/entry.js")
+                .is_file()
+        );
+    }
+}
+
+#[tokio::test]
+async fn rejects_zip_and_garbage_install_payloads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let loader = Arc::new(ModuleLoader::new(ride_kernel::bundle::LoaderContext::new(
+        WasmRuntime::new().unwrap(),
+        RidePaths::new(tmp.path().join("home")),
+        ModuleTarget::Kernel,
+    )));
+    let orch = Orchestrator::new();
+
+    let zip_bytes = b"PK\x03\x04not-an-oci-archive";
+    let err = loader
+        .install(&orch.bus(), zip_bytes, &[])
+        .await
+        .unwrap_err();
+    assert!(err.contains("got a zip archive"), "{err}");
+
+    let err = loader
+        .install(&orch.bus(), b"not an archive at all", &[])
+        .await
+        .unwrap_err();
+    assert!(!err.is_empty());
+
+    let zip_path = tmp.path().join("hello-bundle.zip");
+    std::fs::write(&zip_path, zip_bytes).unwrap();
+    let err = loader
+        .install_path(&orch.bus(), &zip_path, &[])
+        .await
+        .unwrap_err();
+    assert!(err.contains("is not an OCI bundle"), "{err}");
+    assert!(err.contains(".oci.tar"), "{err}");
 }

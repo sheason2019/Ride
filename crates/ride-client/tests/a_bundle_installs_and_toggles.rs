@@ -8,19 +8,25 @@
 //! door's lock — a caller with no session gets `401`, not an answer.
 //!
 //! The bundle under test is a real component (`tests/fixtures/hello-bundle`),
-//! zipped by this test: `bundle.json` plus the wasm.
+//! packed by this test as an OCI tar: config plus a wasm layer.
 
 #[path = "common/std_client.rs"]
 mod std_client;
 
-use std::io::{Cursor, Write};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
+#[path = "../../ride-kernel/tests/common/oci_tar.rs"]
+#[allow(
+    dead_code,
+    reason = "helpers are shared across multiple integration test binaries"
+)]
+mod oci_tar;
 #[path = "common/wasm_engine.rs"]
 mod wasm_engine;
 
+use oci_tar::{oci_tar_bytes, wasm_layer};
 use ride_kernel::DangerousPermission;
 use ride_kernel::RidePaths;
 use ride_kernel::bundle::BundleView;
@@ -73,13 +79,13 @@ fn fixture_wasm() -> Vec<u8> {
     std::fs::read(&artifact).expect("the hello-bundle fixture wasm reads")
 }
 
-/// The fixture as an installable zip.
-fn bundle_zip() -> Vec<u8> {
+/// The fixture as an installable OCI tar.
+fn bundle_tar(dangerous: &[&str]) -> Vec<u8> {
     let manifest = serde_json::json!({
         "name": "hello-bundle",
         "version": "0.1.0",
         "protocol": "0.1.0",
-        "permissions": { "dangerous": [] },
+        "permissions": { "dangerous": dangerous },
         "modules": [{
             "name": "hello-bundle",
             "version": "0.1.0",
@@ -93,17 +99,15 @@ fn bundle_zip() -> Vec<u8> {
             "listens": [HELLO, "proof"],
         }],
     });
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, bytes) in [
-        ("bundle.json", manifest.to_string().into_bytes()),
-        ("hello_bundle.wasm", fixture_wasm()),
-    ] {
-        writer
-            .start_file(name, zip::write::SimpleFileOptions::default())
-            .expect("zip entry");
-        writer.write_all(&bytes).expect("zip body");
-    }
-    writer.finish().expect("zip finishes").into_inner()
+    oci_tar_bytes(
+        &manifest.to_string(),
+        &[wasm_layer(
+            "hello_bundle.wasm",
+            &fixture_wasm(),
+            "kernel",
+            "hello-bundle",
+        )],
+    )
 }
 
 /// Boot a daemon on `home` from this checkout's fresh wasm.
@@ -181,7 +185,7 @@ async fn a_bundle_installs_toggles_and_is_removed_keeping_its_data() {
 
     // ---- install ----
     let installed = client
-        .bundles_install(bundle_zip(), &[])
+        .bundles_install(bundle_tar(&[]), &[])
         .await
         .expect("install succeeds");
     assert_eq!(installed.name, "hello-bundle");
@@ -260,39 +264,9 @@ async fn a_bundle_that_asks_for_a_dangerous_permission_waits_for_approval() {
     client.select("");
 
     // The same bundle, declaring `host_fs`, installed with nothing approved.
-    let zip = {
-        let manifest = serde_json::json!({
-            "name": "hello-bundle",
-            "version": "0.1.0",
-            "protocol": "0.1.0",
-            "permissions": { "dangerous": ["host_fs"] },
-            "modules": [{
-                "name": "hello-bundle",
-                "version": "0.1.0",
-                "target": "kernel",
-                "phase": "extension",
-                "wasm": "hello_bundle.wasm",
-                "emits": [
-                    "ride:kernel/ride-network-host@0.1.0",
-                    "proof",
-                ],
-                "listens": [HELLO, "proof"],
-            }],
-        });
-        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        for (name, bytes) in [
-            ("bundle.json", manifest.to_string().into_bytes()),
-            ("hello_bundle.wasm", fixture_wasm()),
-        ] {
-            writer
-                .start_file(name, zip::write::SimpleFileOptions::default())
-                .expect("zip entry");
-            writer.write_all(&bytes).expect("zip body");
-        }
-        writer.finish().expect("zip finishes").into_inner()
-    };
+    let archive = bundle_tar(&["host_fs"]);
     let report = client
-        .bundles_install(zip, &[])
+        .bundles_install(archive, &[])
         .await
         .expect("install succeeds");
     assert!(!report.enabled);
@@ -323,7 +297,7 @@ async fn a_bundle_that_asks_for_a_dangerous_permission_waits_for_approval() {
     assert!(err.reason().contains("host_fs"), "{}", err.reason());
 
     // Approving it in the same call is the one step a person takes after
-    // reading the request: no zip is uploaded again, and the bundle mounts.
+    // reading the request: no archive is uploaded again, and the bundle mounts.
     let approved = client
         .bundles_set_enabled("hello-bundle", true, &["host_fs".to_string()])
         .await
@@ -342,35 +316,8 @@ async fn a_bundle_that_asks_for_a_permission_is_not_mounted_after_a_restart() {
     let url = format!("http://127.0.0.1:{}", hosted.port);
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url);
     client.select("");
-    let zip = {
-        let manifest = serde_json::json!({
-            "name": "hello-bundle",
-            "version": "0.1.0",
-            "protocol": "0.1.0",
-            "permissions": { "dangerous": ["host_fs"] },
-            "modules": [{
-                "name": "hello-bundle",
-                "version": "0.1.0",
-                "target": "kernel",
-                "phase": "extension",
-                "wasm": "hello_bundle.wasm",
-                "emits": ["ride:kernel/ride-network-host@0.1.0", "proof"],
-                "listens": [HELLO, "proof"],
-            }],
-        });
-        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        for (name, bytes) in [
-            ("bundle.json", manifest.to_string().into_bytes()),
-            ("hello_bundle.wasm", fixture_wasm()),
-        ] {
-            writer
-                .start_file(name, zip::write::SimpleFileOptions::default())
-                .expect("zip entry");
-            writer.write_all(&bytes).expect("zip body");
-        }
-        writer.finish().expect("zip finishes").into_inner()
-    };
-    client.bundles_install(zip, &[]).await.expect("install");
+    let archive = bundle_tar(&["host_fs"]);
+    client.bundles_install(archive, &[]).await.expect("install");
     // Turn the intention on by hand, as someone editing the file might.
     let record = home.path().join("bundles/hello-bundle/state.json");
     let mut state: Value =

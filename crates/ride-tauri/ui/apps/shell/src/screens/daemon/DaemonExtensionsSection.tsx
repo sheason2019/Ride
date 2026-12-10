@@ -1,11 +1,20 @@
-import { type RefObject, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ChevronRight, Package, Plus, RefreshCw } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
 import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
-import { Button, Dialog, IconButton, SPRING_DISCLOSURE, SPRING_SNAP, cn } from '@ride/ui';
+import {
+  Button,
+  Dialog,
+  IconButton,
+  ProgressRing,
+  SPRING_DISCLOSURE,
+  SPRING_SNAP,
+  TextField,
+  cn,
+} from '@ride/ui';
 import type { BundleSyncState, BundleView } from '@ride/sdk';
-import { BundleExpandedDetails, BundleInstallBar, getBundleStatus } from '../../components/BundleManagement';
+import { BundleExpandedDetails, getBundleStatus } from '../../components/BundleManagement';
 import type { BundleManagerState } from '../../modules/settings/useBundleManager';
 
 export const INCOMPATIBLE_MESSAGE_PATTERN = /abi|mismatch|version|incompatib|protocol/i;
@@ -52,9 +61,6 @@ export function DaemonExtensionsSection({
   canUpgrade,
   canRemove,
   actionBusy,
-  installOpen,
-  onToggleInstallOpen,
-  installInputRef,
   manager,
   onRefreshBundles,
   onRetrySync,
@@ -65,9 +71,6 @@ export function DaemonExtensionsSection({
   canUpgrade: boolean;
   canRemove: boolean;
   actionBusy: boolean;
-  installOpen: boolean;
-  onToggleInstallOpen: () => void;
-  installInputRef: RefObject<HTMLInputElement | null>;
   manager: BundleManagerState;
   onRefreshBundles: () => Promise<void>;
   onRetrySync: () => Promise<void>;
@@ -76,6 +79,37 @@ export function DaemonExtensionsSection({
   const [expandedBundles, setExpandedBundles] = useState<Record<string, boolean>>({});
   const [incompatibleBundleName, setIncompatibleBundleName] = useState<string | null>(null);
   const [incompatibleDetailsOpen, setIncompatibleDetailsOpen] = useState(false);
+  const [installOpen, setInstallOpen] = useState(false);
+  const installInputRef = useRef<HTMLInputElement | null>(null);
+  const installBusy = manager.busyName === '__install__';
+  const installEmpty = !manager.specInput.trim();
+
+  useEffect(() => {
+    if (!installOpen) return;
+    const frame = requestAnimationFrame(() =>
+      installInputRef.current?.focus({ preventScroll: true }),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [installOpen]);
+
+  const openInstallDialog = () => {
+    manager.setInstallError('');
+    setInstallOpen(true);
+  };
+
+  const submitInstall = async () => {
+    if (installBusy || installEmpty) return;
+    if (await manager.handleInstallUrl()) {
+      setInstallOpen(false);
+    }
+  };
+
+  const pickInstallArchive = async () => {
+    if (installBusy) return;
+    if (await manager.handlePickArchive()) {
+      setInstallOpen(false);
+    }
+  };
 
   const syncErrorMessage = bundleSync.phase === 'error' ? bundleSync.message : '';
   const incompatibleBundles = findIncompatibleBundleNames(bundles, ready, bundleSync);
@@ -110,13 +144,13 @@ export function DaemonExtensionsSection({
       <section
         aria-label={t('bundlesTitle')}
         data-testid="daemon-extensions-card"
-        className="glass-pane-card divide-y divide-foreground/[0.06] overflow-hidden rounded-2xl"
+        className="glass-pane-card min-w-0 divide-y divide-foreground/[0.06] overflow-hidden rounded-2xl"
       >
         <div
           data-testid="daemon-extensions-header"
-          className="flex items-center justify-between gap-2 px-4 py-3"
+          className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-4 py-3"
         >
-          <div className="flex items-baseline gap-2">
+          <div className="flex min-w-0 items-baseline gap-2">
             <h2 className="m-0 text-sm font-medium text-foreground">{t('bundlesTitle')}</h2>
             {ready && (
               <span className="font-mono text-xs text-muted-foreground tabular-nums">
@@ -125,7 +159,7 @@ export function DaemonExtensionsSection({
             )}
           </div>
           {ready && (
-            <div className="flex items-center gap-1">
+            <div className="flex shrink-0 flex-wrap items-center gap-1">
               <IconButton
                 label={t('bundlesRefresh')}
                 data-testid="daemon-bundles-refresh-btn"
@@ -139,7 +173,7 @@ export function DaemonExtensionsSection({
                 size="xs"
                 data-testid="daemon-install-toggle-btn"
                 className="h-8 rounded-lg px-2.5 text-xs"
-                onClick={onToggleInstallOpen}
+                onClick={openInstallDialog}
               >
                 <Plus size={13} />
                 <span>{t('bundleInstallTrigger')}</span>
@@ -154,23 +188,19 @@ export function DaemonExtensionsSection({
           </div>
         ) : (
           <>
-            <AnimatePresence initial={false}>
-              {installOpen && (
-                <m.div
-                  key="daemon-install-disclosure"
-                  initial={{ height: 0, opacity: 0 }}
-                  animate={{ height: 'auto', opacity: 1, transition: SPRING_DISCLOSURE.enter }}
-                  exit={{ height: 0, opacity: 0, transition: SPRING_DISCLOSURE.exit }}
-                  className="overflow-hidden"
-                >
-                  <BundleInstallBar manager={manager} variant="daemon" inputRef={installInputRef} />
-                </m.div>
-              )}
-            </AnimatePresence>
-
             {bundles.length === 0 ? (
-              <div className="px-4 py-7 text-center text-xs text-muted-foreground">
-                {t('bundlesEmpty')}
+              <div className="flex flex-col items-center gap-3 px-4 py-7 text-center">
+                <span className="text-xs text-muted-foreground">{t('bundlesEmpty')}</span>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  data-testid="daemon-install-empty-btn"
+                  className="h-8 rounded-lg px-2.5 text-xs"
+                  onClick={openInstallDialog}
+                >
+                  <Plus size={13} />
+                  <span>{t('bundleInstallTrigger')}</span>
+                </Button>
               </div>
             ) : (
               bundles.map((bundle) => {
@@ -185,7 +215,7 @@ export function DaemonExtensionsSection({
                     data-testid={`daemon-bundle-row-${bundle.name}`}
                     className="flex flex-col"
                   >
-                    <div className="ride-interactive-row relative flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-foreground/[0.03]">
+                    <div className="ride-interactive-row relative flex min-h-[52px] min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2.5 transition-colors hover:bg-foreground/[0.03]">
                       <button
                         type="button"
                         data-testid={`daemon-bundle-toggle-${bundle.name}`}
@@ -202,7 +232,7 @@ export function DaemonExtensionsSection({
                           <ChevronRight size={14} />
                         </m.span>
                         <Package size={15} className="shrink-0 text-muted-foreground" />
-                        <span className="truncate text-sm font-medium text-foreground">
+                        <span className="min-w-0 truncate text-sm font-medium text-foreground">
                           {bundle.name}
                         </span>
                         <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
@@ -213,7 +243,7 @@ export function DaemonExtensionsSection({
                         </span>
                       </button>
 
-                      <div className="pointer-events-none relative z-10 flex shrink-0 items-center gap-2">
+                      <div className="pointer-events-none relative z-10 flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
                         {isIncompatible ? (
                           <button
                             type="button"
@@ -285,8 +315,8 @@ export function DaemonExtensionsSection({
                               modules={bundle.modules}
                             />
                             {((canUpgrade && !isIncompatible) || canRemove) && (
-                              <div className="flex items-center justify-between gap-2 pt-0.5">
-                                <div className="flex items-center gap-1">
+                              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 pt-0.5">
+                                <div className="flex min-w-0 flex-wrap items-center gap-1">
                                   {canUpgrade && !isIncompatible && (
                                     <Button
                                       variant="ghost"
@@ -342,6 +372,70 @@ export function DaemonExtensionsSection({
           </>
         )}
       </section>
+
+      <Dialog
+        open={installOpen}
+        onOpenChange={(open) => {
+          if (!open && installBusy) return;
+          setInstallOpen(open);
+        }}
+        dismissible={!installBusy}
+        title={t('bundleInstallTrigger')}
+        description={t('bundlesDescription')}
+        actions={
+          <>
+            <Button
+              variant="ghost"
+              disabled={installBusy}
+              data-testid="daemon-bundle-install-cancel-btn"
+              onClick={() => setInstallOpen(false)}
+            >
+              {t('cancel')}
+            </Button>
+            <Button
+              variant="filled"
+              disabled={installEmpty || installBusy}
+              data-testid="bundle-install-url-btn"
+              leadingIcon={installBusy ? <ProgressRing size={14} /> : undefined}
+              onClick={() => void submitInstall()}
+            >
+              {t('bundleInstallAction')}
+            </Button>
+          </>
+        }
+      >
+        <div
+          data-testid="daemon-bundle-install-dialog"
+          className="flex w-full min-w-0 flex-col gap-3"
+        >
+          <TextField
+            ref={installInputRef}
+            label={t('bundleInstallSpecLabel')}
+            placeholder={t('bundleInstallSpecHint')}
+            data-testid="daemon-bundle-install-input"
+            value={manager.specInput}
+            disabled={installBusy}
+            errorText={manager.installError || undefined}
+            containerClassName="w-full min-w-0"
+            onChange={(e) => {
+              manager.setSpecInput(e.target.value);
+              if (manager.installError) manager.setInstallError('');
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void submitInstall();
+            }}
+          />
+          <Button
+            variant="outline"
+            disabled={installBusy}
+            data-testid="daemon-bundle-install-archive-btn"
+            className="w-full"
+            onClick={() => void pickInstallArchive()}
+          >
+            {t('bundleChooseLocalArchive')}
+          </Button>
+        </div>
+      </Dialog>
 
       <Dialog
         open={incompatibleBundle !== null}

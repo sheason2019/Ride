@@ -14,12 +14,12 @@ const sheetVariants = cva(
   {
     variants: {
       side: {
-        top: 'inset-x-0 top-0 rounded-b-2xl data-[closed]:slide-out-to-top data-[open]:slide-in-from-top',
+        top: 'inset-x-0 top-0 ride-sheet-top-bounds rounded-b-2xl pt-[calc(1.25rem+var(--inset-top,0px))] pr-[calc(1.25rem+var(--inset-right,0px))] pl-[calc(1.25rem+var(--inset-left,0px))] data-[closed]:slide-out-to-top data-[open]:slide-in-from-top',
         bottom:
-          'inset-x-0 bottom-0 rounded-t-2xl pb-[calc(1.25rem+var(--inset-bottom,0px))] data-[closed]:slide-out-to-bottom data-[open]:slide-in-from-bottom',
-        left: 'inset-y-0 left-0 h-full w-3/4 max-w-xs rounded-r-2xl pt-[calc(1.25rem+var(--inset-top,0px))] data-[closed]:slide-out-to-left data-[open]:slide-in-from-left',
+          'inset-x-0 bottom-0 ride-sheet-bottom-bounds rounded-t-2xl pr-[calc(1.25rem+var(--inset-right,0px))] pb-[calc(1.25rem+var(--inset-bottom,0px)+var(--keyboard-height,0px))] pl-[calc(1.25rem+var(--inset-left,0px))] data-[closed]:slide-out-to-bottom data-[open]:slide-in-from-bottom',
+        left: 'inset-y-0 left-0 h-full w-3/4 max-w-xs rounded-r-2xl pt-[calc(1.25rem+var(--inset-top,0px))] pb-[calc(1.25rem+var(--inset-bottom,0px))] pl-[calc(1.25rem+var(--inset-left,0px))] data-[closed]:slide-out-to-left data-[open]:slide-in-from-left',
         right:
-          'inset-y-0 right-0 h-full w-3/4 max-w-sm rounded-l-2xl pt-[calc(1.25rem+var(--inset-top,0px))] data-[closed]:slide-out-to-right data-[open]:slide-in-from-right',
+          'inset-y-0 right-0 h-full w-3/4 max-w-sm rounded-l-2xl pt-[calc(1.25rem+var(--inset-top,0px))] pr-[calc(1.25rem+var(--inset-right,0px))] pb-[calc(1.25rem+var(--inset-bottom,0px))] data-[closed]:slide-out-to-right data-[open]:slide-in-from-right',
       },
     },
     defaultVariants: {
@@ -36,6 +36,13 @@ export function SheetContent({
   ...props
 }: BaseDialog.Popup.Props &
   VariantProps<typeof sheetVariants> & { showCloseButton?: boolean }) {
+  const closePositionClass =
+    side === 'bottom'
+      ? 'top-4 right-[calc(1rem+var(--inset-right,0px))]'
+      : side === 'left'
+        ? 'top-[calc(1rem+var(--inset-top,0px))] right-4'
+        : 'top-[calc(1rem+var(--inset-top,0px))] right-[calc(1rem+var(--inset-right,0px))]';
+
   return (
     <BaseDialog.Portal>
       <BaseDialog.Backdrop className="fixed inset-0 z-50 bg-black/30 backdrop-blur-xs" />
@@ -48,7 +55,10 @@ export function SheetContent({
         {showCloseButton && (
           <BaseDialog.Close
             aria-label="Close"
-            className="absolute top-4 right-4 inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground outline-none cursor-pointer"
+            className={cn(
+              'absolute inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground outline-none cursor-pointer',
+              closePositionClass,
+            )}
           >
             <X className="size-4" />
           </BaseDialog.Close>

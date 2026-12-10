@@ -27,6 +27,8 @@ android {
     }
     buildTypes {
         getByName("debug") {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
             manifestPlaceholders["usesCleartextTraffic"] = "true"
             isDebuggable = true
             isJniDebuggable = true
@@ -49,6 +51,9 @@ android {
                 }.files.toTypedArray()
             )
         }
+    }
+    packaging {
+        jniLibs.useLegacyPackaging = false
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_1_8

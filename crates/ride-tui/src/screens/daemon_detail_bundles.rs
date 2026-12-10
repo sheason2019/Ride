@@ -212,19 +212,13 @@ fn build_bundle_card(
         b.modules.join(", ")
     };
     let mut detail_info = format!("模块：{mods_joined} · {tui_n} 视图");
-    match &b.source {
-        BundleSource::Remote { sha256, .. } if sha256.len() >= 8 => {
-            detail_info.push_str(&format!(" · #{}", &sha256[..8]));
-        }
-        BundleSource::Oci { digest, .. } => {
-            let short = digest
-                .strip_prefix("sha256:")
-                .unwrap_or(digest)
-                .get(..8)
-                .unwrap_or(digest);
-            detail_info.push_str(&format!(" · #{short}"));
-        }
-        _ => {}
+    if let BundleSource::Oci { digest, .. } = &b.source {
+        let short = digest
+            .strip_prefix("sha256:")
+            .unwrap_or(digest)
+            .get(..8)
+            .unwrap_or(digest);
+        detail_info.push_str(&format!(" · #{short}"));
     }
     for chunk in wrap_chunks(&detail_info, w.saturating_sub(2).max(1))
         .into_iter()
@@ -294,10 +288,7 @@ fn bundle_action_labels(b: &BundleView) -> Vec<&'static str> {
     } else {
         acts.push("[Space] 启用");
     }
-    if matches!(
-        b.source,
-        BundleSource::Remote { .. } | BundleSource::Oci { .. }
-    ) {
+    if matches!(b.source, BundleSource::Oci { .. }) {
         acts.push("[u] 升级");
     }
     if matches!(
@@ -318,10 +309,6 @@ fn bundle_source_short(source: &BundleSource, essential: bool) -> String {
     match source {
         BundleSource::Binary if essential => "内置".to_string(),
         BundleSource::Binary => "本地".to_string(),
-        BundleSource::Remote { spec, tag, .. } => match tag {
-            Some(t) => format!("{spec}@{t}"),
-            None => spec.clone(),
-        },
         BundleSource::Oci { reference, .. } => reference.clone(),
     }
 }

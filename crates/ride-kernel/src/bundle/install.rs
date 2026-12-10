@@ -1,6 +1,6 @@
 //! Installing, upgrading, enabling, disabling, and removing a code bundle —
-//! the sequence of steps, once [`super::archive`] has unpacked the zip and
-//! [`super::state`] knows how to write the record.
+//! the sequence of steps, once [`super::layout`] has verified and staged the
+//! OCI package and [`super::state`] knows how to write the record.
 //!
 //! The order of operations is the safety property, so it is written once here
 //! and nowhere else:
@@ -26,7 +26,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::archive::{self, Unpacked};
+use super::archive;
 use super::state::{BundleSource, BundleState};
 use super::{BundleDirs, LoaderContext, pending_permissions, valid_bundle_name};
 use crate::wasm::{BundleManifest, DangerousPermission, Placement};
@@ -178,27 +178,30 @@ impl ModuleLoader {
         Ok(manifest.name)
     }
 
-    /// Install (or upgrade) the code bundle in `zip`, approving `approve`.
+    /// Install (or upgrade) the code bundle in an OCI tar archive
+    /// (`.oci.tar` / `.oci.tar.gz` bytes), approving `approve`.
     pub async fn install(
         &self,
         bus: &crate::wasm::Bus,
-        zip: &[u8],
+        archive: &[u8],
         approve: &[DangerousPermission],
     ) -> Result<BundleReport, String> {
-        self.install_checked(bus, zip, approve, BundleSource::Binary, None)
-            .await
-    }
-
-    /// Install (or upgrade) the code bundle in `zip` with an explicit provenance
-    /// `source` recorded in `state.json`.
-    pub async fn install_with_source(
-        &self,
-        bus: &crate::wasm::Bus,
-        zip: &[u8],
-        approve: &[DangerousPermission],
-        source: BundleSource,
-    ) -> Result<BundleReport, String> {
-        self.install_checked(bus, zip, approve, source, None).await
+        let pkg = super::layout::load_oci_tar_bytes(archive)?;
+        let _serialized = self.lock.lock().await;
+        let staging =
+            super::layout::stage_oci_package(&self.context.paths, self.context.target, &pkg)?;
+        self.commit_staged_bundle(
+            bus,
+            &pkg.bundle_manifest,
+            &staging,
+            approve,
+            CommitOptions {
+                source: BundleSource::Binary,
+                expected_name: None,
+                preserve_last_good: true,
+            },
+        )
+        .await
     }
 
     /// Inspect a remote OCI bundle manifest & config without pulling layers.
@@ -213,7 +216,7 @@ impl ModuleLoader {
         super::oci::inspect_remote(&self.context.paths, &resolved).await
     }
 
-    /// Fetch a bundle from an OCI registry, remote URL, or GitHub spec and install it.
+    /// Fetch a bundle from an OCI registry and install it.
     pub async fn install_remote(
         &self,
         bus: &crate::wasm::Bus,
@@ -222,34 +225,32 @@ impl ModuleLoader {
     ) -> Result<BundleReport, String> {
         let catalog = super::catalog::load_catalog(&self.context.paths, None);
         let resolved = super::catalog::resolve_bundle_alias(spec, &catalog);
-        if super::oci::is_oci_spec(&resolved) {
-            let _serialized = self.lock.lock().await;
-            let pulled =
-                super::oci::pull_and_stage(&self.context.paths, self.context.target, &resolved)
-                    .await?;
-            let source = BundleSource::Oci {
-                reference: pulled.reference,
-                digest: pulled.manifest_digest,
-                config_digest: pulled.config_digest,
-                last_good_digest: None,
-            };
-            return self
-                .commit_staged_bundle(
-                    bus,
-                    &pulled.bundle_manifest,
-                    &pulled.staging_dir,
-                    approve,
-                    CommitOptions {
-                        source,
-                        expected_name: None,
-                        preserve_last_good: true,
-                    },
-                )
-                .await;
+        if !super::oci::is_oci_spec(&resolved) {
+            return Err(format!(
+                "`{spec}` is not an OCI reference (expected e.g. `ghcr.io/owner/repo`)"
+            ));
         }
-        let fetched = super::remote::fetch(&resolved).await?;
-        self.install_checked(bus, &fetched.zip, approve, fetched.source, None)
-            .await
+        let _serialized = self.lock.lock().await;
+        let pulled =
+            super::oci::pull_and_stage(&self.context.paths, self.context.target, &resolved).await?;
+        let source = BundleSource::Oci {
+            reference: pulled.reference,
+            digest: pulled.manifest_digest,
+            config_digest: pulled.config_digest,
+            last_good_digest: None,
+        };
+        self.commit_staged_bundle(
+            bus,
+            &pulled.bundle_manifest,
+            &pulled.staging_dir,
+            approve,
+            CommitOptions {
+                source,
+                expected_name: None,
+                preserve_last_good: true,
+            },
+        )
+        .await
     }
 
     /// Re-fetch and upgrade an installed bundle from its recorded remote/OCI source.
@@ -336,39 +337,14 @@ impl ModuleLoader {
                     "bundle `{name}` OCI source `{reference}` is not a valid remote ref or local layout path"
                 ))
             }
-            BundleSource::Remote {
-                spec,
-                sha256: current_sha,
-                ..
-            } => {
-                let fetched = super::remote::fetch(spec).await?;
-                if let BundleSource::Remote {
-                    sha256: fetched_sha,
-                    ..
-                } = &fetched.source
-                    && fetched_sha == current_sha
-                    && dirs.code().join(archive::MANIFEST).is_file()
-                    && approve.is_empty()
-                {
-                    let manifest = self.installed_manifest(&dirs)?;
-                    let pending = pending_permissions(&manifest.permissions, &state.approved);
-                    return Ok(self.report(
-                        &manifest,
-                        state.enabled && pending.is_empty(),
-                        pending,
-                        vec!["already up to date".into()],
-                    ));
-                }
-                self.install_checked(bus, &fetched.zip, approve, fetched.source, Some(name))
-                    .await
-            }
             BundleSource::Binary => Err(format!(
-                "bundle `{name}` was installed from a local zip and has no remote source to upgrade from"
+                "bundle `{name}` was installed from a local OCI archive and has no remote source to upgrade from"
             )),
         }
     }
 
-    /// Install (or upgrade) from a local `.oci` directory, `.oci.tar`, or `.zip` path.
+    /// Install (or upgrade) from a local OCI layout directory or `.oci.tar` /
+    /// `.oci.tar.gz` file. Anything else is refused by name.
     pub async fn install_path(
         &self,
         bus: &crate::wasm::Bus,
@@ -378,9 +354,10 @@ impl ModuleLoader {
         if super::layout::is_oci_layout_path(path) {
             return self.install_oci_layout(bus, path, approve).await;
         }
-        let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
-        self.install_checked(bus, &bytes, approve, BundleSource::Binary, None)
-            .await
+        Err(format!(
+            "`{}` is not an OCI bundle: expected an OCI layout directory or a .oci.tar / .oci.tar.gz file",
+            path.display()
+        ))
     }
 
     /// Install (or upgrade) from a local OCI Image Layout directory or `.oci.tar`.
@@ -408,45 +385,6 @@ impl ModuleLoader {
             CommitOptions {
                 source,
                 expected_name: None,
-                preserve_last_good: true,
-            },
-        )
-        .await
-    }
-
-    async fn install_checked(
-        &self,
-        bus: &crate::wasm::Bus,
-        zip: &[u8],
-        approve: &[DangerousPermission],
-        source: BundleSource,
-        expected_name: Option<&str>,
-    ) -> Result<BundleReport, String> {
-        let _serialized = self.lock.lock().await;
-        let unpacked = archive::unpack(zip)?;
-        let manifest = BundleManifest::parse(
-            std::str::from_utf8(&unpacked.manifest)
-                .map_err(|err| format!("bundle.json is not utf-8: {err}"))?,
-        )?;
-        valid_bundle_name(&manifest.name)?;
-        if let Some(expected) = expected_name
-            && manifest.name != expected
-        {
-            return Err(format!(
-                "remote archive declares bundle `{}`, expected `{expected}`",
-                manifest.name
-            ));
-        }
-        check_artifact(&manifest, &unpacked)?;
-        let staging = self.stage(&manifest, &unpacked)?;
-        self.commit_staged_bundle(
-            bus,
-            &manifest,
-            &staging,
-            approve,
-            CommitOptions {
-                source,
-                expected_name,
                 preserve_last_good: true,
             },
         )
@@ -566,41 +504,6 @@ impl ModuleLoader {
         Ok(modules)
     }
 
-    /// Write the artifact down and return the record that describes it.
-    /// Staging first and renaming once means a failure anywhere above leaves
-    /// the previous install exactly as it was.
-    fn stage(
-        &self,
-        manifest: &BundleManifest,
-        unpacked: &Unpacked,
-    ) -> Result<std::path::PathBuf, String> {
-        let staging = BundleDirs::staging_root(&self.context.paths).join(&manifest.name);
-        let _ = std::fs::remove_dir_all(&staging);
-        for (path, bytes) in &unpacked.files {
-            let target = staging.join(archive::safe_relative(path)?);
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|err| format!("{}: {err}", parent.display()))?;
-            }
-            std::fs::write(&target, bytes).map_err(|err| format!("{}: {err}", target.display()))?;
-        }
-        std::fs::write(staging.join(archive::MANIFEST), &unpacked.manifest)
-            .map_err(|err| format!("{}: {err}", staging.display()))?;
-        for module in manifest
-            .modules
-            .iter()
-            .filter(|module| module.target == self.context.target)
-        {
-            let sandbox = self
-                .context
-                .paths
-                .module_sandbox(&manifest.name, &module.name);
-            std::fs::create_dir_all(&sandbox)
-                .map_err(|err| format!("{}: {err}", sandbox.display()))?;
-        }
-        Ok(staging)
-    }
-
     /// Promote the already-staged artifact onto `code/`, then write the record
     /// last. A failed rename rolls the previous code back into place.
     fn commit(
@@ -692,53 +595,6 @@ impl ModuleLoader {
     }
 }
 
-/// Refuse an artifact whose manifest names files it does not carry. A bundle
-/// may declare modules for one target only — an optional kernel extension or a
-/// client-only helper is installed on both sides and simply mounts nothing
-/// where it has no matching module.
-fn check_artifact(manifest: &BundleManifest, unpacked: &Unpacked) -> Result<(), String> {
-    if manifest.modules.is_empty() {
-        return Err(format!(
-            "bundle `{}` declares no modules, so there is nothing to mount",
-            manifest.name
-        ));
-    }
-    for module in &manifest.modules {
-        if let Some(wasm) = module.wasm.as_deref() {
-            archive::safe_relative(wasm)?;
-            if !unpacked.files.contains_key(wasm) {
-                return Err(format!(
-                    "bundle `{}` names `{wasm}` for module `{}`, which the zip does not carry",
-                    manifest.name, module.name
-                ));
-            }
-        }
-        if let Some(ui) = module.ui.as_ref() {
-            let entry = ui.normalized_entry();
-            let assets = ui.normalized_assets();
-            archive::safe_relative(&assets)?;
-            archive::safe_relative(&entry)?;
-            if !unpacked.files.contains_key(&entry) {
-                return Err(format!(
-                    "bundle `{}` names ui.entry `{entry}` for module `{}`, which the zip does not carry",
-                    manifest.name, module.name
-                ));
-            }
-        }
-        if let Some(tui) = module.tui.as_ref() {
-            let wasm = tui.normalized_wasm();
-            archive::safe_relative(&wasm)?;
-            if !unpacked.files.contains_key(&wasm) {
-                return Err(format!(
-                    "bundle `{}` names tui.wasm `{wasm}` for module `{}`, which the zip does not carry",
-                    manifest.name, module.name
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// An upgrade keeps what was approved before and asks only about what is new:
 /// re-approving the same permission every time trains the user to press yes.
 /// A permission the new manifest dropped is forgotten rather than carried.
@@ -794,37 +650,6 @@ mod tests {
         );
         state.approved = declared.dangerous.clone();
         assert!(pending_permissions(&declared, &state.approved).is_empty());
-    }
-
-    #[test]
-    fn a_single_target_bundle_is_allowed_to_install() {
-        // An optional extension may be kernel-only or client-only. Installing
-        // it on the other side is fine — it simply mounts nothing there.
-        let mut manifest = BundleManifest::new("kernel-only", "0.1.0");
-        let mut module = crate::wasm::ModuleManifest::new("only-kernel");
-        module.wasm = Some("only.wasm".into());
-        manifest.modules.push(module);
-        let mut files = std::collections::BTreeMap::new();
-        files.insert("only.wasm".to_string(), vec![0, 97, 115, 109]);
-        check_artifact(
-            &manifest,
-            &Unpacked {
-                manifest: Vec::new(),
-                files,
-            },
-        )
-        .expect("a single-target bundle installs");
-
-        // The one refusal that remains: the manifest names a file the zip lacks.
-        let missing = Unpacked {
-            manifest: Vec::new(),
-            files: std::collections::BTreeMap::new(),
-        };
-        assert!(
-            check_artifact(&manifest, &missing)
-                .unwrap_err()
-                .contains("which the zip does not carry")
-        );
     }
 
     #[test]

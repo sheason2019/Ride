@@ -31,6 +31,8 @@ export interface HostShellState {
   booting: boolean;
   ready: boolean;
   connectionReady: boolean;
+  hasAvailableRoutes: boolean;
+  canEnterWorkspace: boolean;
   daemonPageOpen: boolean;
   hasEnteredWorkspace: boolean;
   url: string;
@@ -100,7 +102,6 @@ export function useHostShell(customBridge?: HostBridge) {
   const [sidebarExpanded, setSidebarExpanded] = useState(true);
   const [activeNav, setActiveNavState] = useState<NavDestination>('empty');
 
-  const userOpenedDaemonRef = useRef(false);
   const rememberedRouteRef = useRef<NavDestination | null>(null);
   const prevConnectionReadyRef = useRef(false);
   const uiModulesRevisionRef = useRef(0);
@@ -122,6 +123,8 @@ export function useHostShell(customBridge?: HostBridge) {
       }),
     [sidebarRoutes],
   );
+  const hasAvailableRoutes = sidebarRoutes.length > 0 || settingsRoutes.length > 0;
+  const canEnterWorkspace = connectionReady && hasAvailableRoutes;
 
   const setActiveNav = useCallback((next: NavDestination) => {
     if (next !== 'settings' && next !== 'empty') {
@@ -149,20 +152,14 @@ export function useHostShell(customBridge?: HostBridge) {
   }, [sidebarRoutes]);
 
   const openDaemonPage = useCallback(() => {
-    userOpenedDaemonRef.current = true;
     setDaemonPageOpen(true);
   }, []);
 
-  const markDaemonInteracted = useCallback(() => {
-    userOpenedDaemonRef.current = true;
-  }, []);
-
   const enterWorkspace = useCallback(() => {
-    if (!connectionReady) return;
-    userOpenedDaemonRef.current = false;
+    if (!connectionReady || !hasAvailableRoutes) return;
     setDaemonPageOpen(false);
     setHasEnteredWorkspace(true);
-  }, [connectionReady]);
+  }, [connectionReady, hasAvailableRoutes]);
 
   const handleEvent = useCallback((frame: HostEventFrame) => {
     switch (frame.type) {
@@ -186,10 +183,6 @@ export function useHostShell(customBridge?: HostBridge) {
         setConnectionReady(connected);
         if (connected) {
           setError(null);
-          if (!userOpenedDaemonRef.current) {
-            setDaemonPageOpen(false);
-            setHasEnteredWorkspace(true);
-          }
         } else if (frame.data.phase === 'error') {
           setError({ code: 'transport', message: frame.data.message });
           setDaemonPageOpen(true);
@@ -203,10 +196,6 @@ export function useHostShell(customBridge?: HostBridge) {
         if (frame.data.phase === 'ready') {
           setConnectionReady(true);
           setError(null);
-          if (!userOpenedDaemonRef.current) {
-            setDaemonPageOpen(false);
-            setHasEnteredWorkspace(true);
-          }
         }
         break;
       case 'error':
@@ -240,71 +229,59 @@ export function useHostShell(customBridge?: HostBridge) {
     prevConnectionReadyRef.current = connectionReady;
   }, [ready, connectionReady, syncUiAndBundles]);
 
-  const boot = useCallback(
-    async (opts?: { preserveDaemonPage?: boolean }) => {
-      if (opts?.preserveDaemonPage) {
-        userOpenedDaemonRef.current = true;
+  const boot = useCallback(async () => {
+    setBooting(true);
+    setError(null);
+    try {
+      if (isTauriEnvironment()) {
+        const win = window as unknown as {
+          __RIDE_ANDROID_MACHINE_ID__?: string;
+          RideAndroidBridge?: { machineId?: () => string };
+        };
+        const androidMachineId =
+          win.RideAndroidBridge?.machineId?.() ?? win.__RIDE_ANDROID_MACHINE_ID__;
+        if (androidMachineId) {
+          void hostApi.declareMachine(androidMachineId).catch(() => {});
+        }
       }
-      setBooting(true);
-      setError(null);
-      try {
-        if (isTauriEnvironment()) {
-          const win = window as unknown as {
-            __RIDE_ANDROID_MACHINE_ID__?: string;
-            RideAndroidBridge?: { machineId?: () => string };
-          };
-          const androidMachineId =
-            win.RideAndroidBridge?.machineId?.() ?? win.__RIDE_ANDROID_MACHINE_ID__;
-          if (androidMachineId) {
-            void hostApi.declareMachine(androidMachineId).catch(() => {});
-          }
-        }
-        if (detectPlatform() === 'linux' && bridge.mediaStreamInfo) {
-          const proxyInfo = await bridge.mediaStreamInfo().catch(() => null);
-          setMediaStreamProxy(proxyInfo);
-        }
-        const prefs = await bridge.prefsLoad();
-        const themePref: ThemePreference =
-          prefs.theme === 'light' || prefs.theme === 'dark' ? prefs.theme : 'system';
-        const localePref: LocalePreference =
-          prefs.locale === 'en' || prefs.locale === 'zh' ? prefs.locale : 'system';
-        setThemeState(themePref);
-        setLocaleState(localePref);
-        void i18n.changeLanguage(resolveLocale(localePref));
-        setSidebarExpanded(prefs.sidebar !== 'hidden');
-        setDaemons(prefs.daemons);
-        setRemoteUrl(prefs.current);
+      if (detectPlatform() === 'linux' && bridge.mediaStreamInfo) {
+        const proxyInfo = await bridge.mediaStreamInfo().catch(() => null);
+        setMediaStreamProxy(proxyInfo);
+      }
+      const prefs = await bridge.prefsLoad();
+      const themePref: ThemePreference =
+        prefs.theme === 'light' || prefs.theme === 'dark' ? prefs.theme : 'system';
+      const localePref: LocalePreference =
+        prefs.locale === 'en' || prefs.locale === 'zh' ? prefs.locale : 'system';
+      setThemeState(themePref);
+      setLocaleState(localePref);
+      void i18n.changeLanguage(resolveLocale(localePref));
+      setSidebarExpanded(prefs.sidebar !== 'hidden');
+      setDaemons(prefs.daemons);
+      setRemoteUrl(prefs.current);
 
-        const status = await bridge.bootStart(
-          prefs.current ? prefs.current : null,
-          prefs.token ? prefs.token : null,
-        );
-        const connReady = deriveConnectionReady(status);
-        setReady(status.ready);
-        setConnectionReady(connReady);
-        setUrl(status.url);
-        setBundleSync(status.bundle_sync);
-        if (connReady && !userOpenedDaemonRef.current) {
-          setDaemonPageOpen(false);
-          setHasEnteredWorkspace(true);
-        } else if (!connReady) {
-          setDaemonPageOpen(true);
-        }
-        await bridge.subscribeHostEvents(handleEvent);
-        await syncUiAndBundles();
-      } catch (err) {
-        setError(asHostFailure(err));
-        setReady(false);
-        setConnectionReady(false);
-        setDaemonPageOpen(true);
-        setBundles([]);
-        setUiModules([]);
-      } finally {
-        setBooting(false);
-      }
-    },
-    [bridge, handleEvent, syncUiAndBundles],
-  );
+      const status = await bridge.bootStart(
+        prefs.current ? prefs.current : null,
+        prefs.token ? prefs.token : null,
+      );
+      const connReady = deriveConnectionReady(status);
+      setReady(status.ready);
+      setConnectionReady(connReady);
+      setUrl(status.url);
+      setBundleSync(status.bundle_sync);
+      await bridge.subscribeHostEvents(handleEvent);
+      await syncUiAndBundles();
+    } catch (err) {
+      setError(asHostFailure(err));
+      setReady(false);
+      setConnectionReady(false);
+      setDaemonPageOpen(true);
+      setBundles([]);
+      setUiModules([]);
+    } finally {
+      setBooting(false);
+    }
+  }, [bridge, handleEvent, syncUiAndBundles]);
 
   useEffect(() => {
     void boot();
@@ -388,12 +365,12 @@ export function useHostShell(customBridge?: HostBridge) {
         setUrl(status.url);
         setBundleSync(status.bundle_sync);
         setError(null);
+        uiModulesRevisionRef.current += 1;
+        setBundles([]);
+        setUiModules([]);
         setHasEnteredWorkspace(false);
         rememberedRouteRef.current = null;
-        userOpenedDaemonRef.current = true;
-        if (!connReady) {
-          setDaemonPageOpen(true);
-        }
+        setDaemonPageOpen(true);
         await bridge.subscribeHostEvents(handleEvent);
         await syncUiAndBundles();
         return null;
@@ -417,6 +394,8 @@ export function useHostShell(customBridge?: HostBridge) {
     booting,
     ready,
     connectionReady,
+    hasAvailableRoutes,
+    canEnterWorkspace,
     daemonPageOpen,
     hasEnteredWorkspace,
     url,
@@ -437,7 +416,6 @@ export function useHostShell(customBridge?: HostBridge) {
     defaultNav,
     setActiveNav,
     openDaemonPage,
-    markDaemonInteracted,
     enterWorkspace,
     boot,
     retrySync,

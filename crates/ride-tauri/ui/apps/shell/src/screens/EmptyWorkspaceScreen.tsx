@@ -55,7 +55,7 @@ export function EmptyWorkspaceScreen({
       bundlesList: async () => [],
       syncBundles: async () => ({ phase: 'connecting' }),
       subscribeHostEvents: async () => {},
-      pickBundleZip: async () => null,
+      pickBundleArchive: async () => null,
     }),
     uiModules: [],
     aliases,
@@ -68,9 +68,9 @@ export function EmptyWorkspaceScreen({
   return (
     <div
       data-testid="empty-workspace-screen"
-      className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-6 sm:p-10"
+      className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-4 sm:p-10"
     >
-      <div className="glass-pane-card flex w-full max-w-[460px] flex-col items-center rounded-2xl px-7 py-8 text-center">
+      <div className="glass-pane-card flex w-full max-w-[460px] min-w-0 flex-col items-center rounded-2xl px-5 py-7 text-center sm:px-7 sm:py-8">
         <div className="glass-pane-cobalt mb-4 flex size-12 items-center justify-center rounded-2xl text-primary">
           <Layers size={22} strokeWidth={1.75} />
         </div>
@@ -82,13 +82,13 @@ export function EmptyWorkspaceScreen({
         </p>
 
         {hasCatalog && (
-          <div className="mt-5 flex w-full flex-col gap-2">
+          <div className="mt-5 flex w-full min-w-0 flex-col gap-2">
             {catalog.map((entry, idx) => (
               <div
                 key={entry.id}
-                className="glass-mosaic-cobalt flex items-center justify-between gap-3 rounded-xl px-4 py-3 text-left"
+                className="glass-mosaic-cobalt flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-left"
               >
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 basis-[140px]">
                   <div className="truncate text-sm font-medium text-foreground">{entry.title}</div>
                   {entry.description && (
                     <div className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
@@ -101,7 +101,7 @@ export function EmptyWorkspaceScreen({
                   size="sm"
                   disabled={installing}
                   data-testid={`empty-workspace-install-${entry.id}`}
-                  className="h-8 shrink-0 rounded-xl px-3.5"
+                  className="h-auto min-h-8 max-w-full shrink whitespace-normal rounded-xl px-3.5 py-1.5 text-center"
                   leadingIcon={
                     installing ? <ProgressRing size={14} /> : <Download size={14} />
                   }
@@ -114,12 +114,12 @@ export function EmptyWorkspaceScreen({
           </div>
         )}
 
-        <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+        <div className="mt-6 flex w-full min-w-0 flex-wrap items-center justify-center gap-2.5">
           <Button
             variant={hasCatalog ? 'outline' : 'cobalt'}
             size="sm"
             data-testid="empty-workspace-bundles-btn"
-            className="h-9 rounded-xl px-4"
+            className="h-auto min-h-9 max-w-full shrink whitespace-normal rounded-xl px-4 py-1.5 text-center"
             leadingIcon={<Package size={15} />}
             onClick={onManageBundles}
           >
@@ -129,7 +129,7 @@ export function EmptyWorkspaceScreen({
             variant="ghost"
             size="sm"
             data-testid="empty-workspace-daemon-btn"
-            className="h-9 rounded-xl px-3.5 text-muted-foreground hover:text-foreground"
+            className="h-auto min-h-9 max-w-full shrink whitespace-normal rounded-xl px-3.5 py-1.5 text-center text-muted-foreground hover:text-foreground"
             leadingIcon={<Server size={15} />}
             onClick={onOpenDaemonPage}
           >

@@ -39,3 +39,22 @@
     animation-duration: 2.5s;
   }
 }
+
+@layer components {
+  .ride-dialog-surface {
+    max-width: min(560px, calc(100vw - 2rem - var(--inset-left, 0px) - var(--inset-right, 0px)));
+    max-width: min(560px, calc(100dvw - 2rem - var(--inset-left, 0px) - var(--inset-right, 0px)));
+    max-height: calc(100vh - 2rem - var(--inset-top, 0px) - var(--inset-bottom, 0px) - var(--keyboard-height, 0px));
+    max-height: calc(100dvh - 2rem - var(--inset-top, 0px) - var(--inset-bottom, 0px) - var(--keyboard-height, 0px));
+  }
+
+  .ride-sheet-top-bounds {
+    max-height: calc(100vh - 1rem - var(--inset-bottom, 0px) - var(--keyboard-height, 0px));
+    max-height: calc(100dvh - 1rem - var(--inset-bottom, 0px) - var(--keyboard-height, 0px));
+  }
+
+  .ride-sheet-bottom-bounds {
+    max-height: calc(100vh - 1rem - var(--inset-top, 0px));
+    max-height: calc(100dvh - 1rem - var(--inset-top, 0px));
+  }
+}

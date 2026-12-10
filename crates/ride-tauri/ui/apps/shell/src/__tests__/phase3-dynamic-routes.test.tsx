@@ -71,7 +71,7 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
     uiModulesList: vi.fn().mockResolvedValue([]),
     syncBundles: vi.fn().mockResolvedValue({ phase: 'ready', module_count: 0, ui_module_count: 0 }),
     subscribeHostEvents: vi.fn().mockResolvedValue(undefined),
-    pickBundleZip: vi.fn().mockResolvedValue(null),
+    pickBundleArchive: vi.fn().mockResolvedValue(null),
     moduleExtHttp: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: { ok: true } }),
     moduleRpc: vi.fn().mockResolvedValue({ ok: true }),
     ...overrides,
@@ -79,12 +79,54 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
 }
 
 describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
-  it('enters Tier 2 EmptyWorkspaceScreen with zero hardcoded chat/workspace/models tabs when connected with 0 extensions', async () => {
+  it('falls back to Tier 2 EmptyWorkspaceScreen with zero hardcoded tabs after the last extension is disabled', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
-    const bridge = makeBridge();
+    let eventCb: ((frame: HostEventFrame) => void) | null = null;
+    const tempModule: SyncedUiModule = {
+      bundle: 'temp-bundle',
+      version: '0.1.0',
+      module: 'temp-mod',
+      ui: {
+        trust: 'sandboxed',
+        mode: 'iframe',
+        assets: 'ui',
+        entry: 'ui/index.html',
+        capabilities: [],
+        routes: [
+          {
+            path: '/home',
+            title: 'Home',
+            placement: 'sidebar',
+            order: 10,
+            is_default: true,
+          },
+        ],
+      },
+    };
+    const bridge = makeBridge({
+      uiModulesList: vi.fn().mockResolvedValue([tempModule]),
+      subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
+        eventCb = cb;
+      }),
+    });
 
     render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+    });
+    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+
+    act(() => {
+      eventCb!({ type: 'ui_modules', data: [] });
+    });
 
     await waitFor(() => {
       expect(screen.getByTestId('empty-workspace-screen')).toBeInTheDocument();
@@ -231,6 +273,15 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     });
 
     render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+    });
+    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
 
     // Default election picks beta-bundle's is_default:true route (/index) inside uniform L2 iframe
     const betaIframe = await waitFor(() => {

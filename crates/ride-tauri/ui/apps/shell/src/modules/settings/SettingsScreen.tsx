@@ -197,6 +197,7 @@ export function SettingsScreen({
         {activeExt && (
           <L2SandboxHost
             scope="settings"
+            className="min-h-[min(24rem,65dvh)]"
             mod={activeExt.mod}
             sdk={createSdkForModule(
               activeExt.mod.module,

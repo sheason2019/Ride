@@ -118,7 +118,7 @@ export function createBrowserFallbackBridge(): HostBridge {
       };
     },
     async subscribeHostEvents() {},
-    async pickBundleZip() {
+    async pickBundleArchive() {
       return null;
     },
     async pickFiles() {

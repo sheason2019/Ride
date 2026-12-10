@@ -104,6 +104,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         aria-live="polite"
         data-slot="toast-viewport"
         className="pointer-events-none fixed inset-x-0 top-[max(3rem,calc(var(--inset-top,0px)+0.75rem))] z-70 flex flex-col items-center gap-2 px-4"
+        style={{
+          paddingLeft: 'calc(1rem + var(--inset-left, 0px))',
+          paddingRight: 'calc(1rem + var(--inset-right, 0px))',
+        }}
       >
         <AnimatePresence mode="popLayout">
           {toasts.map((item) => (
@@ -143,6 +147,7 @@ function Snackbar({ item, onDismiss }: { item: ToastItem; onDismiss: () => void 
       className={cn(
         'glass-pane-elevated pointer-events-auto flex min-h-10 w-fit max-w-[min(420px,calc(100vw-2rem))] items-center gap-2.5 rounded-2xl border-0 px-3.5 py-2 text-sm text-foreground',
       )}
+      style={{ maxWidth: 'min(420px, 100%)' }}
     >
       <SeverityIcon size={16} aria-hidden="true" className={cn('shrink-0', iconClassName)} />
       <span className="min-w-0 flex-1 break-words leading-snug">{item.message}</span>

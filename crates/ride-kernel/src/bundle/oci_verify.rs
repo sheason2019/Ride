@@ -269,7 +269,7 @@ mod tests {
 
     #[tokio::test]
     async fn optional_signing_degrades_gracefully_when_referrers_unavailable() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::ensure_rustls_provider();
         let client = Client::new(oci_client::client::ClientConfig {
             protocol: oci_client::client::ClientProtocol::HttpsExcept(vec![
                 "127.0.0.1:1".to_string(),

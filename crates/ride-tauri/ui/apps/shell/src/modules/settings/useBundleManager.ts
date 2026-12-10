@@ -71,7 +71,7 @@ export function looksLikeOciSpec(raw: string): boolean {
   }
   const slash = s.indexOf('/');
   if (slash <= 0 || slash === s.length - 1) return false;
-  return !/\.(zip|oci|oci\.tar|oci\.tar\.gz)$/i.test(s);
+  return !/\.(oci|oci\.tar|oci\.tar\.gz)$/i.test(s);
 }
 
 export function useBundleManager({
@@ -89,6 +89,7 @@ export function useBundleManager({
   const { showToast } = useToast();
 
   const [specInput, setSpecInput] = useState('');
+  const [installError, setInstallError] = useState('');
   const [busyName, setBusyName] = useState<string | null>(null);
   const [approvalBundle, setApprovalBundle] = useState<BundleView | null>(null);
   const [pendingRemoteSpec, setPendingRemoteSpec] = useState<string | null>(null);
@@ -148,6 +149,7 @@ export function useBundleManager({
   const handleInstallSpec = async (rawSpec: string): Promise<boolean> => {
     const spec = resolveBundleAlias(rawSpec, aliases);
     if (!spec) return false;
+    setInstallError('');
     setBusyName('__install__');
     try {
       if (bridge.bundleInspectRemote && looksLikeOciSpec(spec)) {
@@ -182,7 +184,9 @@ export function useBundleManager({
       promptPendingApproval(report);
       return true;
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
+      const message = err instanceof Error ? err.message : String(err);
+      setInstallError(message);
+      showToast(message, 'error');
       return false;
     } finally {
       setBusyName(null);
@@ -191,10 +195,11 @@ export function useBundleManager({
 
   const handleInstallUrl = async (): Promise<boolean> => handleInstallSpec(specInput);
 
-  const handlePickZip = async (): Promise<boolean> => {
+  const handlePickArchive = async (): Promise<boolean> => {
+    setInstallError('');
     setBusyName('__install__');
     try {
-      const picked = await bridge.pickBundleZip();
+      const picked = await bridge.pickBundleArchive();
       if (!picked) return false;
       const report =
         picked.path && bridge.bundleInstallPath
@@ -210,7 +215,9 @@ export function useBundleManager({
       }
       return false;
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
+      const message = err instanceof Error ? err.message : String(err);
+      setInstallError(message);
+      showToast(message, 'error');
       return false;
     } finally {
       setBusyName(null);
@@ -314,6 +321,8 @@ export function useBundleManager({
   return {
     specInput,
     setSpecInput,
+    installError,
+    setInstallError,
     busyName,
     approvalBundle,
     remoteDownloadInfo,
@@ -332,7 +341,7 @@ export function useBundleManager({
     uiModuleNamesByBundle,
     handleInstallSpec,
     handleInstallUrl,
-    handlePickZip,
+    handlePickArchive,
     handleToggle,
     handleApprove,
     handleUpgrade,

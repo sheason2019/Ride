@@ -61,18 +61,24 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
         setScale((s) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, Number((s + delta).toFixed(2)))));
       }}
       className="fixed inset-0 z-120 flex flex-col items-center justify-center bg-black/80 p-6 backdrop-blur-md"
+      style={{
+        paddingTop: 'calc(1.5rem + var(--inset-top, 0px))',
+        paddingRight: 'calc(1.5rem + var(--inset-right, 0px))',
+        paddingBottom: 'calc(5rem + var(--inset-bottom, 0px))',
+        paddingLeft: 'calc(1.5rem + var(--inset-left, 0px))',
+      }}
     >
       <img
         src={image.src}
         alt={image.alt || t('preview')}
         onClick={(e) => e.stopPropagation()}
-        className="max-h-[82vh] max-w-[90vw] rounded-2xl object-contain shadow-2xl transition-transform duration-150 ease-out"
+        className="max-h-full max-w-full rounded-2xl object-contain shadow-2xl transition-transform duration-150 ease-out"
         style={{ transform: `scale(${scale})` }}
       />
 
       <div
         onClick={(e) => e.stopPropagation()}
-        className="glass-pane-elevated fixed bottom-[calc(20px+var(--inset-bottom,0px))] left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full px-2.5 py-1.5 text-foreground"
+        className="glass-pane-elevated fixed bottom-[calc(20px+var(--inset-bottom,0px))] left-1/2 flex max-w-[calc(100vw-2rem-var(--inset-left,0px)-var(--inset-right,0px))] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-full px-2.5 py-1.5 text-foreground [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         <IconButton
           label={t('zoomOut')}

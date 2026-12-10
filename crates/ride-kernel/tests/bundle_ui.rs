@@ -1,21 +1,16 @@
-use std::io::{Cursor, Read, Write};
+#[path = "common/oci_tar.rs"]
+#[allow(
+    dead_code,
+    reason = "helpers are shared across multiple integration test binaries"
+)]
+mod oci_tar;
+
 use std::sync::Arc;
 
+use oci_tar::{oci_tar_bytes, read_tar_gz_entries, ui_layer, wasm_layer};
 use ride_kernel::bundle::{ModuleLoader, seed_bundle_from_dir};
 use ride_kernel::wasm::BundleManifest;
 use ride_kernel::{ModuleTarget, Orchestrator, RidePaths, WasmRuntime};
-use zip::ZipArchive;
-
-fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, bytes) in entries {
-        writer
-            .start_file(*name, zip::write::SimpleFileOptions::default())
-            .expect("zip entry");
-        writer.write_all(bytes).expect("zip body");
-    }
-    writer.finish().expect("zip finishes").into_inner()
-}
 
 fn fixture_wasm() -> Vec<u8> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-bundle");
@@ -166,15 +161,19 @@ async fn install_checks_ui_entry_and_distributes_deterministic_ui_blob() {
     })
     .to_string();
 
-    let missing_entry_zip = zip_of(&[
-        ("bundle.json", bad_manifest.as_bytes()),
-        ("ui/other.html", b"<html></html>"),
-    ]);
+    let missing_entry_archive = oci_tar_bytes(
+        &bad_manifest,
+        &[ui_layer(
+            "ui",
+            &[("other.html", b"<html></html>".as_slice())],
+            "ui-mod",
+        )],
+    );
     let err = loader
-        .install(&bus, &missing_entry_zip, &[])
+        .install(&bus, &missing_entry_archive, &[])
         .await
         .expect_err("missing ui.entry must fail");
-    assert!(err.contains("ui.entry"), "{err}");
+    assert!(err.contains("declared entry"), "{err}");
 
     let good_manifest = serde_json::json!({
         "name": "ui-bundle",
@@ -203,17 +202,30 @@ async fn install_checks_ui_entry_and_distributes_deterministic_ui_blob() {
     })
     .to_string();
 
-    let good_zip = zip_of(&[
-        ("bundle.json", good_manifest.as_bytes()),
-        ("hello_bundle.wasm", &fixture_wasm()),
-        (
-            "ui/index.html",
-            b"<!doctype html><html><body>hi</body></html>",
-        ),
-        ("ui/assets/app.js", b"console.log('ok');"),
-    ]);
+    let good_archive = oci_tar_bytes(
+        &good_manifest,
+        &[
+            wasm_layer(
+                "hello_bundle.wasm",
+                &fixture_wasm(),
+                "kernel",
+                "legacy-backend",
+            ),
+            ui_layer(
+                "ui",
+                &[
+                    (
+                        "index.html",
+                        b"<!doctype html><html><body>hi</body></html>".as_slice(),
+                    ),
+                    ("assets/app.js", b"console.log('ok');".as_slice()),
+                ],
+                "ui-mod",
+            ),
+        ],
+    );
     let report = loader
-        .install(&bus, &good_zip, &[])
+        .install(&bus, &good_archive, &[])
         .await
         .expect("install succeeds");
     assert!(report.enabled);
@@ -236,15 +248,9 @@ async fn install_checks_ui_entry_and_distributes_deterministic_ui_blob() {
         .client_blob(ui_sha)
         .expect("client_blob succeeds")
         .expect("ui blob found");
-    assert!(blob.starts_with(b"PK"));
-    let mut archive = ZipArchive::new(Cursor::new(&blob)).expect("valid ui zip");
-    let mut names = Vec::new();
-    for i in 0..archive.len() {
-        let mut f = archive.by_index(i).unwrap();
-        let mut buf = String::new();
-        let _ = f.read_to_string(&mut buf);
-        names.push(f.name().unwrap().to_string());
-    }
+    assert!(blob.starts_with(b"\x1f\x8b"), "ui blob is a tar.gz");
+    let entries = read_tar_gz_entries(&blob);
+    let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, vec!["assets/app.js", "index.html"]);
 }
 

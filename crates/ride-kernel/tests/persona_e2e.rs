@@ -1,10 +1,9 @@
 //! End-to-end lifecycle & `ext_http` test for the real `ride-std-persona`
-//! WASM + UI `.zip` bundle: compile/pack -> install -> `client_manifest` /
+//! WASM + UI OCI tar bundle: compile/pack -> install -> `client_manifest` /
 //! `client_blob` -> `GET` & `PUT /agents/:id/self` over `ride-std::ext::http` ->
 //! upgrade -> disable/enable -> uninstall.
 
 use std::collections::BTreeMap;
-use std::io::{Cursor, Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -15,7 +14,6 @@ use ride_kernel::{
     ModuleManifest, ModulePhase, ModuleTarget, Orchestrator, RidePaths, WasmRuntime,
 };
 use serde::{Deserialize, Serialize};
-use zip::ZipArchive;
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -67,7 +65,16 @@ fn persona_wasm() -> Vec<u8> {
     std::fs::read(&artifact).expect("ride_std_persona.wasm")
 }
 
-fn persona_bundle_zip(version_override: Option<&str>) -> Vec<u8> {
+#[path = "common/oci_tar.rs"]
+#[allow(
+    dead_code,
+    reason = "helpers are shared across multiple integration test binaries"
+)]
+mod oci_tar;
+
+use oci_tar::{oci_tar_bytes, read_tar_gz_entries, ui_layer, wasm_layer};
+
+fn persona_bundle_tar(version_override: Option<&str>) -> Vec<u8> {
     let pkg_dir = workspace_root().join("crates/ride-std/ride-std-persona");
     let raw_manifest =
         std::fs::read_to_string(pkg_dir.join("bundle.json")).expect("persona bundle.json");
@@ -82,18 +89,17 @@ fn persona_bundle_zip(version_override: Option<&str>) -> Vec<u8> {
     let entry_js = std::fs::read(pkg_dir.join("ui/entry.js")).expect("persona ui/entry.js");
     let wasm = persona_wasm();
 
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, bytes) in [
-        ("bundle.json", manifest_str.as_bytes()),
-        ("ride_std_persona.wasm", wasm.as_slice()),
-        ("ui/entry.js", entry_js.as_slice()),
-    ] {
-        writer
-            .start_file(name, zip::write::SimpleFileOptions::default())
-            .expect("zip entry");
-        writer.write_all(bytes).expect("zip body");
-    }
-    writer.finish().expect("zip finishes").into_inner()
+    oci_tar_bytes(
+        &manifest_str,
+        &[
+            wasm_layer("ride_std_persona.wasm", &wasm, "kernel", "ride-std-persona"),
+            ui_layer(
+                "ui",
+                &[("entry.js", entry_js.as_slice())],
+                "ride-std-persona",
+            ),
+        ],
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -396,10 +402,10 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
         store: Arc::clone(&store),
     }));
 
-    // 1. Install real v0.1.0 persona zip (WASM + bundle.json + ui/entry.js).
-    let zip_v1 = persona_bundle_zip(None);
+    // 1. Install real v0.1.0 persona bundle (WASM config + UI layer).
+    let archive_v1 = persona_bundle_tar(None);
     let report = loader
-        .install(&bus, &zip_v1, &[])
+        .install(&bus, &archive_v1, &[])
         .await
         .expect("install persona v1");
     assert!(report.installed);
@@ -421,13 +427,16 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
         .client_blob(ui_sha)
         .expect("client_blob succeeds")
         .expect("ui blob exists");
-    let mut archive = ZipArchive::new(Cursor::new(&blob)).expect("ui zip archive");
-    let mut unpacked_entry = String::new();
-    archive
-        .by_name("entry.js")
-        .expect("entry.js in ui blob")
-        .read_to_string(&mut unpacked_entry)
-        .unwrap();
+    let entries = read_tar_gz_entries(&blob);
+    let unpacked_entry = String::from_utf8(
+        entries
+            .iter()
+            .find(|(name, _)| name == "entry.js")
+            .expect("entry.js in ui blob")
+            .1
+            .clone(),
+    )
+    .unwrap();
     let source_entry = std::fs::read_to_string(
         workspace_root().join("crates/ride-std/ride-std-persona/ui/entry.js"),
     )
@@ -472,9 +481,9 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
     );
 
     // 4. Upgrade to v0.2.0 and confirm persona data & ext::http stay intact.
-    let zip_v2 = persona_bundle_zip(Some("0.2.0"));
+    let archive_v2 = persona_bundle_tar(Some("0.2.0"));
     let report_v2 = loader
-        .install(&bus, &zip_v2, &[])
+        .install(&bus, &archive_v2, &[])
         .await
         .expect("upgrade persona to 0.2.0");
     assert!(report_v2.enabled);

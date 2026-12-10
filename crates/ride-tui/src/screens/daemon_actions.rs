@@ -193,7 +193,9 @@ impl DaemonScreen {
                 self.open_settings_panel();
                 DaemonAction::None
             }
-            KeyCode::Char('w' | 'W') if ready => DaemonAction::EnterWorkspace,
+            KeyCode::Char('w' | 'W') if ready && self.has_available_routes => {
+                DaemonAction::EnterWorkspace
+            }
             KeyCode::Char('/') if self.detail_matches_active() => {
                 self.detail_zone = DetailZone::Bundles;
                 self.filter_active = true;
@@ -398,10 +400,7 @@ impl DaemonScreen {
         let Some(view) = self.selected_bundle() else {
             return DaemonAction::None;
         };
-        if matches!(
-            view.source,
-            BundleSource::Remote { .. } | BundleSource::Oci { .. }
-        ) {
+        if matches!(view.source, BundleSource::Oci { .. }) {
             let name = view.name.clone();
             self.begin_busy(format!("正在升级 {name}…"));
             DaemonAction::Upgrade(name)
@@ -491,8 +490,10 @@ impl DaemonScreen {
     }
 
     fn trigger_enter_or_reconnect(&mut self, ready: bool) -> DaemonAction {
-        if ready {
+        if ready && self.has_available_routes {
             DaemonAction::EnterWorkspace
+        } else if ready {
+            DaemonAction::None
         } else {
             self.begin_busy(format!("正在连接 {}…", self.detail_url));
             DaemonAction::Connect {

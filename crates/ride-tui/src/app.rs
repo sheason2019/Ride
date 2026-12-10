@@ -137,6 +137,9 @@ impl TuiAppHost {
     }
 
     pub fn enter_workspace(&mut self) {
+        if !self.router.has_modules() {
+            return;
+        }
         self.daemon_page_open = false;
         self.palette.close();
     }
@@ -177,6 +180,8 @@ impl TuiAppHost {
             tuis.len(),
             counts,
         );
+        self.daemon_screen
+            .set_has_available_routes(self.router.has_modules());
     }
 
     pub fn sync_from_client(&mut self) {

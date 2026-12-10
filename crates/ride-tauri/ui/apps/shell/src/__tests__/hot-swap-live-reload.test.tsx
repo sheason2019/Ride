@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
 import { App } from '../App';
@@ -96,7 +97,7 @@ function makeBridge(
     subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
       onEventCb(cb);
     }),
-    pickBundleZip: vi.fn().mockResolvedValue(null),
+    pickBundleArchive: vi.fn().mockResolvedValue(null),
     moduleExtHttp: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: {} }),
     moduleRpc: vi.fn().mockResolvedValue({}),
   };
@@ -202,6 +203,7 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
 
   it('keeps Layer 2 alive on bundle_modules_updated + runtime sync warning and updates routes cleanly', async () => {
     await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
 
     const alphaV1 = makeMod('alpha-bundle', 'alpha', '0.1.0', 'sha-a-1', 'Alpha V1');
@@ -211,6 +213,15 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     });
 
     render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+    });
+    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
 
     await waitFor(() => {
       expect(screen.getByTestId('navigation-rail')).toHaveTextContent('Alpha V1');

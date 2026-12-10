@@ -154,11 +154,20 @@ export function DialogContent({
               'pointer-events-none fixed inset-0 z-50 flex justify-center p-4',
               placement === 'top' ? 'items-start pt-[14vh]' : 'items-center',
             )}
+            style={{
+              paddingTop:
+                placement === 'top'
+                  ? 'max(14vh, calc(1rem + var(--inset-top, 0px)))'
+                  : 'calc(1rem + var(--inset-top, 0px))',
+              paddingRight: 'calc(1rem + var(--inset-right, 0px))',
+              paddingBottom: 'calc(1rem + var(--inset-bottom, 0px) + var(--keyboard-height, 0px))',
+              paddingLeft: 'calc(1rem + var(--inset-left, 0px))',
+            }}
           >
             <BaseDialog.Popup
               data-slot="dialog-content"
               hidden={false}
-              className="pointer-events-none flex w-full justify-center outline-none data-[closed]:pointer-events-none"
+              className="pointer-events-none flex max-h-full w-full justify-center outline-none data-[closed]:pointer-events-none"
               {...props}
             >
               <m.div
@@ -180,7 +189,7 @@ export function DialogContent({
                 }
                 transformTemplate={preserveGpuTransform}
                 className={cn(
-                  'glass-pane-elevated pointer-events-auto relative grid w-full max-w-[min(560px,calc(100vw-2rem))] gap-4 rounded-2xl border-0 p-6 text-foreground outline-none max-h-[calc(100vh-3rem)] overflow-y-auto',
+                  'glass-pane-elevated ride-dialog-surface pointer-events-auto relative grid max-h-full w-full gap-4 rounded-2xl border-0 p-6 text-foreground outline-none overflow-y-auto',
                   className,
                 )}
               >

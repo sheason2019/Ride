@@ -19,7 +19,7 @@ use ride_tui::shell::RouteId;
 use tempfile::TempDir;
 
 use common::{
-    alt, boot_isolated_daemon, build_bundle_zip, char_key, click, ctrl, fixture_wasm_path, key,
+    alt, boot_isolated_daemon, build_bundle_tar, char_key, click, ctrl, fixture_wasm_path, key,
     make_host, render_frame_text, render_wide_text, synced_module, wait_until,
 };
 
@@ -112,52 +112,28 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
         detail_view.contains("↵ 进入工作区") && detail_view.contains("Esc 返回"),
         "expected Daemon Detail keybar:\n{detail_view}"
     );
+    assert!(
+        detail_view.contains("进入工作区（无可用路由）") && !detail_view.contains("连接节点"),
+        "expected disabled CTA without reconnect fallback:\n{detail_view}"
+    );
     host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
         .await;
     assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::List);
 
-    // Re-enter Detail and press Enter on CTA -> enters Layer 2 EmptyWorkspaceScreen (0 TUI views).
+    // Re-enter Detail; with 0 TUI views Enter and 'c' stay on Detail without reconnect fallback.
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
         .await;
+    assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::Detail);
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
-        .await;
-    assert!(!host.is_layer1_active());
-    let (empty_screen, _) = render_wide_text(&mut host, 100, 26).await;
-    assert!(
-        empty_screen.contains("工作区暂无 TUI 视图"),
-        "expected EmptyWorkspaceScreen with 0 TUI modules:\n{empty_screen}"
-    );
-    let empty_footer = empty_screen.lines().last().unwrap_or_default();
-    assert!(
-        empty_footer.contains("i 安装推荐扩展")
-            && empty_footer.contains("↵/Esc/Ctrl+D 返回节点")
-            && empty_footer.contains("q 退出"),
-        "expected EmptyWorkspaceScreen footer on bottom row, got:\n{empty_footer}"
-    );
-    assert!(
-        !empty_screen.contains("↵ 进入工作区")
-            && !empty_screen.contains("t 鉴权")
-            && !empty_screen.contains("←→ 动作")
-            && !empty_screen.contains("w 工作区"),
-        "DaemonScreen footer leaked into EmptyWorkspaceScreen:\n{empty_screen}"
-    );
-
-    // Esc on EmptyWorkspaceScreen returns to Layer 1 Daemon Detail; 'c' re-enters Workspace.
-    host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
         .await;
     assert!(host.is_layer1_active());
-    assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::Detail);
     host.handle_input(HostInput::Key(char_key('c')), area).await;
-    assert!(!host.is_layer1_active());
-    let (empty_returned, _) = render_wide_text(&mut host, 100, 26).await;
-    assert!(
-        !empty_returned.contains("↵ 进入工作区") && !empty_returned.contains("t 鉴权"),
-        "DaemonScreen footer lingered after returning to EmptyWorkspaceScreen:\n{empty_returned}"
-    );
+    assert!(host.is_layer1_active());
+    assert!(host.daemon_screen.is_idle_without_panel());
 
-    // 4. Install real zipped TUI bundle on daemon and sync -> default Page A mounts.
-    let zip_bytes = build_bundle_zip(&wasm_bytes);
-    let report = client.bundles_install(zip_bytes, &[]).await.unwrap();
+    // 4. Install real OCI-tarred TUI bundle on daemon and sync -> default Page A mounts.
+    let archive_bytes = build_bundle_tar(&wasm_bytes);
+    let report = client.bundles_install(archive_bytes, &[]).await.unwrap();
     assert!(report.enabled, "bundle should be enabled: {report:?}");
     client.sync_bundles().await.unwrap();
 
@@ -165,6 +141,10 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
         !client.current_tui_modules().is_empty()
     })
     .await;
+    host.sync_from_client();
+    host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
+        .await;
+    assert!(!host.is_layer1_active());
     let (page_a, _) = render_frame_text(&mut host, 100, 26).await;
     assert!(
         page_a.contains("ROUTE=/page-a"),
@@ -217,7 +197,6 @@ async fn pure_router_keep_alive_modal_palette_topic_sync_and_split_layout() {
     let cache = TempDir::new().unwrap();
     let mut host = make_host(client, cache.path());
     host.sync_from_client();
-    host.enter_workspace();
     let area = Rect::new(0, 0, 100, 24);
 
     let alpha = synced_module(
@@ -261,6 +240,7 @@ async fn pure_router_keep_alive_modal_palette_topic_sync_and_split_layout() {
         vec!["topic:read:shared.*"],
     );
     host.sync_tui_modules(vec![alpha, beta]);
+    host.enter_workspace();
 
     // 1. Default route /page-a: increment counter and publish topic update.
     let (s0, _) = render_frame_text(&mut host, 100, 24).await;
@@ -384,7 +364,6 @@ async fn hide_chrome_modal_esc_priority_clipboard_image_and_host_actions() {
     )
     .unwrap();
     host.sync_from_client();
-    host.enter_workspace();
     let area = Rect::new(0, 0, 80, 20);
 
     let mut module = synced_module(
@@ -402,6 +381,7 @@ async fn hide_chrome_modal_esc_priority_clipboard_image_and_host_actions() {
     );
     module.tui.routes[0].hide_chrome = true;
     host.sync_tui_modules(vec![module]);
+    host.enter_workspace();
 
     // 1. hide_chrome: true hides top & bottom bars so row 0 has guest content!
     let (full_view, _) = render_wide_text(&mut host, 80, 20).await;

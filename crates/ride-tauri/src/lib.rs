@@ -49,6 +49,7 @@ fn apply_platform_init_script<R: tauri::Runtime>(builder: tauri::Builder<R>) -> 
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    ride_kernel::ensure_rustls_provider();
     let builder = apply_platform_init_script(
         tauri::Builder::default()
             .plugin(tauri_plugin_dialog::init())
@@ -56,6 +57,13 @@ pub fn run() {
             .manage(HostState::default()),
     )
     .setup(|app| {
+        // tauri.conf.json declares the main window with `create: false` because Android
+        // dev must serve http://tauri.localhost (an https origin blocks ws:// HMR as mixed
+        // content), which the static config cannot express. Create it here on every
+        // platform instead of relying on the runtime's default setup: on Android this is
+        // the only creation path for a cold start, since ActivityRequested is not emitted
+        // for the launching activity and the window then attaches to it by default.
+        create_main_window(app.handle(), None)?;
         #[cfg(desktop)]
         if let Some(window) = app.get_webview_window("main") {
             let initial_theme = prefs::load_prefs().ok().map(|p| p.theme);
@@ -150,18 +158,45 @@ pub fn run() {
     app.run(handle_run_event);
 }
 
+fn create_main_window(
+    app_handle: &tauri::AppHandle,
+    activity_id: Option<i32>,
+) -> tauri::Result<tauri::WebviewWindow> {
+    let window_config =
+        app_handle
+            .config()
+            .app
+            .windows
+            .first()
+            .cloned()
+            .ok_or(tauri::Error::InvalidWebviewUrl(
+                "tauri.conf.json declares no window",
+            ))?;
+    let builder = tauri::WebviewWindowBuilder::from_config(app_handle, &window_config)?
+        // Android dev proxies the Vite server through the tauri custom protocol; an https
+        // origin blocks the ws:// HMR socket as mixed content, so only Android dev uses
+        // http. Android release and every other platform keep the https secure-context
+        // origin from tauri.conf.json.
+        .use_https_scheme(cfg!(not(all(target_os = "android", dev))));
+    // Only Android attaches a window to a specific activity; elsewhere the builder
+    // attaches to the first unclaimed activity and callers pass `None`.
+    #[cfg(target_os = "android")]
+    let builder = match activity_id {
+        Some(activity_id) => builder.activity_id(activity_id),
+        None => builder,
+    };
+    #[cfg(not(target_os = "android"))]
+    let _ = activity_id;
+    builder.build()
+}
+
 fn handle_run_event(app_handle: &tauri::AppHandle, event: RunEvent) {
     #[cfg(target_os = "android")]
     if let RunEvent::ActivityRequested { activity_id, .. } = &event {
-        if app_handle.get_webview_window("main").is_none() {
-            let _ = tauri::WebviewWindowBuilder::new(
-                app_handle,
-                "main",
-                tauri::WebviewUrl::App("index.html".into()),
-            )
-            .activity_id(*activity_id)
-            .use_https_scheme(true)
-            .build();
+        if app_handle.get_webview_window("main").is_none()
+            && let Err(err) = create_main_window(app_handle, Some(*activity_id))
+        {
+            eprintln!("failed to create main window for activity {activity_id}: {err}");
         }
         return;
     }

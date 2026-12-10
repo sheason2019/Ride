@@ -664,7 +664,7 @@ impl Bus {
     }
 
     /// `slice_call` with a raw byte channel alongside the JSON request. Used for
-    /// zip/blobs that must not be written through a temp file in the host's
+    /// blobs that must not be written through a temp file in the host's
     /// filesystem just to cross the guest boundary.
     pub async fn slice_call_with_bytes<Req, Resp>(
         &self,

@@ -17,8 +17,8 @@ use clap::{Args, Subcommand};
 use ride_kernel::RidePaths;
 use ride_kernel::bundle::{
     BundleCatalogConfig, BundleReport, BundleSource, BundleView, RemoteBundlePreview,
-    describe_permission, is_oci_spec, is_remote_spec, load_catalog, oci_auth, parse_permission,
-    permission_name, resolve_bundle_alias,
+    describe_permission, is_oci_spec, load_catalog, oci_auth, parse_permission, permission_name,
+    resolve_bundle_alias,
 };
 use ride_kernel::http_client::KernelHttpClient;
 use serde_json::Value;
@@ -45,9 +45,9 @@ pub struct BundleArgs {
 enum BundleCommand {
     /// Every installed bundle, and whether it is running
     List,
-    /// Install (or upgrade) a code bundle from an OCI reference, alias, `.oci` layout, `.oci.tar`, or URL
+    /// Install (or upgrade) a code bundle from an OCI reference or alias, an OCI layout directory, or a `.oci.tar` / `.oci.tar.gz` file
     Install {
-        /// Bundle alias, OCI reference (`ghcr.io/org/bundle`, `owner/repo[@tag]`), local `.oci`/`.oci.tar`/`.zip`, or URL
+        /// Bundle alias, OCI reference (`ghcr.io/org/bundle`, `owner/repo[@tag]`), local OCI layout directory, or `.oci.tar` / `.oci.tar.gz` file
         source: String,
         /// Approve one dangerous permission; repeatable
         #[arg(long = "approve", value_parser = permission_parser)]
@@ -331,7 +331,13 @@ async fn install(
     let resolved_remote = resolve_bundle_alias(source, catalog);
     let report = if std::path::Path::new(source).exists() {
         let abs = std::fs::canonicalize(source)?;
-        if ride_kernel::bundle::is_oci_layout_path(&abs) {
+        if abs.is_dir() {
+            if !ride_kernel::bundle::is_oci_layout_path(&abs) {
+                return Err(format!(
+                    "`{source}` is not an OCI bundle: expected an OCI layout directory or a .oci.tar / .oci.tar.gz file"
+                )
+                .into());
+            }
             if !ride_kernel::host::is_loopback(client.url()) {
                 return Err(
                     "remote daemon cannot read a local OCI layout path directly; push to an OCI registry instead"
@@ -341,9 +347,20 @@ async fn install(
             client
                 .bundles_install_path(&abs.to_string_lossy(), initial)
                 .await?
+        } else if ride_kernel::bundle::is_oci_tar_path(&abs) {
+            if ride_kernel::host::is_loopback(client.url()) {
+                client
+                    .bundles_install_path(&abs.to_string_lossy(), initial)
+                    .await?
+            } else {
+                let archive = std::fs::read(&abs)?;
+                client.bundles_install(archive, initial).await?
+            }
         } else {
-            let zip = std::fs::read(&abs)?;
-            client.bundles_install(zip, initial).await?
+            return Err(format!(
+                "`{source}` is not an OCI bundle: expected an OCI layout directory or a .oci.tar / .oci.tar.gz file"
+            )
+            .into());
         }
     } else if is_oci_spec(&resolved_remote) && interactive && ask_or_auto {
         let preview = client.bundles_inspect_remote(&resolved_remote).await?;
@@ -371,7 +388,7 @@ async fn install(
         client
             .bundles_install_url(&resolved_remote, initial)
             .await?
-    } else if is_remote_spec(&resolved_remote) {
+    } else if is_oci_spec(&resolved_remote) {
         client
             .bundles_install_url(&resolved_remote, initial)
             .await?
@@ -556,10 +573,6 @@ fn print_bundles(bundles: &[BundleView]) {
             }
         }
         match &bundle.source {
-            BundleSource::Remote { spec, tag, .. } => match tag {
-                Some(tag) => println!("  source: {spec} ({tag})"),
-                None => println!("  source: {spec}"),
-            },
             BundleSource::Oci {
                 reference,
                 digest,

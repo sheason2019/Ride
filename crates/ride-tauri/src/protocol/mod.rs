@@ -224,6 +224,11 @@ pub fn allowed_origin(headers: &HeaderMap) -> &'static str {
     if origin == "https://tauri.localhost" {
         return "https://tauri.localhost";
     }
+    // Android dev builds serve the page over http (see lib.rs) so Vite HMR is not
+    // blocked as mixed content.
+    if origin == "http://tauri.localhost" {
+        return "http://tauri.localhost";
+    }
     if origin == "tauri://localhost" {
         return "tauri://localhost";
     }

@@ -4694,17 +4694,18 @@ dependencies = [
  "async-stream",
  "axum",
  "base64 0.23.1",
+ "flate2",
  "futures",
  "ride-kernel",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "tar",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "uuid",
- "zip",
 ]
 
 [[package]]
@@ -4744,7 +4745,6 @@ dependencies = [
  "wasmtime-wasi",
  "wasmtime-wasi-http",
  "webpki-root-certs",
- "zip",
 ]
 
 [[package]]
@@ -4968,6 +4968,7 @@ version = "0.1.1"
 dependencies = [
  "arboard",
  "crossterm",
+ "flate2",
  "futures",
  "png",
  "ratatui",
@@ -4977,6 +4978,7 @@ dependencies = [
  "ride-tui-widgets",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "terminal-colorsaurus",
  "thiserror 2.0.18",
@@ -4984,7 +4986,6 @@ dependencies = [
  "unicode-width",
  "wasmtime",
  "wasmtime-wasi",
- "zip",
 ]
 
 [[package]]

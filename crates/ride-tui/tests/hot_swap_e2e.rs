@@ -2,7 +2,6 @@
 
 mod common;
 
-use std::io::{Cursor, Write};
 use std::time::Duration;
 
 use crossterm::event::KeyCode;
@@ -12,8 +11,9 @@ use ride_tui::shell::RouteId;
 use tempfile::TempDir;
 
 use common::{
-    boot_isolated_daemon, char_key, ctrl, fixture_wasm_path, key, make_host, render_frame_text,
-    render_wide_text, wait_until,
+    boot_isolated_daemon, char_key, ctrl, fixture_wasm_path, key, make_host,
+    oci_tar::{oci_tar_bytes, tui_layer},
+    render_frame_text, render_wide_text, wait_until,
 };
 
 fn with_wasm_custom_section(wasm: &[u8], tag: &[u8]) -> Vec<u8> {
@@ -41,7 +41,7 @@ fn with_wasm_custom_section(wasm: &[u8], tag: &[u8]) -> Vec<u8> {
     out
 }
 
-fn build_hot_tui_zip(
+fn build_hot_tui_tar(
     version: &str,
     wasm_bytes: &[u8],
     page_a_label: &str,
@@ -92,23 +92,21 @@ fn build_hot_tui_zip(
     })
     .to_string();
 
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let opts = zip::write::SimpleFileOptions::default();
-    writer.start_file("bundle.json", opts).unwrap();
-    writer.write_all(manifest.as_bytes()).unwrap();
-    writer.start_file("test_tui_guest.wasm", opts).unwrap();
-    writer.write_all(wasm_bytes).unwrap();
-    writer.finish().unwrap().into_inner()
+    let mut layer = tui_layer("test_tui_guest.wasm", wasm_bytes, "kernel", "alpha");
+    if include_beta {
+        layer.modules = "alpha,beta".to_string();
+    }
+    oci_tar_bytes(&manifest, &[layer])
 }
 
 async fn install_and_wait_label(
     client: &ride_client::Client,
     host: &mut ride_tui::TuiAppHost,
-    zip: Vec<u8>,
+    archive: Vec<u8>,
     expected_label: &str,
 ) {
-    client.bundles_install(zip, &[]).await.unwrap();
-    wait_until(Duration::from_secs(10), || {
+    client.bundles_install(archive, &[]).await.unwrap();
+    wait_until(Duration::from_secs(30), || {
         host.sync_from_client();
         host.router.routes.iter().any(|r| r.label == expected_label)
     })
@@ -123,16 +121,21 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     let area = Rect::new(0, 0, 100, 26);
 
     let (_server, client, _home) = boot_isolated_daemon().await;
-    wait_until(Duration::from_secs(10), || client.connection_ready()).await;
+    wait_until(Duration::from_secs(30), || client.connection_ready()).await;
 
     let cache = TempDir::new().unwrap();
     let mut host = make_host(client.clone(), cache.path());
-    let zip_v1 = build_hot_tui_zip("0.1.0", &wasm_v1, "Page A", "Alpha: Open Page B", true);
-    client.bundles_install(zip_v1.clone(), &[]).await.unwrap();
-    wait_until(Duration::from_secs(10), || {
+    let archive_v1 = build_hot_tui_tar("0.1.0", &wasm_v1, "Page A", "Alpha: Open Page B", true);
+    client
+        .bundles_install(archive_v1.clone(), &[])
+        .await
+        .unwrap();
+    wait_until(Duration::from_secs(30), || {
         !client.current_tui_modules().is_empty()
     })
     .await;
+
+    host.sync_from_client();
 
     // Enter Layer 2 workspace via Layer 1 List -> Enter (Detail) -> Enter (Workspace).
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
@@ -152,14 +155,14 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     );
 
     // 1. Metadata-only update (same wasm_v1 bytes, updated route label & command) preserves Keep-Alive state!
-    let zip_meta = build_hot_tui_zip(
+    let archive_meta = build_hot_tui_tar(
         "0.1.1",
         &wasm_v1,
         "Page A Meta",
         "Alpha: Renamed Page B",
         true,
     );
-    install_and_wait_label(&client, &mut host, zip_meta, "Page A Meta").await;
+    install_and_wait_label(&client, &mut host, archive_meta, "Page A Meta").await;
     let (meta_screen, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
         meta_screen.contains("Page A Meta")
@@ -181,8 +184,8 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     // 2. Open modal ('m') and upgrade WASM to v2 -> modal hot-remounts in place + shared topic survives!
     host.handle_input(HostInput::Key(char_key('m')), area).await;
     assert_eq!(host.router.modal_stack.len(), 1);
-    let zip_v2 = build_hot_tui_zip("0.2.0", &wasm_v2, "Page A v2", "Alpha: Open Page B", true);
-    install_and_wait_label(&client, &mut host, zip_v2, "Page A v2").await;
+    let archive_v2 = build_hot_tui_tar("0.2.0", &wasm_v2, "Page A v2", "Alpha: Open Page B", true);
+    install_and_wait_label(&client, &mut host, archive_v2, "Page A v2").await;
     let (modal_v2, _) = render_wide_text(&mut host, 100, 26).await;
     assert_eq!(host.router.modal_stack.len(), 1);
     assert!(
@@ -199,7 +202,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     let _ = render_frame_text(&mut host, 100, 26).await;
     assert!(host.router.active_capturing_text_input());
 
-    install_and_wait_label(&client, &mut host, zip_v1.clone(), "Page A").await;
+    install_and_wait_label(&client, &mut host, archive_v1.clone(), "Page A").await;
     let _ = render_frame_text(&mut host, 100, 26).await;
     assert!(
         host.router.has_deferred_upgrades() && host.router.active_capturing_text_input(),
@@ -238,8 +241,9 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
         split_screen.contains("ROUTE=/page-a") && split_screen.contains("ROUTE=/listener"),
         "{split_screen}"
     );
-    let zip_no_beta = build_hot_tui_zip("0.3.0", &wasm_v2, "Page A NoBeta", "Alpha: Open B", false);
-    install_and_wait_label(&client, &mut host, zip_no_beta, "Page A NoBeta").await;
+    let archive_no_beta =
+        build_hot_tui_tar("0.3.0", &wasm_v2, "Page A NoBeta", "Alpha: Open B", false);
+    install_and_wait_label(&client, &mut host, archive_no_beta, "Page A NoBeta").await;
     let (after_split_drop, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(host.router.split.is_none());
     assert!(
@@ -250,7 +254,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     // 5. Failed install during active session must not break active view.
     assert!(
         client
-            .bundles_install(b"corrupt-zip".to_vec(), &[])
+            .bundles_install(b"corrupt-archive".to_vec(), &[])
             .await
             .is_err()
     );
@@ -262,7 +266,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
         .bundles_set_enabled("test-bundle", false, &[])
         .await
         .unwrap();
-    wait_until(Duration::from_secs(10), || {
+    wait_until(Duration::from_secs(30), || {
         host.sync_from_client();
         host.router.routes.is_empty()
     })
@@ -274,7 +278,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
         .bundles_set_enabled("test-bundle", true, &[])
         .await
         .unwrap();
-    wait_until(Duration::from_secs(10), || {
+    wait_until(Duration::from_secs(30), || {
         host.sync_from_client();
         !host.router.routes.is_empty()
     })

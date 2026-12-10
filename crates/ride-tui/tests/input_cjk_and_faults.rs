@@ -29,7 +29,6 @@ async fn input_ime_capture_cjk_clipping_cursor_offset_and_overlay_clear() {
     let cache = TempDir::new().unwrap();
     let mut host = make_host(client, cache.path());
     host.sync_from_client();
-    host.enter_workspace();
 
     let module = synced_module(
         "cjk-bundle",
@@ -45,6 +44,7 @@ async fn input_ime_capture_cjk_clipping_cursor_offset_and_overlay_clear() {
         vec![],
     );
     host.sync_tui_modules(vec![module]);
+    host.enter_workspace();
 
     // 1. Odd viewport width (25): content row y=1 has CJK wide chars; right-edge cell x=24 must not bleed.
     let (buf, cursor) = render_buffer(&mut host, 25, 10).await;
@@ -156,7 +156,6 @@ async fn sandbox_fault_isolation_and_hot_reload_recovery() {
     };
     let mut host = make_host_with_limits(client, cache.path(), limits);
     host.sync_from_client();
-    host.enter_workspace();
     let area = Rect::new(0, 0, 90, 24);
 
     let module = synced_module(
@@ -174,6 +173,7 @@ async fn sandbox_fault_isolation_and_hot_reload_recovery() {
         vec![],
     );
     host.sync_tui_modules(vec![module]);
+    host.enter_workspace();
 
     // 1. Mount healthy route and increment counter, then trigger guest panic ('P').
     let _ = render_frame_text(&mut host, 90, 24).await;

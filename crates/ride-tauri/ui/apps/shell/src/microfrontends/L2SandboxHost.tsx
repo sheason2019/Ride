@@ -319,7 +319,7 @@ export function L2SandboxHost({
     <div
       data-testid={`l2-sandbox-host-${scope}`}
       className={cn(
-        'relative flex min-h-80 flex-1 overflow-hidden bg-transparent',
+        'relative flex min-h-0 flex-1 overflow-hidden bg-transparent',
         scope !== 'main' && 'rounded-2xl border border-border/70',
         !mod && 'hidden',
         className,
@@ -396,7 +396,7 @@ export function L2SandboxHost({
                 onRequest: (req) => handleRpc(slot, req),
               });
             }}
-            className="h-full min-h-80 w-full border-0 bg-transparent"
+            className="h-full min-h-0 w-full flex-1 border-0 bg-transparent"
             style={{
               display: visible ? 'block' : 'none',
               backgroundColor: 'transparent',

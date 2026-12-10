@@ -58,7 +58,7 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
     uiModulesList: vi.fn().mockResolvedValue([]),
     syncBundles: vi.fn().mockResolvedValue({ phase: 'ready', module_count: 2, ui_module_count: 2 }),
     subscribeHostEvents: vi.fn().mockResolvedValue(undefined),
-    pickBundleZip: vi.fn().mockResolvedValue(null),
+    pickBundleArchive: vi.fn().mockResolvedValue(null),
     ...overrides,
   };
 }
@@ -392,6 +392,15 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
     });
 
     render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+    });
+    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
 
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();

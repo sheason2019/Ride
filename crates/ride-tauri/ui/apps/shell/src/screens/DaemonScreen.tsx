@@ -51,6 +51,7 @@ export interface DaemonScreenProps {
   booting: boolean;
   ready: boolean;
   connectionReady: boolean;
+  hasAvailableRoutes: boolean;
   url: string;
   remoteUrl: string;
   daemons: DaemonEntry[];
@@ -69,7 +70,6 @@ export interface DaemonScreenProps {
   onForgetDaemon: (url: string) => Promise<void>;
   onRefreshBundles: () => Promise<void>;
   onEnterWorkspace: () => void;
-  onInteractDaemon?: () => void;
 }
 
 type DaemonSubView = 'list' | 'detail';
@@ -112,6 +112,7 @@ export function DaemonScreen({
   booting,
   ready,
   connectionReady,
+  hasAvailableRoutes,
   url,
   remoteUrl,
   daemons,
@@ -130,7 +131,6 @@ export function DaemonScreen({
   onForgetDaemon,
   onRefreshBundles,
   onEnterWorkspace,
-  onInteractDaemon,
 }: DaemonScreenProps) {
   const { t } = useTranslation();
   const { showToast } = useToast();
@@ -157,8 +157,6 @@ export function DaemonScreen({
   const [addFailure, setAddFailure] = useState<HostFailure | null>(null);
   const addFormRef = useRef<HTMLFormElement | null>(null);
   const addUrlInputRef = useRef<HTMLInputElement | null>(null);
-  const [installOpen, setInstallOpen] = useState(false);
-  const installInputRef = useRef<HTMLInputElement | null>(null);
 
   const incompatibleBundleNames = useMemo(
     () => findIncompatibleBundleNames(bundles, ready, bundleSync),
@@ -283,7 +281,6 @@ export function DaemonScreen({
   };
 
   const openDetail = () => {
-    onInteractDaemon?.();
     setDrillDirection(1);
     setSubView('detail');
   };
@@ -301,15 +298,18 @@ export function DaemonScreen({
       return;
     }
     setSwitchingUrl(targetUrl);
-    const err = await onSwitchDaemon(targetUrl, null);
-    setSwitchingUrl(null);
-    if (err) {
-      setConnectDialogUrl(targetUrl);
-      setConnectDialogFailure(err);
-      setConnectDialogOpen(true);
-      return;
+    try {
+      const err = await onSwitchDaemon(targetUrl, null);
+      if (err) {
+        setConnectDialogUrl(targetUrl);
+        setConnectDialogFailure(err);
+        setConnectDialogOpen(true);
+        return;
+      }
+      openDetail();
+    } finally {
+      setSwitchingUrl(null);
     }
-    openDetail();
   };
 
   const toggleAddForm = () => {
@@ -327,16 +327,19 @@ export function DaemonScreen({
     if (!trimmed || addBusy || switchingUrl !== null) return;
     setAddBusy(true);
     setAddFailure(null);
-    const err = await onSwitchDaemon(trimmed, addSecret || null);
-    setAddBusy(false);
-    if (!err) {
-      setAddOpen(false);
-      setAddUrl('');
-      setAddSecret('');
-      openDetail();
-      return;
+    try {
+      const err = await onSwitchDaemon(trimmed, addSecret || null);
+      if (!err) {
+        setAddOpen(false);
+        setAddUrl('');
+        setAddSecret('');
+        openDetail();
+        return;
+      }
+      setAddFailure(err);
+    } finally {
+      setAddBusy(false);
     }
-    setAddFailure(err);
   };
 
   const handleForgetActive = async () => {
@@ -382,15 +385,23 @@ export function DaemonScreen({
           data-tauri-drag-region
           data-testid="daemon-drag-region"
           className="absolute inset-x-0 top-0 z-20 flex h-[38px] items-center justify-end px-3 select-none"
-          style={{ paddingTop: 'var(--inset-top, 0px)' }}
+          style={{
+            paddingTop: 'var(--inset-top, 0px)',
+            paddingLeft: 'var(--inset-left, 0px)',
+            paddingRight: 'var(--inset-right, 0px)',
+          }}
         >
           {isCustomChrome && <DesktopWindowControls windowState={windowState} />}
         </div>
       )}
 
       <main
-        className="relative min-h-0 flex-1 overflow-y-auto"
-        style={{ paddingBottom: 'var(--inset-bottom, 0px)' }}
+        className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
+        style={{
+          paddingLeft: 'var(--inset-left, 0px)',
+          paddingRight: 'var(--inset-right, 0px)',
+          paddingBottom: 'calc(var(--inset-bottom, 0px) + var(--keyboard-height, 0px))',
+        }}
       >
         <AnimatePresence mode="wait" initial={false} custom={drillDirection}>
           {subView === 'list' ? (
@@ -402,9 +413,9 @@ export function DaemonScreen({
               initial="initial"
               animate="animate"
               exit="exit"
-              className="mx-auto grid min-h-full w-full max-w-[460px] grid-rows-[1fr_auto_1fr] px-6 py-12"
+              className="mx-auto grid min-h-full w-full max-w-[460px] grid-cols-[minmax(0,1fr)] grid-rows-[1fr_auto_1fr] px-6 pt-12 pb-20 sm:pt-14"
             >
-              <div className="flex flex-col items-center justify-end pb-5">
+              <div className="flex min-w-0 flex-col items-center justify-end pb-5">
                 <h1
                   data-testid="daemon-list-title"
                   className="text-center text-[22px] font-medium tracking-tight text-foreground"
@@ -417,7 +428,7 @@ export function DaemonScreen({
                 role="region"
                 aria-label={t('daemonConnectionsTitle')}
                 data-testid="daemon-server-card"
-                className="glass-pane-card divide-y divide-foreground/[0.06] overflow-hidden rounded-2xl"
+                className="glass-pane-card min-w-0 divide-y divide-foreground/[0.06] overflow-hidden rounded-2xl"
               >
                 <div data-testid="daemon-add-item" className="flex flex-col">
                   <button
@@ -670,19 +681,19 @@ export function DaemonScreen({
               initial="initial"
               animate="animate"
               exit="exit"
-              className="mx-auto grid min-h-full w-full max-w-[620px] grid-rows-[1fr_auto_1fr] px-5 pt-12 pb-20 sm:px-8 sm:pt-14"
+              className="mx-auto grid min-h-full w-full max-w-[620px] grid-cols-[minmax(0,1fr)] grid-rows-[1fr_auto_1fr] px-5 pt-12 pb-20 sm:px-8 sm:pt-14"
             >
-              <div className="flex flex-col justify-end gap-5 pb-6">
+              <div className="flex min-w-0 flex-col justify-end gap-5 pb-6">
                 <header
                   data-testid="daemon-header"
-                  className="flex flex-wrap items-start justify-between gap-4 px-1"
+                  className="flex min-w-0 flex-wrap items-start justify-between gap-4 px-1"
                 >
-                  <div className="min-w-0">
+                  <div className="min-w-0 max-w-full flex-1">
                     <h1 className="m-0 truncate text-[24px] leading-snug font-medium tracking-tight text-foreground">
                       {selectedDaemonName}
                     </h1>
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[12px] text-muted-foreground tabular-nums">
-                      <span>{displayEndpoint}</span>
+                    <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5 font-mono text-[12px] text-muted-foreground tabular-nums">
+                      <span className="min-w-0 break-all">{displayEndpoint}</span>
                       {mgr.versionInfo && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -754,24 +765,15 @@ export function DaemonScreen({
                 canUpgrade={Boolean(bridge.bundleUpgrade)}
                 canRemove={Boolean(bridge.bundleRemove)}
                 actionBusy={actionBusy}
-                installOpen={installOpen}
-                onToggleInstallOpen={() => {
-                  setInstallOpen((prev) => {
-                    const next = !prev;
-                    if (next) setTimeout(() => installInputRef.current?.focus(), 40);
-                    return next;
-                  });
-                }}
-                installInputRef={installInputRef}
                 manager={mgr}
                 onRefreshBundles={onRefreshBundles}
                 onRetrySync={() => runAction(onRetrySync)}
               />
 
-              <div className="flex flex-col justify-start pt-5">
+              <div className="flex min-w-0 flex-col justify-start pt-5">
                 <div
                   data-testid="daemon-detail-actions"
-                  className="flex items-center justify-between gap-3"
+                  className="flex min-w-0 flex-wrap items-center justify-between gap-3"
                 >
                   <Tooltip>
                     <TooltipTrigger
@@ -794,7 +796,12 @@ export function DaemonScreen({
                     variant="cobalt"
                     size="sm"
                     data-testid="daemon-enter-workspace-btn"
-                    disabled={!connectionReady}
+                    disabled={!connectionReady || !hasAvailableRoutes}
+                    title={
+                      connectionReady && !hasAvailableRoutes
+                        ? t('enterServerNoRoutes')
+                        : undefined
+                    }
                     className="h-9 rounded-xl px-4"
                     leadingIcon={<LogIn size={15} />}
                     onClick={onEnterWorkspace}

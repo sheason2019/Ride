@@ -434,7 +434,7 @@ impl Client {
         #[derive(Clone, Copy)]
         enum BlobKind {
             Wasm,
-            UiZip,
+            UiArchive,
         }
         let mut seen = HashSet::new();
         let mut missing = Vec::new();
@@ -456,7 +456,7 @@ impl Client {
                 && !has_cached_ui(ui_cache_root, ui_sha)
             {
                 missing.push((
-                    BlobKind::UiZip,
+                    BlobKind::UiArchive,
                     ui_sha.to_string(),
                     format!("{} (ui)", entry.manifest.name),
                     entry.ui_size.unwrap_or(0),
@@ -502,7 +502,7 @@ impl Client {
                     write_cached_blob(cache_dir, &sha256, &bytes)
                         .map_err(KernelError::Transport)?;
                 }
-                BlobKind::UiZip => {
+                BlobKind::UiArchive => {
                     write_cached_ui(ui_cache_root, &sha256, &bytes)
                         .map_err(KernelError::Transport)?;
                 }

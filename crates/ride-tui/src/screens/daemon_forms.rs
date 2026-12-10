@@ -148,7 +148,9 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
             if key.code == KeyCode::Enter {
                 let spec = editor.input.trim().to_string();
                 if spec.is_empty() {
-                    *error = Some("请输入 OCI 引用、.oci.tar 或 .zip 路径".to_string());
+                    *error = Some(
+                        "请输入 OCI 引用、OCI layout 目录或 .oci.tar/.oci.tar.gz 路径".to_string(),
+                    );
                     return PanelOutcome::Stay;
                 }
                 return PanelOutcome::Install(spec);

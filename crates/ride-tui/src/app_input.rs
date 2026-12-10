@@ -71,6 +71,8 @@ impl TuiAppHost {
             return false;
         }
         if self.is_layer1_active() {
+            self.daemon_screen
+                .set_has_available_routes(self.router.has_modules());
             let act = self
                 .daemon_screen
                 .handle_key(key, self.client.connection_ready());
@@ -205,6 +207,8 @@ impl TuiAppHost {
                     return false;
                 }
                 if self.is_layer1_active() {
+                    self.daemon_screen
+                        .set_has_available_routes(self.router.has_modules());
                     let act = self
                         .daemon_screen
                         .handle_key(raw_key, self.client.connection_ready());

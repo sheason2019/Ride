@@ -81,7 +81,15 @@ pub async fn bundle_install_path(
 ) -> Result<BundleReport, Failure> {
     let client = state.client()?;
     let p = std::path::Path::new(&path);
-    if ride_kernel::bundle::is_oci_layout_path(p) {
+    let not_oci = || {
+        Failure::invalid(format!(
+            "`{path}` is not an OCI bundle: expected an OCI layout directory or a .oci.tar / .oci.tar.gz file"
+        ))
+    };
+    if p.is_dir() {
+        if !ride_kernel::bundle::is_oci_layout_path(p) {
+            return Err(not_oci());
+        }
         if !ride_kernel::is_loopback(client.url()) {
             return Err(Failure::invalid(
                 "remote daemon cannot read a local OCI layout path directly; push to an OCI registry instead",
@@ -94,12 +102,29 @@ pub async fn bundle_install_path(
             .await
             .map_err(Failure::from);
     }
-    let bytes = std::fs::read(&path)
-        .map_err(|err| Failure::invalid(format!("cannot read bundle `{path}`: {err}")))?;
-    client
-        .bundles_install(bytes, &approve)
-        .await
-        .map_err(Failure::from)
+    if ride_kernel::bundle::is_oci_tar_path(p) {
+        if ride_kernel::is_loopback(client.url()) {
+            let abs = std::fs::canonicalize(p).map_err(|err| {
+                Failure::invalid(format!("cannot resolve OCI path `{path}`: {err}"))
+            })?;
+            return client
+                .bundles_install_path(&abs.to_string_lossy(), &approve)
+                .await
+                .map_err(Failure::from);
+        }
+        let bytes = std::fs::read(p)
+            .map_err(|err| Failure::invalid(format!("cannot read bundle `{path}`: {err}")))?;
+        return client
+            .bundles_install(bytes, &approve)
+            .await
+            .map_err(Failure::from);
+    }
+    if p.exists() {
+        return Err(not_oci());
+    }
+    Err(Failure::invalid(format!(
+        "cannot read bundle `{path}`: No such file or directory"
+    )))
 }
 
 #[tauri::command]

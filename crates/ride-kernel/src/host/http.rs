@@ -130,8 +130,6 @@ async fn handle_bundle_blob(
         Ok(Some(bytes)) => {
             let content_type = if bytes.starts_with(b"\x1f\x8b") {
                 "application/gzip"
-            } else if bytes.starts_with(b"PK") {
-                "application/zip"
             } else {
                 "application/wasm"
             };

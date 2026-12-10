@@ -105,6 +105,7 @@ pub struct DaemonScreen {
     pub(super) conn_state: ConnectionState,
     pub(super) sync_state: BundleSyncState,
     pub(super) tui_module_count: usize,
+    pub(super) has_available_routes: bool,
     pub(super) tui_counts_by_bundle: HashMap<String, usize>,
     pub(super) bundles: Vec<BundleView>,
     pub(super) panel: Option<Panel>,
@@ -138,6 +139,7 @@ impl Default for DaemonScreen {
             conn_state: ConnectionState::Disconnected,
             sync_state: BundleSyncState::Connecting,
             tui_module_count: 0,
+            has_available_routes: false,
             tui_counts_by_bundle: HashMap::new(),
             bundles: Vec::new(),
             panel: None,
@@ -218,6 +220,14 @@ impl DaemonScreen {
         self.sync_state = sync_state;
         self.tui_module_count = tui_module_count;
         self.tui_counts_by_bundle = tui_counts_by_bundle;
+    }
+
+    pub fn set_has_available_routes(&mut self, has_available_routes: bool) {
+        self.has_available_routes = has_available_routes;
+    }
+
+    pub fn has_available_routes(&self) -> bool {
+        self.has_available_routes
     }
 
     pub fn set_saved_daemons(&mut self, entries: Vec<DaemonEntry>) {

@@ -35,3 +35,12 @@ pub use wasm::{
     ModuleUiRoute, ModuleUiSlot, ModuleUiTrust, Orchestrator, PROTOCOL_VERSION, Placement,
     WIT_DEFINITION, WasmModule, WasmRuntime, bindings, wit_interface_matches,
 };
+
+/// Install the `ring` provider as the process-wide rustls default. reqwest
+/// (built with `rustls-no-provider`) and tungstenite read it via
+/// `CryptoProvider::get_default()` when building clients; without a default
+/// installed before the first build they panic. Idempotent: later calls
+/// return the already-installed provider as an error, which is ignored.
+pub fn ensure_rustls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}

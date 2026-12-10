@@ -18,7 +18,7 @@ use crate::hub::{CONNECT_TIMEOUT, MAX_SOCKET_FRAME_BYTES, QUIET_AFTER, write_hal
 pub struct ClientSocket;
 
 fn build_reqwest_client(no_proxy: bool) -> reqwest::Client {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::ensure_rustls_provider();
     let mut builder = reqwest::Client::builder();
     if no_proxy {
         builder = builder.no_proxy();
@@ -115,7 +115,7 @@ impl ClientSocket {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
         use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::ensure_rustls_provider();
         let mut request = ws_url
             .into_client_request()
             .map_err(|e| (None, format!("socket: {e}")))?;

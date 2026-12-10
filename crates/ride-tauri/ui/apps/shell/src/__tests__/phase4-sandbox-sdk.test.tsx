@@ -589,6 +589,15 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
       </ToastProvider>,
     );
 
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+    });
+    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+
     const alphaFrame = (await waitFor(() =>
       screen.getByTestId('l2-sandbox-iframe-mod-alpha'),
     )) as HTMLIFrameElement;

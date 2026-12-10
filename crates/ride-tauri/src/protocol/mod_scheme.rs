@@ -372,9 +372,13 @@ fn serve_synthetic_response(
 pub fn build_l2_html_csp(bundle: &str, module: Option<&str>) -> String {
     let prefix = match module {
         Some(module) => {
-            format!("ride-mod://{bundle}/{module}/ https://ride-mod.localhost/{bundle}/{module}/")
+            format!(
+                "ride-mod://{bundle}/{module}/ https://ride-mod.localhost/{bundle}/{module}/ http://ride-mod.localhost/{bundle}/{module}/"
+            )
         }
-        None => format!("ride-mod://{bundle}/ https://ride-mod.localhost/{bundle}/"),
+        None => format!(
+            "ride-mod://{bundle}/ https://ride-mod.localhost/{bundle}/ http://ride-mod.localhost/{bundle}/"
+        ),
     };
     format!(
         "default-src 'none'; \
@@ -384,7 +388,7 @@ pub fn build_l2_html_csp(bundle: &str, module: Option<&str>) -> String {
          font-src {prefix} data:; \
          media-src {prefix} ride-media: https://ride-media.localhost data: blob:; \
          connect-src 'none'; \
-         frame-ancestors 'self' tauri://localhost https://tauri.localhost"
+         frame-ancestors 'self' tauri://localhost https://tauri.localhost http://tauri.localhost"
     )
 }
 

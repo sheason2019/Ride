@@ -35,13 +35,13 @@ export function BundlesTab({
   });
 
   return (
-    <div data-testid="settings-bundles-tab" className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
+    <div data-testid="settings-bundles-tab" className="flex min-w-0 flex-col gap-4">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
           <div className="text-sm font-semibold text-foreground">{t('bundlesTitle')}</div>
           <div className="text-xs text-muted-foreground">{t('bundlesDescription')}</div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           {mgr.versionInfo && (
             <span className="font-mono text-xs text-muted-foreground tabular-nums">
               {mgr.versionInfo}
@@ -57,7 +57,7 @@ export function BundlesTab({
         </div>
       </div>
 
-      <BundleInstallBar manager={mgr} variant="settings" />
+      <BundleInstallBar manager={mgr} />
 
       {bundles.length === 0 ? (
         <Card variant="vellum" className="text-sm text-muted-foreground">
@@ -76,10 +76,10 @@ export function BundlesTab({
               data-testid={`bundle-card-${bundle.name}`}
               className="flex flex-col gap-2.5 p-5"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Package size={17} className="text-primary" />
-                  <span className="text-sm font-semibold text-foreground">{bundle.name}</span>
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <Package size={17} className="shrink-0 text-primary" />
+                  <span className="min-w-0 break-all text-sm font-semibold text-foreground">{bundle.name}</span>
                   <Badge variant="glass" className="rounded-md tabular-nums">
                     {bundle.version}
                   </Badge>
@@ -88,7 +88,7 @@ export function BundlesTab({
                   </Badge>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   {bundle.pending.length > 0 && (
                     <Button
                       variant="filled"

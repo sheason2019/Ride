@@ -5,7 +5,13 @@
     reason = "helpers are shared across multiple integration test binaries"
 )]
 
-use std::io::{Cursor, Write};
+#[path = "../../../ride-kernel/tests/common/oci_tar.rs"]
+#[allow(
+    dead_code,
+    reason = "helpers are shared across multiple integration test binaries"
+)]
+pub mod oci_tar;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -58,7 +64,7 @@ pub fn fixture_wasm_path() -> PathBuf {
     artifact
 }
 
-pub fn build_bundle_zip(wasm_bytes: &[u8]) -> Vec<u8> {
+pub fn build_bundle_tar(wasm_bytes: &[u8]) -> Vec<u8> {
     let manifest = serde_json::json!({
         "name": "test-bundle",
         "version": "0.1.0",
@@ -102,13 +108,9 @@ pub fn build_bundle_zip(wasm_bytes: &[u8]) -> Vec<u8> {
     })
     .to_string();
 
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let opts = zip::write::SimpleFileOptions::default();
-    writer.start_file("bundle.json", opts).unwrap();
-    writer.write_all(manifest.as_bytes()).unwrap();
-    writer.start_file("test_tui_guest.wasm", opts).unwrap();
-    writer.write_all(wasm_bytes).unwrap();
-    writer.finish().unwrap().into_inner()
+    let mut layer = oci_tar::tui_layer("test_tui_guest.wasm", wasm_bytes, "kernel", "alpha");
+    layer.modules = "alpha,beta".to_string();
+    oci_tar::oci_tar_bytes(&manifest, &[layer])
 }
 
 pub async fn boot_isolated_daemon() -> (HostedWasmServer, Client, TempDir) {

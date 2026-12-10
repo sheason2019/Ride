@@ -1,5 +1,6 @@
-//! The install surface, driven end to end: a real wasm code bundle is zipped,
-//! installed, mounted, disabled, re-enabled, upgraded, and removed while the
+//! The install surface, driven end to end: a real wasm code bundle is packed
+//! as an OCI tar, installed, mounted, disabled, re-enabled, upgraded, and
+//! removed while the
 //! bus keeps serving — or refuses to, once the bundle is disabled.
 //!
 //! The fixture (`tests/fixtures/hello-bundle`) is a real WASIp3 component with
@@ -14,8 +15,16 @@
 //! wait for it (`settled`), rather than racing the window the lifecycle module
 //! documents.
 
-use std::io::{Cursor, Write};
+#[path = "common/oci_tar.rs"]
+#[allow(
+    dead_code,
+    reason = "helpers are shared across multiple integration test binaries"
+)]
+mod oci_tar;
+
 use std::sync::Arc;
+
+use oci_tar::{oci_tar_bytes, wasm_layer};
 
 use futures::future::BoxFuture;
 use ride_kernel::bundle::{BundleReport, ModuleLoader};
@@ -87,26 +96,17 @@ fn manifest(version: &str, extra_permissions: &[DangerousPermission]) -> String 
     .to_string()
 }
 
-/// A zip holding the fixture's wasm and the given manifest.
-fn bundle_zip(version: &str, extra_permissions: &[DangerousPermission]) -> Vec<u8> {
-    zip_of(&[
-        (
-            "bundle.json",
-            manifest(version, extra_permissions).as_bytes(),
-        ),
-        ("hello_bundle.wasm", &fixture_wasm()),
-    ])
-}
-
-fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, bytes) in entries {
-        writer
-            .start_file(*name, zip::write::SimpleFileOptions::default())
-            .expect("zip entry");
-        writer.write_all(bytes).expect("zip body");
-    }
-    writer.finish().expect("zip finishes").into_inner()
+/// An OCI tar holding the fixture's wasm and the given manifest as its config.
+fn bundle_tar(version: &str, extra_permissions: &[DangerousPermission]) -> Vec<u8> {
+    oci_tar_bytes(
+        &manifest(version, extra_permissions),
+        &[wasm_layer(
+            "hello_bundle.wasm",
+            &fixture_wasm(),
+            "kernel",
+            "hello-bundle",
+        )],
+    )
 }
 
 /// One installed bundle's workspace: a temporary `~/.ride` with a loader on the
@@ -167,13 +167,13 @@ impl Harness {
             .expect("state file exists")
     }
 
-    /// Install `zip`, approving `approve`.
+    /// Install `archive`, approving `approve`.
     async fn install(
         &self,
-        zip: &[u8],
+        archive: &[u8],
         approve: &[DangerousPermission],
     ) -> Result<BundleReport, String> {
-        self.loader.install(&self.bus, zip, approve).await
+        self.loader.install(&self.bus, archive, approve).await
     }
 
     /// Wait until the name is free again: a retirement that is still draining
@@ -258,8 +258,11 @@ async fn hello(bus: &Bus) -> Result<std::collections::HashMap<String, Vec<u8>>, 
 #[tokio::test(flavor = "multi_thread")]
 async fn installing_without_approval_leaves_it_on_disk_and_unmounted() {
     let harness = Harness::new();
-    let zip = bundle_zip("0.1.0", &[DangerousPermission::HostFs]);
-    let report = harness.install(&zip, &[]).await.expect("install succeeds");
+    let archive = bundle_tar("0.1.0", &[DangerousPermission::HostFs]);
+    let report = harness
+        .install(&archive, &[])
+        .await
+        .expect("install succeeds");
 
     assert!(report.installed);
     assert!(!report.enabled, "an unapproved bundle is not mounted");
@@ -282,9 +285,9 @@ async fn installing_without_approval_leaves_it_on_disk_and_unmounted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn installing_with_approval_mounts_and_answers_its_channel() {
     let harness = Harness::new();
-    let zip = bundle_zip("0.1.0", &[DangerousPermission::HostFs]);
+    let archive = bundle_tar("0.1.0", &[DangerousPermission::HostFs]);
     let report = harness
-        .install(&zip, &[DangerousPermission::HostFs])
+        .install(&archive, &[DangerousPermission::HostFs])
         .await
         .expect("install succeeds");
 
@@ -307,8 +310,11 @@ async fn installing_with_approval_mounts_and_answers_its_channel() {
 #[tokio::test(flavor = "multi_thread")]
 async fn disabling_unmounts_and_keeps_the_data_and_the_position() {
     let harness = Harness::new();
-    let zip = bundle_zip("0.1.0", &[]);
-    harness.install(&zip, &[]).await.expect("install succeeds");
+    let archive = bundle_tar("0.1.0", &[]);
+    harness
+        .install(&archive, &[])
+        .await
+        .expect("install succeeds");
     let order = harness
         .state("hello-bundle")
         .module_orders
@@ -359,7 +365,7 @@ async fn disabling_unmounts_and_keeps_the_data_and_the_position() {
 async fn re_enabling_puts_it_back_at_the_position_it_had() {
     let harness = Harness::new();
     harness
-        .install(&bundle_zip("0.1.0", &[]), &[])
+        .install(&bundle_tar("0.1.0", &[]), &[])
         .await
         .expect("install succeeds");
     // The harness's observer already holds position 0, so the bundle is not
@@ -405,11 +411,11 @@ async fn re_enabling_puts_it_back_at_the_position_it_had() {
 async fn installing_the_same_name_again_upgrades_it() {
     let harness = Harness::new();
     harness
-        .install(&bundle_zip("0.1.0", &[]), &[])
+        .install(&bundle_tar("0.1.0", &[]), &[])
         .await
         .expect("install succeeds");
     let report = harness
-        .install(&bundle_zip("0.2.0", &[]), &[])
+        .install(&bundle_tar("0.2.0", &[]), &[])
         .await
         .expect("upgrade succeeds");
     assert_eq!(report.version, "0.2.0");
@@ -428,7 +434,7 @@ async fn an_upgrade_keeps_approved_permissions_and_asks_only_about_new_ones() {
     let harness = Harness::new();
     harness
         .install(
-            &bundle_zip("0.1.0", &[DangerousPermission::HostEnv]),
+            &bundle_tar("0.1.0", &[DangerousPermission::HostEnv]),
             &[DangerousPermission::HostEnv],
         )
         .await
@@ -436,7 +442,7 @@ async fn an_upgrade_keeps_approved_permissions_and_asks_only_about_new_ones() {
     // The new version adds a permission nobody approved: it must not run.
     let report = harness
         .install(
-            &bundle_zip(
+            &bundle_tar(
                 "0.2.0",
                 &[DangerousPermission::HostEnv, DangerousPermission::HostExec],
             ),
@@ -458,7 +464,7 @@ async fn an_upgrade_keeps_approved_permissions_and_asks_only_about_new_ones() {
 async fn removing_deletes_the_code_and_the_record_but_keeps_the_data() {
     let harness = Harness::new();
     harness
-        .install(&bundle_zip("0.1.0", &[]), &[])
+        .install(&bundle_tar("0.1.0", &[]), &[])
         .await
         .expect("install succeeds");
     std::fs::write(
@@ -498,7 +504,7 @@ async fn removing_deletes_the_code_and_the_record_but_keeps_the_data() {
 async fn removing_with_purge_takes_the_data_too() {
     let harness = Harness::new();
     harness
-        .install(&bundle_zip("0.1.0", &[]), &[])
+        .install(&bundle_tar("0.1.0", &[]), &[])
         .await
         .expect("install succeeds");
     std::fs::write(
@@ -531,7 +537,7 @@ async fn a_bundle_that_extends_an_unprovided_interface_still_installs() {
     // guest component could import.
     let harness = Harness::new();
     let report = harness
-        .install(&bundle_zip("0.1.0", &[]), &[])
+        .install(&bundle_tar("0.1.0", &[]), &[])
         .await
         .expect("install succeeds");
     assert!(report.enabled);
@@ -542,15 +548,15 @@ async fn a_bundle_that_extends_an_unprovided_interface_still_installs() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_broken_zip_leaves_nothing_behind() {
+async fn a_broken_archive_leaves_nothing_behind() {
     let harness = Harness::new();
-    // A zip whose wasm the manifest names but does not carry.
-    let zip = zip_of(&[("bundle.json", manifest("0.1.0", &[]).as_bytes())]);
+    // An archive whose wasm the manifest names but does not carry.
+    let archive = oci_tar_bytes(&manifest("0.1.0", &[]), &[]);
     let err = harness
-        .install(&zip, &[])
+        .install(&archive, &[])
         .await
         .expect_err("a short bundle is refused");
-    assert!(err.contains("which the zip does not carry"), "{err}");
+    assert!(err.contains("missing matching OCI wasm layer"), "{err}");
     assert!(
         !harness.bundle_dir("hello-bundle").exists(),
         "nothing was written"
@@ -568,29 +574,31 @@ async fn a_broken_zip_leaves_nothing_behind() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_name_that_could_collide_with_a_sandbox_is_refused() {
     let harness = Harness::new();
-    let zip = zip_of(&[
-        (
-            "bundle.json",
-            serde_json::json!({
-                "name": "a/b",
-                "version": "0.1.0",
-                "protocol": "0.1.0",
-                "modules": [{
-                    "name": "hello-bundle",
-                    "version": "0.1.0",
-                    "target": "kernel",
-                    "phase": "extension",
-                    "wasm": "hello_bundle.wasm",
-                    "listens": [HELLO],
-                }],
-            })
-            .to_string()
-            .as_bytes(),
-        ),
-        ("hello_bundle.wasm", &fixture_wasm()),
-    ]);
+    let config = serde_json::json!({
+        "name": "a/b",
+        "version": "0.1.0",
+        "protocol": "0.1.0",
+        "modules": [{
+            "name": "hello-bundle",
+            "version": "0.1.0",
+            "target": "kernel",
+            "phase": "extension",
+            "wasm": "hello_bundle.wasm",
+            "listens": [HELLO],
+        }],
+    })
+    .to_string();
+    let archive = oci_tar_bytes(
+        &config,
+        &[wasm_layer(
+            "hello_bundle.wasm",
+            &fixture_wasm(),
+            "kernel",
+            "hello-bundle",
+        )],
+    );
     let err = harness
-        .install(&zip, &[])
+        .install(&archive, &[])
         .await
         .expect_err("`a/b` is refused");
     assert!(err.contains("may only use lowercase letters"), "{err}");
@@ -600,37 +608,36 @@ async fn a_name_that_could_collide_with_a_sandbox_is_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_manifest_that_disagrees_with_its_directory_name_is_refused() {
     let harness = Harness::new();
-    let zip = zip_of(&[
-        (
-            "bundle.json",
-            serde_json::json!({
-                "name": "other-name",
-                "version": "0.1.0",
-                "protocol": "0.1.0",
-                "modules": [{
-                    "name": "hello-bundle",
-                    "version": "0.1.0",
-                    "target": "kernel",
-                    "phase": "extension",
-                    "wasm": "bundle.json",
-                    "listens": [HELLO],
-                }],
-            })
-            .to_string()
-            .as_bytes(),
-        ),
-        ("bundle.wasm", b"\0asm"),
-    ]);
+    let config = serde_json::json!({
+        "name": "other-name",
+        "version": "0.1.0",
+        "protocol": "0.1.0",
+        "modules": [{
+            "name": "hello-bundle",
+            "version": "0.1.0",
+            "target": "kernel",
+            "phase": "extension",
+            "wasm": "bundle.json",
+            "listens": [HELLO],
+        }],
+    })
+    .to_string();
+    let archive = oci_tar_bytes(
+        &config,
+        &[wasm_layer(
+            "bundle.wasm",
+            b"\0asm",
+            "kernel",
+            "hello-bundle",
+        )],
+    );
     // The directory is named from the manifest, so a mismatch cannot happen
-    // through a zip: the check that protects the sandbox is the name itself.
+    // through an archive: the check that protects the sandbox is the name itself.
     let err = harness
-        .install(&zip, &[])
+        .install(&archive, &[])
         .await
         .expect_err("a non-bundle is refused");
-    assert!(
-        err.contains("does not carry") || err.contains("no wasm module"),
-        "{err}"
-    );
+    assert!(err.contains("missing matching OCI wasm layer"), "{err}");
     assert!(!harness.bundle_dir("other-name").exists());
 }
 
@@ -641,31 +648,33 @@ async fn a_manifest_that_disagrees_with_its_directory_name_is_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn any_bundle_may_be_switched_off_and_removed() {
     let harness = Harness::new();
-    let zip = zip_of(&[
-        (
-            "bundle.json",
-            serde_json::json!({
-                "name": "ride-std",
-                "version": "0.1.0",
-                "protocol": "0.1.0",
-                "modules": [{
-                    "name": "ride-std",
-                    "version": "0.1.0",
-                    "target": "kernel",
-                    "phase": "core",
-                    "wasm": "hello_bundle.wasm",
-                    "emits": [NETWORK_HOST, "proof"],
-                }],
-            })
-            .to_string()
-            .as_bytes(),
-        ),
-        ("hello_bundle.wasm", &fixture_wasm()),
-    ]);
+    let config = serde_json::json!({
+        "name": "ride-std",
+        "version": "0.1.0",
+        "protocol": "0.1.0",
+        "modules": [{
+            "name": "ride-std",
+            "version": "0.1.0",
+            "target": "kernel",
+            "phase": "core",
+            "wasm": "hello_bundle.wasm",
+            "emits": [NETWORK_HOST, "proof"],
+        }],
+    })
+    .to_string();
+    let archive = oci_tar_bytes(
+        &config,
+        &[wasm_layer(
+            "hello_bundle.wasm",
+            &fixture_wasm(),
+            "kernel",
+            "ride-std",
+        )],
+    );
     // Installing it succeeds: an engine is replaced through the same door any
     // other code bundle uses, with no separate command and no extra flag.
     let report = harness
-        .install(&zip, &[])
+        .install(&archive, &[])
         .await
         .expect("an engine installs like any other bundle");
     assert_eq!(report.name, "ride-std");
@@ -688,7 +697,7 @@ async fn any_bundle_may_be_switched_off_and_removed() {
 async fn enabling_a_bundle_whose_permissions_were_never_approved_is_refused() {
     let harness = Harness::new();
     harness
-        .install(&bundle_zip("0.1.0", &[DangerousPermission::HostFs]), &[])
+        .install(&bundle_tar("0.1.0", &[DangerousPermission::HostFs]), &[])
         .await
         .expect("install succeeds without approval");
     let err = harness
@@ -714,7 +723,7 @@ async fn a_stale_state_file_does_not_block_a_reinstall() {
     )
     .expect("stale state");
     let report = harness
-        .install(&bundle_zip("0.1.0", &[]), &[])
+        .install(&bundle_tar("0.1.0", &[]), &[])
         .await
         .expect("install succeeds over a stale record");
     assert_eq!(report.version, "0.1.0");
@@ -747,7 +756,7 @@ fn reboot(home: &std::path::Path) -> (Orchestrator, Arc<ModuleLoader>) {
 async fn a_restart_does_not_mount_a_bundle_nobody_approved() {
     let harness = Harness::new();
     harness
-        .install(&bundle_zip("0.1.0", &[DangerousPermission::HostFs]), &[])
+        .install(&bundle_tar("0.1.0", &[DangerousPermission::HostFs]), &[])
         .await
         .expect("install succeeds without approval");
     // However the record reads, a restart must not run it: `enabled` alone is
@@ -779,7 +788,7 @@ async fn a_restart_does_not_mount_a_bundle_nobody_approved() {
 async fn a_restart_mounts_what_is_enabled_and_approved() {
     let harness = Harness::new();
     harness
-        .install(&bundle_zip("0.1.0", &[]), &[])
+        .install(&bundle_tar("0.1.0", &[]), &[])
         .await
         .expect("install succeeds");
     let (orchestrator, loader) = reboot(harness.home.path());
@@ -806,7 +815,7 @@ async fn a_restart_mounts_what_is_enabled_and_approved() {
 async fn a_restart_skips_a_bundle_that_is_switched_off() {
     let harness = Harness::new();
     harness
-        .install(&bundle_zip("0.1.0", &[]), &[])
+        .install(&bundle_tar("0.1.0", &[]), &[])
         .await
         .expect("install succeeds");
     harness
@@ -834,7 +843,7 @@ async fn a_restart_survives_a_bundle_whose_code_is_gone() {
     // the rest.
     let harness = Harness::new();
     harness
-        .install(&bundle_zip("0.1.0", &[]), &[])
+        .install(&bundle_tar("0.1.0", &[]), &[])
         .await
         .expect("install succeeds");
     std::fs::remove_dir_all(harness.bundle_dir("hello-bundle").join("code")).expect("break it");
@@ -849,7 +858,7 @@ async fn a_restart_survives_a_bundle_whose_code_is_gone() {
 async fn a_restart_survives_one_broken_bundle_and_mounts_the_rest() {
     let harness = Harness::new();
     harness
-        .install(&bundle_zip("0.1.0", &[]), &[])
+        .install(&bundle_tar("0.1.0", &[]), &[])
         .await
         .expect("install succeeds");
     // A second bundle whose manifest cannot be parsed: the boot has to get past
@@ -911,12 +920,17 @@ mod fix_tests {
     async fn a_single_target_bundle_installs_without_mounting_here() {
         let harness = Harness::new();
         let manifest = single_target_manifest("client");
-        let zip = zip_of(&[
-            ("bundle.json", manifest.as_bytes()),
-            ("hello_bundle.wasm", &fixture_wasm()),
-        ]);
+        let archive = oci_tar_bytes(
+            &manifest,
+            &[wasm_layer(
+                "hello_bundle.wasm",
+                &fixture_wasm(),
+                "client",
+                "client-only-module",
+            )],
+        );
         let report = harness
-            .install(&zip, &[])
+            .install(&archive, &[])
             .await
             .expect("a client-only bundle installs on the kernel loader");
         assert!(report.enabled, "{report:?}");
@@ -936,8 +950,11 @@ mod fix_tests {
         let harness = Harness::new();
         // The fixture declares `host_fs` but the caller approves nothing. The
         // bundle is recorded as pending, and no guest hook may run on this host.
-        let zip = bundle_zip("0.1.0", &[DangerousPermission::HostFs]);
-        let report = harness.install(&zip, &[]).await.expect("install succeeds");
+        let archive = bundle_tar("0.1.0", &[DangerousPermission::HostFs]);
+        let report = harness
+            .install(&archive, &[])
+            .await
+            .expect("install succeeds");
         assert!(!report.enabled);
         assert_eq!(report.pending, vec![DangerousPermission::HostFs]);
         assert!(
@@ -971,11 +988,18 @@ mod fix_tests {
             ],
         })
         .to_string();
-        let zip = zip_of(&[
-            ("bundle.json", manifest.as_bytes()),
-            ("hello_bundle.wasm", &fixture_wasm()),
-        ]);
-        harness.install(&zip, &[]).await.expect("install succeeds");
+        let mut layer = wasm_layer(
+            "hello_bundle.wasm",
+            &fixture_wasm(),
+            "kernel",
+            "multi-first",
+        );
+        layer.modules = "multi-first,multi-second".to_string();
+        let archive = oci_tar_bytes(&manifest, &[layer]);
+        harness
+            .install(&archive, &[])
+            .await
+            .expect("install succeeds");
 
         let state = harness.state("multi-bundle");
         let first = *state
@@ -1005,116 +1029,6 @@ mod fix_tests {
             orchestrator.bus().mounted_order("multi-second"),
             Some(second),
             "the second module keeps its position"
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn remote_bundle_install_and_upgrade_with_permission_gate() {
-        use axum::Router;
-        use axum::body::Bytes;
-        use axum::extract::State;
-        use axum::http::StatusCode;
-        use axum::routing::get;
-        use ride_kernel::bundle::BundleSource;
-        use sha2::{Digest, Sha256};
-
-        fn sha256_hex(bytes: &[u8]) -> String {
-            let digest = Sha256::digest(bytes);
-            let mut out = String::with_capacity(digest.len() * 2);
-            for byte in digest {
-                use std::fmt::Write as _;
-                let _ = write!(out, "{byte:02x}");
-            }
-            out
-        }
-
-        let zip_v1 = bundle_zip("0.1.0", &[]);
-        let sha_v1 = sha256_hex(&zip_v1);
-        let zip_state = Arc::new(std::sync::Mutex::new(zip_v1));
-
-        let app = Router::new()
-            .route(
-                "/hello-bundle.zip",
-                get(
-                    |State(zip): State<Arc<std::sync::Mutex<Vec<u8>>>>| async move {
-                        (StatusCode::OK, Bytes::from(zip.lock().unwrap().clone()))
-                    },
-                ),
-            )
-            .with_state(zip_state.clone());
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind remote test server");
-        let addr = listener.local_addr().expect("local addr");
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        let harness = Harness::new();
-        let zip_url = format!("http://{addr}/hello-bundle.zip");
-        let report = harness
-            .loader
-            .install_remote(&harness.bus, &zip_url, &[])
-            .await
-            .expect("remote install succeeds");
-        assert!(report.enabled);
-        assert_eq!(report.name, "hello-bundle");
-        assert_eq!(report.version, "0.1.0");
-        assert_eq!(
-            harness.state("hello-bundle").source,
-            BundleSource::Remote {
-                spec: zip_url.clone(),
-                url: zip_url.clone(),
-                tag: None,
-                sha256: sha_v1,
-            }
-        );
-        assert!(hello(&harness.bus).await.is_ok());
-
-        // Publish v0.2.0 with a newly declared dangerous permission.
-        let zip_v2 = bundle_zip("0.2.0", &[DangerousPermission::HostEnv]);
-        let sha_v2 = sha256_hex(&zip_v2);
-        *zip_state.lock().unwrap() = zip_v2;
-
-        let upgraded = harness
-            .loader
-            .upgrade(&harness.bus, "hello-bundle", &[])
-            .await
-            .expect("upgrade stages and pauses for approval");
-        assert!(!upgraded.enabled);
-        assert_eq!(upgraded.version, "0.2.0");
-        assert_eq!(upgraded.pending, vec![DangerousPermission::HostEnv]);
-        assert_eq!(
-            harness.state("hello-bundle").source,
-            BundleSource::Remote {
-                spec: zip_url.clone(),
-                url: zip_url,
-                tag: None,
-                sha256: sha_v2,
-            }
-        );
-
-        let enabled = harness
-            .loader
-            .set_enabled(
-                &harness.bus,
-                "hello-bundle",
-                true,
-                &[DangerousPermission::HostEnv],
-            )
-            .await
-            .expect("enabling after approval mounts v0.2.0");
-        assert!(enabled.enabled);
-
-        let again = harness
-            .loader
-            .upgrade(&harness.bus, "hello-bundle", &[])
-            .await
-            .expect("up-to-date upgrade returns cleanly");
-        assert!(
-            again.warnings.iter().any(|w| w.contains("up to date")),
-            "{again:?}"
         );
     }
 }

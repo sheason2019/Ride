@@ -100,6 +100,7 @@ export function ModuleSlotHost({
           >
             <L2SandboxHost
               scope={scope}
+              className="min-h-[min(20rem,55dvh)]"
               mod={entry.mod}
               context={context}
               themeSnapshot={themeSnapshot}

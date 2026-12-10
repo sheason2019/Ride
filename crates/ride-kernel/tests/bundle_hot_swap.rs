@@ -1,5 +1,13 @@
-use std::io::{Cursor, Write};
+#[path = "common/oci_tar.rs"]
+#[allow(
+    dead_code,
+    reason = "helpers are shared across multiple integration test binaries"
+)]
+mod oci_tar;
+
 use std::time::Duration;
+
+use oci_tar::{oci_tar_bytes, ui_layer, wasm_layer};
 
 use futures::future::BoxFuture;
 use ride_kernel::auth::ClientCredential;
@@ -25,7 +33,7 @@ fn minimal_wasm_bytes(tag: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn build_client_ui_bundle_zip(
+fn build_client_ui_bundle_tar(
     name: &str,
     version: &str,
     wasm_tag: &[u8],
@@ -60,15 +68,22 @@ fn build_client_ui_bundle_zip(
         ]
     })
     .to_string();
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let opts = zip::write::SimpleFileOptions::default();
-    writer.start_file("bundle.json", opts).unwrap();
-    writer.write_all(manifest.as_bytes()).unwrap();
-    writer.start_file("mod.wasm", opts).unwrap();
-    writer.write_all(&minimal_wasm_bytes(wasm_tag)).unwrap();
-    writer.start_file("ui/entry.js", opts).unwrap();
-    writer.write_all(ui_body.as_bytes()).unwrap();
-    writer.finish().unwrap().into_inner()
+    oci_tar_bytes(
+        &manifest,
+        &[
+            wasm_layer(
+                "mod.wasm",
+                &minimal_wasm_bytes(wasm_tag),
+                "client",
+                &format!("{name}-ui"),
+            ),
+            ui_layer(
+                "ui",
+                &[("entry.js", ui_body.as_bytes())],
+                &format!("{name}-ui"),
+            ),
+        ],
+    )
 }
 
 struct StreamProducer {
@@ -129,11 +144,11 @@ async fn generation_only_bumps_on_success_and_caches_client_manifest() {
     let loader = server.orchestrator.bus().loader().expect("loader");
     assert_eq!(loader.generation(), 1);
 
-    // 1. Failed install (broken zip) does NOT bump generation and does NOT broadcast Changed.
+    // 1. Failed install (broken archive) does NOT bump generation and does NOT broadcast Changed.
     let err = channel
-        .install(b"not-a-zip".to_vec(), &[])
+        .install(b"not-an-archive".to_vec(), &[])
         .await
-        .expect_err("broken zip rejected");
+        .expect_err("broken archive rejected");
     assert!(!err.to_string().is_empty());
     assert_eq!(loader.generation(), 1);
     assert!(
@@ -144,14 +159,14 @@ async fn generation_only_bumps_on_success_and_caches_client_manifest() {
     );
 
     // 2. Install bundle requiring host_fs without approval -> pending (generation bumps to 2, Changed fires).
-    let zip_v1 = build_client_ui_bundle_zip(
+    let archive_v1 = build_client_ui_bundle_tar(
         "hot-test",
         "0.1.0",
         b"v1",
         &["host_fs"],
         "export function mount() { return () => {}; }",
     );
-    let report = channel.install(zip_v1.clone(), &[]).await.unwrap();
+    let report = channel.install(archive_v1.clone(), &[]).await.unwrap();
     assert!(!report.enabled);
     assert_eq!(loader.generation(), 2);
     let notice: BundleChangeNotice = tokio::time::timeout(Duration::from_secs(2), changes.recv())

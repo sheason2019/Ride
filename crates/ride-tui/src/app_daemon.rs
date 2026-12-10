@@ -64,7 +64,7 @@ impl TuiAppHost {
                 false
             }
             DaemonAction::EnterWorkspace => {
-                if self.client.connection_ready() {
+                if self.client.connection_ready() && self.router.has_modules() {
                     self.enter_workspace();
                 }
                 false
@@ -301,20 +301,46 @@ impl TuiAppHost {
 pub(crate) async fn install_bundle_job(client: Client, spec: String) -> DaemonJobResult {
     let local_path = std::path::Path::new(&spec);
     if local_path.exists() {
-        let res = if ride_kernel::bundle::is_oci_layout_path(local_path) {
-            match std::fs::canonicalize(local_path) {
-                Ok(abs) => {
-                    client
-                        .bundles_install_path(&abs.to_string_lossy(), &[])
-                        .await
+        let res = if local_path.is_dir() {
+            if !ride_kernel::bundle::is_oci_layout_path(local_path) {
+                Err(ride_kernel::KernelError::Transport(format!(
+                    "`{spec}` is not an OCI layout directory"
+                )))
+            } else if !ride_kernel::is_loopback(client.url()) {
+                Err(ride_kernel::KernelError::Transport(
+                    "remote daemon cannot read a local OCI layout path directly; push to an OCI registry instead"
+                        .to_string(),
+                ))
+            } else {
+                match std::fs::canonicalize(local_path) {
+                    Ok(abs) => {
+                        client
+                            .bundles_install_path(&abs.to_string_lossy(), &[])
+                            .await
+                    }
+                    Err(err) => Err(ride_kernel::KernelError::Transport(err.to_string())),
                 }
-                Err(err) => Err(ride_kernel::KernelError::Transport(err.to_string())),
+            }
+        } else if ride_kernel::bundle::is_oci_tar_path(local_path) {
+            if ride_kernel::is_loopback(client.url()) {
+                match std::fs::canonicalize(local_path) {
+                    Ok(abs) => {
+                        client
+                            .bundles_install_path(&abs.to_string_lossy(), &[])
+                            .await
+                    }
+                    Err(err) => Err(ride_kernel::KernelError::Transport(err.to_string())),
+                }
+            } else {
+                match tokio::fs::read(local_path).await {
+                    Ok(bytes) => client.bundles_install(bytes, &[]).await,
+                    Err(err) => Err(ride_kernel::KernelError::Transport(err.to_string())),
+                }
             }
         } else {
-            match tokio::fs::read(local_path).await {
-                Ok(bytes) => client.bundles_install(bytes, &[]).await,
-                Err(err) => Err(ride_kernel::KernelError::Transport(err.to_string())),
-            }
+            Err(ride_kernel::KernelError::Transport(format!(
+                "`{spec}` is not an OCI bundle: expected an OCI layout directory or a .oci.tar / .oci.tar.gz file"
+            )))
         };
         return DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()));
     }
@@ -330,14 +356,7 @@ pub(crate) async fn install_bundle_job(client: Client, spec: String) -> DaemonJo
             Err(err) => DaemonJobResult::BundleReport(Err(err.to_string())),
         };
     }
-    let res = if ride_kernel::bundle::is_remote_spec(&spec) {
-        client.bundles_install_url(&spec, &[]).await
-    } else {
-        Err(ride_kernel::KernelError::Transport(format!(
-            "找不到本地文件或有效远程地址：{spec}"
-        )))
-    };
-    DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
+    DaemonJobResult::BundleReport(Err(format!("找不到本地 OCI 文件或有效 OCI 引用：{spec}")))
 }
 
 async fn probe_daemon_job(paths: ride_kernel::RidePaths, url: String) -> DaemonJobResult {

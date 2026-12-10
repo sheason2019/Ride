@@ -162,7 +162,7 @@ export function ResponsiveScaffold({
     <div
       data-breakpoint={breakpoint}
       data-fullscreen={windowState.fullscreen ? 'true' : 'false'}
-      className="flex h-full w-full flex-col overflow-hidden text-foreground"
+      className="relative flex h-full w-full flex-col overflow-hidden text-foreground"
     >
       {isCustomChrome && <DesktopTitlebar windowState={windowState} />}
 
@@ -172,16 +172,17 @@ export function ResponsiveScaffold({
             aria-label="Primary navigation"
             data-testid="navigation-rail"
             data-expanded={railExpanded ? 'true' : 'false'}
-            className={cn(
-              'glass-pane-cobalt relative z-20 flex shrink-0 flex-col border-y-0 border-l-0 transition-[width] duration-200 ease-out overflow-hidden',
-              railExpanded ? 'w-[268px]' : 'w-[68px]',
-            )}
+            className="glass-pane-cobalt relative z-20 flex shrink-0 flex-col border-y-0 border-l-0 transition-[width] duration-200 ease-out overflow-hidden"
             style={{
+              width: railExpanded
+                ? 'calc(268px + var(--inset-left, 0px))'
+                : 'calc(68px + var(--inset-left, 0px))',
               paddingTop:
                 isMacOverlay && !windowState.fullscreen
                   ? '0px'
                   : 'calc(12px + var(--inset-top, 0px))',
               paddingBottom: 'calc(12px + var(--inset-bottom, 0px))',
+              paddingLeft: 'var(--inset-left, 0px)',
             }}
           >
             {isMacOverlay && !windowState.fullscreen && <MacTrafficLightSpacer />}
@@ -338,8 +339,10 @@ export function ResponsiveScaffold({
           className={cn('glass-pane-vellum flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-0')}
           style={{
             paddingTop: 'var(--inset-top, 0px)',
+            paddingLeft: isCompact ? 'var(--inset-left, 0px)' : undefined,
+            paddingRight: 'var(--inset-right, 0px)',
             paddingBottom: isCompact
-              ? 'var(--keyboard-height, 0px)'
+              ? 'var(--compact-main-pb, calc(var(--inset-bottom, 0px) + max(4.5rem + 10px, var(--keyboard-height, 0px))))'
               : 'calc(var(--inset-bottom, 0px) + var(--keyboard-height, 0px))',
           }}
         >
@@ -352,24 +355,24 @@ export function ResponsiveScaffold({
               data-testid="compact-header"
               data-tauri-drag-region={isMacOverlay && !windowState.fullscreen ? '' : undefined}
               className={cn(
-                'glass-pane-cobalt flex h-12 shrink-0 items-center justify-between border-x-0 border-t-0 px-3',
+                'glass-pane-cobalt flex h-12 min-w-0 shrink-0 items-center justify-between gap-2 border-x-0 border-t-0 px-3',
                 isMacOverlay && !windowState.fullscreen && 'pl-20 select-none',
               )}
             >
               <div
                 data-tauri-drag-region={isMacOverlay && !windowState.fullscreen ? '' : undefined}
-                className="flex items-center gap-2"
+                className="flex min-w-0 items-center gap-2"
               >
                 <IconButton
                   label={t('expandSidebar')}
                   onClick={() => setMobileDrawerOpen(true)}
-                  className="size-8 rounded-lg"
+                  className="size-8 shrink-0 rounded-lg"
                 >
                   <Menu size={18} />
                 </IconButton>
                 <span
                   className={cn(
-                    'flex items-center gap-1.5 text-base font-semibold tracking-tight',
+                    'flex min-w-0 items-center gap-1.5 truncate text-base font-semibold tracking-tight',
                     isMacOverlay && !windowState.fullscreen && 'pointer-events-none select-none',
                   )}
                 >
@@ -379,10 +382,10 @@ export function ResponsiveScaffold({
                     aria-hidden="true"
                     className="size-5 shrink-0 rounded-md bg-white object-cover ring-1 ring-border/70"
                   />
-                  <span>Ride</span>
+                  <span className="truncate">Ride</span>
                 </span>
               </div>
-              <div className="flex items-center gap-1">
+              <div className="flex shrink-0 items-center gap-1">
                 <IconButton
                   label={t('daemonPageTitle')}
                   data-testid="daemon-switch-btn"
@@ -414,7 +417,13 @@ export function ResponsiveScaffold({
             <nav
               aria-label="Primary navigation"
               data-testid="navigation-bar"
-              className="glass-pane-elevated mx-3 mb-[calc(10px+var(--inset-bottom,0px))] flex shrink-0 items-center justify-around rounded-[24px] px-2 py-1.5"
+              style={{
+                marginLeft: 'calc(0.75rem + var(--inset-left, 0px))',
+                marginRight: 'calc(0.75rem + var(--inset-right, 0px))',
+                marginBottom: 'calc(10px + var(--inset-bottom, 0px))',
+                transform: 'translateY(var(--keyboard-height, 0px))',
+              }}
+              className="glass-pane-elevated absolute inset-x-0 bottom-0 z-30 flex max-w-full min-w-0 shrink-0 items-center gap-1 overflow-x-auto rounded-[24px] px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             >
               {navItems.map((item) => {
                 const active = item.id === activeNav;
@@ -425,7 +434,7 @@ export function ResponsiveScaffold({
                     aria-current={active ? 'page' : undefined}
                     onClick={() => onSelectNav(item.id)}
                     className={cn(
-                      'flex min-w-14 flex-col items-center justify-center gap-0.5 rounded-2xl px-3 py-1.5 text-[11px] transition-colors outline-none cursor-pointer',
+                      'flex min-w-14 flex-1 shrink-0 flex-col items-center justify-center gap-0.5 rounded-2xl px-3 py-1.5 text-[11px] transition-colors outline-none cursor-pointer',
                       active
                         ? 'bg-primary/14 font-medium text-primary dark:bg-primary/22'
                         : 'text-muted-foreground hover:text-foreground',

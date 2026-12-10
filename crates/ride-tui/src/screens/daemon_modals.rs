@@ -350,17 +350,6 @@ fn inspect_body(
     let source = match &view.source {
         BundleSource::Binary if view.essential => "内置核心".to_string(),
         BundleSource::Binary => "本地安装".to_string(),
-        BundleSource::Remote {
-            spec, tag, sha256, ..
-        } => {
-            let ver = tag.as_deref().unwrap_or("-");
-            let hash = if sha256.len() >= 12 {
-                &sha256[..12]
-            } else {
-                sha256
-            };
-            format!("{spec} ({ver}) · #{hash}")
-        }
         BundleSource::Oci {
             reference, digest, ..
         } => {

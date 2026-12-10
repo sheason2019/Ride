@@ -1,4 +1,11 @@
-use std::io::{Cursor, Write};
+#[path = "../../ride-kernel/tests/common/oci_tar.rs"]
+#[allow(
+    dead_code,
+    reason = "helpers are shared across multiple integration test binaries"
+)]
+mod oci_tar;
+
+use oci_tar::{oci_tar_bytes, ui_layer, wasm_layer};
 use std::path::Path;
 use std::time::Duration;
 
@@ -70,7 +77,7 @@ fn with_wasm_custom_section(wasm: &[u8], tag: &[u8]) -> Vec<u8> {
     out
 }
 
-fn build_hot_bundle_zip(
+fn build_hot_bundle_tar(
     version: &str,
     wasm_bytes: &[u8],
     ui_script: &str,
@@ -101,15 +108,22 @@ fn build_hot_bundle_zip(
         ]
     })
     .to_string();
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let opts = zip::write::SimpleFileOptions::default();
-    writer.start_file("bundle.json", opts).unwrap();
-    writer.write_all(manifest.as_bytes()).unwrap();
-    writer.start_file("hot_client_mod.wasm", opts).unwrap();
-    writer.write_all(wasm_bytes).unwrap();
-    writer.start_file("ui/entry.js", opts).unwrap();
-    writer.write_all(ui_script.as_bytes()).unwrap();
-    writer.finish().unwrap().into_inner()
+    oci_tar_bytes(
+        &manifest,
+        &[
+            wasm_layer(
+                "hot_client_mod.wasm",
+                wasm_bytes,
+                "client",
+                "hot-client-mod",
+            ),
+            ui_layer(
+                "ui",
+                &[("entry.js", ui_script.as_bytes())],
+                "hot-client-mod",
+            ),
+        ],
+    )
 }
 
 async fn recv_matching(
@@ -210,13 +224,16 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
     let wasm_v2 = with_wasm_custom_section(&base_wasm, b"v2");
 
     // 1. Install v1 from remote peer (admin) -> client receives HotReload purely over WebSocket!
-    let zip_v1 = build_hot_bundle_zip(
+    let archive_v1 = build_hot_bundle_tar(
         "0.1.0",
         &wasm_v1,
         "export const ver = 1;",
         &["context.read"],
     );
-    admin.bundles_install(zip_v1.clone(), &[]).await.unwrap();
+    admin
+        .bundles_install(archive_v1.clone(), &[])
+        .await
+        .unwrap();
     let ev1 = recv_matching(&mut updates_rx, |u| {
         u.reason == SyncReason::HotReload
             && u.changed_bundles.iter().any(|b| b == "hot-client-bundle")
@@ -233,13 +250,13 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
     let wasm_sha_v1 = ev1.client_modules[0].sha256.clone();
 
     // 2. Upgrade in-place to v2 (new wasm + new UI + added capability) -> generation increments, new ui_sha256.
-    let zip_v2 = build_hot_bundle_zip(
+    let archive_v2 = build_hot_bundle_tar(
         "0.2.0",
         &wasm_v2,
         "export const ver = 2;",
         &["context.read", "topic:read:shared.*"],
     );
-    admin.bundles_install(zip_v2, &[]).await.unwrap();
+    admin.bundles_install(archive_v2, &[]).await.unwrap();
     let ev2 = recv_matching(&mut updates_rx, |u| {
         u.reason == SyncReason::HotReload && u.generation > ev1.generation
     })
@@ -267,7 +284,7 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
     );
 
     // 3. Downgrade back to v1 via local client -> Manual sync + generation deduplication (no duplicate HotReload).
-    client.bundles_install(zip_v1, &[]).await.unwrap();
+    client.bundles_install(archive_v1, &[]).await.unwrap();
     let ev3 = recv_matching(&mut updates_rx, |u| {
         u.reason == SyncReason::Manual && u.generation > ev2.generation
     })
@@ -285,9 +302,9 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
 
     // 4. Failed install while running -> does NOT break ConnectionState or existing modules!
     let err = admin
-        .bundles_install(b"corrupt-zip-bytes".to_vec(), &[])
+        .bundles_install(b"corrupt-archive-bytes".to_vec(), &[])
         .await
-        .expect_err("corrupt zip rejected");
+        .expect_err("corrupt archive rejected");
     assert!(!err.to_string().is_empty());
     assert!(client.connection_ready());
     let sync_now = client.sync_state().borrow().clone();

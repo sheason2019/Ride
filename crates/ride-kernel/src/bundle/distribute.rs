@@ -2,11 +2,12 @@
 //! and guest preparation for thin clients pulling modules from the daemon.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use zip::write::SimpleFileOptions;
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use tar::Builder;
 
 use super::archive;
 use super::cas::{BlobCas, OciAssetIndex};
@@ -240,7 +241,7 @@ fn build_client_module_entry(
             let blob = match state.ui_cache.get(&assets_dir) {
                 Some(cached) => cached.clone(),
                 None => {
-                    let packed = pack_ui_blob(&src.code_dir, &assets_dir)?;
+                    let packed = pack_ui_tar_gz(&src.code_dir, &assets_dir)?;
                     state.ui_cache.insert(assets_dir, packed.clone());
                     packed
                 }
@@ -344,7 +345,7 @@ fn read_confined_file(code_dir: &Path, target: &Path) -> Result<Vec<u8>, String>
     std::fs::read(&canon_target).map_err(|err| format!("{}: {err}", target.display()))
 }
 
-fn pack_ui_blob(code_dir: &Path, assets_dir: &Path) -> Result<Vec<u8>, String> {
+fn pack_ui_tar_gz(code_dir: &Path, assets_dir: &Path) -> Result<Vec<u8>, String> {
     let canon_root = code_dir
         .canonicalize()
         .map_err(|err| format!("{}: {err}", code_dir.display()))?;
@@ -367,24 +368,28 @@ fn pack_ui_blob(code_dir: &Path, assets_dir: &Path) -> Result<Vec<u8>, String> {
     }
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     collect_ui_files(&canon_assets, &canon_assets, &mut files)?;
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let opts = SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated)
-        .last_modified_time(
-            zip::DateTime::from_date_and_time(1980, 1, 1, 0, 0, 0).expect("valid zip epoch"),
-        );
-    for (rel, bytes) in files {
-        writer
-            .start_file(rel, opts)
-            .map_err(|err| format!("zip write error: {err}"))?;
-        writer
-            .write_all(&bytes)
-            .map_err(|err| format!("zip write error: {err}"))?;
+    let mut gz = Vec::new();
+    {
+        let encoder = GzEncoder::new(&mut gz, Compression::default());
+        let mut builder = Builder::new(encoder);
+        for (rel, bytes) in &files {
+            let mut hdr = tar::Header::new_ustar();
+            hdr.set_size(bytes.len() as u64);
+            hdr.set_mode(0o644);
+            hdr.set_mtime(0);
+            hdr.set_cksum();
+            builder
+                .append_data(&mut hdr, rel, bytes.as_slice())
+                .map_err(|err| format!("ui tar.gz write error: {err}"))?;
+        }
+        let encoder = builder
+            .into_inner()
+            .map_err(|err| format!("ui tar.gz write error: {err}"))?;
+        encoder
+            .finish()
+            .map_err(|err| format!("ui tar.gz finish error: {err}"))?;
     }
-    Ok(writer
-        .finish()
-        .map_err(|err| format!("zip finish error: {err}"))?
-        .into_inner())
+    Ok(gz)
 }
 
 fn collect_ui_files(

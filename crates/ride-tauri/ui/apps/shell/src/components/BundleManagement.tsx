@@ -1,4 +1,3 @@
-import type { RefObject } from 'react';
 import { Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button, Card, TextField, cn } from '@ride/ui';
@@ -35,76 +34,32 @@ export function getBundleStatus(
   return { dotClass, badgeVariant, label };
 }
 
-export function BundleInstallBar({
-  manager,
-  variant = 'settings',
-  inputRef,
-}: {
-  manager: BundleManagerState;
-  variant?: 'daemon' | 'settings';
-  inputRef?: RefObject<HTMLInputElement | null>;
-}) {
+export function BundleInstallBar({ manager }: { manager: BundleManagerState }) {
   const { t } = useTranslation();
   const busy = manager.busyName === '__install__';
   const empty = !manager.specInput.trim();
-  const isDaemon = variant === 'daemon';
 
-  const content = (
-    <>
+  return (
+    <Card variant="cobalt" className="flex flex-wrap items-center gap-2 p-4">
       <TextField
-        ref={inputRef}
         placeholder={t('bundleInstallSpecHint')}
         aria-label={t('bundleInstallSpecLabel')}
         value={manager.specInput}
         onChange={(e) => manager.setSpecInput(e.target.value)}
-        onKeyDown={
-          isDaemon
-            ? (e) => {
-                if (e.key === 'Enter' && !empty) {
-                  void manager.handleInstallUrl();
-                }
-              }
-            : undefined
-        }
-        containerClassName={isDaemon ? 'min-w-[200px] flex-1' : 'min-w-[220px] flex-1'}
+        containerClassName="min-w-0 basis-[220px] flex-1"
       />
       <Button
         variant="filled"
-        size={isDaemon ? 'sm' : undefined}
         disabled={empty || busy}
         data-testid="bundle-install-url-btn"
-        className={isDaemon ? 'h-9 rounded-lg' : undefined}
         onClick={() => void manager.handleInstallUrl()}
       >
-        {!isDaemon && <Plus size={15} />}
+        <Plus size={15} />
         <span>{t('bundleInstallAction')}</span>
       </Button>
-      <Button
-        variant={isDaemon ? 'outline' : 'tonal'}
-        size={isDaemon ? 'sm' : undefined}
-        disabled={busy}
-        className={isDaemon ? 'h-9 rounded-lg' : undefined}
-        onClick={() => void manager.handlePickZip()}
-      >
-        {t('bundleChooseLocalZip')}
+      <Button variant="tonal" disabled={busy} onClick={() => void manager.handlePickArchive()}>
+        {t('bundleChooseLocalArchive')}
       </Button>
-    </>
-  );
-
-  if (isDaemon) {
-    return (
-      <div
-        data-testid="daemon-install-bar"
-        className="glass-mosaic-cobalt flex flex-wrap items-center gap-2 px-4 py-3"
-      >
-        {content}
-      </div>
-    );
-  }
-
-  return (
-    <Card variant="cobalt" className="flex flex-wrap items-center gap-2 p-4">
-      {content}
     </Card>
   );
 }

@@ -93,11 +93,11 @@ fn sample_bundles() -> Vec<BundleView> {
             modules: vec!["tool-runner".into(), "tool-viewer-tui".into()],
             essential: false,
             order: 0,
-            source: BundleSource::Remote {
-                spec: "acme/tools".to_string(),
-                url: "https://example.invalid/acme.zip".to_string(),
-                tag: Some("v1.2.0".to_string()),
-                sha256: "9f84a123bcdef01234567890".to_string(),
+            source: BundleSource::Oci {
+                reference: "ghcr.io/acme/tools:1.2.0".to_string(),
+                digest: format!("sha256:{}", &"9f84a123bcdef01234567890".repeat(3)[..64]),
+                config_digest: format!("sha256:{}", "abcdef0123456789".repeat(4)),
+                last_good_digest: None,
             },
             installed_at: "2026-12-09".to_string(),
             last_error: Some("wasm init trapped: missing host_net capability".to_string()),
@@ -138,6 +138,7 @@ fn connect_local(screen: &mut DaemonScreen) {
         4,
         counts,
     );
+    screen.set_has_available_routes(true);
     screen.set_bundles(sample_bundles());
 }
 
@@ -250,6 +251,14 @@ fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
         screen.handle_key(key(KeyCode::Enter), true),
         DaemonAction::EnterWorkspace
     );
+    assert_eq!(
+        screen.handle_key(ch('w'), true),
+        DaemonAction::EnterWorkspace
+    );
+    assert_eq!(
+        screen.handle_key(ch('c'), true),
+        DaemonAction::EnterWorkspace
+    );
 
     screen.handle_key(key(KeyCode::Down), true);
     assert_eq!(screen.detail_zone(), DetailZone::Bundles);
@@ -304,6 +313,38 @@ fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
     assert_eq!(screen.sub_view(), DaemonSubView::Detail);
     screen.handle_key(key(KeyCode::Esc), true);
     assert_eq!(screen.sub_view(), DaemonSubView::List);
+}
+
+#[test]
+fn connected_without_routes_disables_enter_without_reconnect_fallback() {
+    let mut screen = DaemonScreen::default();
+    connect_local(&mut screen);
+    screen.set_has_available_routes(false);
+    let theme = SurfaceTheme::light(None);
+
+    let sel = screen.handle_key(key(KeyCode::Enter), true);
+    assert!(matches!(
+        sel,
+        DaemonAction::SelectDaemon { is_local: true, .. }
+    ));
+    assert_eq!(screen.sub_view(), DaemonSubView::Detail);
+
+    let text = buf_to_text(&render_with_theme(&screen, 100, 32, &theme));
+    assert!(text.contains("进入工作区（无可用路由）"), "{text}");
+    assert!(!text.contains("连接节点"), "{text}");
+    assert!(!text.contains("重连"), "{text}");
+
+    assert_eq!(
+        screen.handle_key(key(KeyCode::Enter), true),
+        DaemonAction::None
+    );
+    assert_eq!(screen.handle_key(ch('c'), true), DaemonAction::None);
+    assert_eq!(screen.handle_key(ch('w'), true), DaemonAction::None);
+    assert!(screen.is_idle_without_panel());
+    assert_eq!(
+        screen.handle_key(ch('r'), true),
+        DaemonAction::RefreshBundles
+    );
 }
 
 #[test]

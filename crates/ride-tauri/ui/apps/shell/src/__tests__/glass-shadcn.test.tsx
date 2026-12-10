@@ -346,7 +346,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       bundlesList: vi.fn(),
       syncBundles: vi.fn(),
       subscribeHostEvents: vi.fn(),
-      pickBundleZip: vi.fn(),
+      pickBundleArchive: vi.fn(),
       bundleRemove: vi.fn().mockResolvedValue(undefined),
     } as unknown as HostBridge;
 

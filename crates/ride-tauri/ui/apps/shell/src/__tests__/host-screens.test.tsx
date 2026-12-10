@@ -96,7 +96,7 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
     uiModulesList: vi.fn().mockResolvedValue([]),
     syncBundles: vi.fn().mockResolvedValue({ phase: 'ready', module_count: 0, ui_module_count: 0 }),
     subscribeHostEvents: vi.fn().mockResolvedValue(undefined),
-    pickBundleZip: vi.fn().mockResolvedValue(null),
+    pickBundleArchive: vi.fn().mockResolvedValue(null),
     ...overrides,
   };
 }
@@ -140,17 +140,12 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     render(<App bridge={bridge} />);
 
-    // Connected Daemon with 0 extensions enters Tier-2 EmptyWorkspaceScreen, then Switch Daemon opens View 1 centered Daemon list
-    await waitFor(() => {
-      expect(screen.getByTestId('empty-workspace-screen')).toBeInTheDocument();
-    });
-    await user.click(screen.getByTestId('empty-workspace-daemon-btn'));
-
-    // View 1: centered Daemon list (NO split sidebar, NO workspace scaffold)
+    // Cold start stays on View 1 centered Daemon list even when local daemon is already connection_ready with 0 bundles
     await waitFor(() => {
       expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
       expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
     });
+    expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
 
     expect(screen.queryByTestId('daemon-sidebar')).not.toBeInTheDocument();
     expect(screen.queryByTestId('daemon-detail-view')).not.toBeInTheDocument();
@@ -159,6 +154,21 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(screen.queryByTestId('navigation-bar')).not.toBeInTheDocument();
     expect(screen.queryByTestId('daemon-connections-card')).not.toBeInTheDocument();
     expect(screen.queryByTestId('settings-bundles-tab')).not.toBeInTheDocument();
+
+    // Tier-1 mounts as an absolute overlay layer, never as an in-flow flex sibling,
+    // so Tier-2's bottom navigation bar cannot squeeze this layer mid-transition
+    const tier1Layer = screen.getByTestId('daemon-screen').parentElement!;
+    expect(tier1Layer.className).toContain('absolute');
+    expect(tier1Layer.className).toContain('inset-0');
+    expect(tier1Layer.className).not.toContain('flex-1');
+
+    // The drill's sideways slide must stay inside the scrollport: with overflow-x
+    // left at its computed auto, the slide's rightward overflow grows a classic
+    // horizontal scrollbar mid-transition, shrinking clientHeight by 6px and
+    // snapping the centered rows (and the bottom action row) up, then back down
+    const daemonMain = screen.getByTestId('daemon-screen').querySelector('main');
+    expect(daemonMain?.className).toContain('overflow-x-hidden');
+    expect(daemonMain?.className).toContain('overflow-y-auto');
 
     // Zero duplicate top-right dropdown labels visible up front
     expect(screen.queryAllByText('跟随系统')).toHaveLength(0);
@@ -170,7 +180,11 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(listView.className).toContain('grid');
     expect(listView.className).toContain('grid-rows-[1fr_auto_1fr]');
     expect(listView.className).toContain('min-h-full');
-    expect(listView.className).toContain('py-12');
+    // List shares the detail view's vertical padding so the centered card never jumps on drill-down
+    expect(listView.className).toContain('pt-12');
+    expect(listView.className).toContain('pb-20');
+    expect(listView.className).toContain('sm:pt-14');
+    expect(listView.className).not.toContain('py-12');
 
     const listTitle = screen.getByTestId('daemon-list-title');
     expect(listTitle).toHaveTextContent('Select Server');
@@ -268,6 +282,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(detailView.className).toContain('grid');
     expect(detailView.className).toContain('grid-rows-[1fr_auto_1fr]');
     expect(detailView.className).toContain('min-h-full');
+    // Same vertical padding as the list view (pb-20 clears the fixed bottom-right settings button)
+    expect(detailView.className).toContain('pt-12');
+    expect(detailView.className).toContain('pb-20');
+    expect(detailView.className).toContain('sm:pt-14');
     expect(detailView.children).toHaveLength(3);
     expect(detailView.children[0].contains(daemonHeader)).toBe(true);
     expect(detailView.children[0].className).toContain('justify-end');
@@ -288,18 +306,37 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(backBtn.querySelector('svg')).not.toBeNull();
     expect(enterServerBtn).toHaveTextContent('Enter server');
     expect(enterServerBtn.querySelector('svg')).not.toBeNull();
-    expect(enterServerBtn).toBeEnabled();
+    expect(enterServerBtn).toBeDisabled();
+    expect(enterServerBtn).toHaveAttribute(
+      'title',
+      'This server has no available routes. Install an extension bundle first.',
+    );
 
     expect(screen.queryByTestId('daemon-list-view')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('daemon-install-bar')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('daemon-bundle-install-dialog')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('daemon-bundle-install-input')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 
-    // Clicking Back returns to View 1 centered Daemon list
+    // Clicking Back returns to View 1 centered Daemon list before entering workspace
     await user.click(backBtn);
     await waitFor(() => {
       expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
     });
     expect(screen.queryByTestId('daemon-detail-view')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeDisabled();
+    });
+
+    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+    expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('daemon-back-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
 
     // Clicking a remote daemon connects and transitions into View 2, hiding healthy status strip and showing Enter server CTA without Reconnect
     await user.click(screen.getByTestId('daemon-item-https://daemon.example'));
@@ -311,17 +348,27 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-enter-workspace-btn')).toHaveTextContent(
         /进入服务器|Enter server/,
       );
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
       expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
       expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
     });
 
-    // Clicking primary CTA enters Tier-2 workspace under LazyMotion strict and mounts L2 iframe
+    // Clicking primary CTA enters Tier-2 workspace under LazyMotion strict and mounts L2 iframe.
+    // The sync crossfade mounts Tier-2 immediately while Tier-1 exit finishes, so both tiers
+    // briefly coexist; wait for the entering side and the exiting side separately.
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.getByTestId('l2-sandbox-iframe-ride-std-chat')).toBeInTheDocument();
+    });
+    await waitFor(() => {
       expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
     });
+
+    // Tier-2 mounts as the same absolute overlay layer, never as an in-flow flex sibling
+    const tier2Layer = screen.getByTestId('host-ready-screen').closest('.inset-0')!;
+    expect(tier2Layer.className).toContain('absolute');
+    expect(tier2Layer.className).not.toContain('flex-1');
   });
 
   it('hides bundle internal WASM modules & permissions by default and reveals them on row click in Daemon Detail', async () => {
@@ -382,14 +429,9 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     render(<App bridge={bridge} />);
     await waitFor(() => {
-      expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
-    });
-
-    // Open Tier-1 Daemon page via daemon pill -> lands on View 1 centered list
-    await user.click(screen.getByTestId('daemon-switch-btn'));
-    await waitFor(() => {
       expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
     });
+    expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
 
     // Drill into local daemon detail
     await user.click(screen.getByTestId('daemon-item-__local__'));
@@ -467,7 +509,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         url: 'http://127.0.0.1:17433',
         bundle_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
       });
-    const bridge = makeBridge({ bootStart });
+    const bridge = makeBridge({
+      bootStart,
+      uiModulesList: vi.fn().mockResolvedValue(sampleRideStdUiModules),
+    });
 
     render(<App bridge={bridge} />);
 
@@ -498,7 +543,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     });
   });
 
-  it('toggles inline install bar on + Install bundle, installs ride-std, approves permissions, and enters Tier-2 L2 Chat iframe', async () => {
+  it('opens install dialog from header action, installs ride-std, approves permissions, and enters Tier-2 L2 Chat iframe', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
@@ -533,21 +578,23 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
     });
 
-    // Inline install bar is collapsed by default
-    expect(screen.queryByTestId('daemon-install-bar')).not.toBeInTheDocument();
+    // Install dialog stays closed by default; no inline install form on the detail page
+    expect(screen.queryByTestId('daemon-bundle-install-dialog')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('daemon-bundle-install-input')).not.toBeInTheDocument();
 
-    // Open inline install bar
+    // Header action opens the install dialog with the full form
     await user.click(screen.getByTestId('daemon-install-toggle-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-install-bar')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-bundle-install-dialog')).toBeInTheDocument();
     });
 
-    const input = screen.getByLabelText('OCI reference, GitHub repo, or URL');
+    const input = await screen.findByLabelText('OCI reference, GitHub repo, or URL');
     await user.type(input, 'ride-org/ride-std');
     await user.click(screen.getByTestId('bundle-install-url-btn'));
 
     await waitFor(() => {
       expect(screen.getByText('Approve ride-std')).toBeInTheDocument();
+      expect(screen.queryByTestId('daemon-bundle-install-dialog')).not.toBeInTheDocument();
     });
     await user.click(screen.getByRole('button', { name: 'Approve and enable' }));
     expect(bridge.bundleSetEnabled).toHaveBeenCalledWith('ride-std', true, ['host_fs', 'host_net']);
@@ -630,7 +677,112 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     });
   });
 
-  it('auto-enters Tier-2 ResponsiveScaffold when bundle_sync becomes ready, switches to Tier-1 Daemon page via pill, and falls back to EmptyWorkspaceScreen when ui_modules become empty', async () => {
+  it('keeps the bundle install dialog closed by default and shows the full form on demand', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    render(<App bridge={makeBridge()} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
+    });
+
+    expect(screen.queryByTestId('daemon-bundle-install-dialog')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('daemon-bundle-install-input')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('daemon-install-toggle-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-bundle-install-dialog')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('daemon-bundle-install-input')).toBeInTheDocument();
+    expect(screen.getByTestId('daemon-bundle-install-archive-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('daemon-bundle-install-cancel-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('bundle-install-url-btn')).toBeDisabled();
+
+    await user.click(screen.getByTestId('daemon-bundle-install-cancel-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('daemon-bundle-install-dialog')).not.toBeInTheDocument();
+    });
+  });
+
+  it('keeps the install dialog open with the error and typed spec on failure, then closes on success', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const bundleInstallUrl = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('install boom'))
+      .mockResolvedValue({ name: 'demo', version: '0.1.0', enabled: true, pending: [] });
+    render(<App bridge={makeBridge({ bundleInstallUrl })} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-install-toggle-btn'));
+    const input = await screen.findByLabelText('OCI reference, GitHub repo, or URL');
+    await user.type(input, 'org/demo');
+    await user.click(screen.getByTestId('bundle-install-url-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-bundle-install-dialog')).toHaveTextContent(
+        'install boom',
+      );
+    });
+    expect(screen.getByTestId('daemon-bundle-install-input')).toHaveValue('org/demo');
+    expect(screen.getByTestId('bundle-install-url-btn')).not.toBeDisabled();
+
+    await user.click(screen.getByTestId('bundle-install-url-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('daemon-bundle-install-dialog')).not.toBeInTheDocument();
+    });
+    expect(bundleInstallUrl).toHaveBeenCalledTimes(2);
+    expect(bundleInstallUrl).toHaveBeenCalledWith('org/demo', []);
+  });
+
+  it('disables install submit and cancel while installation is in flight', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    let resolveInstall: (value: unknown) => void = () => {};
+    const bundleInstallUrl = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveInstall = resolve;
+        }),
+    );
+    render(<App bridge={makeBridge({ bundleInstallUrl })} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-install-toggle-btn'));
+    const input = await screen.findByLabelText('OCI reference, GitHub repo, or URL');
+    await user.type(input, 'org/demo');
+    await user.click(screen.getByTestId('bundle-install-url-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('bundle-install-url-btn')).toBeDisabled();
+    });
+    expect(screen.getByTestId('daemon-bundle-install-cancel-btn')).toBeDisabled();
+    expect(screen.getByTestId('daemon-bundle-install-input')).toBeDisabled();
+
+    resolveInstall({ name: 'demo', version: '0.1.0', enabled: true, pending: [] });
+    await waitFor(() => {
+      expect(screen.queryByTestId('daemon-bundle-install-dialog')).not.toBeInTheDocument();
+    });
+  });
+
+  it('stays on Tier-1 Daemon page on Ready/Connected events, enters Tier-2 only on explicit click, stays on Tier-1 when returning, and falls back to EmptyWorkspaceScreen when ui_modules become empty', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
@@ -651,6 +803,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         url: 'http://127.0.0.1:17433',
         bundle_sync: { phase: 'connecting' },
       }),
+      uiModulesList: vi.fn().mockResolvedValue(sampleRideStdUiModules),
       subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
         eventCb = cb;
       }),
@@ -660,6 +813,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     await waitFor(() => {
       expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
     });
 
     act(() => {
@@ -668,10 +822,35 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         data: { phase: 'ready', module_count: 10, ui_module_count: 1 },
       });
       eventCb!({
+        type: 'connection_state',
+        data: {
+          phase: 'connected',
+          module_count: 10,
+          client_module_count: 1,
+          ui_module_count: 1,
+        },
+      });
+      eventCb!({
         type: 'ui_modules',
         data: sampleRideStdUiModules,
       });
     });
+
+    // Initial Ready/Connected events must NOT auto-leave Tier-1 Daemon selection page
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-item-__local__')).toHaveTextContent('就绪');
+    });
+    expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
+    expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
+
+    // Explicit drill-down + Enter server enters Tier-2 ResponsiveScaffold
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toHaveTextContent('进入服务器');
+    });
+    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
 
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
@@ -688,6 +867,25 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
       expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
     });
+
+    // Background reconnect / Ready / Connected events must keep user on Tier-1 once they returned
+    act(() => {
+      eventCb!({
+        type: 'connection_state',
+        data: {
+          phase: 'connected',
+          module_count: 10,
+          client_module_count: 1,
+          ui_module_count: 1,
+        },
+      });
+      eventCb!({
+        type: 'bundle_sync',
+        data: { phase: 'ready', module_count: 10, ui_module_count: 1 },
+      });
+    });
+    expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId('daemon-item-__local__'));
     await waitFor(() => {
@@ -716,6 +914,106 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await waitFor(() => {
       expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
       expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
+    });
+
+    // Reconnecting in background after disconnect stays on Tier-1 Daemon page until user explicitly enters
+    act(() => {
+      eventCb!({
+        type: 'connection_state',
+        data: {
+          phase: 'connected',
+          module_count: 10,
+          client_module_count: 1,
+          ui_module_count: 0,
+        },
+      });
+      eventCb!({
+        type: 'bundle_sync',
+        data: { phase: 'ready', module_count: 10, ui_module_count: 0 },
+      });
+    });
+    expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
+    expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
+  });
+
+  it('switches to a connecting remote daemon, waits for Ready/Connected on Tier-1 Detail view, and enters Tier-2 smoothly on click', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    let eventCb: ((frame: HostEventFrame) => void) | null = null;
+    const bridge = makeBridge({
+      prefsLoad: vi.fn().mockResolvedValue({
+        sidebar: 'shown',
+        sidebar_mode: '',
+        theme: 'light',
+        locale: 'zh',
+        daemons: [{ url: 'https://remote.example', token: 'tok', last_used: '2026-12-09T00:00:00Z' }],
+        current: '',
+        token: '',
+      }),
+      bootStart: vi.fn().mockResolvedValue({
+        ready: true,
+        connection_ready: true,
+        ui_module_count: 0,
+        url: 'http://127.0.0.1:17433',
+        bundle_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
+      }),
+      daemonSwitch: vi.fn().mockResolvedValue({
+        ready: true,
+        connection_ready: false,
+        ui_module_count: 0,
+        url: 'https://remote.example',
+        bundle_sync: { phase: 'connecting' },
+      }),
+      uiModulesList: vi.fn().mockResolvedValue(sampleRideStdUiModules),
+      subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
+        eventCb = cb;
+      }),
+    });
+
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByTestId('daemon-item-https://remote.example'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-status-banner')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeDisabled();
+    });
+
+    act(() => {
+      eventCb!({
+        type: 'bundle_sync',
+        data: { phase: 'ready', module_count: 1, ui_module_count: 1 },
+      });
+      eventCb!({
+        type: 'connection_state',
+        data: {
+          phase: 'connected',
+          module_count: 1,
+          client_module_count: 1,
+          ui_module_count: 1,
+        },
+      });
+      eventCb!({
+        type: 'ui_modules',
+        data: sampleRideStdUiModules,
+      });
+    });
+
+    // Remains on Detail view with Enter server enabled; does not auto-jump before explicit click
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+      expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('l2-sandbox-iframe-ride-std-chat')).toBeInTheDocument();
     });
   });
 
@@ -1254,7 +1552,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         },
       },
     ];
-    let currentUiModules: typeof installedUiModules = [];
+    let currentUiModules: typeof installedUiModules = installedUiModules;
     const bundleInspectRemote = vi.fn().mockResolvedValue({
       name: 'starter-pack',
       version: '0.1.0',
@@ -1321,6 +1619,19 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     });
 
     render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+    });
+    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+
+    act(() => {
+      emitFrame?.({ type: 'ui_modules', data: [] });
+    });
 
     const installBtn = await screen.findByTestId('empty-workspace-install-starter');
     await user.click(installBtn);

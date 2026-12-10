@@ -61,7 +61,7 @@ pub enum BundleOp {
     Version,
     ClientManifest,
     Install {
-        zip_base64: String,
+        archive_base64: String,
         #[serde(default)]
         approve: Vec<String>,
     },
@@ -248,12 +248,12 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
         })),
         BundleOp::ClientManifest => Ok(json!(loader.client_manifest()?)),
         BundleOp::Install {
-            zip_base64,
+            archive_base64,
             approve,
         } => {
             let approve = approved(&approve)?;
-            let zip = decode_zip(&zip_base64)?;
-            let report = loader.install(bus, &zip, &approve).await?;
+            let archive = decode_archive(&archive_base64)?;
+            let report = loader.install(bus, &archive, &approve).await?;
             Ok(json!(report))
         }
         BundleOp::InstallPath { path, approve } => {
@@ -340,9 +340,15 @@ fn approved(names: &[String]) -> Result<Vec<DangerousPermission>, String> {
     Ok(out)
 }
 
-/// The zip an install carries, after the two cheap checks: a size cap and the
-/// `PK` magic every zip starts with. Both run before the loader touches a disk.
-fn decode_zip(encoded: &str) -> Result<Vec<u8>, String> {
+/// Whether `bytes` starts like a tar (the `ustar` magic at offset 257) or a
+/// gzip stream wrapping one.
+fn is_oci_archive_bytes(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x1f, 0x8b]) || bytes.get(257..262) == Some(b"ustar")
+}
+
+/// The OCI tar archive an install carries, after the two cheap checks: a size
+/// cap and the tar / gzip magic. Both run before the loader touches a disk.
+fn decode_archive(encoded: &str) -> Result<Vec<u8>, String> {
     // base64 is 4 bytes per 3 decoded: refuse a payload whose decoded form
     // could not fit before allocating it.
     let most = (MAX_BUNDLE_ARTIFACT_BYTES / 3 + 1) * 4;
@@ -359,10 +365,8 @@ fn decode_zip(encoded: &str) -> Result<Vec<u8>, String> {
             "a bundle artifact may be at most {MAX_BUNDLE_ARTIFACT_BYTES} bytes"
         ));
     }
-    if !bytes.starts_with(b"PK") {
-        return Err(
-            "an install payload is the bundle's zip bytes, and a zip starts with `PK`".into(),
-        );
+    if !is_oci_archive_bytes(&bytes) {
+        return Err("an install payload is an OCI tar archive (.oci.tar / .oci.tar.gz); zip archives are not accepted".into());
     }
     Ok(bytes)
 }
@@ -577,13 +581,13 @@ impl BundleChannel {
 
     pub async fn install(
         &self,
-        zip: Vec<u8>,
+        archive: Vec<u8>,
         approve: &[String],
     ) -> Result<BundleReport, KernelError> {
-        let zip_base64 = base64::engine::general_purpose::STANDARD.encode(zip);
+        let archive_base64 = base64::engine::general_purpose::STANDARD.encode(archive);
         let value = self
             .rpc(BundleOp::Install {
-                zip_base64,
+                archive_base64,
                 approve: approve.to_vec(),
             })
             .await?;
@@ -801,11 +805,17 @@ mod tests {
     }
 
     #[test]
-    fn an_install_payload_must_be_a_zip() {
-        let not_a_zip = base64::engine::general_purpose::STANDARD.encode(b"not a zip");
-        assert!(decode_zip(&not_a_zip).is_err());
+    fn an_install_payload_must_be_an_oci_tar_archive() {
+        let garbage = base64::engine::general_purpose::STANDARD.encode(b"not an archive");
+        assert!(decode_archive(&garbage).is_err());
         let zip = base64::engine::general_purpose::STANDARD.encode(b"PK\x03\x04rest");
-        assert_eq!(decode_zip(&zip).expect("a zip"), b"PK\x03\x04rest");
+        assert!(decode_archive(&zip).is_err(), "a zip is not accepted");
+        let gz = base64::engine::general_purpose::STANDARD.encode(b"\x1f\x8brest");
+        assert_eq!(decode_archive(&gz).expect("a tar.gz"), b"\x1f\x8brest");
+        let mut tar = vec![0u8; 512];
+        tar[257..262].copy_from_slice(b"ustar");
+        let tar_b64 = base64::engine::general_purpose::STANDARD.encode(&tar);
+        assert_eq!(decode_archive(&tar_b64).expect("a tar"), tar);
     }
 
     #[test]

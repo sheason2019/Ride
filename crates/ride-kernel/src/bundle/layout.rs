@@ -34,12 +34,16 @@ pub fn is_oci_layout_path(path: &Path) -> bool {
     if path.is_dir() {
         return path.join("oci-layout").is_file() && path.join("index.json").is_file();
     }
-    if path.is_file()
-        && let Some(name) = path.file_name().and_then(|s| s.to_str())
-    {
-        return name.ends_with(".oci.tar") || name.ends_with(".oci.tar.gz");
-    }
-    false
+    is_oci_tar_path(path)
+}
+
+/// Returns `true` if `path` is a `.oci.tar` / `.oci.tar.gz` file.
+pub fn is_oci_tar_path(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|name| name.ends_with(".oci.tar") || name.ends_with(".oci.tar.gz"))
 }
 
 pub fn load_oci_layout(path: &Path) -> Result<VerifiedOciPackage, String> {
@@ -53,7 +57,22 @@ pub fn load_oci_layout(path: &Path) -> Result<VerifiedOciPackage, String> {
             path.display()
         ));
     };
+    verify_layout_store(store)
+}
 
+/// Load and verify an OCI layout carried as tar / tar.gz bytes, the shape a
+/// bytes install hands over. A zip is refused by name rather than leaving the
+/// tar reader to guess.
+pub fn load_oci_tar_bytes(bytes: &[u8]) -> Result<VerifiedOciPackage, String> {
+    if bytes.starts_with(b"PK") {
+        return Err(
+            "expected an OCI tar archive (.oci.tar / .oci.tar.gz), got a zip archive".into(),
+        );
+    }
+    verify_layout_store(read_layout_tar_bytes(bytes)?)
+}
+
+fn verify_layout_store(store: BTreeMap<String, Vec<u8>>) -> Result<VerifiedOciPackage, String> {
     let layout_raw = store
         .get("oci-layout")
         .ok_or_else(|| "OCI layout missing `oci-layout` marker file".to_string())?;
@@ -256,14 +275,18 @@ fn collect_dir_blobs(
 
 fn read_layout_tar(path: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let raw = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    read_layout_tar_bytes(&raw)
+}
+
+fn read_layout_tar_bytes(raw: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
     if raw.len() > MAX_BUNDLE_ARTIFACT_BYTES * 2 {
         return Err("OCI archive exceeds maximum size".into());
     }
     if raw.starts_with(&[0x1f, 0x8b]) {
-        let gz = GzDecoder::new(raw.as_slice());
+        let gz = GzDecoder::new(raw);
         read_tar_entries(gz.take((MAX_BUNDLE_ARTIFACT_BYTES as u64) * 2 + 1))
     } else {
-        read_tar_entries(raw.as_slice())
+        read_tar_entries(raw)
     }
 }
 

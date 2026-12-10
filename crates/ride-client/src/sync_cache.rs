@@ -1,17 +1,15 @@
 //! Content-addressed `.wasm` / `ui` blob cache and override-mode manifest collection.
 
-use std::collections::{BTreeMap, HashSet};
-use std::io::{Cursor, Read};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ride_kernel::bundle::{
-    ClientBundleModuleEntry, MAX_BUNDLE_ARTIFACT_BYTES, MAX_BUNDLE_ENTRIES, cas::write_atomic_file,
-    is_valid_sha256_hex, safe_relative, sha256_hex, unpack_ui_tar_gz,
+    ClientBundleModuleEntry, cas::write_atomic_file, is_valid_sha256_hex, sha256_hex,
+    unpack_ui_tar_gz,
 };
 use ride_kernel::host::RidePaths;
 use ride_kernel::wasm::ModuleTarget;
-use zip::ZipArchive;
 
 use super::sync::{SyncedClientModule, SyncedTuiModule, SyncedUiModule};
 
@@ -66,8 +64,8 @@ pub(crate) fn write_cached_blob(
     write_atomic_file(&target, bytes)
 }
 
-/// Verifies `sha256`, unpacks the UI archive (`.tar.gz` or `.zip`) safely into
-/// a staging directory, and atomically promotes it to `<ui_cache_root>/<sha256>/`.
+/// Verifies `sha256`, unpacks the UI `.tar.gz` archive safely into a staging
+/// directory, and atomically promotes it to `<ui_cache_root>/<sha256>/`.
 pub(crate) fn write_cached_ui(
     ui_cache_root: &Path,
     sha256: &str,
@@ -88,13 +86,12 @@ pub(crate) fn write_cached_ui(
         .map_err(|err| format!("{}: {err}", ui_cache_root.display()))?;
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let staging = ui_cache_root.join(format!(".{sha256}.{}.{seq}.tmp", std::process::id()));
-    let unpack_res = if blob_bytes.starts_with(b"\x1f\x8b") {
-        unpack_ui_tar_gz(blob_bytes, &staging, None).and_then(|()| {
-            std::fs::write(staging.join(UI_READY_MARKER), b"1").map_err(|err| err.to_string())
-        })
-    } else {
-        unpack_ui_zip_to_dir(blob_bytes, &staging)
-    };
+    if !blob_bytes.starts_with(b"\x1f\x8b") {
+        return Err("ui bundle blob is not a tar.gz archive".into());
+    }
+    let unpack_res = unpack_ui_tar_gz(blob_bytes, &staging, None).and_then(|()| {
+        std::fs::write(staging.join(UI_READY_MARKER), b"1").map_err(|err| err.to_string())
+    });
     if let Err(err) = unpack_res {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(err);
@@ -114,53 +111,6 @@ pub(crate) fn write_cached_ui(
         return Err(format!("{}: {err}", target.display()));
     }
     Ok(target)
-}
-
-fn unpack_ui_zip_to_dir(zip_bytes: &[u8], staging: &Path) -> Result<(), String> {
-    let mut archive = ZipArchive::new(Cursor::new(zip_bytes))
-        .map_err(|err| format!("unreadable ui bundle zip: {err}"))?;
-    if archive.len() > MAX_BUNDLE_ENTRIES {
-        return Err(format!(
-            "ui bundle holds {} entries, more than {MAX_BUNDLE_ENTRIES} allowed",
-            archive.len()
-        ));
-    }
-    std::fs::create_dir_all(staging).map_err(|err| err.to_string())?;
-    let mut total = 0usize;
-    let mut seen = HashSet::new();
-    for index in 0..archive.len() {
-        let mut entry = archive
-            .by_index(index)
-            .map_err(|err| format!("ui entry {index} unreadable: {err}"))?;
-        let name = entry
-            .name()
-            .map_err(|err| format!("ui entry {index} invalid name: {err}"))?
-            .into_owned();
-        if name.ends_with('/') {
-            continue;
-        }
-        let rel = safe_relative(&name)?;
-        if !seen.insert(rel.clone()) {
-            return Err(format!("ui bundle repeats `{name}`"));
-        }
-        total = total
-            .checked_add(entry.size() as usize)
-            .ok_or_else(|| "ui bundle is too large".to_string())?;
-        if total > MAX_BUNDLE_ARTIFACT_BYTES {
-            return Err("ui bundle exceeds size cap".into());
-        }
-        let dst = staging.join(&rel);
-        if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-        }
-        let mut content = Vec::with_capacity(entry.size() as usize);
-        entry
-            .read_to_end(&mut content)
-            .map_err(|err| format!("reading ui `{name}` failed: {err}"))?;
-        std::fs::write(&dst, content).map_err(|err| err.to_string())?;
-    }
-    std::fs::write(staging.join(UI_READY_MARKER), b"1").map_err(|err| err.to_string())?;
-    Ok(())
 }
 
 pub(crate) fn collect_synced_ui_modules(

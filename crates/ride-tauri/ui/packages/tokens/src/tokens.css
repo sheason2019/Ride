@@ -8,6 +8,10 @@
   --font-mono: "JetBrains Mono", "SF Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --md-sys-typescale-body-large-size: 1rem;
   --md-sys-typescale-body-medium-size: 0.875rem;
+  --safe-area-top: 0px;
+  --safe-area-right: 0px;
+  --safe-area-bottom: 0px;
+  --safe-area-left: 0px;
   --inset-top: max(env(safe-area-inset-top, 0px), var(--safe-area-top, 0px));
   --inset-right: max(env(safe-area-inset-right, 0px), var(--safe-area-right, 0px));
   --inset-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-area-bottom, 0px));

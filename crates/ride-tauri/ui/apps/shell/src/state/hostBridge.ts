@@ -39,7 +39,7 @@ export interface HostBridge {
   uiModulesList?(): Promise<SyncedUiModule[]>;
   syncBundles(): Promise<BundleSyncState>;
   subscribeHostEvents(onFrame: (frame: HostEventFrame) => void): Promise<void>;
-  pickBundleZip(): Promise<{ path?: string; bytes?: Uint8Array } | null>;
+  pickBundleArchive(): Promise<{ path?: string; bytes?: Uint8Array } | null>;
   pickFiles?(opts?: { multiple?: boolean; accept?: string[] }): Promise<PickedFileMeta[]>;
 
   moduleExtHttp?<Res = unknown>(
@@ -123,7 +123,7 @@ function createBrowserDevStub(): HostBridge {
     uiModulesList: async () => [],
     syncBundles: async () => ({ phase: 'error', message: 'Tauri runtime unavailable' }),
     subscribeHostEvents: async () => {},
-    pickBundleZip: async () => null,
+    pickBundleArchive: async () => null,
   };
 }
 
@@ -150,10 +150,10 @@ export function createTauriBridge(): HostBridge {
     uiModulesList: () => hostApi.uiModulesList(),
     syncBundles: () => hostApi.syncBundles(() => {}),
     subscribeHostEvents: (onFrame) => hostApi.subscribeHostEvents<HostEventFrame>(onFrame),
-    async pickBundleZip() {
+    async pickBundleArchive() {
       const selected = await open({
         multiple: false,
-        filters: [{ name: 'Ride Bundle', extensions: ['zip', 'tar', 'gz'] }],
+        filters: [{ name: 'Ride OCI Bundle', extensions: ['tar', 'gz'] }],
       });
       if (!selected || Array.isArray(selected)) return null;
       return { path: selected };

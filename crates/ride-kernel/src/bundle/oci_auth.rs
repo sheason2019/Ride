@@ -238,8 +238,7 @@ pub fn is_oci_spec(raw: &str) -> bool {
     if first.contains('.') || first.contains(':') {
         return true;
     }
-    !trimmed.ends_with(".zip")
-        && !trimmed.ends_with(".oci")
+    !trimmed.ends_with(".oci")
         && !trimmed.ends_with(".oci.tar")
         && !trimmed.ends_with(".oci.tar.gz")
         && normalize_shorthand(trimmed).is_some()
@@ -448,7 +447,7 @@ mod tests {
         ));
         assert!(is_oci_spec("owner/repo"));
         assert!(is_oci_spec("github:owner/repo@v0.2.0"));
-        assert!(!is_oci_spec("https://example.com/bundle.zip"));
+        assert!(!is_oci_spec("https://example.com/bundle.oci.tar"));
         assert!(!is_oci_spec("./dist/ride-std.oci.tar"));
 
         let gh = parse_oci_reference("owner/repo").unwrap();

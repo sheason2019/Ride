@@ -147,6 +147,17 @@
 }
 
 @layer base {
+  :root {
+    /* Single formula for both keyboard states so per-frame --keyboard-height
+       updates move the compact main area without a branch-switch jump. The
+       4.5rem + 10px term reserves the floating bottom bar's footprint. */
+    --compact-main-pb: calc(var(--inset-bottom, 0px) + max(4.5rem + 10px, var(--keyboard-height, 0px)));
+  }
+
+  :root[data-keyboard-open="true"] [data-testid="navigation-bar"] {
+    pointer-events: none;
+  }
+
   * {
     box-sizing: border-box;
     border-color: var(--border);

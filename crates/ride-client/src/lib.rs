@@ -414,10 +414,10 @@ impl Client {
 
     pub async fn bundles_install(
         &self,
-        zip: Vec<u8>,
+        archive: Vec<u8>,
         approve: &[String],
     ) -> Result<BundleReport, KernelError> {
-        let report = self.bundle_channel().install(zip, approve).await?;
+        let report = self.bundle_channel().install(archive, approve).await?;
         if !self.inner.override_mode && report.enabled {
             let _ = self.sync_bundles().await;
         }
@@ -528,7 +528,6 @@ impl Client {
 mod tests {
     use super::*;
     use ride_kernel::wasm::wasm_executor;
-    use std::io::Write;
 
     fn hello_fixture_wasm() -> Vec<u8> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -710,24 +709,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
 
-        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        let opts = zip::write::SimpleFileOptions::default();
-        writer.start_file("entry.js", opts).unwrap();
-        writer.write_all(b"export const ok = true;").unwrap();
-        let good_zip = writer.finish().unwrap().into_inner();
-        let good_sha = ride_kernel::bundle::sha256_hex(&good_zip);
+        fn ui_tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+            let mut gz = Vec::new();
+            {
+                let encoder =
+                    flate2::write::GzEncoder::new(&mut gz, flate2::Compression::default());
+                let mut builder = tar::Builder::new(encoder);
+                for (name, bytes) in entries {
+                    let mut hdr = tar::Header::new_ustar();
+                    hdr.set_size(bytes.len() as u64);
+                    hdr.set_mode(0o644);
+                    hdr.set_mtime(0);
+                    hdr.set_cksum();
+                    builder.append_data(&mut hdr, *name, *bytes).unwrap();
+                }
+                builder.finish().unwrap();
+            }
+            gz
+        }
 
-        let dir = sync::write_cached_ui(&tmp, &good_sha, &good_zip).expect("valid ui cache");
+        let good_tar_gz = ui_tar_gz(&[("entry.js", b"export const ok = true;")]);
+        let good_sha = ride_kernel::bundle::sha256_hex(&good_tar_gz);
+
+        let dir = sync::write_cached_ui(&tmp, &good_sha, &good_tar_gz).expect("valid ui cache");
         assert!(dir.join("entry.js").is_file());
         assert!(sync::has_cached_ui(&tmp, &good_sha));
-        assert!(sync::write_cached_ui(&tmp, &"0".repeat(64), &good_zip).is_err());
+        assert!(sync::write_cached_ui(&tmp, &"0".repeat(64), &good_tar_gz).is_err());
 
-        let mut evil = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        evil.start_file("../escape.js", opts).unwrap();
-        evil.write_all(b"bad").unwrap();
-        let evil_zip = evil.finish().unwrap().into_inner();
-        let evil_sha = ride_kernel::bundle::sha256_hex(&evil_zip);
-        assert!(sync::write_cached_ui(&tmp, &evil_sha, &evil_zip).is_err());
+        let evil_tar_gz = {
+            // `tar::Builder` refuses to write a `..` path, so stamp the
+            // traversal name into the header bytes by hand.
+            let mut gz = Vec::new();
+            {
+                let encoder =
+                    flate2::write::GzEncoder::new(&mut gz, flate2::Compression::default());
+                let mut builder = tar::Builder::new(encoder);
+                let mut hdr = tar::Header::new_ustar();
+                hdr.set_size(3);
+                hdr.set_mode(0o644);
+                hdr.set_mtime(0);
+                let path_bytes = b"../escape.js";
+                hdr.as_mut_bytes()[..path_bytes.len()].copy_from_slice(path_bytes);
+                hdr.set_cksum();
+                builder.append(&hdr, &b"bad"[..]).unwrap();
+                builder.finish().unwrap();
+            }
+            gz
+        };
+        let evil_sha = ride_kernel::bundle::sha256_hex(&evil_tar_gz);
+        assert!(sync::write_cached_ui(&tmp, &evil_sha, &evil_tar_gz).is_err());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

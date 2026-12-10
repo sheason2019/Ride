@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, LazyMotion, MotionConfig } from 'motion/react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { AnimatePresence, LazyMotion, MotionConfig, useIsPresent } from 'motion/react';
 import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
 import {
@@ -57,6 +57,29 @@ interface ActiveSlotDrawer {
   route?: string;
   params: Record<string, unknown>;
   title?: string;
+}
+
+function TierLayer({ children }: { children: ReactNode }) {
+  const isPresent = useIsPresent();
+  return (
+    <m.div
+      initial={VIEW_SWITCH_TRANSITION.initial}
+      animate={{
+        ...VIEW_SWITCH_TRANSITION.animate,
+        transition: VIEW_SWITCH_TRANSITION.enter,
+      }}
+      exit={{
+        ...VIEW_SWITCH_TRANSITION.exit,
+        transition: VIEW_SWITCH_TRANSITION.exitTransition,
+      }}
+      aria-hidden={!isPresent || undefined}
+      inert={!isPresent || undefined}
+      style={isPresent ? undefined : { pointerEvents: 'none' }}
+      className="absolute inset-0 flex flex-col overflow-hidden"
+    >
+      {children}
+    </m.div>
+  );
 }
 
 function ShellInner({ bridge }: { bridge?: HostBridge }) {
@@ -142,7 +165,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         return true;
       }
       if (showDaemonScreen) {
-        if (shell.connectionReady && shell.hasEnteredWorkspace) {
+        if (shell.canEnterWorkspace && shell.hasEnteredWorkspace) {
           shell.enterWorkspace();
           return true;
         }
@@ -515,26 +538,15 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       <div className="relative flex h-full w-full flex-col overflow-hidden text-foreground">
         <div aria-hidden="true" className="ride-ambient-canvas" />
 
-        <AnimatePresence mode="wait" initial={false}>
+        <AnimatePresence initial={false}>
           {showDaemonScreen ? (
-            <m.div
-              key="tier-1-daemon"
-              initial={VIEW_SWITCH_TRANSITION.initial}
-              animate={{
-                ...VIEW_SWITCH_TRANSITION.animate,
-                transition: VIEW_SWITCH_TRANSITION.enter,
-              }}
-              exit={{
-                ...VIEW_SWITCH_TRANSITION.exit,
-                transition: VIEW_SWITCH_TRANSITION.exitTransition,
-              }}
-              className="flex min-h-0 flex-1 flex-col overflow-hidden"
-            >
+            <TierLayer key="tier-1-daemon">
               <DaemonScreen
                 bridge={shell.bridge}
                 booting={shell.booting}
                 ready={shell.ready}
                 connectionReady={shell.connectionReady}
+                hasAvailableRoutes={shell.hasAvailableRoutes}
                 url={shell.url}
                 remoteUrl={shell.remoteUrl}
                 daemons={shell.daemons}
@@ -547,29 +559,16 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 locale={shell.locale}
                 onChangeTheme={(theme) => void shell.setTheme(theme)}
                 onChangeLocale={(locale) => void shell.setLocale(locale)}
-                onRetryBoot={() => shell.boot({ preserveDaemonPage: true })}
+                onRetryBoot={shell.boot}
                 onRetrySync={shell.retrySync}
                 onSwitchDaemon={shell.switchDaemon}
                 onForgetDaemon={shell.forgetDaemon}
                 onRefreshBundles={shell.refreshBundles}
                 onEnterWorkspace={shell.enterWorkspace}
-                onInteractDaemon={shell.markDaemonInteracted}
               />
-            </m.div>
+            </TierLayer>
           ) : (
-            <m.div
-              key="tier-2-workspace"
-              initial={VIEW_SWITCH_TRANSITION.initial}
-              animate={{
-                ...VIEW_SWITCH_TRANSITION.animate,
-                transition: VIEW_SWITCH_TRANSITION.enter,
-              }}
-              exit={{
-                ...VIEW_SWITCH_TRANSITION.exit,
-                transition: VIEW_SWITCH_TRANSITION.exitTransition,
-              }}
-              className="flex min-h-0 flex-1 flex-col overflow-hidden"
-            >
+            <TierLayer key="tier-2-workspace">
               <ResponsiveScaffold
                 breakpoint={breakpoint}
                 activeNav={shell.activeNav}
@@ -657,7 +656,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                   </div>
                 </div>
               </ResponsiveScaffold>
-            </m.div>
+            </TierLayer>
           )}
         </AnimatePresence>
 
@@ -681,7 +680,11 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
             >
               <SheetContent
                 side={breakpoint === 'compact' ? 'bottom' : 'right'}
-                className="flex w-full flex-col gap-3 sm:max-w-[460px]"
+                className={
+                  breakpoint === 'compact'
+                    ? 'flex h-[min(75dvh,560px)] w-full flex-col gap-3 overflow-hidden'
+                    : 'flex w-full flex-col gap-3 sm:max-w-[460px]'
+                }
               >
                 <SheetHeader>
                   <SheetTitle>
@@ -712,13 +715,15 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                     />
                   </div>
                 ) : activeSlotDrawer ? (
-                  <ModuleSlotHost
-                    slotId={activeSlotDrawer.slotId}
-                    slotParams={activeSlotDrawer.params}
-                    context={moduleContext}
-                    themeSnapshot={themeSnapshot}
-                    isCompact={breakpoint === 'compact'}
-                  />
+                  <div className="min-h-0 flex-1 overflow-y-auto">
+                    <ModuleSlotHost
+                      slotId={activeSlotDrawer.slotId}
+                      slotParams={activeSlotDrawer.params}
+                      context={moduleContext}
+                      themeSnapshot={themeSnapshot}
+                      isCompact={breakpoint === 'compact'}
+                    />
+                  </div>
                 ) : null}
               </SheetContent>
             </Sheet>

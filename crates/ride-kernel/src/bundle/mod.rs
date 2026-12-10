@@ -1,12 +1,13 @@
 //! Code bundle installation: what a guest may hand the daemon, what lands on
 //! disk, and what the host remembers about it.
 //!
-//! A code bundle is a zip holding `bundle.json` and the `*.wasm` files it
-//! names — the same shape `host::mount_external_bundles` loads a directory in.
-//! Installing one is three separate jobs, one per module here:
+//! A code bundle is an OCI Image Layout (directory or `.oci.tar` archive)
+//! holding `bundle.json` as its config and the `*.wasm` files it names as
+//! layers — the same shape `host::mount_external_bundles` loads a directory in.
+//! Installing one involves:
 //!
-//! * [`archive`] unpacks the zip: entry count, per-file and total byte caps,
-//!   a path whitelist, and the check that it carries a `bundle.json`.
+//! * [`archive`] holds the size caps and the path whitelist every unpack path
+//!   obeys; [`layout`] reads and verifies the OCI layout.
 //! * [`state`] is the host-side record — `enabled`, `approved`, `order`,
 //!   `sha256` — in `bundles/<name>/state.json`, above the guest's sandbox so
 //!   a bundle can neither read nor rewrite what it was allowed to do.
@@ -42,22 +43,21 @@ pub mod oci;
 pub mod oci_auth;
 mod oci_contract;
 pub mod oci_verify;
-mod remote;
 mod state;
 
-pub use archive::{MAX_BUNDLE_ARTIFACT_BYTES, MAX_BUNDLE_ENTRIES, safe_relative};
+pub use archive::{MAX_BUNDLE_ARTIFACT_BYTES, safe_relative};
 pub use catalog::{BundleCatalogConfig, BundleCatalogEntry, load_catalog, resolve_bundle_alias};
 pub use channel::{BUNDLES_CHANNEL, BundleChangeNotice, ClientBundleModule, KernelBundleModule};
 pub use install::{BundleReport, ModuleLoader};
-pub use layout::is_oci_layout_path;
+pub use layout::{is_oci_layout_path, is_oci_tar_path};
 pub use lifecycle::GcReport;
 pub use oci::{RemoteBundlePreview, is_oci_spec};
 pub use oci_contract::unpack_ui_tar_gz;
 pub use state::{BundleSource, BundleState};
 
-/// Returns `true` when `raw` looks like a remote OCI reference, GitHub spec, or URL.
+/// Returns `true` when `raw` looks like a remote OCI reference or GitHub spec.
 pub fn is_remote_spec(raw: &str) -> bool {
-    oci::is_oci_spec(raw) || remote::is_remote_spec(raw)
+    oci::is_oci_spec(raw)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -186,7 +186,7 @@ pub fn describe_permission(permission: DangerousPermission) -> &'static str {
 /// Seed a bundle into a home from a plain directory holding `bundle.json` and
 /// the wasm files it names. This is how a shell that ships a bundle as an asset
 /// (a mobile app, a first-run GUI) puts it where the kernel's disk loader finds
-/// it: no install zip, no session, no running daemon needed. All permissions
+/// it: no install archive, no session, no running daemon needed. All permissions
 /// the manifest declares are approved — shipping the bytes is the trust act.
 /// Re-seeding an identical version is a no-op; a new version replaces the code.
 pub fn seed_bundle_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> Result<(), String> {
@@ -388,7 +388,7 @@ pub fn pending_permissions(
 }
 
 /// The directories one installed bundle owns. `code` is the artifact (the
-/// unpacked zip: `bundle.json` plus the wasm files), `data` is the guest's
+/// unpacked OCI archive: `bundle.json` plus the wasm files), `data` is the guest's
 /// sandbox and outlives every uninstall that is not a purge, and `staging` is
 /// where an unpack lands before one atomic rename makes it the artifact.
 pub struct BundleDirs {
