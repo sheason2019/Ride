@@ -11,6 +11,7 @@ i18n.addResourceBundle('zh', 'translation', stdZh, true, true);
 import { ToastProvider } from '@ride/ui';
 import {
   mediaAssetUrl,
+  modAssetUrl,
   setMediaStreamProxy,
   type HostEventFrame,
   type RideModuleContext,
@@ -192,6 +193,58 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
     expect(mediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'android')).toBe(
       'https://ride-media.localhost/agent-1/images/demo.mp4',
     );
+  });
+
+  it('follows the tauri.localhost page protocol for custom-scheme URLs (http dev vs https release)', () => {
+    // Android dev: hub is http://tauri.localhost, Wry only intercepts http.
+    expect(
+      mediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'android', null, 'http://tauri.localhost'),
+    ).toBe('http://ride-media.localhost/agent-1/images/demo.mp4');
+    expect(
+      modAssetUrl('ride-std', 'ride-std-chat', 'index.html', 'android', 'v1', 'http://tauri.localhost'),
+    ).toBe('http://ride-mod.localhost/ride-std/ride-std-chat/index.html?v=v1');
+    // Android release / Windows: hub is https://tauri.localhost.
+    expect(
+      mediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'android', null, 'https://tauri.localhost'),
+    ).toBe('https://ride-media.localhost/agent-1/images/demo.mp4');
+    expect(
+      mediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'windows', null, 'https://tauri.localhost'),
+    ).toBe('https://ride-media.localhost/agent-1/images/demo.mp4');
+    expect(
+      modAssetUrl(
+        'ride-std',
+        'ride-std-workspace-ui',
+        'index.html',
+        'windows',
+        null,
+        'https://tauri.localhost',
+      ),
+    ).toBe('https://ride-mod.localhost/ride-std/ride-std-workspace-ui/index.html');
+    expect(
+      modAssetUrl(
+        'ride-std',
+        'ride-std-workspace-ui',
+        'index.html',
+        'android',
+        null,
+        'https://tauri.localhost',
+      ),
+    ).toBe('https://ride-mod.localhost/ride-std/ride-std-workspace-ui/index.html');
+    // Direct-scheme platforms stay direct regardless of page origin, and a
+    // non-http tauri.localhost lookalike origin never downgrades to http.
+    expect(
+      modAssetUrl('ride-std', 'ride-std-chat', 'index.html', 'macos', null, 'http://tauri.localhost'),
+    ).toBe('ride-mod://ride-std/ride-std-chat/index.html');
+    expect(
+      modAssetUrl(
+        'ride-std',
+        'ride-std-chat',
+        'index.html',
+        'android',
+        null,
+        'http://tauri.localhost.evil.example',
+      ),
+    ).toBe('https://ride-mod.localhost/ride-std/ride-std-chat/index.html');
   });
 
   it('enforces strict LRU=1 eviction for mobile (iOS/Android) L2SandboxHost iframes', async () => {

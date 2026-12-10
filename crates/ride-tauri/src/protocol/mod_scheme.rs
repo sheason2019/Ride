@@ -304,8 +304,10 @@ function isAllowedEntryUrl(url, bundle, moduleName) {
   return (
     url.startsWith(`ride-mod://${b}/${m}/`) ||
     url.startsWith(`https://ride-mod.localhost/${b}/${m}/`) ||
+    url.startsWith(`http://ride-mod.localhost/${b}/${m}/`) ||
     url.startsWith(`ride-mod://${bundle}/${moduleName}/`) ||
-    url.startsWith(`https://ride-mod.localhost/${bundle}/${moduleName}/`)
+    url.startsWith(`https://ride-mod.localhost/${bundle}/${moduleName}/`) ||
+    url.startsWith(`http://ride-mod.localhost/${bundle}/${moduleName}/`)
   );
 }
 
@@ -384,9 +386,9 @@ pub fn build_l2_html_csp(bundle: &str, module: Option<&str>) -> String {
         "default-src 'none'; \
          script-src {prefix}; \
          style-src 'unsafe-inline' {prefix}; \
-         img-src {prefix} ride-media: https://ride-media.localhost data: blob:; \
+         img-src {prefix} ride-media: https://ride-media.localhost http://ride-media.localhost data: blob:; \
          font-src {prefix} data:; \
-         media-src {prefix} ride-media: https://ride-media.localhost data: blob:; \
+         media-src {prefix} ride-media: https://ride-media.localhost http://ride-media.localhost data: blob:; \
          connect-src 'none'; \
          frame-ancestors 'self' tauri://localhost https://tauri.localhost http://tauri.localhost"
     )
@@ -808,7 +810,7 @@ mod tests {
         assert!(csp_a.contains("default-src 'none'"), "csp={csp_a}");
         assert!(csp_a.contains("connect-src 'none'"), "csp={csp_a}");
         assert!(
-            csp_a.contains("script-src ride-mod://my-bundle/mod-a/ https://ride-mod.localhost/my-bundle/mod-a/;"),
+            csp_a.contains("script-src ride-mod://my-bundle/mod-a/ https://ride-mod.localhost/my-bundle/mod-a/ http://ride-mod.localhost/my-bundle/mod-a/;"),
             "csp={csp_a}"
         );
         assert!(!csp_a.contains("mod-b"), "csp={csp_a}");
@@ -827,7 +829,7 @@ mod tests {
             .to_str()
             .unwrap();
         assert!(
-            csp_b.contains("script-src ride-mod://my-bundle/mod-b/ https://ride-mod.localhost/my-bundle/mod-b/;"),
+            csp_b.contains("script-src ride-mod://my-bundle/mod-b/ https://ride-mod.localhost/my-bundle/mod-b/ http://ride-mod.localhost/my-bundle/mod-b/;"),
             "csp={csp_b}"
         );
         assert!(!csp_b.contains("mod-a"), "csp={csp_b}");
@@ -889,7 +891,7 @@ mod tests {
             .unwrap();
         assert!(csp.contains("connect-src 'none'"), "csp={csp}");
         assert!(
-            csp.contains("script-src ride-mod://ride-std/ride-std-persona/ https://ride-mod.localhost/ride-std/ride-std-persona/;"),
+            csp.contains("script-src ride-mod://ride-std/ride-std-persona/ https://ride-mod.localhost/ride-std/ride-std-persona/ http://ride-mod.localhost/ride-std/ride-std-persona/;"),
             "csp={csp}"
         );
         let body = String::from_utf8_lossy(html_res.body());
@@ -930,6 +932,60 @@ mod tests {
             entry_res.headers().get("cache-control").unwrap(),
             "no-store, must-revalidate"
         );
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn mod_scheme_serves_wry_reverted_localhost_form() {
+        // Wry on Android/Windows reverts http(s)://ride-mod.localhost/<bundle>/...
+        // to ride-mod://localhost/<bundle>/... before invoking the handler.
+        let home = temp_bundle_root();
+        let paths = RidePaths::new(&home);
+
+        for uri in [
+            "ride-mod://localhost/demo/index.html",
+            "ride-mod://localhost/demo/assets/entry.js",
+            "http://ride-mod.localhost/demo/index.html",
+        ] {
+            let req = Request::builder()
+                .uri(uri)
+                .header("Origin", "http://tauri.localhost")
+                .body(Vec::new())
+                .unwrap();
+            let res = handle_mod_request(&paths, &req);
+            assert_eq!(res.status(), StatusCode::OK, "uri={uri}");
+            assert_eq!(
+                res.headers().get("access-control-allow-origin").unwrap(),
+                "http://tauri.localhost",
+                "uri={uri}"
+            );
+        }
+
+        let opaque_req = Request::builder()
+            .uri("ride-mod://localhost/demo/assets/entry.js")
+            .header("Origin", "null")
+            .body(Vec::new())
+            .unwrap();
+        let opaque_res = handle_mod_request(&paths, &opaque_req);
+        assert_eq!(opaque_res.status(), StatusCode::OK);
+        assert_eq!(
+            opaque_res
+                .headers()
+                .get("access-control-allow-origin")
+                .unwrap(),
+            "*"
+        );
+
+        for uri in [
+            "ride-mod://localhost/",
+            "ride-mod://localhost/../secret.txt",
+            "ride-mod://localhost/demo/../../secret.txt",
+        ] {
+            let req = Request::builder().uri(uri).body(Vec::new()).unwrap();
+            let res = handle_mod_request(&paths, &req);
+            assert_eq!(res.status(), StatusCode::FORBIDDEN, "uri={uri}");
+        }
 
         let _ = std::fs::remove_dir_all(&home);
     }

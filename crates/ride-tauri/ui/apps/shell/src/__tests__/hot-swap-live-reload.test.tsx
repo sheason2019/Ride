@@ -120,6 +120,26 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     expect(resolvedWin.entryUrl).toBe(
       'https://ride-mod.localhost/ride-std/ride-std-persona/entry.js?v=sha256-v1',
     );
+
+    const resolvedAndroidDev = resolveL2ModuleEntry(modV1, 'android', 'http://tauri.localhost');
+    expect(resolvedAndroidDev.iframeSrc).toBe(
+      'http://ride-mod.localhost/ride-std/ride-std-persona/__ride_l2_esm__.html?v=sha256-v1',
+    );
+    expect(resolvedAndroidDev.entryUrl).toBe(
+      'http://ride-mod.localhost/ride-std/ride-std-persona/entry.js?v=sha256-v1',
+    );
+
+    const resolvedAndroidRelease = resolveL2ModuleEntry(
+      modV1,
+      'android',
+      'https://tauri.localhost',
+    );
+    expect(resolvedAndroidRelease.iframeSrc).toBe(
+      'https://ride-mod.localhost/ride-std/ride-std-persona/__ride_l2_esm__.html?v=sha256-v1',
+    );
+    expect(resolvedAndroidRelease.entryUrl).toBe(
+      'https://ride-mod.localhost/ride-std/ride-std-persona/entry.js?v=sha256-v1',
+    );
   });
 
   it('partially hot-replaces only changed module slots and preserves TopicBroker state', () => {

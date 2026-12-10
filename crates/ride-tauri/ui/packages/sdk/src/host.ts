@@ -43,8 +43,31 @@ export function detectPlatform(): PlatformName {
   return 'macos';
 }
 
-function useHttpsCustomScheme(platform: PlatformName = detectPlatform()): boolean {
-  return platform === 'windows' || platform === 'android';
+function isHttpTauriLocalhostOrigin(origin: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    return parsed.protocol === 'http:' && parsed.hostname === 'tauri.localhost';
+  } catch {
+    return origin === 'http://tauri.localhost';
+  }
+}
+
+function customSchemeBase(
+  scheme: 'ride-mod' | 'ride-media',
+  platform: PlatformName,
+  pageOrigin?: string,
+): string {
+  if (platform !== 'windows' && platform !== 'android') {
+    return `${scheme}://`;
+  }
+  const origin =
+    pageOrigin ??
+    (typeof window !== 'undefined' ? (window.location?.origin ?? '') : '');
+  // Mirror lib.rs use_https_scheme: Android dev serves the hub over
+  // http://tauri.localhost and Wry only intercepts http://<scheme>.localhost
+  // there, while https://tauri.localhost (release/Windows) intercepts https.
+  const protocol = isHttpTauriLocalhostOrigin(origin) ? 'http' : 'https';
+  return `${protocol}://${scheme}.localhost/`;
 }
 
 let activeMediaProxy: MediaProxyInfo | null = null;
@@ -58,6 +81,7 @@ export function mediaAssetUrl(
   handleOrUrl: string,
   platform: PlatformName = detectPlatform(),
   proxyOverride?: MediaProxyInfo | null,
+  pageOrigin?: string,
 ): string {
   if (
     handleOrUrl.startsWith('data:') ||
@@ -76,10 +100,7 @@ export function mediaAssetUrl(
     const base = proxy.base_url.replace(/\/+$/, '');
     return `${base}/${encodeURIComponent(scope)}/${cleanRel}?token=${encodeURIComponent(proxy.token)}`;
   }
-  if (useHttpsCustomScheme(platform)) {
-    return `https://ride-media.localhost/${encodeURIComponent(scope)}/${cleanRel}`;
-  }
-  return `ride-media://${encodeURIComponent(scope)}/${cleanRel}`;
+  return `${customSchemeBase('ride-media', platform, pageOrigin)}${encodeURIComponent(scope)}/${cleanRel}`;
 }
 
 export function modAssetUrl(
@@ -88,13 +109,12 @@ export function modAssetUrl(
   entryRelPath: string,
   platform: PlatformName = detectPlatform(),
   versionTag?: string | null,
+  pageOrigin?: string,
 ): string {
   const cleanRel = entryRelPath.replace(/^\/+/, '');
   const b = encodeURIComponent(bundle);
   const m = encodeURIComponent(moduleName);
-  const base = useHttpsCustomScheme(platform)
-    ? `https://ride-mod.localhost/${b}/${m}/${cleanRel}`
-    : `ride-mod://${b}/${m}/${cleanRel}`;
+  const base = `${customSchemeBase('ride-mod', platform, pageOrigin)}${b}/${m}/${cleanRel}`;
   const v = versionTag?.trim();
   return v ? `${base}?v=${encodeURIComponent(v)}` : base;
 }
@@ -111,6 +131,7 @@ export function entryRelToAssets(assets: string, entry: string): string {
 export function resolveL2ModuleEntry(
   mod: SyncedUiModule,
   platform: PlatformName = detectPlatform(),
+  pageOrigin?: string,
 ): {
   iframeSrc: string;
   entryRelPath?: string;
@@ -126,11 +147,12 @@ export function resolveL2ModuleEntry(
       L2_ESM_WRAPPER_HTML,
       platform,
       versionTag,
+      pageOrigin,
     );
     const entryUrl =
       isDev && mod.ui.dev_url
         ? mod.ui.dev_url
-        : modAssetUrl(mod.bundle, mod.module, rel, platform, versionTag);
+        : modAssetUrl(mod.bundle, mod.module, rel, platform, versionTag, pageOrigin);
     return {
       iframeSrc,
       entryRelPath: rel,
@@ -141,7 +163,7 @@ export function resolveL2ModuleEntry(
     return { iframeSrc: mod.ui.dev_url };
   }
   return {
-    iframeSrc: modAssetUrl(mod.bundle, mod.module, rel, platform, versionTag),
+    iframeSrc: modAssetUrl(mod.bundle, mod.module, rel, platform, versionTag, pageOrigin),
   };
 }
 

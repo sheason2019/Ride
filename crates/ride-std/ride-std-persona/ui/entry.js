@@ -11,7 +11,9 @@ function resolveMediaUrl(agentId, raw, platform) {
   }
   const rel = raw.startsWith('asset:') ? raw.slice(6).replace(/^\/+/, '') : raw.replace(/^\/+/, '');
   if (platform === 'windows' || platform === 'android') {
-    return `https://ride-media.localhost/${encodeURIComponent(agentId)}/${rel}`;
+    const protocol =
+      typeof window !== 'undefined' && window.location?.protocol === 'http:' ? 'http' : 'https';
+    return `${protocol}://ride-media.localhost/${encodeURIComponent(agentId)}/${rel}`;
   }
   return `ride-media://${encodeURIComponent(agentId)}/${rel}`;
 }

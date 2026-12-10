@@ -219,7 +219,7 @@ export function requiredCapability(
       return `topic:write:${topic || '*'}`;
     }
     case 'context:get':
-      return 'context.read';
+      return null;
     case 'ui:toast':
       return 'ui.toast';
     case 'ui:copyText':
@@ -278,7 +278,16 @@ export function isCapabilityAllowed(
   if (kind === 'module:streamSubscribe') {
     return isTargetCallAllowed(declared, ['module_stream'], payload, caller);
   }
-  if (kind === 'module:streamUnsubscribe' || kind === 'media:size' || kind === 'media:streamInfo') {
+  // The shell already pushes the full context to the guest in the init
+  // payload and via subscribe, so context:get exposes nothing new and
+  // needs no capability declaration (ride-std-chat/workspace rely on it
+  // to bootstrap without declaring context.read).
+  if (
+    kind === 'module:streamUnsubscribe' ||
+    kind === 'media:size' ||
+    kind === 'media:streamInfo' ||
+    kind === 'context:get'
+  ) {
     return true;
   }
   if (kind === 'slots:list') {
@@ -310,9 +319,6 @@ export function isCapabilityAllowed(
   }
   if (kind === 'topics:publish') {
     return isTopicCallAllowed(declared, 'write', extractTopicName(payload), caller);
-  }
-  if (kind === 'context:get') {
-    return declared.has('context.read') || declared.has('agent.read');
   }
   const req = requiredCapability(kind, payload, caller);
   if (!req) return true;
@@ -424,7 +430,17 @@ export function attachSandboxChannel(opts: {
   onRequest: (req: SandboxRpcRequest) => Promise<unknown>;
 }): SandboxChannelHandle {
   const channel = new MessageChannel();
-  const allowed = new Set(opts.capabilities);
+  // sharedContextTopics is the manifest's declaration of which topics are
+  // shared with this module, so reading them needs no separate duplicate
+  // topic:read declaration (ride-std-workspace-ui declares the shared
+  // active-agent topic without one and subscribes to it at boot).
+  const capabilities = [
+    ...new Set([
+      ...opts.capabilities,
+      ...(opts.sharedContextTopics ?? []).map((topic) => `topic:read:${topic}`),
+    ]),
+  ];
+  const allowed = new Set(capabilities);
   const caller: CapabilityCaller = {
     bundle: opts.bundle,
     module: opts.module,
@@ -584,7 +600,7 @@ export function attachSandboxChannel(opts: {
     type: 'ride:init',
     bundle: opts.bundle,
     module: opts.module,
-    capabilities: opts.capabilities,
+    capabilities,
     sharedContextTopics: opts.sharedContextTopics,
     entryRelPath: opts.entryRelPath,
     entryUrl: opts.entryUrl,

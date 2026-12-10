@@ -25,8 +25,11 @@ pub enum ByteRange {
     Suffix { len: u64 },
 }
 
-/// Parses both `<scheme>://<scope>/<rel>` (Apple/Linux) and
-/// `https://<scheme>.localhost/<scope>/<rel>` (Windows/Android HTTPS scheme).
+/// Parses `<scheme>://<scope>/<rel>` (Apple/Linux direct), the
+/// `http(s)://<scheme>.localhost/<scope>/<rel>` workaround form, and
+/// `<scheme>://localhost/<scope>/<rel>`: Wry reverts the workaround URL to
+/// this canonical form (host `localhost`) before handing it to the handler
+/// on Android/Windows, so there the first path segment is the scope.
 pub fn parse_scheme_target(uri: &str, scheme: &str) -> Result<ParsedUriTarget, StatusCode> {
     if contains_raw_traversal(uri) {
         return Err(StatusCode::FORBIDDEN);
@@ -34,18 +37,25 @@ pub fn parse_scheme_target(uri: &str, scheme: &str) -> Result<ParsedUriTarget, S
     let parsed = url::Url::parse(uri).map_err(|_| StatusCode::BAD_REQUEST)?;
     let localhost_host = format!("{scheme}.localhost");
 
-    let (scope, raw_rel) = if parsed.scheme() == scheme {
-        let host = parsed.host_str().unwrap_or_default().to_string();
-        let rel = parsed.path().trim_start_matches('/').to_string();
-        (host, rel)
-    } else if (parsed.scheme() == "https" || parsed.scheme() == "http")
-        && parsed.host_str() == Some(localhost_host.as_str())
-    {
-        let trimmed = parsed.path().trim_start_matches('/');
+    fn split_first_segment(trimmed: &str) -> (String, String) {
         match trimmed.split_once('/') {
             Some((first, rest)) => (first.to_string(), rest.to_string()),
             None => (trimmed.to_string(), String::new()),
         }
+    }
+
+    let (scope, raw_rel) = if parsed.scheme() == scheme {
+        let host = parsed.host_str().unwrap_or_default();
+        let trimmed = parsed.path().trim_start_matches('/');
+        if host == "localhost" {
+            split_first_segment(trimmed)
+        } else {
+            (host.to_string(), trimmed.to_string())
+        }
+    } else if (parsed.scheme() == "https" || parsed.scheme() == "http")
+        && parsed.host_str() == Some(localhost_host.as_str())
+    {
+        split_first_segment(parsed.path().trim_start_matches('/'))
     } else {
         return Err(StatusCode::BAD_REQUEST);
     };
@@ -232,6 +242,12 @@ pub fn allowed_origin(headers: &HeaderMap) -> &'static str {
     if origin == "tauri://localhost" {
         return "tauri://localhost";
     }
+    // Sandboxed guest iframes (allow-scripts only) have an opaque origin,
+    // serialized as "null": their module/CSS subresources load CORS-mode
+    // from this protocol, so the allow-origin must be the wildcard.
+    if origin == "null" {
+        return "*";
+    }
     if cfg!(debug_assertions) && origin == "http://localhost:1420" {
         return "http://localhost:1420";
     }
@@ -379,4 +395,110 @@ fn range_unsatisfiable(total_len: u64, origin: &str, status: StatusCode) -> Resp
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
         .body(Vec::new())
         .unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_scheme_target_covers_direct_workaround_and_wry_reverted_forms() {
+        for (uri, scheme, scope, rel) in [
+            (
+                "ride-mod://ride-std/ride-std-chat/index.html",
+                "ride-mod",
+                "ride-std",
+                "ride-std-chat/index.html",
+            ),
+            (
+                "https://ride-mod.localhost/ride-std/ride-std-chat/index.html",
+                "ride-mod",
+                "ride-std",
+                "ride-std-chat/index.html",
+            ),
+            (
+                "http://ride-mod.localhost/ride-std/ride-std-chat/index.html",
+                "ride-mod",
+                "ride-std",
+                "ride-std-chat/index.html",
+            ),
+            (
+                "ride-mod://localhost/ride-std/ride-std-chat/index.html",
+                "ride-mod",
+                "ride-std",
+                "ride-std-chat/index.html",
+            ),
+            (
+                "ride-media://localhost/agent-1/uploads/clip.mp4",
+                "ride-media",
+                "agent-1",
+                "uploads/clip.mp4",
+            ),
+            (
+                "http://ride-media.localhost/agent-1/uploads/clip.mp4",
+                "ride-media",
+                "agent-1",
+                "uploads/clip.mp4",
+            ),
+            (
+                "ride-media://agent-1/uploads/clip.mp4",
+                "ride-media",
+                "agent-1",
+                "uploads/clip.mp4",
+            ),
+        ] {
+            let target = parse_scheme_target(uri, scheme).unwrap_or_else(|s| panic!("{uri}: {s}"));
+            assert_eq!(target.scope, scope, "uri={uri}");
+            assert_eq!(target.rel_path, rel, "uri={uri}");
+        }
+    }
+
+    #[test]
+    fn allowed_origin_echoes_tauri_origins_and_wildcards_opaque_origin() {
+        fn allow(origin: &str) -> String {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ORIGIN, HeaderValue::from_str(origin).unwrap());
+            allowed_origin(&headers).to_string()
+        }
+        assert_eq!(allow("http://tauri.localhost"), "http://tauri.localhost");
+        assert_eq!(allow("https://tauri.localhost"), "https://tauri.localhost");
+        assert_eq!(allow("tauri://localhost"), "tauri://localhost");
+        assert_eq!(allow("null"), "*");
+    }
+
+    #[test]
+    fn parse_scheme_target_handles_scope_only_and_rejects_empty_scope() {
+        for (uri, scheme, scope) in [
+            ("ride-mod://demo", "ride-mod", "demo"),
+            ("ride-mod://demo/", "ride-mod", "demo"),
+            ("https://ride-mod.localhost/demo", "ride-mod", "demo"),
+            ("http://ride-mod.localhost/demo/", "ride-mod", "demo"),
+            ("ride-mod://localhost/demo", "ride-mod", "demo"),
+            ("ride-mod://localhost/demo/", "ride-mod", "demo"),
+            ("ride-media://localhost/agent-1", "ride-media", "agent-1"),
+        ] {
+            let target = parse_scheme_target(uri, scheme).unwrap_or_else(|s| panic!("{uri}: {s}"));
+            assert_eq!(target.scope, scope, "uri={uri}");
+            assert_eq!(target.rel_path, "", "uri={uri}");
+        }
+
+        for uri in [
+            "ride-mod://localhost",
+            "ride-mod://localhost/",
+            "ride-media://localhost/",
+            "https://ride-mod.localhost/",
+            "http://ride-mod.localhost",
+        ] {
+            let scheme = if uri.contains("ride-media") {
+                "ride-media"
+            } else {
+                "ride-mod"
+            };
+            assert_eq!(
+                parse_scheme_target(uri, scheme),
+                Err(StatusCode::FORBIDDEN),
+                "uri={uri}"
+            );
+        }
+    }
 }

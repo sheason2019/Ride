@@ -131,6 +131,32 @@ mod tests {
     }
 
     #[test]
+    fn media_scheme_serves_wry_reverted_localhost_form() {
+        let root = temp_media_root();
+
+        for uri in [
+            "ride-media://localhost/agent-1/uploads/clip.mp4",
+            "http://ride-media.localhost/agent-1/uploads/clip.mp4",
+        ] {
+            let req = Request::builder().uri(uri).body(Vec::new()).unwrap();
+            let res = serve_media_from_root(&root, &req);
+            assert_eq!(res.status(), StatusCode::OK, "uri={uri}");
+            assert_eq!(res.body(), b"0123456789abcdef", "uri={uri}");
+        }
+
+        let empty = Request::builder()
+            .uri("ride-media://localhost/")
+            .body(Vec::new())
+            .unwrap();
+        assert_eq!(
+            serve_media_from_root(&root, &empty).status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn media_scheme_rejects_traversal_outside_scope() {
         let root = temp_media_root();
         let bad = Request::builder()

@@ -353,6 +353,28 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
     writer.handle.dispose();
     reader.handle.dispose();
     sneaky.handle.dispose();
+
+    // A module declaring a shared topic can subscribe to it at boot without
+    // a separate duplicate topic:read declaration (ride-std-workspace-ui).
+    const workspaceLike = await createChannelFor(
+      'ride-std',
+      'ride-std-workspace-ui',
+      ['topic:write:ride-std.*'],
+      ['ride-std.active-agent'],
+    );
+    const agentValues: unknown[] = [];
+    const unsubAgent = workspaceLike.sdk.topics.subscribe(
+      'ride-std.active-agent',
+      (val) => {
+        agentValues.push(val);
+      },
+    );
+    await workspaceLike.sdk.topics.publish('ride-std.active-agent', 'agent-9');
+    await waitFor(() => {
+      expect(agentValues).toEqual(['agent-9']);
+    });
+    unsubAgent();
+    workspaceLike.handle.dispose();
   });
 
   it('binds host caller identity on sdk.ext.http & sdk.rpc.call and rejects spoofing or unauthorized targets', async () => {
@@ -436,6 +458,12 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
       {},
       undefined,
     );
+
+    // context:get bootstraps the guest without a context.read declaration
+    // (neither hostSdk nor mod declares it, like ride-std-chat/workspace).
+    await expect(guest.context.get()).resolves.toMatchObject({
+      moduleIdentity: { bundle: 'acme', module: 'notes' },
+    });
 
     // Unauthorized cross-module rpc and ext_http rejected
     await expect(

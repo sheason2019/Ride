@@ -363,6 +363,7 @@
           "module_rpc:ride-std/ride-std-client",
           "module_stream:ride-std/ride-std-client",
           "ext_http:ride-std/ride-std-dispatch-server",
+          "topic:read:ride-std.active-agent",
           "topic:write:ride-std.*",
           "ui.toast",
           "navigation"

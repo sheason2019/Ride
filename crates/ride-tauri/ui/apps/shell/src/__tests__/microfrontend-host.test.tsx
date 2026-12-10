@@ -394,6 +394,11 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
       isCapabilityAllowed(selfOnly, 'ext:http', { bundle: 'demo', module: 'notes' }, caller),
     ).toBe(true);
 
+    // context is already pushed to the guest in the init payload, so
+    // context:get needs no context.read declaration.
+    expect(isCapabilityAllowed(selfOnly, 'context:get', {}, caller)).toBe(true);
+    expect(isCapabilityAllowed(new Set(), 'context:get', {}, caller)).toBe(true);
+
     expect(isCapabilityAllowed(selfOnly, 'ext:http', { module: 'machines' }, caller)).toBe(false);
     expect(isCapabilityAllowed(selfOnly, 'ext:http', { module: 'other/notes' }, caller)).toBe(
       false,
