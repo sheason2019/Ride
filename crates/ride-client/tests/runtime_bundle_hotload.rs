@@ -3,9 +3,11 @@
 //! no restart — the runtime-create-bundle loop, minus the agent tool that
 //! drives it (Phase 2).
 
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 
-use ride_client::{Client, SyncReason};
+use ride_client::{BundleModulesUpdated, Client, SyncReason};
 use ride_kernel::DangerousPermission;
 use ride_kernel::RidePaths;
 use ride_kernel::bundle::pack_bundle_dir_to_oci_tar;
@@ -266,4 +268,232 @@ async fn external_install_reaches_online_client_via_hot_reload_event() {
     let _ = std::fs::remove_dir_all(&daemon_home);
     let _ = std::fs::remove_dir_all(&client_home);
     let _ = std::fs::remove_dir_all(&plain_dir);
+}
+
+fn publish_files_request(
+    name: &str,
+    module: &str,
+    entry: &str,
+    dangerous: &[&str],
+) -> ride_kernel::bundle::BundlePublishRequest {
+    let dangerous: Vec<serde_json::Value> =
+        dangerous.iter().map(|d| serde_json::json!(d)).collect();
+    let manifest = serde_json::json!({
+        "name": name,
+        "version": "0.1.0",
+        "protocol": "0.1.0",
+        "permissions": { "dangerous": dangerous },
+        "modules": [{
+            "name": module,
+            "version": "0.1.0",
+            "target": "kernel",
+            "phase": "extension",
+            "ui": {
+                "mode": "esm",
+                "entry": "ui/entry.js",
+                "assets": "ui",
+                "routes": [{ "path": "/hello", "title": "Hello", "placement": "sidebar" }],
+            },
+        }],
+    });
+    ride_kernel::bundle::BundlePublishRequest::files(
+        manifest.to_string(),
+        BTreeMap::from([(
+            "ui/entry.js".to_string(),
+            ride_kernel::bundle::BundlePublishFile {
+                text: Some(entry.to_string()),
+                base64: None,
+            },
+        )]),
+    )
+}
+
+/// Seed the daemon home with an installed essential `ride-std`, the one
+/// bundle identity the kernel's publish door trusts as caller.
+fn seed_essential_ride_std(daemon_home: &Path) {
+    let paths = RidePaths::new(daemon_home);
+    let dirs = ride_kernel::bundle::BundleDirs::new(&paths, "ride-std");
+    std::fs::create_dir_all(dirs.code()).expect("essential code dir");
+    let manifest = serde_json::json!({
+        "name": "ride-std",
+        "version": "0.1.0",
+        "protocol": "0.1.0",
+        "permissions": { "dangerous": ["host_fs", "host_exec", "host_env", "host_net"] },
+        "essential": true,
+        "modules": [{
+            "name": "ride-std-workspace",
+            "version": "0.1.0",
+            "target": "kernel",
+            "phase": "core",
+        }],
+    });
+    std::fs::write(dirs.code().join("bundle.json"), manifest.to_string())
+        .expect("essential manifest");
+    let mut state = ride_kernel::bundle::BundleState::new("ride-std", "0.1.0");
+    state.enabled = true;
+    state.approved = vec![
+        DangerousPermission::HostFs,
+        DangerousPermission::HostExec,
+        DangerousPermission::HostEnv,
+        DangerousPermission::HostNet,
+    ];
+    state.save(&dirs.state()).expect("essential state");
+}
+
+async fn wait_for_hot_reload(
+    updates: &mut tokio::sync::broadcast::Receiver<BundleModulesUpdated>,
+    bundle: &str,
+) -> BundleModulesUpdated {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let notice = updates.recv().await.expect("modules_updated stays open");
+            if notice.reason == SyncReason::HotReload
+                && notice.ui_modules.iter().any(|m| m.bundle == bundle)
+            {
+                return notice;
+            }
+        }
+    })
+    .await
+    .expect("online client receives a passive HotReload")
+}
+
+/// Phase 2 loop: the agent-publish door (here driven host-side in the
+/// daemon's own process, which is exactly the identity the guest tool's
+/// emit ends up stamped with) publishes into a live daemon; the online
+/// client picks a zero-danger bundle up passively, a dangerous bundle
+/// waits disabled for the user's approval, and approving it — through the
+/// ordinary peer door a shell uses — brings it live the same passive way.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_publish_reaches_online_client_and_waits_for_user_approval() {
+    if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
+        return;
+    }
+    let stamp = format!(
+        "{}-{}",
+        std::process::id(),
+        ride_kernel::bundle::sha256_hex(b"agent-publish-hotload")
+    );
+    let daemon_home = std::env::temp_dir().join(format!("ride-daemon-agentpub-{stamp}"));
+    let client_home = std::env::temp_dir().join(format!("ride-client-agentpub-{stamp}"));
+    let _ = std::fs::remove_dir_all(&daemon_home);
+    let _ = std::fs::remove_dir_all(&client_home);
+    std::fs::create_dir_all(&daemon_home).expect("daemon home");
+    std::fs::create_dir_all(&client_home).expect("client home");
+    seed_essential_ride_std(&daemon_home);
+    let daemon_paths = RidePaths::new(&daemon_home);
+    let client_paths = RidePaths::new(&client_home);
+
+    let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
+    let hosted = ride_kernel::host::serve_wasm_daemon(
+        None,
+        Some(&cfg),
+        std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+    )
+    .await
+    .expect("daemon starts");
+    std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
+    let url = format!("http://127.0.0.1:{}", hosted.port);
+
+    let client = Client::with_syncing_files(client_paths.clone(), url.clone());
+    client.sync_bundles().await.expect("initial sync");
+    let mut updates = client.modules_updated();
+    let mut bundles_watch = client.bundles_stream();
+
+    // Zero-danger `files` publish: live on the online client with no
+    // restart and no manual sync.
+    let bus = hosted.orchestrator.bus();
+    let report = bus
+        .publish_bundle_as(
+            "ride-std",
+            &publish_files_request(
+                "agent-ui",
+                "agent-ui-mod",
+                "export function mount() { return 'agent'; }",
+                &[],
+            ),
+        )
+        .await
+        .expect("agent publish of a zero-danger bundle");
+    assert!(report.enabled, "{report:?}");
+    assert!(report.pending.is_empty(), "{report:?}");
+    let notice = wait_for_hot_reload(&mut updates, "agent-ui").await;
+    let pushed = notice
+        .ui_modules
+        .iter()
+        .find(|m| m.bundle == "agent-ui")
+        .expect("hot reload carries the published bundle");
+    let cache_dir = pushed.cache_dir.clone().expect("ui unpacked to cache");
+    assert!(cache_dir.join(".ui-ready").is_file());
+    assert_eq!(
+        std::fs::read(cache_dir.join("entry.js")).unwrap(),
+        b"export function mount() { return 'agent'; }"
+    );
+
+    // Dangerous publish: installed disabled, announced as pending on the
+    // bundles stream, and absent from the client's UI inventory.
+    let report = bus
+        .publish_bundle_as(
+            "ride-std",
+            &publish_files_request(
+                "agent-risky",
+                "agent-risky-mod",
+                "export function mount() {}",
+                &["host_fs"],
+            ),
+        )
+        .await
+        .expect("agent publish of a dangerous bundle installs it pending");
+    assert!(!report.enabled, "{report:?}");
+    assert_eq!(report.pending, vec![DangerousPermission::HostFs]);
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            {
+                let current = bundles_watch.borrow();
+                if let Some(list) = &*current
+                    && let Some(view) = list.iter().find(|view| view.name == "agent-risky")
+                {
+                    assert!(!view.enabled, "{view:?}");
+                    assert_eq!(view.pending, vec![DangerousPermission::HostFs]);
+                    return;
+                }
+            }
+            bundles_watch
+                .changed()
+                .await
+                .expect("bundles watch stays open");
+        }
+    })
+    .await
+    .expect("bundles stream announces the pending bundle");
+    assert!(
+        !client
+            .current_ui_modules()
+            .iter()
+            .any(|m| m.bundle == "agent-risky"),
+        "a pending bundle never reaches the client UI inventory"
+    );
+
+    // The user approves through the ordinary shell door; the online client
+    // picks the bundle up passively, still with no manual sync.
+    let approver =
+        ride_kernel::http_client::for_home(Some(url), &client_paths).expect("approver builds");
+    let report = approver
+        .bundles_set_enabled("agent-risky", true, &["host_fs".to_string()])
+        .await
+        .expect("user approval enables the bundle");
+    assert!(report.enabled, "{report:?}");
+    let notice = wait_for_hot_reload(&mut updates, "agent-risky").await;
+    assert!(
+        notice
+            .ui_modules
+            .iter()
+            .any(|m| m.bundle == "agent-risky" && m.cache_dir.is_some()),
+        "approved bundle syncs to the online client"
+    );
+
+    drop(client);
+    drop(hosted);
+    let _ = std::fs::remove_dir_all(&daemon_home);
+    let _ = std::fs::remove_dir_all(&client_home);
 }

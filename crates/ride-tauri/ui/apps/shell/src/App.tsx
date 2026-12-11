@@ -96,9 +96,12 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
   const [activeSlotDrawer, setActiveSlotDrawer] = useState<ActiveSlotDrawer | null>(null);
-  const [requestedSettingsTab, setRequestedSettingsTab] = useState<SettingsTabId | undefined>(
-    undefined,
-  );
+  // `seq` increments on every request so re-asking for the tab already
+  // showing (bundles -> general -> bundles via a toast) still retriggers
+  // the settings screen; a bare tab id would compare equal and not fire.
+  const [requestedSettingsTab, setRequestedSettingsTab] = useState<
+    { tab: SettingsTabId; seq: number } | undefined
+  >(undefined);
   const [moduleRouteParams, setModuleRouteParams] = useState<
     Record<string, { path: string; params: Record<string, unknown> }>
   >({});
@@ -119,11 +122,54 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
   const openSettingsTab = useCallback(
     (tab: SettingsTabId) => {
-      setRequestedSettingsTab(tab);
+      setRequestedSettingsTab((prev) => ({ tab, seq: (prev?.seq ?? 0) + 1 }));
       shell.setActiveNav('settings');
     },
     [shell],
   );
+
+  const pendingBundleCount = useMemo(
+    () => shell.bundles.filter((b) => !b.enabled && b.pending.length > 0).length,
+    [shell.bundles],
+  );
+
+  // A bundle an agent published with dangerous permissions lands pending:
+  // toast once when it first appears (or its pending set changes), with a
+  // button straight to the approval list. The first loaded listing is the
+  // baseline — bundles pending since before this shell loaded must not
+  // announce themselves as news, while a listing that loads empty still
+  // baselines (so the first runtime publish on an empty daemon toasts).
+  // A daemon switch re-baselines on its first loaded listing.
+  const seenPendingBundlesRef = useRef<Map<string, string> | null>(null);
+  const seenPendingDaemonRef = useRef(shell.url);
+  useEffect(() => {
+    if (seenPendingDaemonRef.current !== shell.url) {
+      seenPendingDaemonRef.current = shell.url;
+      seenPendingBundlesRef.current = null;
+    }
+    if (!shell.bundlesLoaded) return;
+    const pending = shell.bundles.filter((b) => !b.enabled && b.pending.length > 0);
+    const signature = (b: (typeof pending)[number]) => `${b.version}:${b.pending.join(',')}`;
+    let seen = seenPendingBundlesRef.current;
+    if (seen === null) {
+      seen = new Map(pending.map((b) => [b.name, signature(b)]));
+      seenPendingBundlesRef.current = seen;
+      return;
+    }
+    for (const bundle of pending) {
+      const sig = signature(bundle);
+      if (seen.get(bundle.name) !== sig) {
+        seen.set(bundle.name, sig);
+        showToast(t('bundlePendingApprovalNotice', { name: bundle.name }), 'warning', {
+          label: t('bundleReviewAction'),
+          onClick: () => openSettingsTab('bundles'),
+        });
+      }
+    }
+    for (const name of [...seen.keys()]) {
+      if (!pending.some((b) => b.name === name)) seen.delete(name);
+    }
+  }, [shell.bundles, shell.bundlesLoaded, shell.url, showToast, t, openSettingsTab]);
 
   const handleGlobalShortcut = useCallback(
     (e: Pick<SandboxShortcutEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey'>): boolean => {
@@ -671,6 +717,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 connectionReady={shell.connectionReady}
                 onOpenDaemonPage={shell.openDaemonPage}
                 uiModules={shell.uiModules}
+                pendingBundleCount={pendingBundleCount}
                 onOpenCommandPalette={() => setCommandPaletteOpen(true)}
               >
                 <div

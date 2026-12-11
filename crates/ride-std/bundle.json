@@ -83,8 +83,7 @@
         "ride-std::persist::server",
         "ride-std::agent::cmd",
         "ride-std::agent::event",
-        "ride-std::ext::tool-catalog",
-        "ride-std::ext::tool-execute",
+        "kernel::bundle_publish",
         "ride-std::ext::prompt-ingest",
         "ride-std::ext::instruction",
         "ride-std::ext::compaction-facts",
@@ -109,7 +108,9 @@
         "ride-std::agent::api",
         "ride-std::agent::resolve-media",
         "ride-std::agent::externalize-media",
-        "ride-std::agent::event"
+        "ride-std::agent::event",
+        "ride-std::ext::tool-catalog",
+        "ride-std::ext::tool-execute"
       ],
       "ui": {
         "trust": "sandboxed",

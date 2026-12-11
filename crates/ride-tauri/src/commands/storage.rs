@@ -90,7 +90,6 @@ mod tests {
                 slots: Vec::new(),
                 shared_context_topics: Vec::new(),
                 capabilities: vec!["agent.read".to_string()],
-                dev_url: None,
             },
             ui_sha256: None,
             cache_dir: None,

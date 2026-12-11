@@ -12,6 +12,7 @@ mod agent_live;
 mod agent_rpc;
 mod agents;
 mod bundle;
+mod bundle_publish;
 mod config;
 mod error;
 mod ext_host;
@@ -43,6 +44,11 @@ impl exports::ride::kernel::ride_network_guest::Guest for WorkspaceComponent {
         channel: String,
         ctx: &crate::ride::kernel::ride_network_host::Context,
     ) -> Result<(), String> {
+        match channel.as_str() {
+            "ride-std::ext::tool-catalog" => return bundle_publish::catalog(ctx).await,
+            "ride-std::ext::tool-execute" => return bundle_publish::execute(ctx).await,
+            _ => {}
+        }
         if network::is_slice(&channel) {
             return network::dispatch(&channel, ctx).await;
         }

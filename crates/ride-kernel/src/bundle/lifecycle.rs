@@ -432,6 +432,7 @@ impl ModuleLoader {
                 source,
                 expected_name: Some(name),
                 preserve_last_good: false,
+                inherit_approvals: true,
             },
         )
         .await

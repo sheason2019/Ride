@@ -34,6 +34,12 @@ export function BundlesTab({
     onRefreshBundles,
   });
 
+  // A bundle waiting on approval is the one thing this tab exists to act
+  // on, so it sorts ahead of everything already running — stable within
+  // each group, so the order below approval is the daemon's own.
+  const rank = (b: BundleView) => (!b.enabled && b.pending.length > 0 ? 0 : 1);
+  const orderedBundles = [...bundles].sort((a, b) => rank(a) - rank(b));
+
   return (
     <div data-testid="settings-bundles-tab" className="flex min-w-0 flex-col gap-4">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -64,7 +70,7 @@ export function BundlesTab({
           {t('bundlesEmpty')}
         </Card>
       ) : (
-        bundles.map((bundle) => {
+        orderedBundles.map((bundle) => {
           const uiModSet = mgr.uiModuleNamesByBundle.get(bundle.name) ?? new Set<string>();
           const headlessModules = bundle.modules.filter((m) => !uiModSet.has(m));
           const isBusy = mgr.busyName === bundle.name;

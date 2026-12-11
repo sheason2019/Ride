@@ -11,6 +11,9 @@ export interface MorphNavItem {
   id: NavDestination;
   label: string;
   icon: ReactNode;
+  /** Small count shown at the item's trailing edge; also lights the
+   *  closed FAB's dot so a pending count is visible before opening. */
+  badge?: number;
 }
 
 export interface MorphNavDrawerProps {
@@ -271,6 +274,13 @@ export function MorphNavDrawer({
           <span aria-hidden="true" className="inline-flex items-center justify-center">
             <Menu size={20} strokeWidth={1.75} />
           </span>
+          {navItems.some((item) => (item.badge ?? 0) > 0) && (
+            <span
+              aria-hidden="true"
+              data-testid="top-fab-pending-dot"
+              className="absolute top-1.5 right-1.5 size-2.5 rounded-full bg-amber-500 ring-2 ring-background"
+            />
+          )}
         </m.button>
 
         <m.div
@@ -351,6 +361,14 @@ export function MorphNavDrawer({
                 >
                   <span className="inline-flex shrink-0">{item.icon}</span>
                   <span className="truncate">{item.label}</span>
+                  {(item.badge ?? 0) > 0 && (
+                    <span
+                      data-testid={`nav-badge-${item.id}`}
+                      className="ml-auto inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-amber-500 px-1.5 text-[11px] font-semibold text-white tabular-nums"
+                    >
+                      {item.badge}
+                    </span>
+                  )}
                 </button>
               );
             })}

@@ -53,8 +53,7 @@ fn ui_manifest_validation_enforces_paths_modes_and_routes() {
                     "title": "Persona",
                     "placement": "agent_action",
                     "icon": "person"
-                }],
-                "devUrl": "http://localhost:5174/entry.js"
+                }]
             }
         }]
     })
@@ -62,10 +61,6 @@ fn ui_manifest_validation_enforces_paths_modes_and_routes() {
     let parsed = BundleManifest::parse(&valid_esm).expect("valid esm ui manifest");
     let ui = parsed.modules[0].ui.as_ref().unwrap();
     assert_eq!(ui.entry_rel_to_assets(), "entry.js");
-    assert_eq!(
-        ui.dev_url.as_deref(),
-        Some("http://localhost:5174/entry.js")
-    );
 
     for bad in [
         // entry outside assets

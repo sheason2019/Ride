@@ -39,6 +39,10 @@ export interface HostShellState {
   remoteUrl: string;
   daemons: DaemonEntry[];
   bundles: BundleView[];
+  /** Whether `bundles` holds a real listing yet (vs the initial empty
+   *  state): the first loaded listing is what "already pending at load"
+   *  means, even when that listing is legitimately empty. */
+  bundlesLoaded: boolean;
   bundleCatalog: BundleCatalogConfig;
   uiModules: SyncedUiModule[];
   sidebarRoutes: ResolvedModuleRoute[];
@@ -86,6 +90,7 @@ export function useHostShell(customBridge?: HostBridge) {
   const [remoteUrl, setRemoteUrl] = useState('');
   const [daemons, setDaemons] = useState<DaemonEntry[]>([]);
   const [bundles, setBundles] = useState<BundleView[]>([]);
+  const [bundlesLoaded, setBundlesLoaded] = useState(false);
   const [bundleCatalog, setBundleCatalog] = useState<BundleCatalogConfig>({
     aliases: {},
     catalog: [],
@@ -162,7 +167,14 @@ export function useHostShell(customBridge?: HostBridge) {
   const handleEvent = useCallback((frame: HostEventFrame) => {
     switch (frame.type) {
       case 'bundles':
-        setBundles(frame.data ?? []);
+        // The watch's initial `None` arrives as a `data: null` frame
+        // before any real listing exists; only an actual listing may
+        // mark bundles loaded (and thereby establish the pending-toast
+        // baseline).
+        if (frame.data !== null && frame.data !== undefined) {
+          setBundles(frame.data);
+          setBundlesLoaded(true);
+        }
         break;
       case 'ui_modules':
         uiModulesRevisionRef.current += 1;
@@ -211,7 +223,10 @@ export function useHostShell(customBridge?: HostBridge) {
       bridge.uiModulesList?.().catch(() => null) ?? Promise.resolve(null),
       bridge.bundleCatalog?.().catch(() => null) ?? Promise.resolve(null),
     ]);
-    if (list) setBundles(list);
+    if (list) {
+      setBundles(list);
+      setBundlesLoaded(true);
+    }
     if (cat) setBundleCatalog(cat);
     if (uiMods && uiModulesRevisionRef.current === revBefore) {
       setUiModules(uiMods);
@@ -274,6 +289,7 @@ export function useHostShell(customBridge?: HostBridge) {
       setConnectionReady(false);
       setDaemonPageOpen(true);
       setBundles([]);
+      setBundlesLoaded(false);
       setUiModules([]);
     } finally {
       setBooting(false);
@@ -356,6 +372,7 @@ export function useHostShell(customBridge?: HostBridge) {
         setError(null);
         uiModulesRevisionRef.current += 1;
         setBundles([]);
+        setBundlesLoaded(false);
         setUiModules([]);
         setHasEnteredWorkspace(false);
         rememberedRouteRef.current = null;
@@ -391,6 +408,7 @@ export function useHostShell(customBridge?: HostBridge) {
     remoteUrl,
     daemons,
     bundles,
+    bundlesLoaded,
     bundleCatalog,
     uiModules,
     sidebarRoutes,

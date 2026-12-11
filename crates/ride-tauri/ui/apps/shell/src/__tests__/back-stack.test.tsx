@@ -94,7 +94,6 @@ function makeSidebarMod(module: string, isDefault = false): SyncedUiModule {
           is_default: isDefault,
         },
       ],
-      dev_url: null,
     },
     ui_sha256: `sha-${module}`,
     cache_dir: null,

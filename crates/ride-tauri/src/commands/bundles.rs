@@ -22,19 +22,6 @@ pub fn bundle_catalog(state: State<'_, HostState>) -> BundleCatalogConfig {
 }
 
 #[tauri::command]
-pub fn seed_bundled_assets(asset_dir: String) -> Result<(), Failure> {
-    let paths = ride_kernel::RidePaths::default();
-    ride_kernel::bundle::seed_bundle_from_dir(&paths, std::path::Path::new(&asset_dir)).map_err(
-        |message| Failure {
-            code: "bundle_seed".into(),
-            message,
-            status: None,
-            detail: None,
-        },
-    )
-}
-
-#[tauri::command]
 pub async fn sync_bundles(
     state: State<'_, HostState>,
     on_progress: Channel<BundleSyncState>,
@@ -222,7 +209,7 @@ pub async fn bundle_version(state: State<'_, HostState>) -> Result<Value, Failur
 }
 
 pub(crate) fn collect_ui_modules(client: &Client) -> Vec<SyncedUiModule> {
-    sanitize_ui_modules(client.current_ui_modules())
+    client.current_ui_modules()
 }
 
 #[tauri::command]
@@ -231,15 +218,6 @@ pub async fn ui_modules_list(state: State<'_, HostState>) -> Result<Vec<SyncedUi
         return Ok(Vec::new());
     };
     Ok(collect_ui_modules(&client))
-}
-
-pub(crate) fn sanitize_ui_modules(mut modules: Vec<SyncedUiModule>) -> Vec<SyncedUiModule> {
-    if !cfg!(debug_assertions) {
-        for item in &mut modules {
-            item.ui.dev_url = None;
-        }
-    }
-    modules
 }
 
 #[cfg(test)]

@@ -204,8 +204,7 @@ export class SandboxPoolManager {
         found.version === slot.mod.version &&
         found.ui_sha256 === slot.mod.ui_sha256 &&
         found.ui.entry === slot.mod.ui.entry &&
-        found.ui.mode === slot.mod.ui.mode &&
-        found.ui.dev_url === slot.mod.ui.dev_url;
+        found.ui.mode === slot.mod.ui.mode;
       if (!codeUnchanged) {
         return false;
       }

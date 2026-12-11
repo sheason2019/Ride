@@ -138,7 +138,6 @@ export function resolveL2ModuleEntry(
   entryRelPath?: string;
   entryUrl?: string;
 } {
-  const isDev = Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV);
   const rel = entryRelToAssets(mod.ui.assets, mod.ui.entry);
   const versionTag = mod.ui_sha256?.trim() || undefined;
   if (mod.ui.mode === 'esm') {
@@ -150,18 +149,12 @@ export function resolveL2ModuleEntry(
       versionTag,
       pageOrigin,
     );
-    const entryUrl =
-      isDev && mod.ui.dev_url
-        ? mod.ui.dev_url
-        : modAssetUrl(mod.bundle, mod.module, rel, platform, versionTag, pageOrigin);
+    const entryUrl = modAssetUrl(mod.bundle, mod.module, rel, platform, versionTag, pageOrigin);
     return {
       iframeSrc,
       entryRelPath: rel,
       entryUrl,
     };
-  }
-  if (isDev && mod.ui.dev_url) {
-    return { iframeSrc: mod.ui.dev_url };
   }
   return {
     iframeSrc: modAssetUrl(mod.bundle, mod.module, rel, platform, versionTag, pageOrigin),
@@ -229,7 +222,6 @@ export const hostApi = {
   daemonIsLoopback: (url: string) => invoke<boolean>('daemon_is_loopback', { url }),
   daemonToken: (url: string) => invoke<string | null>('daemon_token', { url }),
 
-  seedBundledAssets: (assetDir: string) => invoke<void>('seed_bundled_assets', { assetDir }),
   syncBundles: async (onProgress: (state: BundleSyncState) => void) => {
     const channel = new Channel<BundleSyncState>();
     channel.onmessage = onProgress;

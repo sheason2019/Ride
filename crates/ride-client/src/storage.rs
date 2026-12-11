@@ -208,7 +208,6 @@ mod tests {
                 slots: Vec::new(),
                 shared_context_topics: Vec::new(),
                 capabilities: capabilities.into_iter().map(str::to_string).collect(),
-                dev_url: None,
             },
             ui_sha256: None,
             cache_dir: None,

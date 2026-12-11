@@ -35,6 +35,10 @@ pub(super) struct CommitOptions<'a> {
     pub(super) source: BundleSource,
     pub(super) expected_name: Option<&'a str>,
     pub(super) preserve_last_good: bool,
+    /// Whether permissions approved for the previous version carry over.
+    /// Agent-driven publishes pass `false`: new code under an old approval
+    /// must be re-approved by the user, never silently inherit it.
+    pub(super) inherit_approvals: bool,
 }
 
 /// What an install, an enable, or a removal reports back. Serialized as JSON
@@ -186,6 +190,28 @@ impl ModuleLoader {
         archive: &[u8],
         approve: &[DangerousPermission],
     ) -> Result<BundleReport, String> {
+        self.install_archive(bus, archive, approve, true).await
+    }
+
+    /// Install an archive with no approvals and no inheritance from the
+    /// previous version: the agent-publish door. New code that declares
+    /// dangerous permissions lands disabled and pending, however the same
+    /// name was approved before; a zero-danger bundle still goes live.
+    pub async fn install_unapproved(
+        &self,
+        bus: &crate::wasm::Bus,
+        archive: &[u8],
+    ) -> Result<BundleReport, String> {
+        self.install_archive(bus, archive, &[], false).await
+    }
+
+    async fn install_archive(
+        &self,
+        bus: &crate::wasm::Bus,
+        archive: &[u8],
+        approve: &[DangerousPermission],
+        inherit_approvals: bool,
+    ) -> Result<BundleReport, String> {
         let pkg = super::layout::load_oci_tar_bytes(archive)?;
         let _serialized = self.lock.lock().await;
         let staging =
@@ -199,9 +225,38 @@ impl ModuleLoader {
                 source: BundleSource::Binary,
                 expected_name: None,
                 preserve_last_good: true,
+                inherit_approvals,
             },
         )
         .await
+    }
+
+    /// Whether `name` belongs to the platform: an installed (or overridden)
+    /// bundle whose manifest declares `essential: true`. This is the gate
+    /// the agent-publish door checks on both sides — only an essential
+    /// bundle may publish, and none may be overwritten through it.
+    pub fn is_essential_bundle(&self, name: &str) -> bool {
+        if name.is_empty() {
+            return false;
+        }
+        let overrides = self
+            .override_dirs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((_, dir)) = overrides.iter().find(|(held, _)| held == name) {
+            let raw = std::fs::read_to_string(dir.join(archive::MANIFEST));
+            return raw
+                .ok()
+                .and_then(|raw| BundleManifest::parse(&raw).ok())
+                .is_some_and(|manifest| manifest.essential);
+        }
+        drop(overrides);
+        let dirs = BundleDirs::new(&self.context.paths, name);
+        if BundleState::load(&dirs.state()).ok().flatten().is_none() {
+            return false;
+        }
+        self.installed_manifest(&dirs)
+            .is_ok_and(|manifest| manifest.essential)
     }
 
     /// Inspect a remote OCI bundle manifest & config without pulling layers.
@@ -248,6 +303,7 @@ impl ModuleLoader {
                 source,
                 expected_name: None,
                 preserve_last_good: true,
+                inherit_approvals: true,
             },
         )
         .await
@@ -325,6 +381,7 @@ impl ModuleLoader {
                                 source,
                                 expected_name: Some(name),
                                 preserve_last_good: true,
+                                inherit_approvals: true,
                             },
                         )
                         .await;
@@ -386,6 +443,7 @@ impl ModuleLoader {
                 source,
                 expected_name: None,
                 preserve_last_good: true,
+                inherit_approvals: true,
             },
         )
         .await
@@ -403,6 +461,7 @@ impl ModuleLoader {
             mut source,
             expected_name,
             preserve_last_good,
+            inherit_approvals,
         } = opts;
         valid_bundle_name(&manifest.name)?;
         if let Some(expected) = expected_name
@@ -440,10 +499,35 @@ impl ModuleLoader {
             .as_ref()
             .map(|state| state.module_orders.clone())
             .unwrap_or_default();
-        let approved = approved_for(manifest, existing.as_ref(), approve);
+        let approved = approved_for(manifest, existing.as_ref(), approve, inherit_approvals);
         let pending = pending_permissions(&manifest.permissions, &approved);
         if !pending.is_empty() {
-            self.commit(manifest, &dirs, existing.as_ref(), approve, source)?;
+            // Disabled on disk must mean disabled at runtime: a previously
+            // enabled version's modules come off the table before the new
+            // code lands, or they would keep serving under the old approval.
+            // Only the old installed manifest may name unmount targets —
+            // the incoming manifest is untrusted, and borrowing its module
+            // names here would let a new bundle unmount other bundles'
+            // running modules by declaring colliding names.
+            if existing.as_ref().is_some_and(|state| state.enabled)
+                && let Ok(old) = self.installed_manifest(&dirs)
+            {
+                let mut candidates: Vec<String> = old
+                    .modules
+                    .iter()
+                    .filter(|module| module.target == self.context.target)
+                    .map(|module| module.name.clone())
+                    .collect();
+                candidates.sort();
+                candidates.dedup();
+                let mounted = bus.mounted_modules();
+                for name in candidates {
+                    if mounted.contains(&name) {
+                        bus.unmount(&name).await?;
+                    }
+                }
+            }
+            self.commit(manifest, &dirs, existing.as_ref(), &approved, source)?;
             self.bump_generation();
             return Ok(self.report(manifest, false, pending, Vec::new()));
         }
@@ -461,7 +545,7 @@ impl ModuleLoader {
                 return Err(err);
             }
         };
-        let state = self.commit(manifest, &dirs, existing.as_ref(), approve, source)?;
+        let state = self.commit(manifest, &dirs, existing.as_ref(), &approved, source)?;
         let mut warnings = Vec::new();
         match self.mount_probed_from(bus, probe, &previous_orders).await {
             Ok((orders, repositioned)) => {
@@ -511,7 +595,7 @@ impl ModuleLoader {
         manifest: &BundleManifest,
         dirs: &BundleDirs,
         existing: Option<&BundleState>,
-        approve: &[DangerousPermission],
+        approved: &[DangerousPermission],
         source: BundleSource,
     ) -> Result<BundleState, String> {
         let staging = BundleDirs::staging_root(&self.context.paths).join(&manifest.name);
@@ -534,7 +618,7 @@ impl ModuleLoader {
                 .map_err(|err| format!("{}: {err}", dirs.code().display()))?;
         }
         let mut state = BundleState::new(&manifest.name, &manifest.version);
-        state.approved = approved_for(manifest, existing, approve);
+        state.approved = approved.to_vec();
         state.source = source;
         state.installed_at = existing
             .map(|state| state.installed_at.clone())
@@ -598,14 +682,22 @@ impl ModuleLoader {
 /// An upgrade keeps what was approved before and asks only about what is new:
 /// re-approving the same permission every time trains the user to press yes.
 /// A permission the new manifest dropped is forgotten rather than carried.
+/// With `inherit` false (agent publish) the slate starts empty: only the
+/// permissions approved in this call count, so an empty approval re-asks
+/// for every dangerous permission the new code declares.
 fn approved_for(
     manifest: &BundleManifest,
     existing: Option<&BundleState>,
     approve: &[DangerousPermission],
+    inherit: bool,
 ) -> Vec<DangerousPermission> {
-    let mut approved = existing
-        .map(|state| state.approved.clone())
-        .unwrap_or_default();
+    let mut approved = if inherit {
+        existing
+            .map(|state| state.approved.clone())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     for permission in &manifest.permissions.dangerous {
         if approve.contains(permission) && !approved.contains(permission) {
             approved.push(*permission);
@@ -650,6 +742,26 @@ mod tests {
         );
         state.approved = declared.dangerous.clone();
         assert!(pending_permissions(&declared, &state.approved).is_empty());
+    }
+
+    #[test]
+    fn unapproved_publish_does_not_inherit_a_previous_approval() {
+        let mut manifest = BundleManifest::new("hello-bundle", "0.2.0");
+        manifest.permissions = BundlePermissions {
+            dangerous: vec![DangerousPermission::HostFs],
+        };
+        let mut state = BundleState::new("hello-bundle", "0.1.0");
+        state.approved = vec![DangerousPermission::HostFs];
+        assert_eq!(
+            approved_for(&manifest, Some(&state), &[], true),
+            vec![DangerousPermission::HostFs],
+            "a named upgrade keeps the approval it already has"
+        );
+        assert!(
+            approved_for(&manifest, Some(&state), &[], false).is_empty(),
+            "an agent publish must re-ask: inheriting would run new code \
+             under an approval granted to old code"
+        );
     }
 
     #[test]

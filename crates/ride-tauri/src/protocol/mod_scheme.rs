@@ -481,7 +481,6 @@ let mountedCleanup = null;
 
 function isAllowedEntryUrl(url, bundle, moduleName) {
   if (typeof url !== 'string' || !url) return false;
-  if (url.startsWith('http://localhost:')) return true;
   const b = encodeURIComponent(bundle);
   const m = encodeURIComponent(moduleName);
   return (
@@ -677,6 +676,7 @@ fn resolve_module_ui_root(
     None
 }
 
+#[cfg(test)]
 pub fn handle_mod_request(paths: &RidePaths, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     handle_mod_request_with_modules(paths, &[], request)
 }
@@ -843,7 +843,6 @@ mod tests {
             slots: Vec::new(),
             shared_context_topics: Vec::new(),
             capabilities: Vec::new(),
-            dev_url: None,
         }
     }
 

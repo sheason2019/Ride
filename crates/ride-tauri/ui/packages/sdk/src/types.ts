@@ -190,7 +190,6 @@ export interface ModuleUiManifest {
   slots?: ModuleUiSlot[];
   shared_context_topics?: string[];
   capabilities: string[];
-  dev_url?: string | null;
 }
 
 export interface SyncedUiModule {

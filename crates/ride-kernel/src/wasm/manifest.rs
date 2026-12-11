@@ -143,8 +143,6 @@ pub struct ModuleUiManifest {
     pub shared_context_topics: Vec<String>,
     #[serde(default)]
     pub capabilities: Vec<String>,
-    #[serde(default, alias = "devUrl")]
-    pub dev_url: Option<String>,
 }
 
 /// Presentation mode for a module's TUI route or command.

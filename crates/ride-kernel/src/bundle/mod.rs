@@ -44,16 +44,20 @@ pub mod oci_auth;
 mod oci_contract;
 pub mod oci_verify;
 mod pack;
+mod publish;
 mod state;
 
 pub use archive::{MAX_BUNDLE_ARTIFACT_BYTES, safe_relative};
 pub use catalog::{BundleCatalogConfig, BundleCatalogEntry, load_catalog, resolve_bundle_alias};
-pub use channel::{BUNDLES_CHANNEL, BundleChangeNotice, ClientBundleModule, KernelBundleModule};
+pub use channel::{
+    BUNDLE_PUBLISH_CHANNEL, BUNDLES_CHANNEL, BundleChangeNotice, BundlePublishFile,
+    BundlePublishReply, BundlePublishRequest, ClientBundleModule, KernelBundleModule,
+};
 pub use install::{BundleReport, ModuleLoader};
 pub use layout::{is_oci_layout_path, is_oci_tar_path};
 pub use lifecycle::GcReport;
 pub use oci::{RemoteBundlePreview, is_oci_spec};
-pub use oci_contract::unpack_ui_tar_gz;
+pub use oci_contract::{MAX_UI_ARCHIVE_ENTRIES, unpack_ui_tar_gz};
 pub use pack::pack_bundle_dir_to_oci_tar;
 pub use state::{BundleSource, BundleState};
 

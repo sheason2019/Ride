@@ -98,11 +98,7 @@ function makeMockSdk(overrides: Partial<RideModuleSdk> = {}): RideModuleSdk {
   };
 }
 
-function makeSandboxMod(
-  module: string,
-  capabilities: string[],
-  devUrl: string | null = null,
-): SyncedUiModule {
+function makeSandboxMod(module: string, capabilities: string[]): SyncedUiModule {
   return {
     bundle: 'third-party',
     module,
@@ -114,7 +110,6 @@ function makeSandboxMod(
       entry: 'ui/index.html',
       capabilities,
       routes: [{ path: `/${module}`, title: module, placement: 'sidebar', icon: null }],
-      dev_url: devUrl,
     },
     ui_sha256: `sha-${module}`,
     cache_dir: null,
@@ -305,7 +300,6 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
         entry: 'ui/persona/entry.js',
         capabilities: ['context.read', 'ext_http:self', 'ui.toast'],
         routes: [{ path: '/persona', title: 'Persona', placement: 'agent_action', icon: 'user' }],
-        dev_url: null,
       },
       ui_sha256: 'abc',
       cache_dir: null,

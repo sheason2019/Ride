@@ -31,44 +31,41 @@ pub fn spawn_host_event_stream(
     mut stopped: watch::Receiver<bool>,
 ) -> Vec<tauri::async_runtime::JoinHandle<()>> {
     let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<Value>();
-    let mut handles = Vec::new();
-
-    handles.push(spawn_watch_forwarder(
-        client.bundles_stream(),
-        "bundles",
-        frame_tx.clone(),
-        stopped.clone(),
-        bundle_views_json,
-    ));
-    handles.push(spawn_watch_forwarder(
-        client.sync_state(),
-        "bundle_sync",
-        frame_tx.clone(),
-        stopped.clone(),
-        |state| serde_json::to_value(state).unwrap_or(Value::Null),
-    ));
-    handles.push(spawn_watch_forwarder(
-        client.ui_modules(),
-        "ui_modules",
-        frame_tx.clone(),
-        stopped.clone(),
-        |modules| {
-            let sanitized = crate::commands::bundles::sanitize_ui_modules(modules.clone());
-            serde_json::to_value(sanitized).unwrap_or(Value::Null)
-        },
-    ));
-    handles.push(spawn_watch_forwarder(
-        client.connection_state(),
-        "connection_state",
-        frame_tx.clone(),
-        stopped.clone(),
-        |state| serde_json::to_value(state).unwrap_or(Value::Null),
-    ));
-    handles.push(spawn_modules_updated_forwarder(
-        client.modules_updated(),
-        frame_tx.clone(),
-        stopped.clone(),
-    ));
+    let mut handles = vec![
+        spawn_watch_forwarder(
+            client.bundles_stream(),
+            "bundles",
+            frame_tx.clone(),
+            stopped.clone(),
+            bundle_views_json,
+        ),
+        spawn_watch_forwarder(
+            client.sync_state(),
+            "bundle_sync",
+            frame_tx.clone(),
+            stopped.clone(),
+            |state| serde_json::to_value(state).unwrap_or(Value::Null),
+        ),
+        spawn_watch_forwarder(
+            client.ui_modules(),
+            "ui_modules",
+            frame_tx.clone(),
+            stopped.clone(),
+            |modules| serde_json::to_value(modules).unwrap_or(Value::Null),
+        ),
+        spawn_watch_forwarder(
+            client.connection_state(),
+            "connection_state",
+            frame_tx.clone(),
+            stopped.clone(),
+            |state| serde_json::to_value(state).unwrap_or(Value::Null),
+        ),
+        spawn_modules_updated_forwarder(
+            client.modules_updated(),
+            frame_tx.clone(),
+            stopped.clone(),
+        ),
+    ];
 
     drop(frame_tx);
     let writer = tauri::async_runtime::spawn(async move {
@@ -146,7 +143,7 @@ fn spawn_modules_updated_forwarder(
                 msg = rx.recv() => {
                     match msg {
                         Ok(update) => {
-                            let ui_modules = crate::commands::bundles::sanitize_ui_modules(update.ui_modules);
+                            let ui_modules = update.ui_modules;
                             let frame = json!({
                                 "type": "bundle_modules_updated",
                                 "data": {

@@ -12,7 +12,7 @@
 //! answerable — the daemon sends it back to the peer that asked; `Changed` is
 //! fanned out to every live link.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,14 +25,103 @@ use tokio::sync::{broadcast, oneshot, watch};
 use crate::bundle::{BundleReport, BundleView, MAX_BUNDLE_ARTIFACT_BYTES, parse_permission};
 use crate::hub::ConnectionHub;
 use crate::wasm::{
-    Bus, BusModule, CHAIN_PEER, CHAIN_REQUEST, DangerousPermission, KernelError,
-    LINK_ERROR_CHANNEL, LINK_GONE_CHANNEL, LINK_UP_CHANNEL, ListenerInvocation, ModuleManifest,
-    ModulePhase, ModuleTarget,
+    Bus, BusModule, CHAIN_CALLER_BUNDLE, CHAIN_PEER, CHAIN_REQUEST, DangerousPermission,
+    KernelError, LINK_ERROR_CHANNEL, LINK_GONE_CHANNEL, LINK_UP_CHANNEL, ListenerInvocation,
+    ModuleManifest, ModulePhase, ModuleTarget,
 };
 
 /// The channel both ends listen on. One name, one protocol: no HTTP endpoint
 /// carries a bundle operation any more.
 pub const BUNDLES_CHANNEL: &str = "kernel::bundles";
+
+/// The agent-publish channel: a guest may ask the kernel to package and
+/// install a bundle with **no approvals granted and none inherited**.
+/// It is deliberately separate from [`BUNDLES_CHANNEL`], which stays behind
+/// the socket peer boundary: this door can land code on disk, but it can
+/// never approve a dangerous permission — only a user in a shell can.
+pub const BUNDLE_PUBLISH_CHANNEL: &str = "kernel::bundle_publish";
+
+/// One file of a `files` publish: exactly one of UTF-8 `text` or `base64`
+/// bytes. There is no approve-shaped field anywhere in this shape, and
+/// unknown fields are refused at parse time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundlePublishFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base64: Option<String>,
+}
+
+impl BundlePublishFile {
+    pub(super) fn bytes(&self) -> Result<Vec<u8>, String> {
+        match (&self.text, &self.base64) {
+            (Some(text), None) => Ok(text.as_bytes().to_vec()),
+            (None, Some(encoded)) => {
+                // Refuse an oversized payload by its encoded length before
+                // allocating the decoded form (the `decode_archive` rule).
+                let most = (MAX_BUNDLE_ARTIFACT_BYTES / 3 + 1) * 4;
+                if encoded.len() > most {
+                    return Err(format!(
+                        "a published file is over the {MAX_BUNDLE_ARTIFACT_BYTES} byte bundle limit"
+                    ));
+                }
+                base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .map_err(|err| format!("a published file is not base64: {err}"))
+            }
+            (Some(_), Some(_)) => {
+                Err("a published file takes either `text` or `base64`, not both".into())
+            }
+            (None, None) => Err("a published file takes either `text` or `base64`".into()),
+        }
+    }
+}
+
+/// What an agent-side `bundle_publish` tool may hand the kernel: either a
+/// plain bundle directory already on the daemon host (`path`), or an
+/// in-memory file set (`bundle_json` plus `files`) the kernel packs from a
+/// controlled staging directory. Both forms are packed and verified by the
+/// same production packer before anything is installed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundlePublishRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_json: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<BTreeMap<String, BundlePublishFile>>,
+}
+
+impl BundlePublishRequest {
+    pub fn dir(path: impl Into<String>) -> Self {
+        Self {
+            path: Some(path.into()),
+            bundle_json: None,
+            files: None,
+        }
+    }
+
+    pub fn files(
+        bundle_json: impl Into<String>,
+        files: BTreeMap<String, BundlePublishFile>,
+    ) -> Self {
+        Self {
+            path: None,
+            bundle_json: Some(bundle_json.into()),
+            files: Some(files),
+        }
+    }
+}
+
+/// The publish answer: the install report, nothing more. `pending` in it is
+/// the list a shell must approve before the bundle may run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct BundlePublishReply(pub BundleReport);
+
+use super::publish::answer_publish;
 
 /// How long one request may wait for its reply. An install unpacks, writes,
 /// and runs a module's `init`, so the ceiling is generous; a daemon that has
@@ -44,7 +133,7 @@ const LINK_WAIT: Duration = Duration::from_secs(15);
 
 /// What a daemon answers when its bus has no install surface: a `Bus` built by
 /// hand (a test) has no disk to install onto.
-const NO_LOADER: &str = "this bus cannot install bundles: it was built without a loader";
+pub(super) const NO_LOADER: &str = "this bus cannot install bundles: it was built without a loader";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BundleRequest {
@@ -166,6 +255,7 @@ impl BusModule for KernelBundleModule {
             .with_target(ModuleTarget::Kernel)
             .with_phase(ModulePhase::Core)
             .with_listen(BUNDLES_CHANNEL)
+            .with_listen(BUNDLE_PUBLISH_CHANNEL)
     }
 
     fn invoke_listener(
@@ -175,6 +265,27 @@ impl BusModule for KernelBundleModule {
     ) -> BoxFuture<'_, Result<(), String>> {
         let bus = bus.clone();
         Box::pin(async move {
+            if invocation.channel == BUNDLE_PUBLISH_CHANNEL {
+                let Some(request) = bus.chain_value(invocation.chain_id, CHAIN_REQUEST) else {
+                    return Err("a bundle publish carries no request".into());
+                };
+                // The caller identity is stamped by the host on emit and a
+                // guest cannot write it, so this is the one trustworthy
+                // place to hold the essential-bundle gate.
+                let caller = bus
+                    .chain_value(invocation.chain_id, CHAIN_CALLER_BUNDLE)
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .unwrap_or_default();
+                let old_gen = bus.loader().map_or(0, |loader| loader.generation());
+                let report = answer_publish(&bus, &caller, &request).await?;
+                let bytes = serde_json::to_vec(&BundlePublishReply(report.clone()))
+                    .map_err(|err| err.to_string())?;
+                bus.set_chain_value(invocation.chain_id, "response", bytes);
+                if bus.loader().map_or(0, |loader| loader.generation()) > old_gen {
+                    notify_bundles_changed(&bus, vec![report.name]);
+                }
+                return Ok(());
+            }
             let Some(request) = bus.chain_value(invocation.chain_id, CHAIN_REQUEST) else {
                 return Err("a bundle chain carries no request".into());
             };
@@ -760,6 +871,7 @@ fn report_of(value: Value) -> Result<BundleReport, KernelError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bundle::BundleDirs;
 
     #[test]
     fn a_request_round_trips_through_the_wire_shape() {
@@ -842,6 +954,445 @@ mod tests {
                 purge: false
             }
             .mutates()
+        );
+    }
+
+    fn publish_manifest(
+        name: &str,
+        module: &str,
+        dangerous: &[&str],
+        essential: bool,
+    ) -> serde_json::Value {
+        let dangerous: Vec<serde_json::Value> =
+            dangerous.iter().map(|d| serde_json::json!(d)).collect();
+        serde_json::json!({
+            "name": name,
+            "version": "0.1.0",
+            "protocol": crate::wasm::PROTOCOL_VERSION,
+            "permissions": { "dangerous": dangerous },
+            "essential": essential,
+            "modules": [{
+                "name": module,
+                "version": "0.1.0",
+                "target": "kernel",
+                "phase": "extension",
+                "ui": {
+                    "mode": "esm",
+                    "entry": "ui/entry.js",
+                    "assets": "ui",
+                    "routes": [{ "path": "/hello", "title": "Hello", "placement": "sidebar" }],
+                },
+            }],
+        })
+    }
+
+    fn write_plain_bundle(
+        root: &std::path::Path,
+        dir_name: &str,
+        manifest: &serde_json::Value,
+        entry: &str,
+    ) -> std::path::PathBuf {
+        let dir = root.join(dir_name);
+        std::fs::create_dir_all(dir.join("ui")).expect("ui dir");
+        std::fs::write(dir.join("bundle.json"), manifest.to_string()).expect("manifest");
+        std::fs::write(dir.join("ui/entry.js"), entry).expect("entry");
+        dir
+    }
+
+    struct FakeModule(String);
+
+    impl BusModule for FakeModule {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::new(self.0.clone())
+        }
+    }
+
+    /// Plant an enabled installed bundle (`host_fs` declared and approved)
+    /// under a harness home, as a previous version on disk would look.
+    fn seed_enabled_bundle(home: &std::path::Path, name: &str, module: &str) -> BundleDirs {
+        let paths = crate::host::RidePaths::new(home);
+        let dirs = BundleDirs::new(&paths, name);
+        std::fs::create_dir_all(dirs.code().join("ui")).expect("seed code dir");
+        let manifest = publish_manifest(name, module, &["host_fs"], false);
+        std::fs::write(dirs.code().join("bundle.json"), manifest.to_string())
+            .expect("seed manifest");
+        std::fs::write(dirs.code().join("ui/entry.js"), "export const v = 1;").expect("seed entry");
+        let mut state = crate::bundle::BundleState::new(name, "0.1.0");
+        state.enabled = true;
+        state.approved = vec![DangerousPermission::HostFs];
+        state.save(&dirs.state()).expect("seed state");
+        dirs
+    }
+
+    /// A loader on an empty home whose `ride-std` is installed essential —
+    /// the one caller the publish door trusts.
+    fn publish_harness() -> (
+        tempfile::TempDir,
+        Arc<crate::bundle::ModuleLoader>,
+        crate::wasm::Orchestrator,
+        Bus,
+    ) {
+        let home = tempfile::tempdir().expect("temp home");
+        let paths = crate::host::RidePaths::new(home.path());
+        let dirs = BundleDirs::new(&paths, "ride-std");
+        std::fs::create_dir_all(dirs.code()).expect("essential code dir");
+        let manifest = publish_manifest("ride-std", "ride-std-workspace", &["host_fs"], true);
+        std::fs::write(dirs.code().join("bundle.json"), manifest.to_string())
+            .expect("essential manifest");
+        let mut state = crate::bundle::BundleState::new("ride-std", "0.1.0");
+        state.enabled = true;
+        state.save(&dirs.state()).expect("essential state");
+        let runtime = crate::wasm::WasmRuntime::new().expect("runtime");
+        let loader = Arc::new(crate::bundle::ModuleLoader::new(
+            crate::bundle::LoaderContext::new(runtime, paths, ModuleTarget::Kernel),
+        ));
+        let orchestrator = crate::wasm::Orchestrator::new().with_loader(Arc::clone(&loader));
+        let bus = orchestrator.bus();
+        assert!(loader.is_essential_bundle("ride-std"));
+        (home, loader, orchestrator, bus)
+    }
+
+    fn files_request(entry: &str) -> BTreeMap<String, BundlePublishFile> {
+        BTreeMap::from([(
+            "ui/entry.js".to_string(),
+            BundlePublishFile {
+                text: Some(entry.to_string()),
+                base64: None,
+            },
+        )])
+    }
+
+    /// A publish whose single module carries a wasm file, for the
+    /// module-name ownership checks.
+    fn wasm_publish_request(name: &str, module: &str, target: &str) -> BundlePublishRequest {
+        let manifest = serde_json::json!({
+            "name": name,
+            "version": "0.1.0",
+            "protocol": crate::wasm::PROTOCOL_VERSION,
+            "permissions": { "dangerous": [] },
+            "modules": [{
+                "name": module,
+                "version": "0.1.0",
+                "target": target,
+                "phase": "extension",
+                "wasm": "mod.wasm",
+                "ui": {
+                    "mode": "esm",
+                    "entry": "ui/entry.js",
+                    "assets": "ui",
+                    "routes": [{ "path": "/hello", "title": "Hello", "placement": "sidebar" }],
+                },
+            }],
+        });
+        let mut files = files_request("export {}");
+        files.insert(
+            "mod.wasm".to_string(),
+            BundlePublishFile {
+                text: Some("not a real wasm module".to_string()),
+                base64: None,
+            },
+        );
+        BundlePublishRequest::files(manifest.to_string(), files)
+    }
+
+    #[tokio::test]
+    async fn zero_danger_dir_and_files_publishes_go_live_without_approval() {
+        let (home, loader, _orchestrator, bus) = publish_harness();
+        let before = loader.generation();
+        let manifest = publish_manifest("hello-dir", "hello-dir-mod", &[], false);
+        let dir = write_plain_bundle(home.path(), "src-hello-dir", &manifest, "export {}");
+        let report = bus
+            .publish_bundle_as(
+                "ride-std",
+                &BundlePublishRequest::dir(dir.to_string_lossy()),
+            )
+            .await
+            .expect("dir publish");
+        assert!(report.enabled, "{report:?}");
+        assert!(report.pending.is_empty(), "{report:?}");
+
+        let manifest = publish_manifest("hello-files", "hello-files-mod", &[], false);
+        let report = bus
+            .publish_bundle_as(
+                "ride-std",
+                &BundlePublishRequest::files(manifest.to_string(), files_request("export {}")),
+            )
+            .await
+            .expect("files publish");
+        assert!(report.enabled, "{report:?}");
+        assert!(report.pending.is_empty(), "{report:?}");
+        assert!(
+            loader.generation() > before,
+            "a publish bumps the generation"
+        );
+
+        let views = loader.list_views().expect("views");
+        for name in ["hello-dir", "hello-files"] {
+            let view = views.iter().find(|view| view.name == name).expect("view");
+            assert!(view.enabled, "{name}: {view:?}");
+        }
+        let staging = BundleDirs::staging_root(&crate::host::RidePaths::new(home.path()));
+        let leftovers: Vec<_> = std::fs::read_dir(&staging)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|entry| entry.file_name().to_string_lossy().starts_with(".publish-"))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        assert!(
+            leftovers.is_empty(),
+            "files staging cleaned up: {leftovers:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn dangerous_publish_lands_disabled_and_pending() {
+        let (_home, loader, _orchestrator, bus) = publish_harness();
+        let manifest = publish_manifest("risky-pub", "risky-mod", &["host_fs"], false);
+        let report = bus
+            .publish_bundle_as(
+                "ride-std",
+                &BundlePublishRequest::files(manifest.to_string(), files_request("export {}")),
+            )
+            .await
+            .expect("dangerous publish still installs");
+        assert!(!report.enabled, "{report:?}");
+        assert_eq!(report.pending, vec![DangerousPermission::HostFs]);
+        let view = loader
+            .list_views()
+            .expect("views")
+            .into_iter()
+            .find(|view| view.name == "risky-pub")
+            .expect("risky view");
+        assert!(!view.enabled);
+        assert_eq!(view.pending, vec![DangerousPermission::HostFs]);
+    }
+
+    #[tokio::test]
+    async fn an_approve_field_is_refused_by_the_publish_shape() {
+        let (_home, _loader, _orchestrator, bus) = publish_harness();
+        for raw in [
+            r#"{"path":"/tmp/anywhere","approve":["host_fs"]}"#,
+            r#"{"bundle_json":"{}","files":{"ui/entry.js":{"text":"x","approve":["host_fs"]}}}"#,
+            r#"{"bundle_json":"{}","files":{"bundle.json":{"text":"{}"}}}"#,
+        ] {
+            let err = answer_publish(&bus, "ride-std", raw.as_bytes())
+                .await
+                .expect_err("no spelling of approve reaches the door");
+            assert!(
+                err.contains("bundle publish request") || err.contains("bundle.json"),
+                "{err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_non_essential_caller_cannot_publish() {
+        let (home, _loader, _orchestrator, bus) = publish_harness();
+        let manifest = publish_manifest("sneaky", "sneaky-mod", &[], false);
+        let dir = write_plain_bundle(home.path(), "src-sneaky", &manifest, "export {}");
+        for caller in ["sneaky", "host", ""] {
+            let err = bus
+                .publish_bundle_as(caller, &BundlePublishRequest::dir(dir.to_string_lossy()))
+                .await
+                .expect_err("only an essential bundle publishes");
+            assert!(err.contains("may not publish"), "{caller}: {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn essential_bundles_cannot_be_published_or_overwritten() {
+        let (_home, _loader, _orchestrator, bus) = publish_harness();
+        let manifest = publish_manifest("self-crowned", "crown-mod", &[], true);
+        let err = bus
+            .publish_bundle_as(
+                "ride-std",
+                &BundlePublishRequest::files(manifest.to_string(), files_request("export {}")),
+            )
+            .await
+            .expect_err("publishing an essential bundle is refused");
+        assert!(err.contains("essential"), "{err}");
+
+        let manifest = publish_manifest("ride-std", "ride-std-workspace", &[], false);
+        let err = bus
+            .publish_bundle_as(
+                "ride-std",
+                &BundlePublishRequest::files(manifest.to_string(), files_request("export {}")),
+            )
+            .await
+            .expect_err("overwriting ride-std is refused");
+        assert!(err.contains("essential"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn republishing_approved_code_reasks_and_unmounts_the_old_version() {
+        let (home, loader, orchestrator, bus) = publish_harness();
+        assert!(
+            !loader.is_essential_bundle("foo"),
+            "foo is an ordinary bundle"
+        );
+        let dirs = seed_enabled_bundle(home.path(), "foo", "foo-mod");
+        orchestrator.mount_module(Arc::new(FakeModule("foo-mod".into())));
+        assert!(bus.mounted_modules().contains(&"foo-mod".to_string()));
+
+        let new = publish_manifest("foo", "foo-mod", &["host_fs"], false);
+        let report = bus
+            .publish_bundle_as(
+                "ride-std",
+                &BundlePublishRequest::files(new.to_string(), files_request("export const v = 2;")),
+            )
+            .await
+            .expect("republish installs");
+        assert!(!report.enabled, "{report:?}");
+        assert_eq!(report.pending, vec![DangerousPermission::HostFs]);
+        let saved = crate::bundle::BundleState::load(&dirs.state())
+            .expect("state loads")
+            .expect("state present");
+        assert!(!saved.enabled, "disabled on disk: {saved:?}");
+        assert!(
+            saved.approved.is_empty(),
+            "no inherited approval: {saved:?}"
+        );
+        assert!(
+            !bus.mounted_modules().contains(&"foo-mod".to_string()),
+            "the old, approved version must not keep running"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pending_publish_cannot_unmount_another_bundles_module_by_colliding_name() {
+        let (_home, loader, orchestrator, bus) = publish_harness();
+        assert!(
+            !loader.is_essential_bundle("evil"),
+            "evil is no platform bundle"
+        );
+        orchestrator.mount_module(Arc::new(FakeModule("ride-std-workspace".into())));
+        assert!(
+            bus.mounted_modules()
+                .contains(&"ride-std-workspace".to_string())
+        );
+
+        // A fresh dangerous bundle whose only module reuses the core
+        // module's name: publishing it (pending approval) must not take
+        // the mounted core module off the table.
+        let evil = publish_manifest("evil", "ride-std-workspace", &["host_fs"], false);
+        let report = bus
+            .publish_bundle_as(
+                "ride-std",
+                &BundlePublishRequest::files(evil.to_string(), files_request("export {}")),
+            )
+            .await
+            .expect("the colliding bundle still installs, pending");
+        assert!(!report.enabled, "{report:?}");
+        assert_eq!(report.pending, vec![DangerousPermission::HostFs]);
+        assert!(
+            bus.mounted_modules()
+                .contains(&"ride-std-workspace".to_string()),
+            "another bundle's module must survive a colliding pending publish"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_publish_cannot_hijack_a_mounted_module_name_but_its_owner_can_upgrade() {
+        let (home, loader, orchestrator, bus) = publish_harness();
+        orchestrator.mount_module(Arc::new(FakeModule("ride-std-workspace".into())));
+
+        // Zero-danger, so no approval stands in the way: only the
+        // module-ownership gate can stop this hot-swap hijack.
+        let err = bus
+            .publish_bundle_as(
+                "ride-std",
+                &wasm_publish_request("hijack", "ride-std-workspace", "kernel"),
+            )
+            .await
+            .expect_err("colliding with a mounted module is refused");
+        assert!(err.contains("already owned by another bundle"), "{err}");
+        assert!(
+            bus.mounted_modules()
+                .contains(&"ride-std-workspace".to_string()),
+            "the mounted module is untouched"
+        );
+        assert!(
+            !loader
+                .list_views()
+                .expect("views")
+                .iter()
+                .any(|view| view.name == "hijack"),
+            "the hijacking bundle was not installed"
+        );
+
+        // The same name is fine for the bundle that already owns it while
+        // enabled: the publish gets past the ownership gate (and then
+        // fails later, on the deliberately bogus wasm bytes).
+        seed_enabled_bundle(home.path(), "foo", "foo-mod");
+        orchestrator.mount_module(Arc::new(FakeModule("foo-mod".into())));
+        let err = bus
+            .publish_bundle_as(
+                "ride-std",
+                &wasm_publish_request("foo", "foo-mod", "kernel"),
+            )
+            .await
+            .expect_err("the bogus wasm fails to prepare, past the ownership gate");
+        assert!(
+            !err.contains("already owned by another bundle"),
+            "the owning bundle's own upgrade is not a hijack: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_client_target_publish_cannot_hijack_a_client_module_name() {
+        let (home, loader, orchestrator, bus) = publish_harness();
+        // A platform client bundle mounted as a development override: it
+        // is not an installed bundle (so no list view names it), but its
+        // client module is exactly what clients would be handed.
+        let src = home.path().join("platform-client-src");
+        std::fs::create_dir_all(&src).expect("override dir");
+        let manifest = serde_json::json!({
+            "name": "platform-client",
+            "version": "0.1.0",
+            "protocol": crate::wasm::PROTOCOL_VERSION,
+            "modules": [{
+                "name": "ride-std-client",
+                "version": "0.1.0",
+                "target": "client",
+                "phase": "extension",
+                "wasm": "c.wasm",
+            }],
+        });
+        std::fs::write(src.join("bundle.json"), manifest.to_string()).expect("override manifest");
+        std::fs::write(src.join("c.wasm"), b"not a real wasm module").expect("override wasm");
+        loader
+            .mount_override_dir(&orchestrator, &src)
+            .expect("override mounts");
+        assert!(
+            loader
+                .client_manifest()
+                .expect("client manifest")
+                .modules
+                .iter()
+                .any(|entry| entry.bundle == "platform-client"
+                    && entry.manifest.name == "ride-std-client"),
+            "the override's client module is distributed"
+        );
+
+        // Zero-danger and client-targeted, so the kernel-bus mounted
+        // check alone would wave it through; ownership must refuse it.
+        let err = bus
+            .publish_bundle_as(
+                "ride-std",
+                &wasm_publish_request("hijack-client", "ride-std-client", "client"),
+            )
+            .await
+            .expect_err("a client-target name collision is refused");
+        assert!(err.contains("already owned by another bundle"), "{err}");
+        assert!(
+            !loader
+                .list_views()
+                .expect("views")
+                .iter()
+                .any(|view| view.name == "hijack-client"),
+            "the hijacking bundle was not installed"
         );
     }
 }

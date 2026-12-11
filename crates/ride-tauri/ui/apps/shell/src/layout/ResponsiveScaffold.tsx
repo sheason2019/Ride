@@ -88,6 +88,9 @@ export interface ResponsiveScaffoldProps {
   connectionReady?: boolean;
   onOpenDaemonPage: () => void;
   uiModules?: SyncedUiModule[];
+  /** Installed bundles waiting for the user's approval, shown as a badge
+   *  on the settings nav item and a dot on the closed FAB. */
+  pendingBundleCount?: number;
   onOpenCommandPalette?: () => void;
   /** Active module's declarative top-bar contribution (center title +
    *  right primary action). Null/absent renders the default title capsule. */
@@ -112,6 +115,7 @@ export function ResponsiveScaffold({
   connectionReady,
   onOpenDaemonPage,
   uiModules = [],
+  pendingBundleCount = 0,
   onOpenCommandPalette,
   topBar,
   onTopAction,
@@ -144,9 +148,14 @@ export function ResponsiveScaffold({
         label: resolveLocalizedTitle(r.title, r.titleI18n, i18n.language),
         icon: renderModuleIcon(r.icon, 18),
       })),
-      { id: 'settings' as NavDestination, label: t('navSettings'), icon: <Settings size={18} strokeWidth={1.75} /> },
+      {
+        id: 'settings' as NavDestination,
+        label: t('navSettings'),
+        icon: <Settings size={18} strokeWidth={1.75} />,
+        badge: pendingBundleCount > 0 ? pendingBundleCount : undefined,
+      },
     ],
-    [sidebarRoutes, i18n.language, t],
+    [sidebarRoutes, i18n.language, t, pendingBundleCount],
   );
 
   const activeRoute = useMemo(

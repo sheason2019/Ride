@@ -120,7 +120,6 @@ pub fn run() {
         commands::daemon::daemon_url,
         commands::daemon::daemon_is_loopback,
         commands::daemon::daemon_token,
-        commands::bundles::seed_bundled_assets,
         commands::bundles::sync_bundles,
         commands::bundles::bundles_list,
         commands::bundles::bundle_install_bytes,

@@ -44,7 +44,7 @@ export interface SettingsScreenProps {
     scope?: string,
   ) => RideModuleSdk;
   moduleContext: RideModuleContext;
-  requestedTab?: SettingsTabId;
+  requestedTab?: { tab: SettingsTabId; seq: number };
   chromeTopPx?: number;
 }
 
@@ -69,7 +69,7 @@ export function SettingsScreen({
   chromeTopPx,
 }: SettingsScreenProps) {
   const { t, i18n } = useTranslation();
-  const [activeTab, setActiveTab] = useState<SettingsTabId>(requestedTab ?? 'general');
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(requestedTab?.tab ?? 'general');
   const scrollerRef = useRef<HTMLDivElement>(null);
 
   // Tab switches start at the top, before the new tab paints: the
@@ -86,9 +86,11 @@ export function SettingsScreen({
 
   useEffect(() => {
     if (requestedTab) {
-      setActiveTab(requestedTab);
+      setActiveTab(requestedTab.tab);
     }
   }, [requestedTab]);
+
+  const pendingBundleCount = bundles.filter((b) => !b.enabled && b.pending.length > 0).length;
 
   const settingsTabs = useMemo(() => {
     const extTabs = collectSortedModuleRoutes(uiModules, 'settings_tab').map((r) => ({
@@ -100,13 +102,19 @@ export function SettingsScreen({
     return {
       options: [
         { value: 'general' as SettingsTabId, label: t('appearance') },
-        { value: 'bundles' as SettingsTabId, label: t('bundlesTitle') },
+        {
+          value: 'bundles' as SettingsTabId,
+          label:
+            pendingBundleCount > 0
+              ? `${t('bundlesTitle')} (${pendingBundleCount})`
+              : t('bundlesTitle'),
+        },
         { value: 'daemon' as SettingsTabId, label: t('navDaemon') },
         ...extTabs.map((item) => ({ value: item.value, label: item.label })),
       ],
       extTabs,
     };
-  }, [t, i18n.language, uiModules]);
+  }, [t, i18n.language, uiModules, pendingBundleCount]);
 
   useEffect(() => {
     if (

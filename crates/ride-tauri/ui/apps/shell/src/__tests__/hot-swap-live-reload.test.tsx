@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
@@ -8,6 +8,7 @@ import type { HostBridge } from '../state/hostBridge';
 import {
   createSandboxClientSdk,
   resolveL2ModuleEntry,
+  type BundleView,
   type HostEventFrame,
   type PrefsSnapshot,
   type SyncedUiModule,
@@ -470,5 +471,255 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'alpha:new');
     // Interactive capsule (chevron) restored, not the static fallback.
     expect(screen.getByTestId('top-fab-title').querySelector('svg')).not.toBeNull();
+  });
+
+  it('guides a newly pending bundle from toast to approval and back again', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    let eventCb: ((frame: HostEventFrame) => void) | null = null;
+    const alphaV1 = makeMod('alpha-bundle', 'alpha', '0.1.0', 'sha-a-1', 'Alpha V1');
+    const bridge = makeBridge([alphaV1], (cb) => {
+      eventCb = cb;
+    });
+    const view = (name: string, extra: Partial<BundleView> = {}): BundleView => ({
+      name,
+      version: '0.1.0',
+      enabled: false,
+      declared: ['host_fs'],
+      approved: [],
+      pending: ['host_fs'],
+      modules: [`${name}-mod`],
+      essential: false,
+      order: 0,
+      source: null,
+      installed_at: '',
+      last_error: null,
+      ...extra,
+    });
+    const calm = view('calm-bundle', { enabled: true, declared: [], pending: [] });
+    const oldRisky = view('old-risky');
+    const agentRisky = view('agent-risky');
+    // The boot/refresh syncs re-read this list; keeping it in step with the
+    // pushed frames means a late sync can never resurrect a stale listing
+    // (and with it a second, duplicate toast). It starts as the listing
+    // the boot sync loads, which already contains old-risky pending.
+    let bundlesNow: BundleView[] = [oldRisky];
+    vi.mocked(bridge.bundlesList).mockImplementation(async () => bundlesNow);
+    const pushBundles = (list: BundleView[]) => {
+      bundlesNow = list;
+      act(() => {
+        eventCb?.({ type: 'bundles', data: list });
+      });
+    };
+
+    render(<App bridge={bridge} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+    });
+    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
+    });
+
+    // A bundle already pending when the shell loaded is the baseline:
+    // badged, but no toast announcing it as news.
+    pushBundles([oldRisky]);
+    await waitFor(() => {
+      expect(screen.getByTestId('top-fab-pending-dot')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/运行前需要你的批准/)).not.toBeInTheDocument();
+
+    // A bundle published at runtime announces itself with a Review action,
+    // and the pending count shows on the FAB dot and the settings badge.
+    pushBundles([calm, oldRisky, agentRisky]);
+    expect(await screen.findByText(/agent-risky 已安装/)).toBeInTheDocument();
+    expect(screen.getByTestId('nav-badge-settings')).toHaveTextContent('2');
+
+    await user.click(screen.getByRole('button', { name: '去审批' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-bundles-tab')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('radio', { name: '扩展包 (2)' })).toBeInTheDocument();
+
+    // Pending bundles sort ahead of running ones, approval included.
+    const cards = screen
+      .getByTestId('settings-bundles-tab')
+      .querySelectorAll('[data-testid^="bundle-card-"]');
+    expect([...cards].map((card) => card.getAttribute('data-testid'))).toEqual([
+      'bundle-card-old-risky',
+      'bundle-card-agent-risky',
+      'bundle-card-calm-bundle',
+    ]);
+    const riskyCard = screen.getByTestId('bundle-card-agent-risky');
+    await user.click(within(riskyCard).getByRole('button', { name: '审批' }));
+    await user.click(screen.getByTestId('bundle-approve-confirm-btn'));
+    await waitFor(() => {
+      expect(bridge.bundleSetEnabled).toHaveBeenCalledWith('agent-risky', true, ['host_fs']);
+    });
+
+    // Approval lands: the bundle syncs in hot, and every pending badge clears.
+    const agentMod = makeMod('agent-risky', 'agent-risky-mod', '0.1.0', 'sha-risky', 'Agent Risky');
+    const approvedView = (name: string) =>
+      view(name, { enabled: true, approved: ['host_fs'], pending: [] });
+    bundlesNow = [calm, approvedView('old-risky'), approvedView('agent-risky')];
+    act(() => {
+      eventCb?.({
+        type: 'bundles',
+        data: bundlesNow,
+      });
+      eventCb?.({
+        type: 'bundle_modules_updated',
+        data: {
+          generation: 3,
+          reason: 'hot_reload',
+          changed_bundles: ['agent-risky'],
+          ui_modules: [alphaV1, agentMod],
+        },
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('top-fab-pending-dot')).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('nav-badge-settings')).not.toBeInTheDocument();
+    expect(screen.getByTestId('nav-drawer-panel')).toHaveTextContent('Agent Risky');
+
+    // A second pending bundle re-toasts, and Review jumps back to the
+    // bundles tab even after the user wandered to General meanwhile.
+    await user.click(screen.getByRole('radio', { name: '外观' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-general-tab')).toBeInTheDocument();
+    });
+    pushBundles([
+      calm,
+      approvedView('old-risky'),
+      approvedView('agent-risky'),
+      view('second-risky'),
+    ]);
+    expect(await screen.findByText(/second-risky 已安装/)).toBeInTheDocument();
+    // The first toast may still be animating out with its own button, so
+    // click the action inside this toast specifically.
+    const secondToast = screen
+      .getByText(/second-risky 已安装/)
+      .closest('[data-slot="toast"]') as HTMLElement;
+    await user.click(within(secondToast).getByRole('button', { name: '去审批' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-bundles-tab')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('bundle-card-second-risky')).toBeInTheDocument();
+  });
+
+  it('toasts the first dangerous publish on an initially empty daemon', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    let eventCb: ((frame: HostEventFrame) => void) | null = null;
+    const alphaV1 = makeMod('alpha-bundle', 'alpha', '0.1.0', 'sha-a-1', 'Alpha V1');
+    const bridge = makeBridge([alphaV1], (cb) => {
+      eventCb = cb;
+    });
+    const firstRisky: BundleView = {
+      name: 'first-risky',
+      version: '0.1.0',
+      enabled: false,
+      declared: ['host_fs'],
+      approved: [],
+      pending: ['host_fs'],
+      modules: ['first-risky-mod'],
+      essential: false,
+      order: 0,
+      source: null,
+      installed_at: '',
+      last_error: null,
+    };
+
+    render(<App bridge={bridge} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+    });
+    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
+    });
+
+    // The boot sync loaded an empty listing: that empty list is the
+    // baseline, so the first runtime publish toasts instead of being
+    // swallowed as "already pending at load".
+    expect(screen.queryByTestId('top-fab-pending-dot')).not.toBeInTheDocument();
+    act(() => {
+      eventCb?.({ type: 'bundles', data: [firstRisky] });
+    });
+    expect(await screen.findByText(/first-risky 已安装/)).toBeInTheDocument();
+    expect(screen.getByTestId('top-fab-pending-dot')).toBeInTheDocument();
+    expect(screen.getByTestId('nav-badge-settings')).toHaveTextContent('1');
+    await user.click(screen.getByRole('button', { name: '去审批' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('bundle-card-first-risky')).toBeInTheDocument();
+    });
+  });
+
+  it('ignores an initial null bundles frame before the first real listing', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    let eventCb: ((frame: HostEventFrame) => void) | null = null;
+    const alphaV1 = makeMod('alpha-bundle', 'alpha', '0.1.0', 'sha-a-1', 'Alpha V1');
+    const bridge = makeBridge([alphaV1], (cb) => {
+      eventCb = cb;
+    });
+    // No listing has loaded yet: the sync reads come back empty-handed,
+    // so only event frames can establish (or not) the baseline.
+    vi.mocked(bridge.bundlesList).mockResolvedValue(null as never);
+    const view = (name: string): BundleView => ({
+      name,
+      version: '0.1.0',
+      enabled: false,
+      declared: ['host_fs'],
+      approved: [],
+      pending: ['host_fs'],
+      modules: [`${name}-mod`],
+      essential: false,
+      order: 0,
+      source: null,
+      installed_at: '',
+      last_error: null,
+    });
+
+    render(<App bridge={bridge} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+    });
+    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
+    });
+
+    // The socket watch's initial `None` frame must not count as a loaded
+    // empty listing; the first real listing (already pending) baselines
+    // silently, and only the next arrival toasts.
+    act(() => {
+      eventCb?.({ type: 'bundles', data: null });
+    });
+    act(() => {
+      eventCb?.({ type: 'bundles', data: [view('old-risky')] });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('top-fab-pending-dot')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/运行前需要你的批准/)).not.toBeInTheDocument();
+
+    act(() => {
+      eventCb?.({ type: 'bundles', data: [view('old-risky'), view('agent-risky')] });
+    });
+    expect(await screen.findByText(/agent-risky 已安装/)).toBeInTheDocument();
   });
 });

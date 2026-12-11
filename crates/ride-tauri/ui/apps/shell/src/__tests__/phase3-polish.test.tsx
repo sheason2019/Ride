@@ -160,7 +160,6 @@ function makeSandboxMod(module: string, order = 10, isDefault = false): SyncedUi
           is_default: isDefault,
         },
       ],
-      dev_url: null,
     },
     ui_sha256: `sha-${module}`,
     cache_dir: null,

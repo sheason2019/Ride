@@ -575,7 +575,6 @@ describe('Chat, Workspace, Models & Settings modules', () => {
           entry: 'ui/models/index.html',
           capabilities: ['context.read', 'ext_http:self'],
           routes: [{ path: '/models', title: 'Models', placement: 'settings_tab', order: 10 }],
-          dev_url: null,
         },
         ui_sha256: 'sha-models',
         cache_dir: null,
