@@ -52,8 +52,18 @@ export function computeRemainingInsets(
 }
 
 /** Write remaining insets onto a root element (guest :root) across every
- *  variable layer so raw, remaining, and keyboard reads all agree. */
-export function applyRemainingInsets(insets: SystemInsets, root?: HTMLElement): void {
+ *  variable layer so raw, remaining, and keyboard reads all agree. When
+ *  `chromeTopPx` is given, also writes --ride-chrome-top: the host's
+ *  floating FAB-row height the guest pads its first row by (system insets
+ *  themselves stay in SystemInsets; host chrome is separate). When
+ *  `keyboardAnimating` is given, mirrors the host's data-keyboard-animating
+ *  marker so dock transitions can disable themselves during native frames. */
+export function applyRemainingInsets(
+  insets: SystemInsets,
+  root?: HTMLElement,
+  chromeTopPx?: number,
+  keyboardAnimating?: boolean,
+): void {
   const target = root ?? (typeof document !== 'undefined' ? document.documentElement : null);
   if (!target) return;
   const normalized = normalizeSystemInsets(insets);
@@ -70,4 +80,16 @@ export function applyRemainingInsets(insets: SystemInsets, root?: HTMLElement): 
   target.style.setProperty('--inset-bottom', `${normalized.bottom}px`);
   target.style.setProperty('--inset-left', `${normalized.left}px`);
   target.style.setProperty('--keyboard-height', `${normalized.ime}px`);
+  if (chromeTopPx !== undefined) {
+    const chromeTop = Number.isFinite(chromeTopPx) && chromeTopPx > 0 ? chromeTopPx : 0;
+    target.style.setProperty('--ride-chrome-top', `${chromeTop}px`);
+  }
+  // Mirror the host's per-frame IME animation marker so CSS can follow
+  // native frames 1:1 while animating and only glide on settle jumps.
+  // Undefined leaves the marker untouched (theme re-applies, env syncs).
+  if (keyboardAnimating === true) {
+    target.setAttribute('data-keyboard-animating', 'true');
+  } else if (keyboardAnimating === false) {
+    target.removeAttribute('data-keyboard-animating');
+  }
 }

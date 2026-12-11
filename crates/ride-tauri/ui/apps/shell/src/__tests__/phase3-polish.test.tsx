@@ -28,8 +28,6 @@ import type { ClientSnapshot, PromptView } from '../../../../../../ride-std/ui/s
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   return {
     prefsLoad: vi.fn().mockResolvedValue({
-      sidebar: 'shown',
-      sidebar_mode: '',
       theme: 'light',
       locale: 'en',
       daemons: [],
@@ -249,36 +247,36 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
     ).toBe('https://ride-mod.localhost/ride-std/ride-std-chat/index.html');
   });
 
-  it('enforces strict LRU=1 eviction for mobile (iOS/Android) L2SandboxHost iframes', async () => {
+  it('retains up to three mobile guests and evicts only the least-recently-used beyond that', async () => {
     const sdk = makeSdk('android');
     const ctx = makeContext();
-    const modA = makeSandboxMod('mod-a');
-    const modB = makeSandboxMod('mod-b');
-
-    const { rerender } = render(
+    const renderMod = (mod: ReturnType<typeof makeSandboxMod>) => (
       <L2SandboxHost
-        mod={modA}
+        mod={mod}
         sdk={sdk}
         context={ctx}
         themeSnapshot={{ mode: 'light', tokens: {} }}
         isCompact={false}
-      />,
+      />
     );
+
+    const { rerender } = render(renderMod(makeSandboxMod('mod-a')));
     expect(screen.getByTestId('l2-sandbox-iframe-mod-a')).toBeInTheDocument();
 
-    rerender(
-      <L2SandboxHost
-        mod={modB}
-        sdk={sdk}
-        context={ctx}
-        themeSnapshot={{ mode: 'light', tokens: {} }}
-        isCompact={false}
-      />,
-    );
+    rerender(renderMod(makeSandboxMod('mod-b')));
+    rerender(renderMod(makeSandboxMod('mod-c')));
+    // All three Tier-2 guests stay warm across page switches.
+    expect(screen.getByTestId('l2-sandbox-iframe-mod-a')).toBeInTheDocument();
+    expect(screen.getByTestId('l2-sandbox-iframe-mod-b')).toBeInTheDocument();
+    expect(screen.getByTestId('l2-sandbox-iframe-mod-c')).toBeInTheDocument();
+
+    rerender(renderMod(makeSandboxMod('mod-d')));
     await waitFor(() => {
       expect(screen.queryByTestId('l2-sandbox-iframe-mod-a')).not.toBeInTheDocument();
     });
     expect(screen.getByTestId('l2-sandbox-iframe-mod-b')).toBeInTheDocument();
+    expect(screen.getByTestId('l2-sandbox-iframe-mod-c')).toBeInTheDocument();
+    expect(screen.getByTestId('l2-sandbox-iframe-mod-d')).toBeInTheDocument();
   });
 
   it('supports ImageLightbox zoom controls, keyboard +/-/0 shortcuts, and Esc dismissal', async () => {
@@ -427,11 +425,9 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
     expect(previewImage).toHaveBeenCalledWith('ride-media://agent-1/images/drop.png', 'dropped.png');
 
     fireEvent.keyDown(window, { key: 'f', metaKey: true });
-    expect(screen.getByTestId('chat-find-bar')).toBeInTheDocument();
-
-    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
     expect(screen.queryByTestId('chat-find-bar')).not.toBeInTheDocument();
-    expect(interruptCalls).toHaveLength(0);
+    expect(screen.queryByTestId('chat-find-btn')).not.toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(interruptCalls).toEqual(['agent-1']);
@@ -505,7 +501,9 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
     });
     await waitFor(() => {
       const chatFrame = screen.getByTestId('l2-sandbox-iframe-chat-mod') as HTMLIFrameElement;
-      expect(chatFrame.style.display).toBe('block');
+      expect(
+        chatFrame.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
+      ).toBe('true');
     });
 
     act(() => {

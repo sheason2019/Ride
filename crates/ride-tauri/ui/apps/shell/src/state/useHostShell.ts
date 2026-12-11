@@ -48,7 +48,6 @@ export interface HostShellState {
   error: HostFailure | null;
   theme: ThemePreference;
   locale: LocalePreference;
-  sidebarExpanded: boolean;
   activeNav: NavDestination;
   defaultNav: NavDestination;
 }
@@ -99,7 +98,6 @@ export function useHostShell(customBridge?: HostBridge) {
   const [error, setError] = useState<HostFailure | null>(null);
   const [theme, setThemeState] = useState<ThemePreference>(() => readInitialThemePreference());
   const [locale, setLocaleState] = useState<LocalePreference>('system');
-  const [sidebarExpanded, setSidebarExpanded] = useState(true);
   const [activeNav, setActiveNavState] = useState<NavDestination>('empty');
 
   const rememberedRouteRef = useRef<NavDestination | null>(null);
@@ -256,7 +254,6 @@ export function useHostShell(customBridge?: HostBridge) {
       setThemeState(themePref);
       setLocaleState(localePref);
       void i18n.changeLanguage(resolveLocale(localePref));
-      setSidebarExpanded(prefs.sidebar !== 'hidden');
       setDaemons(prefs.daemons);
       setRemoteUrl(prefs.current);
 
@@ -303,14 +300,6 @@ export function useHostShell(customBridge?: HostBridge) {
     },
     [bridge],
   );
-
-  const toggleSidebar = useCallback(async () => {
-    setSidebarExpanded((prev) => {
-      const next = !prev;
-      void bridge.prefsSave('sidebar', next ? 'shown' : 'hidden');
-      return next;
-    });
-  }, [bridge]);
 
   const refreshBundles = useCallback(async () => {
     if (!ready) {
@@ -411,7 +400,6 @@ export function useHostShell(customBridge?: HostBridge) {
     error,
     theme,
     locale,
-    sidebarExpanded,
     activeNav,
     defaultNav,
     setActiveNav,
@@ -422,7 +410,6 @@ export function useHostShell(customBridge?: HostBridge) {
     reconnectDaemon,
     setTheme,
     setLocale,
-    toggleSidebar,
     switchDaemon,
     forgetDaemon,
     refreshBundles,

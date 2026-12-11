@@ -92,8 +92,6 @@ export interface HostBridge {
 }
 
 const DEFAULT_PREFS: PrefsSnapshot = {
-  sidebar: 'shown',
-  sidebar_mode: '',
   theme: 'system',
   locale: 'system',
   daemons: [],

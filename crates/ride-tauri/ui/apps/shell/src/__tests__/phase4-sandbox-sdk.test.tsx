@@ -70,8 +70,6 @@ function connectRawPortIframe(iframe: HTMLIFrameElement): Promise<MessagePort> {
 function makeShellBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   const fallback = createBrowserFallbackBridge();
   const prefs: PrefsSnapshot = {
-    sidebar: 'shown',
-    sidebar_mode: '',
     theme: 'light',
     locale: 'en',
     daemons: [],

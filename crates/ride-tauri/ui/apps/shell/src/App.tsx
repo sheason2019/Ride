@@ -23,9 +23,11 @@ import {
   type RideThemeSnapshot,
   type SandboxShortcutEvent,
   type SlotEntry,
+  type TopBarDeclaration,
 } from '@ride/sdk';
 import { CommandPalette } from './components/CommandPalette';
 import { ImageLightbox, type LightboxImage } from './components/ImageLightbox';
+import { ViewLayer } from './components/ViewLayer';
 import { ResponsiveScaffold } from './layout/ResponsiveScaffold';
 import { L2SandboxHost } from './microfrontends/L2SandboxHost';
 import { collectSortedSlotEntries, ModuleSlotHost } from './microfrontends/ModuleSlotHost';
@@ -71,6 +73,9 @@ function TierLayer({ children }: { children: ReactNode }) {
       }}
       aria-hidden={!isPresent || undefined}
       inert={!isPresent || undefined}
+      onAnimationComplete={() => {
+        window.dispatchEvent(new Event('ride:layout-rect-settled'));
+      }}
       style={isPresent ? undefined : { pointerEvents: 'none' }}
       className="absolute inset-0 flex flex-col overflow-hidden"
     >
@@ -91,18 +96,30 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
   const [activeSlotDrawer, setActiveSlotDrawer] = useState<ActiveSlotDrawer | null>(null);
-  const [requestedSettingsTab, setRequestedSettingsTab] = useState<
-    { tab: SettingsTabId; seq: number } | undefined
-  >(undefined);
+  const [requestedSettingsTab, setRequestedSettingsTab] = useState<SettingsTabId | undefined>(
+    undefined,
+  );
   const [moduleRouteParams, setModuleRouteParams] = useState<
     Record<string, { path: string; params: Record<string, unknown> }>
   >({});
+  const [chromeTopPx, setChromeTopPx] = useState(72);
+  const handleChromeTopChange = useCallback((px: number) => {
+    setChromeTopPx((prev) => (prev === px ? prev : px));
+  }, []);
+  // Per-slot top-bar declarations: keep-alive guest iframes are not
+  // remounted on return, so their setTopBar effect does not re-fire.
+  // Switching nav must therefore never clear another slot's declaration;
+  // entries drop only on explicit setTopBar(null), slot disposal, or
+  // daemon reset below.
+  const [topBarDecls, setTopBarDecls] = useState<Record<string, TopBarDeclaration | null>>({});
+  const topActionListenersRef = useRef(new Map<string, Set<(actionId: string) => void>>());
+  const activeTopBarIdentityRef = useRef('');
 
   const showDaemonScreen = !shell.connectionReady || shell.daemonPageOpen;
 
   const openSettingsTab = useCallback(
     (tab: SettingsTabId) => {
-      setRequestedSettingsTab((prev) => ({ tab, seq: (prev?.seq ?? 0) + 1 }));
+      setRequestedSettingsTab(tab);
       shell.setActiveNav('settings');
     },
     [shell],
@@ -119,10 +136,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       }
       if (e.key === ',') {
         shell.setActiveNav('settings');
-        return true;
-      }
-      if (lower === 'b') {
-        void shell.toggleSidebar();
         return true;
       }
       return false;
@@ -205,7 +218,9 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
   const platform = detectPlatform();
   const isMobile = platform === 'ios' || platform === 'android';
-  const maxPool = isMobile ? 1 : breakpoint === 'compact' ? 2 : 5;
+  // Mobile retains all three Tier-2 guests so page transitions cross-fade
+  // between warm slots instead of reloading the incoming iframe.
+  const maxPool = isMobile ? 3 : breakpoint === 'compact' ? 2 : 5;
 
   const poolManagerRef = useRef<SandboxPoolManager | null>(null);
   if (!poolManagerRef.current) {
@@ -214,6 +229,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       locale: i18n.language,
       baseContext: moduleContext,
       platform,
+      chromeTop: chromeTopPx,
     });
   }
   const poolManager = poolManagerRef.current;
@@ -228,8 +244,9 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       locale: i18n.language,
       baseContext: moduleContext,
       platform,
+      chromeTop: chromeTopPx,
     });
-  }, [poolManager, themeSnapshot, i18n.language, moduleContext, platform]);
+  }, [poolManager, themeSnapshot, i18n.language, moduleContext, platform, chromeTopPx]);
 
   useEffect(() => {
     poolManager.reconcileModules(shell.uiModules);
@@ -272,6 +289,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       poolManager.resetForDaemonSwitch();
       setModuleRouteParams({});
       setActiveSlotDrawer(null);
+      setTopBarDecls({});
     }
   }, [poolManager, shell.url]);
 
@@ -279,6 +297,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     if (!shell.connectionReady) {
       poolManager.resetForDaemonSwitch();
       setActiveSlotDrawer(null);
+      setTopBarDecls({});
     }
   }, [poolManager, shell.connectionReady]);
 
@@ -287,6 +306,25 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       poolManager.dispose();
     };
   }, [poolManager]);
+
+  // A declaration lives and dies with its slot: hot reload, reconcile
+  // replacement, eviction, or an iframe reload clears that slot's entry
+  // at once instead of leaving a stale title/FAB whose clicks go nowhere.
+  // Nav switches do NOT clear entries — keep-alive slots are not
+  // remounted on return, so their setTopBar effect never re-fires.
+  useEffect(
+    () =>
+      poolManager.onSlotDisposed((slot) => {
+        const identity = `${slot.mod.bundle}/${slot.mod.module}/${slot.scope}`;
+        setTopBarDecls((prev) => {
+          if (!(identity in prev)) return prev;
+          const next = { ...prev };
+          delete next[identity];
+          return next;
+        });
+      }),
+    [poolManager],
+  );
 
   const themeListenersRef = useRef(new Set<(snap: RideThemeSnapshot) => void>());
   const contextListenersRef = useRef(new Set<(ctx: RideModuleContext) => void>());
@@ -377,10 +415,12 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       sharedContextTopics?: string[],
       routePath = '/',
       routeParams: Record<string, unknown> = {},
+      scope = 'main',
     ): RideModuleSdk =>
       createHostModuleSdk({
         moduleId,
         bundleId,
+        scope,
         capabilities,
         sharedContextTopics,
         moduleExtHttp: shell.bridge.moduleExtHttp,
@@ -467,6 +507,21 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           left: insetsRef.current.left,
         }),
         getKeyboardHeight: () => insetsRef.current.ime,
+        setTopBar: (decl) => {
+          setTopBarDecls((prev) => ({ ...prev, [`${bundleId}/${moduleId}/${scope}`]: decl }));
+        },
+        registerTopActionHandler: (cb) => {
+          const identity = `${bundleId}/${moduleId}/${scope}`;
+          let listeners = topActionListenersRef.current.get(identity);
+          if (!listeners) {
+            listeners = new Set();
+            topActionListenersRef.current.set(identity, listeners);
+          }
+          listeners.add(cb);
+          return () => {
+            listeners.delete(cb);
+          };
+        },
         platform: detectPlatform(),
         locale: i18n.language,
       }),
@@ -498,6 +553,42 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       routeParams: override?.params ?? {},
     };
   }, [shell.activeNav, shell.sidebarRoutes, shell.uiModules, moduleRouteParams]);
+
+  const activeTopBarIdentity = activeModuleView
+    ? `${activeModuleView.mod.bundle}/${activeModuleView.mod.module}/main`
+    : '';
+  useEffect(() => {
+    activeTopBarIdentityRef.current = activeTopBarIdentity;
+  }, [activeTopBarIdentity]);
+
+  const dispatchTopAction = useCallback(
+    (actionId: string) => {
+      const identity = activeTopBarIdentityRef.current;
+      if (!identity) return;
+      const [bundle, moduleName] = identity.split('/');
+      const slots = poolManager
+        .getSlots()
+        .filter((s) => s.mod.bundle === bundle && s.mod.module === moduleName);
+      const slot = slots.find((s) => s.scope === 'main');
+      const listeners = topActionListenersRef.current.get(identity);
+      if (!slot && !listeners?.size) {
+        // The declaring guest is gone; drop its stale declaration.
+        setTopBarDecls((prev) => {
+          if (!(identity in prev)) return prev;
+          const next = { ...prev };
+          delete next[identity];
+          return next;
+        });
+        return;
+      }
+      slot?.channel?.pushTopAction(actionId);
+      listeners?.forEach((cb) => cb(actionId));
+    },
+    [poolManager],
+  );
+
+  const activeTopBarDecl =
+    activeTopBarIdentity ? (topBarDecls[activeTopBarIdentity] ?? null) : null;
 
   const activeSlotTarget = useMemo(() => {
     if (!activeSlotDrawer) return null;
@@ -572,12 +663,9 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 breakpoint={breakpoint}
                 activeNav={shell.activeNav}
                 onSelectNav={shell.setActiveNav}
-                sidebarExpanded={shell.sidebarExpanded}
-                onToggleSidebar={() => void shell.toggleSidebar()}
-                theme={shell.theme}
-                onChangeTheme={(theme) => void shell.setTheme(theme)}
-                locale={shell.locale}
-                onChangeLocale={(locale) => void shell.setLocale(locale)}
+                topBar={activeTopBarDecl}
+                onTopAction={dispatchTopAction}
+                onChromeTopChange={handleChromeTopChange}
                 daemonLabel={daemonLabel}
                 daemonReady={shell.ready}
                 connectionReady={shell.connectionReady}
@@ -587,9 +675,9 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
               >
                 <div
                   data-testid="host-ready-screen"
-                  className="flex min-h-0 flex-1 flex-col overflow-hidden"
+                  className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
                 >
-                  {shell.activeNav === 'empty' && (
+                  <ViewLayer active={shell.activeNav === 'empty'} testId="tier-page-empty">
                     <EmptyWorkspaceScreen
                       daemonLabel={daemonLabel}
                       bridge={shell.bridge}
@@ -599,11 +687,10 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                       onManageBundles={() => openSettingsTab('bundles')}
                       onOpenDaemonPage={shell.openDaemonPage}
                     />
-                  )}
+                  </ViewLayer>
 
-                  {shell.activeNav === 'settings' && (
+                  <ViewLayer active={shell.activeNav === 'settings'} testId="tier-page-settings">
                     <SettingsScreen
-                      key={requestedSettingsTab ? `tab-${requestedSettingsTab.seq}` : 'tab-default'}
                       bridge={shell.bridge}
                       theme={shell.theme}
                       onChangeTheme={shell.setTheme}
@@ -618,19 +705,14 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                       onOpenDaemonPage={shell.openDaemonPage}
                       themeSnapshot={themeSnapshot}
                       isCompact={breakpoint === 'compact'}
+                      chromeTopPx={chromeTopPx}
                       createSdkForModule={createSdkForModule}
                       moduleContext={moduleContext}
-                      requestedTab={requestedSettingsTab?.tab}
+                      requestedTab={requestedSettingsTab}
                     />
-                  )}
+                  </ViewLayer>
 
-                  <div
-                    className={
-                      activeModuleView
-                        ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
-                        : 'hidden'
-                    }
-                  >
+                  <ViewLayer active={Boolean(activeModuleView)} testId="tier-page-module">
                     <L2SandboxHost
                       scope="main"
                       mod={activeModuleView?.mod ?? null}
@@ -643,16 +725,18 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                               activeModuleView.mod.ui.shared_context_topics,
                               activeModuleView.subPath,
                               activeModuleView.routeParams,
+                              'main',
                             )
                           : undefined
                       }
                       context={moduleContext}
                       themeSnapshot={themeSnapshot}
                       isCompact={breakpoint === 'compact'}
+                      chromeTopPx={chromeTopPx}
                       subPath={activeModuleView?.subPath ?? '/'}
                       routeParams={activeModuleView?.routeParams ?? {}}
                     />
-                  </div>
+                  </ViewLayer>
                 </div>
               </ResponsiveScaffold>
             </TierLayer>
@@ -705,16 +789,18 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                         activeSlotTarget.mod.ui.shared_context_topics,
                         activeSlotDrawer.route ?? activeSlotTarget.slot.route,
                         activeSlotDrawer.params,
+                        `slot-drawer:${activeSlotDrawer.slotId}`,
                       )}
                       context={moduleContext}
                       themeSnapshot={themeSnapshot}
                       isCompact={breakpoint === 'compact'}
+                      chromeTopPx={chromeTopPx}
                       subPath={activeSlotDrawer.route ?? activeSlotTarget.slot.route}
                       routeParams={activeSlotDrawer.params}
                     />
                   </div>
                 ) : activeSlotDrawer ? (
-                  <div className="min-h-0 flex-1 overflow-y-auto">
+                  <div className="min-h-0 flex-1 overflow-x-clip overflow-y-auto">
                     <ModuleSlotHost
                       slotId={activeSlotDrawer.slotId}
                       slotParams={activeSlotDrawer.params}

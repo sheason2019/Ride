@@ -56,6 +56,7 @@
   .glass-pane-sapphire,
   .glass-pane-vellum,
   .glass-pane-card,
+  .glass-pane-drawer,
   .glass-pane-mosaic,
   .glass-mosaic-card,
   .glass-mosaic-cobalt,
@@ -89,6 +90,10 @@
     background-color: var(--glass-pane-vellum-fallback) !important;
   }
   .glass-pane-card {
+    background-color: var(--glass-pane-card-fallback) !important;
+    border: 1px solid var(--border) !important;
+  }
+  .glass-pane-drawer {
     background-color: var(--glass-pane-card-fallback) !important;
     border: 1px solid var(--border) !important;
   }
@@ -151,6 +156,7 @@
   .glass-pane-sapphire,
   .glass-pane-vellum,
   .glass-pane-card,
+  .glass-pane-drawer,
   .glass-pane-mosaic,
   .glass-mosaic-card,
   .glass-mosaic-cobalt,
@@ -185,6 +191,10 @@
     background-color: var(--glass-pane-vellum-fallback) !important;
   }
   .glass-pane-card {
+    background-color: var(--glass-pane-card-fallback) !important;
+    border: 1px solid var(--border) !important;
+  }
+  .glass-pane-drawer {
     background-color: var(--glass-pane-card-fallback) !important;
     border: 1px solid var(--border) !important;
   }

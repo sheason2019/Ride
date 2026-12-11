@@ -120,7 +120,8 @@
           "ext_http:self",
           "module_rpc:self",
           "ui.toast",
-          "ui.pick_files"
+          "ui.pick_files",
+          "layout.topbar"
         ],
         "routes": [
           {
@@ -290,7 +291,8 @@
           "ui.open_url",
           "ui.preview",
           "navigation",
-          "slots:*"
+          "slots:*",
+          "layout.topbar"
         ],
         "shared_context_topics": [
           "ride-std.active-agent"
@@ -366,7 +368,8 @@
           "topic:read:ride-std.active-agent",
           "topic:write:ride-std.*",
           "ui.toast",
-          "navigation"
+          "navigation",
+          "layout.topbar"
         ],
         "shared_context_topics": [
           "ride-std.active-agent"

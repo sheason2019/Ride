@@ -69,11 +69,6 @@ function applyCssInsets(insets: SystemInsets) {
   // A settled insets application ends any native per-frame animation markers;
   // native frame pushes re-add data-keyboard-animating on the next frame.
   root.removeAttribute('data-keyboard-animating');
-  if (insets.ime > 0) {
-    root.setAttribute('data-keyboard-open', 'true');
-  } else {
-    root.removeAttribute('data-keyboard-open');
-  }
 }
 
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
@@ -114,11 +109,6 @@ export function useViewportInsets(): SystemInsets {
       const keyboard = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
       const root = document.documentElement;
       root.style.setProperty('--keyboard-height', `${keyboard}px`);
-      if (keyboard > 0) {
-        root.setAttribute('data-keyboard-open', 'true');
-      } else {
-        root.removeAttribute('data-keyboard-open');
-      }
       setInsets((prev) => (prev.ime === keyboard ? prev : { ...prev, ime: keyboard }));
     };
 
@@ -168,7 +158,6 @@ export function useViewportInsets(): SystemInsets {
       }
       window.removeEventListener('ride:insets', onNativeInsets);
       if (typeof document !== 'undefined') {
-        document.documentElement.removeAttribute('data-keyboard-open');
         document.documentElement.removeAttribute('data-keyboard-animating');
       }
     };

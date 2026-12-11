@@ -1,9 +1,58 @@
+import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { RideMotionProvider } from '@ride/ui';
+import type { SyncedUiModule } from '@ride/sdk';
 import '../i18n';
 import i18n from '../i18n';
-import { ResponsiveScaffold } from '../layout/ResponsiveScaffold';
-import { classifyBreakpoint } from '../state/useBreakpoint';
+import { ResponsiveScaffold, type ResponsiveScaffoldProps } from '../layout/ResponsiveScaffold';
+import { handleRideBack, installRideBackHandler } from '../state/backStack';
+import { classifyBreakpoint, type Breakpoint } from '../state/useBreakpoint';
+
+const chatMod: SyncedUiModule = {
+  bundle: 'demo',
+  version: '0.1.0',
+  module: 'chat',
+  ui: {
+    trust: 'sandboxed',
+    mode: 'iframe',
+    assets: 'ui',
+    entry: 'ui/index.html',
+    capabilities: [],
+    routes: [
+      {
+        path: '/index',
+        title: 'Chat',
+        placement: 'sidebar',
+        icon: 'chat',
+        order: 1,
+        is_default: true,
+      },
+    ],
+  },
+  ui_sha256: 'sha-chat',
+  cache_dir: null,
+};
+
+function renderScaffold(
+  overrides: Partial<ResponsiveScaffoldProps> = {},
+  children: ReactNode = <div>Body</div>,
+) {
+  const props: Omit<ResponsiveScaffoldProps, 'children'> = {
+    breakpoint: 'compact',
+    activeNav: 'mod:demo/chat:/index',
+    onSelectNav: vi.fn(),
+    daemonLabel: 'Local',
+    onOpenDaemonPage: vi.fn(),
+    uiModules: [chatMod],
+    ...overrides,
+  };
+  return render(
+    <RideMotionProvider>
+      <ResponsiveScaffold {...props}>{children}</ResponsiveScaffold>
+    </RideMotionProvider>,
+  );
+}
 
 describe('5-breakpoint responsive navigation', () => {
   it('classifies M3 breakpoints accurately', () => {
@@ -15,305 +64,349 @@ describe('5-breakpoint responsive navigation', () => {
     expect(classifyBreakpoint(1600)).toBe('extra-large');
   });
 
-  it('renders bottom Navigation Bar on compact (<600px) without a Daemon nav tab', async () => {
+  it('renders the three-FAB top bar at every breakpoint with no rail, bottom bar, or compact header', async () => {
     await i18n.changeLanguage('en');
-    render(
-      <ResponsiveScaffold
-        breakpoint="compact"
-        activeNav="mod:demo/chat:/index"
-        onSelectNav={vi.fn()}
-        sidebarExpanded={true}
-        onToggleSidebar={vi.fn()}
-        theme="system"
-        onChangeTheme={vi.fn()}
-        locale="en"
-        onChangeLocale={vi.fn()}
-        daemonLabel="Local"
-        onOpenDaemonPage={vi.fn()}
-      >
-        <div>Body</div>
-      </ResponsiveScaffold>,
-    );
-    const bar = screen.getByTestId('navigation-bar');
-    expect(bar).toBeInTheDocument();
-    expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
-    expect(bar).not.toHaveTextContent('Daemon');
+    for (const breakpoint of ['compact', 'medium', 'expanded', 'large', 'extra-large'] as Breakpoint[]) {
+      const { unmount } = renderScaffold({ breakpoint });
+      expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
+      expect(screen.getByTestId('top-fab-drawer-trigger')).toBeInTheDocument();
+      expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Chat');
+      expect(screen.queryByTestId('top-fab-action')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('navigation-bar')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('compact-header')).not.toBeInTheDocument();
+      unmount();
+    }
   });
 
-  it('renders collapsed Navigation Rail on medium (600-839px)', () => {
-    render(
-      <ResponsiveScaffold
-        breakpoint="medium"
-        activeNav="mod:demo/workspace:/index"
-        onSelectNav={vi.fn()}
-        sidebarExpanded={true}
-        onToggleSidebar={vi.fn()}
-        theme="system"
-        onChangeTheme={vi.fn()}
-        locale="en"
-        onChangeLocale={vi.fn()}
-        daemonLabel="Local"
-        onOpenDaemonPage={vi.fn()}
-      >
-        <div>Body</div>
-      </ResponsiveScaffold>,
+  it('keeps the closed drawer trigger a fixed menu icon across routes', async () => {
+    await i18n.changeLanguage('en');
+    const scaffold = (activeNav: ResponsiveScaffoldProps['activeNav']) => (
+      <RideMotionProvider>
+        <ResponsiveScaffold
+          breakpoint="expanded"
+          activeNav={activeNav}
+          onSelectNav={vi.fn()}
+          daemonLabel="Local"
+          onOpenDaemonPage={vi.fn()}
+          uiModules={[chatMod]}
+        >
+          <div>Body</div>
+        </ResponsiveScaffold>
+      </RideMotionProvider>
     );
-    const rail = screen.getByTestId('navigation-rail');
-    expect(rail).toHaveAttribute('data-expanded', 'false');
-    expect(screen.queryByTestId('rail-toggle-btn')).not.toBeInTheDocument();
+    const { rerender } = render(scaffold('mod:demo/chat:/index'));
+    const triggerIconOf = () =>
+      screen.getByTestId('top-fab-drawer-trigger').querySelector('svg')?.innerHTML;
+    const chatIcon = triggerIconOf();
+    expect(chatIcon).toBeTruthy();
+    expect(screen.getByTestId('top-fab-drawer-trigger').querySelector('img')).toBeNull();
+
+    rerender(scaffold('settings'));
+    expect(triggerIconOf()).toBe(chatIcon);
+
+    rerender(scaffold('empty'));
+    expect(triggerIconOf()).toBe(chatIcon);
+    expect(screen.getByTestId('top-fab-drawer-trigger').querySelector('img')).toBeNull();
   });
 
-  it('toggles expanded Navigation Rail on Cmd/Ctrl+B for >=840px without a Daemon nav tab', async () => {
+  it('defaults the center capsule to the active route title and renders decl title/action FABs', async () => {
     await i18n.changeLanguage('en');
-    const onToggleSidebar = vi.fn();
-    render(
-      <ResponsiveScaffold
-        breakpoint="expanded"
-        activeNav="mod:demo/chat:/index"
-        onSelectNav={vi.fn()}
-        sidebarExpanded={true}
-        onToggleSidebar={onToggleSidebar}
-        theme="system"
-        onChangeTheme={vi.fn()}
-        locale="en"
-        onChangeLocale={vi.fn()}
-        daemonLabel="Local"
-        onOpenDaemonPage={vi.fn()}
-      >
-        <div>Body</div>
-      </ResponsiveScaffold>,
+    const onTopAction = vi.fn();
+    const { rerender } = render(
+      <RideMotionProvider>
+        <ResponsiveScaffold
+          breakpoint="expanded"
+          activeNav="settings"
+          onSelectNav={vi.fn()}
+          daemonLabel="Local"
+          onOpenDaemonPage={vi.fn()}
+          uiModules={[chatMod]}
+          topBar={{
+            title: 'Agent Alpha',
+            titleActionId: 'chat:switch-agent',
+            primaryAction: { id: 'chat:new', label: 'New chat', icon: 'plus' },
+          }}
+          onTopAction={onTopAction}
+        >
+          <div>Body</div>
+        </ResponsiveScaffold>
+      </RideMotionProvider>,
     );
-    const rail = screen.getByTestId('navigation-rail');
-    expect(rail).toHaveAttribute('data-expanded', 'true');
-    expect(screen.queryByRole('button', { name: 'Daemon' })).not.toBeInTheDocument();
 
+    const capsule = screen.getByTestId('top-fab-title');
+    expect(capsule).toHaveTextContent('Agent Alpha');
+    fireEvent.click(capsule);
+    expect(onTopAction).toHaveBeenCalledWith('chat:switch-agent');
+
+    const action = screen.getByTestId('top-fab-action');
+    expect(action).toHaveAttribute('data-action-id', 'chat:new');
+    expect(action).toHaveAttribute('aria-label', 'New chat');
+    const morphSurface = screen.getByTestId('nav-drawer-panel');
+    expect(morphSurface.className).toContain('glass-pane-drawer');
+    for (const el of [capsule, action]) {
+      expect(el.className).toContain('glass-pane-card');
+      expect(el.className).toContain('text-foreground');
+      expect(el.className).not.toContain('glass-pane-cobalt');
+      expect(el.className).not.toContain('bg-primary');
+      expect(el.className).not.toContain('text-primary');
+    }
+    expect(screen.getByTestId('top-fab-drawer-trigger').className).not.toContain('bg-primary');
+    fireEvent.click(action);
+    expect(onTopAction).toHaveBeenCalledWith('chat:new');
+
+    rerender(
+      <RideMotionProvider>
+        <ResponsiveScaffold
+          breakpoint="expanded"
+          activeNav="settings"
+          onSelectNav={vi.fn()}
+          daemonLabel="Local"
+          onOpenDaemonPage={vi.fn()}
+          uiModules={[chatMod]}
+          topBar={null}
+          onTopAction={onTopAction}
+        >
+          <div>Body</div>
+        </ResponsiveScaffold>
+      </RideMotionProvider>,
+    );
+    expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Settings');
+    expect(screen.queryByTestId('top-fab-action')).not.toBeInTheDocument();
+  });
+
+  it('opens the morph drawer with all shell functions, then closes on nav select before switching', async () => {
+    await i18n.changeLanguage('en');
+    const onSelectNav = vi.fn();
+    const onOpenDaemonPage = vi.fn();
+    const onOpenCommandPalette = vi.fn();
+    renderScaffold({
+      onSelectNav,
+      onOpenDaemonPage,
+      onOpenCommandPalette,
+      topBar: {
+        title: 'Chat',
+        primaryAction: { id: 'chat:new', label: 'New chat', icon: 'plus' },
+      },
+    });
+
+    const trigger = screen.getByTestId('top-fab-drawer-trigger');
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    const panelBeforeOpen = screen.getByTestId('nav-drawer-panel');
+    const contentBeforeOpen = screen.getByTestId('nav-drawer-content');
+    expect(panelBeforeOpen.style.width).toBe('48px');
+    expect(panelBeforeOpen.style.height).toBe('48px');
+    expect(contentBeforeOpen).toHaveAttribute('inert');
+    expect(contentBeforeOpen.style.visibility).toBe('hidden');
+    expect(trigger).not.toHaveAttribute('inert');
+    const leftSlot = screen.getByTestId('top-fab-left-slot');
+    expect(leftSlot.className).toContain('w-[var(--ride-top-fab-size,48px)]');
+    // The bar itself is pointer-events-none; without an explicit opt-in the
+    // morph surface inherits `none` and real touches fall through to the
+    // guest iframe (jsdom clicks cannot hit-test, so assert the class).
+    expect(screen.getByTestId('top-fab-bar').className).toContain('pointer-events-none');
+    expect(panelBeforeOpen.className).toContain('pointer-events-auto');
+    const leftSlotClassBeforeOpen = leftSlot.className;
+    fireEvent.click(trigger);
+
+    const panel = await screen.findByTestId('nav-drawer-panel');
+    expect(panel).toBe(panelBeforeOpen);
+    const content = screen.getByTestId('nav-drawer-content');
+    expect(content).toBe(contentBeforeOpen);
+    expect(panel.className).toContain('fixed');
+    expect(panel.className).toContain('glass-pane-drawer');
+    expect(panel.style.borderRadius).toBe('24px');
+    expect(panel.style.contain).toContain('layout');
+    await waitFor(() => {
+      expect(panel.style.width).toBe('308px');
+    });
+    expect(content).toHaveAttribute('role', 'dialog');
+    expect(content).toHaveAttribute('aria-modal', 'true');
+    expect(content).not.toHaveAttribute('aria-hidden');
+    expect(content).not.toHaveAttribute('inert');
+    expect(content.style.visibility).toBe('visible');
+    expect(content.style.transform).not.toContain('scale');
+    expect(content.style.transform).not.toContain('translate');
+    expect(leftSlot.className).toBe(leftSlotClassBeforeOpen);
+    expect(trigger).toBeInTheDocument();
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(trigger).toHaveAttribute('inert');
+    const scrim = screen.getByTestId('nav-drawer-scrim');
+    expect(scrim).toBeInTheDocument();
+    expect(scrim.className).toContain('pointer-events-auto');
+    expect(scrim.className).not.toContain('backdrop-blur');
+    // Title capsule and primary FAB stay presented under the scrim while
+    // the drawer is open instead of fading out.
+    for (const fab of [screen.getByTestId('top-fab-title'), screen.getByTestId('top-fab-action')]) {
+      expect(fab.parentElement?.className).not.toContain('opacity-0');
+      expect(fab.parentElement?.className).not.toContain('pointer-events-none');
+      expect(fab.parentElement).not.toHaveAttribute('inert');
+      expect(fab.parentElement).not.toHaveAttribute('aria-hidden');
+    }
+    expect(screen.getByTestId('nav-drawer-search')).toBeInTheDocument();
+    expect(screen.getByTestId('daemon-switch-btn')).toBeInTheDocument();
+    // Theme/language live in Settings, not the drawer.
+    expect(screen.queryByTestId('theme-menu-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('locale-menu-btn')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByTestId('nav-drawer-search'));
+
+    fireEvent.click(screen.getByTestId('nav-drawer-item-mod:demo/chat:/index'));
+    expect(onSelectNav).toHaveBeenCalledWith('mod:demo/chat:/index');
+    await waitFor(() => {
+      expect(content.style.visibility).toBe('hidden');
+    });
+    expect(panel).toBeInTheDocument();
+    expect(content).toHaveAttribute('inert');
+    await waitFor(() => {
+      expect(panel.style.width).toBe('48px');
+    });
+    expect(screen.getByTestId('nav-drawer-scrim').className).toContain('pointer-events-none');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId('top-fab-drawer-trigger'));
+    });
+  });
+
+  it('closes the drawer via scrim, Escape, and the Android back stack', async () => {
+    await i18n.changeLanguage('en');
+    const uninstall = installRideBackHandler();
+    try {
+      renderScaffold();
+
+      const content = screen.getByTestId('nav-drawer-content');
+      const expectClosed = () =>
+        waitFor(() => {
+          expect(content.style.visibility).toBe('hidden');
+        });
+
+      fireEvent.click(screen.getByTestId('top-fab-drawer-trigger'));
+      await screen.findByTestId('nav-drawer-panel');
+      expect(screen.getByTestId('nav-drawer-scrim').className).toContain('pointer-events-auto');
+      fireEvent.click(screen.getByTestId('nav-drawer-scrim'));
+      await expectClosed();
+      expect(content).toHaveAttribute('inert');
+
+      fireEvent.click(screen.getByTestId('top-fab-drawer-trigger'));
+      await screen.findByTestId('nav-drawer-panel');
+      fireEvent.keyDown(window, { key: 'Escape' });
+      await expectClosed();
+
+      fireEvent.click(screen.getByTestId('top-fab-drawer-trigger'));
+      await screen.findByTestId('nav-drawer-panel');
+      act(() => {
+        expect(handleRideBack()).toBe(true);
+      });
+      await expectClosed();
+      expect(handleRideBack()).toBe(false);
+    } finally {
+      uninstall();
+    }
+  });
+
+  it('does not bind Cmd/Ctrl+B to anything after the rail is gone', async () => {
+    await i18n.changeLanguage('en');
+    renderScaffold({ breakpoint: 'expanded' });
     fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
     fireEvent.keyDown(window, { key: 'b', metaKey: true });
-    expect(onToggleSidebar).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('top-fab-drawer-trigger')).toBeInTheDocument();
+    const panel = screen.getByTestId('nav-drawer-panel');
+    expect(panel.style.width).toBe('48px');
+    const content = screen.getByTestId('nav-drawer-content');
+    expect(content).toHaveAttribute('inert');
+    expect(content.style.visibility).toBe('hidden');
   });
 
-  it('renders desktop drag regions across sidebar rail and main content on macOS Tauri without blocking interactive controls', async () => {
+  it('renders a single macOS traffic-light drag strip above the FAB row without making FABs draggable', async () => {
     await i18n.changeLanguage('en');
     const win = window as unknown as {
-      __TAURI_INTERNALS__?: {
-        invoke: (cmd: string, args?: unknown) => Promise<unknown>;
-        transformCallback?: (cb?: unknown, once?: boolean) => number;
-        unregisterCallback?: (id: number) => void;
-      };
-      __TAURI_EVENT_PLUGIN_INTERNALS__?: {
-        unregisterListener: (event: string, eventId: number) => void;
-      };
+      __TAURI_INTERNALS__?: { invoke: unknown; transformCallback?: unknown; unregisterCallback?: unknown };
+      __TAURI_EVENT_PLUGIN_INTERNALS__?: { unregisterListener: unknown };
     };
     const prevTauri = win.__TAURI_INTERNALS__;
     const prevEventInternals = win.__TAURI_EVENT_PLUGIN_INTERNALS__;
     const origUa = Object.getOwnPropertyDescriptor(Navigator.prototype, 'userAgent');
-
     win.__TAURI_INTERNALS__ = {
       invoke: vi.fn().mockResolvedValue(false),
       transformCallback: vi.fn(() => 1),
       unregisterCallback: vi.fn(),
     };
-    win.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
-      unregisterListener: vi.fn(),
-    };
+    win.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: vi.fn() };
     Object.defineProperty(Navigator.prototype, 'userAgent', {
       configurable: true,
       get: () => 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
     });
 
     try {
-      const onToggleSidebar = vi.fn();
-      const { container, rerender, unmount } = render(
-        <ResponsiveScaffold
-          breakpoint="large"
-          activeNav="mod:demo/chat:/index"
-          onSelectNav={vi.fn()}
-          sidebarExpanded={true}
-          onToggleSidebar={onToggleSidebar}
-          theme="system"
-          onChangeTheme={vi.fn()}
-          locale="en"
-          onChangeLocale={vi.fn()}
-          daemonLabel="Local"
-          onOpenDaemonPage={vi.fn()}
-        >
-          <div data-testid="body-child">Body</div>
-        </ResponsiveScaffold>,
-      );
-
+      const { container, unmount } = renderScaffold({ breakpoint: 'large' });
       await waitFor(() => {
-        expect(win.__TAURI_INTERNALS__?.invoke).toHaveBeenCalledWith(
-          'window_action',
-          { action: 'is_fullscreen' },
-          undefined,
-        );
+        expect(screen.getByTestId('macos-traffic-light-spacer')).toBeInTheDocument();
       });
-
-      // ONLY the top ~38px band (sidebar top spacer + main top strip) carries data-tauri-drag-region
-      const railSpacer = screen.getByTestId('macos-traffic-light-spacer');
-      const mainStrip = screen.getByTestId('main-drag-region');
-      const railHeader = screen.getByTestId('rail-header');
-      expect(railSpacer).toHaveAttribute('data-tauri-drag-region');
-      expect(railSpacer.className).toContain('h-[38px]');
-      expect(railSpacer.className).not.toContain('fixed');
-      expect(mainStrip).toHaveAttribute('data-tauri-drag-region');
-      expect(mainStrip.className).toContain('h-[38px]');
-      expect(container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(2);
-
-      // Lower sidebar header, navigation rail, and main body MUST NOT carry data-tauri-drag-region
-      expect(railHeader).not.toHaveAttribute('data-tauri-drag-region');
-      expect(screen.getByTestId('navigation-rail')).not.toHaveAttribute('data-tauri-drag-region');
-      expect(screen.getByTestId('body-child')).not.toHaveAttribute('data-tauri-drag-region');
-
-      // Sidebar toggle and daemon button remain clickable
-      const toggleBtn = screen.getByTestId('rail-toggle-btn');
-      expect(toggleBtn).not.toHaveAttribute('data-tauri-drag-region');
-      fireEvent.click(toggleBtn);
-      expect(onToggleSidebar).toHaveBeenCalledTimes(1);
-
-      // Compact desktop window (<600px) on macOS clears traffic lights (pl-20) and remains draggable
-      rerender(
-        <ResponsiveScaffold
-          breakpoint="compact"
-          activeNav="mod:demo/chat:/index"
-          onSelectNav={vi.fn()}
-          sidebarExpanded={true}
-          onToggleSidebar={onToggleSidebar}
-          theme="system"
-          onChangeTheme={vi.fn()}
-          locale="en"
-          onChangeLocale={vi.fn()}
-          daemonLabel="Local"
-          onOpenDaemonPage={vi.fn()}
-        >
-          <div data-testid="body-child">Body</div>
-        </ResponsiveScaffold>,
-      );
-      const compactHeader = screen.getByTestId('compact-header');
-      expect(compactHeader).toHaveAttribute('data-tauri-drag-region');
-      expect(compactHeader.className).toContain('pl-20');
+      const spacer = screen.getByTestId('macos-traffic-light-spacer');
+      expect(spacer).toHaveAttribute('data-tauri-drag-region');
+      expect(spacer.className).toContain('h-[38px]');
+      expect(container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(1);
+      expect(screen.getByTestId('top-fab-drawer-trigger')).not.toHaveAttribute('data-tauri-drag-region');
+      expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
+      expect(screen.queryByTestId('main-drag-region')).not.toBeInTheDocument();
       unmount();
     } finally {
-      if (prevTauri === undefined) {
-        delete win.__TAURI_INTERNALS__;
-      } else {
-        win.__TAURI_INTERNALS__ = prevTauri;
-      }
-      if (prevEventInternals === undefined) {
-        delete win.__TAURI_EVENT_PLUGIN_INTERNALS__;
-      } else {
-        win.__TAURI_EVENT_PLUGIN_INTERNALS__ = prevEventInternals;
-      }
-      if (origUa) {
-        Object.defineProperty(Navigator.prototype, 'userAgent', origUa);
-      }
+      if (prevTauri === undefined) delete win.__TAURI_INTERNALS__;
+      else win.__TAURI_INTERNALS__ = prevTauri;
+      if (prevEventInternals === undefined) delete win.__TAURI_EVENT_PLUGIN_INTERNALS__;
+      else win.__TAURI_EVENT_PLUGIN_INTERNALS__ = prevEventInternals;
+      if (origUa) Object.defineProperty(Navigator.prototype, 'userAgent', origUa);
     }
   });
 
-  it('renders custom DesktopTitlebar on Windows/Linux Tauri and omits desktop drag chrome on mobile', async () => {
+  it('keeps the custom DesktopTitlebar on Windows/Linux and omits all desktop chrome on mobile', async () => {
     await i18n.changeLanguage('en');
     const win = window as unknown as {
-      __TAURI_INTERNALS__?: {
-        invoke: (cmd: string, args?: unknown) => Promise<unknown>;
-        transformCallback?: (cb?: unknown, once?: boolean) => number;
-        unregisterCallback?: (id: number) => void;
-      };
-      __TAURI_EVENT_PLUGIN_INTERNALS__?: {
-        unregisterListener: (event: string, eventId: number) => void;
-      };
+      __TAURI_INTERNALS__?: { invoke: unknown; transformCallback?: unknown; unregisterCallback?: unknown };
+      __TAURI_EVENT_PLUGIN_INTERNALS__?: { unregisterListener: unknown };
     };
     const prevTauri = win.__TAURI_INTERNALS__;
     const prevEventInternals = win.__TAURI_EVENT_PLUGIN_INTERNALS__;
     const origUa = Object.getOwnPropertyDescriptor(Navigator.prototype, 'userAgent');
-
     win.__TAURI_INTERNALS__ = {
       invoke: vi.fn().mockResolvedValue(false),
       transformCallback: vi.fn(() => 1),
       unregisterCallback: vi.fn(),
     };
-    win.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
-      unregisterListener: vi.fn(),
-    };
+    win.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: vi.fn() };
     Object.defineProperty(Navigator.prototype, 'userAgent', {
       configurable: true,
       get: () => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
     });
 
     try {
-      const { container, rerender, unmount } = render(
-        <ResponsiveScaffold
-          breakpoint="large"
-          activeNav="mod:demo/chat:/index"
-          onSelectNav={vi.fn()}
-          sidebarExpanded={true}
-          onToggleSidebar={vi.fn()}
-          theme="system"
-          onChangeTheme={vi.fn()}
-          locale="en"
-          onChangeLocale={vi.fn()}
-          daemonLabel="Local"
-          onOpenDaemonPage={vi.fn()}
-        >
-          <div>Body</div>
-        </ResponsiveScaffold>,
-      );
-
+      const { container, rerender, unmount } = renderScaffold({ breakpoint: 'large' });
       await waitFor(() => {
-        expect(win.__TAURI_INTERNALS__?.invoke).toHaveBeenCalledWith(
-          'window_action',
-          { action: 'is_fullscreen' },
-          undefined,
-        );
+        expect(screen.getByTestId('desktop-titlebar')).toBeInTheDocument();
       });
-
-      expect(screen.getByTestId('desktop-titlebar')).toHaveAttribute('data-tauri-drag-region');
       expect(container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(1);
-      expect(screen.getByTestId('rail-header')).not.toHaveAttribute('data-tauri-drag-region');
       expect(screen.getByTestId('window-minimize-btn')).toBeInTheDocument();
       expect(screen.getByTestId('window-maximize-btn')).toBeInTheDocument();
       expect(screen.getByTestId('window-close-btn')).toBeInTheDocument();
+      expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
+      // The custom titlebar already occupies normal flow above <main>; guests
+      // only clear the 72px floating FAB row, never the titlebar again.
+      expect(document.documentElement.style.getPropertyValue('--ride-chrome-top')).toBe('72px');
 
       Object.defineProperty(Navigator.prototype, 'userAgent', {
         configurable: true,
         get: () => 'Mozilla/5.0 (Linux; Android 14; Pixel 8)',
       });
-      rerender(
-        <ResponsiveScaffold
-          breakpoint="compact"
-          activeNav="mod:demo/chat:/index"
-          onSelectNav={vi.fn()}
-          sidebarExpanded={true}
-          onToggleSidebar={vi.fn()}
-          theme="system"
-          onChangeTheme={vi.fn()}
-          locale="en"
-          onChangeLocale={vi.fn()}
-          daemonLabel="Local"
-          onOpenDaemonPage={vi.fn()}
-        >
-          <div>Body</div>
-        </ResponsiveScaffold>,
-      );
-
-      expect(screen.queryByTestId('desktop-titlebar')).not.toBeInTheDocument();
-      const mobileHeader = screen.getByTestId('compact-header');
-      expect(mobileHeader).not.toHaveAttribute('data-tauri-drag-region');
-      expect(mobileHeader.className).not.toContain('pl-20');
+      rerender(<div>remounted below</div>);
       unmount();
+      renderScaffold({ breakpoint: 'compact' });
+      expect(screen.queryByTestId('desktop-titlebar')).not.toBeInTheDocument();
+      expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
+      expect(document.documentElement.style.getPropertyValue('--ride-chrome-top')).toBe('72px');
     } finally {
-      if (prevTauri === undefined) {
-        delete win.__TAURI_INTERNALS__;
-      } else {
-        win.__TAURI_INTERNALS__ = prevTauri;
-      }
-      if (prevEventInternals === undefined) {
-        delete win.__TAURI_EVENT_PLUGIN_INTERNALS__;
-      } else {
-        win.__TAURI_EVENT_PLUGIN_INTERNALS__ = prevEventInternals;
-      }
-      if (origUa) {
-        Object.defineProperty(Navigator.prototype, 'userAgent', origUa);
-      }
+      if (prevTauri === undefined) delete win.__TAURI_INTERNALS__;
+      else win.__TAURI_INTERNALS__ = prevTauri;
+      if (prevEventInternals === undefined) delete win.__TAURI_EVENT_PLUGIN_INTERNALS__;
+      else win.__TAURI_EVENT_PLUGIN_INTERNALS__ = prevEventInternals;
+      if (origUa) Object.defineProperty(Navigator.prototype, 'userAgent', origUa);
     }
   });
 });

@@ -78,6 +78,19 @@
   backdrop-filter: var(--glass-pane-card-backdrop, blur(28px) saturate(165%));
 }
 
+/* Floating nav drawer: same card geometry/shadow at near-opaque alpha with
+   one soft plain blur (no saturate, no highlight). Deliberate exception to
+   mobile-alpha's no-blur rule — --glass-pane-drawer-backdrop stays blur(18px)
+   there so page text behind the panel never interferes with reading it. */
+@utility glass-pane-drawer {
+  background-color: var(--glass-pane-drawer-bg);
+  background-clip: padding-box;
+  border: none;
+  box-shadow: var(--glass-pane-card-shadow);
+  -webkit-backdrop-filter: var(--glass-pane-drawer-backdrop, blur(18px));
+  backdrop-filter: var(--glass-pane-drawer-backdrop, blur(18px));
+}
+
 @utility glass-pane-mosaic {
   background-color: transparent;
   background-clip: padding-box;

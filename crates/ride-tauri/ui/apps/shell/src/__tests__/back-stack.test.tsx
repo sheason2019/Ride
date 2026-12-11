@@ -26,8 +26,6 @@ function resolved<T>(value: T) {
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   return {
     prefsLoad: resolved({
-      sidebar: 'shown',
-      sidebar_mode: '',
       theme: 'light',
       locale: 'en',
       daemons: [],
@@ -353,7 +351,9 @@ describe('Android back through the shell', () => {
       const chatFrame = screen.getByTestId(
         'l2-sandbox-iframe-chat-mod',
       ) as HTMLIFrameElement;
-      expect(chatFrame.style.display).toBe('block');
+      expect(
+        chatFrame.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
+      ).toBe('true');
     });
 
     act(() => {

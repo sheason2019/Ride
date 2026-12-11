@@ -303,7 +303,7 @@ export function Composer({
           onChange={(e) => onChange(e.target.value)}
           onPaste={handlePaste}
           onKeyDown={handleKeyDown}
-          placeholder={placeholder ?? (agentId ? t('messagePlaceholder') : t('newAgentPlaceholder'))}
+          placeholder={placeholder ?? t('messagePlaceholder')}
           className="max-h-[180px] min-h-7 w-full resize-none overflow-y-auto border-0 bg-transparent px-1 py-0.5 text-base leading-normal text-foreground outline-none placeholder:text-muted-foreground"
         />
 

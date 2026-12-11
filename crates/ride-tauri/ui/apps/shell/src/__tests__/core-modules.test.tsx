@@ -35,8 +35,6 @@ import type {
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   return {
     prefsLoad: vi.fn().mockResolvedValue({
-      sidebar: 'shown',
-      sidebar_mode: '',
       theme: 'light',
       locale: 'en',
       daemons: [],
@@ -315,8 +313,30 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       expect(promptAtIndices).toContain(29);
     });
     expect(promptAtIndices.length).toBeLessThan(15);
-    expect(screen.getByTestId('chat-header')).not.toHaveAttribute('data-tauri-drag-region');
-    expect(screen.getByTestId('chat-find-btn')).not.toHaveAttribute('data-tauri-drag-region');
+    expect(screen.getByTestId('chat-toolbar')).not.toHaveAttribute('data-tauri-drag-region');
+    expect(screen.queryByTestId('chat-header')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('new-chat-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('chat-find-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('chat-find-bar')).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'f', metaKey: true });
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    expect(screen.queryByTestId('chat-find-bar')).not.toBeInTheDocument();
+    const chatScreen = screen.getByTestId('chat-screen');
+    expect(chatScreen.className).toContain('h-full');
+    expect(screen.getByTestId('chat-scroll-viewport').className).toContain('flex-1');
+    expect(screen.getByTestId('chat-scroll-viewport').className).toContain('min-h-0');
+    const composerDock = screen.getByTestId('chat-composer-dock');
+    const dockSafeArea = composerDock.closest('[data-slot="safe-area"]') as HTMLElement | null;
+    expect(dockSafeArea).not.toBeNull();
+    expect(dockSafeArea?.className).toContain('shrink-0');
+    expect(dockSafeArea?.className).toContain('ride-safe-area-keyboard');
+    expect(dockSafeArea?.getAttribute('style') ?? '').toContain('--keyboard-height');
+    expect(dockSafeArea?.getAttribute('style') ?? '').toContain(
+      'min(var(--keyboard-height), 12px)',
+    );
+    expect(
+      screen.queryAllByRole('button', { name: /new agent|新建 Agent/i }),
+    ).toHaveLength(0);
 
     // Generic slot action button opens slot drawer with active agentId
     const slotBtn = await screen.findByTestId('chat-slot-action-ride-std-persona');
@@ -447,8 +467,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       </ToastProvider>,
     );
 
-    expect(screen.getByTestId('workspace-header')).not.toHaveAttribute('data-tauri-drag-region');
-    expect(screen.getByTestId('workspace-new-chat-btn')).not.toHaveAttribute('data-tauri-drag-region');
+    expect(screen.queryByTestId('workspace-header')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('workspace-new-chat-btn')).not.toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByTestId('workspace-agent-agent-1')).toBeInTheDocument();
     });
@@ -602,6 +622,79 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         'ride-std-persona',
         'ride-std-dispatch',
       ]);
+    });
+  });
+
+  it('SettingsScreen top padding clears both the FAB row and the raw top inset', async () => {
+    await i18n.changeLanguage('en');
+    render(
+      <ToastProvider>
+        <SettingsScreen
+          bridge={makeBridge()}
+          theme="light"
+          onChangeTheme={vi.fn().mockResolvedValue(undefined)}
+          locale="en"
+          onChangeLocale={vi.fn().mockResolvedValue(undefined)}
+          bundles={[]}
+          uiModules={[]}
+          onRefreshBundles={vi.fn().mockResolvedValue(undefined)}
+          daemonUrl="http://127.0.0.1:17433"
+          remoteUrl=""
+          onOpenDaemonPage={vi.fn()}
+          themeSnapshot={{ mode: 'light', tokens: {} }}
+          isCompact={false}
+          createSdkForModule={() => makeSdk()}
+          moduleContext={dummyContext}
+        />
+      </ToastProvider>,
+    );
+    const settingsStyle = screen.getByTestId('settings-screen').style;
+    expect(settingsStyle.paddingTop).toContain('--ride-chrome-top');
+    expect(settingsStyle.paddingTop).toContain('--inset-top');
+    // Bottom + landscape sides: the full-bleed scaffold consumes no
+    // insets, so the scroller itself must clear nav bar, keyboard and
+    // notch edges or bottom cards hide behind them.
+    expect(settingsStyle.paddingBottom).toContain('--inset-bottom');
+    expect(settingsStyle.paddingBottom).toContain('--keyboard-height');
+    expect(settingsStyle.paddingLeft).toContain('--inset-left');
+    expect(settingsStyle.paddingRight).toContain('--inset-right');
+  });
+
+  it('SettingsScreen tab switch resets the scroller to the top before the new tab paints', async () => {
+    await i18n.changeLanguage('en');
+    render(
+      <ToastProvider>
+        <SettingsScreen
+          bridge={makeBridge()}
+          theme="light"
+          onChangeTheme={vi.fn().mockResolvedValue(undefined)}
+          locale="en"
+          onChangeLocale={vi.fn().mockResolvedValue(undefined)}
+          bundles={[]}
+          uiModules={[]}
+          onRefreshBundles={vi.fn().mockResolvedValue(undefined)}
+          daemonUrl="http://127.0.0.1:17433"
+          remoteUrl=""
+          onOpenDaemonPage={vi.fn()}
+          themeSnapshot={{ mode: 'light', tokens: {} }}
+          isCompact={false}
+          createSdkForModule={() => makeSdk()}
+          moduleContext={dummyContext}
+        />
+      </ToastProvider>,
+    );
+    const scroller = screen.getByTestId('settings-screen');
+    scroller.scrollTop = 240;
+    expect(scroller.scrollTop).toBe(240);
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Bundles' }));
+
+    // The entering tab defines the scroller height from the first frame
+    // (PageTransition popLayout); the layout effect must zero scrollTop
+    // in the same commit so leftover depth never clamps mid-animation.
+    expect(scroller.scrollTop).toBe(0);
+    await waitFor(() => {
+      expect(screen.queryByTestId('settings-general-tab')).not.toBeInTheDocument();
     });
   });
 

@@ -29,8 +29,6 @@ export function EmptyWorkspaceScreen({
   const mgr = useBundleManager({
     bridge: bridge ?? ({
       prefsLoad: async () => ({
-        sidebar: 'shown',
-        sidebar_mode: '',
         theme: 'system',
         locale: 'system',
         daemons: [],
@@ -68,7 +66,13 @@ export function EmptyWorkspaceScreen({
   return (
     <div
       data-testid="empty-workspace-screen"
-      className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-4 sm:p-10"
+      className="flex min-h-0 flex-1 items-center justify-center overflow-x-clip overflow-y-auto p-4 sm:p-10"
+      style={{
+        paddingTop: 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px) + 1rem)',
+        paddingBottom: 'calc(var(--inset-bottom, 0px) + var(--keyboard-height, 0px) + 1rem)',
+        paddingLeft: 'calc(var(--inset-left, 0px) + 1rem)',
+        paddingRight: 'calc(var(--inset-right, 0px) + 1rem)',
+      }}
     >
       <div className="glass-pane-card flex w-full max-w-[460px] min-w-0 flex-col items-center rounded-2xl px-5 py-7 text-center sm:px-7 sm:py-8">
         <div className="glass-pane-cobalt mb-4 flex size-12 items-center justify-center rounded-2xl text-primary">

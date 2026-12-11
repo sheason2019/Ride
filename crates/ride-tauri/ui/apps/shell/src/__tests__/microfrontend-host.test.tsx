@@ -490,4 +490,56 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
       /capability denied \(ui\.clipboard\)/,
     );
   });
+
+  it('host-drops layout:setTopBar from settings/slot scopes but accepts it from main', async () => {
+    const decl = {
+      title: 'Guest Title',
+      primaryAction: { id: 'notes:new', label: 'New note', icon: 'plus' },
+    };
+    for (const scope of ['settings', 'slot-drawer:notes-actions', 'main']) {
+      const sdk = makeMockSdk();
+      const setTopBar = vi.fn();
+      sdk.layout.topBar = { setTopBar, onTopAction: () => () => {} };
+      const mod = makeSandboxMod('notes-topbar', ['layout.topbar']);
+      const { unmount } = render(
+        <L2SandboxHost
+          scope={scope}
+          mod={mod}
+          sdk={sdk}
+          context={makeContext({
+            moduleIdentity: { bundle: 'third-party', module: 'notes-topbar' },
+          })}
+          themeSnapshot={makeTheme('light')}
+          isCompact={false}
+        />,
+      );
+      const iframe = screen.getByTestId('l2-sandbox-iframe-notes-topbar') as HTMLIFrameElement;
+      const guestPromise = createSandboxClientSdk();
+      Object.defineProperty(iframe, 'contentWindow', {
+        configurable: true,
+        value: {
+          postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
+            window.dispatchEvent(
+              new MessageEvent('message', {
+                data,
+                ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
+              }),
+            );
+          },
+        },
+      });
+      fireEvent.load(iframe);
+      const guestSdk = await guestPromise;
+      guestSdk.layout.topBar?.setTopBar(decl);
+      if (scope === 'main') {
+        await waitFor(() => {
+          expect(setTopBar).toHaveBeenCalledWith(decl);
+        });
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect(setTopBar).not.toHaveBeenCalled();
+      }
+      unmount();
+    }
+  });
 });

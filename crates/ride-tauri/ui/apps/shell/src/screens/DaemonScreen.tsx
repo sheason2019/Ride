@@ -415,7 +415,7 @@ export function DaemonScreen({
       )}
 
       <main
-        className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
+        className="relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto"
         style={{
           paddingLeft: 'var(--inset-left, 0px)',
           paddingRight: 'var(--inset-right, 0px)',
@@ -425,7 +425,25 @@ export function DaemonScreen({
         {/* Spacer/drag strip consumed top (mobile) and the scroller above
             consumes left/right/bottom/keyboard; zero all for the subtree. */}
         <div className="contents ride-consume-top ride-consume-right ride-consume-bottom ride-consume-left ride-consume-keyboard">
-        <AnimatePresence mode="wait" initial={false} custom={drillDirection}>
+        {/* Clip viewport for the drill's sideways slide: the sections'
+            x-translate otherwise expands this scroller's scrollable
+            overflow region by the slide distance (measured +16px
+            mid-drill), inviting a transient horizontal bar that eats
+            clientHeight. overflow-x: clip on the wrapper keeps x from
+            ever computing to a scroll container (unlike hidden/auto on
+            the scroller); relative makes the wrapper popLayout's
+            containing block so even the exiting overlay's x-overflow
+            is clipped here instead of reaching <main>. The wrapper is
+            a min-h-full flex column (not h-full): it grows with
+            overflowing content so <main>'s bottom inset/keyboard
+            padding always lands after the last row and stays
+            scrollable into view. */}
+        <div className="relative flex min-h-full shrink-0 flex-col overflow-x-clip">
+        {/* popLayout, not wait: the entering view defines this scroller's
+            height immediately while the exiting view slides out as an
+            absolute overlay — no empty gap collapsing scrollHeight (and
+            snapping scrollTop) mid-drill. */}
+        <AnimatePresence mode="popLayout" initial={false} custom={drillDirection}>
           {subView === 'list' ? (
             <m.section
               key="list"
@@ -435,7 +453,7 @@ export function DaemonScreen({
               initial="initial"
               animate="animate"
               exit="exit"
-              className="mx-auto grid min-h-full w-full max-w-[460px] grid-cols-[minmax(0,1fr)] grid-rows-[1fr_auto_1fr] px-6 pt-12 pb-20 sm:pt-14"
+              className="mx-auto grid w-full max-w-[460px] flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[1fr_auto_1fr] px-6 pt-12 pb-20 sm:pt-14"
             >
               <div className="flex min-w-0 flex-col items-center justify-end pb-5">
                 <h1
@@ -703,7 +721,7 @@ export function DaemonScreen({
               initial="initial"
               animate="animate"
               exit="exit"
-              className="mx-auto grid min-h-full w-full max-w-[620px] grid-cols-[minmax(0,1fr)] grid-rows-[1fr_auto_1fr] px-5 pt-12 pb-20 sm:px-8 sm:pt-14"
+              className="mx-auto grid w-full max-w-[620px] flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[1fr_auto_1fr] px-5 pt-12 pb-20 sm:px-8 sm:pt-14"
             >
               <div className="flex min-w-0 flex-col justify-end gap-5 pb-6">
                 <header
@@ -848,6 +866,7 @@ export function DaemonScreen({
             </m.section>
           )}
         </AnimatePresence>
+        </div>
         </div>
       </main>
 

@@ -40,8 +40,6 @@ const sampleRideStdUiModules: SyncedUiModule[] = [
 
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   const prefs: PrefsSnapshot = {
-    sidebar: 'shown',
-    sidebar_mode: '',
     theme: 'light',
     locale: 'en',
     daemons: [{ url: 'https://daemon.example', token: 'tok', last_used: '2026-12-07T00:00:00Z' }],
@@ -106,8 +104,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     const prefs: PrefsSnapshot = {
-      sidebar: 'shown',
-      sidebar_mode: '',
       theme: 'system',
       locale: 'system',
       daemons: [{ url: 'https://daemon.example', token: 'tok', last_used: '2026-12-07T00:00:00Z' }],
@@ -145,14 +141,15 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
       expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
     });
-    expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
+    });
 
     expect(screen.queryByTestId('daemon-sidebar')).not.toBeInTheDocument();
     expect(screen.queryByTestId('daemon-detail-view')).not.toBeInTheDocument();
     expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('navigation-bar')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('daemon-connections-card')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('daemon-connections-card')).not.toBeInTheDocument();
     expect(screen.queryByTestId('settings-bundles-tab')).not.toBeInTheDocument();
 
     // Tier-1 mounts as an absolute overlay layer, never as an in-flow flex sibling,
@@ -176,10 +173,22 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     // Lists local and remote daemons + add server as first row inside glass card + centered title without Ride icon
     const listView = screen.getByTestId('daemon-list-view');
+    // The drill's sideways slide is clipped by a dedicated viewport
+    // wrapper inside the scroller: measured on device, the x-translate
+    // expanded the scroller's scrollable overflow region by 16px
+    // mid-drill (12px on the way back) before the wrapper existed.
+    expect(listView.parentElement?.className).toContain('overflow-x-clip');
+    // The clip wrapper grows with overflowing content (min-h-full flex
+    // column, sections flex-1) so <main>'s bottom inset/keyboard
+    // padding always lands after the last row: a fixed h-full wrapper
+    // would strand bottom rows behind the keyboard.
+    expect(listView.parentElement?.className).toContain('min-h-full');
+    expect(listView.parentElement?.className).toContain('flex-col');
+    expect(listView.className).toContain('flex-1');
     expect(listView.querySelector('img')).toBeNull();
     expect(listView.className).toContain('grid');
     expect(listView.className).toContain('grid-rows-[1fr_auto_1fr]');
-    expect(listView.className).toContain('min-h-full');
+    expect(listView.className).toContain('flex-1');
     // List shares the detail view's vertical padding so the centered card never jumps on drill-down
     expect(listView.className).toContain('pt-12');
     expect(listView.className).toContain('pb-20');
@@ -281,7 +290,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     const detailActions = screen.getByTestId('daemon-detail-actions');
     expect(detailView.className).toContain('grid');
     expect(detailView.className).toContain('grid-rows-[1fr_auto_1fr]');
-    expect(detailView.className).toContain('min-h-full');
+    expect(detailView.className).toContain('flex-1');
     // Same vertical padding as the list view (pb-20 clears the fixed bottom-right settings button)
     expect(detailView.className).toContain('pt-12');
     expect(detailView.className).toContain('pb-20');
@@ -312,7 +321,11 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       'This server has no available routes. Install an extension bundle first.',
     );
 
-    expect(screen.queryByTestId('daemon-list-view')).not.toBeInTheDocument();
+    // popLayout drill: the detail view mounts immediately while the list
+    // cross-fades out of flow, so absence assertions wait for the fade.
+    await waitFor(() => {
+      expect(screen.queryByTestId('daemon-list-view')).not.toBeInTheDocument();
+    });
     expect(screen.queryByTestId('daemon-bundle-install-dialog')).not.toBeInTheDocument();
     expect(screen.queryByTestId('daemon-bundle-install-input')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
@@ -321,8 +334,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await user.click(backBtn);
     await waitFor(() => {
       expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.queryByTestId('daemon-detail-view')).not.toBeInTheDocument();
     });
-    expect(screen.queryByTestId('daemon-detail-view')).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId('daemon-item-__local__'));
     await waitFor(() => {
@@ -331,7 +344,9 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
     expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
-    expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
+    });
 
     await user.click(screen.getByTestId('daemon-back-btn'));
     await waitFor(() => {
@@ -408,8 +423,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     ];
     const bridge = makeBridge({
       prefsLoad: vi.fn().mockResolvedValue({
-        sidebar: 'shown',
-        sidebar_mode: '',
         theme: 'light',
         locale: 'zh',
         daemons: [],
@@ -501,8 +514,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     const user = userEvent.setup();
     const bridge = makeBridge({
       prefsLoad: vi.fn().mockResolvedValue({
-        sidebar: 'shown',
-        sidebar_mode: '',
         theme: 'light',
         locale: 'zh',
         daemons: [],
@@ -551,8 +562,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     };
     const bridge = makeBridge({
       prefsLoad: vi.fn().mockResolvedValue({
-        sidebar: 'shown',
-        sidebar_mode: '',
         theme: 'light',
         locale: 'zh',
         daemons: [{ url: 'https://daemon.example', token: 'tok', last_used: '2026-12-07T00:00:00Z' }],
@@ -637,7 +646,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await waitFor(() => {
       expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
     });
-    expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
     expect(screen.queryByTestId('daemon-sidebar')).not.toBeInTheDocument();
 
     // Drill into local daemon detail to inspect disconnection and disabled Enter server + retry
@@ -735,7 +744,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
-      expect(screen.getByTestId('navigation-rail')).toBeInTheDocument();
+      expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
       expect(screen.getByTestId('l2-sandbox-iframe-ride-std-chat')).toBeInTheDocument();
     });
   });
@@ -1034,8 +1043,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
     const bridge = makeBridge({
       prefsLoad: vi.fn().mockResolvedValue({
-        sidebar: 'shown',
-        sidebar_mode: '',
         theme: 'light',
         locale: 'zh',
         daemons: [],
@@ -1088,7 +1095,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     });
     expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
     expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
 
     // Explicit drill-down + Enter server enters Tier-2 ResponsiveScaffold
     await user.click(screen.getByTestId('daemon-item-__local__'));
@@ -1100,17 +1107,18 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
-      expect(screen.getByTestId('navigation-rail')).toBeInTheDocument();
+      expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
       expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
     });
 
-    const rail = screen.getByTestId('navigation-rail');
-    expect(rail.querySelector('nav')).not.toHaveTextContent('Daemon');
+    await user.click(screen.getByTestId('top-fab-drawer-trigger'));
+    const drawerPanel = await screen.findByTestId('nav-drawer-panel');
+    expect(drawerPanel.querySelector('nav')).not.toHaveTextContent('Daemon');
 
     await user.click(screen.getByTestId('daemon-switch-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
-      expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
       expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
     });
 
@@ -1141,7 +1149,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
-      expect(screen.getByTestId('navigation-rail')).toBeInTheDocument();
+      expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
       expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
     });
 
@@ -1188,8 +1196,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
     const bridge = makeBridge({
       prefsLoad: vi.fn().mockResolvedValue({
-        sidebar: 'shown',
-        sidebar_mode: '',
         theme: 'light',
         locale: 'zh',
         daemons: [{ url: 'https://remote.example', token: 'tok', last_used: '2026-12-09T00:00:00Z' }],
@@ -1284,8 +1290,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         .mockRejectedValueOnce({ code: 'api', message: 'client bundle ABI mismatch (retry)' });
       const bridge = makeBridge({
         prefsLoad: vi.fn().mockResolvedValue({
-          sidebar: 'shown',
-          sidebar_mode: '',
           theme: 'light',
           locale: 'zh',
           daemons: [],
@@ -1371,9 +1375,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-bundle-toggle-ride-std').contains(incompatibleBtn)).toBe(false);
 
       expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
-      expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
-      expect(screen.queryByTestId('navigation-bar')).not.toBeInTheDocument();
-      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
+            expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 
       // Expanding ride-std module list still works cleanly without opening the incompatibility dialog
       await user.click(screen.getByTestId('daemon-bundle-toggle-ride-std'));
@@ -1488,8 +1491,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       let daemons = [{ url: 'https://studio-m4.local', token: '', last_used: '2026-12-08T00:00:00Z' }];
       const bridge = makeBridge({
         prefsLoad: vi.fn().mockImplementation(async () => ({
-          sidebar: 'shown',
-          sidebar_mode: '',
           theme: 'system',
           locale: 'zh',
           daemons,
@@ -1618,8 +1619,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await i18n.changeLanguage('zh');
     const bridge = makeBridge({
       prefsLoad: vi.fn().mockResolvedValue({
-        sidebar: 'shown',
-        sidebar_mode: '',
         theme: 'light',
         locale: 'zh',
         daemons: [{ url: 'http://203.0.113.10:17433', token: '', last_used: '2026-12-08T00:00:00Z' }],
@@ -1829,8 +1828,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     });
     const bridge = makeBridge({
       prefsLoad: vi.fn().mockResolvedValue({
-        sidebar: 'shown',
-        sidebar_mode: '',
         theme: 'system',
         locale: 'zh',
         daemons: [],
@@ -1891,7 +1888,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     await waitFor(() => {
       expect(bundleInstallUrl).toHaveBeenCalledWith('ghcr.io/example/starter-pack', ['host_fs']);
-      expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
+      expect(
+        screen.getByTestId('empty-workspace-screen').closest('[data-view-active="true"]'),
+      ).toBeNull();
+      expect(screen.getByTestId('empty-workspace-screen').closest('[inert]')).not.toBeNull();
     });
   });
 

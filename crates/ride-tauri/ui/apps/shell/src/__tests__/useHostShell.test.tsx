@@ -29,8 +29,6 @@ const sampleModule: SyncedUiModule = {
 
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   const prefs: PrefsSnapshot = {
-    sidebar: 'shown',
-    sidebar_mode: '',
     theme: 'light',
     locale: 'en',
     daemons: [{ url: 'https://remote.example', token: 'tok', last_used: '2026-12-09T00:00:00Z' }],

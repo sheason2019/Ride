@@ -16,8 +16,6 @@ import { createSandboxClientSdk } from '@ride/sdk';
 
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   const prefs: PrefsSnapshot = {
-    sidebar: 'shown',
-    sidebar_mode: '',
     theme: 'light',
     locale: 'en',
     daemons: [],
@@ -116,7 +114,9 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     await waitFor(() => {
       expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
     });
-    expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
+    });
 
     await user.click(screen.getByTestId('daemon-item-__local__'));
     await waitFor(() => {
@@ -132,16 +132,28 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       expect(screen.getByTestId('empty-workspace-screen')).toBeInTheDocument();
     });
 
-    const rail = screen.getByTestId('navigation-rail');
-    expect(rail).not.toHaveTextContent('Chat');
-    expect(rail).not.toHaveTextContent('Workspace');
-    expect(rail).not.toHaveTextContent('New agent');
-    expect(rail).toHaveTextContent('Settings');
+    await user.click(screen.getByTestId('top-fab-drawer-trigger'));
+    const drawerPanel = await screen.findByTestId('nav-drawer-panel');
+    expect(drawerPanel).not.toHaveTextContent('Chat');
+    expect(drawerPanel).not.toHaveTextContent('Workspace');
+    expect(drawerPanel).not.toHaveTextContent('New agent');
+    expect(drawerPanel).toHaveTextContent('Settings');
 
     // EmptyWorkspaceScreen uses borderless stained-glass card without inset specular glints
+    // Its scroller clips x instead of computing overflow-x to auto, so
+    // transient horizontal overflow can never grow a horizontal bar.
+    expect(screen.getByTestId('empty-workspace-screen').className).toContain('overflow-x-clip');
     const emptyCard = screen.getByTestId('empty-workspace-screen').firstElementChild as HTMLElement;
     expect(emptyCard.className).toContain('glass-pane-card');
     expect(emptyCard.className).not.toContain('inset_0_1px_0');
+
+    await user.click(screen.getByTestId('nav-drawer-close'));
+    const drawerContent = screen.getByTestId('nav-drawer-content');
+    await waitFor(() => {
+      expect(drawerContent.style.visibility).toBe('hidden');
+    });
+    expect(drawerPanel).toBeInTheDocument();
+    expect(drawerContent).toHaveAttribute('inert');
 
     // Command palette omits chat/workspace/new-agent when no legacy engine is active
     await user.keyboard('{Control>}k{/Control}');
@@ -258,8 +270,6 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
 
     const bridge = makeBridge({
       prefsLoad: vi.fn().mockResolvedValue({
-        sidebar: 'shown',
-        sidebar_mode: '',
         theme: 'light',
         locale: 'zh',
         daemons: [],
@@ -297,8 +307,9 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
 
     // Sidebar ordering by (order, bundle, module, path):
     // 1. Beta Second (order 10), 2. Alpha Main (order 30), 3. Beta Default (order 50), 4. Settings
-    const rail = screen.getByTestId('navigation-rail');
-    const navButtons = within(rail)
+    await user.click(screen.getByTestId('top-fab-drawer-trigger'));
+    const drawerPanel = await screen.findByTestId('nav-drawer-panel');
+    const navButtons = within(drawerPanel)
       .getAllByRole('button')
       .filter((btn) =>
         ['贝塔次页', '阿尔法主页', '贝塔默认页', '设置'].includes(btn.textContent ?? ''),
@@ -309,8 +320,8 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       '贝塔默认页',
       '设置',
     ]);
-    expect(rail).not.toHaveTextContent('对话');
-    expect(rail).not.toHaveTextContent('工作区');
+    expect(drawerPanel).not.toHaveTextContent('对话');
+    expect(drawerPanel).not.toHaveTextContent('工作区');
 
     // Navigate to Alpha Main via /m/<bundle>/<module><route.path> SDK navigation over MessageChannel
     await act(async () => {
@@ -318,7 +329,11 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     });
     await waitFor(() => {
       const frames = screen.getAllByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement[];
-      const visible = frames.find((f) => f.style.display === 'block');
+      const visible = frames.find(
+        (f) =>
+          f.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active') ===
+          'true',
+      );
       expect(visible?.getAttribute('src')).toBe(
         'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html?v=sha-alpha',
       );
@@ -348,11 +363,17 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     });
 
     // Navigate back to Alpha Main so it's the remembered route, then update uiModules keeping alpha-bundle enabled
-    await user.click(within(rail).getByRole('button', { name: '阿尔法主页' }));
+    await user.click(
+      within(screen.getByTestId('nav-drawer-panel')).getByRole('button', { name: '阿尔法主页' }),
+    );
     await waitFor(() => {
       const mainHost = screen.getByTestId('l2-sandbox-host-main');
       const frames = within(mainHost).getAllByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement[];
-      const visible = frames.find((f) => f.style.display === 'block');
+      const visible = frames.find(
+        (f) =>
+          f.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active') ===
+          'true',
+      );
       expect(visible?.getAttribute('src')).toBe(
         'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html?v=sha-alpha',
       );
@@ -365,7 +386,11 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     await waitFor(() => {
       const mainHost = screen.getByTestId('l2-sandbox-host-main');
       const frames = within(mainHost).getAllByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement[];
-      const visible = frames.find((f) => f.style.display === 'block');
+      const visible = frames.find(
+        (f) =>
+          f.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active') ===
+          'true',
+      );
       expect(visible?.getAttribute('src')).toBe(
         'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html?v=sha-alpha',
       );
@@ -378,7 +403,11 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     await waitFor(() => {
       const mainHost = screen.getByTestId('l2-sandbox-host-main');
       const frames = within(mainHost).getAllByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement[];
-      const visible = frames.find((f) => f.style.display === 'block');
+      const visible = frames.find(
+        (f) =>
+          f.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active') ===
+          'true',
+      );
       expect(visible?.getAttribute('src')).toBe(
         'ride-mod://beta-bundle/shared-name/__ride_l2_esm__.html?v=sha-beta',
       );

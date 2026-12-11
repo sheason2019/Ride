@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
-  ChevronRight,
   Download,
   Eye,
   EyeOff,
@@ -16,6 +15,7 @@ import {
   Chip,
   Dialog,
   IconButton,
+  PageTransition,
   ProgressRing,
   SafeArea,
   Select,
@@ -82,6 +82,30 @@ function toDrafts(doc: ConfigDocument, defaultApiType: string): ProviderDraft[] 
   }));
 }
 
+function providersSnapshot(providers: ProviderDraft[]): string {
+  return JSON.stringify(
+    providers.map((p) => ({
+      name: p.name,
+      apiType: p.apiType,
+      authHeader: p.authHeader,
+      baseUrl: p.baseUrl,
+      apiKey: p.apiKey,
+      models: p.models.map((m) => ({
+        name: m.name,
+        id: m.id,
+        contextLength: m.contextLength,
+        maxOutputTokens: m.maxOutputTokens,
+        input: m.input,
+        efforts: m.efforts,
+      })),
+    })),
+  );
+}
+
+function isEmbeddedScope(scope: string | undefined): boolean {
+  return scope === 'settings' || Boolean(scope?.startsWith('slot-'));
+}
+
 export function validateProviderDrafts(
   providers: ProviderDraft[],
   t: (k: string, opts?: Record<string, unknown>) => string,
@@ -141,6 +165,12 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
   ]);
   const [rawDoc, setRawDoc] = useState<ConfigDocument>({});
   const [providers, setProviders] = useState<ProviderDraft[]>([]);
+  const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
+  const [scope, setScope] = useState<string | undefined>(undefined);
+
+  const dirty = savedSnapshot !== null && providersSnapshot(providers) !== savedSnapshot;
+  const embedded = isEmbeddedScope(scope);
+  const useTopBarFab = !embedded && sdk.layout?.topBar !== undefined;
   const [expandedModels, setExpandedModels] = useState<Record<string, boolean>>({});
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
 
@@ -182,8 +212,10 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
       setDefaultApiType(fallbackDefault);
       if (Array.isArray(meta?.efforts)) setEffortChoices(meta.efforts);
       const doc = cfg ?? {};
+      const drafts = toDrafts(doc, fallbackDefault);
       setRawDoc(doc);
-      setProviders(toDrafts(doc, fallbackDefault));
+      setProviders(drafts);
+      setSavedSnapshot(providersSnapshot(drafts));
       const issueRes = await httpSelf<{ issues?: string[] }>('POST', '/config/issues', doc).catch(
         () => ({ issues: [] }),
       );
@@ -226,7 +258,36 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
     };
   };
 
+  const addProvider = useCallback(() => {
+    const providerKey = `p-${Date.now()}`;
+    const modelKey = `m-${Date.now()}`;
+    setExpandedModels((prev) => ({ ...prev, [modelKey]: true }));
+    setProviders((prev) => [
+      ...prev,
+      {
+        idKey: providerKey,
+        name: '',
+        apiType: defaultApiType,
+        authHeader: '',
+        baseUrl: '',
+        apiKey: '',
+        models: [
+          {
+            idKey: modelKey,
+            name: '',
+            id: '',
+            contextLength: '',
+            maxOutputTokens: '',
+            input: ['text'],
+            efforts: [],
+          },
+        ],
+      },
+    ]);
+  }, [defaultApiType]);
+
   const handleSave = async () => {
+    if (saving) return;
     const validationErr = validateProviderDrafts(providers, t);
     if (validationErr) {
       setError(validationErr);
@@ -265,6 +326,9 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
       setSaving(false);
     }
   };
+
+  const saveRef = useRef(handleSave);
+  saveRef.current = handleSave;
 
   const handleReload = async () => {
     try {
@@ -317,6 +381,56 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
     }
   };
 
+  useEffect(() => {
+    let alive = true;
+    sdk.context
+      ?.get?.()
+      .then((ctx) => {
+        if (alive) setScope(ctx.scope);
+      })
+      .catch(() => {});
+    const unsubscribe = sdk.context?.subscribe?.((ctx) => {
+      if (alive) setScope(ctx.scope);
+    });
+    return () => {
+      alive = false;
+      unsubscribe?.();
+    };
+  }, [sdk]);
+
+  useEffect(() => {
+    if (!useTopBarFab || loading) return;
+    sdk.layout?.topBar?.setTopBar(
+      dirty
+        ? {
+            title: t('models'),
+            primaryAction: { id: 'models:save', label: t('save'), icon: 'save' },
+          }
+        : {
+            title: t('models'),
+            primaryAction: {
+              id: 'models:add-provider',
+              label: t('addProvider'),
+              icon: 'plus',
+            },
+          },
+    );
+  }, [sdk, useTopBarFab, loading, dirty, t]);
+
+  useEffect(() => () => sdk.layout?.topBar?.setTopBar(null), [sdk]);
+
+  useEffect(
+    () =>
+      sdk.layout?.topBar?.onTopAction((actionId) => {
+        if (actionId === 'models:add-provider') {
+          addProvider();
+        } else if (actionId === 'models:save') {
+          void saveRef.current();
+        }
+      }),
+    [sdk, addProvider],
+  );
+
   if (loading) {
     return (
       <div className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
@@ -327,14 +441,27 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
   }
 
   return (
-    <SafeArea bottomInset="keyboard">
-    <div data-testid="settings-models-tab" className="flex flex-col gap-4 p-1">
+    <SafeArea
+      bottomInset="keyboard"
+      minimum={
+        useTopBarFab
+          ? { top: 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px))' }
+          : undefined
+      }
+      className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
+    >
+    <div
+      data-testid="settings-models-tab"
+      className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto p-1"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div className="text-sm font-semibold text-foreground">{t('models')}</div>
-          <div className="text-xs text-muted-foreground">{t('modelsDescription')}</div>
-        </div>
-        <div className="flex flex-wrap gap-2">
+        {!useTopBarFab && (
+          <div>
+            <div className="text-sm font-semibold text-foreground">{t('models')}</div>
+            <div className="text-xs text-muted-foreground">{t('modelsDescription')}</div>
+          </div>
+        )}
+        <div className="ml-auto flex flex-wrap gap-2">
           <Button
             variant="glass"
             size="xs"
@@ -357,41 +484,17 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
             <RefreshCw size={14} />
             <span>{t('bundlesRefresh')}</span>
           </Button>
-          <Button
-            variant="cobalt"
-            size="xs"
-            data-testid="add-provider-btn"
-            onClick={() => {
-              const providerKey = `p-${Date.now()}`;
-              const modelKey = `m-${Date.now()}`;
-              setExpandedModels((prev) => ({ ...prev, [modelKey]: true }));
-              setProviders((prev) => [
-                ...prev,
-                {
-                  idKey: providerKey,
-                  name: '',
-                  apiType: defaultApiType,
-                  authHeader: '',
-                  baseUrl: '',
-                  apiKey: '',
-                  models: [
-                    {
-                      idKey: modelKey,
-                      name: '',
-                      id: '',
-                      contextLength: '',
-                      maxOutputTokens: '',
-                      input: ['text'],
-                      efforts: [],
-                    },
-                  ],
-                },
-              ]);
-            }}
-          >
-            <Plus size={14} />
-            <span>{t('addProvider')}</span>
-          </Button>
+          {!useTopBarFab && (
+            <Button
+              variant="cobalt"
+              size="xs"
+              data-testid="add-provider-btn"
+              onClick={addProvider}
+            >
+              <Plus size={14} />
+              <span>{t('addProvider')}</span>
+            </Button>
+          )}
         </div>
       </div>
 
@@ -566,7 +669,12 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                       }
                       className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-left outline-none hover:bg-accent/45"
                     >
-                      {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                      <span
+                        className="inline-flex items-center justify-center transition-transform duration-200 motion-reduce:transition-none"
+                        style={{ transform: expanded ? 'rotate(0deg)' : 'rotate(-90deg)' }}
+                      >
+                        <ChevronDown size={15} />
+                      </span>
                       <span className="truncate text-sm font-medium text-foreground">
                         {m.name || t('modelName')}
                       </span>
@@ -598,8 +706,9 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                       <Trash2 size={15} />
                     </IconButton>
                   </div>
-                  {expanded && (
-                  <div className="flex flex-col gap-2.5 border-t border-glass-lead-line-subtle px-3.5 pt-3 pb-3.5">
+                  <PageTransition transitionKey={expanded ? 'open' : 'closed'} variant="drill">
+                    {expanded && (
+                    <div className="flex flex-col gap-2.5 border-t border-glass-lead-line-subtle px-3.5 pt-3 pb-3.5">
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
                       <TextField
                         label={t('modelName')}
@@ -717,8 +826,9 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                         );
                       })}
                     </div>
-                  </div>
-                  )}
+                    </div>
+                    )}
+                  </PageTransition>
                 </div>
                 );
               })}
@@ -728,16 +838,18 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
         })
       )}
 
-      <div className="flex justify-end">
-        <Button
-          variant="filled"
-          disabled={saving}
-          data-testid="save-config-btn"
-          onClick={() => void handleSave()}
-        >
-          {saving ? t('saving') : t('save')}
-        </Button>
-      </div>
+      {!useTopBarFab && (
+        <div className="flex justify-end">
+          <Button
+            variant="filled"
+            disabled={saving}
+            data-testid="save-config-btn"
+            onClick={() => void handleSave()}
+          >
+            {saving ? t('saving') : t('save')}
+          </Button>
+        </div>
+      )}
 
       <Dialog
         open={exportText !== null}

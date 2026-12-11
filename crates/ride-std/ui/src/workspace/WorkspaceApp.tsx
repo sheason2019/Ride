@@ -2,9 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Bot,
   ChevronDown,
-  ChevronRight,
   Monitor,
-  Plus,
   RefreshCw,
   Trash2,
   User,
@@ -18,6 +16,7 @@ import {
   List,
   ListDivider,
   ListItem,
+  PageTransition,
   ProgressRing,
   SafeArea,
   useToast,
@@ -131,19 +130,41 @@ export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
     return { roots: rootList, childrenByParent: childMap };
   }, [agents]);
 
-  const selectAndOpenChat = async (agentId: string | null) => {
-    if (agentId) {
-      await sdk.rpc.call({
-        ...CLIENT_RPC_TARGET,
-        request: { op: 'select', agent_id: agentId },
-      });
-    } else {
-      await sdk.rpc.call({ ...CLIENT_RPC_TARGET, request: { op: 'unselect' } });
-    }
-    setSelectedAgentId(agentId);
-    await sdk.topics.publish(ACTIVE_AGENT_TOPIC, agentId).catch(() => {});
-    await sdk.navigation.navigateModule('ride-std', 'ride-std-chat', '/chat');
-  };
+  const selectAndOpenChat = useCallback(
+    async (agentId: string | null) => {
+      if (agentId) {
+        await sdk.rpc.call({
+          ...CLIENT_RPC_TARGET,
+          request: { op: 'select', agent_id: agentId },
+        });
+      } else {
+        await sdk.rpc.call({ ...CLIENT_RPC_TARGET, request: { op: 'unselect' } });
+      }
+      setSelectedAgentId(agentId);
+      await sdk.topics.publish(ACTIVE_AGENT_TOPIC, agentId).catch(() => {});
+      await sdk.navigation.navigateModule('ride-std', 'ride-std-chat', '/chat');
+    },
+    [sdk],
+  );
+
+  useEffect(() => {
+    sdk.layout.topBar?.setTopBar({
+      title: t('navWorkspace'),
+      primaryAction: { id: 'workspace:new', label: t('newAgent'), icon: 'plus' },
+    });
+  }, [sdk, t]);
+
+  useEffect(() => () => sdk.layout.topBar?.setTopBar(null), [sdk]);
+
+  useEffect(
+    () =>
+      sdk.layout.topBar?.onTopAction((actionId) => {
+        if (actionId === 'workspace:new') {
+          void selectAndOpenChat(null);
+        }
+      }),
+    [sdk, selectAndOpenChat],
+  );
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
@@ -194,7 +215,12 @@ export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
                   }}
                   className="size-7 rounded-lg"
                 >
-                  {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                  <span
+                    className="inline-flex items-center justify-center transition-transform duration-200 motion-reduce:transition-none"
+                    style={{ transform: expanded ? 'rotate(0deg)' : 'rotate(-90deg)' }}
+                  >
+                    <ChevronDown size={15} />
+                  </span>
                 </IconButton>
               ) : (
                 <span className="inline-flex w-7 justify-center text-muted-foreground">
@@ -247,34 +273,22 @@ export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
             </div>
           }
         />
-        {children.length > 0 &&
-          expanded &&
-          children.map((child) => renderAgentRow(child, depth + 1))}
+        {children.length > 0 && (
+          <PageTransition transitionKey={expanded ? 'open' : 'closed'} variant="drill">
+            {expanded && children.map((child) => renderAgentRow(child, depth + 1))}
+          </PageTransition>
+        )}
       </div>
     );
   };
 
   return (
-    <SafeArea className="flex min-h-0 flex-1 flex-col">
-    <div data-testid="workspace-screen" className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+    <SafeArea
+      minimum={{ top: 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px))' }}
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden"
+    >
+    <div data-testid="workspace-screen" className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto p-4 sm:p-6">
       <div className="mx-auto flex w-full max-w-[960px] flex-col gap-5">
-        <div
-          data-testid="workspace-header"
-          className="flex flex-wrap items-center justify-between gap-3"
-        >
-          <h1 className="m-0 text-xl font-semibold tracking-tight text-foreground">
-            {t('navWorkspace')}
-          </h1>
-          <Button
-            variant="filled"
-            data-testid="workspace-new-chat-btn"
-            onClick={() => void selectAndOpenChat(null)}
-          >
-            <Plus size={16} />
-            <span>{t('newAgent')}</span>
-          </Button>
-        </div>
-
         <div
           data-testid="workspace-pane"
           className="glass-pane-mosaic overflow-hidden rounded-2xl"

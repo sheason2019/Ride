@@ -21,6 +21,10 @@
   --inset-bottom: var(--ride-raw-inset-bottom);
   --inset-left: var(--ride-raw-inset-left);
   --keyboard-height: 0px;
+  --ride-top-fab-size: 48px;
+  --ride-top-bar-gap: 8px;
+  --ride-top-bar-pad: 12px;
+  --ride-chrome-top: calc(var(--ride-top-bar-pad) * 2 + var(--ride-top-fab-size));
   --background: #f5f7fc;
   --foreground: #141722;
   --card: rgb(255 255 255 / 0.76);
@@ -88,6 +92,8 @@
   --glass-pane-card-shadow: 0 10px 32px -8px rgb(15 23 42 / 0.12), 0 2px 8px -2px rgb(15 23 42 / 0.06);
   --glass-pane-card-backdrop: blur(24px) saturate(160%);
   --glass-pane-card-fallback: #fafbff;
+  --glass-pane-drawer-bg: rgb(250 251 255 / 0.88);
+  --glass-pane-drawer-backdrop: blur(18px);
   --glass-pane-amber-bg: rgb(254 240 206 / 0.72);
   --glass-pane-amber-border: rgb(217 119 6 / 0.25);
   --glass-pane-amber-fallback: #fef6e3;
@@ -188,6 +194,8 @@
   --glass-pane-card-shadow: 0 14px 38px -10px rgb(0 0 0 / 0.48), 0 2px 10px -2px rgb(0 0 0 / 0.28);
   --glass-pane-card-backdrop: blur(24px) saturate(160%);
   --glass-pane-card-fallback: #141926;
+  --glass-pane-drawer-bg: rgb(20 26 42 / 0.90);
+  --glass-pane-drawer-backdrop: blur(18px);
   --glass-pane-amber-bg: rgb(64 40 12 / 0.68);
   --glass-pane-amber-border: rgb(251 191 36 / 0.26);
   --glass-pane-amber-fallback: #291d0e;
@@ -289,6 +297,8 @@
     --glass-pane-card-shadow: 0 14px 38px -10px rgb(0 0 0 / 0.48), 0 2px 10px -2px rgb(0 0 0 / 0.28);
     --glass-pane-card-backdrop: blur(24px) saturate(160%);
     --glass-pane-card-fallback: #141926;
+    --glass-pane-drawer-bg: rgb(20 26 42 / 0.90);
+    --glass-pane-drawer-backdrop: blur(18px);
     --glass-pane-amber-bg: rgb(64 40 12 / 0.68);
     --glass-pane-amber-border: rgb(251 191 36 / 0.26);
     --glass-pane-amber-fallback: #291d0e;
@@ -395,6 +405,7 @@
   --glass-backdrop-pane: none;
   --glass-backdrop-pane-elevated: none;
   --glass-pane-card-backdrop: none;
+  --glass-pane-drawer-backdrop: blur(18px);
 }
 
 /* Fix root rem scaling: lock html at 100% (16px), apply 14px base on body */

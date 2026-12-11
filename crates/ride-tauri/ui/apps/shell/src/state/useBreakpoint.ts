@@ -10,10 +10,6 @@ export function classifyBreakpoint(width: number): Breakpoint {
   return 'extra-large';
 }
 
-export function isExpandedClass(bp: Breakpoint): boolean {
-  return bp === 'expanded' || bp === 'large' || bp === 'extra-large';
-}
-
 export function useBreakpoint(): Breakpoint {
   const [bp, setBp] = useState<Breakpoint>(() =>
     classifyBreakpoint(typeof window !== 'undefined' ? window.innerWidth : 1280),

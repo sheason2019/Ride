@@ -16,8 +16,6 @@ export interface DaemonEntry {
 }
 
 export interface PrefsSnapshot {
-  sidebar: string;
-  sidebar_mode: string;
   theme: ThemePreference | '';
   locale: 'system' | 'en' | 'zh' | '';
   daemons: DaemonEntry[];
@@ -260,6 +258,11 @@ export interface RideModuleContext {
   locale: string;
   nativeVibrancy: boolean;
   glassTier?: GlassTier;
+  /** Host mount scope ('main', 'settings', 'slot-drawer:<slotId>', ...).
+   *  Absent on direct (non-sandbox) mounts, which are main-scope semantics:
+   *  only a non-main scope means the module renders embedded inside host
+   *  chrome that already owns the top bar. */
+  scope?: string;
 }
 
 export interface SandboxShortcutEvent {
@@ -269,6 +272,30 @@ export interface SandboxShortcutEvent {
   ctrlKey: boolean;
   shiftKey: boolean;
   altKey: boolean;
+}
+
+/** Declarative declaration for the shell's floating top bar (center title
+ *  capsule + right primary-action FAB). Icon is a name token the shell maps
+ *  to a glyph — functions/JSX never cross the sandbox boundary. */
+export interface TopBarPrimaryAction {
+  id: string;
+  label: string;
+  icon: string;
+}
+
+export interface TopBarDeclaration {
+  title?: string;
+  titleActionId?: string;
+  primaryAction?: TopBarPrimaryAction | null;
+}
+
+export interface RideLayoutTopBar {
+  /** Declare or clear (`null`) this module's top-bar contribution. The
+   *  latest declaration wins; the host clears it on route switch/unmount. */
+  setTopBar(decl: TopBarDeclaration | null): void;
+  /** Register a handler for host FAB clicks (`ride:top-action` in a
+   *  sandbox). Returns the unsubscribe function. */
+  onTopAction(cb: (actionId: string) => void): () => void;
 }
 
 export interface PickedFileMeta {
@@ -382,5 +409,8 @@ export interface RideModuleSdk {
     subscribeInsets(cb: (insets: SystemInsets) => void): () => void;
     getPlatform(): PlatformName;
     getLocale(): string;
+    /** Optional declarative top-bar contribution; absent on modules that
+     *  do not declare the `layout.topbar` capability. */
+    topBar?: RideLayoutTopBar;
   };
 }

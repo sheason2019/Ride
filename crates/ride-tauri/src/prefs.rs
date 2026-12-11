@@ -22,8 +22,6 @@ pub struct DaemonEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrefsSnapshot {
-    pub sidebar: String,
-    pub sidebar_mode: String,
     pub theme: String,
     pub locale: String,
     pub daemons: Vec<DaemonEntry>,
@@ -103,10 +101,7 @@ fn parse_failure(err: serde_json::Error) -> Failure {
 }
 
 pub fn save_in(root: &Path, name: &str, value: &str) -> Result<(), Failure> {
-    if !matches!(
-        name,
-        "sidebar" | "sidebar_mode" | "theme" | "locale" | "daemon_current"
-    ) {
+    if !matches!(name, "theme" | "locale" | "daemon_current") {
         return Err(Failure::invalid(format!("unknown preference `{name}`")));
     }
     write(root, name, value)
@@ -135,8 +130,6 @@ pub fn load_in(root: &Path) -> Result<PrefsSnapshot, Failure> {
         .map(|entry| entry.token.clone())
         .unwrap_or_default();
     Ok(PrefsSnapshot {
-        sidebar: read(root, "sidebar")?.unwrap_or_default(),
-        sidebar_mode: read(root, "sidebar_mode")?.unwrap_or_default(),
         theme: read(root, "theme")?.unwrap_or_default(),
         locale: read(root, "locale")?.unwrap_or_default(),
         daemons: entries,

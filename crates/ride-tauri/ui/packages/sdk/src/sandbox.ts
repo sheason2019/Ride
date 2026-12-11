@@ -10,6 +10,7 @@ import type {
   SandboxShortcutEvent,
   SlotEntry,
   SystemInsets,
+  TopBarDeclaration,
 } from './types';
 
 import {
@@ -41,8 +42,8 @@ export interface SandboxInitPayload {
   nativeVibrancy?: boolean;
   glassTier?: GlassTier;
   subPath: string;
-  /** First-frame remaining insets for the guest box; later updates use ride:insets. */
-  insets?: SystemInsets;
+  /** First-frame remaining insets + host chromeTop; later updates use ride:insets. */
+  insets?: SystemInsets; chromeTop?: number; keyboardAnimating?: boolean;
 }
 
 export interface SandboxRpcRequest {
@@ -257,6 +258,7 @@ export function requiredCapability(
     case 'navigation:navigateModule':
     case 'navigation:goBack':
       return 'navigation';
+    case 'layout:setTopBar': return 'layout.topbar';
     default:
       return `unknown:${kind}`;
   }
@@ -394,7 +396,8 @@ export interface SandboxChannelHandle {
   pushLocale: (locale: string) => void;
   pushSubPath: (subPath: string) => void;
   pushTopic: (topic: string, value: unknown) => void;
-  pushInsets: (insets: SystemInsets) => void;
+  pushInsets: (insets: SystemInsets, chromeTop?: number, keyboardAnimating?: boolean) => void;
+  pushTopAction: (actionId: string) => void;
   dispose: () => void;
 }
 
@@ -438,6 +441,8 @@ export function attachSandboxChannel(opts: {
   glassTier?: GlassTier;
   subPath?: string;
   insets?: SystemInsets;
+  chromeTop?: number;
+  keyboardAnimating?: boolean;
   topicBroker?: TopicBroker;
   onStreamSubscribe?: (
     req: {
@@ -634,6 +639,8 @@ export function attachSandboxChannel(opts: {
     glassTier: opts.glassTier ?? opts.themeSnapshot.glassTier ?? opts.context.glassTier,
     subPath: opts.subPath ?? '/',
     insets: opts.insets ? normalizeSystemInsets(opts.insets) : undefined,
+    chromeTop: opts.chromeTop,
+    keyboardAnimating: opts.keyboardAnimating ?? false,
   };
 
   opts.iframe.contentWindow?.postMessage(initPayload, '*', [channel.port2]);
@@ -654,9 +661,10 @@ export function attachSandboxChannel(opts: {
     pushTopic(topic, value) {
       channel.port1.postMessage({ type: 'ride:topic', topic, value });
     },
-    pushInsets(insets) {
-      channel.port1.postMessage({ type: 'ride:insets', insets: normalizeSystemInsets(insets) });
+    pushInsets(insets, chromeTop, keyboardAnimating) {
+      channel.port1.postMessage({ type: 'ride:insets', insets: normalizeSystemInsets(insets), chromeTop, keyboardAnimating });
     },
+    pushTopAction(actionId) { channel.port1.postMessage({ type: 'ride:top-action', actionId }); },
     dispose() {
       for (const unsub of topicUnsubs.values()) {
         unsub();
@@ -727,7 +735,7 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
       let currentContext = data.context;
       let currentLocale = data.locale;
       let subPath = data.subPath || '/';
-      let currentInsets = normalizeSystemInsets(data.insets);
+      let currentInsets = normalizeSystemInsets(data.insets); let currentChromeTop = data.chromeTop; let currentKeyboardAnimating = data.keyboardAnimating === true; let lastNotifiedInsets = currentInsets; let lastNotifiedChromeTop = currentChromeTop;
       const declared = new Set(data.capabilities);
       const caller: CapabilityCaller = {
         bundle: data.bundle,
@@ -743,17 +751,18 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
       const topicListeners = new Map<string, Set<(value: unknown) => void>>();
       const streamListeners = new Map<string, (ev: ModuleStreamEvent) => void>();
       const insetListeners = new Set<(insets: SystemInsets) => void>();
+      const topActionListeners = new Set<(actionId: string) => void>();
 
       applyThemeTokenSnapshot(currentTheme);
       // The theme snapshot carries inset variable expressions; the pushed
       // remaining values must win over them from the first frame on.
-      applyRemainingInsets(currentInsets);
+      applyRemainingInsets(currentInsets, undefined, currentChromeTop, currentKeyboardAnimating);
 
       const onKeyDown = (e: KeyboardEvent) => {
         if (e.defaultPrevented) return;
         if ((e.metaKey || e.ctrlKey) && !e.altKey) {
           const k = e.key.toLowerCase();
-          if (k === 'k' || e.key === ',' || k === 'b') {
+          if (k === 'k' || e.key === ',') {
             e.preventDefault();
             port.postMessage({
               type: 'ride:shortcut',
@@ -782,7 +791,8 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           | { type: 'ride:subpath'; subPath: string }
           | { type: 'ride:topic'; topic: string; value: unknown }
           | { type: 'ride:stream'; streamId: string; event: ModuleStreamEvent }
-          | { type: 'ride:insets'; insets: SystemInsets }
+          | { type: 'ride:insets'; insets: SystemInsets; chromeTop?: number; keyboardAnimating?: boolean }
+          | { type: 'ride:top-action'; actionId: string }
           | { type: 'ride:dispose' }
           | undefined;
         if (!payload) return;
@@ -790,7 +800,7 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           if (typeof window !== 'undefined') {
             window.removeEventListener('keydown', onKeyDown);
           }
-          streamListeners.clear();
+          streamListeners.clear(); topActionListeners.clear();
           return;
         }
         if ('id' in payload && typeof payload.id === 'number') {
@@ -808,14 +818,18 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           if (payload.type === 'ride:theme') {
             currentTheme = payload.snapshot;
             applyThemeTokenSnapshot(currentTheme);
-            applyRemainingInsets(currentInsets);
+            applyRemainingInsets(currentInsets, undefined, currentChromeTop);
             for (const cb of themeListeners) cb(currentTheme);
+          } else if (payload.type === 'ride:top-action') {
+            for (const cb of topActionListeners) cb(payload.actionId);
           } else if (payload.type === 'ride:insets') {
-            const next = normalizeSystemInsets(payload.insets);
-            if (!sameSystemInsets(next, currentInsets)) {
-              currentInsets = next;
-              applyRemainingInsets(currentInsets);
-              for (const cb of [...insetListeners]) cb({ ...currentInsets });
+            const next = normalizeSystemInsets(payload.insets); const nextChromeTop = payload.chromeTop ?? currentChromeTop; const nextAnimating = payload.keyboardAnimating ?? currentKeyboardAnimating;
+            if (!sameSystemInsets(next, currentInsets) || nextChromeTop !== currentChromeTop || nextAnimating !== currentKeyboardAnimating) {
+              currentInsets = next; currentChromeTop = nextChromeTop; currentKeyboardAnimating = nextAnimating;
+              applyRemainingInsets(currentInsets, undefined, currentChromeTop, currentKeyboardAnimating);
+              if (!currentKeyboardAnimating && (!sameSystemInsets(currentInsets, lastNotifiedInsets) || currentChromeTop !== lastNotifiedChromeTop)) {
+                lastNotifiedInsets = currentInsets; lastNotifiedChromeTop = currentChromeTop; for (const cb of [...insetListeners]) cb({ ...currentInsets });
+              }
             }
           } else if (payload.type === 'ride:context') {
             currentContext = payload.context;
@@ -970,6 +984,10 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           },
           getPlatform: () => data.platform,
           getLocale: () => currentLocale,
+          topBar: {
+            setTopBar: (decl: TopBarDeclaration | null) => void call('layout:setTopBar', { decl }).catch(() => {}),
+            onTopAction: (cb: (actionId: string) => void) => { topActionListeners.add(cb); return () => topActionListeners.delete(cb); },
+          },
         },
       };
       resolve(sdk);

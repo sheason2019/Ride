@@ -23,6 +23,9 @@
     border-color: var(--border);
   }
 
+  /* Guest documents are fixed app surfaces too: inner regions own
+     scrolling, so the document itself must never grow a page-level
+     scrollbar. */
   html,
   body,
   #root {
@@ -30,6 +33,7 @@
     width: 100%;
     margin: 0;
     padding: 0;
+    overflow: hidden;
     background: transparent;
     background-color: transparent;
   }
@@ -39,22 +43,8 @@
     outline-offset: 2px;
   }
 
-  * {
-    scrollbar-width: thin;
-    scrollbar-color: rgb(120 130 155 / 0.28) transparent;
-  }
-  *::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-  }
-  *::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  *::-webkit-scrollbar-thumb {
-    border-radius: 9999px;
-    background-color: rgb(120 130 155 / 0.28);
-  }
-  *::-webkit-scrollbar-thumb:hover {
-    background-color: rgb(120 130 155 / 0.48);
-  }
+  /* Scrollbar hiding lives in @ride/tokens theme.css (imported above via
+     the tokens theme — single source for shell and guests, unlayered so
+     it always wins): documents never grow page-level bars and no
+     region's bar occupies layout space. */
 }

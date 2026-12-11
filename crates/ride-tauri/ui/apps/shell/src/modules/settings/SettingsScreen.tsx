@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Server } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Button, Card, Segmented } from '@ride/ui';
+import { Button, Card, PageTransition, Segmented } from '@ride/ui';
 import type { ThemePreference } from '@ride/tokens';
 import type {
   BundleView,
@@ -41,9 +41,11 @@ export interface SettingsScreenProps {
     sharedContextTopics?: string[],
     routePath?: string,
     routeParams?: Record<string, unknown>,
+    scope?: string,
   ) => RideModuleSdk;
   moduleContext: RideModuleContext;
   requestedTab?: SettingsTabId;
+  chromeTopPx?: number;
 }
 
 export function SettingsScreen({
@@ -64,9 +66,23 @@ export function SettingsScreen({
   createSdkForModule,
   moduleContext,
   requestedTab,
+  chromeTopPx,
 }: SettingsScreenProps) {
   const { t, i18n } = useTranslation();
   const [activeTab, setActiveTab] = useState<SettingsTabId>(requestedTab ?? 'general');
+  const scrollerRef = useRef<HTMLDivElement>(null);
+
+  // Tab switches start at the top, before the new tab paints: the
+  // entering tab defines the scroller's height from the first frame
+  // (PageTransition popLayout), so any leftover deep scrollTop would
+  // otherwise clamp mid-animation and visibly snap the content.
+  const prevTabRef = useRef(activeTab);
+  useLayoutEffect(() => {
+    if (prevTabRef.current !== activeTab) {
+      prevTabRef.current = activeTab;
+      if (scrollerRef.current) scrollerRef.current.scrollTop = 0;
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     if (requestedTab) {
@@ -104,7 +120,17 @@ export function SettingsScreen({
   const activeExt = settingsTabs.extTabs.find((item) => item.value === activeTab);
 
   return (
-    <div data-testid="settings-screen" className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+    <div
+      ref={scrollerRef}
+      data-testid="settings-screen"
+      className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto p-4 sm:p-6"
+      style={{
+        paddingTop: 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px) + 1rem)',
+        paddingBottom: 'calc(var(--inset-bottom, 0px) + var(--keyboard-height, 0px) + 1rem)',
+        paddingLeft: 'calc(var(--inset-left, 0px) + 1rem)',
+        paddingRight: 'calc(var(--inset-right, 0px) + 1rem)',
+      }}
+    >
       <div className="mx-auto flex w-full max-w-[760px] flex-col gap-5">
         <div
           data-testid="settings-header"
@@ -121,7 +147,8 @@ export function SettingsScreen({
           />
         </div>
 
-        {activeTab === 'general' && (
+        <PageTransition transitionKey={activeTab} variant="view">
+          {activeTab === 'general' && (
           <div data-testid="settings-general-tab" className="flex flex-col gap-3.5">
             <Card variant="vellum" className="flex flex-col gap-3.5 p-5">
               <div>
@@ -205,13 +232,17 @@ export function SettingsScreen({
               activeExt.mod.bundle,
               activeExt.mod.ui.shared_context_topics,
               activeExt.route.path,
+              {},
+              'settings',
             )}
             context={moduleContext}
             themeSnapshot={themeSnapshot}
             isCompact={isCompact}
+            chromeTopPx={chromeTopPx}
             subPath={activeExt.route.path}
           />
-        )}
+          )}
+        </PageTransition>
       </div>
     </div>
   );

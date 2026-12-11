@@ -25,6 +25,7 @@ import type {
   SlotEntry,
   SyncedUiModule,
   SystemInsets,
+  TopBarDeclaration,
 } from './types';
 
 export const L2_ESM_WRAPPER_HTML = '__ride_l2_esm__.html';
@@ -395,6 +396,8 @@ export interface HostSlotAdapter {
 export function createHostModuleSdk(opts: {
   moduleId: string;
   bundleId: string;
+  /** Host mount scope; only absent/`main` may drive the shell top bar. */
+  scope?: string;
   capabilities?: string[];
   sharedContextTopics?: string[];
   moduleExtHttp?: <Res = unknown>(
@@ -462,6 +465,11 @@ export function createHostModuleSdk(opts: {
   getSafeAreaInsets?: () => { top: number; right: number; bottom: number; left: number };
   getKeyboardHeight?: () => number;
   subscribeInsets?: (cb: (insets: SystemInsets) => void) => () => void;
+  /** Sink for `layout.topBar.setTopBar` declarations from this module. */
+  setTopBar?: (decl: TopBarDeclaration | null) => void;
+  /** Registry hook for `layout.topBar.onTopAction` handlers (direct,
+   *  in-shell modules); sandbox guests receive clicks over the channel. */
+  registerTopActionHandler?: (cb: (actionId: string) => void) => () => void;
   platform: PlatformName;
   locale: string;
 }): RideModuleSdk {
@@ -714,6 +722,25 @@ export function createHostModuleSdk(opts: {
       },
       getPlatform: () => opts.platform,
       getLocale: () => opts.locale,
+      topBar: {
+        setTopBar: (decl) => {
+          assertCapability('layout:setTopBar', { decl });
+          if (opts.scope !== undefined && opts.scope !== 'main') return;
+          opts.setTopBar?.(decl);
+        },
+        onTopAction: (cb) => {
+          assertCapability('layout:setTopBar', {});
+          if (opts.scope !== undefined && opts.scope !== 'main') {
+            return () => {};
+          }
+          if (opts.registerTopActionHandler) {
+            return opts.registerTopActionHandler(cb);
+          }
+          // No host dispatch channel wired: actions cannot arrive, so
+          // the registration is a no-op rather than a dead listener set.
+          return () => {};
+        },
+      },
     },
   };
 }

@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ArrowDown, Bot, ChevronDown, Plus, Search, Sparkles, User, X } from 'lucide-react';
+import { ArrowDown, Bot, ChevronDown, Sparkles, User } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   Badge,
   Button,
   IconButton,
+  PageTransition,
   PopupMenu,
   ProgressRing,
   SafeArea,
-  TextField,
   useToast,
 } from '@ride/ui';
 import type { RideModuleSdk, SlotEntry } from '@ride/sdk';
@@ -30,7 +30,7 @@ import {
   type SlashAnswer,
   type SlashCommand,
 } from '../shared/types';
-import { ChatRow, promptRowMatchesQuery } from './ChatRow';
+import { ChatRow } from './ChatRow';
 import { Composer, type ComposerAttachment } from './Composer';
 
 const DEFAULT_ESTIMATED_ROW_HEIGHT = 120;
@@ -65,10 +65,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   const [draftModel, setDraftModel] = useState('');
   const [draftEffort, setDraftEffort] = useState<string | null>(null);
 
-  const [findOpen, setFindOpen] = useState(false);
-  const [findQuery, setFindQuery] = useState('');
-  const [activeMatchCursor, setActiveMatchCursor] = useState(0);
-  const findInputRef = useRef<HTMLInputElement>(null);
+  const [agentSwitcherOpen, setAgentSwitcherOpen] = useState(false);
   const [screenDragging, setScreenDragging] = useState(false);
   const [actionSlots, setActionSlots] = useState<SlotEntry[]>([]);
 
@@ -169,6 +166,30 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   const selectedAgent = useMemo(
     () => agents.find((a) => a.id === selectedAgentId) ?? null,
     [agents, selectedAgentId],
+  );
+
+  const topBarTitle = selectedAgent ? selectedAgent.name : t('newAgent');
+
+  useEffect(() => {
+    sdk.layout.topBar?.setTopBar({
+      title: topBarTitle,
+      titleActionId: agents.length > 0 ? 'chat:switch-agent' : undefined,
+      primaryAction: { id: 'chat:new', label: t('newAgent'), icon: 'plus' },
+    });
+  }, [sdk, topBarTitle, agents.length, t]);
+
+  useEffect(() => () => sdk.layout.topBar?.setTopBar(null), [sdk]);
+
+  useEffect(
+    () =>
+      sdk.layout.topBar?.onTopAction((actionId) => {
+        if (actionId === 'chat:new') {
+          void selectAgent(null);
+        } else if (actionId === 'chat:switch-agent') {
+          setAgentSwitcherOpen(true);
+        }
+      }),
+    [sdk, selectAgent],
   );
 
   const effectiveModel =
@@ -286,19 +307,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
-        e.preventDefault();
-        setFindOpen(true);
-        requestAnimationFrame(() => findInputRef.current?.focus());
-        return;
-      }
       if (e.key === 'Escape' && !e.defaultPrevented) {
-        if (findOpen) {
-          e.preventDefault();
-          setFindOpen(false);
-          setFindQuery('');
-          return;
-        }
         if (liveState.busy && selectedAgentRef.current) {
           e.preventDefault();
           void rpc({ op: 'interrupt', agent_id: selectedAgentRef.current });
@@ -307,27 +316,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [findOpen, liveState.busy, rpc]);
-
-  const matchedIndices = useMemo(() => {
-    const q = findQuery.trim();
-    if (!q) return [];
-    const out: number[] = [];
-    for (let i = 0; i < rowCount; i++) {
-      const row = rowSlots[i];
-      if (row && promptRowMatchesQuery(row, q)) {
-        out.push(i);
-      }
-    }
-    return out;
-  }, [findQuery, rowCount, rowSlots]);
-
-  useEffect(() => {
-    if (matchedIndices.length === 0) return;
-    const idx = matchedIndices[activeMatchCursor % matchedIndices.length];
-    atEndRef.current = false;
-    virtualizer.scrollToIndex(idx, { align: 'center' });
-  }, [activeMatchCursor, matchedIndices, virtualizer]);
+  }, [liveState.busy, rpc]);
 
   const measureRowNode = useCallback(
     (index: number, row: PromptView | undefined, node: HTMLDivElement | null) => {
@@ -464,7 +453,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           void handleAttachFiles(e.dataTransfer.files);
         }
       }}
-      className="relative flex min-h-0 flex-1 flex-col"
+      className="relative flex h-full min-h-0 flex-1 flex-col min-w-0 overflow-hidden"
     >
       {screenDragging && (
         <div
@@ -475,36 +464,40 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         </div>
       )}
 
-      <SafeArea bottom={false} className="shrink-0">
-      <div className="px-4 pt-2 pb-1">
+      <SafeArea
+        top={true}
+        right={false}
+        bottom={false}
+        left={false}
+        minimum={{ top: 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px))' }}
+        className="pointer-events-none absolute inset-x-0 top-0 z-20"
+      >
         <div
-          data-testid="chat-header"
-          className="glass-pane-card mx-auto flex w-full max-w-[760px] flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2"
-        >
-          <div className="flex min-w-0 items-center gap-2">
+          data-testid="chat-toolbar"
+        className="pointer-events-none mx-auto flex w-full max-w-[760px] flex-wrap items-center justify-between gap-2 px-4 pt-2 pb-1"
+      >
+          <div className="pointer-events-auto flex min-w-0 items-center gap-2">
             {agents.length > 0 ? (
               <PopupMenu
                 side="bottom"
                 align="start"
+                open={agentSwitcherOpen}
+                onOpenChange={setAgentSwitcherOpen}
                 trigger={
                   <button
                     type="button"
-                    data-testid="chat-header-title"
+                    data-testid="chat-agent-switch-btn"
+                    aria-label={selectedAgent ? selectedAgent.name : t('switchAgent')}
                     className="inline-flex max-w-[280px] items-center gap-1.5 truncate rounded-lg px-1.5 py-0.5 text-sm font-semibold text-foreground transition-colors hover:bg-accent/55 cursor-pointer outline-none"
                   >
                     <Bot size={15} className="shrink-0 text-primary" />
                     <span className="truncate">
-                      {selectedAgent ? selectedAgent.name : t('newAgent')}
+                      {selectedAgent ? selectedAgent.name : null}
                     </span>
                     <ChevronDown size={14} className="shrink-0 text-muted-foreground" />
                   </button>
                 }
                 items={[
-                  {
-                    id: '__new__',
-                    label: t('newAgent'),
-                    onSelect: () => void selectAgent(null),
-                  },
                   ...agents.map((a) => ({
                     id: a.id,
                     label: a.name,
@@ -512,21 +505,14 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
                   })),
                 ]}
               />
-            ) : (
-              <span
-                data-testid="chat-header-title"
-                className="truncate text-sm font-semibold text-foreground"
-              >
-                {selectedAgent ? selectedAgent.name : t('newAgent')}
-              </span>
-            )}
+            ) : null}
             {selectedAgent?.context_label && (
               <Badge variant="glass">{selectedAgent.context_label}</Badge>
             )}
             {liveState.busy && <ProgressRing size={15} />}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="pointer-events-auto flex items-center gap-1.5">
             {selectedAgentId &&
               actionSlots.map((slot) => (
                 <Button
@@ -549,81 +535,9 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
                   <span>{slotTitle(slot)}</span>
                 </Button>
               ))}
-            <IconButton
-              label="Find"
-              data-testid="chat-find-btn"
-              onClick={() => setFindOpen((o) => !o)}
-              className="size-8 rounded-xl"
-            >
-              <Search size={16} />
-            </IconButton>
-            {selectedAgentId && (
-              <Button
-                variant="ghost"
-                size="xs"
-                data-testid="new-chat-btn"
-                onClick={() => void selectAgent(null)}
-              >
-                <Plus size={15} />
-                <span>{t('newAgent')}</span>
-              </Button>
-            )}
           </div>
         </div>
-      </div>
       </SafeArea>
-
-      {findOpen && (
-        <div className="px-4 pt-1 shrink-0">
-          <div
-            data-testid="chat-find-bar"
-            className="glass-pane-card mx-auto flex w-full max-w-[760px] items-center gap-2 rounded-2xl px-3 py-1.5"
-          >
-            <TextField
-              ref={findInputRef}
-              value={findQuery}
-              onChange={(e) => {
-                setFindQuery(e.target.value);
-                setActiveMatchCursor(0);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && matchedIndices.length > 0) {
-                  e.preventDefault();
-                  setActiveMatchCursor((c) => c + 1);
-                }
-              }}
-              placeholder="Find in conversation..."
-              aria-label="Find in conversation"
-              containerClassName="flex-1"
-            />
-            {findQuery && (
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {matchedIndices.length === 0
-                  ? '0'
-                  : `${(activeMatchCursor % matchedIndices.length) + 1}/${matchedIndices.length}`}
-              </span>
-            )}
-            <Button
-              variant="ghost"
-              size="xs"
-              disabled={matchedIndices.length === 0}
-              onClick={() => setActiveMatchCursor((c) => c + 1)}
-            >
-              {t('next')}
-            </Button>
-            <IconButton
-              label={t('close')}
-              onClick={() => {
-                setFindOpen(false);
-                setFindQuery('');
-              }}
-              className="size-7 rounded-lg"
-            >
-              <X size={15} />
-            </IconButton>
-          </div>
-        </div>
-      )}
 
       <div
         ref={scrollContainerRef}
@@ -635,9 +549,16 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           atEndRef.current = isAtEnd;
           setShowScrollBottom(!isAtEnd && rowCount > 0);
         }}
-        className="relative min-h-0 flex-1 overflow-y-auto px-4 py-3"
+        className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4"
+        style={{
+          paddingTop: 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px) + 44px)',
+          paddingBottom: 12,
+        }}
       >
-        {!selectedAgentId && rowCount === 0 && (
+        <PageTransition
+          transitionKey={`${selectedAgentId ?? 'draft'}:${rowCount > 0 ? 'stream' : 'empty'}`}
+        >
+          {!selectedAgentId && rowCount === 0 && (
           <div
             data-testid="new-chat-empty-state"
             className="mx-auto flex max-w-[760px] flex-col items-center gap-3 py-16 text-center"
@@ -645,9 +566,6 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
             <div className="glass-pane-cobalt flex size-14 items-center justify-center rounded-2xl text-primary">
               <Sparkles size={24} />
             </div>
-            <h2 className="m-0 text-xl font-semibold tracking-tight text-foreground">
-              {t('newAgent')}
-            </h2>
             <p className="m-0 max-w-md text-sm leading-relaxed text-muted-foreground">
               {models.length === 0 ? t('noModelsHint') : t('newAgentBlurb')}
             </p>
@@ -674,9 +592,6 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           >
             {virtualItems.map((virtualRow) => {
               const row = rowSlots[virtualRow.index];
-              const isActiveMatch =
-                matchedIndices.length > 0 &&
-                matchedIndices[activeMatchCursor % matchedIndices.length] === virtualRow.index;
               return (
                 <div
                   key={virtualRow.key}
@@ -696,8 +611,6 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
                       agentId={selectedAgentId}
                       openState={openActivity}
                       onToggleActivity={handleToggleActivity}
-                      findQuery={findQuery}
-                      isActiveMatch={isActiveMatch}
                       onPreviewImage={(src, alt) => void sdk.ui.previewImage?.(src, alt)}
                     />
                   ) : (
@@ -709,7 +622,8 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
               );
             })}
           </div>
-        )}
+          )}
+        </PageTransition>
       </div>
 
       <SafeArea
@@ -718,7 +632,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         minimum={{ bottom: 12 }}
         className="relative shrink-0"
       >
-        <div className="px-4 pt-1">
+        <div data-testid="chat-composer-dock" className="px-4 pt-1">
         {showScrollBottom && (
           <div className="mx-auto flex w-full max-w-[760px] justify-end pb-2">
             <IconButton

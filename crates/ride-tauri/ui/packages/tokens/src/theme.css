@@ -63,3 +63,35 @@
   --radius-xl: calc(var(--radius) * 1.333);
   --radius-2xl: calc(var(--radius) * 2);
 }
+
+/* Fixed app surfaces (shell document and every guest document): inner
+   regions own scrolling, so the document itself never grows a page-level
+   bar, and no region's bar ever occupies layout space or paints over
+   content on any platform or engine. Touch, wheel, and keyboard
+   scrolling stay fully intact — only the bar's footprint and paint go.
+   These rules are deliberately UNLAYERED (unlayered author styles win
+   over every @layer in the cascade) with !important on the WebKit
+   pseudo-element, so Tailwind v4 layer ordering or minifier passes can
+   never override or drop them. This file is the single source imported
+   by both the shell and the ride-std guests via theme.css; do not
+   re-declare scrollbar rules in app-level stylesheets. */
+html,
+body,
+#root {
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+}
+
+*,
+*::before,
+*::after {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+*::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}

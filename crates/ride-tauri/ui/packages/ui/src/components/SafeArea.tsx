@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
+import { cn } from '../lib/utils';
 
 export interface SafeAreaMinimum {
   top?: string | number;
@@ -33,8 +34,12 @@ function normalizeMinimum(value: string | number | undefined): string {
  * nested SafeAreas never stack a second copy of the system inset.
  * Keyboard avoidance is explicit: default 'none' consumes only the bottom
  * system inset; 'keyboard' additionally folds --keyboard-height into the
- * bottom padding. Per-frame native --keyboard-height updates restyle the
- * padding without React renders.
+ * bottom padding plus a breathing gap above the keyboard that grows with
+ * the minimum bottom (zero while the keyboard is closed, so closed-state
+ * spacing is unchanged). The keyboard outer node transitions its bottom
+ * padding for settle-time jumps, but ui.css disables that transition
+ * while the root carries data-keyboard-animating so per-frame host
+ * updates are followed 1:1 with no chase lag.
  */
 export function SafeArea({
   top = true,
@@ -55,7 +60,7 @@ export function SafeArea({
     }),
     ...(bottom && {
       paddingBottom: withKeyboard
-        ? `max(${normalizeMinimum(minimum?.bottom)}, calc(var(--inset-bottom) + var(--keyboard-height)))`
+        ? `max(${normalizeMinimum(minimum?.bottom)}, calc(var(--inset-bottom) + var(--keyboard-height) + min(var(--keyboard-height), ${normalizeMinimum(minimum?.bottom)})))`
         : `max(${normalizeMinimum(minimum?.bottom)}, var(--inset-bottom))`,
     }),
     ...(left && { paddingLeft: `max(${normalizeMinimum(minimum?.left)}, var(--inset-left))` }),
@@ -70,7 +75,11 @@ export function SafeArea({
   } as CSSProperties;
 
   return (
-    <div data-slot="safe-area" className={className} style={{ ...paddingStyle, ...style }}>
+    <div
+      data-slot="safe-area"
+      className={cn(withKeyboard && 'ride-safe-area-keyboard', className)}
+      style={{ ...paddingStyle, ...style }}
+    >
       <div data-slot="safe-area-inner" style={consumedStyle}>
         {children}
       </div>

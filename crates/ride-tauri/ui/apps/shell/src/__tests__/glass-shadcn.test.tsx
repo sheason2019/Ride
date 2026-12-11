@@ -223,7 +223,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(utilitiesCss).toContain('@utility glass-subtle');
     expect(utilitiesCss).toContain('@utility glass-surface');
     expect(utilitiesCss).toContain('@utility glass-elevated');
-    expect(utilitiesCss.match(/@utility glass-/g)).toHaveLength(19);
+    expect(utilitiesCss.match(/@utility glass-/g)).toHaveLength(20);
     expect(indexCss).not.toMatch(/@utility glass-/);
     for (const pane of [
       'canvas',
@@ -231,6 +231,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       'sapphire',
       'vellum',
       'card',
+      'drawer',
       'mosaic',
       'amber',
       'emerald',
@@ -272,6 +273,17 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(mosaicUtility).toContain('box-shadow: var(--glass-pane-card-shadow);');
     expect(mosaicUtility).toContain('-webkit-backdrop-filter: var(--glass-pane-card-backdrop');
     expect(mosaicUtility).toContain('backdrop-filter: var(--glass-pane-card-backdrop');
+
+    const drawerUtilityMatch = utilitiesCss.match(/@utility glass-pane-drawer\s*\{[^}]+\}/);
+    expect(drawerUtilityMatch).not.toBeNull();
+    const drawerUtility = drawerUtilityMatch![0];
+    expect(drawerUtility).toContain('background-color: var(--glass-pane-drawer-bg);');
+    expect(drawerUtility).toContain('border: none;');
+    expect(drawerUtility).toContain('box-shadow: var(--glass-pane-card-shadow);');
+    expect(drawerUtility).toContain('-webkit-backdrop-filter: var(--glass-pane-drawer-backdrop');
+    expect(drawerUtility).toContain('backdrop-filter: var(--glass-pane-drawer-backdrop');
+    expect(drawerUtility).not.toContain('saturate');
+    expect(drawerUtility).not.toContain('inset 0 1px 0');
 
     for (const pane of ['card', 'cobalt', 'amber', 'emerald', 'rose']) {
       const m = utilitiesCss.match(new RegExp(`@utility glass-mosaic-${pane}\\s*\\{[^}]+\\}`));
@@ -356,6 +368,8 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(webLight['--glass-pane-card-bg']).toBe('rgb(250 251 255 / 0.72)');
     expect(webLight['--glass-backdrop-enabled']).toBe('1');
     expect(webLight['--glass-backdrop-surface']).toBe('blur(20px) saturate(160%)');
+    expect(webLight['--glass-pane-drawer-bg']).toBe('rgb(250 251 255 / 0.88)');
+    expect(webLight['--glass-pane-drawer-backdrop']).toBe('blur(18px)');
 
     const nativeLight = getThemeTokenSnapshot('light', { glassTier: 'native-vibrancy' });
     expect(nativeLight['--glass-pane-card-bg']).toBe('rgb(250 251 255 / 0.42)');
@@ -376,6 +390,10 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       expect(mobile['--glass-backdrop-cobalt']).toBe('none');
       expect(mobile['--glass-backdrop-pane-elevated']).toBe('none');
       expect(mobile['--glass-pane-card-bg']).toBe(getThemeTokenSnapshot(mode)['--glass-pane-card-bg']);
+      // The floating drawer is the one surface that keeps a soft plain blur
+      // (and its near-opaque theme bg) on the mobile-alpha tier.
+      expect(mobile['--glass-pane-drawer-backdrop']).toBe('blur(18px)');
+      expect(mobile['--glass-pane-drawer-bg']).toBe(getThemeTokenSnapshot(mode)['--glass-pane-drawer-bg']);
     }
 
     const fakeRoot = document.createElement('div');
@@ -571,6 +589,9 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       'utf8',
     );
     expect(scaffoldTsx).toContain('data-slot="scaffold-main"');
+    // Explicit fixed-position containing block: backdrop-filter must not
+    // be the only thing keeping the drawer anchored under <main>.
+    expect(scaffoldTsx).toContain("contain: 'layout'");
     expect(scaffoldTsx).toContain('glass-pane-vellum');
     expect(scaffoldTsx).toContain('ride-tier2-caustic');
     expect(scaffoldTsx).not.toContain('backgroundImage');
@@ -652,7 +673,9 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     const chatApp = stdSrc('chat/ChatApp.tsx');
     expect(chatApp).not.toContain('glass-pane-vellum');
     expect(chatApp).not.toContain('glass-pane-amber');
-    expect(chatApp).toContain('glass-pane-card');
+    expect(chatApp).not.toContain('glass-pane-card');
+    expect(chatApp).toContain('chat-composer-dock');
+    expect(chatApp).toContain('h-full min-h-0 flex-1 flex-col');
     expect(chatApp).toContain('glass-mosaic-amber');
     expect(chatApp).toContain('bottomInset="keyboard"');
 

@@ -119,6 +119,10 @@ const LIGHT_VARS: Array<[string, string]> = [
   ['--glass-pane-card-shadow', '0 10px 32px -8px rgb(15 23 42 / 0.12), 0 2px 8px -2px rgb(15 23 42 / 0.06)'],
   ['--glass-pane-card-backdrop', 'blur(24px) saturate(160%)'],
   ['--glass-pane-card-fallback', '#fafbff'],
+  // Floating drawer surface: near-opaque so page text never bleeds through
+  // the nav panel, with a soft plain blur (no saturate — no reflection).
+  ['--glass-pane-drawer-bg', 'rgb(250 251 255 / 0.88)'],
+  ['--glass-pane-drawer-backdrop', 'blur(18px)'],
 
   ['--glass-pane-amber-bg', 'rgb(254 240 206 / 0.72)'],
   ['--glass-pane-amber-border', 'rgb(217 119 6 / 0.25)'],
@@ -234,6 +238,8 @@ const DARK_VARS: Array<[string, string]> = [
   ['--glass-pane-card-shadow', '0 14px 38px -10px rgb(0 0 0 / 0.48), 0 2px 10px -2px rgb(0 0 0 / 0.28)'],
   ['--glass-pane-card-backdrop', 'blur(24px) saturate(160%)'],
   ['--glass-pane-card-fallback', '#141926'],
+  ['--glass-pane-drawer-bg', 'rgb(20 26 42 / 0.90)'],
+  ['--glass-pane-drawer-backdrop', 'blur(18px)'],
 
   ['--glass-pane-amber-bg', 'rgb(64 40 12 / 0.68)'],
   ['--glass-pane-amber-border', 'rgb(251 191 36 / 0.26)'],
@@ -316,6 +322,9 @@ const VIBRANCY_DARK_VARS: Array<[string, string]> = [
 
 // Mobile-alpha tier (Android/iOS WebView): no backdrop-filter at all —
 // layering comes from alpha steps and tint alone, never from blur passes.
+// The single exception is the floating nav drawer: one small soft plain
+// blur keeps page text behind it unreadable; its near-opaque bg var comes
+// from the theme blocks above and is not lowered here.
 const MOBILE_ALPHA_VARS: Array<[string, string]> = [
   ['--glass-backdrop-enabled', '0'],
   ['--glass-backdrop-subtle', 'none'],
@@ -327,6 +336,7 @@ const MOBILE_ALPHA_VARS: Array<[string, string]> = [
   ['--glass-backdrop-pane', 'none'],
   ['--glass-backdrop-pane-elevated', 'none'],
   ['--glass-pane-card-backdrop', 'none'],
+  ['--glass-pane-drawer-backdrop', 'blur(18px)'],
 ];
 
 const STATIC_VARS: Array<[string, string]> = [
@@ -351,6 +361,13 @@ const STATIC_VARS: Array<[string, string]> = [
   ['--inset-bottom', 'var(--ride-raw-inset-bottom)'],
   ['--inset-left', 'var(--ride-raw-inset-left)'],
   ['--keyboard-height', '0px'],
+  // Floating top FAB bar geometry (shell chrome): 48px FABs on a 12px pad
+  // with 8px gaps; --ride-chrome-top is the full FAB-row height guests pad
+  // their first row by (host pushes the measured px value over this default).
+  ['--ride-top-fab-size', '48px'],
+  ['--ride-top-bar-gap', '8px'],
+  ['--ride-top-bar-pad', '12px'],
+  ['--ride-chrome-top', 'calc(var(--ride-top-bar-pad) * 2 + var(--ride-top-fab-size))'],
 ];
 
 const lightMap = Object.fromEntries(LIGHT_VARS);

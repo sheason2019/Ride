@@ -11,6 +11,8 @@ export {
   VIEW_SWITCH_TRANSITION,
   rideMotion,
 } from './motion';
+export { usePrefersReducedMotion } from './hooks/usePrefersReducedMotion';
+export { PageTransition, type PageTransitionProps } from './components/PageTransition';
 export { RideMotionProvider } from './components/MotionProvider';
 export { SafeArea, type SafeAreaMinimum, type SafeAreaProps } from './components/SafeArea';
 
@@ -22,6 +24,11 @@ export {
   type ButtonVariant,
 } from './components/button';
 export { IconButton, type IconButtonProps, type IconButtonVariant } from './components/IconButton';
+export {
+  TopFab,
+  type TopFabProps,
+  type TopFabShape,
+} from './components/TopFab';
 export { Segmented, type SegmentedOption, type SegmentedProps } from './components/Segmented';
 export { Chip, type ChipProps, type ChipVariant } from './components/Chip';
 export {

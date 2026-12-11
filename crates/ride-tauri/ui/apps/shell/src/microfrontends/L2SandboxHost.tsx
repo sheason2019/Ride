@@ -1,4 +1,4 @@
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   attachSandboxChannel,
   computeRemainingInsets,
@@ -16,6 +16,7 @@ import {
   type SystemInsets,
 } from '@ride/sdk';
 import { cn } from '@ride/ui';
+import { ViewLayer } from '../components/ViewLayer';
 import { dispatchWindowShortcut, SandboxPoolManager, useSandboxPool, type SandboxSlot } from './SandboxPoolManager';
 
 /** Raw window insets as the shell itself last applied them to :root
@@ -45,6 +46,7 @@ export interface L2SandboxHostProps {
   routeParams?: Record<string, unknown>;
   scope?: string;
   className?: string;
+  chromeTopPx?: number;
   onShortcut?: (shortcut: SandboxShortcutEvent) => void;
 }
 
@@ -58,13 +60,14 @@ export function L2SandboxHost({
   routeParams,
   scope = 'default',
   className,
+  chromeTopPx,
   onShortcut,
 }: L2SandboxHostProps) {
   const resolvedRouteParams = routeParams ?? context.routeParams ?? {};
   const poolRuntime = useSandboxPool();
   const platform = sdk?.layout.getPlatform() ?? detectPlatform();
   const isMobile = platform === 'ios' || platform === 'android';
-  const maxPool = isMobile ? 1 : isCompact ? 2 : 5;
+  const maxPool = isMobile ? 3 : isCompact ? 2 : 5;
 
   const localManagerRef = useRef<SandboxPoolManager | null>(null);
   if (!poolRuntime && !localManagerRef.current) {
@@ -73,6 +76,7 @@ export function L2SandboxHost({
       locale: sdk?.layout.getLocale() ?? context.locale ?? 'en',
       baseContext: context,
       platform,
+      chromeTop: chromeTopPx,
     });
   }
   const manager = poolRuntime?.manager ?? localManagerRef.current!;
@@ -93,6 +97,11 @@ export function L2SandboxHost({
     () => manager.getSlots(scope),
   );
 
+  // Iframe identities (slot key + src/version/sha) that have fired onLoad.
+  // Keyed by iframe identity so a hot-reload remount re-gates its fade-in
+  // instead of showing the fresh empty shell at full opacity.
+  const [loadedFrames, setLoadedFrames] = useState<ReadonlySet<string>>(new Set());
+
   const slotSdksRef = useRef(new Map<string, RideModuleSdk>());
   const sdkRef = useRef<RideModuleSdk | undefined>(sdk);
   sdkRef.current = sdk;
@@ -107,28 +116,66 @@ export function L2SandboxHost({
   // native ride:insets event) reduced by each iframe's geometry. Deduped
   // per slot so steady-state resizes and observer ticks stay silent.
   const rawInsetsRef = useRef<SystemInsets>(readShellRawInsets());
+  const keyboardAnimatingRef = useRef(false);
   const iframeRefs = useRef(new Map<string, HTMLIFrameElement>());
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
   const lastPushedInsetsRef = useRef(new Map<string, string>());
+  const effectiveChromeTop = chromeTopPx ?? manager.getEnvironment().chromeTop;
+  const chromeTopRef = useRef(effectiveChromeTop);
+  chromeTopRef.current = effectiveChromeTop;
 
   const computeSlotRemaining = (key: string): SystemInsets | null => {
     const el = iframeRefs.current.get(key);
     if (!el || typeof window === 'undefined') return null;
-    return computeRemainingInsets(
-      rawInsetsRef.current,
-      el.getBoundingClientRect(),
-      window.innerWidth,
-      window.innerHeight,
-    );
+    // Layout rect, never a transformed bounding rect: ViewLayer scales
+    // the slot wrapper (0.985<->1) on every switch, and TierLayer /
+    // PageTransition scale ancestors above the host box too — every
+    // getBoundingClientRect() in this subtree follows those transforms,
+    // which made remaining insets jump by the scale delta (measured
+    // 13px height / 6.3px top guest shifts on device). Walk the
+    // offsetParent chain instead: layout offsets ignore transforms at
+    // every level, ancestor scroll offsets shift descendants back, and
+    // fixed ancestors terminate the chain at their viewport position.
+    // Zero-size boxes (jsdom) fall back to the bounding rect.
+    const rect =
+      el.offsetWidth > 0
+        ? (() => {
+            let top = 0;
+            let left = 0;
+            let node: HTMLElement | null = el;
+            while (node) {
+              top += node.offsetTop || 0;
+              left += node.offsetLeft || 0;
+              const parent: HTMLElement | null = node.offsetParent as HTMLElement | null;
+              if (parent) {
+                top -= parent.scrollTop || 0;
+                left -= parent.scrollLeft || 0;
+              }
+              node = parent;
+            }
+            return {
+              top,
+              left,
+              right: left + el.offsetWidth,
+              bottom: top + el.offsetHeight,
+            };
+          })()
+        : el.getBoundingClientRect();
+    return computeRemainingInsets(rawInsetsRef.current, rect, window.innerWidth, window.innerHeight);
   };
 
   const pushSlotInsets = (slot: SandboxSlot): void => {
     const remaining = computeSlotRemaining(slot.key);
     if (!remaining || !slot.channel) return;
-    const fingerprint = JSON.stringify(remaining);
+    slot.lastInsets = remaining;
+    const fingerprint = JSON.stringify({
+      remaining,
+      chromeTop: chromeTopRef.current,
+      keyboardAnimating: keyboardAnimatingRef.current,
+    });
     if (lastPushedInsetsRef.current.get(slot.key) === fingerprint) return;
     lastPushedInsetsRef.current.set(slot.key, fingerprint);
-    slot.channel.pushInsets(remaining);
+    slot.channel.pushInsets(remaining, chromeTopRef.current, keyboardAnimatingRef.current);
   };
 
   const pushAllSlotInsets = (): void => {
@@ -143,6 +190,9 @@ export function L2SandboxHost({
       rawInsetsRef.current = normalizeSystemInsets(
         (ev as CustomEvent<Partial<SystemInsets>>).detail,
       );
+      keyboardAnimatingRef.current = document.documentElement.hasAttribute(
+        'data-keyboard-animating',
+      );
       pushAllSlotInsets();
     };
     const onResize = () => pushAllSlotInsets();
@@ -154,6 +204,44 @@ export function L2SandboxHost({
     };
     // pushAllSlotInsets reads refs + manager/scope only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [manager, scope]);
+
+  // Per-frame IME forwarding: native WindowInsetsAnimation pushes only
+  // the host :root --keyboard-height (plus the animating marker), with no
+  // ride:insets event until settle. Guests previously received keyboard
+  // height only at settle, so their composer waited out the whole native
+  // animation before moving. Observe the root style and forward each
+  // frame reusing the last measured remaining insets (IME passes through
+  // whole; every other edge is static during the animation), so no rect
+  // measurement or React render happens per frame on either side.
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof MutationObserver === 'undefined') return undefined;
+    const root = document.documentElement;
+    const observer = new MutationObserver(() => {
+      const ime = Number.parseFloat(root.style.getPropertyValue('--keyboard-height')) || 0;
+      const animating = root.hasAttribute('data-keyboard-animating');
+      if (ime === rawInsetsRef.current.ime && animating === keyboardAnimatingRef.current) return;
+      keyboardAnimatingRef.current = animating;
+      rawInsetsRef.current = { ...rawInsetsRef.current, ime };
+      for (const slot of manager.getSlots(scope)) {
+        if (!slot.channel || !slot.lastInsets) continue;
+        const remaining = { ...slot.lastInsets, ime };
+        slot.lastInsets = remaining;
+        const fingerprint = JSON.stringify({
+          remaining,
+          chromeTop: chromeTopRef.current,
+          keyboardAnimating: animating,
+        });
+        if (lastPushedInsetsRef.current.get(slot.key) === fingerprint) continue;
+        lastPushedInsetsRef.current.set(slot.key, fingerprint);
+        slot.channel.pushInsets(remaining, chromeTopRef.current, animating);
+      }
+    });
+    observer.observe(root, {
+      attributes: true,
+      attributeFilter: ['style', 'data-keyboard-animating'],
+    });
+    return () => observer.disconnect();
   }, [manager, scope]);
 
   useEffect(() => {
@@ -182,6 +270,8 @@ export function L2SandboxHost({
   // still has it off-viewport, and neither resize nor ResizeObserver fires
   // once it settles — re-sync on transition/animation end (capture, since
   // the animating ancestor is outside this subtree) at the settled rect.
+  // Motion (JS/WAAPI) scale legs fire neither event, so scaling layers
+  // dispatch ride:layout-rect-settled from onAnimationComplete instead.
   useEffect(() => {
     if (typeof document === 'undefined') return undefined;
     let raf = 0;
@@ -191,9 +281,11 @@ export function L2SandboxHost({
     };
     document.addEventListener('transitionend', resyncAfterAnimation, true);
     document.addEventListener('animationend', resyncAfterAnimation, true);
+    window.addEventListener('ride:layout-rect-settled', resyncAfterAnimation);
     return () => {
       document.removeEventListener('transitionend', resyncAfterAnimation, true);
       document.removeEventListener('animationend', resyncAfterAnimation, true);
+      window.removeEventListener('ride:layout-rect-settled', resyncAfterAnimation);
       cancelAnimationFrame(raf);
     };
     // pushAllSlotInsets reads refs + manager/scope only.
@@ -205,7 +297,7 @@ export function L2SandboxHost({
     // Breakpoint / active-module switches move the iframe box; recompute
     // once the new layout is committed. ResizeObserver covers the rest.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isCompact, mod]);
+  }, [isCompact, mod, effectiveChromeTop]);
 
   const activeKey = mod ? `${scope}:${mod.bundle}/${mod.module}` : null;
   if (mod && activeKey) {
@@ -218,6 +310,7 @@ export function L2SandboxHost({
         mod.ui.shared_context_topics,
         subPath,
         resolvedRouteParams,
+        scope,
       );
     if (resolvedSdk) {
       slotSdksRef.current.set(activeKey, resolvedSdk);
@@ -259,11 +352,13 @@ export function L2SandboxHost({
       slot.mod.ui.shared_context_topics,
       slot.subPath,
       slot.routeParams,
+      slot.scope,
     ) ??
     sdkRef.current ??
     createHostModuleSdk({
       bundleId: slot.mod.bundle,
       moduleId: slot.mod.module,
+      scope: slot.scope,
       capabilities: slot.mod.ui.capabilities,
       sharedContextTopics: slot.mod.ui.shared_context_topics,
       topicBroker: manager.topicBroker,
@@ -373,6 +468,7 @@ export function L2SandboxHost({
           moduleIdentity: { bundle: slot.mod.bundle, module: slot.mod.module },
           routePath: slot.subPath,
           routeParams: slot.routeParams,
+          scope: slot.scope,
         } satisfies RideModuleContext;
       }
       case 'ui:toast': {
@@ -424,6 +520,16 @@ export function L2SandboxHost({
       case 'navigation:goBack':
         await currentSdk.navigation.goBack();
         return null;
+      case 'layout:setTopBar': {
+        // Host-side contract: only the main-scope slot may drive the shell
+        // top bar; settings/slot embeddings must never overwrite it.
+        if (slot.scope !== 'main') {
+          return null;
+        }
+        const p = req.payload as { decl?: Parameters<NonNullable<RideModuleSdk['layout']['topBar']>['setTopBar']>[0] };
+        currentSdk.layout.topBar?.setTopBar(p.decl ?? null);
+        return null;
+      }
       default:
         throw new Error(`Unsupported sandbox RPC: ${req.kind}`);
     }
@@ -437,17 +543,25 @@ export function L2SandboxHost({
     <div
       data-testid={`l2-sandbox-host-${scope}`}
       className={cn(
-        'relative flex min-h-0 flex-1 overflow-hidden bg-transparent',
+        'relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-transparent',
         scope !== 'main' && 'rounded-2xl',
-        !mod && 'hidden',
         className,
       )}
     >
       {slots.map((slot) => {
         const visible = slot.key === activeKey;
+        const frameKey = `${slot.key}:${slot.src}:${slot.mod.version}:${slot.mod.ui_sha256 ?? ''}`;
+        const loaded = loadedFrames.has(frameKey);
         return (
-          <iframe
-            key={`${slot.key}:${slot.src}:${slot.mod.version}:${slot.mod.ui_sha256 ?? ''}`}
+          <ViewLayer
+            key={slot.key}
+            active={visible}
+            shown={visible && loaded}
+            testId={`l2-sandbox-slot-${slot.mod.module}`}
+            className={scope !== 'main' ? 'rounded-2xl' : undefined}
+          >
+            <iframe
+            key={frameKey}
             ref={(el) => {
               if (el) {
                 el.dataset.rideSlotKey = slot.key;
@@ -462,6 +576,17 @@ export function L2SandboxHost({
             src={slot.src}
             sandbox="allow-scripts"
             onLoad={(event) => {
+              setLoadedFrames((prev) => {
+                if (prev.has(frameKey)) return prev;
+                const next = new Set(prev);
+                next.add(frameKey);
+                return next;
+              });
+              if (slot.channel) {
+                // Iframe reload: the previous guest is gone, so its top-bar
+                // declaration must not outlive it.
+                manager.notifySlotDisposed(slot);
+              }
               slot.channel?.dispose();
               const initialRemaining = computeSlotRemaining(slot.key);
               slot.channel = attachSandboxChannel({
@@ -487,6 +612,8 @@ export function L2SandboxHost({
                   manager.getEnvironment().baseContext.glassTier,
                 subPath: slot.subPath,
                 insets: initialRemaining ?? undefined,
+                chromeTop: chromeTopRef.current,
+                keyboardAnimating: keyboardAnimatingRef.current,
                 topicBroker: manager.topicBroker,
                 onStreamSubscribe: async (req, onEvent) => {
                   const slotSdk = resolveSlotSdk(slot);
@@ -528,18 +655,21 @@ export function L2SandboxHost({
                 onRequest: (req) => handleRpc(slot, req),
               });
               if (initialRemaining) {
+                slot.lastInsets = initialRemaining;
                 lastPushedInsetsRef.current.set(
                   slot.key,
-                  JSON.stringify(initialRemaining),
+                  JSON.stringify({
+                    remaining: initialRemaining,
+                    chromeTop: chromeTopRef.current,
+                    keyboardAnimating: keyboardAnimatingRef.current,
+                  }),
                 );
               }
             }}
-            className="h-full min-h-0 w-full flex-1 border-0 bg-transparent"
-            style={{
-              display: visible ? 'block' : 'none',
-              backgroundColor: 'transparent',
-            }}
-          />
+              className="h-full min-h-0 w-full flex-1 border-0 bg-transparent"
+              style={{ backgroundColor: 'transparent' }}
+            />
+          </ViewLayer>
         );
       })}
     </div>

@@ -65,6 +65,26 @@
     --keyboard-height: 0px;
   }
 
+  /* The host forwards per-frame IME heights during the native keyboard
+     animation (data-keyboard-animating on the root): the dock must follow
+     those frames 1:1 with no transition, or it perpetually chases the
+     keyboard and feels laggy. The transition only glides settle-time
+     jumps (visualViewport steps, non-animated inset changes); reduced
+     motion keeps the instant jump. */
+  .ride-safe-area-keyboard {
+    transition: padding-bottom 180ms ease-out;
+  }
+
+  [data-keyboard-animating] .ride-safe-area-keyboard {
+    transition: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ride-safe-area-keyboard {
+      transition: none;
+    }
+  }
+
   .ride-dialog-surface {
     max-width: min(560px, calc(100vw - 2rem - var(--inset-left, 0px) - var(--inset-right, 0px)));
     max-width: min(560px, calc(100dvw - 2rem - var(--inset-left, 0px) - var(--inset-right, 0px)));

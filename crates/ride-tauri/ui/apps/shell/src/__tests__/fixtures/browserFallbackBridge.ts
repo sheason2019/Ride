@@ -2,8 +2,6 @@ import type { PrefsSnapshot } from '@ride/sdk';
 import type { HostBridge } from '../../state/hostBridge';
 
 const DEFAULT_PREFS: PrefsSnapshot = {
-  sidebar: 'shown',
-  sidebar_mode: '',
   theme: 'system',
   locale: 'system',
   daemons: [],
@@ -32,8 +30,6 @@ export function createBrowserFallbackBridge(): HostBridge {
         prefs = { ...prefs, theme: value };
       } else if (name === 'locale' && (value === 'system' || value === 'en' || value === 'zh')) {
         prefs = { ...prefs, locale: value };
-      } else if (name === 'sidebar') {
-        prefs = { ...prefs, sidebar: value };
       }
     },
     async bootStart(url) {

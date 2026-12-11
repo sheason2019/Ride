@@ -12,6 +12,7 @@ import {
   type SandboxChannelHandle,
   type SandboxShortcutEvent,
   type SyncedUiModule,
+  type SystemInsets,
 } from '@ride/sdk';
 
 export interface SandboxSlot {
@@ -25,6 +26,7 @@ export interface SandboxSlot {
   subPath: string;
   routeParams: Record<string, unknown>;
   channel: SandboxChannelHandle | null;
+  lastInsets?: SystemInsets;
 }
 
 export interface SandboxEnvironmentState {
@@ -32,6 +34,8 @@ export interface SandboxEnvironmentState {
   locale: string;
   baseContext: RideModuleContext;
   platform: PlatformName;
+  /** Host floating FAB-row height pushed to guests as chromeTop. */
+  chromeTop?: number;
 }
 
 export function dispatchWindowShortcut(shortcut: SandboxShortcutEvent): void {
@@ -54,6 +58,7 @@ export class SandboxPoolManager {
   private pool: SandboxLruPool<SandboxSlot>;
   readonly topicBroker = new TopicBroker();
   private listeners = new Set<() => void>();
+  private slotDisposedListeners = new Set<(slot: SandboxSlot) => void>();
   private mountCounter = 0;
   private snapshotCache = new Map<string, SandboxSlot[]>();
   private env: SandboxEnvironmentState;
@@ -62,6 +67,7 @@ export class SandboxPoolManager {
     this.env = initialEnv;
     this.pool = new SandboxLruPool<SandboxSlot>(maxSize, (evicted) => {
       evicted.value.channel?.dispose();
+      this.notifySlotDisposed(evicted.value);
     });
   }
 
@@ -76,6 +82,22 @@ export class SandboxPoolManager {
     this.snapshotCache.clear();
     for (const cb of this.listeners) {
       cb();
+    }
+  }
+
+  /** Fired when a slot leaves the pool (evict/replace/reconcile/clear) or its
+   *  iframe channel is torn down for a reload, so owners can drop per-slot
+   *  declarations (e.g. the main top bar) instead of showing stale actions. */
+  onSlotDisposed = (cb: (slot: SandboxSlot) => void): (() => void) => {
+    this.slotDisposedListeners.add(cb);
+    return () => {
+      this.slotDisposedListeners.delete(cb);
+    };
+  };
+
+  notifySlotDisposed(slot: SandboxSlot): void {
+    for (const cb of this.slotDisposedListeners) {
+      cb(slot);
     }
   }
 
@@ -102,7 +124,9 @@ export class SandboxPoolManager {
     }
   }
 
-  buildSlotContext(slot: Pick<SandboxSlot, 'mod' | 'subPath' | 'routeParams'>): RideModuleContext {
+  buildSlotContext(
+    slot: Pick<SandboxSlot, 'mod' | 'subPath' | 'routeParams' | 'scope'>,
+  ): RideModuleContext {
     return {
       ...this.env.baseContext,
       moduleIdentity: {
@@ -111,6 +135,7 @@ export class SandboxPoolManager {
       },
       routePath: slot.subPath,
       routeParams: slot.routeParams,
+      scope: slot.scope,
       theme: this.env.themeSnapshot.mode,
       locale: this.env.locale,
       nativeVibrancy: Boolean(this.env.themeSnapshot.nativeVibrancy),
@@ -228,6 +253,7 @@ export class SandboxPoolManager {
       this.env.themeSnapshot.nativeVibrancy !== next.themeSnapshot.nativeVibrancy ||
       this.env.themeSnapshot.glassTier !== next.themeSnapshot.glassTier;
     const localeChanged = this.env.locale !== next.locale;
+    const chromeTopChanged = this.env.chromeTop !== next.chromeTop;
     const ctxChanged =
       this.env.baseContext !== next.baseContext || themeChanged || localeChanged;
     this.env = next;
@@ -244,6 +270,9 @@ export class SandboxPoolManager {
       if (ctxChanged) {
         slot.channel?.pushContext(this.buildSlotContext(slot));
       }
+      if (chromeTopChanged && slot.lastInsets) {
+        slot.channel?.pushInsets(slot.lastInsets, next.chromeTop);
+      }
     }
   }
 
@@ -252,6 +281,7 @@ export class SandboxPoolManager {
     this.topicBroker.clear();
     this.snapshotCache.clear();
     this.listeners.clear();
+    this.slotDisposedListeners.clear();
   }
 }
 
@@ -265,6 +295,7 @@ export interface SandboxRuntimeContextValue {
     sharedContextTopics?: string[],
     routePath?: string,
     routeParams?: Record<string, unknown>,
+    scope?: string,
   ) => import('@ride/sdk').RideModuleSdk;
   moduleStreamSubscribe?: (
     callerBundle: string,

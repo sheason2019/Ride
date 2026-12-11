@@ -20,11 +20,21 @@ export interface PopupMenuProps {
   items: PopupMenuItem[];
   align?: 'start' | 'center' | 'end';
   side?: 'top' | 'bottom' | 'left' | 'right';
+  /** Controlled open state; omit for uncontrolled (trigger-driven) menus. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
-export function PopupMenu({ trigger, items, align = 'end', side = 'bottom' }: PopupMenuProps) {
+export function PopupMenu({
+  trigger,
+  items,
+  align = 'end',
+  side = 'bottom',
+  open,
+  onOpenChange,
+}: PopupMenuProps) {
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger render={trigger} />
       <DropdownMenuContent side={side} align={align}>
         {items.map((item) => (

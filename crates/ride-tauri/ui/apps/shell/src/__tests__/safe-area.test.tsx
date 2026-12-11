@@ -30,6 +30,7 @@ describe('SafeArea', () => {
     expect(outer.style.paddingRight).toBe('max(0px, var(--inset-right))');
     expect(outer.style.paddingBottom).toBe('max(0px, var(--inset-bottom))');
     expect(outer.style.paddingLeft).toBe('max(0px, var(--inset-left))');
+    expect(outer.className).not.toContain('ride-safe-area-keyboard');
     expect(inner.style.display).toBe('contents');
     expect(inner.style.getPropertyValue('--inset-top')).toBe('0px');
     expect(inner.style.getPropertyValue('--inset-right')).toBe('0px');
@@ -72,9 +73,16 @@ describe('SafeArea', () => {
         <span>content</span>
       </SafeArea>,
     );
+    // The minimum doubles as the breathing gap above the keyboard: it is
+    // capped by the live keyboard height, so the gap is 0 while closed
+    // and a full minimum once the keyboard is up — the composer never
+    // sits flush against the keyboard's top edge.
     expect(outer.style.paddingBottom).toBe(
-      'max(12px, calc(var(--inset-bottom) + var(--keyboard-height)))',
+      'max(12px, calc(var(--inset-bottom) + var(--keyboard-height) + min(var(--keyboard-height), 12px)))',
     );
+    // Guests only receive insets at settle, so the dock glides via the
+    // padding transition class instead of teleporting.
+    expect(outer.className).toContain('ride-safe-area-keyboard');
     expect(inner.style.getPropertyValue('--inset-bottom')).toBe('0px');
     expect(inner.style.getPropertyValue('--keyboard-height')).toBe('0px');
     expect(inner.style.getPropertyValue('--inset-top')).toBe('');
@@ -127,6 +135,30 @@ describe('SafeArea', () => {
     expect(block('.ride-sheet-left-bounds')).toContain('--keyboard-height');
     expect(block('.ride-sheet-right-bounds')).toContain('--keyboard-height');
     expect(block('.ride-toast-viewport')).toContain('--inset-top');
+    expect(block('.ride-safe-area-keyboard')).toContain('transition: padding-bottom');
+    // While the host forwards per-frame IME heights the dock must follow
+    // 1:1 — a live transition would chase every frame and feel laggy.
+    const animatingGate = css.indexOf('[data-keyboard-animating]');
+    expect(animatingGate).toBeGreaterThanOrEqual(0);
+    expect(css.slice(animatingGate, animatingGate + 120)).toContain('transition: none');
+    expect(css).toContain('prefers-reduced-motion');
+  });
+
+  it('disables native WebView overlay scrollbars that CSS cannot reach', () => {
+    // Device WebView (Chrome 158) reports CSS.supports('scrollbar-width',
+    // 'none') === false, so the tokens ::-webkit-scrollbar rules are the
+    // only CSS layer — they zero classic-bar layout (verified on device)
+    // but cannot stop the native Android overlay paint over content
+    // edges. The View-level flags are the remaining switch.
+    const mainActivity = readFileSync(
+      path.resolve(
+        import.meta.dirname,
+        '../../../../../gen/android/app/src/main/java/com/ride/app/MainActivity.kt',
+      ),
+      'utf8',
+    );
+    expect(mainActivity).toContain('webView.isVerticalScrollBarEnabled = false');
+    expect(mainActivity).toContain('webView.isHorizontalScrollBarEnabled = false');
   });
 
   it('forwards className and style to the outer node', () => {

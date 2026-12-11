@@ -129,7 +129,7 @@ class MainActivity : TauriActivity() {
   }
 
   // Lightweight per-frame push during the IME animation: only the CSS custom
-  // property (plus open/animating markers) changes, so no React state update or
+  // property (plus the animating marker) changes, so no React state update or
   // ride:insets event fires per frame. The settled ride:insets dispatch in onEnd
   // remains the single source that syncs React state.
   private fun dispatchKeyboardFrame(webView: WebView, imeDp: Double) {
@@ -148,14 +148,8 @@ class MainActivity : TauriActivity() {
         if (!root) return;
         root.style.setProperty('--keyboard-height', '%.2fpx');
         root.setAttribute('data-keyboard-animating', 'true');
-        if (%.2f > 0) {
-          root.setAttribute('data-keyboard-open', 'true');
-        } else {
-          root.removeAttribute('data-keyboard-open');
-        }
       })();
       """.trimIndent(),
-      imeDp,
       imeDp,
     )
     webView.evaluateJavascript(js, null)
@@ -216,6 +210,18 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     rideWebView = webView
+
+    // The fixed app surface never scrolls at the document level (inner
+    // regions own scrolling), and CSS ::-webkit-scrollbar rules already
+    // zero every classic bar's layout footprint — but this WebView build
+    // does not support the standard scrollbar-width property
+    // (CSS.supports('scrollbar-width', 'none') is false on device), and
+    // neither CSS mechanism reaches the native Android overlay scrollbar
+    // paint. That paint flashes over content edges during scrolls and
+    // transitions and reads as layout shift, so disable both native
+    // scrollbars at the View level; inner-region scrolling is untouched.
+    webView.isVerticalScrollBarEnabled = false
+    webView.isHorizontalScrollBarEnabled = false
 
     val machineId = resolveMachineIdentifier()
     val bridge = RideAndroidBridge(machineId)

@@ -1,0 +1,67 @@
+import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import { Button as BaseButton } from '@base-ui/react/button';
+import { cn } from '../lib/utils';
+import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion';
+
+export type TopFabShape = 'round' | 'capsule';
+
+export interface TopFabProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> {
+  /** Accessible name; required so a bare icon FAB is never anonymous. */
+  label: string;
+  shape?: TopFabShape;
+  /** False renders a display-only capsule (the context title) instead of a button. */
+  interactive?: boolean;
+  children: ReactNode;
+}
+
+/**
+ * One material for every top-bar FAB — round triggers/actions and the
+ * center title capsule alike — so the three buttons always read as the
+ * same chrome: glass-pane-card surface, foreground ink, card shadow.
+ */
+export function TopFab({
+  label,
+  shape = 'round',
+  interactive = true,
+  className,
+  children,
+  ...props
+}: TopFabProps) {
+  const reducedMotion = usePrefersReducedMotion();
+  const classes = cn(
+    'inline-flex h-[var(--ride-top-fab-size,48px)] shrink-0 items-center justify-center outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/40',
+    !reducedMotion && 'ride-pressable',
+    shape === 'round'
+      ? 'w-[var(--ride-top-fab-size,48px)] rounded-full text-lg [&_svg]:pointer-events-none'
+      : 'min-w-0 max-w-full rounded-full px-4 text-sm font-medium [&_svg]:pointer-events-none [&_svg]:shrink-0',
+    'glass-pane-card text-foreground hover:brightness-105',
+    interactive && 'cursor-pointer disabled:pointer-events-none disabled:opacity-55',
+    className,
+  );
+
+  if (!interactive) {
+    return (
+      <span
+        data-slot="top-fab"
+        data-shape={shape}
+        data-testid={(props as Record<string, unknown>)['data-testid'] as string | undefined}
+        className={classes}
+      >
+        {children}
+      </span>
+    );
+  }
+
+  return (
+    <BaseButton
+      aria-label={label}
+      title={props.title ?? label}
+      data-slot="top-fab"
+      data-shape={shape}
+      className={classes}
+      {...props}
+    >
+      {children}
+    </BaseButton>
+  );
+}

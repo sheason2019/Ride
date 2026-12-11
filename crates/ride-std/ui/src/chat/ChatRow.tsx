@@ -12,8 +12,6 @@ export interface ChatRowProps {
   agentId: string | null;
   openState: Record<string, boolean>;
   onToggleActivity: (key: string) => void;
-  findQuery?: string;
-  isActiveMatch?: boolean;
   onPreviewImage?: (src: string, alt?: string) => void;
 }
 
@@ -47,37 +45,18 @@ export function groupRowParts(parts: ChatPart[]): RenderSegment[] {
   return segments;
 }
 
-export function promptRowMatchesQuery(row: PromptView, query: string): boolean {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return false;
-  for (const part of row.parts) {
-    if ('Content' in part && part.Content.text.toLowerCase().includes(needle)) return true;
-    if ('Thinking' in part && part.Thinking.text.toLowerCase().includes(needle)) return true;
-    if ('Tool' in part) {
-      const hay = [part.Tool.name, part.Tool.summary, part.Tool.output, part.Tool.stderr]
-        .filter(Boolean)
-        .join('\n')
-        .toLowerCase();
-      if (hay.includes(needle)) return true;
-    }
-  }
-  return false;
-}
 
 export function ChatRow({
   row,
   agentId,
   openState,
   onToggleActivity,
-  findQuery = '',
-  isActiveMatch = false,
   onPreviewImage,
 }: ChatRowProps) {
   const { t } = useTranslation();
   const isUser = row.role === 'User';
   const isStreaming = row.status === 'Streaming';
   const segments = groupRowParts(row.parts);
-  const matched = findQuery.trim().length > 0 && promptRowMatchesQuery(row, findQuery);
 
   if (isUser) {
     const userTexts = row.parts
@@ -97,11 +76,7 @@ export function ChatRow({
       <div
         data-testid={`chat-row-${row.id}`}
         data-role="user"
-        className={cn(
-          'mx-auto flex w-full max-w-[760px] flex-col items-end gap-2 py-2 rounded-2xl',
-          isActiveMatch && 'ring-2 ring-primary',
-          !isActiveMatch && matched && 'ring-1 ring-primary/50',
-        )}
+        className="mx-auto flex w-full max-w-[760px] flex-col items-end gap-2 py-2 rounded-2xl"
       >
         {row.images.length > 0 && (
           <div className="flex flex-wrap justify-end gap-2">
@@ -139,11 +114,7 @@ export function ChatRow({
     <div
       data-testid={`chat-row-${row.id}`}
       data-role="assistant"
-      className={cn(
-        'mx-auto flex w-full max-w-[760px] flex-col gap-2.5 rounded-xl py-2.5 select-text',
-        isActiveMatch && 'ring-2 ring-primary',
-        !isActiveMatch && matched && 'ring-1 ring-primary/50',
-      )}
+      className="mx-auto flex w-full max-w-[760px] flex-col gap-2.5 rounded-xl py-2.5 select-text"
     >
       {row.sender && (
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
