@@ -12,76 +12,22 @@
     radial-gradient(46% 42% at 82% 18%, var(--ride-caustic-amethyst), transparent 76%);
 }
 
-/* Native OS Vibrancy (macOS NSVisualEffectView / Windows Mica): keep root transparent so blurred windows/wallpaper breathe through */
-:root[data-native-vibrancy="true"] {
-  --ride-vibrancy-canvas-tint: transparent;
-  --ride-caustic-vibrant-cobalt: rgb(37 99 235 / 0.045);
-  --ride-caustic-vibrant-amethyst: rgb(124 58 237 / 0.022);
-  --ride-caustic-vibrant-amber: rgb(217 119 6 / 0.03);
-
-  --glass-subtle-bg: rgb(250 252 255 / 0.26);
-  --glass-surface-bg: rgb(252 253 255 / 0.38);
-  --glass-elevated-bg: rgb(255 255 255 / 0.56);
-
-  --glass-pane-canvas-bg: rgb(255 255 255 / 0.03);
-  --glass-pane-cobalt-bg: rgb(226 238 255 / 0.38);
-  --glass-pane-vellum-bg: rgb(252 253 255 / 0.40);
-  --glass-pane-card-bg: rgb(250 251 255 / 0.42);
-  --glass-pane-card-shadow: 0 10px 32px -8px rgb(15 23 42 / 0.12), 0 2px 8px -2px rgb(15 23 42 / 0.06);
-  --glass-pane-card-backdrop: blur(28px) saturate(165%);
-  --glass-pane-amber-bg: rgb(254 238 198 / 0.44);
-  --glass-pane-emerald-bg: rgb(220 248 232 / 0.42);
-  --glass-pane-amethyst-bg: rgb(238 230 255 / 0.34);
-  --glass-pane-rose-bg: rgb(254 226 232 / 0.44);
+/* Tier-2 main corner caustic bleed: same light source as the ambient
+   canvas, corners only. Lives in a stylesheet class (not inline) so the
+   prefers-reduced-transparency block below can clear it. */
+.ride-tier2-caustic {
+  background-image:
+    radial-gradient(38% 32% at 0% 0%, var(--ride-caustic-cobalt), transparent 72%),
+    radial-gradient(34% 30% at 100% 0%, var(--ride-caustic-amethyst), transparent 74%),
+    radial-gradient(40% 34% at 100% 100%, var(--ride-caustic-amber), transparent 74%),
+    radial-gradient(30% 26% at 0% 100%, var(--ride-caustic-amethyst), transparent 76%);
 }
 
-:root[data-native-vibrancy="true"].dark,
-:root[data-native-vibrancy="true"][data-theme="dark"] {
-  --ride-vibrancy-canvas-tint: rgb(10 14 24 / 0.60);
-  --ride-caustic-vibrant-cobalt: rgb(59 130 246 / 0.065);
-  --ride-caustic-vibrant-amethyst: rgb(139 92 246 / 0.035);
-  --ride-caustic-vibrant-amber: rgb(245 158 11 / 0.04);
-
-  --glass-subtle-bg: rgb(22 28 44 / 0.48);
-  --glass-surface-bg: rgb(22 28 44 / 0.56);
-  --glass-elevated-bg: rgb(18 23 36 / 0.76);
-
-  --glass-pane-canvas-bg: rgb(10 14 24 / 0.06);
-  --glass-pane-cobalt-bg: rgb(24 46 86 / 0.52);
-  --glass-pane-vellum-bg: rgb(18 23 36 / 0.48);
-  --glass-pane-card-bg: rgb(22 28 45 / 0.64);
-  --glass-pane-card-shadow: 0 14px 38px -10px rgb(0 0 0 / 0.48), 0 2px 10px -2px rgb(0 0 0 / 0.28);
-  --glass-pane-card-backdrop: blur(28px) saturate(160%);
-  --glass-pane-amber-bg: rgb(72 44 12 / 0.54);
-  --glass-pane-emerald-bg: rgb(14 54 38 / 0.54);
-  --glass-pane-amethyst-bg: rgb(40 26 68 / 0.48);
-  --glass-pane-rose-bg: rgb(78 20 34 / 0.56);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root[data-native-vibrancy="true"][data-theme="system"],
-  :root[data-native-vibrancy="true"]:not([data-theme]) {
-    --ride-vibrancy-canvas-tint: rgb(10 14 24 / 0.60);
-    --ride-caustic-vibrant-cobalt: rgb(59 130 246 / 0.065);
-    --ride-caustic-vibrant-amethyst: rgb(139 92 246 / 0.035);
-    --ride-caustic-vibrant-amber: rgb(245 158 11 / 0.04);
-
-    --glass-subtle-bg: rgb(22 28 44 / 0.48);
-    --glass-surface-bg: rgb(22 28 44 / 0.56);
-    --glass-elevated-bg: rgb(18 23 36 / 0.76);
-
-    --glass-pane-canvas-bg: rgb(10 14 24 / 0.06);
-    --glass-pane-cobalt-bg: rgb(24 46 86 / 0.52);
-    --glass-pane-vellum-bg: rgb(18 23 36 / 0.48);
-    --glass-pane-card-bg: rgb(22 28 45 / 0.64);
-    --glass-pane-card-shadow: 0 14px 38px -10px rgb(0 0 0 / 0.48), 0 2px 10px -2px rgb(0 0 0 / 0.28);
-    --glass-pane-card-backdrop: blur(28px) saturate(160%);
-    --glass-pane-amber-bg: rgb(72 44 12 / 0.54);
-    --glass-pane-emerald-bg: rgb(14 54 38 / 0.54);
-    --glass-pane-amethyst-bg: rgb(40 26 68 / 0.48);
-    --glass-pane-rose-bg: rgb(78 20 34 / 0.56);
-  }
-}
+/* Native OS Vibrancy (macOS NSVisualEffectView / Windows Mica): keep root
+   transparent so blurred windows/wallpaper breathe through. The tier's
+   variable values live in the generated tokens.css blocks
+   (:root[data-native-vibrancy="true"] …), parsed into the theme snapshot by
+   @ride/tokens so L2 guests receive the same low alphas as Tier-1. */
 
 :root[data-native-vibrancy="true"],
 :root[data-native-vibrancy="true"] body,
@@ -190,6 +136,10 @@
   :root[data-native-vibrancy="true"] .ride-ambient-canvas,
   .ride-ambient-canvas {
     background-color: var(--background) !important;
+    background-image: none !important;
+  }
+
+  .ride-tier2-caustic {
     background-image: none !important;
   }
 

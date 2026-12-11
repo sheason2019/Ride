@@ -114,7 +114,7 @@ export function ChatRow({
                   alt=""
                   onClick={() => onPreviewImage?.(src, '')}
                   className={cn(
-                    'max-h-44 max-w-60 rounded-xl border border-border/60 object-cover shadow-xs',
+                    'max-h-44 max-w-60 rounded-xl object-cover',
                     onPreviewImage ? 'cursor-zoom-in' : 'cursor-default',
                   )}
                 />
@@ -124,11 +124,9 @@ export function ChatRow({
         )}
         <div
           data-testid="user-bubble"
-          className="max-w-[min(620px,90%)] border border-primary/15 px-4 py-3 text-base leading-normal whitespace-pre-wrap break-words select-text shadow-xs"
+          className="glass-mosaic-cobalt max-w-[min(620px,90%)] rounded-2xl px-4 py-3 text-base leading-normal whitespace-pre-wrap break-words select-text"
           style={{
-            background: 'var(--md-sys-color-secondary-container)',
             color: 'var(--md-sys-color-on-secondary-container)',
-            borderRadius: '16px',
           }}
         >
           {userTexts.join('\n')}
@@ -190,7 +188,7 @@ export function ChatRow({
               src={src}
               controls
               aria-label={part.Video.alt}
-              className="max-w-full rounded-xl border border-border/70 bg-muted/50"
+              className="max-w-full rounded-xl bg-muted/50"
             />
           );
         }
@@ -203,7 +201,7 @@ export function ChatRow({
               href={href}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex w-fit items-center gap-2 rounded-xl border border-border/70 bg-card/80 px-3.5 py-2.5 text-sm text-foreground no-underline hover:bg-accent/60"
+              className="inline-flex w-fit items-center gap-2 rounded-xl bg-foreground/[0.04] px-3.5 py-2.5 text-sm text-foreground no-underline hover:bg-accent/60"
             >
               <FileText size={16} className="text-primary" />
               <span>{part.File.name}</span>

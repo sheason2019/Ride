@@ -13,7 +13,6 @@ import { useTranslation } from 'react-i18next';
 import {
   Badge,
   Button,
-  Card,
   Dialog,
   IconButton,
   List,
@@ -276,73 +275,84 @@ export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
           </Button>
         </div>
 
-        <Card variant="vellum" className="flex flex-col gap-2.5 p-5">
-          <div className="flex items-center justify-between">
-            <h2 className="m-0 text-sm font-semibold text-foreground">
-              {`${t('agents')} (${agents.length})`}
-            </h2>
-          </div>
-          {roots.length === 0 ? (
-            <div className="py-4 text-sm text-muted-foreground">{t('newAgentBlurb')}</div>
-          ) : (
-            <List>
-              {roots.map((root, idx) => (
-                <div key={root.id}>
-                  {idx > 0 && <ListDivider />}
-                  {renderAgentRow(root, 0)}
-                </div>
-              ))}
-            </List>
-          )}
-        </Card>
-
-        <Card variant="vellum" className="flex flex-col gap-3 p-5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Monitor size={17} className="text-primary" />
+        <div
+          data-testid="workspace-pane"
+          className="glass-pane-mosaic overflow-hidden rounded-2xl"
+        >
+          <section
+            data-testid="workspace-agents-pane"
+            className="glass-mosaic-card flex flex-col gap-2.5 px-5 py-4"
+          >
+            <div className="flex items-center justify-between">
               <h2 className="m-0 text-sm font-semibold text-foreground">
-                {t('toolMachinesList')}
+                {`${t('agents')} (${agents.length})`}
               </h2>
             </div>
-            <IconButton
-              label={t('bundlesRefresh')}
-              data-testid="refresh-machines-btn"
-              onClick={() => void loadMachines()}
-              className="size-8 rounded-lg"
-            >
-              <RefreshCw size={15} />
-            </IconButton>
-          </div>
-
-          {machinesLoading && <ProgressRing size={20} />}
-          {machinesError && <div className="text-sm text-destructive">{machinesError}</div>}
-          {!machinesLoading && !machinesError && machines.length === 0 && (
-            <div className="text-sm text-muted-foreground">{t('daemonLocal')}</div>
-          )}
-          {machines.length > 0 && (
-            <div className="flex flex-col gap-2">
-              {machines.map((m) => (
-                <div
-                  key={m.id}
-                  data-testid={`machine-item-${m.id}`}
-                  className="glass-pane-amethyst flex items-center justify-between rounded-xl px-3.5 py-2.5"
-                >
-                  <div>
-                    <div className="text-sm font-medium text-foreground">
-                      {m.name || m.host || m.id}
-                    </div>
-                    <div className="text-xs text-muted-foreground">
-                      {[m.host, m.os, m.arch].filter(Boolean).join(' · ') || m.id}
-                    </div>
+            {roots.length === 0 ? (
+              <div className="py-4 text-sm text-muted-foreground">{t('newAgentBlurb')}</div>
+            ) : (
+              <List>
+                {roots.map((root, idx) => (
+                  <div key={root.id}>
+                    {idx > 0 && <ListDivider />}
+                    {renderAgentRow(root, 0)}
                   </div>
-                  <Badge variant={m.online ? 'success' : 'secondary'}>
-                    {m.status || (m.online ? 'online' : 'offline')}
-                  </Badge>
-                </div>
-              ))}
+                ))}
+              </List>
+            )}
+          </section>
+
+          <section
+            data-testid="workspace-machines-pane"
+            className="glass-mosaic-card flex flex-col gap-3 border-t border-glass-lead-line px-5 py-4"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Monitor size={17} className="text-primary" />
+                <h2 className="m-0 text-sm font-semibold text-foreground">
+                  {t('toolMachinesList')}
+                </h2>
+              </div>
+              <IconButton
+                label={t('bundlesRefresh')}
+                data-testid="refresh-machines-btn"
+                onClick={() => void loadMachines()}
+                className="size-8 rounded-lg"
+              >
+                <RefreshCw size={15} />
+              </IconButton>
             </div>
-          )}
-        </Card>
+
+            {machinesLoading && <ProgressRing size={20} />}
+            {machinesError && <div className="text-sm text-destructive">{machinesError}</div>}
+            {!machinesLoading && !machinesError && machines.length === 0 && (
+              <div className="text-sm text-muted-foreground">{t('daemonLocal')}</div>
+            )}
+            {machines.length > 0 && (
+              <div className="flex flex-col divide-y divide-glass-lead-line-subtle">
+                {machines.map((m) => (
+                  <div
+                    key={m.id}
+                    data-testid={`machine-item-${m.id}`}
+                    className="flex items-center justify-between px-3.5 py-2.5"
+                  >
+                    <div>
+                      <div className="text-sm font-medium text-foreground">
+                        {m.name || m.host || m.id}
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        {[m.host, m.os, m.arch].filter(Boolean).join(' · ') || m.id}
+                      </div>
+                    </div>
+                    <Badge variant={m.online ? 'success' : 'secondary'}>
+                      {m.status || (m.online ? 'online' : 'offline')}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
 
         <Dialog
           open={deleteTarget !== null}

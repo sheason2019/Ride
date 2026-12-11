@@ -6,6 +6,24 @@ export const SEED_COLOR = '#2563EB' as const;
 export type ResolvedThemeMode = 'light' | 'dark';
 export type ThemePreference = 'system' | 'light' | 'dark';
 
+/**
+ * Material tier the host picked for this surface:
+ * - native-vibrancy: OS window vibrancy shows through, low-alpha panes.
+ * - web-blur: no OS vibrancy, mid-alpha panes + backdrop-filter blur.
+ * - mobile-alpha: mobile WebView, backdrop-filter disabled via variables.
+ */
+export type GlassTier = 'native-vibrancy' | 'web-blur' | 'mobile-alpha';
+
+export interface ThemeTokenSnapshotOptions {
+  nativeVibrancy?: boolean;
+  glassTier?: GlassTier;
+}
+
+export function resolveGlassTier(opts?: ThemeTokenSnapshotOptions): GlassTier {
+  if (opts?.glassTier) return opts.glassTier;
+  return opts?.nativeVibrancy ? 'native-vibrancy' : 'web-blur';
+}
+
 function parseCssVarBlock(css: string, selectorRe: RegExp): Record<string, string> {
   const match = selectorRe.exec(css);
   if (!match?.[1]) return {};
@@ -27,6 +45,21 @@ export const DARK_TOKENS: Record<string, string> = parseCssVarBlock(
   tokensCss,
   /:root\.dark,\s*:root\[data-theme="dark"\]\s*\{([^}]*)\}/,
 );
+// Vibrancy and mobile-alpha blocks are generated into tokens.css next to the
+// light/dark blocks (scripts/generate-tokens.ts is their only source), so
+// the snapshot can ship the same values the Tier-1 stylesheet applies.
+const vibrancyLightVars = parseCssVarBlock(
+  tokensCss,
+  /:root\[data-native-vibrancy="true"\]\s*\{\n([^}]*)\}/,
+);
+const vibrancyDarkVars = parseCssVarBlock(
+  tokensCss,
+  /:root\[data-native-vibrancy="true"\]\.dark,\s*:root\[data-native-vibrancy="true"\]\[data-theme="dark"\]\s*\{([^}]*)\}/,
+);
+const mobileAlphaVars = parseCssVarBlock(
+  tokensCss,
+  /:root\[data-glass-tier="mobile-alpha"\]\s*\{([^}]*)\}/,
+);
 
 export const LIGHT_TOKENS: Record<string, string> = {};
 export const STATIC_TOKENS: Record<string, string> = {};
@@ -43,9 +76,22 @@ for (const [key, val] of Object.entries(rootVars)) {
   }
 }
 
-export function getThemeTokenSnapshot(mode: ResolvedThemeMode): Record<string, string> {
+export function getThemeTokenSnapshot(
+  mode: ResolvedThemeMode,
+  opts?: ThemeTokenSnapshotOptions,
+): Record<string, string> {
+  const tier = resolveGlassTier(opts);
+  const tierVars =
+    tier === 'native-vibrancy'
+      ? mode === 'dark'
+        ? vibrancyDarkVars
+        : vibrancyLightVars
+      : tier === 'mobile-alpha'
+        ? mobileAlphaVars
+        : {};
   return {
     ...STATIC_TOKENS,
     ...(mode === 'dark' ? DARK_TOKENS : LIGHT_TOKENS),
+    ...tierVars,
   };
 }

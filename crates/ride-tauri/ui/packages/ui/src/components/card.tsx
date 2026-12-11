@@ -16,8 +16,6 @@ const cardVariants = cva('rounded-2xl text-card-foreground transition-all durati
       rose: 'glass-pane-rose',
       filled: 'glass-surface',
       elevated: 'glass-pane-elevated',
-      outline: 'border border-border bg-card/70',
-      outlined: 'border border-border bg-card/70',
     },
   },
   defaultVariants: {

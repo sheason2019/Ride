@@ -24,5 +24,10 @@
     } else {
       delete root.dataset.nativeVibrancy;
     }
+    root.dataset.glassTier = hasNativeVibrancy
+      ? 'native-vibrancy'
+      : isMobileUa
+        ? 'mobile-alpha'
+        : 'web-blur';
   } catch (_) {}
 })();

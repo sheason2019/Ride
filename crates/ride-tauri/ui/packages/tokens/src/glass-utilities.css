@@ -1,0 +1,149 @@
+/* Cathedral Stained Glass utilities — the single source for every glass-*
+   class. Imported via theme.css by both the shell (Tier-1) and every L2
+   guest, so @ride/ui components can reference these class names without
+   each host hand-copying definitions.
+   Rules baked into this file (enforced by glass-shadcn.test.tsx):
+   - mosaic inner panes (glass-mosaic-*) carry color only: no backdrop,
+     no shadow, no border. The single outer glass-pane-mosaic owns the
+     one shadow + one backdrop pass for the whole stitched card.
+   - backdrop blur comes from --glass-backdrop-* variables, so the
+     mobile-alpha tier disables every blur by overriding them to none.
+   - never use inside virtualized chat rows (a backdrop pass per row). */
+
+@utility glass-subtle {
+  background-color: var(--glass-subtle-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-subtle-border);
+  -webkit-backdrop-filter: var(--glass-backdrop-subtle, blur(22px) saturate(150%));
+  backdrop-filter: var(--glass-backdrop-subtle, blur(22px) saturate(150%));
+}
+
+@utility glass-surface {
+  background-color: var(--glass-surface-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-surface-border);
+  box-shadow: var(--glass-surface-shadow);
+  -webkit-backdrop-filter: var(--glass-backdrop-surface, blur(20px) saturate(160%));
+  backdrop-filter: var(--glass-backdrop-surface, blur(20px) saturate(160%));
+}
+
+@utility glass-elevated {
+  background-color: var(--glass-elevated-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-elevated-border);
+  box-shadow: var(--glass-elevated-shadow);
+  -webkit-backdrop-filter: var(--glass-backdrop-elevated, blur(32px) saturate(180%));
+  backdrop-filter: var(--glass-backdrop-elevated, blur(32px) saturate(180%));
+}
+
+@utility glass-pane-canvas {
+  background-color: var(--glass-pane-canvas-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-pane-canvas-border);
+  -webkit-backdrop-filter: var(--glass-backdrop-canvas, blur(18px) saturate(145%));
+  backdrop-filter: var(--glass-backdrop-canvas, blur(18px) saturate(145%));
+}
+
+@utility glass-pane-cobalt {
+  background-color: var(--glass-pane-cobalt-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-pane-cobalt-border);
+  -webkit-backdrop-filter: var(--glass-backdrop-cobalt, blur(24px) saturate(165%));
+  backdrop-filter: var(--glass-backdrop-cobalt, blur(24px) saturate(165%));
+}
+
+@utility glass-pane-sapphire {
+  background-color: var(--glass-pane-cobalt-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-pane-cobalt-border);
+  -webkit-backdrop-filter: var(--glass-backdrop-cobalt, blur(24px) saturate(165%));
+  backdrop-filter: var(--glass-backdrop-cobalt, blur(24px) saturate(165%));
+}
+
+@utility glass-pane-vellum {
+  background-color: var(--glass-pane-vellum-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-pane-vellum-border);
+  box-shadow: var(--glass-pane-vellum-shadow);
+  -webkit-backdrop-filter: var(--glass-backdrop-vellum, blur(22px) saturate(155%));
+  backdrop-filter: var(--glass-backdrop-vellum, blur(22px) saturate(155%));
+}
+
+@utility glass-pane-card {
+  background-color: var(--glass-pane-card-bg);
+  background-clip: padding-box;
+  border: none;
+  box-shadow: var(--glass-pane-card-shadow);
+  -webkit-backdrop-filter: var(--glass-pane-card-backdrop, blur(28px) saturate(165%));
+  backdrop-filter: var(--glass-pane-card-backdrop, blur(28px) saturate(165%));
+}
+
+@utility glass-pane-mosaic {
+  background-color: transparent;
+  background-clip: padding-box;
+  border: none;
+  box-shadow: var(--glass-pane-card-shadow);
+  -webkit-backdrop-filter: var(--glass-pane-card-backdrop, blur(28px) saturate(165%));
+  backdrop-filter: var(--glass-pane-card-backdrop, blur(28px) saturate(165%));
+}
+
+@utility glass-mosaic-card {
+  background-color: var(--glass-pane-card-bg);
+}
+
+@utility glass-mosaic-cobalt {
+  background-color: var(--glass-pane-cobalt-bg);
+}
+
+@utility glass-mosaic-amber {
+  background-color: var(--glass-pane-amber-bg);
+}
+
+@utility glass-mosaic-emerald {
+  background-color: var(--glass-pane-emerald-bg);
+}
+
+@utility glass-mosaic-rose {
+  background-color: var(--glass-pane-rose-bg);
+}
+
+@utility glass-pane-amber {
+  background-color: var(--glass-pane-amber-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-pane-amber-border);
+  -webkit-backdrop-filter: var(--glass-backdrop-pane, blur(20px) saturate(160%));
+  backdrop-filter: var(--glass-backdrop-pane, blur(20px) saturate(160%));
+}
+
+@utility glass-pane-emerald {
+  background-color: var(--glass-pane-emerald-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-pane-emerald-border);
+  -webkit-backdrop-filter: var(--glass-backdrop-pane, blur(20px) saturate(160%));
+  backdrop-filter: var(--glass-backdrop-pane, blur(20px) saturate(160%));
+}
+
+@utility glass-pane-amethyst {
+  background-color: var(--glass-pane-amethyst-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-pane-amethyst-border);
+  -webkit-backdrop-filter: var(--glass-backdrop-pane, blur(20px) saturate(160%));
+  backdrop-filter: var(--glass-backdrop-pane, blur(20px) saturate(160%));
+}
+
+@utility glass-pane-rose {
+  background-color: var(--glass-pane-rose-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-pane-rose-border);
+  -webkit-backdrop-filter: var(--glass-backdrop-pane, blur(20px) saturate(160%));
+  backdrop-filter: var(--glass-backdrop-pane, blur(20px) saturate(160%));
+}
+
+@utility glass-pane-elevated {
+  background-color: var(--glass-elevated-bg);
+  background-clip: padding-box;
+  border: 1px solid var(--glass-elevated-border);
+  box-shadow: var(--glass-elevated-shadow);
+  -webkit-backdrop-filter: var(--glass-backdrop-pane-elevated, blur(32px) saturate(185%));
+  backdrop-filter: var(--glass-backdrop-pane-elevated, blur(32px) saturate(185%));
+}

@@ -222,7 +222,7 @@ export function Composer({
         <div
           data-testid="slash-menu"
           role="listbox"
-          className="glass-pane-elevated absolute right-0 bottom-[calc(100%+8px)] left-0 z-20 flex flex-col gap-0.5 rounded-2xl p-1.5"
+          className="glass-pane-card absolute right-0 bottom-[calc(100%+8px)] left-0 z-20 flex flex-col gap-0.5 rounded-2xl p-1.5"
         >
           {slashMatches.map((cmd, idx) => {
             const active = idx === slashIndex;
@@ -257,7 +257,7 @@ export function Composer({
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
         className={cn(
-          'glass-pane-elevated flex flex-col gap-2 rounded-[24px] px-3.5 pt-3 pb-2.5 transition-shadow',
+          'glass-pane-card flex flex-col gap-2 rounded-[24px] px-3.5 pt-3 pb-2.5 transition-shadow',
           dragging && 'ring-2 ring-primary ring-offset-2 ring-offset-transparent',
         )}
       >
@@ -269,7 +269,7 @@ export function Composer({
                 <div
                   key={att.id}
                   data-testid={`attachment-chip-${att.id}`}
-                  className="glass-pane-cobalt inline-flex items-center gap-1.5 rounded-xl py-1 pr-2 pl-1"
+                  className="glass-mosaic-cobalt inline-flex items-center gap-1.5 rounded-xl py-1 pr-2 pl-1"
                 >
                   <img
                     src={src}

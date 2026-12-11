@@ -370,8 +370,15 @@ export function ResponsiveScaffold({
             (non-compact top, right/bottom system insets, and in compact the
             floating bar's static footprint instead of per-frame keyboard
             shrinkage — L2 iframes avoid the keyboard via ride:insets). */}
+        {/* Tier-2 main surface (D1 compromise): the vellum pane stays, but
+            the Daemon page's caustic hues bleed in at the corners only —
+            same light source as the ambient canvas, weak enough that
+            long-form reading in the center is unaffected. */}
         <main
-          className={cn('glass-pane-vellum flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-0')}
+          data-slot="scaffold-main"
+          className={cn(
+            'glass-pane-vellum ride-tier2-caustic flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-0',
+          )}
         >
           {!isCompact && isMacOverlay && !windowState.fullscreen && (
             <MacTrafficLightSpacer testId="main-drag-region" />

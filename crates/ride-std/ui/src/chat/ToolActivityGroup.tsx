@@ -180,18 +180,23 @@ export function ToolActivityGroup({
   onPreviewImage,
 }: ToolActivityGroupProps) {
   const { t } = useTranslation();
+  const anyFailed = items.some(
+    (item) =>
+      item.kind === 'tool' && (item.part.status === 'Failed' || item.part.status === 'TimedOut'),
+  );
+  const anyRunning = items.some((item) => item.kind === 'tool' && item.part.status === 'Running');
 
   return (
     <div
       data-testid="activity-group"
-      className="overflow-hidden border border-border/75"
-      style={{
-        background: 'var(--md-sys-color-surface-container)',
-        borderRadius: '12px',
-      }}
+      className={cn(
+        'overflow-hidden rounded-xl',
+        anyFailed ? 'glass-mosaic-rose' : anyRunning ? 'glass-mosaic-cobalt' : 'glass-mosaic-card',
+      )}
+      style={{ boxShadow: 'var(--glass-pane-card-shadow)' }}
     >
       {items.map((item, idx) => {
-        const dividerClass = idx > 0 ? 'border-t border-border/60' : '';
+        const dividerClass = idx > 0 ? 'border-t border-glass-lead-line-subtle' : '';
 
         if (item.kind === 'thinking') {
           const key = `${rowId}:thinking:${item.blockIndex}`;
@@ -314,7 +319,7 @@ export function ToolActivityGroup({
                           alt={handle}
                           onClick={() => onPreviewImage?.(src, handle)}
                           className={cn(
-                            'size-18 rounded-lg border border-border/60 object-cover',
+                            'size-18 rounded-lg object-cover',
                             onPreviewImage ? 'cursor-zoom-in' : 'cursor-default',
                           )}
                         />
@@ -361,7 +366,7 @@ function DetailBlock({
       <div className="mb-1 text-[11px] text-muted-foreground">{label}</div>
       <pre
         className={cn(
-          'm-0 overflow-x-auto rounded-lg border border-border/60 bg-background/60 px-2.5 py-2 font-mono text-xs leading-snug whitespace-pre-wrap break-words select-text',
+          'm-0 overflow-x-auto rounded-lg bg-foreground/[0.04] px-2.5 py-2 font-mono text-xs leading-snug whitespace-pre-wrap break-words select-text',
           error ? 'text-destructive' : 'text-foreground',
         )}
       >

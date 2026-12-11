@@ -1,4 +1,5 @@
 import type {
+  GlassTier,
   MediaProxyInfo,
   ModuleStreamEvent,
   PickedFileMeta,
@@ -38,6 +39,7 @@ export interface SandboxInitPayload {
   platform: PlatformName;
   locale: string;
   nativeVibrancy?: boolean;
+  glassTier?: GlassTier;
   subPath: string;
   /** First-frame remaining insets for the guest box; later updates use ride:insets. */
   insets?: SystemInsets;
@@ -433,6 +435,7 @@ export function attachSandboxChannel(opts: {
   platform: PlatformName;
   locale: string;
   nativeVibrancy?: boolean;
+  glassTier?: GlassTier;
   subPath?: string;
   insets?: SystemInsets;
   topicBroker?: TopicBroker;
@@ -628,6 +631,7 @@ export function attachSandboxChannel(opts: {
     platform: opts.platform,
     locale: opts.locale,
     nativeVibrancy: opts.nativeVibrancy ?? opts.context.nativeVibrancy,
+    glassTier: opts.glassTier ?? opts.themeSnapshot.glassTier ?? opts.context.glassTier,
     subPath: opts.subPath ?? '/',
     insets: opts.insets ? normalizeSystemInsets(opts.insets) : undefined,
   };
@@ -682,6 +686,13 @@ export function applyThemeTokenSnapshot(snapshot: RideThemeSnapshot, root?: HTML
   } else {
     delete target.dataset.nativeVibrancy;
   }
+  const glassTier =
+    snapshot.glassTier ?? (snapshot.nativeVibrancy ? 'native-vibrancy' : undefined);
+  if (glassTier) {
+    target.dataset.glassTier = glassTier;
+  } else {
+    delete target.dataset.glassTier;
+  }
   target.style.background = 'transparent';
   target.style.backgroundColor = 'transparent';
   for (const [name, value] of Object.entries(snapshot.tokens)) {
@@ -706,6 +717,12 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
       let currentTheme: RideThemeSnapshot = {
         ...data.themeSnapshot,
         nativeVibrancy: data.themeSnapshot.nativeVibrancy ?? data.nativeVibrancy,
+        glassTier:
+          data.themeSnapshot.glassTier ??
+          data.glassTier ??
+          (data.themeSnapshot.nativeVibrancy ?? data.nativeVibrancy
+            ? 'native-vibrancy'
+            : undefined),
       };
       let currentContext = data.context;
       let currentLocale = data.locale;

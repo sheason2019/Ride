@@ -450,7 +450,7 @@ export function DaemonScreen({
                 role="region"
                 aria-label={t('daemonConnectionsTitle')}
                 data-testid="daemon-server-card"
-                className="glass-pane-card min-w-0 divide-y divide-foreground/[0.06] overflow-hidden rounded-2xl"
+                className="glass-pane-card min-w-0 divide-y divide-glass-lead-line-subtle overflow-hidden rounded-2xl"
               >
                 <div data-testid="daemon-add-item" className="flex flex-col">
                   <button
@@ -531,7 +531,7 @@ export function DaemonScreen({
                             void handleAddSubmit();
                           }}
                         >
-                          <div className="flex flex-col gap-2.5 border-t border-foreground/[0.07] bg-foreground/[0.02] px-4 py-3.5">
+                          <div className="flex flex-col gap-2.5 border-t border-glass-lead-line-subtle bg-foreground/[0.02] px-4 py-3.5">
                             <TextField
                               ref={addUrlInputRef}
                               label="URL"

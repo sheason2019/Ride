@@ -78,6 +78,18 @@ const LIGHT_VARS: Array<[string, string]> = [
   ['--glass-lead-line', 'rgb(15 23 42 / 0.11)'],
   ['--glass-lead-line-subtle', 'rgb(15 23 42 / 0.07)'],
 
+  // Glass backdrop tiers (Light): utilities reference these so the
+  // mobile-alpha tier can switch every blur off with one override block.
+  ['--glass-backdrop-enabled', '1'],
+  ['--glass-backdrop-subtle', 'blur(22px) saturate(150%)'],
+  ['--glass-backdrop-surface', 'blur(20px) saturate(160%)'],
+  ['--glass-backdrop-elevated', 'blur(32px) saturate(180%)'],
+  ['--glass-backdrop-canvas', 'blur(18px) saturate(145%)'],
+  ['--glass-backdrop-cobalt', 'blur(24px) saturate(165%)'],
+  ['--glass-backdrop-vellum', 'blur(22px) saturate(155%)'],
+  ['--glass-backdrop-pane', 'blur(20px) saturate(160%)'],
+  ['--glass-backdrop-pane-elevated', 'blur(32px) saturate(185%)'],
+
   // Base 3-tier Glassmorphism tokens (Light)
   ['--glass-subtle-bg', 'rgb(248 250 255 / 0.60)'],
   ['--glass-subtle-border', 'rgb(15 23 42 / 0.07)'],
@@ -185,6 +197,16 @@ const DARK_VARS: Array<[string, string]> = [
   ['--glass-lead-line', 'rgb(255 255 255 / 0.12)'],
   ['--glass-lead-line-subtle', 'rgb(255 255 255 / 0.08)'],
 
+  ['--glass-backdrop-enabled', '1'],
+  ['--glass-backdrop-subtle', 'blur(22px) saturate(150%)'],
+  ['--glass-backdrop-surface', 'blur(20px) saturate(160%)'],
+  ['--glass-backdrop-elevated', 'blur(32px) saturate(180%)'],
+  ['--glass-backdrop-canvas', 'blur(18px) saturate(145%)'],
+  ['--glass-backdrop-cobalt', 'blur(24px) saturate(165%)'],
+  ['--glass-backdrop-vellum', 'blur(22px) saturate(155%)'],
+  ['--glass-backdrop-pane', 'blur(20px) saturate(160%)'],
+  ['--glass-backdrop-pane-elevated', 'blur(32px) saturate(185%)'],
+
   ['--glass-subtle-bg', 'rgb(17 21 34 / 0.60)'],
   ['--glass-subtle-border', 'rgb(255 255 255 / 0.085)'],
   ['--glass-surface-bg', 'rgb(22 27 44 / 0.70)'],
@@ -248,6 +270,65 @@ const DARK_VARS: Array<[string, string]> = [
   ['--md-sys-color-outline-variant', 'rgb(255 255 255 / 0.12)'],
 ];
 
+// Native-vibrancy tier (macOS HudWindow / Windows Mica): lower alphas so the
+// OS-blurred wallpaper breathes through. This is the single source for the
+// values that used to live only in glass.css; getThemeTokenSnapshot parses
+// these blocks and ships them to L2 guests on the native-vibrancy tier.
+const VIBRANCY_LIGHT_VARS: Array<[string, string]> = [
+  ['--ride-vibrancy-canvas-tint', 'transparent'],
+  ['--ride-caustic-vibrant-cobalt', 'rgb(37 99 235 / 0.045)'],
+  ['--ride-caustic-vibrant-amethyst', 'rgb(124 58 237 / 0.022)'],
+  ['--ride-caustic-vibrant-amber', 'rgb(217 119 6 / 0.03)'],
+  ['--glass-subtle-bg', 'rgb(250 252 255 / 0.26)'],
+  ['--glass-surface-bg', 'rgb(252 253 255 / 0.38)'],
+  ['--glass-elevated-bg', 'rgb(255 255 255 / 0.56)'],
+  ['--glass-pane-canvas-bg', 'rgb(255 255 255 / 0.03)'],
+  ['--glass-pane-cobalt-bg', 'rgb(226 238 255 / 0.38)'],
+  ['--glass-pane-vellum-bg', 'rgb(252 253 255 / 0.40)'],
+  ['--glass-pane-card-bg', 'rgb(250 251 255 / 0.42)'],
+  ['--glass-pane-card-shadow', '0 10px 32px -8px rgb(15 23 42 / 0.12), 0 2px 8px -2px rgb(15 23 42 / 0.06)'],
+  ['--glass-pane-card-backdrop', 'blur(28px) saturate(165%)'],
+  ['--glass-pane-amber-bg', 'rgb(254 238 198 / 0.44)'],
+  ['--glass-pane-emerald-bg', 'rgb(220 248 232 / 0.42)'],
+  ['--glass-pane-amethyst-bg', 'rgb(238 230 255 / 0.34)'],
+  ['--glass-pane-rose-bg', 'rgb(254 226 232 / 0.44)'],
+];
+
+const VIBRANCY_DARK_VARS: Array<[string, string]> = [
+  ['--ride-vibrancy-canvas-tint', 'rgb(10 14 24 / 0.60)'],
+  ['--ride-caustic-vibrant-cobalt', 'rgb(59 130 246 / 0.065)'],
+  ['--ride-caustic-vibrant-amethyst', 'rgb(139 92 246 / 0.035)'],
+  ['--ride-caustic-vibrant-amber', 'rgb(245 158 11 / 0.04)'],
+  ['--glass-subtle-bg', 'rgb(22 28 44 / 0.48)'],
+  ['--glass-surface-bg', 'rgb(22 28 44 / 0.56)'],
+  ['--glass-elevated-bg', 'rgb(18 23 36 / 0.76)'],
+  ['--glass-pane-canvas-bg', 'rgb(10 14 24 / 0.06)'],
+  ['--glass-pane-cobalt-bg', 'rgb(24 46 86 / 0.52)'],
+  ['--glass-pane-vellum-bg', 'rgb(18 23 36 / 0.48)'],
+  ['--glass-pane-card-bg', 'rgb(22 28 45 / 0.64)'],
+  ['--glass-pane-card-shadow', '0 14px 38px -10px rgb(0 0 0 / 0.48), 0 2px 10px -2px rgb(0 0 0 / 0.28)'],
+  ['--glass-pane-card-backdrop', 'blur(28px) saturate(160%)'],
+  ['--glass-pane-amber-bg', 'rgb(72 44 12 / 0.54)'],
+  ['--glass-pane-emerald-bg', 'rgb(14 54 38 / 0.54)'],
+  ['--glass-pane-amethyst-bg', 'rgb(40 26 68 / 0.48)'],
+  ['--glass-pane-rose-bg', 'rgb(78 20 34 / 0.56)'],
+];
+
+// Mobile-alpha tier (Android/iOS WebView): no backdrop-filter at all —
+// layering comes from alpha steps and tint alone, never from blur passes.
+const MOBILE_ALPHA_VARS: Array<[string, string]> = [
+  ['--glass-backdrop-enabled', '0'],
+  ['--glass-backdrop-subtle', 'none'],
+  ['--glass-backdrop-surface', 'none'],
+  ['--glass-backdrop-elevated', 'none'],
+  ['--glass-backdrop-canvas', 'none'],
+  ['--glass-backdrop-cobalt', 'none'],
+  ['--glass-backdrop-vellum', 'none'],
+  ['--glass-backdrop-pane', 'none'],
+  ['--glass-backdrop-pane-elevated', 'none'],
+  ['--glass-pane-card-backdrop', 'none'],
+];
+
 const STATIC_VARS: Array<[string, string]> = [
   ['--radius', '0.75rem'],
   ['--font-sans', '"PingFang SC", "SF Pro Text", "Segoe UI Variable", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif'],
@@ -309,6 +390,26 @@ ${formatVars(DARK_VARS)}
     color-scheme: dark;
 ${formatVars(DARK_VARS, '    ')}
   }
+}
+
+:root[data-native-vibrancy="true"] {
+${formatVars(VIBRANCY_LIGHT_VARS)}
+}
+
+:root[data-native-vibrancy="true"].dark,
+:root[data-native-vibrancy="true"][data-theme="dark"] {
+${formatVars(VIBRANCY_DARK_VARS)}
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-native-vibrancy="true"][data-theme="system"],
+  :root[data-native-vibrancy="true"]:not([data-theme]) {
+${formatVars(VIBRANCY_DARK_VARS, '    ')}
+  }
+}
+
+:root[data-glass-tier="mobile-alpha"] {
+${formatVars(MOBILE_ALPHA_VARS)}
 }
 
 /* Fix root rem scaling: lock html at 100% (16px), apply 14px base on body */

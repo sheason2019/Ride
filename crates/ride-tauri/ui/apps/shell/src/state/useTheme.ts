@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { hostApi, isTauriEnvironment } from '@ride/sdk';
 import {
   getThemeTokenSnapshot,
+  type GlassTier,
   type ResolvedThemeMode,
   type ThemePreference,
 } from '@ride/tokens';
@@ -27,6 +28,19 @@ export function detectNativeVibrancy(): boolean {
   );
 }
 
+export function detectGlassTier(
+  nativeVibrancy: boolean = detectNativeVibrancy(),
+): GlassTier {
+  if (nativeVibrancy) return 'native-vibrancy';
+  if (
+    typeof navigator !== 'undefined' &&
+    /android|iphone|ipad|ipod/i.test(navigator.userAgent)
+  ) {
+    return 'mobile-alpha';
+  }
+  return 'web-blur';
+}
+
 export function applyThemeAttribute(
   pref: ThemePreference,
   resolved: ResolvedThemeMode = resolveThemeMode(pref),
@@ -39,6 +53,7 @@ export function applyThemeAttribute(
     } else {
       delete document.documentElement.dataset.nativeVibrancy;
     }
+    document.documentElement.dataset.glassTier = detectGlassTier();
   }
   try {
     if (typeof localStorage !== 'undefined') {
@@ -80,10 +95,13 @@ export function useTheme(preference: ThemePreference) {
     return () => mq.removeEventListener('change', onChange);
   }, [preference]);
 
+  const nativeVibrancy = detectNativeVibrancy();
+  const glassTier = detectGlassTier(nativeVibrancy);
   return {
     preference,
     resolved,
-    nativeVibrancy: detectNativeVibrancy(),
-    tokens: getThemeTokenSnapshot(resolved),
+    nativeVibrancy,
+    glassTier,
+    tokens: getThemeTokenSnapshot(resolved, { nativeVibrancy, glassTier }),
   };
 }

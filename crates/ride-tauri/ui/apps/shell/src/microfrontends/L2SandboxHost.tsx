@@ -438,7 +438,7 @@ export function L2SandboxHost({
       data-testid={`l2-sandbox-host-${scope}`}
       className={cn(
         'relative flex min-h-0 flex-1 overflow-hidden bg-transparent',
-        scope !== 'main' && 'rounded-2xl border border-border/70',
+        scope !== 'main' && 'rounded-2xl',
         !mod && 'hidden',
         className,
       )}
@@ -482,6 +482,9 @@ export function L2SandboxHost({
                 nativeVibrancy:
                   themeRef.current.nativeVibrancy ??
                   manager.getEnvironment().baseContext.nativeVibrancy,
+                glassTier:
+                  themeRef.current.glassTier ??
+                  manager.getEnvironment().baseContext.glassTier,
                 subPath: slot.subPath,
                 insets: initialRemaining ?? undefined,
                 topicBroker: manager.topicBroker,

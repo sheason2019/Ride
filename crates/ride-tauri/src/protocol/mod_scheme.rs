@@ -56,6 +56,12 @@ const L2_ESM_WRAPPER_JS_BODY: &str = r#"function applyTokens(snapshot, nativeVib
   } else {
     delete root.dataset.nativeVibrancy;
   }
+  const glassTier = snapshot.glassTier || (vibrant ? 'native-vibrancy' : null);
+  if (glassTier) {
+    root.dataset.glassTier = glassTier;
+  } else {
+    delete root.dataset.glassTier;
+  }
   root.style.background = 'transparent';
   root.style.backgroundColor = 'transparent';
   if (document.body) {

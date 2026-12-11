@@ -1,4 +1,6 @@
-import type { ResolvedThemeMode, ThemePreference } from '@ride/tokens';
+import type { GlassTier, ResolvedThemeMode, ThemePreference } from '@ride/tokens';
+
+export type { GlassTier } from '@ride/tokens';
 
 export interface HostFailure {
   code: string;
@@ -238,6 +240,8 @@ export interface ExtHttpReply<Res = unknown> {
 export interface RideThemeSnapshot {
   mode: ResolvedThemeMode;
   nativeVibrancy?: boolean;
+  /** Host-picked material tier; the snapshot tokens already reflect it. */
+  glassTier?: GlassTier;
   tokens: Record<string, string>;
 }
 
@@ -255,6 +259,7 @@ export interface RideModuleContext {
   theme: ResolvedThemeMode;
   locale: string;
   nativeVibrancy: boolean;
+  glassTier?: GlassTier;
 }
 
 export interface SandboxShortcutEvent {

@@ -657,12 +657,14 @@ describe('Chat, Workspace, Models & Settings modules', () => {
 
     const bubble = screen.getByTestId('user-bubble');
     expect(bubble).toHaveTextContent('Check git status');
-    expect(bubble.style.background).toContain('var(--md-sys-color-secondary-container)');
-    expect(bubble.style.borderRadius).toBe('16px');
+    expect(bubble.classList.contains('glass-mosaic-cobalt')).toBe(true);
+    expect(bubble.style.background).toBe('');
+    expect(bubble.style.borderRadius).toBe('');
 
     const activityGroup = screen.getByTestId('activity-group');
-    expect(activityGroup.style.background).toContain('var(--md-sys-color-surface-container)');
-    expect(activityGroup.style.borderRadius).toBe('12px');
+    expect(activityGroup.classList.contains('glass-mosaic-card')).toBe(true);
+    expect(activityGroup.style.background).toBe('');
+    expect(activityGroup.style.borderRadius).toBe('');
     expect(screen.getByText('Working tree is clean.')).toBeInTheDocument();
 
     // Measure-Once verification: mock viewport clientHeight/clientWidth + getBoundingClientRect so @tanstack/react-virtual renders and measures row 0 once

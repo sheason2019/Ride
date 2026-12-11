@@ -114,6 +114,9 @@ export class SandboxPoolManager {
       theme: this.env.themeSnapshot.mode,
       locale: this.env.locale,
       nativeVibrancy: Boolean(this.env.themeSnapshot.nativeVibrancy),
+      glassTier:
+        this.env.themeSnapshot.glassTier ??
+        (this.env.themeSnapshot.nativeVibrancy ? 'native-vibrancy' : undefined),
     };
   }
 
@@ -222,7 +225,8 @@ export class SandboxPoolManager {
     const themeChanged =
       this.env.themeSnapshot !== next.themeSnapshot ||
       this.env.themeSnapshot.mode !== next.themeSnapshot.mode ||
-      this.env.themeSnapshot.nativeVibrancy !== next.themeSnapshot.nativeVibrancy;
+      this.env.themeSnapshot.nativeVibrancy !== next.themeSnapshot.nativeVibrancy ||
+      this.env.themeSnapshot.glassTier !== next.themeSnapshot.glassTier;
     const localeChanged = this.env.locale !== next.locale;
     const ctxChanged =
       this.env.baseContext !== next.baseContext || themeChanged || localeChanged;

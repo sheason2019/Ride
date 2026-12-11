@@ -479,7 +479,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
       <div className="px-4 pt-2 pb-1">
         <div
           data-testid="chat-header"
-          className="glass-pane-vellum mx-auto flex w-full max-w-[760px] flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2"
+          className="glass-pane-card mx-auto flex w-full max-w-[760px] flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2"
         >
           <div className="flex min-w-0 items-center gap-2">
             {agents.length > 0 ? (
@@ -577,7 +577,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         <div className="px-4 pt-1 shrink-0">
           <div
             data-testid="chat-find-bar"
-            className="glass-pane-elevated mx-auto flex w-full max-w-[760px] items-center gap-2 rounded-2xl px-3 py-1.5"
+            className="glass-pane-card mx-auto flex w-full max-w-[760px] items-center gap-2 rounded-2xl px-3 py-1.5"
           >
             <TextField
               ref={findInputRef}
@@ -742,7 +742,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         {liveState.inbox.length > 0 && (
           <div
             data-testid="inbox-banner"
-            className="glass-pane-amber mx-auto mb-1.5 flex w-full max-w-[760px] items-center justify-between rounded-xl px-3.5 py-1.5 text-xs text-foreground/85"
+            className="glass-mosaic-amber mx-auto mb-1.5 flex w-full max-w-[760px] items-center justify-between rounded-xl px-3.5 py-1.5 text-xs text-foreground/85"
           >
             <span>{t('inboxTitle', { count: liveState.inbox.length })}</span>
             <span>{t('inboxHint')}</span>

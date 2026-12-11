@@ -9,6 +9,7 @@
     "./tokens.css": "./src/tokens.css",
     "./motion.css": "./src/motion.css",
     "./glass.css": "./src/glass.css",
+    "./glass-utilities.css": "./src/glass-utilities.css",
     "./tailwind.css": "./src/tailwind.css"
   },
   "scripts": {

@@ -163,7 +163,7 @@ export function DaemonExtensionsSection({
       <section
         aria-label={t('bundlesTitle')}
         data-testid="daemon-extensions-card"
-        className="glass-pane-card min-w-0 divide-y divide-foreground/[0.06] overflow-hidden rounded-2xl"
+        className="glass-pane-card min-w-0 divide-y divide-glass-lead-line-subtle overflow-hidden rounded-2xl"
       >
         <div
           data-testid="daemon-extensions-header"
@@ -325,7 +325,7 @@ export function DaemonExtensionsSection({
                           }}
                           className="overflow-hidden"
                         >
-                          <div className="flex flex-col gap-4 border-t border-foreground/[0.06] bg-foreground/[0.02] px-4 py-3.5 text-xs">
+                          <div className="flex flex-col gap-4 border-t border-glass-lead-line-subtle bg-foreground/[0.02] px-4 py-3.5 text-xs">
                             {bundle.last_error && (
                               <div className="text-destructive select-text">{bundle.last_error}</div>
                             )}

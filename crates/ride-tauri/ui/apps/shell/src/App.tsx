@@ -175,9 +175,10 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     () => ({
       mode: themeState.resolved,
       nativeVibrancy: themeState.nativeVibrancy,
+      glassTier: themeState.glassTier,
       tokens: themeState.tokens,
     }),
-    [themeState.resolved, themeState.nativeVibrancy, themeState.tokens],
+    [themeState.resolved, themeState.nativeVibrancy, themeState.glassTier, themeState.tokens],
   );
 
   const moduleContext: RideModuleContext = useMemo(
@@ -190,8 +191,16 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       theme: themeState.resolved,
       locale: i18n.language,
       nativeVibrancy: themeState.nativeVibrancy,
+      glassTier: themeState.glassTier,
     }),
-    [shell.url, shell.connectionReady, themeState.resolved, i18n.language, themeState.nativeVibrancy],
+    [
+      shell.url,
+      shell.connectionReady,
+      themeState.resolved,
+      i18n.language,
+      themeState.nativeVibrancy,
+      themeState.glassTier,
+    ],
   );
 
   const platform = detectPlatform();

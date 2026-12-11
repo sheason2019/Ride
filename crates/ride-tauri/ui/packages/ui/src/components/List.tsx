@@ -85,5 +85,5 @@ export function ListItem({
 }
 
 export function ListDivider() {
-  return <li role="separator" className="my-1 h-px bg-border" />;
+  return <li role="separator" className="my-1 h-px bg-glass-lead-line-subtle" />;
 }

@@ -1,9 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Download, Eye, EyeOff, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Eye,
+  EyeOff,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   Button,
-  Card,
   Chip,
   Dialog,
   IconButton,
@@ -132,6 +141,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
   ]);
   const [rawDoc, setRawDoc] = useState<ConfigDocument>({});
   const [providers, setProviders] = useState<ProviderDraft[]>([]);
+  const [expandedModels, setExpandedModels] = useState<Record<string, boolean>>({});
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
 
   const [exportText, setExportText] = useState<string | null>(null);
@@ -348,14 +358,17 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
             <span>{t('bundlesRefresh')}</span>
           </Button>
           <Button
-            variant="tonal"
+            variant="cobalt"
             size="xs"
             data-testid="add-provider-btn"
-            onClick={() =>
+            onClick={() => {
+              const providerKey = `p-${Date.now()}`;
+              const modelKey = `m-${Date.now()}`;
+              setExpandedModels((prev) => ({ ...prev, [modelKey]: true }));
               setProviders((prev) => [
                 ...prev,
                 {
-                  idKey: `p-${Date.now()}`,
+                  idKey: providerKey,
                   name: '',
                   apiType: defaultApiType,
                   authHeader: '',
@@ -363,7 +376,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                   apiKey: '',
                   models: [
                     {
-                      idKey: `m-${Date.now()}`,
+                      idKey: modelKey,
                       name: '',
                       id: '',
                       contextLength: '',
@@ -373,8 +386,8 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                     },
                   ],
                 },
-              ])
-            }
+              ]);
+            }}
           >
             <Plus size={14} />
             <span>{t('addProvider')}</span>
@@ -383,30 +396,36 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
       </div>
 
       {error && (
-        <Card variant="outline" className="border-destructive/40 bg-destructive/10 text-sm text-destructive">
-          {error}
-        </Card>
+        <div className="glass-pane-mosaic overflow-hidden rounded-2xl">
+          <div className="glass-mosaic-rose px-4 py-3 text-sm text-destructive">{error}</div>
+        </div>
       )}
       {issues.length > 0 && (
-        <Card variant="outline" data-testid="config-issues-card" className="border-destructive/40">
-          <div className="mb-1 text-sm font-medium text-destructive">Config issues</div>
-          {issues.map((issue, idx) => (
-            <div key={idx} className="text-xs text-foreground/85">
-              {issue}
-            </div>
-          ))}
-        </Card>
+        <div
+          data-testid="config-issues-card"
+          className="glass-pane-mosaic overflow-hidden rounded-2xl"
+        >
+          <div className="glass-mosaic-rose px-4 py-3">
+            <div className="mb-1 text-sm font-medium text-destructive">Config issues</div>
+            {issues.map((issue, idx) => (
+              <div key={idx} className="text-xs text-foreground/85">
+                {issue}
+              </div>
+            ))}
+          </div>
+        </div>
       )}
 
       {providers.length === 0 ? (
-        <Card variant="vellum" className="text-sm text-muted-foreground">
+        <div className="glass-pane-card px-4 py-3 text-sm text-muted-foreground">
           {t('noProviders')}
-        </Card>
+        </div>
       ) : (
         providers.map((provider, pIdx) => {
           const revealed = Boolean(revealedKeys[provider.idKey]);
           return (
-            <Card key={provider.idKey} variant="vellum" className="flex flex-col gap-3 p-5">
+            <div key={provider.idKey} className="glass-pane-mosaic overflow-hidden rounded-2xl">
+              <div className="glass-mosaic-card flex flex-col gap-3 px-5 py-4">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-sm font-semibold text-foreground">
                   {provider.name || t('untitledProvider')}
@@ -498,7 +517,9 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                 <Button
                   variant="ghost"
                   size="xs"
-                  onClick={() =>
+                  onClick={() => {
+                    const modelKey = `m-${Date.now()}`;
+                    setExpandedModels((prev) => ({ ...prev, [modelKey]: true }));
                     setProviders((prev) =>
                       prev.map((item, i) =>
                         i === pIdx
@@ -507,7 +528,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                               models: [
                                 ...item.models,
                                 {
-                                  idKey: `m-${Date.now()}`,
+                                  idKey: modelKey,
                                   name: '',
                                   id: '',
                                   contextLength: '',
@@ -519,84 +540,130 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                             }
                           : item,
                       ),
-                    )
-                  }
+                    );
+                  }}
                 >
                   {t('addModel')}
                 </Button>
               </div>
 
-              {provider.models.map((m, mIdx) => (
-                <div
-                  key={m.idKey}
-                  className="glass-pane-amethyst flex flex-col gap-2.5 rounded-xl p-3"
+              {provider.models.map((m, mIdx) => {
+                const expanded = Boolean(expandedModels[m.idKey]);
+                return (
+                  <div
+                    key={m.idKey}
+                  data-testid={`model-entry-${m.idKey}`}
+                  className="flex flex-col overflow-hidden rounded-xl bg-foreground/[0.02]"
                 >
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-4 sm:items-end">
-                    <TextField
-                      label={t('modelName')}
-                      placeholder={t('modelNameHint')}
-                      value={m.name}
-                      onChange={(e) =>
+                  <div className="flex items-center gap-1 px-2 py-1.5">
+                    <button
+                      type="button"
+                      aria-expanded={expanded}
+                      aria-label={`${expanded ? t('collapseModel') : t('expandModel')} ${m.name || t('modelName')}`}
+                      data-testid={`model-toggle-${m.idKey}`}
+                      onClick={() =>
+                        setExpandedModels((prev) => ({ ...prev, [m.idKey]: !expanded }))
+                      }
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-left outline-none hover:bg-accent/45"
+                    >
+                      {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                      <span className="truncate text-sm font-medium text-foreground">
+                        {m.name || t('modelName')}
+                      </span>
+                      {m.id && (
+                        <span className="truncate text-xs text-muted-foreground">{m.id}</span>
+                      )}
+                      {m.efforts.length > 0 && (
+                        <span className="shrink-0 text-xs text-muted-foreground">
+                          {m.efforts.join(' · ')}
+                        </span>
+                      )}
+                    </button>
+                    <IconButton
+                      label={t('deleteModel')}
+                      onClick={() =>
                         setProviders((prev) =>
                           prev.map((pItem, pi) =>
                             pi === pIdx
                               ? {
                                   ...pItem,
-                                  models: pItem.models.map((mItem, mi) =>
-                                    mi === mIdx ? { ...mItem, name: e.target.value } : mItem,
-                                  ),
+                                  models: pItem.models.filter((_, mi) => mi !== mIdx),
                                 }
                               : pItem,
                           ),
                         )
                       }
-                    />
-                    <TextField
-                      label={t('upstreamId')}
-                      placeholder={t('upstreamIdHint')}
-                      value={m.id}
-                      onChange={(e) =>
-                        setProviders((prev) =>
-                          prev.map((pItem, pi) =>
-                            pi === pIdx
-                              ? {
-                                  ...pItem,
-                                  models: pItem.models.map((mItem, mi) =>
-                                    mi === mIdx ? { ...mItem, id: e.target.value } : mItem,
-                                  ),
-                                }
-                              : pItem,
-                          ),
-                        )
-                      }
-                    />
-                    <TextField
-                      label={t('contextWindow')}
-                      placeholder={t('contextWindowHint')}
-                      value={m.contextLength}
-                      onChange={(e) =>
-                        setProviders((prev) =>
-                          prev.map((pItem, pi) =>
-                            pi === pIdx
-                              ? {
-                                  ...pItem,
-                                  models: pItem.models.map((mItem, mi) =>
-                                    mi === mIdx
-                                      ? { ...mItem, contextLength: e.target.value }
-                                      : mItem,
-                                  ),
-                                }
-                              : pItem,
-                          ),
-                        )
-                      }
-                    />
-                    <div className="flex items-end gap-1">
+                      className="size-8 shrink-0 rounded-lg hover:bg-destructive/12 hover:text-destructive"
+                    >
+                      <Trash2 size={15} />
+                    </IconButton>
+                  </div>
+                  {expanded && (
+                  <div className="flex flex-col gap-2.5 border-t border-glass-lead-line-subtle px-3.5 pt-3 pb-3.5">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                      <TextField
+                        label={t('modelName')}
+                        placeholder={t('modelNameHint')}
+                        value={m.name}
+                        onChange={(e) =>
+                          setProviders((prev) =>
+                            prev.map((pItem, pi) =>
+                              pi === pIdx
+                                ? {
+                                    ...pItem,
+                                    models: pItem.models.map((mItem, mi) =>
+                                      mi === mIdx ? { ...mItem, name: e.target.value } : mItem,
+                                    ),
+                                  }
+                                : pItem,
+                            ),
+                          )
+                        }
+                      />
+                      <TextField
+                        label={t('upstreamId')}
+                        placeholder={t('upstreamIdHint')}
+                        value={m.id}
+                        onChange={(e) =>
+                          setProviders((prev) =>
+                            prev.map((pItem, pi) =>
+                              pi === pIdx
+                                ? {
+                                    ...pItem,
+                                    models: pItem.models.map((mItem, mi) =>
+                                      mi === mIdx ? { ...mItem, id: e.target.value } : mItem,
+                                    ),
+                                  }
+                                : pItem,
+                            ),
+                          )
+                        }
+                      />
+                      <TextField
+                        label={t('contextWindow')}
+                        placeholder={t('contextWindowHint')}
+                        value={m.contextLength}
+                        onChange={(e) =>
+                          setProviders((prev) =>
+                            prev.map((pItem, pi) =>
+                              pi === pIdx
+                                ? {
+                                    ...pItem,
+                                    models: pItem.models.map((mItem, mi) =>
+                                      mi === mIdx
+                                        ? { ...mItem, contextLength: e.target.value }
+                                        : mItem,
+                                    ),
+                                  }
+                                : pItem,
+                            ),
+                          )
+                        }
+                      />
                       <TextField
                         label={t('maxOutputTokens')}
                         placeholder={t('maxOutputHint')}
                         value={m.maxOutputTokens}
-                        containerClassName="flex-1"
                         onChange={(e) =>
                           setProviders((prev) =>
                             prev.map((pItem, pi) =>
@@ -614,64 +681,49 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                           )
                         }
                       />
-                      <IconButton
-                        label={t('deleteModel')}
-                        onClick={() =>
-                          setProviders((prev) =>
-                            prev.map((pItem, pi) =>
-                              pi === pIdx
-                                ? {
-                                    ...pItem,
-                                    models: pItem.models.filter((_, mi) => mi !== mIdx),
-                                  }
-                                : pItem,
-                            ),
-                          )
-                        }
-                        className="size-10 rounded-xl hover:bg-destructive/12 hover:text-destructive"
-                      >
-                        <Trash2 size={15} />
-                      </IconButton>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {effortChoices.map((eff) => {
+                        const active = m.efforts.includes(eff);
+                        return (
+                          <Chip
+                            key={eff}
+                            variant="filter"
+                            selected={active}
+                            onClick={() =>
+                              setProviders((prev) =>
+                                prev.map((pItem, pi) =>
+                                  pi === pIdx
+                                    ? {
+                                        ...pItem,
+                                        models: pItem.models.map((mItem, mi) =>
+                                          mi === mIdx
+                                            ? {
+                                                ...mItem,
+                                                efforts: active
+                                                  ? mItem.efforts.filter((x) => x !== eff)
+                                                  : [...mItem.efforts, eff],
+                                              }
+                                            : mItem,
+                                        ),
+                                      }
+                                    : pItem,
+                                ),
+                              )
+                            }
+                          >
+                            {eff}
+                          </Chip>
+                        );
+                      })}
                     </div>
                   </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {effortChoices.map((eff) => {
-                      const active = m.efforts.includes(eff);
-                      return (
-                        <Chip
-                          key={eff}
-                          variant="filter"
-                          selected={active}
-                          onClick={() =>
-                            setProviders((prev) =>
-                              prev.map((pItem, pi) =>
-                                pi === pIdx
-                                  ? {
-                                      ...pItem,
-                                      models: pItem.models.map((mItem, mi) =>
-                                        mi === mIdx
-                                          ? {
-                                              ...mItem,
-                                              efforts: active
-                                                ? mItem.efforts.filter((x) => x !== eff)
-                                                : [...mItem.efforts, eff],
-                                            }
-                                          : mItem,
-                                      ),
-                                    }
-                                  : pItem,
-                              ),
-                            )
-                          }
-                        >
-                          {eff}
-                        </Chip>
-                      );
-                    })}
-                  </div>
+                  )}
                 </div>
-              ))}
-            </Card>
+                );
+              })}
+              </div>
+            </div>
           );
         })
       )}

@@ -73,6 +73,7 @@ export function ModuleSlotHost({
       theme: themeSnapshot.mode,
       locale: env?.locale ?? 'en',
       nativeVibrancy: Boolean(themeSnapshot.nativeVibrancy),
+      glassTier: themeSnapshot.glassTier,
     };
 
   const entries = useMemo(
