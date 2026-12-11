@@ -17,8 +17,8 @@ use clap::{Args, Subcommand};
 use ride_kernel::RidePaths;
 use ride_kernel::bundle::{
     BundleCatalogConfig, BundleReport, BundleSource, BundleView, RemoteBundlePreview,
-    describe_permission, is_oci_spec, load_catalog, oci_auth, parse_permission, permission_name,
-    resolve_bundle_alias,
+    describe_permission, is_oci_spec, load_catalog, oci_auth, pack_bundle_dir_to_oci_tar,
+    parse_permission, permission_name, resolve_bundle_alias,
 };
 use ride_kernel::http_client::KernelHttpClient;
 use serde_json::Value;
@@ -45,9 +45,9 @@ pub struct BundleArgs {
 enum BundleCommand {
     /// Every installed bundle, and whether it is running
     List,
-    /// Install (or upgrade) a code bundle from an OCI reference or alias, an OCI layout directory, or a `.oci.tar` / `.oci.tar.gz` file
+    /// Install (or upgrade) a code bundle from an OCI reference or alias, an OCI layout directory, a plain bundle directory, or a `.oci.tar` / `.oci.tar.gz` file
     Install {
-        /// Bundle alias, OCI reference (`ghcr.io/org/bundle`, `owner/repo[@tag]`), local OCI layout directory, or `.oci.tar` / `.oci.tar.gz` file
+        /// Bundle alias, OCI reference (`ghcr.io/org/bundle`, `owner/repo[@tag]`), local OCI layout directory, plain bundle directory with `bundle.json` (packed automatically), or `.oci.tar` / `.oci.tar.gz` file
         source: String,
         /// Approve one dangerous permission; repeatable
         #[arg(long = "approve", value_parser = permission_parser)]
@@ -59,6 +59,14 @@ enum BundleCommand {
         /// Install and leave it off, approving nothing yet
         #[arg(long)]
         no_mount: bool,
+    },
+    /// Pack a plain bundle directory (`bundle.json` + `ui/` + the wasm files it names) into an OCI tar archive
+    Pack {
+        /// Plain bundle directory to pack
+        dir: std::path::PathBuf,
+        /// Output `.oci.tar` path [default: `<bundle-name>.oci.tar` in the current directory]
+        #[arg(short, long)]
+        output: Option<std::path::PathBuf>,
     },
     /// Upgrade an installed bundle from its recorded remote source
     Upgrade {
@@ -166,6 +174,11 @@ impl BundleArgs {
                 run_mirror(&paths, action)?;
                 return Ok(());
             }
+            // Packing is a pure local filesystem operation: no daemon, no
+            // session, so it runs before the client is built.
+            BundleCommand::Pack { dir, output } => {
+                return run_pack(dir, output.as_deref());
+            }
             _ => {}
         }
         let catalog = load_catalog(&paths, Some(DEFAULT_CATALOG_JSON));
@@ -228,7 +241,8 @@ impl BundleArgs {
             }
             BundleCommand::Login { .. }
             | BundleCommand::Logout { .. }
-            | BundleCommand::Mirror { .. } => unreachable!(),
+            | BundleCommand::Mirror { .. }
+            | BundleCommand::Pack { .. } => unreachable!(),
         }
     }
 }
@@ -313,6 +327,24 @@ fn update_config_mirrors(
     Ok(true)
 }
 
+fn run_pack(
+    dir: &std::path::Path,
+    output: Option<&std::path::Path>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let archive = pack_bundle_dir_to_oci_tar(dir)?;
+    let out = match output {
+        Some(path) => path.to_path_buf(),
+        None => {
+            let raw = std::fs::read_to_string(dir.join("bundle.json"))?;
+            let manifest = ride_kernel::wasm::BundleManifest::parse(&raw)?;
+            std::path::PathBuf::from(format!("{}.oci.tar", manifest.name))
+        }
+    };
+    std::fs::write(&out, archive)?;
+    println!("packed {} -> {}", dir.display(), out.display());
+    Ok(())
+}
+
 async fn install(
     client: &KernelHttpClient,
     catalog: &BundleCatalogConfig,
@@ -331,13 +363,7 @@ async fn install(
     let resolved_remote = resolve_bundle_alias(source, catalog);
     let report = if std::path::Path::new(source).exists() {
         let abs = std::fs::canonicalize(source)?;
-        if abs.is_dir() {
-            if !ride_kernel::bundle::is_oci_layout_path(&abs) {
-                return Err(format!(
-                    "`{source}` is not an OCI bundle: expected an OCI layout directory or a .oci.tar / .oci.tar.gz file"
-                )
-                .into());
-            }
+        if abs.is_dir() && ride_kernel::bundle::is_oci_layout_path(&abs) {
             if !ride_kernel::host::is_loopback(client.url()) {
                 return Err(
                     "remote daemon cannot read a local OCI layout path directly; push to an OCI registry instead"
@@ -347,6 +373,16 @@ async fn install(
             client
                 .bundles_install_path(&abs.to_string_lossy(), initial)
                 .await?
+        } else if abs.is_dir() && abs.join("bundle.json").is_file() {
+            // Plain directory: pack in memory and upload the archive bytes,
+            // so installation works against a remote daemon too.
+            let archive = pack_bundle_dir_to_oci_tar(&abs)?;
+            client.bundles_install(archive, initial).await?
+        } else if abs.is_dir() {
+            return Err(format!(
+                "`{source}` is not a bundle: expected an OCI layout directory, a plain bundle directory with bundle.json, or a .oci.tar / .oci.tar.gz file"
+            )
+            .into());
         } else if ride_kernel::bundle::is_oci_tar_path(&abs) {
             if ride_kernel::host::is_loopback(client.url()) {
                 client
@@ -358,7 +394,7 @@ async fn install(
             }
         } else {
             return Err(format!(
-                "`{source}` is not an OCI bundle: expected an OCI layout directory or a .oci.tar / .oci.tar.gz file"
+                "`{source}` is not a bundle: expected an OCI layout directory, a plain bundle directory with bundle.json, or a .oci.tar / .oci.tar.gz file"
             )
             .into());
         }
@@ -658,6 +694,15 @@ mod tests {
             parsed.bundle.command,
             BundleCommand::Install { source, approve, .. }
                 if source == "owner/repo@v0.1.0" && approve == vec!["host_net"]
+        ));
+
+        let pack = Cli::try_parse_from(["ride-bundle", "pack", "./my-bundle", "-o", "out.oci.tar"])
+            .expect("parses pack");
+        assert!(matches!(
+            pack.bundle.command,
+            BundleCommand::Pack { dir, output }
+                if dir.as_path() == std::path::Path::new("./my-bundle")
+                    && output.as_deref() == Some(std::path::Path::new("out.oci.tar"))
         ));
 
         let upgrade =

@@ -43,6 +43,7 @@ pub mod oci;
 pub mod oci_auth;
 mod oci_contract;
 pub mod oci_verify;
+mod pack;
 mod state;
 
 pub use archive::{MAX_BUNDLE_ARTIFACT_BYTES, safe_relative};
@@ -53,6 +54,7 @@ pub use layout::{is_oci_layout_path, is_oci_tar_path};
 pub use lifecycle::GcReport;
 pub use oci::{RemoteBundlePreview, is_oci_spec};
 pub use oci_contract::unpack_ui_tar_gz;
+pub use pack::pack_bundle_dir_to_oci_tar;
 pub use state::{BundleSource, BundleState};
 
 /// Returns `true` when `raw` looks like a remote OCI reference or GitHub spec.

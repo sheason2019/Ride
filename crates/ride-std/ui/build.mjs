@@ -173,11 +173,6 @@ function resolveSharedDepsPlugin() {
   };
 }
 
-for (const oldFile of ['chat.html', 'workspace.html', 'models.html']) {
-  const legacy = path.join(uiDir, 'entries', oldFile);
-  if (fs.existsSync(legacy)) fs.rmSync(legacy);
-}
-
 const targets = ['chat', 'workspace', 'models'];
 
 for (const name of targets) {
@@ -195,6 +190,12 @@ for (const name of targets) {
       outDir,
       emptyOutDir: true,
       target: 'es2022',
+      // The L2 sandbox CSP is `connect-src 'none'`; Vite's modulepreload
+      // polyfill fetches preloads and trips that policy on every load.
+      // Modern target WebViews support native modulepreload, and older
+      // ones gracefully fall back to normal ESM loading without tripping
+      // `connect-src 'none'`, so the polyfill is dead weight either way.
+      modulePreload: { polyfill: false },
       rollupOptions: {
         output: {
           manualChunks(id) {

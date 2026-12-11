@@ -45,18 +45,18 @@ const L2_ESM_WRAPPER_HTML_BODY: &str = r#"<!doctype html>
 </html>
 "#;
 
-const L2_ESM_WRAPPER_JS_BODY: &str = r#"function applyTokens(snapshot, nativeVibrancy) {
+const L2_ESM_WRAPPER_JS_BODY: &str = r#"function applyTokens(snapshot) {
   const root = document.documentElement;
   if (!root || !snapshot) return;
   root.setAttribute('data-theme', snapshot.mode);
   root.classList.toggle('dark', snapshot.mode === 'dark');
-  const vibrant = Boolean(snapshot.nativeVibrancy ?? nativeVibrancy);
-  if (vibrant) {
+  if (snapshot.nativeVibrancy) {
     root.dataset.nativeVibrancy = 'true';
   } else {
     delete root.dataset.nativeVibrancy;
   }
-  const glassTier = snapshot.glassTier || (vibrant ? 'native-vibrancy' : null);
+  const glassTier =
+    snapshot.glassTier ?? (snapshot.nativeVibrancy ? 'native-vibrancy' : null);
   if (glassTier) {
     root.dataset.glassTier = glassTier;
   } else {
@@ -64,10 +64,6 @@ const L2_ESM_WRAPPER_JS_BODY: &str = r#"function applyTokens(snapshot, nativeVib
   }
   root.style.background = 'transparent';
   root.style.backgroundColor = 'transparent';
-  if (document.body) {
-    document.body.style.background = 'transparent';
-    document.body.style.backgroundColor = 'transparent';
-  }
   const tokens = snapshot.tokens || {};
   for (const [k, v] of Object.entries(tokens)) {
     root.style.setProperty(k, v);
@@ -83,7 +79,7 @@ function normalizeInsets(raw) {
   return { top: num(raw.top), right: num(raw.right), bottom: num(raw.bottom), left: num(raw.left), ime: num(raw.ime) };
 }
 
-function applyInsets(insets) {
+function applyRemainingInsets(insets, chromeTop, keyboardAnimating) {
   const root = document.documentElement;
   if (!root) return;
   const n = normalizeInsets(insets);
@@ -100,6 +96,19 @@ function applyInsets(insets) {
   root.style.setProperty('--inset-bottom', `${n.bottom}px`);
   root.style.setProperty('--inset-left', `${n.left}px`);
   root.style.setProperty('--keyboard-height', `${n.ime}px`);
+  if (chromeTop !== undefined) {
+    const chrome = Number.isFinite(chromeTop) && chromeTop > 0 ? chromeTop : 0;
+    root.style.setProperty('--ride-chrome-top', `${chrome}px`);
+  }
+  if (keyboardAnimating === true) {
+    root.setAttribute('data-keyboard-animating', 'true');
+  } else if (keyboardAnimating === false) {
+    root.removeAttribute('data-keyboard-animating');
+  }
+}
+
+function sameInsets(a, b) {
+  return a.top === b.top && a.right === b.right && a.bottom === b.bottom && a.left === b.left && a.ime === b.ime;
 }
 
 function isSafeEntryRelPath(raw) {
@@ -124,9 +133,71 @@ function matchesTopicPattern(pattern, topic) {
   return pattern === topic;
 }
 
-function canReadTopic(declared, sharedTopics, topic) {
-  if (Array.isArray(sharedTopics) && sharedTopics.length > 0) {
-    if (!sharedTopics.some((p) => matchesTopicPattern(p, topic))) return false;
+function parseModuleTarget(payload, caller) {
+  const rawModule =
+    payload && typeof payload === 'object' && typeof payload.module === 'string'
+      ? payload.module.trim()
+      : '';
+  const rawBundle =
+    payload && typeof payload === 'object' && typeof payload.bundle === 'string'
+      ? payload.bundle.trim()
+      : '';
+  if (!rawModule || rawModule === 'self') {
+    return { bundle: rawBundle || caller.bundle, module: caller.module ?? 'self', rawTarget: 'self' };
+  }
+  if (rawModule.includes('/')) {
+    const slashIdx = rawModule.indexOf('/');
+    const b = rawModule.slice(0, slashIdx);
+    const m = rawModule.slice(slashIdx + 1);
+    return { bundle: b || rawBundle || caller.bundle, module: m, rawTarget: rawModule };
+  }
+  return { bundle: rawBundle || undefined, module: rawModule, rawTarget: rawModule };
+}
+
+function isTargetCallAllowed(declared, prefixes, payload, caller) {
+  if (prefixes.some((p) => declared.has(`${p}:*`))) return true;
+  const target = parseModuleTarget(payload, caller);
+  const sameModule =
+    caller.module !== undefined ? target.module === caller.module : target.rawTarget === 'self';
+  const sameBundle =
+    target.bundle === undefined ||
+    (caller.bundle !== undefined && target.bundle === caller.bundle);
+  if (sameModule && sameBundle && prefixes.some((p) => declared.has(`${p}:self`))) {
+    return true;
+  }
+  if (
+    target.bundle &&
+    prefixes.some(
+      (p) =>
+        declared.has(`${p}:${target.bundle}/*`) ||
+        declared.has(`${p}:${target.bundle}/${target.module}`),
+    )
+  ) {
+    return true;
+  }
+  const crossBundleMismatch =
+    target.bundle !== undefined &&
+    caller.bundle !== undefined &&
+    target.bundle !== caller.bundle;
+  if (
+    !crossBundleMismatch &&
+    (target.bundle === undefined || target.bundle === caller.bundle) &&
+    target.module &&
+    target.module !== 'self' &&
+    prefixes.some((p) => declared.has(`${p}:${target.module}`))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isTopicReadAllowed(declared, topic, caller) {
+  if (!topic) return false;
+  const shared = caller.sharedContextTopics;
+  if (Array.isArray(shared) && shared.length > 0) {
+    if (!shared.some((pattern) => matchesTopicPattern(pattern, topic))) {
+      return false;
+    }
   }
   for (const cap of declared) {
     if (cap === '*' || cap === 'topic:*' || cap === 'topic:read:*') return true;
@@ -137,82 +208,54 @@ function canReadTopic(declared, sharedTopics, topic) {
   return false;
 }
 
+function isStreamSubscribeAllowed(declared, opts, caller) {
+  if (declared.has('*')) return true;
+  return isTargetCallAllowed(declared, ['module_stream'], opts, caller);
+}
+
 function createGuestSdk(port, data) {
   let nextId = 1;
-  let currentTheme = data.themeSnapshot;
+  let currentTheme = {
+    ...data.themeSnapshot,
+    nativeVibrancy: data.themeSnapshot.nativeVibrancy ?? data.nativeVibrancy,
+    glassTier:
+      data.themeSnapshot.glassTier ??
+      data.glassTier ??
+      (data.themeSnapshot.nativeVibrancy ?? data.nativeVibrancy
+        ? 'native-vibrancy'
+        : undefined),
+  };
   let currentContext = data.context;
-  let currentLocale = data.locale || 'en';
+  let currentLocale = data.locale;
   let subPath = data.subPath || '/';
   const declared = new Set(Array.isArray(data.capabilities) ? data.capabilities : []);
-  const sharedTopics = Array.isArray(data.sharedContextTopics) ? data.sharedContextTopics : [];
+  const caller = {
+    bundle: data.bundle,
+    module: data.module,
+    sharedContextTopics: data.sharedContextTopics,
+  };
   const pending = new Map();
   const themeListeners = new Set();
   const contextListeners = new Set();
   const topicListeners = new Map();
   const streamListeners = new Map();
   const insetListeners = new Set();
+  const topActionListeners = new Set();
   let nextStreamSeq = 1;
   let currentInsets = normalizeInsets(data.insets);
+  let currentChromeTop = data.chromeTop;
+  let currentKeyboardAnimating = data.keyboardAnimating === true;
+  let lastNotifiedInsets = currentInsets;
+  let lastNotifiedChromeTop = currentChromeTop;
 
-  applyTokens(currentTheme, data.nativeVibrancy ?? currentContext?.nativeVibrancy);
-  applyInsets(currentInsets);
-  if (document.documentElement) {
-    document.documentElement.lang = currentLocale;
-  }
+  applyTokens(currentTheme);
+  applyRemainingInsets(currentInsets, currentChromeTop, currentKeyboardAnimating);
 
-  port.onmessage = (msg) => {
-    const payload = msg.data;
-    if (!payload) return;
-    if (typeof payload.id === 'number') {
-      const entry = pending.get(payload.id);
-      if (!entry) return;
-      pending.delete(payload.id);
-      if (payload.ok) {
-        entry.resolve(payload.result);
-      } else {
-        entry.reject(new Error(payload.error || 'sandbox rpc failed'));
-      }
-      return;
-    }
-    if (payload.type === 'ride:theme') {
-      currentTheme = payload.snapshot;
-      applyTokens(currentTheme, currentContext?.nativeVibrancy);
-      applyInsets(currentInsets);
-      for (const cb of themeListeners) cb(currentTheme);
-    } else if (payload.type === 'ride:insets') {
-      const next = normalizeInsets(payload.insets);
-      if (next.top !== currentInsets.top || next.right !== currentInsets.right || next.bottom !== currentInsets.bottom || next.left !== currentInsets.left || next.ime !== currentInsets.ime) {
-        currentInsets = next;
-        applyInsets(currentInsets);
-        for (const cb of [...insetListeners]) cb({ ...currentInsets });
-      }
-    } else if (payload.type === 'ride:context') {
-      currentContext = payload.context;
-      if (currentContext?.locale) {
-        currentLocale = currentContext.locale;
-        if (document.documentElement) document.documentElement.lang = currentLocale;
-      }
-      for (const cb of contextListeners) cb(currentContext);
-    } else if (payload.type === 'ride:locale') {
-      currentLocale = payload.locale || currentLocale;
-      if (document.documentElement) document.documentElement.lang = currentLocale;
-    } else if (payload.type === 'ride:subpath') {
-      subPath = payload.subPath || '/';
-    } else if (payload.type === 'ride:topic') {
-      const set = topicListeners.get(payload.topic);
-      if (set) {
-        for (const cb of set) cb(payload.value);
-      }
-    } else if (payload.type === 'ride:stream') {
-      const cb = streamListeners.get(payload.streamId);
-      if (cb) cb(payload.event);
-    }
-  };
-
-  window.addEventListener('keydown', (e) => {
+  const onKeyDown = (e) => {
+    if (e.defaultPrevented) return;
     if ((e.metaKey || e.ctrlKey) && !e.altKey) {
       const k = (e.key || '').toLowerCase();
-      if (k === 'k' || e.key === ',' || k === 'b') {
+      if (k === 'k' || e.key === ',') {
         e.preventDefault();
         port.postMessage({
           type: 'ride:shortcut',
@@ -227,7 +270,83 @@ function createGuestSdk(port, data) {
         });
       }
     }
-  });
+  };
+  window.addEventListener('keydown', onKeyDown);
+
+  port.onmessage = (msg) => {
+    const payload = msg.data;
+    if (!payload) return;
+    if (payload.type === 'ride:dispose') {
+      window.removeEventListener('keydown', onKeyDown);
+      streamListeners.clear();
+      topActionListeners.clear();
+      if (typeof mountedCleanup === 'function') {
+        mountedCleanup();
+        mountedCleanup = null;
+      }
+      return;
+    }
+    if (typeof payload.id === 'number') {
+      const entry = pending.get(payload.id);
+      if (!entry) return;
+      pending.delete(payload.id);
+      if (payload.ok) {
+        entry.resolve(payload.result);
+      } else {
+        entry.reject(new Error(payload.error || 'sandbox rpc failed'));
+      }
+      return;
+    }
+    if (payload.type === 'ride:theme') {
+      currentTheme = payload.snapshot;
+      applyTokens(currentTheme);
+      applyRemainingInsets(currentInsets, currentChromeTop);
+      for (const cb of themeListeners) cb(currentTheme);
+    } else if (payload.type === 'ride:top-action') {
+      for (const cb of topActionListeners) cb(payload.actionId);
+    } else if (payload.type === 'ride:insets') {
+      const next = normalizeInsets(payload.insets);
+      const nextChromeTop = payload.chromeTop ?? currentChromeTop;
+      const nextAnimating = payload.keyboardAnimating ?? currentKeyboardAnimating;
+      if (
+        !sameInsets(next, currentInsets) ||
+        nextChromeTop !== currentChromeTop ||
+        nextAnimating !== currentKeyboardAnimating
+      ) {
+        currentInsets = next;
+        currentChromeTop = nextChromeTop;
+        currentKeyboardAnimating = nextAnimating;
+        applyRemainingInsets(currentInsets, currentChromeTop, currentKeyboardAnimating);
+        if (
+          !currentKeyboardAnimating &&
+          (!sameInsets(currentInsets, lastNotifiedInsets) ||
+            currentChromeTop !== lastNotifiedChromeTop)
+        ) {
+          lastNotifiedInsets = currentInsets;
+          lastNotifiedChromeTop = currentChromeTop;
+          for (const cb of [...insetListeners]) cb({ ...currentInsets });
+        }
+      }
+    } else if (payload.type === 'ride:context') {
+      currentContext = payload.context;
+      if (currentContext?.locale) {
+        currentLocale = currentContext.locale;
+      }
+      for (const cb of contextListeners) cb(currentContext);
+    } else if (payload.type === 'ride:locale') {
+      currentLocale = payload.locale;
+    } else if (payload.type === 'ride:subpath') {
+      subPath = payload.subPath || '/';
+    } else if (payload.type === 'ride:topic') {
+      const set = topicListeners.get(payload.topic);
+      if (set) {
+        for (const cb of set) cb(payload.value);
+      }
+    } else if (payload.type === 'ride:stream') {
+      const cb = streamListeners.get(payload.streamId);
+      if (cb) cb(payload.event);
+    }
+  };
 
   const call = (kind, payload) =>
     new Promise((resolve, reject) => {
@@ -245,6 +364,10 @@ function createGuestSdk(port, data) {
     },
     stream: {
       subscribe: (opts, cb) => {
+        if (!isStreamSubscribeAllowed(declared, opts, caller)) {
+          const target = parseModuleTarget(opts, caller);
+          throw new Error(`capability denied (module_stream:${target.module}) for module ${data.module}`);
+        }
         const localId = `stream-${nextStreamSeq++}`;
         streamListeners.set(localId, cb);
         call('module:streamSubscribe', { ...opts, localId }).catch(() => {});
@@ -276,8 +399,8 @@ function createGuestSdk(port, data) {
       get: (topic) => call('topics:get', { topic }),
       publish: (topic, value) => call('topics:publish', { topic, value }),
       subscribe: (topic, cb) => {
-        if (!canReadTopic(declared, sharedTopics, topic)) {
-          throw new Error(`capability denied (topic:read:${topic}) for module ${data.module}`);
+        if (!isTopicReadAllowed(declared, topic, caller)) {
+          throw new Error(`capability denied (topic:read:${topic || '*'}) for module ${data.module}`);
         }
         let set = topicListeners.get(topic);
         if (!set) {
@@ -318,7 +441,7 @@ function createGuestSdk(port, data) {
         subPath = next;
       },
       navigateApp: (targetRoute) => call('navigation:navigateApp', { targetRoute }),
-      navigateModule: (bundle, module, path, params) =>
+      navigateModule: (bundle, module, path = '/', params = {}) =>
         call('navigation:navigateModule', { bundle, module, path, params }),
       goBack: () => call('navigation:goBack'),
     },
@@ -341,6 +464,15 @@ function createGuestSdk(port, data) {
       },
       getPlatform: () => data.platform,
       getLocale: () => currentLocale,
+      topBar: {
+        setTopBar: (decl) => {
+          void call('layout:setTopBar', { decl }).catch(() => {});
+        },
+        onTopAction: (cb) => {
+          topActionListeners.add(cb);
+          return () => topActionListeners.delete(cb);
+        },
+      },
     },
   };
 }
@@ -451,7 +583,7 @@ pub fn resolve_bundle_ui_root(paths: &RidePaths, bundle_name: &str) -> PathBuf {
     if installed.is_dir() {
         return installed;
     }
-    if let Some(dir) = manifest_ui_root(&code_dir, None) {
+    if let Some(dir) = manifest_ui_assets(&code_dir, None, None) {
         return dir;
     }
     if let Some(override_dir) = std::env::var_os("RIDE_BUNDLE_DIR") {
@@ -460,14 +592,21 @@ pub fn resolve_bundle_ui_root(paths: &RidePaths, bundle_name: &str) -> PathBuf {
         if candidate.is_dir() {
             return candidate;
         }
-        if let Some(dir) = manifest_ui_root(&base, Some(bundle_name)) {
+        if let Some(dir) = manifest_ui_assets(&base, Some(bundle_name), None) {
             return dir;
         }
     }
     installed
 }
 
-fn manifest_ui_root(dir: &Path, expected_bundle: Option<&str>) -> Option<PathBuf> {
+/// The confined UI assets directory a bundle manifest names: the first
+/// module's (bundle-level fallback), or one specific module's when
+/// `module_name` is given. `expected_bundle` pins the manifest identity.
+fn manifest_ui_assets(
+    dir: &Path,
+    expected_bundle: Option<&str>,
+    module_name: Option<&str>,
+) -> Option<PathBuf> {
     let raw = std::fs::read_to_string(dir.join("bundle.json")).ok()?;
     let manifest = BundleManifest::parse(&raw).ok()?;
     if let Some(name) = expected_bundle
@@ -477,6 +616,11 @@ fn manifest_ui_root(dir: &Path, expected_bundle: Option<&str>) -> Option<PathBuf
     }
     let canon_root = dir.canonicalize().ok()?;
     for module in manifest.modules {
+        if let Some(name) = module_name
+            && module.name != name
+        {
+            continue;
+        }
         let Some(ui) = module.ui else { continue };
         let assets = dir.join(ui.normalized_assets());
         if let Ok(canon_assets) = assets.canonicalize()
@@ -484,6 +628,9 @@ fn manifest_ui_root(dir: &Path, expected_bundle: Option<&str>) -> Option<PathBuf
             && canon_assets.is_dir()
         {
             return Some(canon_assets);
+        }
+        if module_name.is_some() {
+            return None;
         }
     }
     None
@@ -514,12 +661,12 @@ fn resolve_module_ui_root(
         }
     }
     let code_dir = BundleDirs::new(paths, bundle_name).code();
-    if let Some(dir) = module_assets_from_manifest(&code_dir, bundle_name, module_name) {
+    if let Some(dir) = manifest_ui_assets(&code_dir, Some(bundle_name), Some(module_name)) {
         return Some(dir);
     }
     if let Some(override_dir) = std::env::var_os("RIDE_BUNDLE_DIR") {
         let base = PathBuf::from(override_dir);
-        if let Some(dir) = module_assets_from_manifest(&base, bundle_name, module_name) {
+        if let Some(dir) = manifest_ui_assets(&base, Some(bundle_name), Some(module_name)) {
             return Some(dir);
         }
         let nested = base.join("ui").join(bundle_name).join(module_name);
@@ -528,31 +675,6 @@ fn resolve_module_ui_root(
         }
     }
     None
-}
-
-fn module_assets_from_manifest(
-    dir: &Path,
-    bundle_name: &str,
-    module_name: &str,
-) -> Option<PathBuf> {
-    let raw = std::fs::read_to_string(dir.join("bundle.json")).ok()?;
-    let manifest = BundleManifest::parse(&raw).ok()?;
-    if manifest.name != bundle_name {
-        return None;
-    }
-    let canon_root = dir.canonicalize().ok()?;
-    let module = manifest
-        .modules
-        .into_iter()
-        .find(|m| m.name == module_name)?;
-    let ui = module.ui?;
-    let candidate = dir.join(ui.normalized_assets());
-    let canon_assets = candidate.canonicalize().ok()?;
-    if canon_assets.starts_with(&canon_root) && canon_assets.is_dir() {
-        Some(canon_assets)
-    } else {
-        None
-    }
 }
 
 pub fn handle_mod_request(paths: &RidePaths, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
@@ -598,16 +720,17 @@ pub fn serve_mod_from_root(
     } else {
         rel_path
     };
+    let csp = build_l2_html_csp(bundle, module);
+    let html_headers: [(&str, &str); 2] = [
+        ("Content-Security-Policy", csp.as_str()),
+        ("Cache-Control", "no-store, must-revalidate"),
+    ];
     if module.is_some() && rel == L2_ESM_WRAPPER_HTML {
-        let csp = build_l2_html_csp(bundle, module);
         return serve_synthetic_response(
             request,
             "text/html; charset=utf-8",
             L2_ESM_WRAPPER_HTML_BODY.as_bytes(),
-            &[
-                ("Content-Security-Policy", csp.as_str()),
-                ("Cache-Control", "no-store, must-revalidate"),
-            ],
+            &html_headers,
         );
     }
     if module.is_some() && rel == L2_ESM_WRAPPER_JS {
@@ -627,15 +750,7 @@ pub fn serve_mod_from_root(
         .and_then(|s| s.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"));
     if is_html {
-        let csp = build_l2_html_csp(bundle, module);
-        serve_file_with_range(
-            request,
-            &file_path,
-            &[
-                ("Content-Security-Policy", csp.as_str()),
-                ("Cache-Control", "no-store, must-revalidate"),
-            ],
-        )
+        serve_file_with_range(request, &file_path, &html_headers)
     } else {
         serve_file_with_range(
             request,
@@ -648,7 +763,89 @@ pub fn serve_mod_from_root(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ride_kernel::wasm::{ModuleUiManifest, ModuleUiMode, ModuleUiTrust};
     use tauri::http::StatusCode;
+
+    fn request(
+        paths: &RidePaths,
+        synced: Option<&[SyncedUiModule]>,
+        uri: &str,
+        origin: Option<&str>,
+    ) -> Response<Vec<u8>> {
+        let mut builder = Request::builder().uri(uri);
+        if let Some(origin) = origin {
+            builder = builder.header("Origin", origin);
+        }
+        let req = builder.body(Vec::new()).unwrap();
+        match synced {
+            Some(synced) => handle_mod_request_with_modules(paths, synced, &req),
+            None => handle_mod_request(paths, &req),
+        }
+    }
+
+    fn get(paths: &RidePaths, uri: &str, origin: Option<&str>) -> Response<Vec<u8>> {
+        request(paths, None, uri, origin)
+    }
+
+    fn get_synced(
+        paths: &RidePaths,
+        synced: &[SyncedUiModule],
+        uri: &str,
+        origin: Option<&str>,
+    ) -> Response<Vec<u8>> {
+        request(paths, Some(synced), uri, origin)
+    }
+
+    fn header<'a>(res: &'a Response<Vec<u8>>, name: &str) -> &'a str {
+        res.headers().get(name).unwrap().to_str().unwrap()
+    }
+
+    fn ready_cache(paths: &RidePaths, sha: &str) -> PathBuf {
+        let dir = paths.client_ui_cache().join(sha);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".ui-ready"), b"1").unwrap();
+        dir
+    }
+
+    fn synced_module(
+        bundle: &str,
+        module: &str,
+        ui: ModuleUiManifest,
+        sha: &str,
+        cache_dir: PathBuf,
+    ) -> SyncedUiModule {
+        SyncedUiModule {
+            bundle: bundle.into(),
+            version: "0.1.0".into(),
+            module: module.into(),
+            ui,
+            ui_sha256: Some(sha.to_string()),
+            cache_dir: Some(cache_dir),
+        }
+    }
+
+    fn esm_ui(assets: &str, entry: &str) -> ModuleUiManifest {
+        ui_manifest(ModuleUiTrust::Trusted, ModuleUiMode::Esm, assets, entry)
+    }
+
+    fn ui_manifest(
+        trust: ModuleUiTrust,
+        mode: ModuleUiMode,
+        assets: &str,
+        entry: &str,
+    ) -> ModuleUiManifest {
+        ModuleUiManifest {
+            trust,
+            mode,
+            assets: assets.into(),
+            entry: entry.into(),
+            routes: Vec::new(),
+            slots: Vec::new(),
+            shared_context_topics: Vec::new(),
+            capabilities: Vec::new(),
+            dev_url: None,
+        }
+    }
 
     fn temp_bundle_root() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ride-mod-test-{}", uuid::Uuid::new_v4()));
@@ -667,43 +864,48 @@ mod tests {
         dir
     }
 
+    struct TestHome(PathBuf);
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_paths() -> (TestHome, RidePaths) {
+        let home = TestHome(temp_bundle_root());
+        let paths = RidePaths::new(&home.0);
+        (home, paths)
+    }
+
     #[test]
     fn mod_scheme_serves_esm_and_html_csp_and_blocks_traversal() {
-        let home = temp_bundle_root();
-        let paths = RidePaths::new(&home);
+        let (_home, paths) = test_paths();
 
-        let esm_req = Request::builder()
-            .uri("ride-mod://demo/assets/entry.js")
-            .header("Origin", "tauri://localhost")
-            .body(Vec::new())
-            .unwrap();
-        let esm_res = handle_mod_request(&paths, &esm_req);
+        let esm_res = get(
+            &paths,
+            "ride-mod://demo/assets/entry.js",
+            Some("tauri://localhost"),
+        );
         assert_eq!(esm_res.status(), StatusCode::OK);
         assert_eq!(
-            esm_res.headers().get("content-type").unwrap(),
+            header(&esm_res, "content-type"),
             "text/javascript; charset=utf-8"
         );
         assert_eq!(
-            esm_res
-                .headers()
-                .get("access-control-allow-origin")
-                .unwrap(),
+            header(&esm_res, "access-control-allow-origin"),
             "tauri://localhost"
         );
 
-        let html_req = Request::builder()
-            .uri("https://ride-mod.localhost/demo/index.html")
-            .header("Origin", "https://tauri.localhost")
-            .body(Vec::new())
-            .unwrap();
-        let html_res = handle_mod_request(&paths, &html_req);
+        let html_res = get(
+            &paths,
+            "https://ride-mod.localhost/demo/index.html",
+            Some("https://tauri.localhost"),
+        );
         assert_eq!(html_res.status(), StatusCode::OK);
         assert!(html_res.headers().contains_key("content-security-policy"));
         assert_eq!(
-            html_res
-                .headers()
-                .get("access-control-allow-origin")
-                .unwrap(),
+            header(&html_res, "access-control-allow-origin"),
             "https://tauri.localhost"
         );
 
@@ -712,152 +914,93 @@ mod tests {
             "ride-mod://demo/%2e%2e/%2e%2e/%2e%2e/secret.txt",
             "https://ride-mod.localhost/../secret.txt",
         ] {
-            let bad_req = Request::builder().uri(evil).body(Vec::new()).unwrap();
-            let bad_res = handle_mod_request(&paths, &bad_req);
-            assert_eq!(bad_res.status(), StatusCode::FORBIDDEN, "uri={evil}");
+            assert_eq!(
+                get(&paths, evil, None).status(),
+                StatusCode::FORBIDDEN,
+                "uri={evil}"
+            );
         }
-
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[cfg(unix)]
     #[test]
     fn mod_scheme_rejects_symlink_escape() {
-        let home = temp_bundle_root();
-        let paths = RidePaths::new(&home);
-        let escape_link = home.join("bundles/demo/code/ui/escape.txt");
-        std::os::unix::fs::symlink(home.join("secret.txt"), &escape_link).unwrap();
+        let (home, paths) = test_paths();
+        let escape_link = home.0.join("bundles/demo/code/ui/escape.txt");
+        std::os::unix::fs::symlink(home.0.join("secret.txt"), &escape_link).unwrap();
 
-        let req = Request::builder()
-            .uri("ride-mod://demo/escape.txt")
-            .body(Vec::new())
-            .unwrap();
-        let res = handle_mod_request(&paths, &req);
+        let res = get(&paths, "ride-mod://demo/escape.txt", None);
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
-
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
     fn mod_scheme_resolves_synced_client_cache_and_module_subpath() {
-        use ride_kernel::wasm::{ModuleUiManifest, ModuleUiMode, ModuleUiTrust};
-
-        let home = temp_bundle_root();
-        let paths = RidePaths::new(&home);
+        let (_home, paths) = test_paths();
         let sha = "a".repeat(64);
-        let cache_dir = paths.client_ui_cache().join(&sha);
-        std::fs::create_dir_all(&cache_dir).unwrap();
-        std::fs::write(cache_dir.join(".ui-ready"), b"1").unwrap();
+        let cache_dir = ready_cache(&paths, &sha);
         std::fs::write(
             cache_dir.join("entry.js"),
             "export function mount() { return 'cached'; }",
         )
         .unwrap();
 
-        let synced = vec![SyncedUiModule {
-            bundle: "persona-bundle".into(),
-            version: "0.1.0".into(),
-            module: "ride-std-persona".into(),
-            ui: ModuleUiManifest {
-                trust: ModuleUiTrust::Trusted,
-                mode: ModuleUiMode::Esm,
-                assets: "ui".into(),
-                entry: "ui/entry.js".into(),
-                routes: Vec::new(),
-                slots: Vec::new(),
-                shared_context_topics: Vec::new(),
-                capabilities: Vec::new(),
-                dev_url: None,
-            },
-            ui_sha256: Some(sha),
-            cache_dir: Some(cache_dir),
-        }];
+        let synced = vec![synced_module(
+            "persona-bundle",
+            "ride-std-persona",
+            esm_ui("ui", "ui/entry.js"),
+            &sha,
+            cache_dir,
+        )];
 
-        let req = Request::builder()
-            .uri("ride-mod://persona-bundle/ride-std-persona/entry.js")
-            .header("Origin", "tauri://localhost")
-            .body(Vec::new())
-            .unwrap();
-        let res = handle_mod_request_with_modules(&paths, &synced, &req);
+        let res = get_synced(
+            &paths,
+            &synced,
+            "ride-mod://persona-bundle/ride-std-persona/entry.js",
+            Some("tauri://localhost"),
+        );
         assert_eq!(res.status(), StatusCode::OK);
         assert!(String::from_utf8_lossy(res.body()).contains("cached"));
 
-        let bad_req = Request::builder()
-            .uri("ride-mod://persona-bundle/ride-std-persona/../../secret.txt")
-            .body(Vec::new())
-            .unwrap();
-        let bad_res = handle_mod_request_with_modules(&paths, &synced, &bad_req);
+        let bad_res = get_synced(
+            &paths,
+            &synced,
+            "ride-mod://persona-bundle/ride-std-persona/../../secret.txt",
+            None,
+        );
         assert_eq!(bad_res.status(), StatusCode::FORBIDDEN);
-
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
     fn mod_scheme_scopes_l2_html_csp_per_bundle_and_module() {
-        use ride_kernel::wasm::{ModuleUiManifest, ModuleUiMode, ModuleUiTrust};
-
-        let home = temp_bundle_root();
-        let paths = RidePaths::new(&home);
-        let dir_a = paths.client_ui_cache().join("a".repeat(64));
-        let dir_b = paths.client_ui_cache().join("b".repeat(64));
-        std::fs::create_dir_all(&dir_a).unwrap();
-        std::fs::create_dir_all(&dir_b).unwrap();
-        std::fs::write(dir_a.join(".ui-ready"), b"1").unwrap();
-        std::fs::write(dir_b.join(".ui-ready"), b"1").unwrap();
+        let (_home, paths) = test_paths();
+        let sha_a = "a".repeat(64);
+        let sha_b = "b".repeat(64);
+        let dir_a = ready_cache(&paths, &sha_a);
+        let dir_b = ready_cache(&paths, &sha_b);
         std::fs::write(dir_a.join("index.html"), "<html>a</html>").unwrap();
         std::fs::write(dir_b.join("index.html"), "<html>b</html>").unwrap();
 
+        let iframe = || {
+            ui_manifest(
+                ModuleUiTrust::Sandboxed,
+                ModuleUiMode::Iframe,
+                "ui",
+                "ui/index.html",
+            )
+        };
         let synced = vec![
-            SyncedUiModule {
-                bundle: "my-bundle".into(),
-                version: "0.1.0".into(),
-                module: "mod-a".into(),
-                ui: ModuleUiManifest {
-                    trust: ModuleUiTrust::Sandboxed,
-                    mode: ModuleUiMode::Iframe,
-                    assets: "ui".into(),
-                    entry: "ui/index.html".into(),
-                    routes: Vec::new(),
-                    slots: Vec::new(),
-                    shared_context_topics: Vec::new(),
-                    capabilities: Vec::new(),
-                    dev_url: None,
-                },
-                ui_sha256: Some("a".repeat(64)),
-                cache_dir: Some(dir_a),
-            },
-            SyncedUiModule {
-                bundle: "my-bundle".into(),
-                version: "0.1.0".into(),
-                module: "mod-b".into(),
-                ui: ModuleUiManifest {
-                    trust: ModuleUiTrust::Sandboxed,
-                    mode: ModuleUiMode::Iframe,
-                    assets: "ui".into(),
-                    entry: "ui/index.html".into(),
-                    routes: Vec::new(),
-                    slots: Vec::new(),
-                    shared_context_topics: Vec::new(),
-                    capabilities: Vec::new(),
-                    dev_url: None,
-                },
-                ui_sha256: Some("b".repeat(64)),
-                cache_dir: Some(dir_b),
-            },
+            synced_module("my-bundle", "mod-a", iframe(), &sha_a, dir_a),
+            synced_module("my-bundle", "mod-b", iframe(), &sha_b, dir_b),
         ];
 
-        let req_a = Request::builder()
-            .uri("ride-mod://my-bundle/mod-a/index.html")
-            .body(Vec::new())
-            .unwrap();
-        let res_a = handle_mod_request_with_modules(&paths, &synced, &req_a);
+        let res_a = get_synced(
+            &paths,
+            &synced,
+            "ride-mod://my-bundle/mod-a/index.html",
+            None,
+        );
         assert_eq!(res_a.status(), StatusCode::OK);
-        let csp_a = res_a
-            .headers()
-            .get("content-security-policy")
-            .unwrap()
-            .to_str()
-            .unwrap();
+        let csp_a = header(&res_a, "content-security-policy");
         assert!(csp_a.contains("default-src 'none'"), "csp={csp_a}");
         assert!(csp_a.contains("connect-src 'none'"), "csp={csp_a}");
         assert!(
@@ -867,79 +1010,52 @@ mod tests {
         assert!(!csp_a.contains("mod-b"), "csp={csp_a}");
         assert!(!csp_a.contains("script-src 'self'"), "csp={csp_a}");
 
-        let req_b = Request::builder()
-            .uri("https://ride-mod.localhost/my-bundle/mod-b/index.html")
-            .body(Vec::new())
-            .unwrap();
-        let res_b = handle_mod_request_with_modules(&paths, &synced, &req_b);
+        let res_b = get_synced(
+            &paths,
+            &synced,
+            "https://ride-mod.localhost/my-bundle/mod-b/index.html",
+            None,
+        );
         assert_eq!(res_b.status(), StatusCode::OK);
-        let csp_b = res_b
-            .headers()
-            .get("content-security-policy")
-            .unwrap()
-            .to_str()
-            .unwrap();
+        let csp_b = header(&res_b, "content-security-policy");
         assert!(
             csp_b.contains("script-src ride-mod://my-bundle/mod-b/ https://ride-mod.localhost/my-bundle/mod-b/ http://ride-mod.localhost/my-bundle/mod-b/;"),
             "csp={csp_b}"
         );
         assert!(!csp_b.contains("mod-a"), "csp={csp_b}");
-
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
     fn mod_scheme_serves_l2_esm_wrapper_with_strict_per_module_csp() {
-        use ride_kernel::wasm::{ModuleUiManifest, ModuleUiMode, ModuleUiTrust};
-
-        let home = temp_bundle_root();
-        let paths = RidePaths::new(&home);
+        let (_home, paths) = test_paths();
         let sha = "c".repeat(64);
-        let cache_dir = paths.client_ui_cache().join(&sha);
-        std::fs::create_dir_all(&cache_dir).unwrap();
-        std::fs::write(cache_dir.join(".ui-ready"), b"1").unwrap();
+        let cache_dir = ready_cache(&paths, &sha);
         std::fs::write(
             cache_dir.join("entry.js"),
             "export function mount() { return () => {}; }",
         )
         .unwrap();
 
-        let synced = vec![SyncedUiModule {
-            bundle: "ride-std".into(),
-            version: "0.1.0".into(),
-            module: "ride-std-persona".into(),
-            ui: ModuleUiManifest {
-                trust: ModuleUiTrust::Trusted,
-                mode: ModuleUiMode::Esm,
-                assets: "ui/persona".into(),
-                entry: "ui/persona/entry.js".into(),
-                routes: Vec::new(),
-                slots: Vec::new(),
-                shared_context_topics: Vec::new(),
-                capabilities: Vec::new(),
-                dev_url: None,
-            },
-            ui_sha256: Some(sha),
-            cache_dir: Some(cache_dir),
-        }];
+        let synced = vec![synced_module(
+            "ride-std",
+            "ride-std-persona",
+            esm_ui("ui/persona", "ui/persona/entry.js"),
+            &sha,
+            cache_dir,
+        )];
 
-        let html_req = Request::builder()
-            .uri("ride-mod://ride-std/ride-std-persona/__ride_l2_esm__.html")
-            .header("Origin", "tauri://localhost")
-            .body(Vec::new())
-            .unwrap();
-        let html_res = handle_mod_request_with_modules(&paths, &synced, &html_req);
+        let html_res = get_synced(
+            &paths,
+            &synced,
+            "ride-mod://ride-std/ride-std-persona/__ride_l2_esm__.html",
+            Some("tauri://localhost"),
+        );
         assert_eq!(html_res.status(), StatusCode::OK);
         assert_eq!(
-            html_res.headers().get("content-type").unwrap(),
+            header(&html_res, "content-type"),
             "text/html; charset=utf-8"
         );
-        let csp = html_res
-            .headers()
-            .get("content-security-policy")
-            .unwrap()
-            .to_str()
-            .unwrap();
+        let csp = header(&html_res, "content-security-policy");
         assert!(csp.contains("connect-src 'none'"), "csp={csp}");
         assert!(
             csp.contains("script-src ride-mod://ride-std/ride-std-persona/ https://ride-mod.localhost/ride-std/ride-std-persona/ http://ride-mod.localhost/ride-std/ride-std-persona/;"),
@@ -949,15 +1065,15 @@ mod tests {
         assert!(body.contains("background: transparent"));
         assert!(body.contains("./__ride_l2_esm__.js"));
 
-        let js_req = Request::builder()
-            .uri("ride-mod://ride-std/ride-std-persona/__ride_l2_esm__.js")
-            .header("Origin", "tauri://localhost")
-            .body(Vec::new())
-            .unwrap();
-        let js_res = handle_mod_request_with_modules(&paths, &synced, &js_req);
+        let js_res = get_synced(
+            &paths,
+            &synced,
+            "ride-mod://ride-std/ride-std-persona/__ride_l2_esm__.js",
+            Some("tauri://localhost"),
+        );
         assert_eq!(js_res.status(), StatusCode::OK);
         assert_eq!(
-            js_res.headers().get("content-type").unwrap(),
+            header(&js_res, "content-type"),
             "text/javascript; charset=utf-8"
         );
         let js_body = String::from_utf8_lossy(js_res.body());
@@ -967,79 +1083,130 @@ mod tests {
         assert!(js_body.contains("ride:shortcut"));
         assert!(js_body.contains("isAllowedEntryUrl"));
         assert_eq!(
-            html_res.headers().get("cache-control").unwrap(),
+            header(&html_res, "cache-control"),
             "no-store, must-revalidate"
         );
         assert_eq!(
-            js_res.headers().get("cache-control").unwrap(),
+            header(&js_res, "cache-control"),
             "no-store, must-revalidate"
         );
 
-        let entry_req = Request::builder()
-            .uri("ride-mod://ride-std/ride-std-persona/entry.js?v=cccc")
-            .body(Vec::new())
-            .unwrap();
-        let entry_res = handle_mod_request_with_modules(&paths, &synced, &entry_req);
+        let entry_res = get_synced(
+            &paths,
+            &synced,
+            "ride-mod://ride-std/ride-std-persona/entry.js?v=cccc",
+            None,
+        );
         assert_eq!(entry_res.status(), StatusCode::OK);
         assert_eq!(
-            entry_res.headers().get("cache-control").unwrap(),
+            header(&entry_res, "cache-control"),
             "no-store, must-revalidate"
         );
-
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
     fn mod_scheme_serves_wry_reverted_localhost_form() {
         // Wry on Android/Windows reverts http(s)://ride-mod.localhost/<bundle>/...
         // to ride-mod://localhost/<bundle>/... before invoking the handler.
-        let home = temp_bundle_root();
-        let paths = RidePaths::new(&home);
+        let (_home, paths) = test_paths();
 
         for uri in [
             "ride-mod://localhost/demo/index.html",
             "ride-mod://localhost/demo/assets/entry.js",
             "http://ride-mod.localhost/demo/index.html",
         ] {
-            let req = Request::builder()
-                .uri(uri)
-                .header("Origin", "http://tauri.localhost")
-                .body(Vec::new())
-                .unwrap();
-            let res = handle_mod_request(&paths, &req);
+            let res = get(&paths, uri, Some("http://tauri.localhost"));
             assert_eq!(res.status(), StatusCode::OK, "uri={uri}");
             assert_eq!(
-                res.headers().get("access-control-allow-origin").unwrap(),
+                header(&res, "access-control-allow-origin"),
                 "http://tauri.localhost",
                 "uri={uri}"
             );
         }
 
-        let opaque_req = Request::builder()
-            .uri("ride-mod://localhost/demo/assets/entry.js")
-            .header("Origin", "null")
-            .body(Vec::new())
-            .unwrap();
-        let opaque_res = handle_mod_request(&paths, &opaque_req);
-        assert_eq!(opaque_res.status(), StatusCode::OK);
-        assert_eq!(
-            opaque_res
-                .headers()
-                .get("access-control-allow-origin")
-                .unwrap(),
-            "*"
+        let opaque_res = get(
+            &paths,
+            "ride-mod://localhost/demo/assets/entry.js",
+            Some("null"),
         );
+        assert_eq!(opaque_res.status(), StatusCode::OK);
+        assert_eq!(header(&opaque_res, "access-control-allow-origin"), "*");
 
         for uri in [
             "ride-mod://localhost/",
             "ride-mod://localhost/../secret.txt",
             "ride-mod://localhost/demo/../../secret.txt",
         ] {
-            let req = Request::builder().uri(uri).body(Vec::new()).unwrap();
-            let res = handle_mod_request(&paths, &req);
-            assert_eq!(res.status(), StatusCode::FORBIDDEN, "uri={uri}");
+            assert_eq!(
+                get(&paths, uri, None).status(),
+                StatusCode::FORBIDDEN,
+                "uri={uri}"
+            );
         }
+    }
 
-        let _ = std::fs::remove_dir_all(&home);
+    #[test]
+    fn esm_wrapper_keeps_parity_with_the_sandbox_sdk() {
+        // The zero-build ESM wrapper hand-ports the guest half of @ride/sdk's
+        // sandbox.ts; `esm-wrapper-contract.test.ts` pins the same markers
+        // from the TypeScript side so neither implementation drifts alone.
+        fn assert_all(haystack: &str, markers: &[&str], label: &str) {
+            for marker in markers {
+                assert!(haystack.contains(marker), "{label} lost `{marker}`");
+            }
+        }
+        let guest_markers = [
+            "layout:setTopBar",
+            "ride:top-action",
+            "ride:dispose",
+            "chromeTop",
+            "keyboardAnimating",
+        ];
+        // The guest delegates capability naming to requiredCapability; its
+        // markers are pinned there, not in the guest body itself.
+        let capability_markers = ["module_stream:", "topic:read:"];
+        let inset_markers = ["--ride-chrome-top", "data-keyboard-animating"];
+        let wrapper_markers: Vec<&str> = guest_markers
+            .iter()
+            .chain(capability_markers.iter())
+            .chain(inset_markers.iter())
+            .chain(["onTopAction", "defaultPrevented", "k === 'k'"].iter())
+            .copied()
+            .collect();
+        assert_all(L2_ESM_WRAPPER_JS_BODY, &wrapper_markers, "esm wrapper");
+        // Split so this test's own source does not trip the TS-side check.
+        let b_shortcut = concat!("k ===", " 'b'");
+        assert!(
+            !L2_ESM_WRAPPER_JS_BODY.contains(b_shortcut),
+            "esm wrapper shortcut set drifted from sandbox.ts"
+        );
+
+        let sdk_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/packages/sdk/src");
+        let sandbox =
+            std::fs::read_to_string(sdk_dir.join("sandbox.ts")).expect("sandbox.ts readable");
+        // Guest surface only: host-side code earlier in the file (attach
+        // channel, capability tables) must not satisfy these markers.
+        let sandbox_guest = &sandbox[sandbox
+            .find("export function createSandboxClientSdk")
+            .expect("createSandboxClientSdk present")..];
+        assert_all(sandbox_guest, &guest_markers, "sandbox.ts");
+        let cap_start = sandbox
+            .find("export function requiredCapability")
+            .expect("requiredCapability present");
+        let cap_end = sandbox[cap_start..]
+            .find("export class TopicBroker")
+            .map(|i| cap_start + i)
+            .unwrap_or(sandbox.len());
+        assert_all(
+            &sandbox[cap_start..cap_end],
+            &capability_markers,
+            "sandbox.ts capability",
+        );
+        let insets =
+            std::fs::read_to_string(sdk_dir.join("insets.ts")).expect("insets.ts readable");
+        let insets_body = &insets[insets
+            .find("export function applyRemainingInsets")
+            .expect("applyRemainingInsets present")..];
+        assert_all(insets_body, &inset_markers, "insets.ts");
     }
 }

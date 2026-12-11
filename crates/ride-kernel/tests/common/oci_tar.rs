@@ -203,75 +203,9 @@ pub fn oci_tar_gz_bytes(config: &str, layers: &[OciLayerSpec]) -> Vec<u8> {
 }
 
 /// Pack a plain bundle directory (`bundle.json` plus the files its manifest
-/// names) as an OCI tar, deriving one layer per named wasm / tui wasm / UI
-/// assets directory.
+/// names) as an OCI tar via the kernel's production packer — fixtures and
+/// the CLI share one implementation, so tests pack exactly what installs.
 pub fn bundle_dir_oci_tar(dir: &Path) -> Vec<u8> {
-    let config = std::fs::read_to_string(dir.join("bundle.json"))
-        .unwrap_or_else(|err| panic!("{}: {err}", dir.join("bundle.json").display()));
-    let manifest: serde_json::Value = serde_json::from_str(&config).expect("bundle.json parses");
-    let modules = manifest["modules"].as_array().expect("modules array");
-
-    fn merge(layer: &mut OciLayerSpec, targets: &str, module: &str) {
-        for (field, value) in [(&mut layer.targets, targets), (&mut layer.modules, module)] {
-            if !field.split(',').any(|part| part == value) {
-                field.push(',');
-                field.push_str(value);
-            }
-        }
-    }
-
-    let mut layers: Vec<OciLayerSpec> = Vec::new();
-    let mut add = |spec: OciLayerSpec| {
-        if let Some(existing) = layers.iter_mut().find(|l| l.title == spec.title) {
-            let (targets, module) = (spec.targets.clone(), spec.modules.clone());
-            merge(existing, &targets, &module);
-        } else {
-            layers.push(spec);
-        }
-    };
-    for module in modules {
-        let name = module["name"].as_str().unwrap_or_default();
-        let target = module["target"].as_str().unwrap_or("kernel");
-        if let Some(wasm) = module["wasm"].as_str() {
-            let bytes = std::fs::read(dir.join(wasm))
-                .unwrap_or_else(|err| panic!("{}: {err}", dir.join(wasm).display()));
-            add(wasm_layer(wasm, &bytes, target, name));
-        }
-        if let Some(wasm) = module["tui"]["wasm"].as_str() {
-            let bytes = std::fs::read(dir.join(wasm))
-                .unwrap_or_else(|err| panic!("{}: {err}", dir.join(wasm).display()));
-            add(tui_layer(wasm, &bytes, target, name));
-        }
-        if let Some(assets) = module["ui"]["assets"].as_str() {
-            let mut files = Vec::new();
-            let assets_dir = dir.join(assets);
-            collect_files(&assets_dir, &assets_dir, &mut files);
-            let refs: Vec<(&str, &[u8])> = files
-                .iter()
-                .map(|(n, b)| (n.as_str(), b.as_slice()))
-                .collect();
-            add(ui_layer(assets, &refs, name));
-        }
-    }
-    oci_tar_bytes(&config, &layers)
-}
-
-fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
-    let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
-        .map(|entries| entries.filter_map(Result::ok).map(|e| e.path()).collect())
-        .unwrap_or_else(|err| panic!("{}: {err}", dir.display()));
-    paths.sort();
-    for path in paths {
-        if path.is_dir() {
-            collect_files(root, &path, out);
-        } else if path.is_file() {
-            let rel = path
-                .strip_prefix(root)
-                .expect("file inside bundle dir")
-                .to_string_lossy()
-                .replace('\\', "/");
-            let bytes = std::fs::read(&path).unwrap();
-            out.push((rel, bytes));
-        }
-    }
+    ride_kernel::bundle::pack_bundle_dir_to_oci_tar(dir)
+        .unwrap_or_else(|err| panic!("pack bundle dir {}: {err}", dir.display()))
 }

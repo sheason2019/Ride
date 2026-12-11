@@ -93,7 +93,7 @@ pub(crate) struct ClientInner {
     pub(crate) url: String,
     pub(crate) paths: RidePaths,
     pub(crate) credential: ClientCredential,
-    pub(crate) override_mode: bool,
+    pub(crate) override_dir: Option<PathBuf>,
     pub(crate) orchestrator: Orchestrator,
     pub(crate) bus: Bus,
     pub(crate) runtime: ClientModuleRuntime,
@@ -108,7 +108,7 @@ pub(crate) struct ClientInner {
     pub(crate) applied_generation: AtomicU64,
     pub(crate) modules_updated_tx: broadcast::Sender<BundleModulesUpdated>,
     pub(crate) sync_lock: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) _sync_abort: Option<AbortGuard>,
+    pub(crate) _sync_abort: AbortGuard,
 }
 
 pub(crate) struct AbortGuard(tokio::task::AbortHandle);
@@ -132,14 +132,13 @@ pub struct Client {
     pub(crate) inner: Arc<ClientInner>,
 }
 
+fn env_override_dir() -> Option<PathBuf> {
+    std::env::var_os("RIDE_BUNDLE_DIR").map(PathBuf::from)
+}
+
 impl Client {
-    fn boot(mode: BootMode, allow_env_override: bool) -> Self {
+    fn boot(mode: BootMode, override_dir: Option<PathBuf>) -> Self {
         let (paths, raw_url, credential, takeover, endpoint) = mode.parts();
-        let override_dir = allow_env_override
-            .then(|| std::env::var_os("RIDE_BUNDLE_DIR"))
-            .flatten()
-            .map(PathBuf::from);
-        let override_mode = override_dir.is_some();
         let orchestrator = if let Some(dir) = override_dir.as_deref() {
             block_on_here(boot_client_orchestrator(
                 &paths,
@@ -196,12 +195,12 @@ impl Client {
         let (tui_modules_tx, tui_modules) = watch::channel(initial_tuis);
         let (modules_updated_tx, _) = broadcast::channel(32);
         let inner = Arc::new_cyclic(|weak| {
-            let sync_abort = (!override_mode).then(|| sync::spawn_sync_loop(weak.clone()));
+            let sync_abort = sync::spawn_sync_loop(weak.clone());
             ClientInner {
                 url: raw_url,
                 paths,
                 credential,
-                override_mode,
+                override_dir,
                 orchestrator,
                 bus,
                 runtime: ClientModuleRuntime::new(),
@@ -240,7 +239,7 @@ impl Client {
                 url: base_url.into(),
                 paths,
             },
-            true,
+            env_override_dir(),
         )
     }
 
@@ -250,7 +249,7 @@ impl Client {
                 url: base_url.into(),
                 paths,
             },
-            false,
+            None,
         )
     }
 
@@ -260,7 +259,7 @@ impl Client {
                 url: base_url.into(),
                 token: Arc::from(token.into()),
             },
-            true,
+            env_override_dir(),
         )
     }
 
@@ -269,7 +268,7 @@ impl Client {
     }
 
     pub fn is_override_mode(&self) -> bool {
-        self.inner.override_mode
+        self.inner.override_dir.is_some()
     }
 
     pub fn applied_generation(&self) -> u64 {
@@ -418,7 +417,7 @@ impl Client {
         approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         let report = self.bundle_channel().install(archive, approve).await?;
-        if !self.inner.override_mode && report.enabled {
+        if report.enabled {
             let _ = self.sync_bundles().await;
         }
         Ok(report)
@@ -437,7 +436,7 @@ impl Client {
         approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         let report = self.bundle_channel().install_url(spec, approve).await?;
-        if !self.inner.override_mode && report.enabled {
+        if report.enabled {
             let _ = self.sync_bundles().await;
         }
         Ok(report)
@@ -449,7 +448,7 @@ impl Client {
         approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         let report = self.bundle_channel().install_path(path, approve).await?;
-        if !self.inner.override_mode && report.enabled {
+        if report.enabled {
             let _ = self.sync_bundles().await;
         }
         Ok(report)
@@ -461,7 +460,7 @@ impl Client {
         approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         let report = self.bundle_channel().upgrade(name, approve).await?;
-        if !self.inner.override_mode && report.enabled {
+        if report.enabled {
             let _ = self.sync_bundles().await;
         }
         Ok(report)
@@ -469,7 +468,7 @@ impl Client {
 
     pub async fn bundles_rollback(&self, name: &str) -> Result<BundleReport, KernelError> {
         let report = self.bundle_channel().rollback(name).await?;
-        if !self.inner.override_mode && report.enabled {
+        if report.enabled {
             let _ = self.sync_bundles().await;
         }
         Ok(report)
@@ -489,17 +488,13 @@ impl Client {
             .bundle_channel()
             .set_enabled(name, enabled, approve)
             .await?;
-        if !self.inner.override_mode {
-            let _ = self.sync_bundles().await;
-        }
+        let _ = self.sync_bundles().await;
         Ok(report)
     }
 
     pub async fn bundles_remove(&self, name: &str, purge: bool) -> Result<Value, KernelError> {
         let value = self.bundle_channel().remove(name, purge).await?;
-        if !self.inner.override_mode {
-            let _ = self.sync_bundles().await;
-        }
+        let _ = self.sync_bundles().await;
         Ok(value)
     }
 
@@ -1178,5 +1173,197 @@ mod tests {
 
         drop(client);
         drop(env);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn override_client_merges_local_bundle_with_daemon_sync() {
+        if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
+            return;
+        }
+        let wasm = hello_fixture_wasm();
+        let env = seed_and_serve_bundle(
+            "override-merge",
+            custom_bundle_manifest_json(),
+            &[
+                ("notes_daemon.wasm", &wasm),
+                ("notes_client.wasm", &wasm),
+                ("ui/index.html", b"<html>notes</html>"),
+            ],
+            &[],
+        )
+        .await;
+
+        let override_dir = std::env::temp_dir().join(format!(
+            "ride-override-{}-{}",
+            std::process::id(),
+            ride_kernel::bundle::sha256_hex(b"override-merge")
+        ));
+        let _ = std::fs::remove_dir_all(&override_dir);
+        std::fs::create_dir_all(override_dir.join("ui")).unwrap();
+        std::fs::write(
+            override_dir.join("bundle.json"),
+            serde_json::json!({
+                "name": "dev-bundle",
+                "version": "0.1.0",
+                "protocol": "0.1.0",
+                "modules": [{
+                    "name": "dev-mod",
+                    "version": "0.1.0",
+                    "ui": {
+                        "mode": "esm",
+                        "entry": "ui/entry.js",
+                        "assets": "ui",
+                        "routes": [{ "path": "/dev", "title": "Dev", "placement": "sidebar" }],
+                    },
+                }],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            override_dir.join("ui/entry.js"),
+            b"export function mount() {}",
+        )
+        .unwrap();
+
+        let client = Client::boot(
+            BootMode::Files {
+                url: format!("http://127.0.0.1:{}", env.hosted.port),
+                paths: env.client_paths.clone(),
+            },
+            Some(override_dir.clone()),
+        );
+        assert!(client.is_override_mode());
+        let initial = client.current_ui_modules();
+        assert!(
+            initial.iter().any(|m| m.bundle == "dev-bundle"),
+            "override bundle listed at boot: {initial:?}"
+        );
+
+        let state = client
+            .sync_bundles()
+            .await
+            .expect("sync merges daemon bundles into override client");
+        assert!(matches!(state, BundleSyncState::Ready { .. }), "{state:?}");
+        let merged = client.current_ui_modules();
+        assert!(
+            merged.iter().any(|m| m.bundle == "dev-bundle"),
+            "override bundle survives daemon sync: {merged:?}"
+        );
+        assert!(
+            merged.iter().any(|m| m.bundle == "custom-notes"),
+            "daemon bundle synced alongside override: {merged:?}"
+        );
+
+        drop(client);
+        let _ = std::fs::remove_dir_all(&override_dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn override_client_prefers_local_bundle_over_same_named_daemon_bundle() {
+        if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
+            return;
+        }
+        let wasm = hello_fixture_wasm();
+        let env = seed_and_serve_bundle(
+            "override-same-name",
+            custom_bundle_manifest_json(),
+            &[
+                ("notes_daemon.wasm", &wasm),
+                ("notes_client.wasm", &wasm),
+                ("ui/index.html", b"<html>notes</html>"),
+            ],
+            &[],
+        )
+        .await;
+
+        let override_dir = std::env::temp_dir().join(format!(
+            "ride-override-same-{}-{}",
+            std::process::id(),
+            ride_kernel::bundle::sha256_hex(b"override-same-name")
+        ));
+        let _ = std::fs::remove_dir_all(&override_dir);
+        std::fs::create_dir_all(override_dir.join("ui")).unwrap();
+        std::fs::write(
+            override_dir.join("bundle.json"),
+            serde_json::json!({
+                "name": "custom-notes",
+                "version": "0.1.0",
+                "protocol": "0.1.0",
+                "modules": [{
+                    "name": "notes-client",
+                    "version": "0.1.0",
+                    "ui": {
+                        "mode": "esm",
+                        "entry": "ui/entry.js",
+                        "assets": "ui",
+                        "routes": [{ "path": "/dev", "title": "Dev", "placement": "sidebar" }],
+                    },
+                }],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            override_dir.join("ui/entry.js"),
+            b"export function mount() { return 'local-override'; }",
+        )
+        .unwrap();
+
+        let client = Client::boot(
+            BootMode::Files {
+                url: format!("http://127.0.0.1:{}", env.hosted.port),
+                paths: env.client_paths.clone(),
+            },
+            Some(override_dir.clone()),
+        );
+        let state = client
+            .sync_bundles()
+            .await
+            .expect("sync merges override over same-named daemon bundle");
+        assert!(
+            matches!(state, BundleSyncState::Ready { module_count, .. } if module_count > 0),
+            "local-only override must not report module_count 0: {state:?}"
+        );
+        let customs: Vec<_> = client
+            .current_ui_modules()
+            .into_iter()
+            .filter(|m| m.bundle == "custom-notes")
+            .collect();
+        assert_eq!(
+            customs.len(),
+            1,
+            "daemon copy filtered, local copy kept: {customs:?}"
+        );
+        assert_eq!(
+            customs[0].cache_dir.as_deref(),
+            Some(override_dir.join("ui").as_path()),
+            "same-named bundle must resolve to the local override dir"
+        );
+
+        // Same daemon generation: editing the override files must still be
+        // picked up by a manual sync (no early return on stale pinned sha).
+        let sha_before = customs[0].ui_sha256.clone();
+        std::fs::write(
+            override_dir.join("ui/entry.js"),
+            b"export function mount() { return 'local-v2'; }",
+        )
+        .unwrap();
+        client
+            .sync_bundles()
+            .await
+            .expect("manual sync after override edit");
+        let refreshed = client
+            .current_ui_modules()
+            .into_iter()
+            .find(|m| m.bundle == "custom-notes")
+            .expect("override bundle still listed");
+        assert_ne!(
+            refreshed.ui_sha256, sha_before,
+            "same-generation manual sync must refresh the edited override sha"
+        );
+
+        drop(client);
+        let _ = std::fs::remove_dir_all(&override_dir);
     }
 }

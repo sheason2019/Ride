@@ -152,6 +152,28 @@ macOS 特有陷阱（**均实测**）：
 | `sha256sum` 不能假定存在 | 别的 macOS 未必有 | 用 `shasum -a 256`，或直接用 `node`；别写 `sha256sum` |
 | `/usr/libexec/java_home` 找不到 JDK | `Unable to locate a Java Runtime`，但 `javac` 在 Homebrew 里 | 优先 `which javac`；`export JAVA_HOME=$(dirname $(dirname $(which javac)))` |
 
+### Android 真机调试（adb reverse）
+
+真机调试时 dev 栈跑在开发机上、经 adb 把页面推到设备，设备内的回环地址连不到
+开发机。先把设备 `127.0.0.1` 的端口映射到开发机，再跑既有的 `tauri android dev`
+（本仓库没有额外的启动脚本，流程不变）：
+
+```sh
+adb reverse tcp:1420 tcp:1420    # @ride/shell 的 Vite dev server（tauri.conf.json devUrl / vite.config.ts port）
+adb reverse tcp:17433 tcp:17433  # daemon/API 默认端口（ride-kernel DEFAULT_PORT；改过端口则换成实际值）
+adb reverse --list               # 完整性检查：以上两行都在才继续
+```
+
+`--host` 局域网模式的 HMR websocket 端口是 1421（见 shell 的 `vite.config.ts`），
+回环模式下页面与 HMR 同走 1420，不需要单独映射 1421。
+
+注意边界：这套映射只适用于「开发机跑 dev、设备经 adb 回环连过来」的调试形态，
+**不适用于 Android 真机 APK 的进程内环境**。真机 APK 是设备进程里的宿主，
+开发机 shell 里 `export` 的环境变量不会传进设备进程，开发机 `$PWD` 下的目录在
+设备上也不存在——所以桌面/TUI 开发用的宿主机本地目录加载（如 `RIDE_BUNDLE_DIR`
+指向构建产物目录）在真机 APK 里不要指望生效。真机上要用的 bundle 一律走 daemon
+的正常安装与同步链路（桌面或远端 daemon 在线安装后经 CAS/blob 同步到设备）。
+
 ### 3.3 Windows（TUI / Tauri Desktop；PowerShell）
 
 **以下命令未实测**（本仓库无 Windows 构建机）。依据：`crates/ride-kernel/src/host.rs`

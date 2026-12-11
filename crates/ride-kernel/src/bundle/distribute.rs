@@ -321,7 +321,7 @@ fn build_client_module_entry(
     }))
 }
 
-fn read_confined_file(code_dir: &Path, target: &Path) -> Result<Vec<u8>, String> {
+pub(super) fn read_confined_file(code_dir: &Path, target: &Path) -> Result<Vec<u8>, String> {
     let canon_root = code_dir
         .canonicalize()
         .map_err(|err| format!("{}: {err}", code_dir.display()))?;
@@ -345,7 +345,7 @@ fn read_confined_file(code_dir: &Path, target: &Path) -> Result<Vec<u8>, String>
     std::fs::read(&canon_target).map_err(|err| format!("{}: {err}", target.display()))
 }
 
-fn pack_ui_tar_gz(code_dir: &Path, assets_dir: &Path) -> Result<Vec<u8>, String> {
+pub(super) fn pack_ui_tar_gz(code_dir: &Path, assets_dir: &Path) -> Result<Vec<u8>, String> {
     let canon_root = code_dir
         .canonicalize()
         .map_err(|err| format!("{}: {err}", code_dir.display()))?;
