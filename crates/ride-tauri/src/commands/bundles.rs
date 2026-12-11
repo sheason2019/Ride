@@ -184,6 +184,20 @@ pub async fn bundle_set_enabled(
 }
 
 #[tauri::command]
+pub async fn bundle_set_module_enabled(
+    state: State<'_, HostState>,
+    name: String,
+    module: String,
+    enabled: bool,
+) -> Result<BundleReport, Failure> {
+    state
+        .client()?
+        .bundles_set_module_enabled(&name, &module, enabled)
+        .await
+        .map_err(Failure::from)
+}
+
+#[tauri::command]
 pub async fn bundle_remove(
     state: State<'_, HostState>,
     name: String,

@@ -32,6 +32,7 @@ export interface HostBridge {
   bundleRollback?(name: string): Promise<BundleReport>;
   bundleGc?(): Promise<{ kept_blobs: number; removed_blobs: number; freed_bytes: number }>;
   bundleSetEnabled(name: string, enabled: boolean, approve?: string[]): Promise<BundleReport>;
+  bundleSetModuleEnabled?(name: string, module: string, enabled: boolean): Promise<BundleReport>;
   bundleRemove?(name: string, purge?: boolean): Promise<unknown>;
   bundleVersion?(): Promise<{ client: unknown; daemon: unknown }>;
   bundleCatalog?(): Promise<BundleCatalogConfig>;
@@ -116,6 +117,12 @@ function createBrowserDevStub(): HostBridge {
     bundleInstallUrl: async (name) => ({ name, version: '0.0.0', enabled: false, pending: [] }),
     bundleInstallBytes: async () => ({ name: '', version: '0.0.0', enabled: false, pending: [] }),
     bundleSetEnabled: async (name, enabled) => ({ name, version: '0.0.0', enabled, pending: [] }),
+    bundleSetModuleEnabled: async (name, _module, enabled) => ({
+      name,
+      version: '0.0.0',
+      enabled,
+      pending: [],
+    }),
     bundlesList: async () => [],
     bundleCatalog: async () => ({ aliases: {}, catalog: [] }),
     uiModulesList: async () => [],
@@ -141,6 +148,8 @@ export function createTauriBridge(): HostBridge {
     bundleRollback: (name) => hostApi.bundleRollback(name),
     bundleGc: () => hostApi.bundleGc(),
     bundleSetEnabled: (name, enabled, approve) => hostApi.bundleSetEnabled(name, enabled, approve),
+    bundleSetModuleEnabled: (name, module, enabled) =>
+      hostApi.bundleSetModuleEnabled(name, module, enabled),
     bundleRemove: (name, purge) => hostApi.bundleRemove(name, purge),
     bundleVersion: () => hostApi.bundleVersion(),
     bundleCatalog: () => hostApi.bundleCatalog(),

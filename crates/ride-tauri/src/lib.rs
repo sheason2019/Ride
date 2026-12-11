@@ -130,6 +130,7 @@ pub fn run() {
         commands::bundles::bundle_rollback,
         commands::bundles::bundle_gc,
         commands::bundles::bundle_set_enabled,
+        commands::bundles::bundle_set_module_enabled,
         commands::bundles::bundle_remove,
         commands::bundles::bundle_version,
         commands::bundles::bundle_catalog,

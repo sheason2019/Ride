@@ -141,6 +141,16 @@ pub struct BundleView {
     pub pending: Vec<DangerousPermission>,
     /// The module names the manifest declares.
     pub modules: Vec<String>,
+    /// The modules the user switched off one by one. A module is running
+    /// only when this bundle is effectively `enabled` and its name is not
+    /// listed here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_modules: Vec<String>,
+    /// One row per declared module, carrying its own toggle state and what
+    /// it is made of, so a shell can draw a per-module switch without
+    /// re-parsing the manifest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub module_views: Vec<BundleModuleView>,
     /// Whether this bundle is part of the platform rather than an optional
     /// add-on: shells use it to disable the stop/remove controls.
     pub essential: bool,
@@ -148,6 +158,21 @@ pub struct BundleView {
     pub source: BundleSource,
     pub installed_at: String,
     pub last_error: Option<String>,
+}
+
+/// One declared module as a listing draws it. `enabled` is the module's
+/// own toggle — whether the user switched it off one by one — independent
+/// of the bundle-level switch: the module actually runs only when the
+/// bundle is effectively enabled *and* this is true. No module carries an
+/// exemption flag: every module of every bundle can be toggled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleModuleView {
+    pub name: String,
+    pub target: ModuleTarget,
+    pub enabled: bool,
+    pub has_wasm: bool,
+    pub has_ui: bool,
+    pub has_tui: bool,
 }
 
 /// The one spelling of a dangerous permission, parsed from the name a
@@ -391,6 +416,14 @@ pub fn pending_permissions(
         .copied()
         .filter(|permission| !approved.contains(permission))
         .collect()
+}
+
+/// Whether a bundle actually runs: switched on in `state.json` and every
+/// declared dangerous permission approved. The single spelling of the
+/// boot gate every surface — mounting, client distribution, listings —
+/// reads, so the three cannot drift apart on what "enabled" means.
+pub fn bundle_effectively_enabled(manifest: &BundleManifest, state: &BundleState) -> bool {
+    state.enabled && pending_permissions(&manifest.permissions, &state.approved).is_empty()
 }
 
 /// The directories one installed bundle owns. `code` is the artifact (the

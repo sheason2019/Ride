@@ -244,6 +244,8 @@ export const hostApi = {
   bundleGc: () => invoke<import('./types').GcReport>('bundle_gc'),
   bundleSetEnabled: (name: string, enabled: boolean, approve: string[] = []) =>
     invoke<BundleReport>('bundle_set_enabled', { name, enabled, approve }),
+  bundleSetModuleEnabled: (name: string, module: string, enabled: boolean) =>
+    invoke<BundleReport>('bundle_set_module_enabled', { name, module, enabled }),
   bundleRemove: (name: string, purge = false) =>
     invoke<unknown>('bundle_remove', { name, purge }),
   bundleVersion: () => invoke<{ client: unknown; daemon: unknown }>('bundle_version'),

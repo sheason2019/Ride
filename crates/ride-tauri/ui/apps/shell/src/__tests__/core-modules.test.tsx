@@ -613,9 +613,9 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await waitFor(() => {
       const card = screen.getByTestId('bundle-card-ride-std');
       expect(card).toBeInTheDocument();
-      const headlessSection = screen.getByTestId('headless-modules-ride-std');
-      expect(headlessSection).toBeInTheDocument();
-      const modList = within(headlessSection).getByTestId('bundle-modules-list');
+      const modulesSection = screen.getByTestId('bundle-modules-ride-std');
+      expect(modulesSection).toBeInTheDocument();
+      const modList = within(modulesSection).getByTestId('bundle-modules-list');
       expect(modList.tagName).toBe('UL');
       expect(within(modList).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
         'ride-std-persona',

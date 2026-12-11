@@ -492,6 +492,20 @@ impl Client {
         Ok(report)
     }
 
+    pub async fn bundles_set_module_enabled(
+        &self,
+        name: &str,
+        module: &str,
+        enabled: bool,
+    ) -> Result<BundleReport, KernelError> {
+        let report = self
+            .bundle_channel()
+            .set_module_enabled(name, module, enabled)
+            .await?;
+        let _ = self.sync_bundles().await;
+        Ok(report)
+    }
+
     pub async fn bundles_remove(&self, name: &str, purge: bool) -> Result<Value, KernelError> {
         let value = self.bundle_channel().remove(name, purge).await?;
         let _ = self.sync_bundles().await;

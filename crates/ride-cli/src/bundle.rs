@@ -85,12 +85,23 @@ enum BundleCommand {
     /// Switch an installed bundle on
     Enable {
         name: String,
-        /// Approve one dangerous permission while enabling; repeatable
+        /// Approve one dangerous permission while enabling; repeatable. Not
+        /// accepted with `--module`: a module toggle never approves
         #[arg(long = "approve", value_parser = permission_parser)]
         approve: Vec<String>,
+        /// Switch only this one module on, leaving the rest of the bundle
+        /// as it is. The bundle must already be enabled and fully approved
+        #[arg(long)]
+        module: Option<String>,
     },
     /// Switch an installed bundle off, keeping its data
-    Disable { name: String },
+    Disable {
+        name: String,
+        /// Switch only this one module off, leaving the rest of the bundle
+        /// running
+        #[arg(long)]
+        module: Option<String>,
+    },
     /// Remove an installed bundle's code, keeping its data unless `--purge`
     Remove {
         name: String,
@@ -215,12 +226,43 @@ impl BundleArgs {
                 );
                 Ok(())
             }
-            BundleCommand::Enable { name, approve } => {
-                print_report(&client.bundles_set_enabled(&name, true, &approve).await?);
+            BundleCommand::Enable {
+                name,
+                approve,
+                module,
+            } => {
+                match module {
+                    Some(module) => {
+                        if !approve.is_empty() {
+                            return Err("`--approve` belongs to whole-bundle enable; \
+                                 a module toggle never approves permissions"
+                                .into());
+                        }
+                        let report = client
+                            .bundles_set_module_enabled(&name, &module, true)
+                            .await?;
+                        println!("{name} module {module} enabled");
+                        print_report(&report);
+                    }
+                    None => {
+                        print_report(&client.bundles_set_enabled(&name, true, &approve).await?);
+                    }
+                }
                 Ok(())
             }
-            BundleCommand::Disable { name } => {
-                print_report(&client.bundles_set_enabled(&name, false, &[]).await?);
+            BundleCommand::Disable { name, module } => {
+                match module {
+                    Some(module) => {
+                        let report = client
+                            .bundles_set_module_enabled(&name, &module, false)
+                            .await?;
+                        println!("{name} module {module} disabled");
+                        print_report(&report);
+                    }
+                    None => {
+                        print_report(&client.bundles_set_enabled(&name, false, &[]).await?);
+                    }
+                }
                 Ok(())
             }
             BundleCommand::Remove { name, purge } => {
@@ -694,6 +736,29 @@ mod tests {
             parsed.bundle.command,
             BundleCommand::Install { source, approve, .. }
                 if source == "owner/repo@v0.1.0" && approve == vec!["host_net"]
+        ));
+
+        let module_enable =
+            Cli::try_parse_from(["ride-bundle", "enable", "ride-std", "--module", "persona"])
+                .expect("parses module enable");
+        assert!(matches!(
+            module_enable.bundle.command,
+            BundleCommand::Enable { name, module: Some(module), .. }
+                if name == "ride-std" && module == "persona"
+        ));
+        let module_disable =
+            Cli::try_parse_from(["ride-bundle", "disable", "ride-std", "--module", "persona"])
+                .expect("parses module disable");
+        assert!(matches!(
+            module_disable.bundle.command,
+            BundleCommand::Disable { name, module: Some(module) }
+                if name == "ride-std" && module == "persona"
+        ));
+        let bundle_disable = Cli::try_parse_from(["ride-bundle", "disable", "ride-std"])
+            .expect("parses bundle disable");
+        assert!(matches!(
+            bundle_disable.bundle.command,
+            BundleCommand::Disable { module: None, .. }
         ));
 
         let pack = Cli::try_parse_from(["ride-bundle", "pack", "./my-bundle", "-o", "out.oci.tar"])

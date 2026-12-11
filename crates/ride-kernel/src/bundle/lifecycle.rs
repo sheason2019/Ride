@@ -1,6 +1,6 @@
 //! Bundle lifecycle management: enable/disable, removal, boot mounting, and listings.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -13,8 +13,11 @@ use super::oci_contract::{
     parse_and_validate_manifest, parse_sha256_digest, validate_config_and_layers,
 };
 use super::state::{BundleSource, BundleState};
-use super::{BundleDirs, BundleView, pending_permissions, valid_bundle_name};
-use crate::wasm::{BundleManifest, DangerousPermission, Placement};
+use super::{
+    BundleDirs, BundleModuleView, BundleView, bundle_effectively_enabled, pending_permissions,
+    valid_bundle_name,
+};
+use crate::wasm::{BundleManifest, DangerousPermission, ModuleManifest, Placement};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GcReport {
@@ -42,13 +45,13 @@ impl ModuleLoader {
         let manifest = self.installed_manifest(&dirs)?;
         if !enabled {
             let report = self.report(&manifest, false, Vec::new(), Vec::new());
-            for module in manifest
+            let names: Vec<String> = manifest
                 .modules
                 .iter()
                 .filter(|module| module.target == self.context.target && module.wasm.is_some())
-            {
-                bus.unmount(&module.name).await?;
-            }
+                .map(|module| module.name.clone())
+                .collect();
+            unmount_named_modules(bus, &names).await?;
             state.enabled = false;
             state.save(&dirs.state())?;
             self.bump_generation();
@@ -73,7 +76,8 @@ impl ModuleLoader {
                 names(&pending).join(", ")
             ));
         }
-        let modules = self.prepare_bundle(&dirs, &manifest, &state.approved)?;
+        let modules =
+            self.prepare_bundle(&dirs, &manifest, &state.approved, &state.disabled_modules)?;
         let modules = self.probe_batch(bus, modules).await?;
         let mut warnings = Vec::new();
         let (orders, repositioned) = self
@@ -81,11 +85,115 @@ impl ModuleLoader {
             .await?;
         warnings.extend(repositioned);
         state.enabled = true;
-        state.module_orders = orders;
+        // A module the user switched off keeps its onion position, so
+        // re-enabling it later puts it back where it was.
+        let mut merged = retained_disabled_orders(&state.module_orders, &state.disabled_modules);
+        merged.extend(orders);
+        state.module_orders = merged;
         state.last_error = None;
         state.save(&dirs.state())?;
         self.bump_generation();
         Ok(self.report(&manifest, true, Vec::new(), warnings))
+    }
+
+    /// Switch one module of an installed bundle on or off, leaving the rest
+    /// of the bundle — and the bundle-level switch itself — untouched.
+    ///
+    /// Every module of every bundle may be toggled: there is no exemption
+    /// for essential bundles or core-phase modules, because the kernel's
+    /// own job is daemon and bundle management, and a module the user
+    /// switched off is off on purpose, recoverable any time from the same
+    /// switch. What this door refuses is activation under a closed
+    /// bundle-level gate: enabling one module while the bundle is switched
+    /// off, or while dangerous permissions are still pending approval, is
+    /// an error. Approvals are granted to a whole bundle in a shell, never
+    /// smuggled in through a module, and this operation carries no approve
+    /// parameter at all. Turning a module *off* is always recorded, even
+    /// while the bundle gate is closed, so the choice survives the later
+    /// approval or enable.
+    pub async fn set_module_enabled(
+        &self,
+        bus: &crate::wasm::Bus,
+        name: &str,
+        module_name: &str,
+        enabled: bool,
+    ) -> Result<BundleReport, String> {
+        let _serialized = self.lock.lock().await;
+        valid_bundle_name(name)?;
+        let dirs = BundleDirs::new(&self.context.paths, name);
+        let mut state = BundleState::load(&dirs.state())?
+            .ok_or_else(|| format!("bundle `{name}` is not installed"))?;
+        let manifest = self.installed_manifest(&dirs)?;
+        let module = manifest
+            .modules
+            .iter()
+            .find(|module| module.name == module_name)
+            .ok_or_else(|| format!("bundle `{name}` has no module `{module_name}`"))?
+            .clone();
+        let pending = pending_permissions(&manifest.permissions, &state.approved);
+        let bundle_on = bundle_effectively_enabled(&manifest, &state);
+        if enabled {
+            if !state.enabled {
+                return Err(format!(
+                    "bundle `{name}` is disabled: enable the bundle before enabling module `{module_name}`"
+                ));
+            }
+            if !pending.is_empty() {
+                return Err(format!(
+                    "bundle `{name}` declares dangerous permissions nobody approved: {}",
+                    names(&pending).join(", ")
+                ));
+            }
+            if !state
+                .disabled_modules
+                .iter()
+                .any(|disabled| disabled == module_name)
+            {
+                return Ok(self.report(&manifest, bundle_on, pending, Vec::new()));
+            }
+            let mut warnings = Vec::new();
+            if module.target == self.context.target && module.wasm.is_some() {
+                // Probe before anything is recorded: a module that cannot
+                // start leaves the user's toggle exactly as it was.
+                let Some(prepared) =
+                    self.prepare_one_module(&dirs.code(), &manifest, &module, &state.approved)?
+                else {
+                    return Err(format!(
+                        "module `{module_name}` of bundle `{name}` has no wasm to mount"
+                    ));
+                };
+                let probed = self.probe_batch(bus, vec![prepared]).await?;
+                let (orders, repositioned) = self
+                    .mount_probed_from(bus, probed, &state.module_orders)
+                    .await?;
+                warnings.extend(repositioned);
+                if let Some(at) = orders.get(module_name).copied() {
+                    state.module_orders.insert(module_name.to_string(), at);
+                }
+            }
+            state
+                .disabled_modules
+                .retain(|disabled| disabled != module_name);
+            state.save(&dirs.state())?;
+            self.bump_generation();
+            return Ok(self.report(&manifest, bundle_on, pending, warnings));
+        }
+        if state
+            .disabled_modules
+            .iter()
+            .any(|disabled| disabled == module_name)
+        {
+            return Ok(self.report(&manifest, bundle_on, pending, Vec::new()));
+        }
+        if module.target == self.context.target && module.wasm.is_some() {
+            unmount_named_modules(bus, &[module_name.to_string()]).await?;
+        }
+        state.disabled_modules.push(module_name.to_string());
+        state.disabled_modules.sort();
+        state.disabled_modules.dedup();
+        state.save(&dirs.state())?;
+        self.bump_generation();
+        Ok(self.report(&manifest, bundle_on, pending, Vec::new()))
     }
 
     /// Unmount a bundle and delete its code and record. Its `data/` survives
@@ -111,15 +219,7 @@ impl ModuleLoader {
                 .collect(),
             Err(_) => vec![name.to_string()],
         };
-        let mounted = bus.mounted_modules();
-        for module in &module_names {
-            if mounted
-                .iter()
-                .any(|mounted_module| mounted_module == module)
-            {
-                bus.unmount(module).await?;
-            }
-        }
+        unmount_named_modules(bus, &module_names).await?;
         let _ = std::fs::remove_file(dirs.state());
         let _ = std::fs::remove_dir_all(dirs.code());
         if purge {
@@ -218,8 +318,9 @@ impl ModuleLoader {
         dirs: &BundleDirs,
         manifest: &BundleManifest,
         approved: &[DangerousPermission],
+        disabled_modules: &[String],
     ) -> Result<Vec<Arc<dyn crate::wasm::BusModule>>, String> {
-        self.prepare_bundle_from(&dirs.code(), manifest, approved)
+        self.prepare_bundle_from(&dirs.code(), manifest, approved, disabled_modules)
     }
 
     pub(super) fn prepare_bundle_from(
@@ -227,29 +328,42 @@ impl ModuleLoader {
         code: &std::path::Path,
         manifest: &BundleManifest,
         approved: &[DangerousPermission],
+        disabled_modules: &[String],
     ) -> Result<Vec<Arc<dyn crate::wasm::BusModule>>, String> {
         let mut prepared = Vec::new();
-        for module in manifest
-            .modules
-            .iter()
-            .filter(|module| module.target == self.context.target)
-        {
-            let Some(wasm) = module.wasm.as_deref() else {
-                continue;
-            };
-            let perms = manifest.module_permissions(module, approved);
-            let context =
-                self.context
-                    .bundle_context(&manifest.name, &module.name, &perms.dangerous);
-            let path = code.join(wasm);
-            let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-            prepared.push(Arc::new(self.context.runtime.prepare_module(
-                module.clone(),
-                context,
-                &bytes,
-            )?) as Arc<dyn crate::wasm::BusModule>);
+        for module in manifest.modules.iter().filter(|module| {
+            module.target == self.context.target && !disabled_modules.contains(&module.name)
+        }) {
+            if let Some(module) = self.prepare_one_module(code, manifest, module, approved)? {
+                prepared.push(module);
+            }
         }
         Ok(prepared)
+    }
+
+    /// Compile one declared module from `code`. `Ok(None)` for a module that
+    /// carries no wasm (a pure UI/TUI entry, which never mounts here).
+    pub(super) fn prepare_one_module(
+        &self,
+        code: &std::path::Path,
+        manifest: &BundleManifest,
+        module: &ModuleManifest,
+        approved: &[DangerousPermission],
+    ) -> Result<Option<Arc<dyn crate::wasm::BusModule>>, String> {
+        let Some(wasm) = module.wasm.as_deref() else {
+            return Ok(None);
+        };
+        let perms = manifest.module_permissions(module, approved);
+        let context = self
+            .context
+            .bundle_context(&manifest.name, &module.name, &perms.dangerous);
+        let path = code.join(wasm);
+        let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        Ok(Some(Arc::new(
+            self.context
+                .runtime
+                .prepare_module(module.clone(), context, &bytes)?,
+        ) as Arc<dyn crate::wasm::BusModule>))
     }
 
     fn mountable_modules(
@@ -261,10 +375,10 @@ impl ModuleLoader {
             return Ok(Vec::new());
         }
         let manifest = self.installed_manifest(&dirs)?;
-        if !pending_permissions(&manifest.permissions, &state.approved).is_empty() {
+        if !bundle_effectively_enabled(&manifest, state) {
             return Ok(Vec::new());
         }
-        self.prepare_bundle(&dirs, &manifest, &state.approved)
+        self.prepare_bundle(&dirs, &manifest, &state.approved, &state.disabled_modules)
     }
 
     /// Every installed bundle, as the daemon would answer "is this running?".
@@ -321,10 +435,28 @@ impl ModuleLoader {
         match self.installed_manifest(&dirs) {
             Ok(manifest) => {
                 let pending = pending_permissions(&manifest.permissions, &state.approved);
+                let disabled_modules: Vec<String> = state
+                    .disabled_modules
+                    .iter()
+                    .filter(|name| manifest.modules.iter().any(|module| &module.name == *name))
+                    .cloned()
+                    .collect();
+                let module_views: Vec<BundleModuleView> = manifest
+                    .modules
+                    .iter()
+                    .map(|module| BundleModuleView {
+                        name: module.name.clone(),
+                        target: module.target,
+                        enabled: !disabled_modules.contains(&module.name),
+                        has_wasm: module.wasm.is_some(),
+                        has_ui: module.ui.is_some(),
+                        has_tui: module.tui.is_some(),
+                    })
+                    .collect();
                 BundleView {
                     name: manifest.name.clone(),
                     version: manifest.version.clone(),
-                    enabled: state.enabled && pending.is_empty(),
+                    enabled: bundle_effectively_enabled(&manifest, &state),
                     declared: manifest.permissions.dangerous.clone(),
                     approved: state.approved.clone(),
                     pending,
@@ -333,6 +465,8 @@ impl ModuleLoader {
                         .iter()
                         .map(|module| module.name.clone())
                         .collect(),
+                    disabled_modules,
+                    module_views,
                     essential: manifest.essential,
                     order: state.module_orders.values().copied().min().unwrap_or(0),
                     source: state.source.clone(),
@@ -348,6 +482,8 @@ impl ModuleLoader {
                 approved: state.approved.clone(),
                 pending: Vec::new(),
                 modules: Vec::new(),
+                disabled_modules: state.disabled_modules.clone(),
+                module_views: Vec::new(),
                 essential: false,
                 order: state.module_orders.values().copied().min().unwrap_or(0),
                 source: state.source.clone(),
@@ -480,6 +616,36 @@ impl ModuleLoader {
     }
 }
 
+/// Unmount every named module that is currently on the table. Naming a
+/// module that is not mounted is a no-op, so callers can pass a manifest's
+/// whole module list without re-checking the table themselves.
+pub(super) async fn unmount_named_modules(
+    bus: &crate::wasm::Bus,
+    names: &[String],
+) -> Result<(), String> {
+    let mounted = bus.mounted_modules();
+    for name in names {
+        if mounted.iter().any(|mounted| mounted == name) {
+            bus.unmount(name).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The saved onion positions of the modules the user switched off, kept
+/// across a whole-bundle enable or upgrade so each one returns to its own
+/// place when it is switched back on.
+fn retained_disabled_orders(
+    orders: &BTreeMap<String, usize>,
+    disabled_modules: &[String],
+) -> BTreeMap<String, usize> {
+    orders
+        .iter()
+        .filter(|(name, _)| disabled_modules.contains(name))
+        .map(|(name, at)| (name.clone(), *at))
+        .collect()
+}
+
 fn mark_oci_tree(cas: &BlobCas, manifest_digest: &str, kept: &mut HashSet<String>) {
     let Ok(hex) = parse_sha256_digest(manifest_digest) else {
         return;
@@ -494,5 +660,239 @@ fn mark_oci_tree(cas: &BlobCas, manifest_digest: &str, kept: &mut HashSet<String
     kept.insert(validated.config_digest);
     for layer in validated.layers {
         kept.insert(layer.digest_hex);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::bundle::LoaderContext;
+    use crate::host::RidePaths;
+    use crate::wasm::{Bus, ModuleTarget, Orchestrator, WasmRuntime};
+
+    /// A UI-only module entry: toggling it exercises the state record and
+    /// the listing without needing a compilable wasm file.
+    fn ui_module(name: &str, phase: &str) -> serde_json::Value {
+        serde_json::json!({
+            "name": name,
+            "version": "0.1.0",
+            "target": "kernel",
+            "phase": phase,
+            "ui": {
+                "mode": "esm",
+                "entry": "ui/entry.js",
+                "assets": "ui",
+                "routes": [{ "path": "/x", "title": "X", "placement": "sidebar" }],
+            },
+        })
+    }
+
+    fn seed_bundle(
+        home: &std::path::Path,
+        name: &str,
+        manifest: serde_json::Value,
+        tune: impl Fn(&mut BundleState),
+    ) -> BundleDirs {
+        let paths = RidePaths::new(home);
+        let dirs = BundleDirs::new(&paths, name);
+        std::fs::create_dir_all(dirs.code().join("ui")).expect("code dir");
+        std::fs::write(dirs.code().join("bundle.json"), manifest.to_string()).expect("manifest");
+        std::fs::write(dirs.code().join("ui/entry.js"), "export {};").expect("entry");
+        let mut state = BundleState::new(name, "0.1.0");
+        state.enabled = true;
+        tune(&mut state);
+        state.save(&dirs.state()).expect("state");
+        dirs
+    }
+
+    fn harness() -> (tempfile::TempDir, Arc<ModuleLoader>, Orchestrator, Bus) {
+        let home = tempfile::tempdir().expect("temp home");
+        let paths = RidePaths::new(home.path());
+        let runtime = WasmRuntime::new().expect("runtime");
+        let loader = Arc::new(ModuleLoader::new(LoaderContext::new(
+            runtime,
+            paths,
+            ModuleTarget::Kernel,
+        )));
+        let orchestrator = Orchestrator::new().with_loader(Arc::clone(&loader));
+        let bus = orchestrator.bus();
+        (home, loader, orchestrator, bus)
+    }
+
+    fn two_module_manifest(essential: bool, phase: &str) -> serde_json::Value {
+        serde_json::json!({
+            "name": "toggle-demo",
+            "version": "0.1.0",
+            "protocol": crate::wasm::PROTOCOL_VERSION,
+            "essential": essential,
+            "modules": [ui_module("ui-a", phase), ui_module("ui-b", "extension")],
+        })
+    }
+
+    #[tokio::test]
+    async fn disabling_one_module_records_it_and_keeps_its_order() {
+        let (home, loader, _orchestrator, bus) = harness();
+        let dirs = seed_bundle(
+            home.path(),
+            "toggle-demo",
+            two_module_manifest(false, "extension"),
+            |state| {
+                state.module_orders.insert("ui-a".to_string(), 5);
+                state.module_orders.insert("ui-b".to_string(), 6);
+            },
+        );
+
+        let report = loader
+            .set_module_enabled(&bus, "toggle-demo", "ui-a", false)
+            .await
+            .expect("disable one module");
+        assert!(report.enabled, "the bundle itself stays on: {report:?}");
+        let saved = BundleState::load(&dirs.state())
+            .expect("state loads")
+            .expect("state exists");
+        assert_eq!(saved.disabled_modules, vec!["ui-a".to_string()]);
+        assert_eq!(saved.module_orders.get("ui-a"), Some(&5));
+        assert!(saved.enabled, "the bundle switch is not the module switch");
+
+        let view = loader
+            .list_views()
+            .expect("views")
+            .into_iter()
+            .find(|view| view.name == "toggle-demo")
+            .expect("view");
+        assert_eq!(view.disabled_modules, vec!["ui-a".to_string()]);
+        let view_a = view
+            .module_views
+            .iter()
+            .find(|module| module.name == "ui-a")
+            .expect("ui-a view");
+        assert!(!view_a.enabled && view_a.has_ui && !view_a.has_wasm);
+        let view_b = view
+            .module_views
+            .iter()
+            .find(|module| module.name == "ui-b")
+            .expect("ui-b view");
+        assert!(view_b.enabled, "the sibling module is untouched");
+
+        // Disabling again is idempotent, not an error and not a duplicate.
+        loader
+            .set_module_enabled(&bus, "toggle-demo", "ui-a", false)
+            .await
+            .expect("disable again");
+        let saved = BundleState::load(&dirs.state())
+            .expect("state loads")
+            .expect("state exists");
+        assert_eq!(saved.disabled_modules, vec!["ui-a".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn an_essential_bundles_core_module_can_be_disabled() {
+        // The kernel exists to manage the daemon and its bundles; modules
+        // are capabilities on top of it. A user switching off one module —
+        // even a core-phase module of the essential bundle — is honoured,
+        // and switches it back on from the same place.
+        let (home, loader, _orchestrator, bus) = harness();
+        let dirs = seed_bundle(
+            home.path(),
+            "toggle-demo",
+            two_module_manifest(true, "core"),
+            |_| {},
+        );
+
+        loader
+            .set_module_enabled(&bus, "toggle-demo", "ui-a", false)
+            .await
+            .expect("essential core modules are not locked");
+        let saved = BundleState::load(&dirs.state())
+            .expect("state loads")
+            .expect("state exists");
+        assert_eq!(saved.disabled_modules, vec!["ui-a".to_string()]);
+
+        loader
+            .set_module_enabled(&bus, "toggle-demo", "ui-a", true)
+            .await
+            .expect("and back on");
+        let saved = BundleState::load(&dirs.state())
+            .expect("state loads")
+            .expect("state exists");
+        assert!(saved.disabled_modules.is_empty());
+    }
+
+    #[tokio::test]
+    async fn enabling_a_module_under_a_closed_bundle_gate_is_refused() {
+        let (home, loader, _orchestrator, bus) = harness();
+        seed_bundle(
+            home.path(),
+            "toggle-demo",
+            two_module_manifest(false, "extension"),
+            |state| {
+                state.enabled = false;
+                state.disabled_modules = vec!["ui-a".to_string()];
+            },
+        );
+        let err = loader
+            .set_module_enabled(&bus, "toggle-demo", "ui-a", true)
+            .await
+            .expect_err("a disabled bundle activates nothing");
+        assert!(err.contains("enable the bundle"), "{err}");
+
+        // Switching a module off under a closed gate still records the
+        // choice, so it holds when the bundle is enabled later.
+        loader
+            .set_module_enabled(&bus, "toggle-demo", "ui-b", false)
+            .await
+            .expect("disabling records under a closed gate");
+        let view = loader
+            .list_views()
+            .expect("views")
+            .into_iter()
+            .find(|view| view.name == "toggle-demo")
+            .expect("view");
+        assert_eq!(
+            view.disabled_modules,
+            vec!["ui-a".to_string(), "ui-b".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn enabling_a_module_with_pending_permissions_is_refused() {
+        let (home, loader, _orchestrator, bus) = harness();
+        let mut manifest = two_module_manifest(false, "extension");
+        manifest["permissions"] = serde_json::json!({ "dangerous": ["host_fs"] });
+        let dirs = seed_bundle(home.path(), "toggle-demo", manifest, |state| {
+            state.disabled_modules = vec!["ui-a".to_string()];
+        });
+
+        let err = loader
+            .set_module_enabled(&bus, "toggle-demo", "ui-a", true)
+            .await
+            .expect_err("pending approval blocks activation, module-level too");
+        assert!(err.contains("nobody approved"), "{err}");
+        let saved = BundleState::load(&dirs.state())
+            .expect("state loads")
+            .expect("state exists");
+        assert_eq!(
+            saved.disabled_modules,
+            vec!["ui-a".to_string()],
+            "a refused enable changes nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn toggling_an_unknown_module_is_refused() {
+        let (home, loader, _orchestrator, bus) = harness();
+        seed_bundle(
+            home.path(),
+            "toggle-demo",
+            two_module_manifest(false, "extension"),
+            |_| {},
+        );
+        let err = loader
+            .set_module_enabled(&bus, "toggle-demo", "nope", false)
+            .await
+            .expect_err("the manifest declares no such module");
+        assert!(err.contains("has no module `nope`"), "{err}");
     }
 }

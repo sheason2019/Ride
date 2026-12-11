@@ -1,0 +1,196 @@
+import { describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import '../i18n';
+import i18n from '../i18n';
+import { ToastProvider } from '@ride/ui';
+import type { BundleView } from '@ride/sdk';
+import { BundlesTab } from '../modules/settings/BundlesTab';
+import type { HostBridge } from '../state/hostBridge';
+
+function makeBridge() {
+  return {
+    bundleSetModuleEnabled: vi
+      .fn()
+      .mockResolvedValue({ name: 'demo', version: '0.1.0', enabled: true, pending: [] }),
+    bundleVersion: vi
+      .fn()
+      .mockResolvedValue({ client: { version: '0.1.0' }, daemon: { version: '0.1.0' } }),
+  } as unknown as HostBridge;
+}
+
+function makeBundle(overrides: Partial<BundleView> = {}): BundleView {
+  return {
+    name: 'demo',
+    version: '0.1.0',
+    enabled: true,
+    declared: [],
+    approved: [],
+    pending: [],
+    modules: ['mod-a', 'mod-b'],
+    disabled_modules: ['mod-b'],
+    module_views: [
+      {
+        name: 'mod-a',
+        target: 'kernel',
+        enabled: true,
+        has_wasm: true,
+        has_ui: false,
+        has_tui: false,
+      },
+      {
+        name: 'mod-b',
+        target: 'client',
+        enabled: false,
+        has_wasm: false,
+        has_ui: true,
+        has_tui: true,
+      },
+    ],
+    essential: false,
+    order: 0,
+    source: null,
+    installed_at: '',
+    last_error: null,
+    ...overrides,
+  };
+}
+
+function renderTab(bundles: BundleView[], bridge: HostBridge = makeBridge()) {
+  const onRefreshBundles = vi.fn().mockResolvedValue(undefined);
+  const result = render(
+    <ToastProvider>
+      <BundlesTab
+        bridge={bridge}
+        bundles={bundles}
+        uiModules={[]}
+        onRefreshBundles={onRefreshBundles}
+      />
+    </ToastProvider>,
+  );
+  return { ...result, onRefreshBundles };
+}
+
+describe('BundlesTab module-level switches', () => {
+  it('draws each module toggle from its own state and calls the bridge per module', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const bridge = makeBridge();
+    renderTab([makeBundle()], bridge);
+
+    const modA = screen.getByRole('switch', { name: 'Toggle mod-a' });
+    const modB = screen.getByRole('switch', { name: 'Toggle mod-b' });
+    expect(modA).toHaveAttribute('aria-checked', 'true');
+    expect(modB).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByText('Kernel')).toBeInTheDocument();
+    expect(screen.getByText('Client')).toBeInTheDocument();
+    expect(screen.getByText('UI')).toBeInTheDocument();
+    expect(screen.getByText('TUI')).toBeInTheDocument();
+    expect(screen.getByText(/Modules run independently/)).toBeInTheDocument();
+
+    await user.click(modB);
+    await waitFor(() => {
+      expect(bridge.bundleSetModuleEnabled).toHaveBeenCalledWith('demo', 'mod-b', true);
+    });
+    await user.click(modA);
+    await waitFor(() => {
+      expect(bridge.bundleSetModuleEnabled).toHaveBeenCalledWith('demo', 'mod-a', false);
+    });
+  });
+
+  it('follows a fresh bundles listing without a page reload', async () => {
+    await i18n.changeLanguage('en');
+    const bridge = makeBridge();
+    const onRefreshBundles = vi.fn().mockResolvedValue(undefined);
+    const view = (bundles: BundleView[]) => (
+      <ToastProvider>
+        <BundlesTab
+          bridge={bridge}
+          bundles={bundles}
+          uiModules={[]}
+          onRefreshBundles={onRefreshBundles}
+        />
+      </ToastProvider>
+    );
+    const { rerender } = render(view([makeBundle()]));
+    expect(screen.getByRole('switch', { name: 'Toggle mod-b' })).toHaveAttribute(
+      'aria-checked',
+      'false',
+    );
+
+    rerender(
+      view([
+        makeBundle({
+          disabled_modules: [],
+          module_views: [
+            {
+              name: 'mod-a',
+              target: 'kernel',
+              enabled: true,
+              has_wasm: true,
+              has_ui: false,
+              has_tui: false,
+            },
+            {
+              name: 'mod-b',
+              target: 'client',
+              enabled: true,
+              has_wasm: false,
+              has_ui: true,
+              has_tui: true,
+            },
+          ],
+        }),
+      ]),
+    );
+    expect(screen.getByRole('switch', { name: 'Toggle mod-b' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+  });
+
+  it('never locks a module switch for an essential bundle', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const bridge = makeBridge();
+    renderTab([makeBundle({ essential: true })], bridge);
+
+    const modA = screen.getByRole('switch', { name: 'Toggle mod-a' });
+    expect(modA).not.toHaveAttribute('aria-disabled', 'true');
+    await user.click(modA);
+    await waitFor(() => {
+      expect(bridge.bundleSetModuleEnabled).toHaveBeenCalledWith('demo', 'mod-a', false);
+    });
+  });
+
+  it('greys every module switch while the bundle awaits approval or is off', async () => {
+    await i18n.changeLanguage('en');
+    const pending = renderTab([
+      makeBundle({ name: 'pending-demo', enabled: false, pending: ['host_fs'] }),
+    ]);
+    const pendingSwitch = screen.getByRole('switch', { name: 'Toggle mod-a' });
+    expect(pendingSwitch).toHaveAttribute('aria-disabled', 'true');
+    expect(pendingSwitch.getAttribute('title')).toBeTruthy();
+    pending.unmount();
+
+    renderTab([makeBundle({ name: 'off-demo', enabled: false, pending: [] })]);
+    expect(screen.getByRole('switch', { name: 'Toggle mod-b' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+  });
+
+  it('falls back to module names when a listing carries no module views', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const bridge = makeBridge();
+    renderTab([makeBundle({ module_views: undefined })], bridge);
+
+    const modB = screen.getByRole('switch', { name: 'Toggle mod-b' });
+    expect(modB).toHaveAttribute('aria-checked', 'false');
+    await user.click(modB);
+    await waitFor(() => {
+      expect(bridge.bundleSetModuleEnabled).toHaveBeenCalledWith('demo', 'mod-b', true);
+    });
+  });
+});

@@ -504,7 +504,8 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
 
     await user.click(screen.getByRole('button', { name: 'Remove' }));
     await waitFor(() => {
-      expect(screen.getByRole('switch')).toHaveAttribute('data-slot', 'switch');
+      const switches = screen.getAllByRole('switch');
+      expect(switches[switches.length - 1]).toHaveAttribute('data-slot', 'switch');
     });
     expect(document.querySelector('input[type="checkbox"]:not([aria-hidden="true"])')).toBeNull();
   });

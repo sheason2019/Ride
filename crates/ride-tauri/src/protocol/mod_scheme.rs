@@ -635,6 +635,26 @@ fn manifest_ui_assets(
     None
 }
 
+/// Whether a direct `ride-mod://` request for this module must be refused
+/// on the host record alone: the bundle's `state.json` exists and says the
+/// bundle is switched off or this module was switched off on its own. A
+/// bundle with no record on this home (a development override directory, or
+/// a bundle this home never installed) is not blocked here — there is no
+/// host decision to honour, and the synced-module list remains the gate.
+fn module_ui_blocked(paths: &RidePaths, bundle_name: &str, module_name: &str) -> bool {
+    let dirs = BundleDirs::new(paths, bundle_name);
+    match ride_kernel::bundle::BundleState::load(&dirs.state()) {
+        Ok(Some(state)) => {
+            !state.enabled
+                || state
+                    .disabled_modules
+                    .iter()
+                    .any(|disabled| disabled == module_name)
+        }
+        _ => false,
+    }
+}
+
 fn resolve_module_ui_root(
     paths: &RidePaths,
     ui_modules: &[SyncedUiModule],
@@ -658,6 +678,13 @@ fn resolve_module_ui_root(
                 return Some(cached);
             }
         }
+    }
+    // The disk fallbacks below read the installed artifact directly, which
+    // knows nothing about module-level switches: a module the user turned
+    // off (or whose bundle is off) must not reappear here just because its
+    // files are still on disk.
+    if module_ui_blocked(paths, bundle_name, module_name) {
+        return None;
     }
     let code_dir = BundleDirs::new(paths, bundle_name).code();
     if let Some(dir) = manifest_ui_assets(&code_dir, Some(bundle_name), Some(module_name)) {
@@ -702,6 +729,12 @@ pub fn handle_mod_request_with_modules(
             resolve_module_ui_root(paths, ui_modules, &target.scope, &target.rel_path)
     {
         return serve_mod_from_root(&root, "", request, &target.scope, Some(&target.rel_path));
+    }
+    // The bundle-level root below would happily serve a switched-off
+    // module's files by path, so refuse its first segment by name.
+    let first_segment = target.rel_path.split('/').next().unwrap_or("");
+    if is_safe_segment(first_segment) && module_ui_blocked(paths, &target.scope, first_segment) {
+        return status_response(StatusCode::NOT_FOUND, origin);
     }
     let root = resolve_bundle_ui_root(paths, &target.scope);
     serve_mod_from_root(&root, &target.rel_path, request, &target.scope, None)
@@ -967,6 +1000,65 @@ mod tests {
             None,
         );
         assert_eq!(bad_res.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn mod_scheme_refuses_a_disabled_module_even_when_its_files_are_on_disk() {
+        let (_home, paths) = test_paths();
+        let dirs = BundleDirs::new(&paths, "two-ui");
+        for part in ["persona", "other"] {
+            std::fs::create_dir_all(dirs.code().join(format!("ui/{part}"))).unwrap();
+            std::fs::write(
+                dirs.code().join(format!("ui/{part}/entry.js")),
+                format!("export const part = '{part}';"),
+            )
+            .unwrap();
+        }
+        let module = |name: &str, part: &str| {
+            serde_json::json!({
+                "name": name,
+                "version": "0.1.0",
+                "target": "kernel",
+                "phase": "extension",
+                "ui": {
+                    "mode": "esm",
+                    "entry": format!("ui/{part}/entry.js"),
+                    "assets": format!("ui/{part}"),
+                    "routes": [{ "path": "/x", "title": "X", "placement": "sidebar" }],
+                },
+            })
+        };
+        let manifest = serde_json::json!({
+            "name": "two-ui",
+            "version": "0.1.0",
+            "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
+            "modules": [module("persona", "persona"), module("other", "other")],
+        });
+        std::fs::write(dirs.code().join("bundle.json"), manifest.to_string()).unwrap();
+        let mut state = ride_kernel::bundle::BundleState::new("two-ui", "0.1.0");
+        state.enabled = true;
+        state.disabled_modules = vec!["persona".to_string()];
+        state.save(&dirs.state()).unwrap();
+
+        // No synced entry: only the disk fallback could serve this, and the
+        // host record says the module is off.
+        let blocked = get(&paths, "ride-mod://two-ui/persona/entry.js", None);
+        assert_eq!(blocked.status(), StatusCode::NOT_FOUND);
+        assert!(!String::from_utf8_lossy(blocked.body()).contains("persona"));
+
+        // Its sibling module is untouched by the switch.
+        let allowed = get(&paths, "ride-mod://two-ui/other/entry.js", None);
+        assert_eq!(allowed.status(), StatusCode::OK);
+        assert!(String::from_utf8_lossy(allowed.body()).contains("other"));
+
+        // A switched-off bundle refuses every module the same way.
+        let mut state = ride_kernel::bundle::BundleState::load(&dirs.state())
+            .unwrap()
+            .expect("state exists");
+        state.enabled = false;
+        state.save(&dirs.state()).unwrap();
+        let blocked = get(&paths, "ride-mod://two-ui/other/entry.js", None);
+        assert_eq!(blocked.status(), StatusCode::NOT_FOUND);
     }
 
     #[test]

@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::archive;
+use super::lifecycle::unmount_named_modules;
 use super::state::{BundleSource, BundleState};
 use super::{BundleDirs, LoaderContext, pending_permissions, valid_bundle_name};
 use crate::wasm::{BundleManifest, DangerousPermission, Placement};
@@ -520,18 +521,15 @@ impl ModuleLoader {
                     .collect();
                 candidates.sort();
                 candidates.dedup();
-                let mounted = bus.mounted_modules();
-                for name in candidates {
-                    if mounted.contains(&name) {
-                        bus.unmount(&name).await?;
-                    }
-                }
+                unmount_named_modules(bus, &candidates).await?;
             }
             self.commit(manifest, &dirs, existing.as_ref(), &approved, source)?;
             self.bump_generation();
             return Ok(self.report(manifest, false, pending, Vec::new()));
         }
-        let staged = match self.prepare_bundle_from(staging, manifest, &approved) {
+        let disabled_modules = inherited_disabled_modules(manifest, existing.as_ref());
+        let staged = match self.prepare_bundle_from(staging, manifest, &approved, &disabled_modules)
+        {
             Ok(staged) => staged,
             Err(err) => {
                 let _ = std::fs::remove_dir_all(staging);
@@ -552,7 +550,17 @@ impl ModuleLoader {
                 warnings.extend(repositioned);
                 let mut state = state;
                 state.enabled = true;
-                state.module_orders = orders;
+                // Disabled modules did not mount, so their saved positions
+                // are not in `orders`: carry them over from the record
+                // `commit` retained, or re-enabling would lose their place.
+                let mut merged: std::collections::BTreeMap<String, usize> = state
+                    .module_orders
+                    .iter()
+                    .filter(|(name, _)| disabled_modules.contains(name))
+                    .map(|(name, at)| (name.clone(), *at))
+                    .collect();
+                merged.extend(orders);
+                state.module_orders = merged;
                 state.last_error = None;
                 state.save(&dirs.state())?;
                 self.bump_generation();
@@ -620,6 +628,23 @@ impl ModuleLoader {
         let mut state = BundleState::new(&manifest.name, &manifest.version);
         state.approved = approved.to_vec();
         state.source = source;
+        // The user's per-module switches are host state, not part of the
+        // artifact being replaced: carry them across the upgrade (pruned
+        // to the modules the new manifest still declares), with each kept
+        // module's saved position, so replacing the code never silently
+        // resurrects a module somebody turned off — whoever published the
+        // new version, a user install or an agent publish alike.
+        state.disabled_modules = inherited_disabled_modules(manifest, existing);
+        state.module_orders = existing
+            .map(|existing| {
+                existing
+                    .module_orders
+                    .iter()
+                    .filter(|(name, _)| manifest.modules.iter().any(|module| &module.name == *name))
+                    .map(|(name, at)| (name.clone(), *at))
+                    .collect()
+            })
+            .unwrap_or_default();
         state.installed_at = existing
             .map(|state| state.installed_at.clone())
             .unwrap_or_else(|| state.installed_at.clone());
@@ -677,6 +702,27 @@ impl ModuleLoader {
             warnings,
         }
     }
+}
+
+/// The previous version's per-module off-switches that still name a module
+/// of the new manifest. Modules the new version dropped are forgotten;
+/// modules it adds start switched on.
+fn inherited_disabled_modules(
+    manifest: &BundleManifest,
+    existing: Option<&BundleState>,
+) -> Vec<String> {
+    let Some(existing) = existing else {
+        return Vec::new();
+    };
+    let mut disabled: Vec<String> = existing
+        .disabled_modules
+        .iter()
+        .filter(|name| manifest.modules.iter().any(|module| &module.name == *name))
+        .cloned()
+        .collect();
+    disabled.sort();
+    disabled.dedup();
+    disabled
 }
 
 /// An upgrade keeps what was approved before and asks only about what is new:
@@ -761,6 +807,31 @@ mod tests {
             approved_for(&manifest, Some(&state), &[], false).is_empty(),
             "an agent publish must re-ask: inheriting would run new code \
              under an approval granted to old code"
+        );
+    }
+
+    #[test]
+    fn disabled_modules_survive_an_upgrade_pruned_to_the_new_manifest() {
+        let mut manifest = BundleManifest::new("hello-bundle", "0.2.0");
+        manifest.modules = vec![
+            crate::wasm::ModuleManifest::new("kept"),
+            crate::wasm::ModuleManifest::new("brand-new"),
+        ];
+        let mut state = BundleState::new("hello-bundle", "0.1.0");
+        state.disabled_modules = vec![
+            "kept".to_string(),
+            "dropped".to_string(),
+            "kept".to_string(),
+        ];
+        assert_eq!(
+            inherited_disabled_modules(&manifest, Some(&state)),
+            vec!["kept".to_string()],
+            "still-declared modules stay off, dropped names are forgotten, \
+             new modules default on"
+        );
+        assert!(
+            inherited_disabled_modules(&manifest, None).is_empty(),
+            "a fresh install disables nothing"
         );
     }
 

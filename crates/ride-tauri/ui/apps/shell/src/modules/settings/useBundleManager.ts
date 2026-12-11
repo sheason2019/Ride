@@ -101,6 +101,7 @@ export function useBundleManager({
   const [specInput, setSpecInput] = useState('');
   const [installError, setInstallError] = useState('');
   const [busyName, setBusyName] = useState<string | null>(null);
+  const [busyModuleKey, setBusyModuleKey] = useState<string | null>(null);
   const [approvalBundle, setApprovalBundle] = useState<BundleView | null>(null);
   const [approveError, setApproveError] = useState('');
   const [pendingRemoteSpec, setPendingRemoteSpec] = useState<string | null>(null);
@@ -275,6 +276,25 @@ export function useBundleManager({
     }
   };
 
+  const handleToggleModule = async (bundle: BundleView, moduleName: string, enabled: boolean) => {
+    if (!bridge.bundleSetModuleEnabled) return;
+    setBusyModuleKey(`${bundle.name}::${moduleName}`);
+    try {
+      await bridge.bundleSetModuleEnabled(bundle.name, moduleName, enabled);
+      showToast(
+        enabled
+          ? t('bundleModuleEnabledNotice', { name: moduleName })
+          : t('bundleModuleDisabledNotice', { name: moduleName }),
+        'info',
+      );
+      await onRefreshBundles();
+    } catch (err) {
+      showToast(errorMessage(err), 'error');
+    } finally {
+      setBusyModuleKey(null);
+    }
+  };
+
   const handleApprove = async () => {
     if (!approvalBundle || busyName) return;
     setApproveError('');
@@ -379,6 +399,8 @@ export function useBundleManager({
     handleInstallUrl,
     handlePickArchive,
     handleToggle,
+    handleToggleModule,
+    busyModuleKey,
     handleApprove,
     handleUpgrade,
     handleRollback,

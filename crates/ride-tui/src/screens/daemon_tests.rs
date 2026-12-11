@@ -91,6 +91,8 @@ fn sample_bundles() -> Vec<BundleView> {
             approved: vec![],
             pending: vec![DangerousPermission::HostFs, DangerousPermission::HostNet],
             modules: vec!["tool-runner".into(), "tool-viewer-tui".into()],
+            disabled_modules: vec![],
+            module_views: vec![],
             essential: false,
             order: 0,
             source: BundleSource::Oci {
@@ -110,6 +112,8 @@ fn sample_bundles() -> Vec<BundleView> {
             approved: vec![],
             pending: vec![],
             modules: vec!["chat".into(), "workspace".into()],
+            disabled_modules: vec![],
+            module_views: vec![],
             essential: true,
             order: 1,
             source: BundleSource::Binary,

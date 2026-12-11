@@ -84,6 +84,16 @@ export type BundleSyncState =
       message: string;
     };
 
+export interface BundleModuleView {
+  name: string;
+  target: 'kernel' | 'client';
+  /** The module's own toggle, independent of the bundle-level switch. */
+  enabled: boolean;
+  has_wasm: boolean;
+  has_ui: boolean;
+  has_tui: boolean;
+}
+
 export interface BundleView {
   name: string;
   version: string;
@@ -92,6 +102,9 @@ export interface BundleView {
   approved: string[];
   pending: string[];
   modules: string[];
+  /** Modules the user switched off one by one. */
+  disabled_modules?: string[];
+  module_views?: BundleModuleView[];
   essential: boolean;
   order: number;
   source: unknown;

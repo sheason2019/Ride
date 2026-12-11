@@ -497,3 +497,240 @@ async fn agent_publish_reaches_online_client_and_waits_for_user_approval() {
     let _ = std::fs::remove_dir_all(&daemon_home);
     let _ = std::fs::remove_dir_all(&client_home);
 }
+
+fn write_two_module_bundle(dir: &Path, bundle: &str) {
+    let module = |name: &str, part: &str, body: &str| {
+        std::fs::create_dir_all(dir.join(format!("ui/{part}"))).unwrap();
+        std::fs::write(dir.join(format!("ui/{part}/entry.js")), body).unwrap();
+        serde_json::json!({
+            "name": name,
+            "version": "0.1.0",
+            "target": "kernel",
+            "phase": "extension",
+            "ui": {
+                "mode": "esm",
+                "entry": format!("ui/{part}/entry.js"),
+                "assets": format!("ui/{part}"),
+                "routes": [{ "path": "/hello", "title": "Hello", "placement": "sidebar" }],
+            },
+        })
+    };
+    let manifest = serde_json::json!({
+        "name": bundle,
+        "version": "0.1.0",
+        "permissions": { "dangerous": [] },
+        "modules": [
+            module("mod-a", "a", "export function mount() { return 'a'; }"),
+            module("mod-b", "b", "export function mount() { return 'b'; }"),
+        ],
+    });
+    std::fs::write(dir.join("bundle.json"), manifest.to_string()).unwrap();
+}
+
+async fn start_daemon_and_client(
+    stamp: &str,
+) -> (
+    std::path::PathBuf,
+    std::path::PathBuf,
+    ride_kernel::host::HostedWasmServer,
+    Client,
+    String,
+) {
+    let daemon_home = std::env::temp_dir().join(format!("ride-daemon-{stamp}"));
+    let client_home = std::env::temp_dir().join(format!("ride-client-{stamp}"));
+    let _ = std::fs::remove_dir_all(&daemon_home);
+    let _ = std::fs::remove_dir_all(&client_home);
+    std::fs::create_dir_all(&daemon_home).expect("daemon home");
+    std::fs::create_dir_all(&client_home).expect("client home");
+    let daemon_paths = RidePaths::new(&daemon_home);
+    let client_paths = RidePaths::new(&client_home);
+    let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
+    let hosted = ride_kernel::host::serve_wasm_daemon(
+        None,
+        Some(&cfg),
+        std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+    )
+    .await
+    .expect("daemon starts");
+    std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
+    let url = format!("http://127.0.0.1:{}", hosted.port);
+    let client = Client::with_syncing_files(client_paths, url.clone());
+    (daemon_home, client_home, hosted, client, url)
+}
+
+async fn wait_for_module_presence(
+    updates: &mut tokio::sync::broadcast::Receiver<BundleModulesUpdated>,
+    bundle: &str,
+    module: &str,
+    present: bool,
+) -> BundleModulesUpdated {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let notice = updates.recv().await.expect("modules_updated stays open");
+            let has_module = notice
+                .ui_modules
+                .iter()
+                .any(|m| m.bundle == bundle && m.module == module);
+            let bundle_present = notice.ui_modules.iter().any(|m| m.bundle == bundle);
+            if notice.reason == SyncReason::HotReload && bundle_present && has_module == present {
+                return notice;
+            }
+        }
+    })
+    .await
+    .expect("online client receives a passive HotReload")
+}
+
+/// One module of a two-module bundle hot-syncs away and back: disabling it
+/// removes only it from the online client, re-enabling returns it from the
+/// same CAS cache entry, and neither direction restarts anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() {
+    if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
+        return;
+    }
+    let stamp = format!(
+        "{}-{}",
+        std::process::id(),
+        ride_kernel::bundle::sha256_hex(b"module-toggle-hotload")
+    );
+    let plain_dir = std::env::temp_dir().join(format!("ride-toggle-bundle-{stamp}"));
+    let _ = std::fs::remove_dir_all(&plain_dir);
+    let (daemon_home, client_home, hosted, client, url) = start_daemon_and_client(&stamp).await;
+    let client_paths = RidePaths::new(&client_home);
+    client.sync_bundles().await.expect("initial sync");
+    let mut updates = client.modules_updated();
+    let mut bundles_watch = client.bundles_stream();
+    let installer =
+        ride_kernel::http_client::for_home(Some(url), &client_paths).expect("installer builds");
+
+    write_two_module_bundle(&plain_dir, "toggle-bundle");
+    let report = installer
+        .bundles_install(
+            pack_bundle_dir_to_oci_tar(&plain_dir).expect("pack two-module bundle"),
+            &[],
+        )
+        .await
+        .expect("install two-module bundle");
+    assert!(report.enabled, "{report:?}");
+
+    let notice = wait_for_module_presence(&mut updates, "toggle-bundle", "mod-a", true).await;
+    let mod_a = notice
+        .ui_modules
+        .iter()
+        .find(|m| m.bundle == "toggle-bundle" && m.module == "mod-a")
+        .expect("mod-a synced");
+    let sha_before = mod_a.ui_sha256.clone().expect("mod-a has a ui sha");
+    let cache_before = mod_a.cache_dir.clone().expect("mod-a unpacked");
+    assert!(
+        notice
+            .ui_modules
+            .iter()
+            .any(|m| m.bundle == "toggle-bundle" && m.module == "mod-b"),
+        "both modules arrive in the same sync"
+    );
+
+    // Disable one module through the ordinary peer door a shell uses.
+    let report = installer
+        .bundles_set_module_enabled("toggle-bundle", "mod-a", false)
+        .await
+        .expect("disable mod-a");
+    assert!(report.enabled, "the bundle itself stays on: {report:?}");
+    let notice = wait_for_module_presence(&mut updates, "toggle-bundle", "mod-a", false).await;
+    assert!(
+        notice
+            .ui_modules
+            .iter()
+            .any(|m| m.bundle == "toggle-bundle" && m.module == "mod-b"),
+        "the sibling module survives the hot sync"
+    );
+    assert!(
+        client
+            .current_ui_modules()
+            .iter()
+            .all(|m| !(m.bundle == "toggle-bundle" && m.module == "mod-a")),
+        "mod-a is gone from the client inventory"
+    );
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            {
+                let current = bundles_watch.borrow();
+                if let Some(list) = &*current
+                    && let Some(view) = list.iter().find(|view| view.name == "toggle-bundle")
+                    && view.disabled_modules.iter().any(|d| d == "mod-a")
+                {
+                    let view_a = view
+                        .module_views
+                        .iter()
+                        .find(|m| m.name == "mod-a")
+                        .expect("mod-a view");
+                    assert!(!view_a.enabled, "{view_a:?}");
+                    return;
+                }
+            }
+            bundles_watch
+                .changed()
+                .await
+                .expect("bundles watch stays open");
+        }
+    })
+    .await
+    .expect("bundles stream announces the disabled module");
+
+    // The bundle-level gate still rules activation: with the bundle off,
+    // enabling the module alone is refused, and the module switch survives
+    // a whole-bundle off/on cycle.
+    installer
+        .bundles_set_enabled("toggle-bundle", false, &[])
+        .await
+        .expect("disable the bundle");
+    let err = installer
+        .bundles_set_module_enabled("toggle-bundle", "mod-a", true)
+        .await
+        .expect_err("a disabled bundle activates nothing, module-level included");
+    assert!(err.to_string().contains("enable the bundle"), "{err}");
+    installer
+        .bundles_set_enabled("toggle-bundle", true, &[])
+        .await
+        .expect("re-enable the bundle");
+    client
+        .sync_bundles()
+        .await
+        .expect("sync after bundle cycle");
+    assert!(
+        client
+            .current_ui_modules()
+            .iter()
+            .all(|m| !(m.bundle == "toggle-bundle" && m.module == "mod-a")),
+        "mod-a stays off across the bundle cycle"
+    );
+
+    // Switching the module back on returns it passively, from the same
+    // content-addressed cache entry it had before — no restart, no refetch.
+    installer
+        .bundles_set_module_enabled("toggle-bundle", "mod-a", true)
+        .await
+        .expect("re-enable mod-a");
+    let notice = wait_for_module_presence(&mut updates, "toggle-bundle", "mod-a", true).await;
+    let restored = notice
+        .ui_modules
+        .iter()
+        .find(|m| m.bundle == "toggle-bundle" && m.module == "mod-a")
+        .expect("mod-a is back");
+    assert_eq!(
+        restored.ui_sha256.as_deref(),
+        Some(sha_before.as_str()),
+        "the restored module is the same CAS entry"
+    );
+    assert_eq!(
+        restored.cache_dir.as_deref(),
+        Some(cache_before.as_path()),
+        "and therefore the same unpacked cache"
+    );
+
+    drop(client);
+    drop(hosted);
+    let _ = std::fs::remove_dir_all(&daemon_home);
+    let _ = std::fs::remove_dir_all(&client_home);
+    let _ = std::fs::remove_dir_all(&plain_dir);
+}

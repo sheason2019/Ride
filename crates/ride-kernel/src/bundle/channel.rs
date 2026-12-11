@@ -184,6 +184,15 @@ pub enum BundleOp {
     Disable {
         name: String,
     },
+    /// Switch one module of a bundle on or off. Deliberately carries no
+    /// `approve` field: a module toggle can never grant a dangerous
+    /// permission, and enabling a module under a pending or disabled
+    /// bundle is refused by the loader.
+    SetModuleEnabled {
+        name: String,
+        module: String,
+        enabled: bool,
+    },
     Remove {
         name: String,
         #[serde(default)]
@@ -211,6 +220,7 @@ impl BundleOp {
             | Self::Rollback { name }
             | Self::Enable { name, .. }
             | Self::Disable { name }
+            | Self::SetModuleEnabled { name, .. }
             | Self::Remove { name, .. } => Some(name.clone()),
             _ => None,
         }
@@ -403,6 +413,16 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
         }
         BundleOp::Disable { name } => {
             let report = loader.set_enabled(bus, &name, false, &[]).await?;
+            Ok(json!(report))
+        }
+        BundleOp::SetModuleEnabled {
+            name,
+            module,
+            enabled,
+        } => {
+            let report = loader
+                .set_module_enabled(bus, &name, &module, enabled)
+                .await?;
             Ok(json!(report))
         }
         BundleOp::Remove { name, purge } => {
@@ -792,6 +812,22 @@ impl BundleChannel {
         report_of(self.rpc(op).await?)
     }
 
+    pub async fn set_module_enabled(
+        &self,
+        name: &str,
+        module: &str,
+        enabled: bool,
+    ) -> Result<BundleReport, KernelError> {
+        report_of(
+            self.rpc(BundleOp::SetModuleEnabled {
+                name: name.to_string(),
+                module: module.to_string(),
+                enabled,
+            })
+            .await?,
+        )
+    }
+
     pub async fn remove(&self, name: &str, purge: bool) -> Result<Value, KernelError> {
         self.rpc(BundleOp::Remove {
             name: name.to_string(),
@@ -952,6 +988,14 @@ mod tests {
             BundleOp::Remove {
                 name: "x".into(),
                 purge: false
+            }
+            .mutates()
+        );
+        assert!(
+            BundleOp::SetModuleEnabled {
+                name: "x".into(),
+                module: "y".into(),
+                enabled: false,
             }
             .mutates()
         );
@@ -1257,6 +1301,63 @@ mod tests {
         assert!(
             !bus.mounted_modules().contains(&"foo-mod".to_string()),
             "the old, approved version must not keep running"
+        );
+    }
+
+    #[tokio::test]
+    async fn republishing_a_bundle_keeps_the_users_disabled_modules() {
+        let (home, loader, _orchestrator, bus) = publish_harness();
+        let dirs = seed_enabled_bundle(home.path(), "foo", "foo-mod");
+        let mut saved = crate::bundle::BundleState::load(&dirs.state())
+            .expect("state loads")
+            .expect("state present");
+        saved.disabled_modules = vec!["foo-mod".to_string()];
+        saved.save(&dirs.state()).expect("state saves");
+
+        // An agent re-publishes the same bundle, zero-danger so it goes
+        // live at once. Republication replaces code and approvals — never
+        // the user's own module switches.
+        let again = publish_manifest("foo", "foo-mod", &[], false);
+        let report = bus
+            .publish_bundle_as(
+                "ride-std",
+                &BundlePublishRequest::files(
+                    again.to_string(),
+                    files_request("export const v = 2;"),
+                ),
+            )
+            .await
+            .expect("republish installs");
+        assert!(report.enabled, "{report:?}");
+        let saved = crate::bundle::BundleState::load(&dirs.state())
+            .expect("state loads")
+            .expect("state present");
+        assert_eq!(
+            saved.disabled_modules,
+            vec!["foo-mod".to_string()],
+            "a republish must not resurrect a module the user turned off"
+        );
+        let view = loader
+            .list_views()
+            .expect("views")
+            .into_iter()
+            .find(|view| view.name == "foo")
+            .expect("foo view");
+        assert_eq!(view.disabled_modules, vec!["foo-mod".to_string()]);
+        assert!(
+            view.module_views
+                .iter()
+                .all(|module| module.name != "foo-mod" || !module.enabled),
+            "the listing shows foo-mod switched off: {view:?}"
+        );
+        assert!(
+            loader
+                .client_manifest()
+                .expect("client manifest")
+                .modules
+                .iter()
+                .all(|entry| entry.manifest.name != "foo-mod"),
+            "the disabled module is not handed to clients"
         );
     }
 

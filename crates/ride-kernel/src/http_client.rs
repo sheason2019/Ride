@@ -241,6 +241,21 @@ impl KernelHttpClient {
         self.rpc_typed(op).await
     }
 
+    pub async fn bundles_set_module_enabled(
+        &self,
+        name: &str,
+        module: &str,
+        enabled: bool,
+    ) -> Result<BundleReport, KernelError> {
+        valid_bundle_name(name).map_err(KernelError::invalid)?;
+        self.rpc_typed(BundleOp::SetModuleEnabled {
+            name: name.to_string(),
+            module: module.to_string(),
+            enabled,
+        })
+        .await
+    }
+
     pub async fn bundles_remove(&self, name: &str, purge: bool) -> Result<Value, KernelError> {
         valid_bundle_name(name).map_err(KernelError::invalid)?;
         self.rpc(BundleOp::Remove {

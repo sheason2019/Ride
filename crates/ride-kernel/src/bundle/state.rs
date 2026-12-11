@@ -71,6 +71,15 @@ pub struct BundleState {
     /// order cannot preserve their relative onion position.
     #[serde(default)]
     pub module_orders: std::collections::BTreeMap<String, usize>,
+    /// Modules of this bundle the user switched off one by one. Orthogonal
+    /// to the bundle-level `enabled`: a module is active only when the
+    /// bundle is effectively enabled (approved, no pending) *and* its name
+    /// is not listed here. Empty — the default, and what every pre-existing
+    /// `state.json` reads as — means every module follows the bundle switch.
+    /// No module is exempt from this list on the host's say-so: the user may
+    /// disable any single module of any bundle, essential ones included.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_modules: Vec<String>,
     #[serde(default)]
     pub source: BundleSource,
     #[serde(default)]
@@ -90,6 +99,7 @@ impl BundleState {
             enabled: false,
             approved: Vec::new(),
             module_orders: std::collections::BTreeMap::new(),
+            disabled_modules: Vec::new(),
             source: BundleSource::default(),
             installed_at: timestamp(),
             last_error: None,
@@ -189,6 +199,41 @@ mod tests {
         assert_eq!(read.module_orders.get("second"), Some(&7));
         // The reported bundle order is the outermost of its modules.
         assert_eq!(read.module_orders.values().copied().min(), Some(3));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disabled_modules_default_to_empty_for_a_legacy_state_file() {
+        let dir = scratch("disabled-legacy");
+        let path = dir.join("state.json");
+        // A state file written before module-level toggles existed.
+        std::fs::write(
+            &path,
+            r#"{"format":1,"name":"hello-bundle","version":"0.2.0","enabled":true}"#,
+        )
+        .expect("write legacy state");
+        let read = BundleState::load(&path)
+            .expect("legacy state loads")
+            .expect("state exists");
+        assert!(read.disabled_modules.is_empty());
+        // An empty list is not written back out: the file stays in the old shape.
+        read.save(&path).expect("state saves");
+        let raw = std::fs::read_to_string(&path).expect("state reads");
+        assert!(!raw.contains("disabled_modules"), "{raw}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disabled_modules_round_trip_through_state() {
+        let dir = scratch("disabled-round-trip");
+        let path = dir.join("state.json");
+        let mut state = BundleState::new("hello-bundle", "0.2.0");
+        state.disabled_modules = vec!["persona".to_string()];
+        state.save(&path).expect("state saves");
+        let read = BundleState::load(&path)
+            .expect("state loads")
+            .expect("state exists");
+        assert_eq!(read, state);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -408,6 +408,113 @@ async fn re_enabling_puts_it_back_at_the_position_it_had() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn disabling_one_kernel_module_unmounts_only_it_until_switched_back() {
+    let harness = Harness::new();
+    harness
+        .install(&bundle_tar("0.1.0", &[]), &[])
+        .await
+        .expect("install succeeds");
+    let before = harness
+        .state("hello-bundle")
+        .module_orders
+        .get("hello-bundle")
+        .copied()
+        .expect("the module's onion position");
+
+    let report = harness
+        .loader
+        .set_module_enabled(&harness.bus, "hello-bundle", "hello-bundle", false)
+        .await
+        .expect("disable the one module");
+    assert!(report.enabled, "the bundle itself stays on: {report:?}");
+    harness.settled("hello-bundle").await;
+    let err = hello(&harness.bus).await.expect_err("nothing listens now");
+    assert!(err.contains("no listener declares channel"), "{err}");
+    let state = harness.state("hello-bundle");
+    assert!(state.enabled, "the bundle switch is not the module switch");
+    assert_eq!(state.disabled_modules, vec!["hello-bundle".to_string()]);
+    assert_eq!(
+        state.module_orders.get("hello-bundle").copied(),
+        Some(before),
+        "the position is remembered while the module is off"
+    );
+
+    // A restart reads the same record and leaves the module off.
+    let (orchestrator, loader) = reboot(harness.home.path());
+    loader
+        .mount_installed(&orchestrator, &[])
+        .expect("restart mount");
+    assert_eq!(
+        orchestrator.bus().mounted_order("hello-bundle"),
+        None,
+        "a disabled module stays disabled across a restart"
+    );
+
+    // Switching it back on mounts it in place, with no restart anywhere.
+    harness
+        .loader
+        .set_module_enabled(&harness.bus, "hello-bundle", "hello-bundle", true)
+        .await
+        .expect("re-enable the module");
+    assert_eq!(
+        harness.bus.mounted_order("hello-bundle"),
+        Some(before),
+        "re-enable restores the old position"
+    );
+    hello(&harness.bus).await.expect("the module answers again");
+    assert!(harness.state("hello-bundle").disabled_modules.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgrade_keeps_a_disabled_module_disabled() {
+    let harness = Harness::new();
+    harness
+        .install(&bundle_tar("0.1.0", &[]), &[])
+        .await
+        .expect("install succeeds");
+    let before = harness
+        .state("hello-bundle")
+        .module_orders
+        .get("hello-bundle")
+        .copied()
+        .expect("the module's onion position");
+    harness
+        .loader
+        .set_module_enabled(&harness.bus, "hello-bundle", "hello-bundle", false)
+        .await
+        .expect("disable the module");
+    harness.settled("hello-bundle").await;
+
+    harness
+        .install(&bundle_tar("0.2.0", &[]), &[])
+        .await
+        .expect("upgrade succeeds");
+    let state = harness.state("hello-bundle");
+    assert_eq!(state.version, "0.2.0");
+    assert_eq!(
+        state.disabled_modules,
+        vec!["hello-bundle".to_string()],
+        "the upgrade must not resurrect a module the user turned off"
+    );
+    assert_eq!(
+        state.module_orders.get("hello-bundle").copied(),
+        Some(before),
+        "its position survives the upgrade while it is off"
+    );
+    assert_eq!(harness.bus.mounted_order("hello-bundle"), None);
+
+    harness
+        .loader
+        .set_module_enabled(&harness.bus, "hello-bundle", "hello-bundle", true)
+        .await
+        .expect("re-enable after the upgrade");
+    assert_eq!(harness.bus.mounted_order("hello-bundle"), Some(before));
+    hello(&harness.bus)
+        .await
+        .expect("the upgraded module answers");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn installing_the_same_name_again_upgrades_it() {
     let harness = Harness::new();
     harness

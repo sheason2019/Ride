@@ -13,8 +13,8 @@ use super::archive;
 use super::cas::{BlobCas, OciAssetIndex};
 use super::install::ModuleLoader;
 use super::{
-    BundleDirs, ClientBundleManifest, ClientBundleModuleEntry, is_valid_sha256_hex,
-    pending_permissions, sha256_hex,
+    BundleDirs, ClientBundleManifest, ClientBundleModuleEntry, bundle_effectively_enabled,
+    is_valid_sha256_hex, sha256_hex,
 };
 use crate::wasm::{BundleManifest, DangerousPermission, ModuleManifest, ModuleTarget};
 
@@ -31,6 +31,10 @@ struct ClientBundleSource {
     manifest: BundleManifest,
     code_dir: PathBuf,
     approved: Vec<DangerousPermission>,
+    /// Modules the user switched off one by one: never distributed, so
+    /// clients unload them exactly as if the bundle had dropped them.
+    /// Development overrides carry none — they have no host record.
+    disabled_modules: Vec<String>,
     is_override: bool,
 }
 
@@ -63,6 +67,7 @@ impl ModuleLoader {
                 manifest,
                 code_dir: dir,
                 approved,
+                disabled_modules: Vec::new(),
                 is_override: true,
             });
         }
@@ -75,13 +80,14 @@ impl ModuleLoader {
                 continue;
             }
             let manifest = self.installed_manifest(&dirs)?;
-            if !pending_permissions(&manifest.permissions, &state.approved).is_empty() {
+            if !bundle_effectively_enabled(&manifest, &state) {
                 continue;
             }
             out.push(ClientBundleSource {
                 manifest,
                 code_dir: dirs.code(),
                 approved: state.approved,
+                disabled_modules: state.disabled_modules.clone(),
                 is_override: false,
             });
         }
@@ -113,11 +119,10 @@ impl ModuleLoader {
             let oci_index = (!src.is_override)
                 .then(|| OciAssetIndex::load(&src.code_dir))
                 .flatten();
-            for module in
-                src.manifest.modules.iter().filter(|m| {
-                    m.target == ModuleTarget::Client || m.ui.is_some() || m.tui.is_some()
-                })
-            {
+            for module in src.manifest.modules.iter().filter(|m| {
+                !src.disabled_modules.contains(&m.name)
+                    && (m.target == ModuleTarget::Client || m.ui.is_some() || m.tui.is_some())
+            }) {
                 if let Some(entry) =
                     build_client_module_entry(&src, module, oci_index.as_ref(), &mut state)?
                 {
@@ -607,5 +612,74 @@ mod tests {
             .expect("client_blob succeeds")
             .expect("ui blob present");
         assert_eq!(served, tar_gz_bytes);
+    }
+
+    #[test]
+    fn client_manifest_skips_a_module_the_user_disabled() {
+        let home = tempfile::tempdir().expect("temp home");
+        let paths = RidePaths::new(home.path());
+        let dirs = BundleDirs::new(&paths, "two-ui");
+        for part in ["a", "b"] {
+            std::fs::create_dir_all(dirs.code().join(format!("ui/{part}"))).expect("ui dir");
+            std::fs::write(
+                dirs.code().join(format!("ui/{part}/entry.js")),
+                b"export default 1;",
+            )
+            .expect("entry");
+        }
+        let module = |name: &str, part: &str| {
+            serde_json::json!({
+                "name": name,
+                "version": "0.1.0",
+                "target": "kernel",
+                "phase": "extension",
+                "ui": {
+                    "mode": "esm",
+                    "entry": format!("ui/{part}/entry.js"),
+                    "assets": format!("ui/{part}"),
+                    "routes": [{ "path": "/demo", "title": "Demo", "placement": "sidebar" }],
+                },
+            })
+        };
+        let manifest = serde_json::json!({
+            "name": "two-ui",
+            "version": "0.1.0",
+            "protocol": "0.1.0",
+            "modules": [module("ui-a", "a"), module("ui-b", "b")],
+        });
+        let loader = loader_for_test_bundle(paths.clone(), &dirs, "two-ui", manifest);
+
+        let client_manifest = loader.client_manifest().expect("client manifest");
+        let names: Vec<&str> = client_manifest
+            .modules
+            .iter()
+            .map(|entry| entry.manifest.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["ui-a", "ui-b"],
+            "both modules start distributed"
+        );
+
+        let mut state = BundleState::load(&dirs.state())
+            .expect("state loads")
+            .expect("state exists");
+        state.disabled_modules = vec!["ui-a".to_string()];
+        state.save(&dirs.state()).expect("state saves");
+        // What set_module_enabled does after writing the record: the cached
+        // manifest is dropped and rebuilt without the disabled module.
+        loader.bump_generation();
+
+        let client_manifest = loader.client_manifest().expect("client manifest");
+        let names: Vec<&str> = client_manifest
+            .modules
+            .iter()
+            .map(|entry| entry.manifest.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["ui-b"],
+            "the disabled module is not distributed; its sibling is untouched"
+        );
     }
 }
