@@ -94,6 +94,17 @@ fn tar_bytes(entries: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
 /// `bundles_install`. A module with only `ui` and no `wasm` packs as a pure
 /// UI bundle with no wasm layers.
 pub fn pack_bundle_dir_to_oci_tar(dir: &Path) -> Result<Vec<u8>, String> {
+    Ok(pack_bundle_dir(dir)?.0)
+}
+
+/// [`pack_bundle_dir_to_oci_tar`] plus the OCI manifest digest
+/// (`sha256:<hex>`), so a caller can pin or print the exact artifact it just
+/// packed — the value `oras cp` / `oras tag` address as `@sha256:<hex>`.
+pub fn pack_bundle_dir_to_oci_tar_with_digest(dir: &Path) -> Result<(Vec<u8>, String), String> {
+    pack_bundle_dir(dir)
+}
+
+fn pack_bundle_dir(dir: &Path) -> Result<(Vec<u8>, String), String> {
     let canon_root = dir
         .canonicalize()
         .map_err(|err| format!("{}: {err}", dir.display()))?;
@@ -205,7 +216,7 @@ fn layout_entries(
     manifest: &BundleManifest,
     config_bytes: Vec<u8>,
     mut layers: Vec<PackLayer>,
-) -> Result<Vec<u8>, String> {
+) -> Result<(Vec<u8>, String), String> {
     if layers.len() > MAX_OCI_LAYERS {
         return Err(format!(
             "bundle packs to {} layers, exceeding {MAX_OCI_LAYERS} limit",
@@ -271,6 +282,11 @@ fn layout_entries(
             "mediaType": OCI_MANIFEST_MEDIA_TYPE,
             "digest": format!("sha256:{manifest_sha}"),
             "size": manifest_bytes.len(),
+            "annotations": {
+                "org.opencontainers.image.ref.name": manifest.version,
+                "dev.ride.bundle.name": manifest.name,
+                "dev.ride.protocol": manifest.protocol,
+            },
         }],
     });
 
@@ -289,7 +305,7 @@ fn layout_entries(
     for (layer, digest) in layers.iter().zip(&digests) {
         entries.insert(format!("blobs/sha256/{digest}"), layer.bytes.clone());
     }
-    tar_bytes(&entries)
+    Ok((tar_bytes(&entries)?, format!("sha256:{manifest_sha}")))
 }
 
 #[cfg(test)]
@@ -297,6 +313,20 @@ mod tests {
     use super::*;
     use crate::bundle::layout::load_oci_tar_bytes;
     use crate::wasm::PROTOCOL_VERSION;
+
+    fn tar_entry(bytes: &[u8], wanted: &str) -> Vec<u8> {
+        use std::io::Read;
+        let mut archive = tar::Archive::new(bytes);
+        for entry in archive.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            if entry.path().unwrap().to_string_lossy() == wanted {
+                let mut out = Vec::new();
+                entry.read_to_end(&mut out).unwrap();
+                return out;
+            }
+        }
+        panic!("tar entry `{wanted}` missing");
+    }
 
     fn write_bundle(dir: &Path, manifest: serde_json::Value, files: &[(&str, &[u8])]) {
         std::fs::create_dir_all(dir).unwrap();
@@ -340,6 +370,24 @@ mod tests {
         let tar = pack_bundle_dir_to_oci_tar(&dir).expect("packs");
         // Packing the same directory again is byte-identical.
         assert_eq!(pack_bundle_dir_to_oci_tar(&dir).expect("packs again"), tar);
+
+        // The index descriptor carries the ref.name annotation oras needs to
+        // address this layout by version, plus the bundle identity the
+        // registry-side contract checks.
+        let (tar_with_digest, manifest_digest) =
+            pack_bundle_dir_to_oci_tar_with_digest(&dir).expect("packs with digest");
+        assert_eq!(tar_with_digest, tar);
+        let index: serde_json::Value =
+            serde_json::from_slice(&tar_entry(&tar, "index.json")).expect("index parses");
+        let descriptor = &index["manifests"][0];
+        assert_eq!(descriptor["digest"], json!(manifest_digest));
+        let annotations = &descriptor["annotations"];
+        assert_eq!(
+            annotations["org.opencontainers.image.ref.name"],
+            json!("0.1.0")
+        );
+        assert_eq!(annotations["dev.ride.bundle.name"], json!("hello-bundle"));
+        assert_eq!(annotations["dev.ride.protocol"], json!(PROTOCOL_VERSION));
 
         let verified = load_oci_tar_bytes(&tar).expect("installed-side verification");
         assert_eq!(verified.bundle_manifest.name, "hello-bundle");

@@ -1,0 +1,122 @@
+package ride:kernel@0.1.0;
+
+/// Host identity and working environment (gated by `host_env`).
+interface sys {
+    record sys-env {
+        cwd: string,
+        os: string,
+        arch: string,
+        machine-code: string,
+        connect-id: string,
+    }
+
+    env: func() -> sys-env;
+    host-fs-path: func(path: string) -> string;
+    unmap-host-path: func(path: string) -> string;
+}
+
+/// Host child-process execution (`host_exec` permission required; WASI 0.3 has
+/// no process-spawning standard). One-shot commands and long-lived companions
+/// share `spawn`.
+///
+/// `stdin` carries complete lines without trailing newlines; the host appends
+/// `\n` and closes the pipe when the stream ends. The command is run directly
+/// as argv — a caller that wants a shell invokes one explicitly. Output arrives
+/// as UTF-8 text chunks — framing them into lines and bounding the volume are
+/// the caller's policy. The caller owns the process's lifetime: dropping the
+/// event stream kills the process group.
+interface process {
+    variant spawn-error {
+        forbidden(string),
+        failed(string),
+    }
+
+    record spawn-request {
+        command: string,
+        args: list<string>,
+        env: list<tuple<string, string>>,
+        cwd: option<string>,
+    }
+
+    variant process-event {
+        stdout(string),
+        stderr(string),
+        exit(s32),
+    }
+
+    spawn: async func(req: spawn-request, stdin: option<stream<string>>) -> result<stream<process-event>, spawn-error>;
+}
+
+/// Host-implemented onion over a named channel. `emit` starts a chain; every
+/// listener registered for the channel sees the same `context`, so values one
+/// listener writes are readable by the ones after it and by the emitter after
+/// the chain returns. Listeners are declared in `bundle.json`, never at runtime.
+interface ride-network-host {
+    resource context {
+        constructor();
+        next: async func() -> result<_, string>;
+        get-value: func(key: string) -> option<list<u8>>;
+        set-value: func(key: string, value: list<u8>);
+    }
+
+    emit: async func(channel: string, ctx: borrow<context>) -> result<_, string>;
+}
+
+/// Guest-implemented listener. A module declares the channels it serves in
+/// `bundle.json` `listens`; one exported `handle` serves all of them.
+interface ride-network-guest {
+    use ride-network-host.{context};
+
+    handle: async func(channel: string, ctx: borrow<context>) -> result<_, string>;
+}
+
+/// Guest-implemented lifecycle hooks, both optional: a module that exports
+/// neither mounts, swaps, and unmounts exactly as before. `init` doubles as
+/// the health probe of a swap — a failure keeps the old instance serving.
+interface ride-module-guest {
+    init: async func() -> result<_, string>;
+    teardown: async func() -> result<_, string>;
+}
+
+/// Sandboxed host-backed SQLite connections scoped strictly to the calling
+/// module's `/bundle` data directory. Requires no dangerous permissions.
+interface sqlite {
+    variant sql-value {
+        null,
+        integer(s64),
+        real(f64),
+        text(string),
+        blob(list<u8>),
+    }
+
+    record sql-row {
+        values: list<sql-value>,
+    }
+
+    record sql-result {
+        rows: list<sql-row>,
+        rows-affected: u64,
+    }
+
+    record sql-stmt {
+        sql: string,
+        params: list<sql-value>,
+    }
+
+    resource connection {
+        open: static func(path: string) -> result<connection, string>;
+        execute: func(sql: string, params: list<sql-value>) -> result<sql-result, string>;
+        execute-batch: func(sql: string) -> result<_, string>;
+        transaction: func(stmts: list<sql-stmt>) -> result<list<sql-result>, string>;
+        backup-to: func(dest-path: string) -> result<_, string>;
+    }
+}
+
+world kernel-module {
+    import sys;
+    import process;
+    import ride-network-host;
+    import sqlite;
+    export ride-network-guest;
+    export ride-module-guest;
+}

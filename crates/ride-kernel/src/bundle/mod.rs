@@ -58,7 +58,7 @@ pub use layout::{is_oci_layout_path, is_oci_tar_path};
 pub use lifecycle::GcReport;
 pub use oci::{RemoteBundlePreview, is_oci_spec};
 pub use oci_contract::{MAX_UI_ARCHIVE_ENTRIES, unpack_ui_tar_gz};
-pub use pack::pack_bundle_dir_to_oci_tar;
+pub use pack::{pack_bundle_dir_to_oci_tar, pack_bundle_dir_to_oci_tar_with_digest};
 pub use state::{BundleSource, BundleState};
 
 /// Returns `true` when `raw` looks like a remote OCI reference or GitHub spec.

@@ -18,7 +18,8 @@ use ride_kernel::RidePaths;
 use ride_kernel::bundle::{
     BundleCatalogConfig, BundleReport, BundleSource, BundleView, RemoteBundlePreview,
     describe_permission, is_oci_spec, load_catalog, oci_auth, pack_bundle_dir_to_oci_tar,
-    parse_permission, permission_name, resolve_bundle_alias,
+    pack_bundle_dir_to_oci_tar_with_digest, parse_permission, permission_name,
+    resolve_bundle_alias,
 };
 use ride_kernel::http_client::KernelHttpClient;
 use serde_json::Value;
@@ -373,7 +374,7 @@ fn run_pack(
     dir: &std::path::Path,
     output: Option<&std::path::Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let archive = pack_bundle_dir_to_oci_tar(dir)?;
+    let (archive, manifest_digest) = pack_bundle_dir_to_oci_tar_with_digest(dir)?;
     let out = match output {
         Some(path) => path.to_path_buf(),
         None => {
@@ -384,6 +385,7 @@ fn run_pack(
     };
     std::fs::write(&out, archive)?;
     println!("packed {} -> {}", dir.display(), out.display());
+    println!("manifestDigest {manifest_digest}");
     Ok(())
 }
 

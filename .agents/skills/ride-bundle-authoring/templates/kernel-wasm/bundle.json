@@ -1,0 +1,22 @@
+{
+  "name": "example-kernel",
+  "version": "0.1.0",
+  "protocol": "0.1.0",
+  "permissions": { "dangerous": [] },
+  "modules": [
+    {
+      "name": "example-kernel",
+      "version": "0.1.0",
+      "target": "kernel",
+      "phase": "extension",
+      "wasm": "example_kernel.wasm",
+      "permissions": { "dangerous": [] },
+      "emits": ["ride:kernel/ride-network-host@0.1.0"],
+      "accepts": [
+        "ride:kernel/ride-network-guest@0.1.0",
+        "ride:kernel/ride-module-guest@0.1.0"
+      ],
+      "listens": ["kernel::module_rpc", "kernel::ext_http"]
+    }
+  ]
+}

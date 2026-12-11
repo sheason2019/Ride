@@ -1,0 +1,19 @@
+# Standalone template crate (its own [workspace] so it builds outside the
+# Ride repo). Build with:
+#   rustup target add wasm32-wasip2
+#   cargo build --release --target wasm32-wasip2
+#   cp target/wasm32-wasip2/release/example_kernel.wasm ./example_kernel.wasm
+# then `ride bundle pack .` from a Ride checkout/install.
+[package]
+name = "example-kernel"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.64", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
+
+[workspace]
