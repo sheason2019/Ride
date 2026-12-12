@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Monitor, Moon, Sun } from 'lucide-react';
-import { cn } from '@ride/ui';
+import { SlidingPill, cn, useSlidingPill } from '@ride/ui';
 import type { ThemePreference } from '@ride/tokens';
 import type { LocalePreference } from '../i18n';
 
@@ -51,6 +51,8 @@ export function PreferenceRadioGroup<T extends string>({
   testIdPrefix: string;
   onChange: (next: T) => void;
 }) {
+  const { containerRef, pill, refFor, reduced } = useSlidingPill(value, [options]);
+
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
@@ -58,25 +60,32 @@ export function PreferenceRadioGroup<T extends string>({
         <span>{label}</span>
       </div>
       <div
+        ref={containerRef}
         role="radiogroup"
         aria-label={label}
-        className="grid grid-cols-3 gap-0.5 rounded-lg border border-foreground/[0.08] bg-foreground/[0.05] p-0.5 dark:border-white/[0.10] dark:bg-white/[0.05]"
+        className="relative grid grid-cols-3 gap-0.5 rounded-lg bg-foreground/[0.04] p-0 dark:bg-white/[0.05]"
       >
+        {pill && (
+          <SlidingPill
+            pill={pill}
+            reduced={reduced}
+            className="rounded-lg bg-white/80 dark:bg-white/[0.16]"
+          />
+        )}
         {options.map(({ value: optValue, label: optLabel, Icon }) => {
           const selected = value === optValue;
           return (
             <button
               key={optValue}
+              ref={refFor(optValue)}
               type="button"
               role="radio"
               aria-checked={selected}
               data-testid={`${testIdPrefix}-${optValue}`}
               onClick={() => onChange(optValue)}
               className={cn(
-                'ride-pressable inline-flex h-8 items-center justify-center gap-1 rounded-md px-2 text-xs font-medium outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-ring/50',
-                selected
-                  ? 'bg-white/80 dark:bg-white/[0.16] text-foreground'
-                  : 'text-muted-foreground',
+                'ride-pressable relative z-10 inline-flex h-8 items-center justify-center gap-1 rounded-md px-2 text-xs font-medium outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-ring/50',
+                selected ? 'text-foreground' : 'text-muted-foreground',
               )}
             >
               {Icon && <Icon size={12} aria-hidden="true" />}

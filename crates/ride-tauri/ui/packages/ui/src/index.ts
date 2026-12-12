@@ -29,7 +29,14 @@ export {
   type TopFabProps,
   type TopFabShape,
 } from './components/TopFab';
-export { Segmented, type SegmentedOption, type SegmentedProps } from './components/Segmented';
+export {
+  Segmented,
+  SlidingPill,
+  useSlidingPill,
+  type SegmentedOption,
+  type SegmentedProps,
+  type SlidingPillRect,
+} from './components/Segmented';
 export { Chip, type ChipProps, type ChipVariant } from './components/Chip';
 export {
   Card,
