@@ -208,12 +208,14 @@ export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
             <div className="flex items-center gap-1">
               {children.length > 0 ? (
                 <IconButton
+                  variant="ghost"
+                  size="xs"
+                  data-no-row-scale
                   label={expanded ? 'Collapse' : 'Expand'}
                   onClick={(e) => {
                     e.stopPropagation();
                     setExpandedParents((prev) => ({ ...prev, [agent.id]: !expanded }));
                   }}
-                  className="size-7 rounded-lg"
                 >
                   <span
                     className="inline-flex items-center justify-center transition-transform duration-200 motion-reduce:transition-none"
@@ -223,7 +225,7 @@ export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
                   </span>
                 </IconButton>
               ) : (
-                <span className="inline-flex w-7 justify-center text-muted-foreground">
+                <span className="inline-flex size-8 items-center justify-center text-muted-foreground">
                   <Bot size={16} />
                 </span>
               )}
@@ -244,6 +246,9 @@ export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
             <div className="flex items-center gap-1">
               {actionSlots.map((slot) => (
                 <IconButton
+                  variant="ghost"
+                  size="xs"
+                  data-no-row-scale
                   key={`${slot.bundle}/${slot.module}:${slot.route}`}
                   label={slotTitle(slot)}
                   data-testid={`open-slot-${slot.module}-${agent.id}`}
@@ -254,19 +259,20 @@ export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
                       agentId: agent.id,
                     });
                   }}
-                  className="size-8 rounded-lg"
                 >
                   <User size={15} />
                 </IconButton>
               ))}
               <IconButton
+                variant="ghost"
+                size="xs"
+                data-no-row-scale
                 label={t('deleteAgent')}
                 data-testid={`delete-agent-${agent.id}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   setDeleteTarget(agent);
                 }}
-                className="size-8 rounded-lg hover:bg-destructive/12 hover:text-destructive"
               >
                 <Trash2 size={15} />
               </IconButton>
@@ -328,10 +334,11 @@ export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
                 </h2>
               </div>
               <IconButton
+                variant="ghost"
+                size="xs"
                 label={t('bundlesRefresh')}
                 data-testid="refresh-machines-btn"
                 onClick={() => void loadMachines()}
-                className="size-8 rounded-lg"
               >
                 <RefreshCw size={15} />
               </IconButton>

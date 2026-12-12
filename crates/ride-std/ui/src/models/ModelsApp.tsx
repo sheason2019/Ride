@@ -461,9 +461,9 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
             <div className="text-xs text-muted-foreground">{t('modelsDescription')}</div>
           </div>
         )}
-        <div className="ml-auto flex flex-wrap gap-2">
+        <div className="ml-auto flex flex-wrap gap-x-2 gap-y-3">
           <Button
-            variant="glass"
+            variant="ghost"
             size="xs"
             onClick={() => void handleExport()}
             data-testid="export-settings-btn"
@@ -472,7 +472,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
             <span>{t('settingsExport')}</span>
           </Button>
           <Button
-            variant="glass"
+            variant="ghost"
             size="xs"
             onClick={() => setImportOpen(true)}
             data-testid="import-settings-btn"
@@ -480,13 +480,13 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
             <Upload size={14} />
             <span>{t('settingsImport')}</span>
           </Button>
-          <Button variant="glass" size="xs" onClick={() => void handleReload()}>
+          <Button variant="ghost" size="xs" onClick={() => void handleReload()}>
             <RefreshCw size={14} />
             <span>{t('bundlesRefresh')}</span>
           </Button>
           {!useTopBarFab && (
             <Button
-              variant="cobalt"
+              variant="default"
               size="xs"
               data-testid="add-provider-btn"
               onClick={addProvider}
@@ -534,9 +534,10 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                   {provider.name || t('untitledProvider')}
                 </span>
                 <IconButton
+                  variant="ghost"
+                  size="xs"
                   label={t('deleteProvider')}
                   onClick={() => setProviders((prev) => prev.filter((_, i) => i !== pIdx))}
-                  className="size-8 rounded-lg hover:bg-destructive/12 hover:text-destructive"
                 >
                   <Trash2 size={15} />
                 </IconButton>
@@ -602,11 +603,12 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                     }
                   />
                   <IconButton
+                    variant="ghost"
+                    size="default"
                     label={revealed ? t('hideApiKey') : t('showApiKey')}
                     onClick={() =>
                       setRevealedKeys((prev) => ({ ...prev, [provider.idKey]: !revealed }))
                     }
-                    className="size-10 rounded-xl"
                   >
                     {revealed ? <EyeOff size={16} /> : <Eye size={16} />}
                   </IconButton>
@@ -667,7 +669,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                       onClick={() =>
                         setExpandedModels((prev) => ({ ...prev, [m.idKey]: !expanded }))
                       }
-                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-left outline-none hover:bg-accent/45"
+                      className="ride-pressable-row flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
                     >
                       <span
                         className="inline-flex items-center justify-center transition-transform duration-200 motion-reduce:transition-none"
@@ -688,6 +690,8 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                       )}
                     </button>
                     <IconButton
+                      variant="ghost"
+                      size="xs"
                       label={t('deleteModel')}
                       onClick={() =>
                         setProviders((prev) =>
@@ -701,7 +705,6 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                           ),
                         )
                       }
-                      className="size-8 shrink-0 rounded-lg hover:bg-destructive/12 hover:text-destructive"
                     >
                       <Trash2 size={15} />
                     </IconButton>
@@ -841,7 +844,8 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
       {!useTopBarFab && (
         <div className="flex justify-end">
           <Button
-            variant="filled"
+            variant="default"
+            size="default"
             disabled={saving}
             data-testid="save-config-btn"
             onClick={() => void handleSave()}
@@ -871,7 +875,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
             >
               {t('copyErrorDetails')}
             </Button>
-            <Button variant="filled" onClick={() => setExportText(null)}>
+            <Button variant="ghost" onClick={() => setExportText(null)}>
               {t('close')}
             </Button>
           </>
@@ -891,7 +895,8 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
               {t('cancel')}
             </Button>
             <Button
-              variant="filled"
+              variant="default"
+              size="default"
               disabled={!importText.trim() || importIssues.length > 0}
               data-testid="confirm-import-settings-btn"
               onClick={() => void handleConfirmImport()}
