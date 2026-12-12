@@ -32,14 +32,15 @@ export function ViewLayer({ active, shown, testId, className, style, children }:
   const exitMs = VIEW_SWITCH_TRANSITION.exitTransition.duration * 1000;
 
   const [gone, setGone] = useState(!isShown);
-  const [prevShown, setPrevShown] = useState(isShown);
-  if (prevShown !== isShown) {
-    setPrevShown(isShown);
-    if (isShown) setGone(false);
-  }
 
+  // Commit-phase transitions only: a discarded render must never be able
+  // to lose the "clear gone on show" update and strand an active layer at
+  // visibility:hidden (the render-phase pattern could do exactly that).
   useEffect(() => {
-    if (isShown) return undefined;
+    if (isShown) {
+      setGone(false);
+      return undefined;
+    }
     if (reduced) {
       setGone(true);
       return undefined;
@@ -80,7 +81,7 @@ export function ViewLayer({ active, shown, testId, className, style, children }:
       style={{
         ...style,
         zIndex: active ? 10 : 0,
-        visibility: gone ? 'hidden' : 'visible',
+        visibility: isShown || !gone ? 'visible' : 'hidden',
         pointerEvents: isShown ? undefined : 'none',
         willChange: 'opacity, transform',
       }}
