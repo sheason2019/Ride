@@ -89,10 +89,12 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
         <SafeArea top={false}>
           <div className="glass-pane-elevated flex items-center gap-1 overflow-x-auto rounded-full px-2.5 py-1.5 text-foreground [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <IconButton
+          variant="ghost"
+          size="sm"
           label={t('zoomOut')}
           data-testid="lightbox-zoom-out"
           onClick={() => setScale((s) => Math.max(MIN_SCALE, Number((s - 0.25).toFixed(2))))}
-          className="size-8 rounded-full"
+          className="rounded-full"
         >
           <ZoomOut size={16} />
         </IconButton>
@@ -100,26 +102,32 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
           {Math.round(scale * 100)}%
         </span>
         <IconButton
+          variant="ghost"
+          size="sm"
           label={t('zoomIn')}
           data-testid="lightbox-zoom-in"
           onClick={() => setScale((s) => Math.min(MAX_SCALE, Number((s + 0.25).toFixed(2))))}
-          className="size-8 rounded-full"
+          className="rounded-full"
         >
           <ZoomIn size={16} />
         </IconButton>
         <IconButton
+          variant="ghost"
+          size="sm"
           label={t('resetZoom')}
           data-testid="lightbox-zoom-reset"
           onClick={() => setScale(1)}
-          className="size-8 rounded-full"
+          className="rounded-full"
         >
           <RotateCcw size={15} />
         </IconButton>
         <IconButton
+          variant="ghost"
+          size="sm"
           label={t('close')}
           data-testid="lightbox-close"
           onClick={onClose}
-          className="size-8 rounded-full"
+          className="rounded-full"
         >
           <X size={16} />
         </IconButton>

@@ -72,6 +72,7 @@ export interface DaemonScreenProps {
   onForgetDaemon: (url: string) => Promise<void>;
   onRefreshBundles: () => Promise<void>;
   onEnterWorkspace: () => void;
+  startAtDetail?: boolean;
 }
 
 type DaemonSubView = 'list' | 'detail';
@@ -133,6 +134,7 @@ export function DaemonScreen({
   onForgetDaemon,
   onRefreshBundles,
   onEnterWorkspace,
+  startAtDetail = false,
 }: DaemonScreenProps) {
   const { t } = useTranslation();
   const { showToast } = useToast();
@@ -146,7 +148,7 @@ export function DaemonScreen({
     versionKey: remoteUrl || url,
   });
 
-  const [subView, setSubView] = useState<DaemonSubView>('list');
+  const [subView, setSubView] = useState<DaemonSubView>(startAtDetail ? 'detail' : 'list');
   const [drillDirection, setDrillDirection] = useState(1);
   const [actionBusy, setActionBusy] = useState(false);
   const [switchingUrl, setSwitchingUrl] = useState<string | null>(null);
@@ -477,9 +479,9 @@ export function DaemonScreen({
                     aria-expanded={addOpen}
                     disabled={switchingUrl !== null}
                     onClick={toggleAddForm}
-                    className="group flex min-h-[58px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-foreground/[0.035] active:bg-foreground/[0.06] outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                    className="ride-pressable-row group flex min-h-[58px] w-full items-center gap-3 px-4 py-2.5 text-left outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
                   >
-                    <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground transition-colors group-hover:text-foreground">
+                    <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
                       <Plus
                         size={15}
                         aria-hidden="true"
@@ -496,7 +498,7 @@ export function DaemonScreen({
                       size={15}
                       aria-hidden="true"
                       className={cn(
-                        'shrink-0 text-muted-foreground transition-transform duration-200 ease-out motion-reduce:transition-none group-hover:text-foreground',
+                        'shrink-0 text-muted-foreground transition-transform duration-200 ease-out motion-reduce:transition-none',
                         addOpen && 'rotate-90 text-foreground',
                       )}
                     />
@@ -606,21 +608,19 @@ export function DaemonScreen({
                               <Button
                                 type="button"
                                 variant="ghost"
-                                size="xs"
+                                size="sm"
                                 disabled={addBusy}
                                 data-testid="daemon-add-cancel-btn"
-                                className="h-7 rounded-lg px-2.5 text-xs"
                                 onClick={() => setAddOpen(false)}
                               >
                                 {t('cancel')}
                               </Button>
                               <Button
                                 type="submit"
-                                variant="filled"
-                                size="xs"
+                                variant="cobalt"
+                                size="sm"
                                 disabled={addBusy || !addUrl.trim()}
                                 data-testid="daemon-add-submit-btn"
-                                className="h-7 rounded-lg px-3 text-xs"
                                 leadingIcon={addBusy ? <ProgressRing size={12} /> : undefined}
                               >
                                 {t('connect')}
@@ -642,7 +642,7 @@ export function DaemonScreen({
                     <div
                       key={item.key}
                       className={cn(
-                        'group relative flex min-h-[58px] items-center transition-colors hover:bg-foreground/[0.035] active:bg-foreground/[0.06]',
+                        'group relative flex min-h-[58px] items-center',
                         canForget && 'pr-4',
                       )}
                     >
@@ -652,7 +652,7 @@ export function DaemonScreen({
                         disabled={switchingUrl !== null}
                         onClick={() => void handleSelectDaemon(item.url)}
                         className={cn(
-                          'flex min-h-[58px] min-w-0 flex-1 items-center gap-3 py-2.5 text-left outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50',
+                          'ride-pressable-row flex min-h-[58px] min-w-0 flex-1 items-center gap-3 py-2.5 text-left outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50',
                           canForget ? 'pl-4' : 'px-4',
                         )}
                       >
@@ -682,16 +682,18 @@ export function DaemonScreen({
                         <ChevronRight
                           size={15}
                           aria-hidden="true"
-                          className="shrink-0 text-muted-foreground transition-colors duration-150 group-hover:text-foreground"
+                          className="shrink-0 text-muted-foreground transition-transform duration-150 ease-out motion-reduce:transition-none"
                         />
                       </button>
 
                       {canForget && (
                         <div
                           data-testid={`daemon-item-trash-wrap-${item.key}`}
-                          className="ml-0 flex w-0 shrink-0 items-center justify-end overflow-hidden opacity-0 pointer-events-none transition-[width,margin-left,opacity] duration-[160ms] ease-out motion-reduce:transition-none group-hover:ml-1.5 group-hover:w-7 group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:ml-1.5 group-focus-within:w-7 group-focus-within:opacity-100 group-focus-within:pointer-events-auto"
+                          className="ml-0 flex w-0 shrink-0 items-center justify-end overflow-hidden py-[6px] -my-[6px] opacity-0 pointer-events-none transition-[width,margin-left,opacity] duration-[160ms] ease-out motion-reduce:transition-none group-hover:ml-1.5 group-hover:w-8 group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:ml-1.5 group-focus-within:w-8 group-focus-within:opacity-100 group-focus-within:pointer-events-auto"
                         >
                           <IconButton
+                            variant="ghost"
+                            size="xs"
                             label={t('delete')}
                             data-testid={`daemon-forget-item-${item.key}`}
                             disabled={switchingUrl !== null}
@@ -699,7 +701,7 @@ export function DaemonScreen({
                               e.stopPropagation();
                               void onForgetDaemon(item.url);
                             }}
-                            className="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-destructive/12 hover:text-destructive"
+                            className="shrink-0"
                           >
                             <Trash2 size={13} />
                           </IconButton>
@@ -759,10 +761,10 @@ export function DaemonScreen({
                   {remoteUrl !== '' && (
                     <Button
                       variant="ghost"
-                      size="xs"
+                      size="sm"
                       data-testid="daemon-forget-btn"
                       disabled={actionBusy}
-                      className="h-8 rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                      className="text-muted-foreground"
                       leadingIcon={<Trash2 size={13} />}
                       onClick={() => void handleForgetActive()}
                     >
@@ -831,23 +833,23 @@ export function DaemonScreen({
                   <Tooltip>
                     <TooltipTrigger
                       render={
-                        <button
-                          type="button"
-                          aria-label={t('backLabel')}
+                        <IconButton
+                          variant="ghost"
+                          size="default"
+                          label={t('backLabel')}
                           data-testid="daemon-back-btn"
                           onClick={backToList}
-                          className="glass-pane-card ride-pressable inline-flex size-9 shrink-0 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:text-foreground cursor-pointer outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
                         >
                           <ArrowLeft size={16} strokeWidth={1.75} aria-hidden="true" />
-                        </button>
+                        </IconButton>
                       }
                     />
                     <TooltipContent side="top">{t('backLabel')}</TooltipContent>
                   </Tooltip>
 
                   <Button
-                    variant="cobalt"
-                    size="sm"
+                    variant="default"
+                    size="default"
                     data-testid="daemon-enter-workspace-btn"
                     disabled={!connectionReady || !hasAvailableRoutes}
                     title={
@@ -855,7 +857,6 @@ export function DaemonScreen({
                         ? t('enterServerNoRoutes')
                         : undefined
                     }
-                    className="h-9 rounded-xl px-4"
                     leadingIcon={<LogIn size={15} />}
                     onClick={onEnterWorkspace}
                   >

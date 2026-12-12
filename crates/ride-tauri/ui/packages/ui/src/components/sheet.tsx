@@ -65,7 +65,7 @@ export function SheetContent({
           <BaseDialog.Close
             aria-label="Close"
             className={cn(
-              'absolute inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground outline-none cursor-pointer',
+              'absolute ride-pressable inline-flex size-8 items-center justify-center rounded-lg bg-foreground/[0.04] [backdrop-filter:var(--glass-backdrop-surface,blur(20px)_saturate(160%))] text-muted-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 outline-none cursor-pointer',
               closePositionClass,
             )}
           >
@@ -82,7 +82,7 @@ export function SheetHeader({ className, ...props }: HTMLAttributes<HTMLDivEleme
 }
 
 export function SheetFooter({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div data-slot="sheet-footer" className={cn('mt-auto flex flex-col gap-2', className)} {...props} />;
+  return <div data-slot="sheet-footer" className={cn('mt-auto flex flex-col gap-3', className)} {...props} />;
 }
 
 export function SheetTitle({ className, ...props }: BaseDialog.Title.Props) {

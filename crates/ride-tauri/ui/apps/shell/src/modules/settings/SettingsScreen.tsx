@@ -222,7 +222,7 @@ export function SettingsScreen({
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="filled" onClick={onOpenDaemonPage}>
+              <Button variant="cobalt" size="sm" onClick={onOpenDaemonPage}>
                 {t('openDaemonPage')}
               </Button>
             </div>

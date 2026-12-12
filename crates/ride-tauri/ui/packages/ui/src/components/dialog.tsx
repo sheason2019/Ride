@@ -190,7 +190,7 @@ export function DialogContent({
                 {showCloseButton && (
                   <BaseDialog.Close
                     aria-label="Close"
-                    className="absolute top-4 right-4 inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 outline-none cursor-pointer"
+                    className="absolute top-4 right-4 ride-pressable inline-flex size-8 items-center justify-center rounded-lg bg-foreground/[0.04] [backdrop-filter:var(--glass-backdrop-surface,blur(20px)_saturate(160%))] text-muted-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 outline-none cursor-pointer"
                   >
                     <X className="size-4" />
                   </BaseDialog.Close>
@@ -218,7 +218,7 @@ export function DialogFooter({ className, ...props }: HTMLAttributes<HTMLDivElem
   return (
     <div
       data-slot="dialog-footer"
-      className={cn('flex flex-col-reverse gap-2 sm:flex-row sm:justify-end pt-2', className)}
+      className={cn('flex flex-col-reverse gap-3 sm:flex-row sm:justify-end pt-2', className)}
       {...props}
     />
   );

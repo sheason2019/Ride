@@ -62,26 +62,29 @@ export function DesktopWindowControls({ windowState }: { windowState: DesktopWin
   return (
     <div className="flex items-center gap-1">
       <IconButton
+        variant="ghost"
+        size="xs"
         label={t('minimizeWindow')}
         data-testid="window-minimize-btn"
         onClick={() => void hostApi.windowAction('minimize')}
-        className="size-7 rounded-lg"
       >
         <Minus size={13} />
       </IconButton>
       <IconButton
+        variant="ghost"
+        size="xs"
         label={t('maximizeWindow')}
         data-testid="window-maximize-btn"
         onClick={() => void hostApi.windowAction('toggle_maximize')}
-        className="size-7 rounded-lg"
       >
         {windowState.maximized ? <Copy size={11} /> : <Square size={11} />}
       </IconButton>
       <IconButton
+        variant="ghost"
+        size="xs"
         label={t('closeWindow')}
         data-testid="window-close-btn"
         onClick={() => void hostApi.windowAction('close')}
-        className="size-7 rounded-lg hover:bg-destructive/15 hover:text-destructive"
       >
         <X size={13} />
       </IconButton>

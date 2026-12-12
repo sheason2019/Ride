@@ -34,7 +34,6 @@ import { collectSortedSlotEntries, ModuleSlotHost } from './microfrontends/Modul
 import { SandboxPoolContext, SandboxPoolManager } from './microfrontends/SandboxPoolManager';
 import { SettingsScreen, type SettingsTabId } from './modules/settings/SettingsScreen';
 import { DaemonScreen } from './screens/DaemonScreen';
-import { EmptyWorkspaceScreen } from './screens/EmptyWorkspaceScreen';
 import type { HostBridge } from './state/hostBridge';
 import {
   findActiveModuleRoute,
@@ -118,7 +117,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const topActionListenersRef = useRef(new Map<string, Set<(actionId: string) => void>>());
   const activeTopBarIdentityRef = useRef('');
 
-  const showDaemonScreen = !shell.connectionReady || shell.daemonPageOpen;
+  const showDaemonScreen =
+    !shell.connectionReady || shell.daemonPageOpen || shell.sidebarRoutes.length === 0;
 
   const openSettingsTab = useCallback(
     (tab: SettingsTabId) => {
@@ -701,6 +701,11 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 onForgetDaemon={shell.forgetDaemon}
                 onRefreshBundles={shell.refreshBundles}
                 onEnterWorkspace={shell.enterWorkspace}
+                startAtDetail={
+                  shell.connectionReady &&
+                  shell.hasEnteredWorkspace &&
+                  shell.sidebarRoutes.length === 0
+                }
               />
             </TierLayer>
           ) : (
@@ -724,18 +729,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                   data-testid="host-ready-screen"
                   className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
                 >
-                  <ViewLayer active={shell.activeNav === 'empty'} testId="tier-page-empty">
-                    <EmptyWorkspaceScreen
-                      daemonLabel={daemonLabel}
-                      bridge={shell.bridge}
-                      catalog={shell.bundleCatalog.catalog}
-                      aliases={shell.bundleCatalog.aliases}
-                      onRefreshBundles={shell.refreshBundles}
-                      onManageBundles={() => openSettingsTab('bundles')}
-                      onOpenDaemonPage={shell.openDaemonPage}
-                    />
-                  </ViewLayer>
-
                   <ViewLayer active={shell.activeNav === 'settings'} testId="tier-page-settings">
                     <SettingsScreen
                       bridge={shell.bridge}

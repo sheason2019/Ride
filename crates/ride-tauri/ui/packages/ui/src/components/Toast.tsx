@@ -103,7 +103,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       <div
         aria-live="polite"
         data-slot="toast-viewport"
-        className="ride-toast-viewport pointer-events-none fixed inset-x-0 z-70 flex flex-col items-center gap-2 px-4"
+        className="ride-toast-viewport pointer-events-none fixed inset-x-0 z-70 flex flex-col items-center gap-3 px-4"
       >
         <div className="contents ride-consume-top ride-consume-left ride-consume-right">
           <AnimatePresence mode="popLayout">
@@ -157,12 +157,12 @@ function Snackbar({ item, onDismiss }: { item: ToastItem; onDismiss: () => void 
               item.onAction?.();
               onDismiss();
             }}
-            className="cursor-pointer whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium text-primary hover:bg-primary/10"
+            className="ride-pressable cursor-pointer whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium text-primary outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
           >
             {item.actionLabel}
           </button>
         )}
-        <IconButton label="Dismiss" onClick={onDismiss} className="size-7 shrink-0">
+        <IconButton variant="ghost" size="xs" label="Dismiss" onClick={onDismiss} className="shrink-0">
           <X size={15} />
         </IconButton>
       </div>

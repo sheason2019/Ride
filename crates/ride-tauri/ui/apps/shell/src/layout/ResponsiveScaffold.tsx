@@ -166,11 +166,9 @@ export function ResponsiveScaffold({
   const defaultTitle =
     activeNav === 'settings'
       ? t('settingsTitle')
-      : activeNav === 'empty'
-        ? t('emptyWorkspaceTitle')
-        : activeRoute
-          ? resolveLocalizedTitle(activeRoute.title, activeRoute.titleI18n, i18n.language)
-          : 'Ride';
+      : activeRoute
+        ? resolveLocalizedTitle(activeRoute.title, activeRoute.titleI18n, i18n.language)
+        : 'Ride';
   const centerTitle = topBar?.title?.trim() ? topBar.title : defaultTitle;
   const titleActionId = topBar?.titleActionId?.trim() ? topBar.titleActionId : undefined;
 

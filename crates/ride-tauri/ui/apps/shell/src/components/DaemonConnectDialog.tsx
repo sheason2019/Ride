@@ -71,7 +71,8 @@ export function DaemonConnectDialog({
             {t('cancel')}
           </Button>
           <Button
-            variant="filled"
+            variant="default"
+            size="default"
             disabled={busy}
             data-testid="daemon-dialog-connect-btn"
             leadingIcon={busy ? <ProgressRing size={14} /> : undefined}

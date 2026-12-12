@@ -106,6 +106,9 @@ describe('@ride/ui M3 Expressive components', () => {
         <Button variant="filled" leadingIcon={<ProgressRing size={14} />}>
           Installing
         </Button>
+        <Button variant="default" leadingIcon={<ProgressRing size={14} />}>
+          Saving
+        </Button>
         <Button variant="destructive" leadingIcon={<ProgressRing size={14} />}>
           Removing
         </Button>
@@ -113,7 +116,7 @@ describe('@ride/ui M3 Expressive components', () => {
       </>,
     );
 
-    for (const name of ['Installing', 'Removing']) {
+    for (const name of ['Installing', 'Saving', 'Removing']) {
       const button = screen.getByRole('button', { name });
       const ring = button.querySelector('[role="progressbar"]')!;
       expect(ring.getAttribute('class')?.split(/\s+/)).toContain('ride-spinner');
@@ -121,9 +124,12 @@ describe('@ride/ui M3 Expressive components', () => {
       expect(ring.querySelector('circle')?.getAttribute('stroke')).toBe('currentColor');
       expect(ring.querySelector('path')?.getAttribute('stroke')).toBe('currentColor');
     }
-    expect(screen.getByRole('button', { name: 'Installing' }).className).toContain(
-      'text-primary-foreground',
-    );
+    for (const name of ['Installing', 'Saving']) {
+      const classes = screen.getByRole('button', { name }).className.split(/\s+/);
+      expect(classes).toContain('bg-primary');
+      expect(classes).toContain('text-primary-foreground');
+      expect(classes).not.toContain('bg-primary/10');
+    }
     expect(
       screen.getByRole('progressbar', { name: 'Accent busy' }).getAttribute('class')?.split(/\s+/),
     ).toContain('text-primary');

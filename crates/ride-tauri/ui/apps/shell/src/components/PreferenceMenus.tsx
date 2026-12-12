@@ -73,10 +73,10 @@ export function PreferenceRadioGroup<T extends string>({
               data-testid={`${testIdPrefix}-${optValue}`}
               onClick={() => onChange(optValue)}
               className={cn(
-                'inline-flex h-7 items-center justify-center gap-1 rounded-md px-2 text-xs font-medium transition-colors outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-ring/50',
+                'ride-pressable inline-flex h-8 items-center justify-center gap-1 rounded-md px-2 text-xs font-medium outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-ring/50',
                 selected
-                  ? 'bg-white/80 dark:bg-white/[0.16] text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground',
+                  ? 'bg-white/80 dark:bg-white/[0.16] text-foreground'
+                  : 'text-muted-foreground',
               )}
             >
               {Icon && <Icon size={12} aria-hidden="true" />}

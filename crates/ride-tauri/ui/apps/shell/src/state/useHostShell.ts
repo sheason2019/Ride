@@ -93,7 +93,6 @@ export function useHostShell(customBridge?: HostBridge) {
   const [bundlesLoaded, setBundlesLoaded] = useState(false);
   const [bundleCatalog, setBundleCatalog] = useState<BundleCatalogConfig>({
     aliases: {},
-    catalog: [],
   });
   const [uiModules, setUiModules] = useState<SyncedUiModule[]>([]);
   const [bundleSync, setBundleSync] = useState<BundleSyncState>({ phase: 'connecting' });
@@ -103,7 +102,7 @@ export function useHostShell(customBridge?: HostBridge) {
   const [error, setError] = useState<HostFailure | null>(null);
   const [theme, setThemeState] = useState<ThemePreference>(() => readInitialThemePreference());
   const [locale, setLocaleState] = useState<LocalePreference>('system');
-  const [activeNav, setActiveNavState] = useState<NavDestination>('empty');
+  const [activeNav, setActiveNavState] = useState<NavDestination>('settings');
 
   const rememberedRouteRef = useRef<NavDestination | null>(null);
   const prevConnectionReadyRef = useRef(false);
@@ -126,19 +125,25 @@ export function useHostShell(customBridge?: HostBridge) {
       }),
     [sidebarRoutes],
   );
-  const hasAvailableRoutes = sidebarRoutes.length > 0 || settingsRoutes.length > 0;
+  const hasAvailableRoutes = sidebarRoutes.length > 0;
   const canEnterWorkspace = connectionReady && hasAvailableRoutes;
 
   const setActiveNav = useCallback((next: NavDestination) => {
-    if (next !== 'settings' && next !== 'empty') {
+    if (next !== 'settings') {
       rememberedRouteRef.current = next;
     }
     setActiveNavState(next);
   }, []);
 
   useEffect(() => {
+    if (!daemonPageOpen && sidebarRoutes.length === 0) {
+      rememberedRouteRef.current = null;
+      setDaemonPageOpen(true);
+      setActiveNavState(electDefaultRoute({ sidebarRoutes, rememberedRoute: null }));
+      return;
+    }
     setActiveNavState((current) => {
-      if (current === 'settings') return current;
+      if (current === 'settings' && !daemonPageOpen) return current;
       if (current.startsWith('mod:')) {
         const stillEnabled = findActiveModuleRoute(current, sidebarRoutes);
         if (stillEnabled) return stillEnabled.key;
@@ -152,6 +157,10 @@ export function useHostShell(customBridge?: HostBridge) {
         rememberedRoute: rememberedRouteRef.current,
       });
     });
+    // sidebarRoutes only: daemonPageOpen is read, not reacted to, so manual
+    // Tier-1/Tier-2 switches never re-run the election (which would reset a
+    // user-chosen settings nav back to the remembered module route).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sidebarRoutes]);
 
   const openDaemonPage = useCallback(() => {

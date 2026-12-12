@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Languages, Monitor, Settings } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { ThemePreference } from '@ride/tokens';
-import { Popover, PopoverContent, PopoverTrigger, SafeArea, Tooltip, TooltipContent, TooltipTrigger } from '@ride/ui';
+import { IconButton, Popover, PopoverContent, PopoverTrigger, SafeArea, Tooltip, TooltipContent, TooltipTrigger } from '@ride/ui';
 import type { LocalePreference } from '../i18n';
 import { useBackHandler } from '../state/backStack';
 import { PreferenceRadioGroup, getLocaleOptions, getThemeOptions } from './PreferenceMenus';
@@ -30,14 +30,15 @@ export function DaemonAppSettingsButton({
   );
 
   const triggerBtn = (
-    <button
-      type="button"
-      aria-label={t('appSettings')}
+    <IconButton
+      variant="ghost"
+      size="default"
+      label={t('appSettings')}
       data-testid="daemon-settings-btn"
-      className="glass-pane-card ride-pressable pointer-events-auto flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground cursor-pointer outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+      className="pointer-events-auto"
     >
       <Settings size={16} strokeWidth={1.75} />
-    </button>
+    </IconButton>
   );
 
   return (

@@ -1,6 +1,6 @@
 import { Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Button, Card, TextField, cn } from '@ride/ui';
+import { Badge, Button, Card, Switch, TextField, cn } from '@ride/ui';
 import type { BundleView } from '@ride/sdk';
 import {
   describeBundlePermission,
@@ -40,7 +40,7 @@ export function BundleInstallBar({ manager }: { manager: BundleManagerState }) {
   const empty = !manager.specInput.trim();
 
   return (
-    <Card variant="cobalt" className="flex flex-wrap items-center gap-2 p-4">
+    <Card variant="cobalt" className="flex flex-wrap items-center gap-x-2 gap-y-3 p-4">
       <TextField
         placeholder={t('bundleInstallSpecHint')}
         aria-label={t('bundleInstallSpecLabel')}
@@ -49,7 +49,8 @@ export function BundleInstallBar({ manager }: { manager: BundleManagerState }) {
         containerClassName="min-w-0 basis-[220px] flex-1"
       />
       <Button
-        variant="filled"
+        variant="cobalt"
+        size="sm"
         disabled={empty || busy}
         data-testid="bundle-install-url-btn"
         onClick={() => void manager.handleInstallUrl()}
@@ -57,10 +58,77 @@ export function BundleInstallBar({ manager }: { manager: BundleManagerState }) {
         <Plus size={15} />
         <span>{t('bundleInstallAction')}</span>
       </Button>
-      <Button variant="tonal" disabled={busy} onClick={() => void manager.handlePickArchive()}>
+      <Button variant="tonal" size="sm" disabled={busy} onClick={() => void manager.handlePickArchive()}>
         {t('bundleChooseLocalArchive')}
       </Button>
     </Card>
+  );
+}
+
+export function BundleModuleSwitchList({
+  bundle,
+  manager,
+}: {
+  bundle: BundleView;
+  manager: BundleManagerState;
+}) {
+  const { t } = useTranslation();
+  const uiModSet = manager.uiModuleNamesByBundle.get(bundle.name) ?? new Set<string>();
+  const gateClosed = !bundle.enabled || bundle.pending.length > 0;
+  const moduleRows =
+    bundle.module_views && bundle.module_views.length > 0
+      ? bundle.module_views.map((m) => ({
+          name: m.name,
+          enabled: m.enabled,
+          badges: [
+            m.target === 'kernel' ? 'Kernel' : 'Client',
+            ...(m.has_ui ? ['UI'] : []),
+            ...(m.has_tui ? ['TUI'] : []),
+          ],
+        }))
+      : bundle.modules.map((name) => ({
+          name,
+          enabled: !(bundle.disabled_modules ?? []).includes(name),
+          badges: uiModSet.has(name) ? ['UI'] : [],
+        }));
+
+  if (moduleRows.length === 0) return null;
+
+  return (
+    <div data-testid={`bundle-modules-${bundle.name}`} className="flex flex-col gap-1.5">
+      <div className="text-[11.5px] font-medium text-muted-foreground">{t('bundleModules')}</div>
+      <div className="text-[11px] leading-relaxed text-muted-foreground">
+        {t('bundleModuleToggleHint')}
+      </div>
+      <ul data-testid="bundle-modules-list" className="m-0 flex list-none flex-col gap-1">
+        {moduleRows.map((mod) => {
+          const moduleBusy = manager.busyModuleKey === `${bundle.name}::${mod.name}`;
+          return (
+            <li key={mod.name} className="flex items-center justify-between gap-2">
+              <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <span className="min-w-0 break-all font-mono text-[11px] leading-relaxed text-foreground/90">
+                  {mod.name}
+                </span>
+                {mod.badges.map((badge) => (
+                  <Badge key={badge} variant="glass" className="rounded-md">
+                    {badge}
+                  </Badge>
+                ))}
+              </span>
+              <Switch
+                aria-label={t('bundleModuleToggleLabel', { module: mod.name })}
+                checked={mod.enabled}
+                disabled={gateClosed || manager.busyName === bundle.name || moduleBusy}
+                title={gateClosed ? t('bundleModuleToggleGateClosed') : undefined}
+                onCheckedChange={(checked) =>
+                  void manager.handleToggleModule(bundle, mod.name, checked)
+                }
+              />
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
 

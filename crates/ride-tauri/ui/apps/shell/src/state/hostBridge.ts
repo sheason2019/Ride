@@ -124,7 +124,7 @@ function createBrowserDevStub(): HostBridge {
       pending: [],
     }),
     bundlesList: async () => [],
-    bundleCatalog: async () => ({ aliases: {}, catalog: [] }),
+    bundleCatalog: async () => ({ aliases: {} }),
     uiModulesList: async () => [],
     syncBundles: async () => ({ phase: 'error', message: 'Tauri runtime unavailable' }),
     subscribeHostEvents: async () => {},

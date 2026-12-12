@@ -73,7 +73,8 @@ export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
               {t('bundleCancel')}
             </Button>
             <Button
-              variant="filled"
+              variant="default"
+              size="default"
               data-testid="bundle-approve-confirm-btn"
               disabled={approving}
               leadingIcon={approving ? <ProgressRing size={14} /> : undefined}

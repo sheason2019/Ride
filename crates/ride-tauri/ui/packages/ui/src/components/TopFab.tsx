@@ -34,7 +34,7 @@ export function TopFab({
     shape === 'round'
       ? 'w-[var(--ride-top-fab-size,48px)] rounded-full text-lg [&_svg]:pointer-events-none'
       : 'min-w-0 max-w-full rounded-full px-4 text-sm font-medium [&_svg]:pointer-events-none [&_svg]:shrink-0',
-    'glass-pane-card text-foreground hover:brightness-105',
+    'glass-pane-card text-foreground',
     interactive && 'cursor-pointer disabled:pointer-events-none disabled:opacity-55',
     className,
   );

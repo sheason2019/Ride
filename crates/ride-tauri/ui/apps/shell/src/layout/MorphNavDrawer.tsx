@@ -3,7 +3,7 @@ import { useReducedMotion, type Transition } from 'motion/react';
 import * as m from 'motion/react-m';
 import { Menu, Search, Server, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { cn } from '@ride/ui';
+import { cn, IconButton } from '@ride/ui';
 import { useBackHandler } from '../state/backStack';
 import type { NavDestination } from '../state/moduleRoutes';
 
@@ -268,7 +268,7 @@ export function MorphNavDrawer({
           aria-label={t('expandSidebar')}
           title={t('expandSidebar')}
           onClick={() => onOpenChange(true)}
-          className="absolute top-0 left-0 inline-flex h-[var(--ride-top-fab-size,48px)] w-[var(--ride-top-fab-size,48px)] cursor-pointer items-center justify-center rounded-full text-foreground outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+          className="absolute top-0 left-0 ride-pressable inline-flex h-[var(--ride-top-fab-size,48px)] w-[var(--ride-top-fab-size,48px)] cursor-pointer items-center justify-center rounded-full text-foreground outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
           style={{ willChange: 'opacity' }}
         >
           <span aria-hidden="true" className="inline-flex items-center justify-center">
@@ -314,15 +314,16 @@ export function MorphNavDrawer({
               />
               <span>Ride</span>
             </span>
-            <button
-              type="button"
-              onClick={close}
-              aria-label={t('close')}
+            <IconButton
+              variant="ghost"
+              size="sm"
+              label={t('close')}
               data-testid="nav-drawer-close"
-              className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-accent/65 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
+              onClick={close}
+              className="rounded-full"
             >
               <X size={16} />
-            </button>
+            </IconButton>
           </div>
 
           {onOpenCommandPalette && (
@@ -334,7 +335,7 @@ export function MorphNavDrawer({
                 close();
                 onOpenCommandPalette();
               }}
-              className="flex h-10 shrink-0 cursor-pointer items-center gap-2 rounded-2xl bg-foreground/[0.04] px-3 text-sm text-muted-foreground outline-none transition-colors hover:bg-foreground/[0.08] hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 dark:bg-white/[0.05]"
+              className="ride-pressable-row flex h-10 shrink-0 cursor-pointer items-center gap-2 rounded-2xl bg-foreground/[0.04] px-3 text-sm text-muted-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 dark:bg-white/[0.05]"
             >
               <Search size={15} className="shrink-0" />
               <span className="flex-1 truncate text-left">{t('commandPaletteTitle')}</span>
@@ -353,10 +354,10 @@ export function MorphNavDrawer({
                   data-testid={`nav-drawer-item-${item.id}`}
                   onClick={() => selectNav(item.id)}
                   className={cn(
-                    'flex h-10 cursor-pointer items-center gap-2.5 rounded-2xl px-3 text-left text-sm outline-none transition-colors select-none focus-visible:ring-[3px] focus-visible:ring-ring/40',
+                    'ride-pressable-row flex h-10 cursor-pointer items-center gap-2.5 rounded-2xl px-3 text-left text-sm outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/40',
                     active
                       ? 'bg-primary/14 font-medium text-primary dark:bg-primary/22'
-                      : 'text-muted-foreground hover:bg-accent/65 hover:text-foreground',
+                      : 'text-muted-foreground',
                   )}
                 >
                   <span className="inline-flex shrink-0">{item.icon}</span>
@@ -384,7 +385,7 @@ export function MorphNavDrawer({
             }}
             aria-label={t('daemonPageTitle')}
             data-testid="daemon-switch-btn"
-            className="flex h-10 shrink-0 cursor-pointer items-center gap-2 rounded-2xl px-3 text-sm font-medium outline-none transition-colors hover:bg-accent/65 focus-visible:ring-[3px] focus-visible:ring-ring/40"
+            className="ride-pressable-row flex h-10 shrink-0 cursor-pointer items-center gap-2 rounded-2xl px-3 text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
           >
             <Server size={15} className="shrink-0 text-primary" />
             <span className="flex-1 truncate text-left">{daemonLabel}</span>

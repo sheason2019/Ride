@@ -105,7 +105,7 @@ describe('5-breakpoint responsive navigation', () => {
     rerender(scaffold('settings'));
     expect(triggerIconOf()).toBe(chatIcon);
 
-    rerender(scaffold('empty'));
+    rerender(scaffold('mod:demo/chat:/home'));
     expect(triggerIconOf()).toBe(chatIcon);
     expect(screen.getByTestId('top-fab-drawer-trigger').querySelector('img')).toBeNull();
   });

@@ -17,7 +17,6 @@ import i18n from '../i18n';
 import { ImageLightbox } from '../components/ImageLightbox';
 import { ResponsiveScaffold } from '../layout/ResponsiveScaffold';
 import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
-import { EmptyWorkspaceScreen } from '../screens/EmptyWorkspaceScreen';
 import { useViewportInsets } from '../state/useViewportInsets';
 
 function InsetsProbe() {
@@ -243,7 +242,7 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
     expect(document.documentElement.style.getPropertyValue('--keyboard-height')).toBe('290px');
   });
 
-  it('applies horizontal safe-area insets and narrow-screen scroll/bounds across scaffold, overlays, EmptyWorkspaceScreen, and L2SandboxHost', async () => {
+  it('applies horizontal safe-area insets and narrow-screen scroll/bounds across scaffold, overlays, and L2SandboxHost', async () => {
     await i18n.changeLanguage('en');
     const manyModules = Array.from({ length: 6 }, (_, idx) => ({
       bundle: 'b',
@@ -298,34 +297,7 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
             onOpenDaemonPage={vi.fn()}
             uiModules={manyModules}
           >
-            <EmptyWorkspaceScreen
-              daemonLabel="Local"
-              catalog={[
-                {
-                  id: 'starter',
-                  title: 'Very Long Starter Bundle Title',
-                  description: 'Desc',
-                  reference: 'ghcr.io/example/starter',
-                  official: true,
-                },
-              ]}
-              bridge={{
-                prefsLoad: vi.fn(),
-                prefsSave: vi.fn(),
-                bootStart: vi.fn(),
-                daemonSwitch: vi.fn(),
-                daemonForget: vi.fn(),
-                bundleInstallUrl: vi.fn(),
-                bundleInstallBytes: vi.fn(),
-                bundleSetEnabled: vi.fn(),
-                bundlesList: vi.fn(),
-                syncBundles: vi.fn(),
-                subscribeHostEvents: vi.fn(),
-                pickBundleArchive: vi.fn(),
-              }}
-              onManageBundles={vi.fn()}
-              onOpenDaemonPage={vi.fn()}
-            />
+            <div>Body</div>
             <L2SandboxHost
               scope="main"
               mod={manyModules[0]}
@@ -374,10 +346,6 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
     expect(mainContent.style.paddingRight).toBe('');
     expect(mainContent.style.paddingBottom).toBe('');
     expect(document.querySelector('[data-slot="scaffold-main-content-insets"]')).toBeNull();
-
-    const catalogBtn = screen.getByTestId('empty-workspace-install-starter');
-    expect(catalogBtn.className).toContain('whitespace-normal');
-    expect(catalogBtn.className).toContain('shrink');
 
     const sandboxHost = screen.getByTestId('l2-sandbox-host-main');
     const sandboxIframe = screen.getByTestId('l2-sandbox-iframe-mod-0');
@@ -437,21 +405,4 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
     expect(screen.getByTestId('top-fab-drawer-trigger')).toBeInTheDocument();
   });
 
-  it('EmptyWorkspaceScreen top padding clears both the FAB row and the raw top inset', async () => {
-    await i18n.changeLanguage('en');
-    render(
-      <EmptyWorkspaceScreen
-        daemonLabel="Local"
-        onManageBundles={vi.fn()}
-        onOpenDaemonPage={vi.fn()}
-      />,
-    );
-    const emptyStyle = screen.getByTestId('empty-workspace-screen').style;
-    expect(emptyStyle.paddingTop).toContain('--ride-chrome-top');
-    expect(emptyStyle.paddingTop).toContain('--inset-top');
-    expect(emptyStyle.paddingBottom).toContain('--inset-bottom');
-    expect(emptyStyle.paddingBottom).toContain('--keyboard-height');
-    expect(emptyStyle.paddingLeft).toContain('--inset-left');
-    expect(emptyStyle.paddingRight).toContain('--inset-right');
-  });
 });

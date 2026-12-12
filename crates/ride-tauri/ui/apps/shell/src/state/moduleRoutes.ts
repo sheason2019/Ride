@@ -2,7 +2,6 @@ import type { ModuleUiPlacement, SyncedUiModule } from '@ride/sdk';
 
 export type ModuleRouteKey = `mod:${string}/${string}:${string}`;
 export type NavDestination =
-  | 'empty'
   | 'settings'
   | ModuleRouteKey
   | `mod:${string}`;
@@ -164,7 +163,7 @@ export function electDefaultRoute(opts: {
 
   if (sidebarRoutes.length > 0) return sidebarRoutes[0].key;
 
-  return 'empty';
+  return 'settings';
 }
 
 export function resolveAppRouteTarget(

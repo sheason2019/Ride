@@ -14,7 +14,11 @@ import {
   cn,
 } from '@ride/ui';
 import type { BundleSyncState, BundleView } from '@ride/sdk';
-import { BundleExpandedDetails, getBundleStatus } from '../../components/BundleManagement';
+import {
+  BundleExpandedDetails,
+  BundleModuleSwitchList,
+  getBundleStatus,
+} from '../../components/BundleManagement';
 import type { BundleManagerState } from '../../modules/settings/useBundleManager';
 import { useBackHandler } from '../../state/backStack';
 
@@ -178,20 +182,20 @@ export function DaemonExtensionsSection({
             )}
           </div>
           {ready && (
-            <div className="flex shrink-0 flex-wrap items-center gap-1">
+            <div className="flex shrink-0 flex-wrap items-center gap-x-1 gap-y-3">
               <IconButton
+                variant="ghost"
+                size="sm"
                 label={t('bundlesRefresh')}
                 data-testid="daemon-bundles-refresh-btn"
                 onClick={() => void onRefreshBundles()}
-                className="size-8 rounded-lg"
               >
                 <RefreshCw size={14} />
               </IconButton>
               <Button
-                variant="outline"
-                size="xs"
+                variant="cobalt"
+                size="sm"
                 data-testid="daemon-install-toggle-btn"
-                className="h-8 rounded-lg px-2.5 text-xs"
                 onClick={openInstallDialog}
               >
                 <Plus size={13} />
@@ -211,10 +215,9 @@ export function DaemonExtensionsSection({
               <div className="flex flex-col items-center gap-3 px-4 py-7 text-center">
                 <span className="text-xs text-muted-foreground">{t('bundlesEmpty')}</span>
                 <Button
-                  variant="outline"
-                  size="xs"
+                  variant="cobalt"
+                  size="sm"
                   data-testid="daemon-install-empty-btn"
-                  className="h-8 rounded-lg px-2.5 text-xs"
                   onClick={openInstallDialog}
                 >
                   <Plus size={13} />
@@ -234,7 +237,7 @@ export function DaemonExtensionsSection({
                     data-testid={`daemon-bundle-row-${bundle.name}`}
                     className="flex flex-col"
                   >
-                    <div className="ride-interactive-row relative flex min-h-[52px] min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2.5 transition-colors hover:bg-foreground/[0.03]">
+                    <div className="ride-pressable-row relative flex min-h-[52px] min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2.5">
                       <button
                         type="button"
                         data-testid={`daemon-bundle-toggle-${bundle.name}`}
@@ -262,14 +265,15 @@ export function DaemonExtensionsSection({
                         </span>
                       </button>
 
-                      <div className="pointer-events-none relative z-10 flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
+                      <div className="pointer-events-none relative z-10 flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-3">
                         {isIncompatible ? (
                           <button
                             type="button"
+                            data-no-row-scale
                             data-testid={`bundle-incompatible-btn-${bundle.name}`}
                             aria-label={t('bundleIncompatibleActionLabel', { name: bundle.name })}
                             onClick={() => openIncompatibleDialog(bundle.name)}
-                            className="pointer-events-auto ride-pressable inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-amber-600 transition-colors hover:bg-amber-500/12 active:bg-amber-500/18 dark:text-amber-400 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                            className="pointer-events-auto ride-pressable inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-amber-600 dark:text-amber-400 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                           >
                             <span
                               aria-hidden="true"
@@ -288,9 +292,10 @@ export function DaemonExtensionsSection({
                         )}
                         {bundle.pending.length > 0 && (
                           <Button
-                            variant="outline"
-                            size="xs"
-                            className="pointer-events-auto h-7 rounded-lg px-2.5 text-xs"
+                            variant="cobalt"
+                            size="sm"
+                            data-no-row-scale
+                            className="pointer-events-auto"
                             onClick={() => manager.setApprovalBundle(bundle)}
                           >
                             {t('bundleApprove')}
@@ -298,9 +303,10 @@ export function DaemonExtensionsSection({
                         )}
                         <Button
                           variant="ghost"
-                          size="xs"
+                          size="sm"
                           disabled={isBusy}
-                          className="pointer-events-auto h-7 rounded-lg px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                          data-no-row-scale
+                          className="pointer-events-auto text-muted-foreground"
                           onClick={() => void manager.handleToggle(bundle)}
                         >
                           {bundle.enabled ? t('bundleDisable') : t('bundleEnable')}
@@ -331,17 +337,18 @@ export function DaemonExtensionsSection({
                             )}
                             <BundleExpandedDetails
                               permissions={bundle.approved}
-                              modules={bundle.modules}
+                              modules={[]}
                             />
+                            <BundleModuleSwitchList bundle={bundle} manager={manager} />
                             {((canUpgrade && !isIncompatible) || canRemove) && (
-                              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 pt-0.5">
-                                <div className="flex min-w-0 flex-wrap items-center gap-1">
+                              <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-3 pt-0.5">
+                                <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-3">
                                   {canUpgrade && !isIncompatible && (
                                     <Button
                                       variant="ghost"
-                                      size="xs"
+                                      size="sm"
                                       disabled={isBusy}
-                                      className="h-7 rounded-lg px-2 text-xs text-muted-foreground hover:text-foreground"
+                                      className="text-muted-foreground"
                                       onClick={() => void manager.handleUpgrade(bundle)}
                                     >
                                       {t('bundleUpgrade')}
@@ -356,9 +363,9 @@ export function DaemonExtensionsSection({
                                   ) && (
                                     <Button
                                       variant="ghost"
-                                      size="xs"
+                                      size="sm"
                                       disabled={isBusy}
-                                      className="h-7 rounded-lg px-2 text-xs text-muted-foreground hover:text-foreground"
+                                      className="text-muted-foreground"
                                       onClick={() => void manager.handleRollback(bundle)}
                                     >
                                       {t('bundleRollback')}
@@ -369,9 +376,9 @@ export function DaemonExtensionsSection({
                                   {canRemove && (
                                     <Button
                                       variant="ghost"
-                                      size="xs"
+                                      size="sm"
                                       disabled={isBusy}
-                                      className="h-7 rounded-lg px-2 text-xs text-destructive/80 hover:bg-destructive/10 hover:text-destructive"
+                                      className="text-destructive/80"
                                       onClick={() => manager.setRemoveTarget(bundle)}
                                     >
                                       {t('bundleRemove')}
@@ -412,7 +419,8 @@ export function DaemonExtensionsSection({
               {t('cancel')}
             </Button>
             <Button
-              variant="filled"
+              variant="default"
+              size="default"
               disabled={installEmpty || installBusy}
               data-testid="bundle-install-url-btn"
               leadingIcon={installBusy ? <ProgressRing size={14} /> : undefined}
@@ -445,7 +453,7 @@ export function DaemonExtensionsSection({
             }}
           />
           <Button
-            variant="outline"
+            variant="ghost"
             disabled={installBusy}
             data-testid="daemon-bundle-install-archive-btn"
             className="w-full"
@@ -479,7 +487,7 @@ export function DaemonExtensionsSection({
                 {t('close')}
               </Button>
               <Button
-                variant="outline"
+                variant="ghost"
                 disabled={isIncompatibleBusy || actionBusy}
                 onClick={() => void onRetrySync()}
               >
@@ -487,7 +495,8 @@ export function DaemonExtensionsSection({
               </Button>
               {canUpgrade && (
                 <Button
-                  variant="filled"
+                  variant="default"
+                  size="default"
                   data-testid="daemon-upgrade-bundle-btn"
                   disabled={isIncompatibleBusy || actionBusy}
                   onClick={() => void manager.handleUpgrade(incompatibleBundle)}
@@ -515,7 +524,7 @@ export function DaemonExtensionsSection({
                   data-testid="daemon-details-toggle"
                   aria-expanded={incompatibleDetailsOpen}
                   onClick={() => setIncompatibleDetailsOpen((prev) => !prev)}
-                  className="inline-flex w-fit items-center gap-1.5 rounded-md py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  className="ride-pressable inline-flex w-fit items-center gap-1.5 rounded-md py-1 text-xs font-medium text-muted-foreground cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
                   <ChevronRight
                     size={13}

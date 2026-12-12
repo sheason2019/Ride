@@ -142,17 +142,8 @@ export interface GcReport {
   freed_bytes: number;
 }
 
-export interface BundleCatalogEntry {
-  id: string;
-  title: string;
-  description: string;
-  reference: string;
-  official: boolean;
-}
-
 export interface BundleCatalogConfig {
   aliases: Record<string, string>;
-  catalog: BundleCatalogEntry[];
 }
 
 export type ModuleUiTrust = 'trusted' | 'sandboxed';

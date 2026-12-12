@@ -54,11 +54,11 @@ export function ListItem({
           : undefined
       }
       className={cn(
-        'flex items-center gap-3 rounded-xl px-3 py-2 text-foreground transition-colors outline-none',
+        'flex items-center gap-3 rounded-xl px-3 py-2 text-foreground outline-none',
         lines === 1 && 'min-h-11',
         lines === 2 && 'min-h-14',
         lines === 3 && 'min-h-16',
-        interactive && 'cursor-pointer hover:bg-accent/65 focus-visible:ring-[3px] focus-visible:ring-ring/40',
+        interactive && 'ride-pressable-row cursor-pointer focus-visible:ring-[3px] focus-visible:ring-ring/40',
         selected && 'bg-primary/12 text-foreground dark:bg-primary/20',
         disabled && 'pointer-events-none opacity-40',
         className,

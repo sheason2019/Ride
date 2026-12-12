@@ -629,7 +629,9 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     );
 
     const btn = screen.getByTestId('daemon-settings-btn');
-    expect(btn.className.split(/\s+/)).toContain('glass-pane-card');
+    expect(btn.className.split(/\s+/)).toContain('bg-foreground/[0.04]');
+    expect(btn.className.split(/\s+/)).toContain('ride-pressable');
+    expect(btn.className.split(/\s+/)).not.toContain('glass-pane-card');
     expect(btn.className.split(/\s+/)).not.toContain('glass-pane-elevated');
 
     await user.click(btn);

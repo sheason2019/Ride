@@ -1,11 +1,12 @@
 import { ArrowUpCircle, Package, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Button, Card, IconButton, Switch } from '@ride/ui';
+import { Badge, Button, Card, IconButton } from '@ride/ui';
 import type { BundleView, SyncedUiModule } from '@ride/sdk';
 import { BundleDialogs } from '../../components/BundleDialogs';
 import {
   BundleExpandedDetails,
   BundleInstallBar,
+  BundleModuleSwitchList,
   getBundleStatus,
 } from '../../components/BundleManagement';
 import type { HostBridge } from '../../state/hostBridge';
@@ -54,9 +55,10 @@ export function BundlesTab({
             </span>
           )}
           <IconButton
+            variant="ghost"
+            size="sm"
             label={t('bundlesRefresh')}
             onClick={() => void onRefreshBundles()}
-            className="size-8 rounded-lg"
           >
             <RefreshCw size={15} />
           </IconButton>
@@ -71,28 +73,7 @@ export function BundlesTab({
         </Card>
       ) : (
         orderedBundles.map((bundle) => {
-          const uiModSet = mgr.uiModuleNamesByBundle.get(bundle.name) ?? new Set<string>();
           const isBusy = mgr.busyName === bundle.name;
-          // Module switches answer to the bundle-level gate only: while the
-          // bundle is off or still awaiting approval they are greyed, and
-          // no module is exempt from its own switch.
-          const gateClosed = !bundle.enabled || bundle.pending.length > 0;
-          const moduleRows =
-            bundle.module_views && bundle.module_views.length > 0
-              ? bundle.module_views.map((m) => ({
-                  name: m.name,
-                  enabled: m.enabled,
-                  badges: [
-                    m.target === 'kernel' ? 'Kernel' : 'Client',
-                    ...(m.has_ui ? ['UI'] : []),
-                    ...(m.has_tui ? ['TUI'] : []),
-                  ],
-                }))
-              : bundle.modules.map((name) => ({
-                  name,
-                  enabled: !(bundle.disabled_modules ?? []).includes(name),
-                  badges: uiModSet.has(name) ? ['UI'] : [],
-                }));
           const status = getBundleStatus(t, bundle);
           return (
             <Card
@@ -113,11 +94,11 @@ export function BundlesTab({
                   </Badge>
                 </div>
 
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-3">
                   {bundle.pending.length > 0 && (
                     <Button
-                      variant="filled"
-                      size="xs"
+                      variant="cobalt"
+                      size="sm"
                       onClick={() => mgr.setApprovalBundle(bundle)}
                     >
                       {t('bundleApprove')}
@@ -125,17 +106,18 @@ export function BundlesTab({
                   )}
                   <Button
                     variant="tonal"
-                    size="xs"
+                    size="sm"
                     disabled={isBusy}
                     onClick={() => void mgr.handleToggle(bundle)}
                   >
                     {bundle.enabled ? t('bundleDisable') : t('bundleApproveAndEnable')}
                   </Button>
                   <IconButton
+                    variant="ghost"
+                    size="sm"
                     label={t('bundleUpgrade')}
                     disabled={isBusy}
                     onClick={() => void mgr.handleUpgrade(bundle)}
-                    className="size-8 rounded-lg"
                   >
                     <ArrowUpCircle size={15} />
                   </IconButton>
@@ -146,19 +128,21 @@ export function BundlesTab({
                     (bundle.source as { last_good_digest?: string | null }).last_good_digest,
                   ) && (
                     <IconButton
+                      variant="ghost"
+                      size="sm"
                       label={t('bundleRollback')}
                       disabled={isBusy}
                       onClick={() => void mgr.handleRollback(bundle)}
-                      className="size-8 rounded-lg"
                     >
                       <RotateCcw size={15} />
                     </IconButton>
                   )}
                   <IconButton
+                    variant="ghost"
+                    size="sm"
                     label={t('bundleRemove')}
                     disabled={isBusy}
                     onClick={() => mgr.setRemoveTarget(bundle)}
-                    className="size-8 rounded-lg hover:bg-destructive/12 hover:text-destructive"
                   >
                     <Trash2 size={15} />
                   </IconButton>
@@ -175,53 +159,7 @@ export function BundlesTab({
                 showEmptyPermissions={false}
               />
 
-              {moduleRows.length > 0 && (
-                <div
-                  data-testid={`bundle-modules-${bundle.name}`}
-                  className="flex flex-col gap-1.5"
-                >
-                  <div className="text-[11.5px] font-medium text-muted-foreground">
-                    {t('bundleModules')}
-                  </div>
-                  <div className="text-[11px] leading-relaxed text-muted-foreground">
-                    {t('bundleModuleToggleHint')}
-                  </div>
-                  <ul data-testid="bundle-modules-list" className="m-0 flex list-none flex-col gap-1">
-                    {moduleRows.map((mod) => {
-                      const moduleBusy =
-                        mgr.busyModuleKey === `${bundle.name}::${mod.name}`;
-                      return (
-                        <li
-                          key={mod.name}
-                          className="flex items-center justify-between gap-2"
-                        >
-                          <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                            <span className="min-w-0 break-all font-mono text-[11px] leading-relaxed text-foreground/90">
-                              {mod.name}
-                            </span>
-                            {mod.badges.map((badge) => (
-                              <Badge key={badge} variant="glass" className="rounded-md">
-                                {badge}
-                              </Badge>
-                            ))}
-                          </span>
-                          <Switch
-                            aria-label={t('bundleModuleToggleLabel', { module: mod.name })}
-                            checked={mod.enabled}
-                            disabled={gateClosed || isBusy || moduleBusy}
-                            title={
-                              gateClosed ? t('bundleModuleToggleGateClosed') : undefined
-                            }
-                            onCheckedChange={(checked) =>
-                              void mgr.handleToggleModule(bundle, mod.name, checked)
-                            }
-                          />
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-              )}
+              <BundleModuleSwitchList bundle={bundle} manager={mgr} />
             </Card>
           );
         })

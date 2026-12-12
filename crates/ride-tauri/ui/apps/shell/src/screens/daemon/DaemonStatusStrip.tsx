@@ -93,8 +93,7 @@ export function DaemonStatusStrip({
           <div className="mt-1.5 flex justify-end">
             <Button
               variant="ghost"
-              size="xs"
-              className="h-6 rounded-md px-2 text-[11px]"
+              size="sm"
               leadingIcon={copied ? <Check size={12} /> : <Copy size={12} />}
               onClick={() => void copyErrorDetails()}
             >
@@ -107,9 +106,9 @@ export function DaemonStatusStrip({
             {detailsText && (
               <Button
                 variant="ghost"
-                size="xs"
+                size="sm"
                 data-testid="daemon-details-toggle"
-                className="h-7 rounded-lg px-2.5 text-xs text-foreground/85 hover:text-foreground"
+                className="text-foreground/85"
                 onClick={() => setDetailsOpen((v) => !v)}
               >
                 {t('technicalDetails')}
@@ -118,19 +117,18 @@ export function DaemonStatusStrip({
             {remoteUrl && (
               <Button
                 variant="ghost"
-                size="xs"
+                size="sm"
                 disabled={actionBusy}
-                className="h-7 rounded-lg px-2.5 text-xs text-foreground/80 hover:text-foreground"
+                className="text-foreground/80"
                 onClick={() => void onSwitchToLocal()}
               >
                 {t('daemonUseLocal')}
               </Button>
             )}
             <Button
-              variant="outline"
-              size="xs"
+              variant="cobalt"
+              size="sm"
               disabled={actionBusy}
-              className="h-7 rounded-lg px-2.5 text-xs"
               onClick={() => void onRetryBoot()}
             >
               {t('retry')}
@@ -175,18 +173,18 @@ export function DaemonStatusStrip({
           <>
             <Button
               variant="ghost"
-              size="xs"
+              size="sm"
               data-testid="daemon-details-toggle"
-              className="h-7 rounded-lg px-2.5 text-xs text-foreground/85 hover:text-foreground"
+              className="text-foreground/85"
               onClick={() => setDetailsOpen((v) => !v)}
             >
               {t('technicalDetails')}
             </Button>
             <Button
               variant="ghost"
-              size="xs"
+              size="sm"
               disabled={actionBusy}
-              className="h-7 rounded-lg px-2.5 text-xs text-foreground/85 hover:text-foreground"
+              className="text-foreground/85"
               onClick={() => void onRetrySync()}
             >
               {t('retrySync')}

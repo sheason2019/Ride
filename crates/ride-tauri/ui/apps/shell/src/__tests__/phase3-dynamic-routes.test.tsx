@@ -77,7 +77,7 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
 }
 
 describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
-  it('falls back to Tier 2 EmptyWorkspaceScreen with zero hardcoded tabs after the last extension is disabled', async () => {
+  it('returns to the Daemon detail page with zero hardcoded tabs after the last extension is disabled', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
@@ -124,28 +124,12 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     });
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
 
-    act(() => {
-      eventCb!({ type: 'ui_modules', data: [] });
-    });
-
-    await waitFor(() => {
-      expect(screen.getByTestId('empty-workspace-screen')).toBeInTheDocument();
-    });
-
     await user.click(screen.getByTestId('top-fab-drawer-trigger'));
     const drawerPanel = await screen.findByTestId('nav-drawer-panel');
     expect(drawerPanel).not.toHaveTextContent('Chat');
     expect(drawerPanel).not.toHaveTextContent('Workspace');
     expect(drawerPanel).not.toHaveTextContent('New agent');
     expect(drawerPanel).toHaveTextContent('Settings');
-
-    // EmptyWorkspaceScreen uses borderless stained-glass card without inset specular glints
-    // Its scroller clips x instead of computing overflow-x to auto, so
-    // transient horizontal overflow can never grow a horizontal bar.
-    expect(screen.getByTestId('empty-workspace-screen').className).toContain('overflow-x-clip');
-    const emptyCard = screen.getByTestId('empty-workspace-screen').firstElementChild as HTMLElement;
-    expect(emptyCard.className).toContain('glass-pane-card');
-    expect(emptyCard.className).not.toContain('inset_0_1px_0');
 
     await user.click(screen.getByTestId('nav-drawer-close'));
     const drawerContent = screen.getByTestId('nav-drawer-content');
@@ -166,13 +150,19 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     expect(screen.getByTestId('command-item-nav:settings')).toBeInTheDocument();
     await user.keyboard('{Escape}');
 
-    // Manage Bundles action opens Settings directly to Bundles without Models tab
-    await user.click(screen.getByTestId('empty-workspace-bundles-btn'));
-    await waitFor(() => {
-      expect(screen.getByTestId('settings-screen')).toBeInTheDocument();
-      expect(screen.getByTestId('settings-bundles-tab')).toBeInTheDocument();
+    // Disabling the last extension leaves no reachable route: the shell
+    // returns straight to the current daemon's detail page (no empty
+    // workspace page), where bundles are managed inline.
+    act(() => {
+      eventCb!({ type: 'ui_modules', data: [] });
     });
-    expect(screen.queryByRole('radio', { name: 'Models' })).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeDisabled();
+      expect(screen.getByTestId('daemon-extensions-card')).toBeInTheDocument();
+    });
   });
 
   it('dynamically orders Sidebar & SettingsTab routes, resolves title_i18n, elects is_default, handles route collisions, and remembers navigation', async () => {
@@ -413,12 +403,14 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       );
     });
 
-    // Disabling all modules falls back to EmptyWorkspaceScreen
+    // Disabling all modules returns straight to the Daemon detail page
     act(() => {
       eventCb!({ type: 'ui_modules', data: [] });
     });
     await waitFor(() => {
-      expect(screen.getByTestId('empty-workspace-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
     });
   });
 

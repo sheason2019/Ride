@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
 import { App } from '../App';
+import { DaemonConnectDialog } from '../components/DaemonConnectDialog';
 import { looksLikeOciSpec } from '../modules/settings/useBundleManager';
 import type { HostBridge } from '../state/hostBridge';
 import type { BundleView, HostEventFrame, PrefsSnapshot, SyncedUiModule } from '@ride/sdk';
@@ -228,10 +229,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(trashWrap.className).toContain('opacity-0');
     expect(trashWrap.className).toContain('pointer-events-none');
     expect(trashWrap.className).toContain('overflow-hidden');
-    expect(trashWrap.className).toContain('group-hover:w-7');
+    expect(trashWrap.className).toContain('group-hover:w-8');
     expect(trashWrap.className).toContain('group-hover:ml-1.5');
     expect(trashWrap.className).toContain('group-hover:opacity-100');
-    expect(trashWrap.className).toContain('group-focus-within:w-7');
+    expect(trashWrap.className).toContain('group-focus-within:w-8');
     expect(trashWrap.className).toContain('group-focus-within:opacity-100');
 
     const settingsBtn = screen.getByTestId('daemon-settings-btn');
@@ -461,9 +462,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(screen.queryByTestId('daemon-bundle-details-ride-std')).not.toBeInTheDocument();
     expect(screen.queryByText(/ride-std-instructions/)).not.toBeInTheDocument();
 
-    // Seamless full-row hover + ::after stretched hit overlay + pointer-events-none actions wrapper
+    // Seamless full-row press feedback (scale only, constant bg) + ::after stretched hit overlay + pointer-events-none actions wrapper
     expect(rowHeader.className).toContain('relative');
-    expect(rowHeader.className).toContain('hover:bg-foreground/[0.03]');
+    expect(rowHeader.className).toContain('ride-pressable-row');
+    expect(rowHeader.className).not.toContain('hover:bg-foreground/[0.03]');
     expect(toggleBtn.className).toContain('after:absolute');
     expect(toggleBtn.className).toContain('after:inset-0');
     expect(toggleBtn.className).toContain("after:content-['']");
@@ -496,10 +498,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     const modsList = within(detailsEl).getByTestId('bundle-modules-list');
     expect(modsList.tagName).toBe('UL');
-    expect(modsList.className).toContain('list-disc');
     const modItems = within(modsList).getAllByRole('listitem');
     expect(modItems).toHaveLength(14);
-    expect(modItems.map((li) => li.textContent)).toContain('ride-std-instructions');
+    expect(modItems.map((li) => li.textContent).join(' ')).toContain('ride-std-instructions');
+    expect(within(modsList).getAllByRole('switch')).toHaveLength(14);
 
     // Clicking the toggle button again collapses the row cleanly
     await user.click(toggleBtn);
@@ -1037,7 +1039,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     });
   });
 
-  it('stays on Tier-1 Daemon page on Ready/Connected events, enters Tier-2 only on explicit click, stays on Tier-1 when returning, and falls back to EmptyWorkspaceScreen when ui_modules become empty', async () => {
+  it('stays on Tier-1 Daemon page on Ready/Connected events, enters Tier-2 only on explicit click, stays on Tier-1 when returning, and returns to the Daemon detail page when ui_modules become empty', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
@@ -1157,9 +1159,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       eventCb!({ type: 'ui_modules', data: [] });
     });
     await waitFor(() => {
-      expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
-      expect(screen.getByTestId('empty-workspace-screen')).toBeInTheDocument();
-      expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
+      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeDisabled();
     });
 
     act(() => {
@@ -1367,7 +1370,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       const incompatibleDisableBtn = within(rideStdRow).getByRole('button', { name: '停用' });
       const actionsWrapper = incompatibleBtn.parentElement!;
       expect(incompatibleBtn).toHaveAccessibleName('查看 ride-std 不兼容详情');
-      expect(incompatibleBtn.className).toContain('hover:bg-amber-500/12');
+      expect(incompatibleBtn.className).toContain('ride-pressable');
+      expect(incompatibleBtn.className).not.toContain('hover:bg-amber-500/12');
       expect(incompatibleBtn.className).toContain('pointer-events-auto');
       expect(incompatibleDisableBtn.className).toContain('pointer-events-auto');
       expect(actionsWrapper.className).toContain('pointer-events-none');
@@ -1468,7 +1472,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     const shellSrc = path.resolve(import.meta.dirname, '..');
     for (const rel of [
       'screens/DaemonScreen.tsx',
-      'screens/EmptyWorkspaceScreen.tsx',
       'screens/daemon/DaemonExtensionsSection.tsx',
       'screens/daemon/DaemonStatusStrip.tsx',
       'components/BundleManagement.tsx',
@@ -1658,10 +1661,11 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     for (const el of [addBtn, localRow, localBtn, remoteRow, remoteBtn]) {
       expect(el.className).not.toMatch(/bg-primary/);
     }
-    expect(localRow.className).toContain('hover:bg-foreground/[0.035]');
-    expect(localRow.className).toContain('active:bg-foreground/[0.06]');
-    expect(remoteRow.className).toContain('hover:bg-foreground/[0.035]');
-    expect(remoteRow.className).toContain('active:bg-foreground/[0.06]');
+    expect(localRow.className).not.toContain('hover:bg-foreground/[0.035]');
+    expect(remoteRow.className).not.toContain('hover:bg-foreground/[0.035]');
+    expect(addBtn.className).toContain('ride-pressable-row');
+    expect(localBtn.className).toContain('ride-pressable-row');
+    expect(remoteBtn.className).toContain('ride-pressable-row');
     expect(localBtn.className).toContain('focus-visible:ring-2');
     expect(localBtn.className).toContain('outline-none');
     expect(document.activeElement).toBe(document.body);
@@ -1770,7 +1774,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     });
   });
 
-  it('installs recommended catalog bundle from EmptyWorkspaceScreen via InspectRemote + approval and hot-swaps into workspace', async () => {
+  it('stays on the Daemon detail page with no routes and installs a bundle from there via InspectRemote + approval until entry is enabled', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let emitFrame: ((frame: HostEventFrame) => void) | null = null;
@@ -1797,7 +1801,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         },
       },
     ];
-    let currentUiModules: typeof installedUiModules = installedUiModules;
+    let currentUiModules: typeof installedUiModules = [];
     const bundleInspectRemote = vi.fn().mockResolvedValue({
       name: 'starter-pack',
       version: '0.1.0',
@@ -1844,15 +1848,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       uiModulesList: vi.fn().mockImplementation(async () => currentUiModules),
       bundleCatalog: vi.fn().mockResolvedValue({
         aliases: { starter: 'ghcr.io/example/starter-pack' },
-        catalog: [
-          {
-            id: 'starter',
-            title: 'Starter Suite',
-            description: 'Starter chat module',
-            reference: 'ghcr.io/example/starter-pack',
-            official: true,
-          },
-        ],
       }),
       bundleInspectRemote,
       bundleInstallUrl,
@@ -1868,16 +1863,17 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     });
     await user.click(screen.getByTestId('daemon-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
-    });
-    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
-
-    act(() => {
-      emitFrame?.({ type: 'ui_modules', data: [] });
+      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeDisabled();
+      expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
     });
 
-    const installBtn = await screen.findByTestId('empty-workspace-install-starter');
-    await user.click(installBtn);
+    await user.click(screen.getByTestId('daemon-install-toggle-btn'));
+    await user.type(
+      screen.getByTestId('daemon-bundle-install-input'),
+      'ghcr.io/example/starter-pack',
+    );
+    await user.click(screen.getByTestId('bundle-install-url-btn'));
 
     await waitFor(() => {
       expect(bundleInspectRemote).toHaveBeenCalledWith('ghcr.io/example/starter-pack');
@@ -1888,10 +1884,15 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     await waitFor(() => {
       expect(bundleInstallUrl).toHaveBeenCalledWith('ghcr.io/example/starter-pack', ['host_fs']);
-      expect(
-        screen.getByTestId('empty-workspace-screen').closest('[data-view-active="true"]'),
-      ).toBeNull();
-      expect(screen.getByTestId('empty-workspace-screen').closest('[inert]')).not.toBeNull();
+      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+    });
+
+    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
+      expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
     });
   });
 
@@ -1905,5 +1906,24 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(looksLikeOciSpec('./dist/bundle.oci.tar')).toBe(false);
     expect(looksLikeOciSpec('https://example.com/bundle.zip')).toBe(false);
     expect(looksLikeOciSpec('/tmp/bundle.oci')).toBe(false);
+  });
+
+  it('paints the connect dialog primary action as solid primary', async () => {
+    await i18n.changeLanguage('en');
+    render(
+      <DaemonConnectDialog
+        open
+        initialUrl="https://remote.example"
+        initialFailure={null}
+        onOpenChange={vi.fn()}
+        onConnect={vi.fn().mockResolvedValue(null)}
+      />,
+    );
+
+    const connectBtn = await screen.findByTestId('daemon-dialog-connect-btn');
+    const classes = connectBtn.className.split(/\s+/);
+    expect(classes).toContain('bg-primary');
+    expect(classes).toContain('text-primary-foreground');
+    expect(classes).not.toContain('bg-primary/10');
   });
 });

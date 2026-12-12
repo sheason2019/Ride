@@ -6,6 +6,8 @@ import i18n from '../i18n';
 import { ToastProvider } from '@ride/ui';
 import type { BundleView } from '@ride/sdk';
 import { BundlesTab } from '../modules/settings/BundlesTab';
+import { useBundleManager } from '../modules/settings/useBundleManager';
+import { DaemonExtensionsSection } from '../screens/daemon/DaemonExtensionsSection';
 import type { HostBridge } from '../state/hostBridge';
 
 function makeBridge() {
@@ -192,5 +194,79 @@ describe('BundlesTab module-level switches', () => {
     await waitFor(() => {
       expect(bridge.bundleSetModuleEnabled).toHaveBeenCalledWith('demo', 'mod-b', true);
     });
+  });
+
+  it('exposes the same module switches in the daemon detail expanded row so a no-route state can recover from Tier-1', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const bridge = makeBridge();
+    const onRefreshBundles = vi.fn().mockResolvedValue(undefined);
+
+    function DetailHarness({ bundles }: { bundles: BundleView[] }) {
+      const mgr = useBundleManager({ bridge, uiModules: [], onRefreshBundles });
+      return (
+        <ToastProvider>
+          <DaemonExtensionsSection
+            ready
+            bundles={bundles}
+            bundleSync={{ phase: 'ready', module_count: 1, ui_module_count: 0 }}
+            canUpgrade={false}
+            canRemove={false}
+            actionBusy={false}
+            manager={mgr}
+            onRefreshBundles={onRefreshBundles}
+            onRetrySync={vi.fn().mockResolvedValue(undefined)}
+          />
+        </ToastProvider>
+      );
+    }
+
+    const { rerender } = render(<DetailHarness bundles={[makeBundle()]} />);
+    await user.click(screen.getByTestId('daemon-bundle-toggle-demo'));
+
+    const modB = await screen.findByRole('switch', { name: 'Toggle mod-b' });
+    expect(modB).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('switch', { name: 'Toggle mod-a' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+
+    await user.click(modB);
+    await waitFor(() => {
+      expect(bridge.bundleSetModuleEnabled).toHaveBeenCalledWith('demo', 'mod-b', true);
+    });
+
+    // A fresh listing flows back into the same switches without a reload.
+    rerender(
+      <DetailHarness
+        bundles={[
+          makeBundle({
+            disabled_modules: [],
+            module_views: [
+              {
+                name: 'mod-a',
+                target: 'kernel',
+                enabled: true,
+                has_wasm: true,
+                has_ui: false,
+                has_tui: false,
+              },
+              {
+                name: 'mod-b',
+                target: 'client',
+                enabled: true,
+                has_wasm: false,
+                has_ui: true,
+                has_tui: true,
+              },
+            ],
+          }),
+        ]}
+      />,
+    );
+    expect(screen.getByRole('switch', { name: 'Toggle mod-b' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
   });
 });
