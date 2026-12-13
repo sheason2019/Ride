@@ -184,7 +184,7 @@ export function DaemonExtensionsSection({
           {ready && (
             <div className="flex shrink-0 flex-wrap items-center gap-x-1 gap-y-3">
               <IconButton
-                variant="ghost"
+                variant="tonal"
                 size="sm"
                 label={t('bundlesRefresh')}
                 data-testid="daemon-bundles-refresh-btn"
@@ -309,7 +309,7 @@ export function DaemonExtensionsSection({
                           </Button>
                         )}
                         <Button
-                          variant="ghost"
+                          variant="tonal"
                           size="sm"
                           disabled={isBusy}
                           data-no-row-scale
@@ -338,7 +338,7 @@ export function DaemonExtensionsSection({
                           }}
                           className="overflow-hidden"
                         >
-                          <div className="flex flex-col gap-4 border-t border-glass-lead-line-subtle bg-foreground/[0.02] px-4 py-3.5 text-xs">
+                          <div className="flex flex-col gap-4 border-t border-glass-lead-line-subtle bg-glass-inset px-4 py-3.5 text-xs">
                             {bundle.last_error && (
                               <div className="text-destructive select-text">{bundle.last_error}</div>
                             )}
@@ -352,7 +352,7 @@ export function DaemonExtensionsSection({
                                 <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-3">
                                   {canUpgrade && !isIncompatible && (
                                     <Button
-                                      variant="ghost"
+                                      variant="tonal"
                                       size="sm"
                                       disabled={isBusy}
                                       className="text-muted-foreground"
@@ -369,7 +369,7 @@ export function DaemonExtensionsSection({
                                       .last_good_digest,
                                   ) && (
                                     <Button
-                                      variant="ghost"
+                                      variant="tonal"
                                       size="sm"
                                       disabled={isBusy}
                                       className="text-muted-foreground"
@@ -382,7 +382,7 @@ export function DaemonExtensionsSection({
                                 <div>
                                   {canRemove && (
                                     <Button
-                                      variant="ghost"
+                                      variant="tonal"
                                       size="sm"
                                       disabled={isBusy}
                                       className="text-destructive/80"
@@ -418,7 +418,7 @@ export function DaemonExtensionsSection({
         actions={
           <>
             <Button
-              variant="ghost"
+              variant="tonal"
               disabled={installBusy}
               data-testid="daemon-bundle-install-cancel-btn"
               onClick={() => setInstallOpen(false)}
@@ -460,7 +460,7 @@ export function DaemonExtensionsSection({
             }}
           />
           <Button
-            variant="ghost"
+            variant="tonal"
             disabled={installBusy}
             data-testid="daemon-bundle-install-archive-btn"
             className="w-full"
@@ -490,11 +490,11 @@ export function DaemonExtensionsSection({
         actions={
           incompatibleBundle ? (
             <>
-              <Button variant="ghost" onClick={closeIncompatibleDialog}>
+              <Button variant="tonal" onClick={closeIncompatibleDialog}>
                 {t('close')}
               </Button>
               <Button
-                variant="ghost"
+                variant="tonal"
                 disabled={isIncompatibleBusy || actionBusy}
                 onClick={() => void onRetrySync()}
               >
@@ -517,7 +517,7 @@ export function DaemonExtensionsSection({
       >
         {incompatibleBundle && (
           <div data-testid="bundle-incompatible-dialog" className="flex flex-col gap-2.5">
-            <div className="flex items-center justify-between rounded-xl bg-foreground/[0.03] px-3 py-2 text-xs">
+            <div className="flex items-center justify-between rounded-xl bg-glass-inset px-3 py-2 text-xs">
               <span className="font-medium text-foreground">{incompatibleBundle.name}</span>
               <span className="font-mono text-muted-foreground tabular-nums">
                 {incompatibleBundle.version}
@@ -562,7 +562,7 @@ export function DaemonExtensionsSection({
                       }}
                       className="overflow-hidden"
                     >
-                      <pre className="mt-1.5 mb-0 max-h-36 overflow-auto rounded-xl bg-foreground/[0.035] p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-foreground/85">
+                      <pre className="mt-1.5 mb-0 max-h-36 overflow-auto rounded-xl bg-glass-inset p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-foreground/85">
                         {incompatibleDetailText}
                       </pre>
                     </m.div>

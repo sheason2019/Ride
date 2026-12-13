@@ -383,6 +383,10 @@ describe('5-breakpoint responsive navigation', () => {
       const titlebar = await screen.findByTestId('desktop-titlebar');
       expect(titlebar.className).toContain('items-stretch');
       expect(titlebar.className).toContain('pr-0');
+      expect(titlebar.className).toContain('border-0');
+      expect(titlebar.className).toContain('bg-transparent');
+      expect(titlebar.className).not.toContain('glass-pane-cobalt');
+      expect(titlebar.textContent).toBe('');
       expect(container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(1);
       const minBtn = screen.getByTestId('window-minimize-btn');
       const maxBtn = screen.getByTestId('window-maximize-btn');

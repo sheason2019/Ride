@@ -131,10 +131,10 @@ export function SettingsScreen({
     <div
       ref={scrollerRef}
       data-testid="settings-screen"
-      className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto p-4 sm:p-6"
+      className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
       style={{
         paddingTop: 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px) + 1rem)',
-        paddingBottom: 'calc(var(--inset-bottom, 0px) + var(--keyboard-height, 0px) + 1rem)',
+        paddingBottom: 'calc(var(--inset-bottom, 0px) + var(--keyboard-height, 0px) + 2rem)',
         paddingLeft: 'calc(var(--inset-left, 0px) + 1rem)',
         paddingRight: 'calc(var(--inset-right, 0px) + 1rem)',
       }}
@@ -158,7 +158,7 @@ export function SettingsScreen({
         <PageTransition transitionKey={activeTab} variant="view">
           {activeTab === 'general' && (
           <div data-testid="settings-general-tab" className="flex flex-col gap-3.5">
-            <Card variant="vellum" className="flex flex-col gap-3.5 p-5">
+            <Card variant="glass" className="flex flex-col gap-3.5 p-5">
               <div>
                 <div className="text-sm font-semibold text-foreground">{t('colorTheme')}</div>
                 <div className="mt-0.5 text-xs text-muted-foreground">
@@ -177,7 +177,7 @@ export function SettingsScreen({
               />
             </Card>
 
-            <Card variant="vellum" className="flex flex-col gap-3.5 p-5">
+            <Card variant="glass" className="flex flex-col gap-3.5 p-5">
               <div>
                 <div className="text-sm font-semibold text-foreground">{t('language')}</div>
                 <div className="mt-0.5 text-xs text-muted-foreground">
@@ -232,7 +232,7 @@ export function SettingsScreen({
         {activeExt && (
           <L2SandboxHost
             scope="settings"
-            className="min-h-[min(24rem,65dvh)]"
+            className="-mx-4 -mt-2 w-[calc(100%+2rem)] min-h-[min(24rem,65dvh)]"
             mod={activeExt.mod}
             sdk={createSdkForModule(
               activeExt.mod.module,

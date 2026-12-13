@@ -223,7 +223,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(utilitiesCss).toContain('@utility glass-subtle');
     expect(utilitiesCss).toContain('@utility glass-surface');
     expect(utilitiesCss).toContain('@utility glass-elevated');
-    expect(utilitiesCss.match(/@utility glass-/g)).toHaveLength(20);
+    expect(utilitiesCss.match(/@utility glass-/g)).toHaveLength(22);
     expect(indexCss).not.toMatch(/@utility glass-/);
     for (const pane of [
       'canvas',
@@ -241,9 +241,10 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     ]) {
       expect(utilitiesCss).toContain(`@utility glass-pane-${pane}`);
     }
-    for (const pane of ['card', 'cobalt', 'amber', 'emerald', 'rose']) {
+    for (const pane of ['card', 'cobalt', 'amber', 'emerald', 'amethyst', 'rose']) {
       expect(utilitiesCss).toContain(`@utility glass-mosaic-${pane}`);
     }
+    expect(utilitiesCss).toContain('@utility glass-scrim');
 
     const moduleCss = fs.readFileSync(
       path.resolve(import.meta.dirname, '../../../../../../ride-std/ui/src/styles/module.css'),
@@ -285,13 +286,36 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(drawerUtility).not.toContain('saturate');
     expect(drawerUtility).not.toContain('inset 0 1px 0');
 
-    for (const pane of ['card', 'cobalt', 'amber', 'emerald', 'rose']) {
+    for (const pane of ['card', 'cobalt', 'amber', 'emerald', 'amethyst', 'rose']) {
       const m = utilitiesCss.match(new RegExp(`@utility glass-mosaic-${pane}\\s*\\{[^}]+\\}`));
       expect(m).not.toBeNull();
       expect(m![0]).not.toContain('backdrop-filter');
       expect(m![0]).not.toContain('box-shadow');
       expect(m![0]).not.toContain('border:');
       expect(m![0]).not.toContain('background-image');
+    }
+
+    const elevatedUtilityMatch = utilitiesCss.match(/@utility glass-pane-elevated\s*\{[^}]+\}/);
+    expect(elevatedUtilityMatch).not.toBeNull();
+    expect(elevatedUtilityMatch![0]).toContain('border: none;');
+    expect(
+      glassCss.match(
+        /\.glass-pane-elevated\s*\{\s*background-color:\s*var\(--glass-fallback-bg\)\s*!important;\s*border:\s*1px solid var\(--border\)\s*!important;\s*\}/g,
+      ),
+    ).toHaveLength(2);
+    expect(glassCss).toContain('.glass-mosaic-amethyst');
+    expect(glassCss).toContain('.glass-scrim');
+    const scrimUtilityMatch = utilitiesCss.match(/@utility glass-scrim\s*\{[^}]+\}/);
+    expect(scrimUtilityMatch).not.toBeNull();
+    expect(scrimUtilityMatch![0]).toContain('--glass-scrim-bg');
+    expect(scrimUtilityMatch![0]).toContain('--glass-backdrop-scrim');
+
+    for (const comp of ['button.tsx', 'IconButton.tsx', 'Segmented.tsx', 'dialog.tsx', 'sheet.tsx']) {
+      const src = fs.readFileSync(
+        path.resolve(import.meta.dirname, '../../../../packages/ui/src/components', comp),
+        'utf8',
+      );
+      expect(src).not.toContain('[backdrop-filter:');
     }
 
     // Global Cathedral Stained Glass rule: zero glossy highlights, specular edges, or tint gradients
@@ -629,7 +653,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     );
 
     const btn = screen.getByTestId('daemon-settings-btn');
-    expect(btn.className.split(/\s+/)).toContain('bg-foreground/[0.04]');
+    expect(btn.className.split(/\s+/)).toContain('bg-glass-control');
     expect(btn.className.split(/\s+/)).toContain('ride-pressable');
     expect(btn.className.split(/\s+/)).not.toContain('glass-pane-card');
     expect(btn.className.split(/\s+/)).not.toContain('glass-pane-elevated');

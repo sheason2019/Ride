@@ -34,7 +34,7 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
       <div
         data-invalid={invalid ? 'true' : 'false'}
         className={cn(
-          'flex h-9 items-center gap-2 rounded-lg border border-input bg-background/60 dark:bg-input/30 px-3 transition-[color,box-shadow,border-color] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/40',
+          'flex h-9 items-center gap-2 rounded-xl border border-glass-field-border bg-glass-field px-3 transition-[color,background-color,box-shadow,border-color] hover:bg-glass-field-hover focus-within:border-ring focus-within:bg-glass-field-focus focus-within:ring-[3px] focus-within:ring-ring/35',
           invalid && 'border-destructive focus-within:border-destructive focus-within:ring-destructive/25',
         )}
       >

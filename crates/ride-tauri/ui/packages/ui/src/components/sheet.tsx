@@ -54,7 +54,7 @@ export function SheetContent({
 
   return (
     <BaseDialog.Portal>
-      <BaseDialog.Backdrop className="fixed inset-0 z-50 bg-black/30 backdrop-blur-xs" />
+      <BaseDialog.Backdrop className="glass-scrim fixed inset-0 z-50" />
       <BaseDialog.Popup
         data-slot="sheet-content"
         className={cn(sheetVariants({ side }), className)}
@@ -65,7 +65,7 @@ export function SheetContent({
           <BaseDialog.Close
             aria-label="Close"
             className={cn(
-              'absolute ride-pressable inline-flex size-8 items-center justify-center rounded-lg bg-foreground/[0.04] [backdrop-filter:var(--glass-backdrop-surface,blur(20px)_saturate(160%))] text-muted-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 outline-none cursor-pointer',
+              'absolute ride-pressable inline-flex size-8 items-center justify-center rounded-lg bg-glass-control text-muted-foreground hover:bg-glass-control-hover hover:text-foreground active:bg-glass-control-active focus-visible:ring-[3px] focus-visible:ring-ring/40 outline-none cursor-pointer',
               closePositionClass,
             )}
           >

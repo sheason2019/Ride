@@ -293,8 +293,11 @@ export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
       minimum={{ top: 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px))' }}
       className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden"
     >
-    <div data-testid="workspace-screen" className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto p-4 sm:p-6">
-      <div className="mx-auto flex w-full max-w-[960px] flex-col gap-5">
+    <div
+      data-testid="workspace-screen"
+      className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pt-4 pb-8 sm:pt-6"
+    >
+      <div className="mx-auto flex w-full max-w-[760px] flex-col gap-5">
         <div
           data-testid="workspace-pane"
           className="glass-pane-mosaic overflow-hidden rounded-2xl"

@@ -3,11 +3,14 @@ import { Button as BaseButton } from '@base-ui/react/button';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '../lib/utils';
 
-const solidPrimary = 'bg-primary text-primary-foreground';
-const frostedGhost =
-  'bg-foreground/[0.04] [backdrop-filter:var(--glass-backdrop-surface,blur(20px)_saturate(160%))] text-foreground';
+const solidPrimary =
+  'bg-primary text-primary-foreground shadow-xs hover:bg-primary/90 active:bg-primary/85';
+const frostedControl =
+  'bg-glass-control text-foreground hover:bg-glass-control-hover active:bg-glass-control-active';
 const cobaltGlass =
-  'bg-primary/10 [backdrop-filter:var(--glass-backdrop-cobalt,blur(24px)_saturate(165%))] text-primary';
+  'bg-primary/12 text-primary hover:bg-primary/18 active:bg-primary/24 dark:bg-primary/18 dark:hover:bg-primary/25';
+const transparentGhost =
+  'bg-transparent text-foreground/85 hover:bg-glass-control-hover hover:text-foreground active:bg-glass-control-active';
 
 const buttonVariants = cva(
   "relative ride-pressable inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg text-sm font-medium whitespace-nowrap outline-none select-none cursor-pointer focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:border-ring disabled:pointer-events-none disabled:opacity-60 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&::after]:content-[''] [&::after]:absolute [&::after]:inset-x-0 [&::after]:-inset-y-[6px]",
@@ -16,16 +19,17 @@ const buttonVariants = cva(
       variant: {
         default: solidPrimary,
         filled: solidPrimary,
-        destructive: 'bg-destructive/10 text-destructive focus-visible:ring-destructive/20',
-        outline: frostedGhost,
-        outlined: frostedGhost,
-        secondary: frostedGhost,
-        tonal: frostedGhost,
-        elevated: frostedGhost,
-        ghost: frostedGhost,
-        text: 'text-primary',
-        link: 'text-primary underline underline-offset-4',
-        glass: frostedGhost,
+        destructive:
+          'bg-destructive/12 text-destructive hover:bg-destructive/18 active:bg-destructive/24 focus-visible:ring-destructive/25',
+        outline: `${frostedControl} border border-glass-lead-line`,
+        outlined: `${frostedControl} border border-glass-lead-line`,
+        secondary: frostedControl,
+        tonal: frostedControl,
+        elevated: frostedControl,
+        ghost: transparentGhost,
+        text: 'bg-transparent text-primary hover:bg-primary/10 active:bg-primary/16',
+        link: 'bg-transparent text-primary underline underline-offset-4 hover:text-primary/85',
+        glass: frostedControl,
         cobalt: cobaltGlass,
         'glass-primary': cobaltGlass,
       },

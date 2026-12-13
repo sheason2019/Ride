@@ -67,7 +67,7 @@ export function DaemonConnectDialog({
       description={t('daemonUrlLocalHint')}
       actions={
         <>
-          <Button variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>
+          <Button variant="tonal" disabled={busy} onClick={() => onOpenChange(false)}>
             {t('cancel')}
           </Button>
           <Button

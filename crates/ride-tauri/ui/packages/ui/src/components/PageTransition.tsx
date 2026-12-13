@@ -51,7 +51,7 @@ export function PageTransition({
     <AnimatePresence mode={drill ? 'sync' : 'popLayout'} initial={false}>
       <m.div
         key={transitionKey}
-        className={cn('overflow-hidden', className)}
+        className={cn(drill && 'overflow-hidden', className)}
         style={{ willChange: 'opacity, transform' }}
         onAnimationComplete={() => {
           window.dispatchEvent(new Event('ride:layout-rect-settled'));

@@ -31,7 +31,7 @@ export function DaemonAppSettingsButton({
 
   const triggerBtn = (
     <IconButton
-      variant="ghost"
+      variant="tonal"
       size="default"
       label={t('appSettings')}
       data-testid="daemon-settings-btn"

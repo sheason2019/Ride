@@ -195,21 +195,12 @@ export function DesktopWindowControls({ windowState }: { windowState: DesktopWin
 }
 
 export function DesktopTitlebar({ windowState }: { windowState: DesktopWindowState }) {
-  const focused = useWindowFocused();
   return (
     <header
       data-testid="desktop-titlebar"
       data-tauri-drag-region
-      className="glass-pane-cobalt z-30 flex h-9 shrink-0 items-stretch justify-between border-x-0 border-t-0 pl-3 pr-0 select-none"
+      className="z-30 flex h-9 shrink-0 items-stretch justify-end border-0 bg-transparent pr-0 select-none"
     >
-      <span
-        className={cn(
-          'pointer-events-none flex items-center text-xs font-medium tracking-tight transition-colors duration-100 select-none',
-          focused ? 'text-muted-foreground' : 'text-muted-foreground/55',
-        )}
-      >
-        Ride
-      </span>
       <DesktopWindowControls windowState={windowState} />
     </header>
   );

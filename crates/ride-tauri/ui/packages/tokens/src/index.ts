@@ -50,7 +50,7 @@ export const DARK_TOKENS: Record<string, string> = parseCssVarBlock(
 // the snapshot can ship the same values the Tier-1 stylesheet applies.
 const vibrancyLightVars = parseCssVarBlock(
   tokensCss,
-  /:root\[data-native-vibrancy="true"\]\s*\{\n([^}]*)\}/,
+  /:root\[data-native-vibrancy="true"\]\s*\{(?:\r?\n)([^}]*)\}/,
 );
 const vibrancyDarkVars = parseCssVarBlock(
   tokensCss,

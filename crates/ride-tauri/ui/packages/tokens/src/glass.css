@@ -62,12 +62,14 @@
   .glass-mosaic-cobalt,
   .glass-mosaic-amber,
   .glass-mosaic-emerald,
+  .glass-mosaic-amethyst,
   .glass-mosaic-rose,
   .glass-pane-amber,
   .glass-pane-emerald,
   .glass-pane-amethyst,
   .glass-pane-rose,
-  .glass-pane-elevated {
+  .glass-pane-elevated,
+  .glass-scrim {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     background-image: none !important;
@@ -75,9 +77,12 @@
 
   .glass-subtle,
   .glass-surface,
-  .glass-elevated,
+  .glass-elevated {
+    background-color: var(--glass-fallback-bg) !important;
+  }
   .glass-pane-elevated {
     background-color: var(--glass-fallback-bg) !important;
+    border: 1px solid var(--border) !important;
   }
   .glass-pane-canvas {
     background-color: var(--glass-pane-canvas-fallback) !important;
@@ -112,6 +117,9 @@
   }
   .glass-mosaic-emerald {
     background-color: var(--glass-pane-emerald-fallback) !important;
+  }
+  .glass-mosaic-amethyst {
+    background-color: var(--glass-pane-amethyst-fallback) !important;
   }
   .glass-mosaic-rose {
     background-color: var(--glass-pane-rose-fallback) !important;
@@ -162,12 +170,14 @@
   .glass-mosaic-cobalt,
   .glass-mosaic-amber,
   .glass-mosaic-emerald,
+  .glass-mosaic-amethyst,
   .glass-mosaic-rose,
   .glass-pane-amber,
   .glass-pane-emerald,
   .glass-pane-amethyst,
   .glass-pane-rose,
-  .glass-pane-elevated {
+  .glass-pane-elevated,
+  .glass-scrim {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     background-image: none !important;
@@ -176,9 +186,12 @@
 
   .glass-subtle,
   .glass-surface,
-  .glass-elevated,
+  .glass-elevated {
+    background-color: var(--glass-fallback-bg) !important;
+  }
   .glass-pane-elevated {
     background-color: var(--glass-fallback-bg) !important;
+    border: 1px solid var(--border) !important;
   }
   .glass-pane-canvas {
     background-color: var(--glass-pane-canvas-fallback) !important;
@@ -213,6 +226,9 @@
   }
   .glass-mosaic-emerald {
     background-color: var(--glass-pane-emerald-fallback) !important;
+  }
+  .glass-mosaic-amethyst {
+    background-color: var(--glass-pane-amethyst-fallback) !important;
   }
   .glass-mosaic-rose {
     background-color: var(--glass-pane-rose-fallback) !important;

@@ -5,8 +5,8 @@ import { cn } from '../lib/utils';
 const cardVariants = cva('rounded-2xl text-card-foreground transition-all duration-150', {
   variants: {
     variant: {
-      default: 'glass-surface',
-      glass: 'glass-surface',
+      default: 'glass-pane-card',
+      glass: 'glass-pane-card',
       'glass-subtle': 'glass-subtle',
       vellum: 'glass-pane-vellum',
       cobalt: 'glass-pane-cobalt',
@@ -14,7 +14,7 @@ const cardVariants = cva('rounded-2xl text-card-foreground transition-all durati
       amber: 'glass-pane-amber',
       emerald: 'glass-pane-emerald',
       rose: 'glass-pane-rose',
-      filled: 'glass-surface',
+      filled: 'glass-pane-card',
       elevated: 'glass-pane-elevated',
     },
   },

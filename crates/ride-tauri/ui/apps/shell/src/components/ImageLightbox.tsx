@@ -89,7 +89,7 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
         <SafeArea top={false}>
           <div className="glass-pane-elevated flex items-center gap-1 overflow-x-auto rounded-full px-2.5 py-1.5 text-foreground [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <IconButton
-          variant="ghost"
+          variant="tonal"
           size="sm"
           label={t('zoomOut')}
           data-testid="lightbox-zoom-out"
@@ -102,7 +102,7 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
           {Math.round(scale * 100)}%
         </span>
         <IconButton
-          variant="ghost"
+          variant="tonal"
           size="sm"
           label={t('zoomIn')}
           data-testid="lightbox-zoom-in"
@@ -112,7 +112,7 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
           <ZoomIn size={16} />
         </IconButton>
         <IconButton
-          variant="ghost"
+          variant="tonal"
           size="sm"
           label={t('resetZoom')}
           data-testid="lightbox-zoom-reset"
@@ -122,7 +122,7 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
           <RotateCcw size={15} />
         </IconButton>
         <IconButton
-          variant="ghost"
+          variant="tonal"
           size="sm"
           label={t('close')}
           data-testid="lightbox-close"

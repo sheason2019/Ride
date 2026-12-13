@@ -45,6 +45,16 @@
      over ad-hoc foreground/border alpha seams. */
   --color-glass-lead-line: var(--glass-lead-line);
   --color-glass-lead-line-subtle: var(--glass-lead-line-subtle);
+  --color-glass-control: var(--glass-control-bg);
+  --color-glass-control-hover: var(--glass-control-hover-bg);
+  --color-glass-control-active: var(--glass-control-active-bg);
+  --color-glass-control-selected: var(--glass-control-selected-bg);
+  --color-glass-field: var(--glass-field-bg);
+  --color-glass-field-hover: var(--glass-field-hover-bg);
+  --color-glass-field-focus: var(--glass-field-focus-bg);
+  --color-glass-field-border: var(--glass-field-border);
+  --color-glass-inset: var(--glass-inset-bg);
+  --color-glass-scrim: var(--glass-scrim-bg);
 
   /* Ride extended semantic & M3 compatibility colors */
   --color-success: var(--ride-semantic-success);

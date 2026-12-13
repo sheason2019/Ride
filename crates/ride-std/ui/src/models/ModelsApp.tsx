@@ -452,8 +452,19 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
     >
     <div
       data-testid="settings-models-tab"
-      className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto p-1"
+      className={
+        embedded
+          ? 'min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pt-2 pb-8'
+          : 'min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pt-4 pb-8 sm:pt-6'
+      }
     >
+      <div
+        className={
+          embedded
+            ? 'flex w-full flex-col gap-4'
+            : 'mx-auto flex w-full max-w-[760px] flex-col gap-4'
+        }
+      >
       <div className="flex flex-wrap items-center justify-between gap-2">
         {!useTopBarFab && (
           <div>
@@ -658,7 +669,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                   <div
                     key={m.idKey}
                   data-testid={`model-entry-${m.idKey}`}
-                  className="flex flex-col overflow-hidden rounded-xl bg-foreground/[0.02]"
+                  className="flex flex-col overflow-hidden rounded-xl bg-glass-inset"
                 >
                   <div className="flex items-center gap-1 px-2 py-1.5">
                     <button
@@ -920,6 +931,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
           )}
         </div>
       </Dialog>
+      </div>
     </div>
     </SafeArea>
   );

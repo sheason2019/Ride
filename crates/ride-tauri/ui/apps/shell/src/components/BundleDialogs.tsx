@@ -66,7 +66,7 @@ export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
         actions={
           <>
             <Button
-              variant="ghost"
+              variant="tonal"
               disabled={approving}
               onClick={() => setApprovalBundle(null)}
             >
@@ -123,7 +123,7 @@ export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
         actions={
           <>
             <Button
-              variant="ghost"
+              variant="tonal"
               onClick={() => {
                 setRemoveTarget(null);
                 setPurgeData(false);

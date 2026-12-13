@@ -17,7 +17,7 @@ export function SelectTrigger({
       data-slot="select-trigger"
       data-size={size}
       className={cn(
-        'flex w-full items-center justify-between gap-2 rounded-xl border border-input bg-background/60 dark:bg-input/30 px-3 text-sm text-foreground whitespace-nowrap shadow-xs transition-[color,box-shadow,border-color] outline-none select-none cursor-pointer focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50 data-[size=default]:h-9 data-[size=sm]:h-8 *:data-[slot=select-value]:line-clamp-1',
+        'flex w-full items-center justify-between gap-2 rounded-xl border border-glass-field-border bg-glass-field px-3 text-sm text-foreground whitespace-nowrap transition-[color,background-color,box-shadow,border-color] outline-none select-none cursor-pointer hover:bg-glass-field-hover focus-visible:border-ring focus-visible:bg-glass-field-focus focus-visible:ring-[3px] focus-visible:ring-ring/35 disabled:cursor-not-allowed disabled:opacity-50 data-[size=default]:h-9 data-[size=sm]:h-8 *:data-[slot=select-value]:line-clamp-1',
         className,
       )}
       {...props}
@@ -92,7 +92,7 @@ export function SelectSeparator({ className, ...props }: BaseSelect.Separator.Pr
   return (
     <BaseSelect.Separator
       data-slot="select-separator"
-      className={cn('my-1 h-px bg-border', className)}
+      className={cn('my-1 h-px bg-glass-lead-line-subtle', className)}
       {...props}
     />
   );

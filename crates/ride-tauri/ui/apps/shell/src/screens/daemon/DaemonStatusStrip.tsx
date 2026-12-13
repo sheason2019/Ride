@@ -92,7 +92,7 @@ export function DaemonStatusStrip({
         detailFooter={
           <div className="mt-1.5 flex justify-end">
             <Button
-              variant="ghost"
+              variant="tonal"
               size="sm"
               leadingIcon={copied ? <Check size={12} /> : <Copy size={12} />}
               onClick={() => void copyErrorDetails()}
@@ -105,7 +105,7 @@ export function DaemonStatusStrip({
           <>
             {detailsText && (
               <Button
-                variant="ghost"
+                variant="tonal"
                 size="sm"
                 data-testid="daemon-details-toggle"
                 className="text-foreground/85"
@@ -116,7 +116,7 @@ export function DaemonStatusStrip({
             )}
             {remoteUrl && (
               <Button
-                variant="ghost"
+                variant="tonal"
                 size="sm"
                 disabled={actionBusy}
                 className="text-foreground/80"
@@ -172,7 +172,7 @@ export function DaemonStatusStrip({
         actions={
           <>
             <Button
-              variant="ghost"
+              variant="tonal"
               size="sm"
               data-testid="daemon-details-toggle"
               className="text-foreground/85"
@@ -181,7 +181,7 @@ export function DaemonStatusStrip({
               {t('technicalDetails')}
             </Button>
             <Button
-              variant="ghost"
+              variant="tonal"
               size="sm"
               disabled={actionBusy}
               className="text-foreground/85"

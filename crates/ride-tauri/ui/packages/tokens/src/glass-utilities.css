@@ -116,6 +116,10 @@
   background-color: var(--glass-pane-emerald-bg);
 }
 
+@utility glass-mosaic-amethyst {
+  background-color: var(--glass-pane-amethyst-bg);
+}
+
 @utility glass-mosaic-rose {
   background-color: var(--glass-pane-rose-bg);
 }
@@ -155,8 +159,14 @@
 @utility glass-pane-elevated {
   background-color: var(--glass-elevated-bg);
   background-clip: padding-box;
-  border: 1px solid var(--glass-elevated-border);
+  border: none;
   box-shadow: var(--glass-elevated-shadow);
   -webkit-backdrop-filter: var(--glass-backdrop-pane-elevated, blur(32px) saturate(185%));
   backdrop-filter: var(--glass-backdrop-pane-elevated, blur(32px) saturate(185%));
+}
+
+@utility glass-scrim {
+  background-color: var(--glass-scrim-bg);
+  -webkit-backdrop-filter: var(--glass-backdrop-scrim, blur(4px));
+  backdrop-filter: var(--glass-backdrop-scrim, blur(4px));
 }

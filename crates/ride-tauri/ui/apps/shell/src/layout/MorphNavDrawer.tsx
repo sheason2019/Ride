@@ -232,7 +232,7 @@ export function MorphNavDrawer({
         transition={scrimTransition}
         onClick={close}
         className={cn(
-          'fixed inset-0 z-40 bg-black/30',
+          'glass-scrim fixed inset-0 z-40',
           open ? 'pointer-events-auto' : 'pointer-events-none',
         )}
         style={{ visibility: contentVisibility, willChange: 'opacity' }}
@@ -315,7 +315,7 @@ export function MorphNavDrawer({
               <span>Ride</span>
             </span>
             <IconButton
-              variant="ghost"
+              variant="tonal"
               size="sm"
               label={t('close')}
               data-testid="nav-drawer-close"
@@ -335,7 +335,7 @@ export function MorphNavDrawer({
                 close();
                 onOpenCommandPalette();
               }}
-              className="ride-pressable-row flex h-10 shrink-0 cursor-pointer items-center gap-2 rounded-2xl bg-foreground/[0.04] px-3 text-sm text-muted-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 dark:bg-white/[0.05]"
+              className="ride-pressable-row flex h-10 shrink-0 cursor-pointer items-center gap-2 rounded-2xl bg-glass-control px-3 text-sm text-muted-foreground outline-none hover:bg-glass-control-hover hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
             >
               <Search size={15} className="shrink-0" />
               <span className="flex-1 truncate text-left">{t('commandPaletteTitle')}</span>

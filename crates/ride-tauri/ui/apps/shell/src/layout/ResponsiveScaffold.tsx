@@ -187,14 +187,14 @@ export function ResponsiveScaffold({
     <div
       data-breakpoint={breakpoint}
       data-fullscreen={windowState.fullscreen ? 'true' : 'false'}
-      className="relative flex h-full w-full flex-col overflow-hidden text-foreground"
+      className="glass-pane-vellum ride-tier2-caustic relative flex h-full w-full flex-col overflow-hidden border-0 text-foreground"
     >
       {isCustomChrome && <DesktopTitlebar windowState={windowState} />}
       {macSpacerVisible && <MacTrafficLightSpacer />}
 
       <main
         data-slot="scaffold-main"
-        className="glass-pane-vellum ride-tier2-caustic relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-0"
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-0"
         // Explicit containing block for fixed descendants (MorphNavDrawer
         // panel/scrim): glass-pane-vellum only forms one implicitly via
         // backdrop-filter, which disappears under reduced-transparency

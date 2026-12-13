@@ -148,6 +148,7 @@ describe('PageTransition & ViewLayer shared motion language', () => {
       expect(screen.getByText('Beta page')).toBeInTheDocument();
       expect(screen.queryByText('Alpha page')).not.toBeInTheDocument();
     });
+    expect(screen.getByText('Beta page').parentElement?.className).not.toContain('overflow-hidden');
   });
 
   it('drill mounts entering content immediately and removes it after the collapse', async () => {
@@ -176,11 +177,13 @@ describe('PageTransition & ViewLayer shared motion language', () => {
     // Sync mounting with height animation: entering content is in the
     // document immediately and grows from 0 — no wait-mode gap.
     expect(screen.getByText('Drill body')).toBeInTheDocument();
+    expect(screen.getByText('Drill body').parentElement?.className).toContain('overflow-hidden');
 
     fireEvent.click(screen.getByRole('button', { name: 'Toggle drill' }));
     // Exiting content stays mounted while its height animates to 0, then
     // leaves — siblings glide instead of jumping at removal time.
     expect(screen.getByText('Drill body')).toBeInTheDocument();
+    expect(screen.getByText('Drill body').parentElement?.className).toContain('overflow-hidden');
     await waitFor(() => {
       expect(screen.queryByText('Drill body')).not.toBeInTheDocument();
     });

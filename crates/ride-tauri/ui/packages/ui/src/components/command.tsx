@@ -50,7 +50,7 @@ export function CommandInput({
   ...props
 }: ComponentProps<typeof CommandPrimitive.Input>) {
   return (
-    <div data-slot="command-input-wrapper" className="flex h-12 items-center gap-2.5 border-b border-border px-4">
+    <div data-slot="command-input-wrapper" className="flex h-12 items-center gap-2.5 border-b border-glass-lead-line-subtle px-4">
       <Search className="size-4 shrink-0 text-muted-foreground" />
       <CommandPrimitive.Input
         data-slot="command-input"
@@ -110,7 +110,7 @@ export function CommandSeparator({
   return (
     <CommandPrimitive.Separator
       data-slot="command-separator"
-      className={cn('my-1 h-px bg-border', className)}
+      className={cn('my-1 h-px bg-glass-lead-line-subtle', className)}
       {...props}
     />
   );

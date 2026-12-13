@@ -142,7 +142,6 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
     expect(popup.className).not.toContain('glass-pane-elevated');
     expect(popup.contains(motionEl)).toBe(true);
     expect(motionEl.className).toContain('glass-pane-elevated');
-    expect(motionEl.className).toContain('border-0');
     expect(motionEl.className).toContain('pointer-events-auto');
     expect(motionEl.className).not.toContain('inset_0_1px_0');
     expect(motionEl.className).not.toContain('-translate-x-1/2');
@@ -379,7 +378,6 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
     expect(shortToast.className).toContain('w-fit');
     expect(shortToast.className).toContain('max-w-[min(420px,calc(100vw-2rem))]');
     expect(shortToast.className).toContain('glass-pane-elevated');
-    expect(shortToast.className).toContain('border-0');
     expect(shortToast.className).not.toContain('inset_0_1px_0');
 
     // Trigger long toast with action & warning toast; max 3 stack cleanly

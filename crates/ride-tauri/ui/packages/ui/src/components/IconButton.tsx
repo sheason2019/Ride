@@ -14,16 +14,16 @@ export interface IconButtonProps extends ButtonHTMLAttributes<HTMLButtonElement>
   children: ReactNode;
 }
 
-const frostedGhost =
-  'bg-foreground/[0.04] [backdrop-filter:var(--glass-backdrop-surface,blur(20px)_saturate(160%))] text-muted-foreground';
+const frostedControl =
+  'bg-glass-control text-muted-foreground hover:bg-glass-control-hover hover:text-foreground active:bg-glass-control-active';
 
 const variantMap: Record<IconButtonVariant, string> = {
-  standard: frostedGhost,
-  filled: 'bg-primary text-primary-foreground',
-  tonal: frostedGhost,
-  outlined: frostedGhost,
-  glass: frostedGhost,
-  ghost: frostedGhost,
+  standard: frostedControl,
+  filled: 'bg-primary text-primary-foreground shadow-xs hover:bg-primary/90 active:bg-primary/85',
+  tonal: frostedControl,
+  outlined: `${frostedControl} border border-glass-lead-line`,
+  glass: frostedControl,
+  ghost: frostedControl,
 };
 
 const sizeMap: Record<IconButtonSize, string> = {
@@ -59,7 +59,7 @@ export function IconButton({
         'relative ride-pressable inline-flex shrink-0 items-center justify-center rounded-lg outline-none select-none cursor-pointer focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-55 [&::after]:content-[""] [&::after]:absolute [&::after]:inset-x-0 [&::after]:-inset-y-[6px]',
         variantMap[variant],
         sizeMap[size],
-        selected && 'bg-secondary text-secondary-foreground',
+        selected && 'bg-primary/14 text-primary hover:bg-primary/20 dark:bg-primary/22',
         className,
       )}
       {...props}

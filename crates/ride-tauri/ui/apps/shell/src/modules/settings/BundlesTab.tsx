@@ -55,7 +55,7 @@ export function BundlesTab({
             </span>
           )}
           <IconButton
-            variant="ghost"
+            variant="tonal"
             size="sm"
             label={t('bundlesRefresh')}
             onClick={() => void onRefreshBundles()}
@@ -68,7 +68,7 @@ export function BundlesTab({
       <BundleInstallBar manager={mgr} />
 
       {bundles.length === 0 ? (
-        <Card variant="vellum" className="text-sm text-muted-foreground">
+        <Card variant="glass" className="text-sm text-muted-foreground">
           {t('bundlesEmpty')}
         </Card>
       ) : (
@@ -78,7 +78,7 @@ export function BundlesTab({
           return (
             <Card
               key={bundle.name}
-              variant="vellum"
+              variant="glass"
               data-testid={`bundle-card-${bundle.name}`}
               className="flex flex-col gap-2.5 p-5"
             >
@@ -113,7 +113,7 @@ export function BundlesTab({
                     {bundle.enabled ? t('bundleDisable') : t('bundleApproveAndEnable')}
                   </Button>
                   <IconButton
-                    variant="ghost"
+                    variant="tonal"
                     size="sm"
                     label={t('bundleUpgrade')}
                     disabled={isBusy}
@@ -128,7 +128,7 @@ export function BundlesTab({
                     (bundle.source as { last_good_digest?: string | null }).last_good_digest,
                   ) && (
                     <IconButton
-                      variant="ghost"
+                      variant="tonal"
                       size="sm"
                       label={t('bundleRollback')}
                       disabled={isBusy}
@@ -138,7 +138,7 @@ export function BundlesTab({
                     </IconButton>
                   )}
                   <IconButton
-                    variant="ghost"
+                    variant="tonal"
                     size="sm"
                     label={t('bundleRemove')}
                     disabled={isBusy}

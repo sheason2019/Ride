@@ -159,7 +159,7 @@ export function ChatRow({
               src={src}
               controls
               aria-label={part.Video.alt}
-              className="max-w-full rounded-xl bg-muted/50"
+              className="max-w-full rounded-xl bg-glass-inset"
             />
           );
         }
@@ -172,7 +172,7 @@ export function ChatRow({
               href={href}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex w-fit items-center gap-2 rounded-xl bg-foreground/[0.04] px-3.5 py-2.5 text-sm text-foreground no-underline hover:bg-accent/60"
+              className="inline-flex w-fit items-center gap-2 rounded-xl bg-glass-control px-3.5 py-2.5 text-sm text-foreground no-underline hover:bg-glass-control-hover"
             >
               <FileText size={16} className="text-primary" />
               <span>{part.File.name}</span>

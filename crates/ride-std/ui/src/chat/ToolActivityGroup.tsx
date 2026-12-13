@@ -366,7 +366,7 @@ function DetailBlock({
       <div className="mb-1 text-[11px] text-muted-foreground">{label}</div>
       <pre
         className={cn(
-          'm-0 overflow-x-auto rounded-lg bg-foreground/[0.04] px-2.5 py-2 font-mono text-xs leading-snug whitespace-pre-wrap break-words select-text',
+          'm-0 overflow-x-auto rounded-lg bg-glass-inset px-2.5 py-2 font-mono text-xs leading-snug whitespace-pre-wrap break-words select-text',
           error ? 'text-destructive' : 'text-foreground',
         )}
       >

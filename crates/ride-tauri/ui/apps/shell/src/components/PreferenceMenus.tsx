@@ -63,13 +63,13 @@ export function PreferenceRadioGroup<T extends string>({
         ref={containerRef}
         role="radiogroup"
         aria-label={label}
-        className="relative grid grid-cols-3 gap-0.5 rounded-lg bg-foreground/[0.04] p-0 dark:bg-white/[0.05]"
+        className="relative grid grid-cols-3 gap-0.5 rounded-lg bg-glass-control p-0"
       >
         {pill && (
           <SlidingPill
             pill={pill}
             reduced={reduced}
-            className="rounded-lg bg-white/80 dark:bg-white/[0.16]"
+            className="rounded-lg bg-glass-control-selected shadow-2xs"
           />
         )}
         {options.map(({ value: optValue, label: optLabel, Icon }) => {
@@ -85,7 +85,7 @@ export function PreferenceRadioGroup<T extends string>({
               onClick={() => onChange(optValue)}
               className={cn(
                 'ride-pressable relative z-10 inline-flex h-8 items-center justify-center gap-1 rounded-md px-2 text-xs font-medium outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-ring/50',
-                selected ? 'text-foreground' : 'text-muted-foreground',
+                selected ? 'text-foreground' : 'text-muted-foreground hover:text-foreground',
               )}
             >
               {Icon && <Icon size={12} aria-hidden="true" />}

@@ -32,8 +32,8 @@ export function Chip({
       className={cn(
         'ride-pressable inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-xs font-medium whitespace-nowrap outline-none select-none cursor-pointer focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-55',
         selected
-          ? 'border-primary/30 bg-primary/14 text-primary dark:bg-primary/22'
-          : 'glass-subtle text-muted-foreground',
+          ? 'border-transparent bg-primary/14 text-primary hover:bg-primary/20 dark:bg-primary/22'
+          : 'border-transparent bg-glass-control text-muted-foreground hover:bg-glass-control-hover hover:text-foreground',
         className,
       )}
       {...props}

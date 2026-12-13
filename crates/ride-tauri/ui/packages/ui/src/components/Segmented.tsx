@@ -99,7 +99,7 @@ export function Segmented<T extends string>({
       aria-label={ariaLabel}
       data-slot="segmented"
       className={cn(
-        'relative inline-flex max-w-full flex-wrap items-center gap-1 rounded-full bg-foreground/[0.04] p-0 dark:bg-white/[0.05] [backdrop-filter:var(--glass-backdrop-subtle,blur(22px)_saturate(150%))] [-webkit-backdrop-filter:var(--glass-backdrop-subtle,blur(22px)_saturate(150%))]',
+        'relative inline-flex max-w-full flex-wrap items-center gap-1 rounded-full bg-glass-control p-0',
         className,
       )}
     >
@@ -124,7 +124,7 @@ export function Segmented<T extends string>({
             onClick={() => onValueChange(opt.value)}
             className={cn(
               'ride-pressable relative z-10 inline-flex h-8 min-w-11 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-medium whitespace-nowrap outline-none select-none cursor-pointer focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-55',
-              selected ? 'text-primary' : 'text-muted-foreground',
+              selected ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
             )}
           >
             {selected && showSelectedCheck ? (

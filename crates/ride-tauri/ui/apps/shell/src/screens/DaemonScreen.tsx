@@ -102,9 +102,6 @@ const ADD_FORM_TRANSITION = {
   },
 } as const;
 
-const ADD_FORM_GLASS_FIELD_CLASS =
-  '[&>[data-invalid]]:border-foreground/[0.10] [&>[data-invalid]]:bg-white/35 dark:[&>[data-invalid]]:bg-white/[0.05]';
-
 function formatEndpoint(rawUrl: string): string {
   if (!rawUrl) return '127.0.0.1';
   return rawUrl.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
@@ -551,7 +548,7 @@ export function DaemonScreen({
                             void handleAddSubmit();
                           }}
                         >
-                          <div className="flex flex-col gap-2.5 border-t border-glass-lead-line-subtle bg-foreground/[0.02] px-4 py-3.5">
+                          <div className="flex flex-col gap-2.5 border-t border-glass-lead-line-subtle bg-glass-inset px-4 py-3.5">
                             <TextField
                               ref={addUrlInputRef}
                               label="URL"
@@ -559,7 +556,6 @@ export function DaemonScreen({
                               data-testid="daemon-add-url-input"
                               aria-invalid={addFailure ? true : undefined}
                               containerClassName={cn(
-                                ADD_FORM_GLASS_FIELD_CLASS,
                                 addFailure &&
                                   '[&>[data-invalid]]:border-destructive [&>[data-invalid]]:focus-within:border-destructive [&>[data-invalid]]:focus-within:ring-destructive/25',
                               )}
@@ -599,7 +595,6 @@ export function DaemonScreen({
                               label={t('daemonSecretHint')}
                               type="password"
                               data-testid="daemon-add-secret-input"
-                              containerClassName={ADD_FORM_GLASS_FIELD_CLASS}
                               value={addSecret}
                               disabled={addBusy}
                               onChange={(e) => setAddSecret(e.target.value)}
@@ -607,7 +602,7 @@ export function DaemonScreen({
                             <div className="mt-0.5 flex items-center justify-end gap-2">
                               <Button
                                 type="button"
-                                variant="ghost"
+                                variant="tonal"
                                 size="sm"
                                 disabled={addBusy}
                                 data-testid="daemon-add-cancel-btn"
@@ -692,7 +687,7 @@ export function DaemonScreen({
                           className="ml-0 flex w-0 shrink-0 items-center justify-end overflow-hidden py-[6px] -my-[6px] opacity-0 pointer-events-none transition-[width,margin-left,opacity] duration-[160ms] ease-out motion-reduce:transition-none group-hover:ml-1.5 group-hover:w-8 group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:ml-1.5 group-focus-within:w-8 group-focus-within:opacity-100 group-focus-within:pointer-events-auto"
                         >
                           <IconButton
-                            variant="ghost"
+                            variant="tonal"
                             size="xs"
                             label={t('delete')}
                             data-testid={`daemon-forget-item-${item.key}`}
@@ -760,7 +755,7 @@ export function DaemonScreen({
 
                   {remoteUrl !== '' && (
                     <Button
-                      variant="ghost"
+                      variant="tonal"
                       size="sm"
                       data-testid="daemon-forget-btn"
                       disabled={actionBusy}
@@ -834,7 +829,7 @@ export function DaemonScreen({
                     <TooltipTrigger
                       render={
                         <IconButton
-                          variant="ghost"
+                          variant="tonal"
                           size="default"
                           label={t('backLabel')}
                           data-testid="daemon-back-btn"

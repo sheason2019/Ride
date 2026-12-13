@@ -67,7 +67,7 @@ export function DropdownMenuSeparator({ className, ...props }: BaseMenu.Separato
   return (
     <BaseMenu.Separator
       data-slot="dropdown-menu-separator"
-      className={cn('my-1 h-px bg-border', className)}
+      className={cn('my-1 h-px bg-glass-lead-line-subtle', className)}
       {...props}
     />
   );

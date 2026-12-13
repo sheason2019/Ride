@@ -78,6 +78,19 @@ const LIGHT_VARS: Array<[string, string]> = [
   ['--glass-lead-line', 'rgb(15 23 42 / 0.11)'],
   ['--glass-lead-line-subtle', 'rgb(15 23 42 / 0.07)'],
 
+  // Inside-pane controls, fields, insets & modal scrim (Light)
+  ['--glass-control-bg', 'rgb(15 23 42 / 0.045)'],
+  ['--glass-control-hover-bg', 'rgb(15 23 42 / 0.085)'],
+  ['--glass-control-active-bg', 'rgb(15 23 42 / 0.13)'],
+  ['--glass-control-selected-bg', 'rgb(255 255 255 / 0.86)'],
+  ['--glass-field-bg', 'rgb(255 255 255 / 0.56)'],
+  ['--glass-field-hover-bg', 'rgb(255 255 255 / 0.72)'],
+  ['--glass-field-focus-bg', 'rgb(255 255 255 / 0.88)'],
+  ['--glass-field-border', 'rgb(15 23 42 / 0.11)'],
+  ['--glass-inset-bg', 'rgb(15 23 42 / 0.028)'],
+  ['--glass-scrim-bg', 'rgb(10 15 28 / 0.28)'],
+  ['--glass-backdrop-scrim', 'blur(4px)'],
+
   // Glass backdrop tiers (Light): utilities reference these so the
   // mobile-alpha tier can switch every blur off with one override block.
   ['--glass-backdrop-enabled', '1'],
@@ -96,7 +109,7 @@ const LIGHT_VARS: Array<[string, string]> = [
   ['--glass-surface-bg', 'rgb(255 255 255 / 0.70)'],
   ['--glass-surface-border', 'rgb(15 23 42 / 0.08)'],
   ['--glass-surface-shadow', '0 1px 2px rgb(15 23 42 / 0.04), 0 8px 24px -4px rgb(15 23 42 / 0.06)'],
-  ['--glass-elevated-bg', 'rgb(255 255 255 / 0.84)'],
+  ['--glass-elevated-bg', 'rgb(255 255 255 / 0.90)'],
   ['--glass-elevated-border', 'rgb(15 23 42 / 0.10)'],
   ['--glass-elevated-shadow', '0 4px 12px rgb(15 23 42 / 0.06), 0 20px 44px -8px rgb(15 23 42 / 0.11)'],
   ['--glass-fallback-bg', '#ffffff'],
@@ -201,6 +214,19 @@ const DARK_VARS: Array<[string, string]> = [
   ['--glass-lead-line', 'rgb(255 255 255 / 0.12)'],
   ['--glass-lead-line-subtle', 'rgb(255 255 255 / 0.08)'],
 
+  // Inside-pane controls, fields, insets & modal scrim (Dark)
+  ['--glass-control-bg', 'rgb(255 255 255 / 0.06)'],
+  ['--glass-control-hover-bg', 'rgb(255 255 255 / 0.11)'],
+  ['--glass-control-active-bg', 'rgb(255 255 255 / 0.16)'],
+  ['--glass-control-selected-bg', 'rgb(255 255 255 / 0.15)'],
+  ['--glass-field-bg', 'rgb(15 20 34 / 0.42)'],
+  ['--glass-field-hover-bg', 'rgb(18 24 40 / 0.56)'],
+  ['--glass-field-focus-bg', 'rgb(20 27 46 / 0.72)'],
+  ['--glass-field-border', 'rgb(255 255 255 / 0.12)'],
+  ['--glass-inset-bg', 'rgb(255 255 255 / 0.035)'],
+  ['--glass-scrim-bg', 'rgb(4 7 15 / 0.48)'],
+  ['--glass-backdrop-scrim', 'blur(4px)'],
+
   ['--glass-backdrop-enabled', '1'],
   ['--glass-backdrop-subtle', 'blur(22px) saturate(150%)'],
   ['--glass-backdrop-surface', 'blur(20px) saturate(160%)'],
@@ -216,7 +242,7 @@ const DARK_VARS: Array<[string, string]> = [
   ['--glass-surface-bg', 'rgb(22 27 44 / 0.70)'],
   ['--glass-surface-border', 'rgb(255 255 255 / 0.11)'],
   ['--glass-surface-shadow', '0 1px 2px rgb(0 0 0 / 0.28), 0 12px 28px -6px rgb(0 0 0 / 0.36)'],
-  ['--glass-elevated-bg', 'rgb(18 23 36 / 0.84)'],
+  ['--glass-elevated-bg', 'rgb(18 23 36 / 0.90)'],
   ['--glass-elevated-border', 'rgb(255 255 255 / 0.15)'],
   ['--glass-elevated-shadow', '0 8px 20px rgb(0 0 0 / 0.36), 0 24px 52px -10px rgb(0 0 0 / 0.48)'],
   ['--glass-fallback-bg', '#141926'],
@@ -287,7 +313,7 @@ const VIBRANCY_LIGHT_VARS: Array<[string, string]> = [
   ['--ride-caustic-vibrant-amber', 'rgb(217 119 6 / 0.03)'],
   ['--glass-subtle-bg', 'rgb(250 252 255 / 0.26)'],
   ['--glass-surface-bg', 'rgb(252 253 255 / 0.38)'],
-  ['--glass-elevated-bg', 'rgb(255 255 255 / 0.56)'],
+  ['--glass-elevated-bg', 'rgb(255 255 255 / 0.86)'],
   ['--glass-pane-canvas-bg', 'rgb(255 255 255 / 0.03)'],
   ['--glass-pane-cobalt-bg', 'rgb(226 238 255 / 0.38)'],
   ['--glass-pane-vellum-bg', 'rgb(252 253 255 / 0.40)'],
@@ -298,6 +324,8 @@ const VIBRANCY_LIGHT_VARS: Array<[string, string]> = [
   ['--glass-pane-emerald-bg', 'rgb(220 248 232 / 0.42)'],
   ['--glass-pane-amethyst-bg', 'rgb(238 230 255 / 0.34)'],
   ['--glass-pane-rose-bg', 'rgb(254 226 232 / 0.44)'],
+  ['--glass-field-bg', 'rgb(255 255 255 / 0.42)'],
+  ['--glass-field-focus-bg', 'rgb(255 255 255 / 0.72)'],
 ];
 
 const VIBRANCY_DARK_VARS: Array<[string, string]> = [
@@ -307,7 +335,7 @@ const VIBRANCY_DARK_VARS: Array<[string, string]> = [
   ['--ride-caustic-vibrant-amber', 'rgb(245 158 11 / 0.04)'],
   ['--glass-subtle-bg', 'rgb(22 28 44 / 0.48)'],
   ['--glass-surface-bg', 'rgb(22 28 44 / 0.56)'],
-  ['--glass-elevated-bg', 'rgb(18 23 36 / 0.76)'],
+  ['--glass-elevated-bg', 'rgb(18 23 36 / 0.88)'],
   ['--glass-pane-canvas-bg', 'rgb(10 14 24 / 0.06)'],
   ['--glass-pane-cobalt-bg', 'rgb(24 46 86 / 0.52)'],
   ['--glass-pane-vellum-bg', 'rgb(18 23 36 / 0.48)'],
@@ -318,6 +346,8 @@ const VIBRANCY_DARK_VARS: Array<[string, string]> = [
   ['--glass-pane-emerald-bg', 'rgb(14 54 38 / 0.54)'],
   ['--glass-pane-amethyst-bg', 'rgb(40 26 68 / 0.48)'],
   ['--glass-pane-rose-bg', 'rgb(78 20 34 / 0.56)'],
+  ['--glass-field-bg', 'rgb(255 255 255 / 0.055)'],
+  ['--glass-field-focus-bg', 'rgb(255 255 255 / 0.10)'],
 ];
 
 // Mobile-alpha tier (Android/iOS WebView): no backdrop-filter at all —
@@ -337,6 +367,7 @@ const MOBILE_ALPHA_VARS: Array<[string, string]> = [
   ['--glass-backdrop-pane-elevated', 'none'],
   ['--glass-pane-card-backdrop', 'none'],
   ['--glass-pane-drawer-backdrop', 'blur(18px)'],
+  ['--glass-backdrop-scrim', 'none'],
 ];
 
 const STATIC_VARS: Array<[string, string]> = [
