@@ -204,6 +204,7 @@ async fn daemon_with_a_run(
     home: &std::path::Path,
     provider: &SocketAddr,
 ) -> (Daemon, DaemonClient, String) {
+    std_client::seed_engine(home);
     let daemon = Daemon::new(daemon_config(home, provider))
         .await
         .expect("the daemon starts");
@@ -311,6 +312,7 @@ async fn a_message_sent_in_the_grace_period_is_answered_whole() {
     shorten_the_grace();
     let (held, provider) = serve_held().await;
     let home = tempfile::tempdir().unwrap();
+    std_client::seed_engine(home.path());
     let daemon = Daemon::new(daemon_config(home.path(), &provider))
         .await
         .expect("the daemon starts");
@@ -404,6 +406,7 @@ async fn a_busy_document_with_nothing_to_resume_comes_back_to_rest() {
     shorten_the_grace();
     let (stub, provider) = serve_stub().await;
     let home = tempfile::tempdir().unwrap();
+    std_client::seed_engine(home.path());
     let daemon = Daemon::new(daemon_config(home.path(), &provider))
         .await
         .expect("the daemon starts");

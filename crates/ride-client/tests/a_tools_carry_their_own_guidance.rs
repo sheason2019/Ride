@@ -120,6 +120,7 @@ async fn a_tools_carry_their_own_guidance() {
     let provider_addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.expect("the stub serves") });
 
+    std_client::seed_engine(home.path());
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
         config: Some(json!({

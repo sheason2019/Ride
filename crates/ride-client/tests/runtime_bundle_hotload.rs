@@ -46,9 +46,6 @@ fn write_plain_bundle(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_approval() {
-    if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
-        return;
-    }
     let stamp = format!(
         "{}-{}",
         std::process::id(),
@@ -67,7 +64,6 @@ async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_app
 
     let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
     let hosted = ride_kernel::host::serve_wasm_daemon(
-        None,
         Some(&cfg),
         std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
     )
@@ -75,7 +71,7 @@ async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_app
     .expect("daemon starts");
     std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
 
-    let client = Client::with_syncing_files(
+    let client = Client::with_files(
         client_paths.clone(),
         format!("http://127.0.0.1:{}", hosted.port),
     );
@@ -184,9 +180,6 @@ async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_app
 /// `Changed` handling — no manual `sync_bundles()` call.
 #[tokio::test(flavor = "multi_thread")]
 async fn external_install_reaches_online_client_via_hot_reload_event() {
-    if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
-        return;
-    }
     let stamp = format!(
         "{}-{}",
         std::process::id(),
@@ -205,7 +198,6 @@ async fn external_install_reaches_online_client_via_hot_reload_event() {
 
     let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
     let hosted = ride_kernel::host::serve_wasm_daemon(
-        None,
         Some(&cfg),
         std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
     )
@@ -214,7 +206,7 @@ async fn external_install_reaches_online_client_via_hot_reload_event() {
     std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
     let url = format!("http://127.0.0.1:{}", hosted.port);
 
-    let client = Client::with_syncing_files(client_paths.clone(), url.clone());
+    let client = Client::with_files(client_paths.clone(), url.clone());
     client.sync_bundles().await.expect("initial sync");
     let mut updates = client.modules_updated();
 
@@ -366,9 +358,6 @@ async fn wait_for_hot_reload(
 /// ordinary peer door a shell uses — brings it live the same passive way.
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_publish_reaches_online_client_and_waits_for_user_approval() {
-    if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
-        return;
-    }
     let stamp = format!(
         "{}-{}",
         std::process::id(),
@@ -386,7 +375,6 @@ async fn agent_publish_reaches_online_client_and_waits_for_user_approval() {
 
     let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
     let hosted = ride_kernel::host::serve_wasm_daemon(
-        None,
         Some(&cfg),
         std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
     )
@@ -395,7 +383,7 @@ async fn agent_publish_reaches_online_client_and_waits_for_user_approval() {
     std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
     let url = format!("http://127.0.0.1:{}", hosted.port);
 
-    let client = Client::with_syncing_files(client_paths.clone(), url.clone());
+    let client = Client::with_files(client_paths.clone(), url.clone());
     client.sync_bundles().await.expect("initial sync");
     let mut updates = client.modules_updated();
     let mut bundles_watch = client.bundles_stream();
@@ -546,7 +534,6 @@ async fn start_daemon_and_client(
     let client_paths = RidePaths::new(&client_home);
     let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
     let hosted = ride_kernel::host::serve_wasm_daemon(
-        None,
         Some(&cfg),
         std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
     )
@@ -554,7 +541,7 @@ async fn start_daemon_and_client(
     .expect("daemon starts");
     std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
     let url = format!("http://127.0.0.1:{}", hosted.port);
-    let client = Client::with_syncing_files(client_paths, url.clone());
+    let client = Client::with_files(client_paths, url.clone());
     (daemon_home, client_home, hosted, client, url)
 }
 
@@ -586,9 +573,6 @@ async fn wait_for_module_presence(
 /// same CAS cache entry, and neither direction restarts anything.
 #[tokio::test(flavor = "multi_thread")]
 async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() {
-    if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
-        return;
-    }
     let stamp = format!(
         "{}-{}",
         std::process::id(),

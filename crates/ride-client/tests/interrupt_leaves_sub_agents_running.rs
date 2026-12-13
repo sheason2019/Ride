@@ -150,6 +150,7 @@ async fn an_interrupted_agent_leaves_its_sub_agents_running() {
 
     // The daemon: a workspace of its own whose only model is the stub.
     let home = tempfile::tempdir().unwrap();
+    std_client::seed_engine(home.path());
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
         config: Some(json!({

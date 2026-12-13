@@ -22,10 +22,6 @@ pub struct DaemonConfig {
     /// `<home>/config.json` itself. The kernel carries no business schema.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<Value>,
-    /// A bundle directory to mount directly instead of the installed bundles:
-    /// the development override. `None` in production, where bundles are on disk.
-    #[serde(skip)]
-    pub bundle_dir: Option<PathBuf>,
     pub bind: std::net::IpAddr,
     pub port: u16,
     /// The secret a remote caller proves itself with. Absent from what a guest
@@ -39,7 +35,6 @@ impl Default for DaemonConfig {
         Self {
             home: RidePaths::default().root().to_path_buf(),
             config: None,
-            bundle_dir: None,
             bind: std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
             port: DEFAULT_PORT,
             remote_secret: None,

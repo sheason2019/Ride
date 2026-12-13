@@ -5,11 +5,10 @@ use ride_kernel::RidePaths;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn thin_client_pulls_and_mounts_release_bundle_from_daemon() {
-    if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
-        return;
-    }
-    let release_dir =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip2/release");
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+    let release_dir = target_dir.join("wasm32-wasip2/release");
     if !release_dir.join("bundle.json").is_file()
         || !release_dir.join("ride_std_client.wasm").is_file()
     {
@@ -33,7 +32,6 @@ async fn thin_client_pulls_and_mounts_release_bundle_from_daemon() {
 
     let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
     let hosted = ride_kernel::host::serve_wasm_daemon(
-        None,
         Some(&cfg),
         std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
     )

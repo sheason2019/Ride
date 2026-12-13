@@ -35,7 +35,7 @@
 - 替换旧逻辑时，**必须在同一个 commit 里把旧函数、旧枚举变体、旧参数彻底删干净**。
 
 ### Step 4：格式化、编译检查与测试验证（Format, Check, Build & Test）
-- **验证要求**：使用 `cargo fmt`、`cargo check --tests`、`cargo clippy --tests` 检查编译与 lint，并按需运行 `cargo build` 与 `cargo test` 验证改动无回归（涉及 wasm 引擎/集成测试时，先按 `BUILD.md` §1 / §4.1 构建 wasm 并设置 `RIDE_BUNDLE_DIR`）。
+- **验证要求**：使用 `cargo fmt`、`cargo check --tests`、`cargo clippy --tests` 检查编译与 lint，并按需运行 `cargo build` 与 `cargo test` 验证改动无回归（涉及 wasm 引擎/集成测试时，先按 `BUILD.md` §1 / §4.1 构建 15 个 `ride-std` wasm 并运行 `node scripts/package-ride-std.mjs --stage-only`）。
 - **零警告要求**：`cargo check --tests` 必须 **0 error、0 warning**。出现 unused 警告时，**直接删掉未使用的代码/参数/字段**，严禁加 `#[allow(dead_code)]` 或给参数加 `_` 前缀糊弄编译器！
 
 ### Step 5：在 Worktree 分支提交并等待用户 Review（Commit & Wait for User Review）
@@ -52,12 +52,10 @@
 
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
   只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。门禁在本仓库实测过**零误拦**（干净树 exit 0，热缓存约 5 秒），所以「它挡了我」不是跳过它的理由，是修代码的理由。
-- **内核不含引擎，bundle 全走磁盘**：仓库里没有 `build.rs`，`ride-kernel` 零内嵌 wasm；它启动时从
-  `<home>/bundles/<name>/code/` 扫描并挂载已启用的 bundle。构建 11 个 `ride-std` wasm 用
-  `cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time --target wasm32-wasip2`，并运行 `node scripts/package-ride-std.mjs --stage-only` 同步 `bundle.json` 与扩展模块 UI；
-  开发和集成测试用 `RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release` 指向那个输出目录（见 `BUILD.md` §1）；
-  没有这个变量时只加载 home 里安装的 bundle，不回退到 `target/`。
-  发布时先把 `bundle.json` + 11 个 wasm + `ui/` 安装到目标 home 的 `bundles/ride-std/`，再构建原生程序。
+- **内核不含引擎，bundle 全走磁盘**：仓库里没有 `build.rs`，`ride-kernel` 零内嵌 wasm；它启动时只从
+  `<home>/bundles/<name>/code/` 扫描并挂载已安装且启用的 bundle（没有任何环境变量覆盖路径）。构建 15 个 `ride-std` wasm 后运行 `node scripts/package-ride-std.mjs` 生成 OCI bundle（如 `dist/ride-std.oci`），再通过 `ride bundle install` 或 GUI 扩展管理页热安装到运行中的 Daemon 并同步到客户端；
+  集成测试直接读取 `target/wasm32-wasip2/release/`（由 `node scripts/package-ride-std.mjs --stage-only` 暂存 `bundle.json` 与 `ui/`）并将其 seed 进临时测试 `home`。
+  发布时先把 OCI bundle 安装到目标 home 的 `bundles/ride-std/`，再分发原生程序。
 - **铁律：严禁擅自合入 `main`！**
   - 完成编码与编译检查后，**只允许把 commit 留在 `.worktrees/<task>` 的 `<task>` 分支上**，然后向用户汇报分支名、commit 哈希和修改摘要，**停下来等待用户 Review**。
   - **绝对禁止**在未收到用户本轮明确指示（如“可以合入 main 了”）的情况下自行移动 `main` 分支！

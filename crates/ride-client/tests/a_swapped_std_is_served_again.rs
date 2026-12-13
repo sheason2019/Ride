@@ -81,13 +81,10 @@ async fn start(home: &Path, provider: SocketAddr) -> HostedWasmServer {
         "config": config,
     })
     .to_string();
-    serve_wasm_daemon(
-        Some(&wasm_engine::engine_dir()),
-        Some(&config_json),
-        SocketAddr::from(([127, 0, 0, 1], 0)),
-    )
-    .await
-    .expect("the daemon boots on this checkout's wasm")
+    wasm_engine::seed_engine(home);
+    serve_wasm_daemon(Some(&config_json), SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .expect("the daemon boots on this checkout's wasm")
 }
 
 async fn eventually(what: &str, mut probe: impl FnMut() -> bool) {

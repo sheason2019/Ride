@@ -164,6 +164,7 @@ async fn an_instructions_call_reads_the_directory_it_names() {
     tokio::spawn(async move { axum::serve(listener, app).await.expect("the stub serves") });
 
     let home = tempfile::tempdir().unwrap();
+    std_client::seed_engine(home.path());
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
         config: Some(json!({

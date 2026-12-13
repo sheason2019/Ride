@@ -12,13 +12,37 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
-use ride_client::{Client, ModuleAddress, ScopedStreamEvent};
+use ride_client::{Client, ConnectionState, ModuleAddress, ScopedStreamEvent};
 use ride_kernel::KernelError;
 use ride_kernel::host::RidePaths;
 use ride_kernel::wasm::wasm_executor;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
+
+#[allow(
+    dead_code,
+    reason = "only daemon-booting integration tests seed ride-std"
+)]
+pub fn seed_engine(home: &Path) {
+    if home.join("bundles/ride-std/state.json").is_file() {
+        return;
+    }
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .and_then(Path::parent)
+                .expect("workspace root")
+                .join("target")
+        });
+    ride_kernel::bundle::seed_bundle_from_dir(
+        &RidePaths::new(home),
+        &target_dir.join("wasm32-wasip2/release"),
+    )
+    .expect("seed staged ride-std bundle into test home");
+}
 
 pub type DaemonClient = StdClient;
 
@@ -339,6 +363,7 @@ struct Inner {
     errors_tx: watch::Sender<Option<ClientError>>,
     conversation_tx: watch::Sender<Option<ConversationSnapshot>>,
     moves: Mutex<Option<mpsc::UnboundedReceiver<ConversationMove>>>,
+    pending_select: Arc<Mutex<Option<Option<String>>>>,
     _pump: Option<AbortGuard>,
 }
 
@@ -440,30 +465,94 @@ fn handle_stream_event(
     }
 }
 
+fn connection_error(state: &ConnectionState) -> ClientError {
+    match state {
+        ConnectionState::Error { message } => {
+            let lower = message.to_ascii_lowercase();
+            if lower.contains("401") || lower.contains("unauthorized") {
+                ClientError::Unauthorized(message.clone())
+            } else {
+                ClientError::Transport(message.clone())
+            }
+        }
+        other => ClientError::Transport(format!("connection state is {other:?}")),
+    }
+}
+
 impl StdClient {
     fn wrap(client: Client) -> Self {
         let (agents_tx, agents) = watch::channel(None);
         let (conversation_tx, conversation) = watch::channel(None);
         let (errors_tx, errors) = watch::channel(None);
         let (moves_tx, moves_rx) = mpsc::unbounded_channel();
+        let pending_select: Arc<Mutex<Option<Option<String>>>> = Arc::new(Mutex::new(None));
 
-        let sub_client = client.clone();
-        let sub_res = run_sync(async move {
-            sub_client
-                .subscribe_module_stream(
-                    &ModuleAddress::host(),
-                    &std_client_addr(),
-                    "ride-std::client::stream",
-                    None,
-                )
-                .await
-        });
-
-        let pump = sub_res.ok().map(|mut sub| {
+        let pump = {
+            let client = client.clone();
             let agents_tx = agents_tx.clone();
             let errors_tx = errors_tx.clone();
             let conversation_tx = conversation_tx.clone();
+            let pending_select = Arc::clone(&pending_select);
             let handle = wasm_executor().spawn(async move {
+                let mut conn = client.connection_state();
+                let conn_state = {
+                    let Ok(state) = conn
+                        .wait_for(|s| {
+                            !matches!(s, ConnectionState::Connecting | ConnectionState::Syncing)
+                        })
+                        .await
+                    else {
+                        return;
+                    };
+                    state.clone()
+                };
+                if !matches!(conn_state, ConnectionState::Connected { .. }) {
+                    errors_tx.send_replace(Some(connection_error(&conn_state)));
+                    return;
+                }
+                let mut sub = match client
+                    .subscribe_module_stream(
+                        &ModuleAddress::host(),
+                        &std_client_addr(),
+                        "ride-std::client::stream",
+                        None,
+                    )
+                    .await
+                {
+                    Ok(sub) => sub,
+                    Err(err) => {
+                        errors_tx.send_replace(Some(ClientError::from_kernel(err)));
+                        return;
+                    }
+                };
+
+                let pending = pending_select
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
+                if let Some(choice) = pending {
+                    let req = match choice {
+                        Some(id) => json!({ "op": "select", "agent_id": id }),
+                        None => json!({ "op": "unselect" }),
+                    };
+                    match client
+                        .module_rpc(
+                            &ModuleAddress::host(),
+                            &std_client_addr(),
+                            "kernel::module_rpc",
+                            req,
+                        )
+                        .await
+                    {
+                        Ok(_) => {
+                            errors_tx.send_replace(None);
+                        }
+                        Err(err) => {
+                            errors_tx.send_replace(Some(ClientError::from_kernel(err)));
+                        }
+                    }
+                }
+
                 let mut saw_selection = false;
                 while let Some(event) = sub.recv().await {
                     handle_stream_event(
@@ -476,8 +565,8 @@ impl StdClient {
                     );
                 }
             });
-            AbortGuard(handle.abort_handle())
-        });
+            Some(AbortGuard(handle.abort_handle()))
+        };
 
         Self {
             inner: Arc::new(Inner {
@@ -488,6 +577,7 @@ impl StdClient {
                 errors_tx,
                 conversation_tx,
                 moves: Mutex::new(Some(moves_rx)),
+                pending_select,
                 _pump: pump,
             }),
         }
@@ -535,7 +625,22 @@ impl StdClient {
             .take()
     }
 
+    async fn ensure_connected(&self) -> Result<(), ClientError> {
+        let mut conn = self.inner.client.connection_state();
+        let wait =
+            conn.wait_for(|s| !matches!(s, ConnectionState::Connecting | ConnectionState::Syncing));
+        match tokio::time::timeout(std::time::Duration::from_secs(30), wait).await {
+            Ok(Ok(state)) => match &*state {
+                ConnectionState::Connected { .. } => Ok(()),
+                _ => Err(connection_error(&state)),
+            },
+            Ok(Err(_)) => Err(ClientError::Closed("connection watch closed".into())),
+            Err(_) => Err(ClientError::Transport("bundle sync timed out".into())),
+        }
+    }
+
     async fn rpc(&self, req: Value) -> Result<Value, ClientError> {
+        self.ensure_connected().await?;
         self.inner
             .client
             .module_rpc(
@@ -549,6 +654,17 @@ impl StdClient {
     }
 
     pub fn select(&self, id: &str) {
+        {
+            let mut guard = self
+                .inner
+                .pending_select
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !self.inner.client.connection_ready() {
+                *guard = Some(Some(id.to_string()));
+                return;
+            }
+        }
         let client = self.inner.client.clone();
         let id = id.to_string();
         let res = run_sync(async move {
@@ -573,6 +689,17 @@ impl StdClient {
     }
 
     pub fn unselect(&self) {
+        {
+            let mut guard = self
+                .inner
+                .pending_select
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !self.inner.client.connection_ready() {
+                *guard = Some(None);
+                return;
+            }
+        }
         let client = self.inner.client.clone();
         let _ = run_sync(async move {
             client

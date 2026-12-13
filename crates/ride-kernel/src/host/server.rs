@@ -45,13 +45,10 @@ impl Drop for HostedWasmServer {
     }
 }
 
-/// Boots a daemon on `bind` serving `paths`. Every module comes from a bundle
-/// on disk: either the development override directory `engine_dir` (which holds
-/// `bundle.json` + wasm, all permissions approved) or the installed bundles under
-/// `<home>/bundles/`. A home with no bundles boots fine — the native HTTP doors
-/// stay up so a caller can install one.
+/// Boots a daemon on `bind`. Every module comes from the installed bundles
+/// under `<home>/bundles/`. A home with no bundles boots fine — the native
+/// HTTP doors stay up so a caller can install one.
 pub async fn serve_wasm_daemon(
-    engine_dir: Option<&std::path::Path>,
     config_json: Option<&str>,
     bind: SocketAddr,
 ) -> Result<HostedWasmServer, String> {
@@ -88,7 +85,7 @@ pub async fn serve_wasm_daemon(
             std::fs::write(&config_file, body).map_err(|err| err.to_string())?;
         }
     }
-    serve_daemon_with_auth(bind, &RidePaths::new(home), remote_secret, engine_dir).await
+    serve_daemon_with_auth(bind, &RidePaths::new(home), remote_secret).await
 }
 
 /// The boot both entry points end in: the home and the secret are settled,
@@ -98,12 +95,11 @@ pub(crate) async fn serve_daemon_with_auth(
     bind: SocketAddr,
     paths: &RidePaths,
     remote_secret: Option<String>,
-    engine_dir: Option<&std::path::Path>,
 ) -> Result<HostedWasmServer, String> {
     let auth = AuthGate::open(paths).map_err(|err| err.to_string())?;
     auth.admit(remote_secret).map_err(|err| err.to_string())?;
-    let (orchestrator, overridden) = boot_wasm_orchestrator_with_overrides(paths, engine_dir)?;
-    init_boot_modules(&orchestrator, &overridden, true).await?;
+    let orchestrator = boot_wasm_orchestrator(paths)?;
+    init_boot_modules(&orchestrator, true).await?;
     let (bound, server) = serve_orchestrator_http(orchestrator.clone(), bind, auth)
         .await
         .map_err(|e| format!("bind {bind}: {e}"))?;
@@ -123,21 +119,10 @@ pub(crate) fn global_wasm_runtime() -> Result<&'static WasmRuntime, String> {
         .map_err(Clone::clone)
 }
 
-/// Boots an [`Orchestrator`] whose modules all come from disk: an optional
-/// development override directory, or the installed bundles under `<home>/bundles/`.
-/// No module name or file name is assumed by the kernel — each bundle's own
-/// `bundle.json` declares what it brings.
-pub fn boot_wasm_orchestrator(
-    paths: &RidePaths,
-    engine_dir: Option<&std::path::Path>,
-) -> Result<Orchestrator, String> {
-    boot_wasm_orchestrator_with_overrides(paths, engine_dir).map(|(orchestrator, _)| orchestrator)
-}
-
-fn boot_wasm_orchestrator_with_overrides(
-    paths: &RidePaths,
-    engine_dir: Option<&std::path::Path>,
-) -> Result<(Orchestrator, Vec<String>), String> {
+/// Boots an [`Orchestrator`] whose modules all come from the installed bundles
+/// under `<home>/bundles/`. No module name or file name is assumed by the
+/// kernel — each bundle's own `bundle.json` declares what it brings.
+pub fn boot_wasm_orchestrator(paths: &RidePaths) -> Result<Orchestrator, String> {
     let wasm = global_wasm_runtime()?;
     let loader = Arc::new(crate::bundle::ModuleLoader::new(
         crate::bundle::LoaderContext::new(wasm.clone(), paths.clone(), ModuleTarget::Kernel),
@@ -147,26 +132,19 @@ fn boot_wasm_orchestrator_with_overrides(
     // with zero installed bundles still has to accept WebSocket links so a
     // client can install its first bundle over `kernel::bundles`.
     orchestrator.init_connections(None, None);
-    let mut overridden = Vec::new();
-    if let Some(dir) = engine_dir {
-        // A development override is one more bundle; installed bundles still
-        // mount, except a same-named one the override already replaced.
-        overridden.extend(loader.mount_override_dir(&orchestrator, dir)?);
-    }
-    if let Err(err) = loader.mount_installed(&orchestrator, &overridden) {
+    if let Err(err) = loader.mount_installed(&orchestrator) {
         eprintln!("warning: {err}");
     }
-    Ok((orchestrator, overridden))
+    Ok(orchestrator)
 }
 
 /// Runs each cold-booted module's `init` hook in onion order. An error in a
-/// native module or an explicit `RIDE_BUNDLE_DIR` override aborts the boot; an
-/// error in an installed disk bundle isolates only that bundle (unmounts its
-/// modules and records `last_error` when `persist_errors` is true) so the host
-/// stays reachable for bundle upgrades/removal.
+/// native module aborts the boot; an error in an installed disk bundle isolates
+/// only that bundle (unmounts its modules and records `last_error` when
+/// `persist_errors` is true) so the host stays reachable for bundle
+/// upgrades/removal.
 async fn init_boot_modules(
     orchestrator: &Orchestrator,
-    overridden: &[String],
     persist_errors: bool,
 ) -> Result<(), String> {
     use std::collections::HashSet;
@@ -186,14 +164,9 @@ async fn init_boot_modules(
         if let Some(Err(err)) = module.init(&bus).await {
             let name = module.manifest().name;
             let msg = format!("module `{name}` init failed: {err}");
-            let is_fatal = match bundle.as_deref() {
-                None => true,
-                Some(b) => overridden.iter().any(|o| o == b),
-            };
-            if is_fatal {
+            let Some(b) = bundle else {
                 return Err(msg);
-            }
-            let b = bundle.expect("checked Some above");
+            };
             eprintln!("bundle `{b}` isolated during boot: {msg}");
             failed_bundles.insert(b.clone());
             ok_bundles.remove(&b);
@@ -212,7 +185,6 @@ async fn init_boot_modules(
             continue;
         }
         if let Some(b) = bundle
-            && !overridden.iter().any(|o| o == &b)
             && !failed_bundles.contains(&b)
         {
             ok_bundles.insert(b);
@@ -235,17 +207,8 @@ pub async fn boot_client_orchestrator(
     credential: ClientCredential,
     allow_takeover: bool,
     remote_url: Option<String>,
-    engine_dir: Option<&std::path::Path>,
 ) -> Result<Orchestrator, String> {
-    boot_client_orchestrator_inner(
-        paths,
-        credential,
-        allow_takeover,
-        remote_url,
-        engine_dir,
-        true,
-    )
-    .await
+    boot_client_orchestrator_inner(paths, credential, allow_takeover, remote_url, true).await
 }
 
 /// Boots a thin `ModuleTarget::Client` [`Orchestrator`] with only the native
@@ -257,7 +220,7 @@ pub async fn boot_thin_client_orchestrator(
     allow_takeover: bool,
     remote_url: Option<String>,
 ) -> Result<Orchestrator, String> {
-    boot_client_orchestrator_inner(paths, credential, allow_takeover, remote_url, None, false).await
+    boot_client_orchestrator_inner(paths, credential, allow_takeover, remote_url, false).await
 }
 
 async fn boot_client_orchestrator_inner(
@@ -265,7 +228,6 @@ async fn boot_client_orchestrator_inner(
     credential: ClientCredential,
     allow_takeover: bool,
     remote_url: Option<String>,
-    engine_dir: Option<&std::path::Path>,
     mount_installed: bool,
 ) -> Result<Orchestrator, String> {
     let wasm = global_wasm_runtime()?;
@@ -278,16 +240,12 @@ async fn boot_client_orchestrator_inner(
     // still has to dial its daemon to ask for one.
     let connections =
         orchestrator.init_connections(Some(credential), allow_takeover.then(|| paths.clone()));
-    let mut overridden = Vec::new();
-    if let Some(dir) = engine_dir {
-        overridden.extend(loader.mount_override_dir(&orchestrator, dir)?);
-    }
-    if mount_installed && let Err(err) = loader.mount_installed(&orchestrator, &overridden) {
+    if mount_installed && let Err(err) = loader.mount_installed(&orchestrator) {
         eprintln!("warning: {err}");
     }
     // A cold boot runs every module's `init` here, before anyone calls into a
     // slice. The one remote dial belongs here too — not in each instantiation.
-    init_boot_modules(&orchestrator, &overridden, false).await?;
+    init_boot_modules(&orchestrator, false).await?;
     if let Some(url) = remote_url {
         connections.spawn_remote(orchestrator.bus(), url);
     }
@@ -307,10 +265,9 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).expect("temp home");
         let paths = RidePaths::new(&dir);
-        let server =
-            serve_daemon_with_auth(SocketAddr::from(([127, 0, 0, 1], 0)), &paths, None, None)
-                .await
-                .expect("empty daemon starts");
+        let server = serve_daemon_with_auth(SocketAddr::from(([127, 0, 0, 1], 0)), &paths, None)
+            .await
+            .expect("empty daemon starts");
         assert!(
             server.orchestrator.connections().is_some(),
             "daemon connection hub must be open even with zero bundles installed"
@@ -320,7 +277,6 @@ mod tests {
             ClientCredential::key(&paths).expect("key"),
             true,
             Some(format!("http://127.0.0.1:{}", server.port)),
-            None,
         )
         .await
         .expect("client boots");
@@ -383,10 +339,9 @@ mod tests {
         state.enabled = true;
         state.save(&dirs.state()).expect("state save");
 
-        let server =
-            serve_daemon_with_auth(SocketAddr::from(([127, 0, 0, 1], 0)), &paths, None, None)
-                .await
-                .expect("daemon starts");
+        let server = serve_daemon_with_auth(SocketAddr::from(([127, 0, 0, 1], 0)), &paths, None)
+            .await
+            .expect("daemon starts");
         let base_url = format!("http://127.0.0.1:{}", server.port);
         let cred = ClientCredential::key(&paths).expect("key");
         let client =
@@ -555,10 +510,9 @@ mod tests {
         state.enabled = true;
         state.save(&dirs.state()).expect("broken state");
 
-        let server =
-            serve_daemon_with_auth(SocketAddr::from(([127, 0, 0, 1], 0)), &paths, None, None)
-                .await
-                .expect("daemon still starts when an installed bundle is corrupt");
+        let server = serve_daemon_with_auth(SocketAddr::from(([127, 0, 0, 1], 0)), &paths, None)
+            .await
+            .expect("daemon still starts when an installed bundle is corrupt");
         let cred = ClientCredential::key(&paths).expect("key");
         let client = boot_thin_client_orchestrator(
             &paths,
@@ -650,7 +604,7 @@ mod tests {
         )
         .expect("mount broken fail");
 
-        init_boot_modules(&orchestrator, &[], true)
+        init_boot_modules(&orchestrator, true)
             .await
             .expect("failing installed bundle is isolated rather than aborting boot");
 
@@ -669,21 +623,6 @@ mod tests {
         let recorded = broken_after.last_error.expect("broken last_error recorded");
         assert!(recorded.contains("broken-fail"), "{recorded}");
         assert!(recorded.contains("acl denied"), "{recorded}");
-
-        // Explicit RIDE_BUNDLE_DIR overrides must still fail loudly.
-        bus.mount_local(
-            crate::wasm::Placement::Fresh,
-            Arc::new(MockInitModule {
-                name: "broken-fail",
-                bundle: Some("broken-bundle"),
-                fail: Some("acl denied"),
-            }),
-        )
-        .expect("remount broken fail");
-        let err = init_boot_modules(&orchestrator, &["broken-bundle".to_string()], true)
-            .await
-            .expect_err("override directory failures remain fatal");
-        assert!(err.contains("acl denied"), "{err}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

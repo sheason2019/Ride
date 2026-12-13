@@ -81,6 +81,7 @@ fn config(provider_addr: SocketAddr) -> Value {
 /// one. (A client of a home may raise a daemon by takeover the moment the
 /// previous one stops, and that boot races a later start on the same home.)
 async fn start(home: &Path, config: Value) -> SocketAddr {
+    std_client::seed_engine(home);
     let daemon = Daemon::new(DaemonConfig {
         home: home.to_path_buf(),
         config: Some(config),

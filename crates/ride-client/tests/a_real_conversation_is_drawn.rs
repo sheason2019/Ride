@@ -66,6 +66,7 @@ fn copy_tree(from: &Path, into: &Path) {
 }
 
 async fn start(home: &Path) -> (SocketAddr, Daemon) {
+    std_client::seed_engine(home);
     let daemon = Daemon::new(DaemonConfig {
         home: home.to_path_buf(),
         port: 0,

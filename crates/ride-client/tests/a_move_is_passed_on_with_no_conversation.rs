@@ -13,6 +13,7 @@ use ride_kernel::RidePaths;
 use std_client::{ConversationMove, DaemonClient};
 
 async fn start_daemon(home: &Path) -> (SocketAddr, ride_kernel::Daemon) {
+    std_client::seed_engine(home);
     let daemon = ride_kernel::Daemon::new(ride_kernel::DaemonConfig {
         home: home.to_path_buf(),
         port: 0,

@@ -262,7 +262,7 @@ mod tests {
         std::fs::create_dir_all(&disk_ui).unwrap();
         std::fs::write(disk_ui.join("entry.js"), "export function mount() {}").unwrap();
 
-        let client = Client::with_syncing_files(paths, "http://127.0.0.1:1".to_string());
+        let client = Client::with_files(paths, "http://127.0.0.1:1".to_string());
         assert!(collect_ui_modules(&client).is_empty());
         let _ = std::fs::remove_dir_all(&home);
     }

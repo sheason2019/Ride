@@ -339,6 +339,7 @@ async fn a_call_dispatched_to_a_peer_travels_to_it_and_its_answer_completes_the_
     tokio::spawn(async move { axum::serve(listener, app).await.expect("the stub serves") });
 
     let home = root.path().join("daemon-home");
+    std_client::seed_engine(&home);
     let daemon = Daemon::new(DaemonConfig {
         home: home.clone(),
         config: Some(json!({

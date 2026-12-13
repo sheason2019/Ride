@@ -590,16 +590,6 @@ pub fn resolve_bundle_ui_root(paths: &RidePaths, bundle_name: &str) -> PathBuf {
     if let Some(dir) = manifest_ui_assets(&code_dir, None, None) {
         return dir;
     }
-    if let Some(override_dir) = std::env::var_os("RIDE_BUNDLE_DIR") {
-        let base = PathBuf::from(override_dir);
-        let candidate = base.join("ui").join(bundle_name);
-        if candidate.is_dir() {
-            return candidate;
-        }
-        if let Some(dir) = manifest_ui_assets(&base, Some(bundle_name), None) {
-            return dir;
-        }
-    }
     installed
 }
 
@@ -643,8 +633,7 @@ fn manifest_ui_assets(
 /// Whether a direct `ride-mod://` request for this module must be refused
 /// on the host record alone: the bundle's `state.json` exists and says the
 /// bundle is switched off or this module was switched off on its own. A
-/// bundle with no record on this home (a development override directory, or
-/// a bundle this home never installed) is not blocked here — there is no
+/// bundle with no record on this home is not blocked here — there is no
 /// host decision to honour, and the synced-module list remains the gate.
 fn module_ui_blocked(paths: &RidePaths, bundle_name: &str, module_name: &str) -> bool {
     let dirs = BundleDirs::new(paths, bundle_name);
@@ -694,16 +683,6 @@ fn resolve_module_ui_root(
     let code_dir = BundleDirs::new(paths, bundle_name).code();
     if let Some(dir) = manifest_ui_assets(&code_dir, Some(bundle_name), Some(module_name)) {
         return Some(dir);
-    }
-    if let Some(override_dir) = std::env::var_os("RIDE_BUNDLE_DIR") {
-        let base = PathBuf::from(override_dir);
-        if let Some(dir) = manifest_ui_assets(&base, Some(bundle_name), Some(module_name)) {
-            return Some(dir);
-        }
-        let nested = base.join("ui").join(bundle_name).join(module_name);
-        if nested.is_dir() {
-            return Some(nested);
-        }
     }
     None
 }

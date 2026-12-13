@@ -317,18 +317,11 @@ impl ModuleLoader {
     }
 
     /// Mount every installed bundle that is switched on and fully approved onto `orchestrator`.
-    pub fn mount_installed(
-        &self,
-        orchestrator: &crate::wasm::Orchestrator,
-        skip: &[String],
-    ) -> Result<(), String> {
+    pub fn mount_installed(&self, orchestrator: &crate::wasm::Orchestrator) -> Result<(), String> {
         let bus = orchestrator.bus();
         let mut pending: Vec<(usize, String, usize, Arc<dyn crate::wasm::BusModule>)> = Vec::new();
         let mut broken = Vec::new();
         for state in self.list()? {
-            if skip.contains(&state.name) {
-                continue;
-            }
             match self.mountable_modules(&state) {
                 Ok(modules) => {
                     for (index, module) in modules.into_iter().enumerate() {

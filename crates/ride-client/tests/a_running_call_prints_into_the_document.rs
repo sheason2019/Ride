@@ -214,6 +214,7 @@ fn result_of(records: &Value, tool_use_id: &str) -> Option<(String, bool)> {
 #[tokio::test]
 async fn a_call_that_is_still_running_prints_into_the_document() {
     let home = tempfile::tempdir().unwrap();
+    std_client::seed_engine(home.path());
     let stub = Stub {
         replies: Arc::new(AtomicUsize::new(0)),
     };

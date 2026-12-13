@@ -157,6 +157,7 @@ async fn privileged_bundle_reads_host_cwd_even_when_pwd_matches() {
     let provider_addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
+    std_client::seed_engine(home.path());
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
         config: Some(json!({

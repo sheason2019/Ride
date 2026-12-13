@@ -46,7 +46,7 @@ const names = [...new Set(
 )];
 const missing = names.filter((n) => !fs.existsSync(path.join(engineDir, n)));
 if (missing.length > 0) {
-  console.error(`RIDE_BUNDLE_DIR ${engineDir} is missing: ${missing.join(", ")}`);
+  console.error(`staged dir ${engineDir} is missing: ${missing.join(", ")}`);
   process.exit(1);
 }
 console.log("   modules: " + names.map((n) => `${n} (${fs.statSync(path.join(engineDir, n)).size} B)`).join(" "));
@@ -63,8 +63,7 @@ node scripts/package-ride-std.mjs \
     --tag dev
 
 start_daemon() {
-    RIDE_BUNDLE_DIR="$engine_dir" \
-        "$ride" daemon --home "$work/home" --bind 127.0.0.1 --port "$port" &
+    "$ride" daemon --home "$work/home" --bind 127.0.0.1 --port "$port" &
     pid=$!
     i=0
     while [ $i -lt 90 ]; do
@@ -75,8 +74,11 @@ start_daemon() {
     fail "the daemon never answered on $url"
 }
 
-say "starting a daemon on $work/home, $url (RIDE_BUNDLE_DIR override)"
+say "starting a daemon on $work/home, $url and installing initial ride-std OCI"
 start_daemon
+ride_b install "$work/dist/ride-std.oci" \
+    --approve host_fs --approve host_exec --approve host_env --approve host_net \
+    >/dev/null 2>&1 || fail "initial OCI bundle install failed"
 
 say "1/4 verifying workspace data directory is writable"
 data="$work/home/bundles/ride-std/data"

@@ -1,6 +1,5 @@
-//! Content-addressed `.wasm` / `ui` blob cache and override-mode manifest collection.
+//! Content-addressed `.wasm` and `ui` blob cache helpers.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -8,10 +7,8 @@ use ride_kernel::bundle::{
     ClientBundleModuleEntry, cas::write_atomic_file, is_valid_sha256_hex, sha256_hex,
     unpack_ui_tar_gz,
 };
-use ride_kernel::host::RidePaths;
-use ride_kernel::wasm::ModuleTarget;
 
-use super::sync::{SyncedClientModule, SyncedTuiModule, SyncedUiModule};
+use super::sync::{SyncedTuiModule, SyncedUiModule};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 const UI_READY_MARKER: &str = ".ui-ready";
@@ -163,121 +160,4 @@ pub(crate) fn collect_synced_tui_modules(
         });
     }
     out
-}
-
-pub(crate) fn modules_from_override_dir(
-    dir: &Path,
-    paths: &RidePaths,
-    bus: &ride_kernel::Bus,
-) -> (
-    Vec<SyncedClientModule>,
-    Vec<SyncedUiModule>,
-    Vec<SyncedTuiModule>,
-) {
-    let Ok(raw) = std::fs::read_to_string(dir.join("bundle.json")) else {
-        return (Vec::new(), Vec::new(), Vec::new());
-    };
-    let Ok(manifest) = ride_kernel::wasm::BundleManifest::parse(&raw) else {
-        return (Vec::new(), Vec::new(), Vec::new());
-    };
-    let mut clients = Vec::new();
-    let mut uis = Vec::new();
-    let mut tuis = Vec::new();
-    for module in manifest.modules {
-        let mut capabilities = module.capabilities.clone();
-        if let Some(ui) = module.ui.as_ref() {
-            capabilities.extend(ui.capabilities.iter().cloned());
-        }
-        if module.target == ModuleTarget::Client {
-            let sandbox_dir = bus
-                .module_sandbox_for(&manifest.name, &module.name)
-                .unwrap_or_else(|| paths.module_sandbox(&manifest.name, &module.name));
-            let sha256 = module
-                .wasm
-                .as_deref()
-                .and_then(|rel| std::fs::read(dir.join(rel)).ok())
-                .map(|bytes| sha256_hex(&bytes))
-                .unwrap_or_default();
-            clients.push(SyncedClientModule {
-                bundle: manifest.name.clone(),
-                version: manifest.version.clone(),
-                module: module.name.clone(),
-                sha256,
-                capabilities,
-                sandbox_dir,
-            });
-        }
-        if let Some(ui) = module.ui {
-            let assets_dir = dir.join(ui.normalized_assets());
-            let ui_sha256 = assets_dir
-                .is_dir()
-                .then(|| hash_dir_sha256(&assets_dir))
-                .flatten();
-            uis.push(SyncedUiModule {
-                bundle: manifest.name.clone(),
-                version: manifest.version.clone(),
-                module: module.name.clone(),
-                ui,
-                ui_sha256,
-                cache_dir: assets_dir.is_dir().then_some(assets_dir),
-            });
-        }
-        if let Some(tui) = module.tui {
-            let wasm_file = dir.join(tui.normalized_wasm());
-            let (tui_sha256, wasm_path) = if wasm_file.is_file() {
-                let sha = std::fs::read(&wasm_file).ok().map(|b| sha256_hex(&b));
-                (sha, Some(wasm_file))
-            } else {
-                (None, None)
-            };
-            tuis.push(SyncedTuiModule {
-                bundle: manifest.name.clone(),
-                version: manifest.version.clone(),
-                module: module.name,
-                tui,
-                tui_sha256,
-                wasm_path,
-            });
-        }
-    }
-    (clients, uis, tuis)
-}
-
-fn hash_dir_sha256(root: &Path) -> Option<String> {
-    let mut files = BTreeMap::<String, Vec<u8>>::new();
-    collect_dir_files(root, root, &mut files).ok()?;
-    let mut buf = Vec::new();
-    for (rel, bytes) in files {
-        buf.extend_from_slice(rel.as_bytes());
-        buf.push(0);
-        buf.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-        buf.extend_from_slice(&bytes);
-    }
-    Some(sha256_hex(&buf))
-}
-
-fn collect_dir_files(
-    root: &Path,
-    dir: &Path,
-    out: &mut BTreeMap<String, Vec<u8>>,
-) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        let meta = std::fs::symlink_metadata(&path)?;
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_dir() {
-            collect_dir_files(root, &path, out)?;
-        } else if meta.is_file() {
-            let rel = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            out.insert(rel, std::fs::read(&path)?);
-        }
-    }
-    Ok(())
 }

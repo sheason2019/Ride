@@ -472,11 +472,9 @@ pub struct LoaderContext {
     pub runtime: WasmRuntime,
     pub paths: RidePaths,
     pub target: ModuleTarget,
-    /// The client context every module prepared through this loader receives.
-    /// Both the disk path (`prepare_bundle`) and the development override
-    /// (`mount_override_dir`) assemble their `BundleContext` from this, so a
-    /// client booting from installed bundles gets its credential, remote URL,
-    /// and takeover flag exactly as one booting from a build directory does.
+    /// The client context every module prepared through this loader receives
+    /// when assembling its `BundleContext`, so a client booting from installed
+    /// bundles gets its credential, remote URL, and takeover flag.
     pub client_auth: Option<crate::auth::ClientCredential>,
     pub allow_takeover: bool,
 }

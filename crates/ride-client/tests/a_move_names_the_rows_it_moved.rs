@@ -117,6 +117,7 @@ impl Held {
                 }
             }
         });
+        std_client::seed_engine(home.path());
         let daemon = Daemon::new(DaemonConfig {
             home: home.path().to_path_buf(),
             config: Some(config),

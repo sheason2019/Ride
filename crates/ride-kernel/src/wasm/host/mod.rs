@@ -282,9 +282,7 @@ impl HostState {
                 sandbox_dir.display()
             );
         }
-        // The guest sees only its own sandbox here. The host's `RIDE_BUNDLE_DIR`
-        // names the development bundle directory and must not leak into the
-        // guest, where it would mean something entirely different.
+        // The guest sees only its own sandbox directory here.
         builder.env("RIDE_SANDBOX_DIR", "/bundle");
         if bundle_ctx.allows(DangerousPermission::HostFs) {
             // The ride home in canonical spelling: `RIDE_HOME` reaches the

@@ -27,8 +27,8 @@ use common::{
 };
 
 fn staged_bundle_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("RIDE_BUNDLE_DIR") {
-        return PathBuf::from(dir);
+    if let Some(dir) = std::env::var_os("CARGO_TARGET_DIR") {
+        return PathBuf::from(dir).join("wasm32-wasip2/release");
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -552,16 +552,18 @@ async fn real_daemon_ride_std_e2e_flows_and_latency() {
     let home = TempDir::new().unwrap();
     let cache = TempDir::new().unwrap();
 
+    ride_kernel::bundle::seed_bundle_from_dir(&RidePaths::new(home.path()), &bundle_dir)
+        .expect("seed staged ride-std");
+
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
         config: Some(test_config(sse_addr)),
-        bundle_dir: Some(bundle_dir),
         bind: "127.0.0.1".parse().unwrap(),
         port: 0,
         remote_secret: None,
     })
     .await
-    .expect("real daemon boots with staged ride-std");
+    .expect("real daemon boots with seeded ride-std");
 
     let url = format!("http://127.0.0.1:{}", daemon.port);
     let client = Client::with_files(RidePaths::new(home.path()), url);
@@ -601,7 +603,7 @@ async fn disabling_ride_std_falls_back_to_empty_workspace_screen() {
         "config": {}
     })
     .to_string();
-    let daemon = serve_wasm_daemon(None, Some(&cfg), "127.0.0.1:0".parse().unwrap())
+    let daemon = serve_wasm_daemon(Some(&cfg), "127.0.0.1:0".parse().unwrap())
         .await
         .expect("daemon boots without preinstalled bundle");
 
@@ -615,7 +617,7 @@ async fn disabling_ride_std_falls_back_to_empty_workspace_screen() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let client = Client::with_syncing_files(RidePaths::new(home.path()), url);
+    let client = Client::with_files(RidePaths::new(home.path()), url);
     wait_until(Duration::from_secs(10), || client.connection_ready()).await;
 
     let archive_bytes = build_staged_ride_std_tar(&bundle_dir);

@@ -120,7 +120,7 @@ pub async fn boot_isolated_daemon() -> (HostedWasmServer, Client, TempDir) {
         "config": {}
     })
     .to_string();
-    let server = serve_wasm_daemon(None, Some(&cfg), "127.0.0.1:0".parse().unwrap())
+    let server = serve_wasm_daemon(Some(&cfg), "127.0.0.1:0".parse().unwrap())
         .await
         .expect("serve_wasm_daemon boots");
     let url = format!("http://127.0.0.1:{}", server.port);
@@ -135,7 +135,7 @@ pub async fn boot_isolated_daemon() -> (HostedWasmServer, Client, TempDir) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let paths = RidePaths::new(home.path());
-    let client = Client::with_syncing_files(paths, url);
+    let client = Client::with_files(paths, url);
     (server, client, home)
 }
 

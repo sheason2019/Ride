@@ -157,6 +157,7 @@ fn inner_frame(text: &str) -> Option<Value> {
 }
 
 async fn start_daemon(home: &std::path::Path) -> (SocketAddr, Daemon) {
+    std_client::seed_engine(home);
     let daemon = Daemon::new(DaemonConfig {
         home: home.to_path_buf(),
         port: 0,

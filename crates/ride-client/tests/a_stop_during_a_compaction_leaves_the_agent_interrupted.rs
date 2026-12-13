@@ -189,6 +189,7 @@ async fn a_stop_during_a_compaction_leaves_the_agent_interrupted() {
     tokio::spawn(async move { axum::serve(listener, app).await.expect("the stub serves") });
 
     let home = tempfile::tempdir().unwrap();
+    std_client::seed_engine(home.path());
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
         config: Some(json!({

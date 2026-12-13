@@ -230,6 +230,7 @@ async fn a_report_wakes_its_parent_and_its_work_can_be_audited() {
     // The daemon: a workspace of its own whose only model is the stub. No
     // optional bundle is seeded — the four tools are the workspace's own.
     let home = tempfile::tempdir().unwrap();
+    std_client::seed_engine(home.path());
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
         config: Some(json!({

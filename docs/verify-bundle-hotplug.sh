@@ -20,16 +20,13 @@ trap 'rm -rf "$work"; [ -n "${pid:-}" ] && kill "$pid" 2>/dev/null || true' EXIT
 say() { printf '\n=== %s\n' "$1"; }
 fail() { printf '\nFAILED: %s\n' "$1" >&2; exit 1; }
 
-engine_dir="$root/target/wasm32-wasip2/release"
 [ -x "$ride" ] || fail "build the CLI first: cargo build -p ride-cli"
-[ -f "$engine_dir/bundle.json" ] || fail "stage RIDE_BUNDLE_DIR first: node scripts/package-ride-std.mjs --stage-only"
 [ -f "$fixture/target/wasm32-wasip2/release/hello_bundle.wasm" ] || (
     cd "$fixture" && cargo build --release --target wasm32-wasip2
 ) || fail "the fixture did not build"
 
 start_daemon() {
-    RIDE_BUNDLE_DIR="$engine_dir" \
-        "$ride" daemon --home "$work/home" --bind 127.0.0.1 --port "$port" &
+    "$ride" daemon --home "$work/home" --bind 127.0.0.1 --port "$port" &
     pid=$!
     i=0
     while [ $i -lt 90 ]; do

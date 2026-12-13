@@ -139,6 +139,7 @@ async fn a_turn_carries_the_rules_of_its_host() {
     tokio::spawn(async move { axum::serve(listener, app).await.expect("the stub serves") });
 
     let home = tempfile::tempdir().unwrap();
+    std_client::seed_engine(home.path());
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
         config: Some(json!({

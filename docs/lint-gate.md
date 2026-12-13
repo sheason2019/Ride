@@ -415,20 +415,19 @@ cargo fmt
 依赖：`cargo`（clippy 随 rustup 安装）、`jscpd`（`npm install -g jscpd`，
 缺失时该道跳过并提示，其余照常）、`pnpm` + Node.js（运行 `crates/ride-tauri/ui` 的 `typecheck` 与 `test`）。
 
-`ride-kernel` 没有 `build.rs`（仓库里哪个 crate 都没有），运行时零内嵌 wasm：它从 `<home>/bundles/<name>/code/`
-扫描并挂载已启用的 bundle，所以 `cargo check -p ride-kernel --tests` 不依赖任何 wasm
-产物。构建 11 个 `ride-std` wasm 供集成测试或磁盘安装：
+`ride-kernel` 没有 `build.rs`（仓库里哪个 crate 都没有），运行时零内嵌 wasm：它只从 `<home>/bundles/<name>/code/`
+扫描并挂载已安装且启用的 bundle，所以 `cargo check -p ride-kernel --tests` 不依赖任何 wasm
+产物。构建 15 个 `ride-std` wasm 并暂存清单供集成测试 seed 进临时测试 home：
 
 ```sh
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time --target wasm32-wasip2
-cp crates/ride-std/bundle.json target/wasm32-wasip2/release/
-export RIDE_BUNDLE_DIR=$PWD/target/wasm32-wasip2/release
+    -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time \
+    -p ride-std-chat-tui -p ride-std-workspace-tui -p ride-std-models-tui -p ride-std-persona-tui --target wasm32-wasip2
+node scripts/package-ride-std.mjs --stage-only
 ```
 
-`RIDE_BUNDLE_DIR` 是一个**目录**，装着 `bundle.json` 和它声明的每一个 wasm；需要引擎的测试从它加载，
-没有它就只加载 home 里安装的 bundle。生产由各 shell 把 bundle 安装到目标 home 后从磁盘加载。
+生产与本地开发均通过 OCI bundle 安装到目标 home 后从磁盘加载；端到端测试从上述暂存目录 seed 进各测试临时 home。
 
 ## 改规则的流程
 

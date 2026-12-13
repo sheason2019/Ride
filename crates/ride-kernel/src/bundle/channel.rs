@@ -1444,11 +1444,8 @@ mod tests {
     #[tokio::test]
     async fn a_client_target_publish_cannot_hijack_a_client_module_name() {
         let (home, loader, orchestrator, bus) = publish_harness();
-        // A platform client bundle mounted as a development override: it
-        // is not an installed bundle (so no list view names it), but its
-        // client module is exactly what clients would be handed.
         let src = home.path().join("platform-client-src");
-        std::fs::create_dir_all(&src).expect("override dir");
+        std::fs::create_dir_all(&src).expect("seed dir");
         let manifest = serde_json::json!({
             "name": "platform-client",
             "version": "0.1.0",
@@ -1461,11 +1458,10 @@ mod tests {
                 "wasm": "c.wasm",
             }],
         });
-        std::fs::write(src.join("bundle.json"), manifest.to_string()).expect("override manifest");
-        std::fs::write(src.join("c.wasm"), b"not a real wasm module").expect("override wasm");
-        loader
-            .mount_override_dir(&orchestrator, &src)
-            .expect("override mounts");
+        std::fs::write(src.join("bundle.json"), manifest.to_string()).expect("seed manifest");
+        std::fs::write(src.join("c.wasm"), b"not a real wasm module").expect("seed wasm");
+        crate::bundle::seed_bundle_from_dir(&loader.context().paths, &src).expect("seed bundle");
+        let _ = loader.mount_installed(&orchestrator);
         assert!(
             loader
                 .client_manifest()
@@ -1474,7 +1470,7 @@ mod tests {
                 .iter()
                 .any(|entry| entry.bundle == "platform-client"
                     && entry.manifest.name == "ride-std-client"),
-            "the override's client module is distributed"
+            "the installed bundle's client module is distributed"
         );
 
         // Zero-danger and client-targeted, so the kernel-bus mounted

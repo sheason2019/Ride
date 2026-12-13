@@ -74,7 +74,6 @@ pub struct BundleReport {
 pub struct ModuleLoader {
     pub(super) context: LoaderContext,
     pub(super) lock: tokio::sync::Mutex<()>,
-    pub(super) override_dirs: std::sync::Mutex<Vec<(String, std::path::PathBuf)>>,
     generation: AtomicU64,
     pub(super) manifest_cache: std::sync::Mutex<Option<super::distribute::ClientManifestCache>>,
 }
@@ -84,7 +83,6 @@ impl ModuleLoader {
         Self {
             context,
             lock: tokio::sync::Mutex::new(()),
-            override_dirs: std::sync::Mutex::new(Vec::new()),
             generation: AtomicU64::new(1),
             manifest_cache: std::sync::Mutex::new(None),
         }
@@ -105,86 +103,6 @@ impl ModuleLoader {
 
     pub fn context(&self) -> &LoaderContext {
         &self.context
-    }
-
-    /// Mount development overrides from `dir`. It may be a bundle directory
-    /// itself, or a directory *of* bundle directories — a development build
-    /// points at all of them at once. Children are mounted in name order, and
-    /// the names of every overridden bundle are returned so the disk path can
-    /// skip them.
-    pub fn mount_override_dir(
-        &self,
-        orchestrator: &crate::wasm::Orchestrator,
-        dir: &std::path::Path,
-    ) -> Result<Vec<String>, String> {
-        let mut names = Vec::new();
-        if dir.join(archive::MANIFEST).is_file() {
-            names.push(self.mount_one_override(orchestrator, dir)?);
-        }
-        let mut children: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
-            .map_err(|err| format!("{}: {err}", dir.display()))?
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.is_dir() && path.join(archive::MANIFEST).is_file())
-            .collect();
-        children.sort();
-        for child in children {
-            names.push(self.mount_one_override(orchestrator, &child)?);
-        }
-        if names.is_empty() {
-            return Err(format!(
-                "{}: contains no bundle.json or bundle subdirectories",
-                dir.display()
-            ));
-        }
-        self.bump_generation();
-        Ok(names)
-    }
-
-    /// Mount one bundle that sits in a plain directory (no `state.json`): the
-    /// development override. All declared permissions are approved, since this
-    /// is a developer pointing the kernel at their own build, not a user
-    /// granting a bundle capabilities.
-    fn mount_one_override(
-        &self,
-        orchestrator: &crate::wasm::Orchestrator,
-        dir: &std::path::Path,
-    ) -> Result<String, String> {
-        let raw = std::fs::read_to_string(dir.join(archive::MANIFEST))
-            .map_err(|err| format!("{}: {err}", dir.join(archive::MANIFEST).display()))?;
-        let manifest = BundleManifest::parse(&raw)?;
-        let approved: Vec<DangerousPermission> = manifest.permissions.dangerous.to_vec();
-        let mut ordered = Vec::new();
-        for module in manifest
-            .modules
-            .iter()
-            .filter(|module| module.target == self.context.target)
-        {
-            let Some(wasm) = module.wasm.as_deref() else {
-                continue;
-            };
-            let perms = manifest.module_permissions(module, &approved);
-            let context =
-                self.context
-                    .bundle_context(&manifest.name, &module.name, &perms.dangerous);
-            let bytes = std::fs::read(dir.join(wasm))
-                .map_err(|err| format!("{}: {err}", dir.join(wasm).display()))?;
-            ordered.push(Arc::new(self.context.runtime.prepare_module(
-                module.clone(),
-                context,
-                &bytes,
-            )?) as Arc<dyn crate::wasm::BusModule>);
-        }
-        let bus = orchestrator.bus();
-        for module in ordered {
-            bus.mount_local(crate::wasm::Placement::Fresh, module)?;
-        }
-        let mut overrides = self.override_dirs.lock().unwrap_or_else(|e| e.into_inner());
-        overrides.retain(|(name, _)| name != &manifest.name);
-        overrides.push((manifest.name.clone(), dir.to_path_buf()));
-        // The bundle name — the one `mount_installed` matches against
-        // `state.name` — so the caller can skip this bundle on the disk path.
-        Ok(manifest.name)
     }
 
     /// Install (or upgrade) the code bundle in an OCI tar archive
@@ -236,26 +154,14 @@ impl ModuleLoader {
         .await
     }
 
-    /// Whether `name` belongs to the platform: an installed (or overridden)
-    /// bundle whose manifest declares `essential: true`. This is the gate
-    /// the agent-publish door checks on both sides — only an essential
-    /// bundle may publish, and none may be overwritten through it.
+    /// Whether `name` belongs to the platform: an installed bundle whose
+    /// manifest declares `essential: true`. This is the gate the agent-publish
+    /// door checks on both sides — only an essential bundle may publish, and
+    /// none may be overwritten through it.
     pub fn is_essential_bundle(&self, name: &str) -> bool {
         if name.is_empty() {
             return false;
         }
-        let overrides = self
-            .override_dirs
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((_, dir)) = overrides.iter().find(|(held, _)| held == name) {
-            let raw = std::fs::read_to_string(dir.join(archive::MANIFEST));
-            return raw
-                .ok()
-                .and_then(|raw| BundleManifest::parse(&raw).ok())
-                .is_some_and(|manifest| manifest.essential);
-        }
-        drop(overrides);
         let dirs = BundleDirs::new(&self.context.paths, name);
         if BundleState::load(&dirs.state()).ok().flatten().is_none() {
             return false;

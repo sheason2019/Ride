@@ -167,6 +167,7 @@ async fn a_message_walked_across_the_timer_pass_is_answered_once() {
 
     // The daemon: a workspace of its own whose only model is the stub.
     let home = tempfile::tempdir().unwrap();
+    std_client::seed_engine(home.path());
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
         config: Some(json!({
@@ -289,6 +290,7 @@ async fn a_message_sent_alone_is_answered_once() {
     tokio::spawn(async move { axum::serve(listener, app).await.expect("the stub serves") });
 
     let home = tempfile::tempdir().unwrap();
+    std_client::seed_engine(home.path());
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
         config: Some(json!({

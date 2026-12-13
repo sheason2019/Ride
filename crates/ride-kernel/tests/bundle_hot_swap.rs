@@ -125,7 +125,7 @@ impl BusModule for StreamProducer {
 async fn generation_only_bumps_on_success_and_caches_client_manifest() {
     let home = TempDir::new().unwrap();
     let cfg = json!({ "home": home.path(), "config": {} }).to_string();
-    let server = serve_wasm_daemon(None, Some(&cfg), "127.0.0.1:0".parse().unwrap())
+    let server = serve_wasm_daemon(Some(&cfg), "127.0.0.1:0".parse().unwrap())
         .await
         .expect("daemon boots");
     let url = format!("http://127.0.0.1:{}", server.port);
@@ -234,7 +234,7 @@ async fn generation_only_bumps_on_success_and_caches_client_manifest() {
 async fn swap_and_unmount_close_active_remote_module_streams() {
     let home = TempDir::new().unwrap();
     let cfg = json!({ "home": home.path(), "config": {} }).to_string();
-    let server = serve_wasm_daemon(None, Some(&cfg), "127.0.0.1:0".parse().unwrap())
+    let server = serve_wasm_daemon(Some(&cfg), "127.0.0.1:0".parse().unwrap())
         .await
         .expect("daemon boots");
     server

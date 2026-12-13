@@ -195,10 +195,6 @@ fn load_hello_fixture_wasm() -> Vec<u8> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ipc() {
-    if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
-        return;
-    }
-
     let wasm_bytes = load_hello_fixture_wasm();
 
     let base_tmp = std::env::temp_dir().join(format!("ride-tauri-nostd-{}", uuid::Uuid::new_v4()));
@@ -248,7 +244,6 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
 
     let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
     let hosted = ride_kernel::host::serve_wasm_daemon(
-        None,
         Some(&cfg),
         std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
     )
@@ -352,16 +347,16 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
 
 #[tokio::test(flavor = "multi_thread")]
 async fn ride_std_lifecycle_dynamic_ui_modules_rpc_stream_and_disable_fallback() {
-    if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
-        return;
-    }
     let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
         .parent()
         .unwrap()
         .to_path_buf();
-    let staged_dir = workspace.join("target/wasm32-wasip2/release");
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace.join("target"));
+    let staged_dir = target_dir.join("wasm32-wasip2/release");
     if !staged_dir.join("bundle.json").is_file()
         || !staged_dir.join("ride_std_client.wasm").is_file()
         || !staged_dir.join("ui/chat/index.html").is_file()
@@ -383,7 +378,6 @@ async fn ride_std_lifecycle_dynamic_ui_modules_rpc_stream_and_disable_fallback()
 
     let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
     let hosted = ride_kernel::host::serve_wasm_daemon(
-        None,
         Some(&cfg),
         std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
     )

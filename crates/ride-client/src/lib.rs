@@ -26,8 +26,7 @@ use ride_kernel::auth::ClientCredential;
 use ride_kernel::bundle::channel::BundleChannel;
 use ride_kernel::bundle::{BundleReport, BundleView};
 use ride_kernel::host::{
-    DEFAULT_PORT, Daemon, RidePaths, boot_client_orchestrator, boot_thin_client_orchestrator,
-    local_url,
+    DEFAULT_PORT, Daemon, RidePaths, boot_thin_client_orchestrator, local_url,
 };
 use ride_kernel::{Bus, Orchestrator};
 use serde::{Deserialize, Serialize};
@@ -93,7 +92,6 @@ pub(crate) struct ClientInner {
     pub(crate) url: String,
     pub(crate) paths: RidePaths,
     pub(crate) credential: ClientCredential,
-    pub(crate) override_dir: Option<PathBuf>,
     pub(crate) orchestrator: Orchestrator,
     pub(crate) bus: Bus,
     pub(crate) runtime: ClientModuleRuntime,
@@ -132,67 +130,22 @@ pub struct Client {
     pub(crate) inner: Arc<ClientInner>,
 }
 
-fn env_override_dir() -> Option<PathBuf> {
-    std::env::var_os("RIDE_BUNDLE_DIR").map(PathBuf::from)
-}
-
 impl Client {
-    fn boot(mode: BootMode, override_dir: Option<PathBuf>) -> Self {
+    fn boot(mode: BootMode) -> Self {
         let (paths, raw_url, credential, takeover, endpoint) = mode.parts();
-        let orchestrator = if let Some(dir) = override_dir.as_deref() {
-            block_on_here(boot_client_orchestrator(
-                &paths,
-                credential.clone(),
-                takeover,
-                Some(endpoint.to_string()),
-                Some(dir),
-            ))
-            .expect("client orchestrator boots")
-        } else {
-            block_on_here(boot_thin_client_orchestrator(
-                &paths,
-                credential.clone(),
-                takeover,
-                Some(endpoint.to_string()),
-            ))
-            .expect("client orchestrator boots")
-        };
+        let orchestrator = block_on_here(boot_thin_client_orchestrator(
+            &paths,
+            credential.clone(),
+            takeover,
+            Some(endpoint.to_string()),
+        ))
+        .expect("client orchestrator boots");
         let bus = orchestrator.bus();
-        let (initial_clients, initial_uis, initial_tuis, initial_conn, initial_sync) =
-            if let Some(dir) = override_dir.as_deref() {
-                let (clients, uis, tuis) = sync::modules_from_override_dir(dir, &paths, &bus);
-                let client_count = clients.len();
-                let ui_count = uis.len();
-                let module_count = bus.mounted_modules().len().max(client_count);
-                (
-                    clients,
-                    uis,
-                    tuis,
-                    ConnectionState::Connected {
-                        module_count,
-                        client_module_count: client_count,
-                        ui_module_count: ui_count,
-                    },
-                    BundleSyncState::Ready {
-                        module_count,
-                        client_module_count: client_count,
-                        ui_module_count: ui_count,
-                    },
-                )
-            } else {
-                (
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    ConnectionState::Connecting,
-                    BundleSyncState::Connecting,
-                )
-            };
-        let (connection_state, _) = watch::channel(initial_conn);
-        let (sync_state, _) = watch::channel(initial_sync);
-        let (client_modules_tx, client_modules) = watch::channel(initial_clients);
-        let (ui_modules_tx, ui_modules) = watch::channel(initial_uis);
-        let (tui_modules_tx, tui_modules) = watch::channel(initial_tuis);
+        let (connection_state, _) = watch::channel(ConnectionState::Connecting);
+        let (sync_state, _) = watch::channel(BundleSyncState::Connecting);
+        let (client_modules_tx, client_modules) = watch::channel(Vec::new());
+        let (ui_modules_tx, ui_modules) = watch::channel(Vec::new());
+        let (tui_modules_tx, tui_modules) = watch::channel(Vec::new());
         let (modules_updated_tx, _) = broadcast::channel(32);
         let inner = Arc::new_cyclic(|weak| {
             let sync_abort = sync::spawn_sync_loop(weak.clone());
@@ -200,7 +153,6 @@ impl Client {
                 url: raw_url,
                 paths,
                 credential,
-                override_dir,
                 orchestrator,
                 bus,
                 runtime: ClientModuleRuntime::new(),
@@ -234,41 +186,21 @@ impl Client {
     }
 
     pub fn with_files(paths: RidePaths, base_url: impl Into<String>) -> Self {
-        Self::boot(
-            BootMode::Files {
-                url: base_url.into(),
-                paths,
-            },
-            env_override_dir(),
-        )
-    }
-
-    pub fn with_syncing_files(paths: RidePaths, base_url: impl Into<String>) -> Self {
-        Self::boot(
-            BootMode::Files {
-                url: base_url.into(),
-                paths,
-            },
-            None,
-        )
+        Self::boot(BootMode::Files {
+            url: base_url.into(),
+            paths,
+        })
     }
 
     pub fn with_token(base_url: impl Into<String>, token: impl Into<String>) -> Self {
-        Self::boot(
-            BootMode::Token {
-                url: base_url.into(),
-                token: Arc::from(token.into()),
-            },
-            env_override_dir(),
-        )
+        Self::boot(BootMode::Token {
+            url: base_url.into(),
+            token: Arc::from(token.into()),
+        })
     }
 
     pub fn url(&self) -> &str {
         &self.inner.url
-    }
-
-    pub fn is_override_mode(&self) -> bool {
-        self.inner.override_dir.is_some()
     }
 
     pub fn applied_generation(&self) -> u64 {
@@ -581,10 +513,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp home");
         let client = Client::with_files(RidePaths::new(&dir), "http://127.0.0.1:1");
-        if std::env::var_os("RIDE_BUNDLE_DIR").is_none() {
-            assert!(!client.connection_ready());
-            assert!(client.current_client_modules().is_empty());
-        }
+        assert!(!client.connection_ready());
+        assert!(client.current_client_modules().is_empty());
         drop(client);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -615,16 +545,12 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn thin_client_syncs_empty_daemon_to_connected_state() {
-        if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
-            return;
-        }
         let dir =
             std::env::temp_dir().join(format!("ride-client-empty-sync-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp home");
         let cfg = serde_json::json!({ "home": dir.display().to_string() }).to_string();
         let hosted = ride_kernel::host::serve_wasm_daemon(
-            None,
             Some(&cfg),
             std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
         )
@@ -662,9 +588,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn thin_client_reports_sync_error_when_daemon_rejects_auth() {
-        if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
-            return;
-        }
         let dir = std::env::temp_dir().join(format!(
             "ride-client-auth-err-{}-{}",
             std::process::id(),
@@ -674,7 +597,6 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp home");
         let cfg = serde_json::json!({ "home": dir.display().to_string() }).to_string();
         let hosted = ride_kernel::host::serve_wasm_daemon(
-            None,
             Some(&cfg),
             std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
         )
@@ -834,7 +756,6 @@ mod tests {
 
         let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
         let hosted = ride_kernel::host::serve_wasm_daemon(
-            None,
             Some(&cfg),
             std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
         )
@@ -852,9 +773,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn thin_client_syncs_ui_blob_from_daemon_into_client_cache() {
-        if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
-            return;
-        }
         let env = seed_and_serve_bundle(
             "ui",
             serde_json::json!({
@@ -957,9 +875,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn custom_bundle_syncs_client_wasm_ui_isolates_sandbox_and_dispatches_scoped_calls() {
-        if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
-            return;
-        }
         let wasm = hello_fixture_wasm();
         let env = seed_and_serve_bundle(
             "custom",
@@ -1107,9 +1022,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn thin_client_syncs_tui_wasm_from_daemon_into_blob_cache() {
-        if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
-            return;
-        }
         let tui_wasm = b"\x00asm\x01\x00\x00\x00tui-view-blob";
         let expected_sha = ride_kernel::bundle::sha256_hex(tui_wasm);
         let env = seed_and_serve_bundle(
@@ -1172,212 +1084,7 @@ mod tests {
         assert_eq!(tuis[0].wasm_path.as_ref(), Some(&expected_blob));
         assert_eq!(std::fs::read(&expected_blob).unwrap(), tui_wasm);
 
-        // Also verify override dir helper resolves local tui.wasm cleanly.
-        let (_, _, override_tuis) =
-            sync::modules_from_override_dir(&env.seed_src, &env.client_paths, client.bus());
-        assert_eq!(override_tuis.len(), 1);
-        assert_eq!(
-            override_tuis[0].tui_sha256.as_deref(),
-            Some(expected_sha.as_str())
-        );
-        assert_eq!(
-            override_tuis[0].wasm_path,
-            Some(env.seed_src.join("tui/view.wasm"))
-        );
-
         drop(client);
         drop(env);
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn override_client_merges_local_bundle_with_daemon_sync() {
-        if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
-            return;
-        }
-        let wasm = hello_fixture_wasm();
-        let env = seed_and_serve_bundle(
-            "override-merge",
-            custom_bundle_manifest_json(),
-            &[
-                ("notes_daemon.wasm", &wasm),
-                ("notes_client.wasm", &wasm),
-                ("ui/index.html", b"<html>notes</html>"),
-            ],
-            &[],
-        )
-        .await;
-
-        let override_dir = std::env::temp_dir().join(format!(
-            "ride-override-{}-{}",
-            std::process::id(),
-            ride_kernel::bundle::sha256_hex(b"override-merge")
-        ));
-        let _ = std::fs::remove_dir_all(&override_dir);
-        std::fs::create_dir_all(override_dir.join("ui")).unwrap();
-        std::fs::write(
-            override_dir.join("bundle.json"),
-            serde_json::json!({
-                "name": "dev-bundle",
-                "version": "0.1.0",
-                "protocol": "0.1.0",
-                "modules": [{
-                    "name": "dev-mod",
-                    "version": "0.1.0",
-                    "ui": {
-                        "mode": "esm",
-                        "entry": "ui/entry.js",
-                        "assets": "ui",
-                        "routes": [{ "path": "/dev", "title": "Dev", "placement": "sidebar" }],
-                    },
-                }],
-            })
-            .to_string(),
-        )
-        .unwrap();
-        std::fs::write(
-            override_dir.join("ui/entry.js"),
-            b"export function mount() {}",
-        )
-        .unwrap();
-
-        let client = Client::boot(
-            BootMode::Files {
-                url: format!("http://127.0.0.1:{}", env.hosted.port),
-                paths: env.client_paths.clone(),
-            },
-            Some(override_dir.clone()),
-        );
-        assert!(client.is_override_mode());
-        let initial = client.current_ui_modules();
-        assert!(
-            initial.iter().any(|m| m.bundle == "dev-bundle"),
-            "override bundle listed at boot: {initial:?}"
-        );
-
-        let state = client
-            .sync_bundles()
-            .await
-            .expect("sync merges daemon bundles into override client");
-        assert!(matches!(state, BundleSyncState::Ready { .. }), "{state:?}");
-        let merged = client.current_ui_modules();
-        assert!(
-            merged.iter().any(|m| m.bundle == "dev-bundle"),
-            "override bundle survives daemon sync: {merged:?}"
-        );
-        assert!(
-            merged.iter().any(|m| m.bundle == "custom-notes"),
-            "daemon bundle synced alongside override: {merged:?}"
-        );
-
-        drop(client);
-        let _ = std::fs::remove_dir_all(&override_dir);
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn override_client_prefers_local_bundle_over_same_named_daemon_bundle() {
-        if std::env::var_os("RIDE_BUNDLE_DIR").is_some() {
-            return;
-        }
-        let wasm = hello_fixture_wasm();
-        let env = seed_and_serve_bundle(
-            "override-same-name",
-            custom_bundle_manifest_json(),
-            &[
-                ("notes_daemon.wasm", &wasm),
-                ("notes_client.wasm", &wasm),
-                ("ui/index.html", b"<html>notes</html>"),
-            ],
-            &[],
-        )
-        .await;
-
-        let override_dir = std::env::temp_dir().join(format!(
-            "ride-override-same-{}-{}",
-            std::process::id(),
-            ride_kernel::bundle::sha256_hex(b"override-same-name")
-        ));
-        let _ = std::fs::remove_dir_all(&override_dir);
-        std::fs::create_dir_all(override_dir.join("ui")).unwrap();
-        std::fs::write(
-            override_dir.join("bundle.json"),
-            serde_json::json!({
-                "name": "custom-notes",
-                "version": "0.1.0",
-                "protocol": "0.1.0",
-                "modules": [{
-                    "name": "notes-client",
-                    "version": "0.1.0",
-                    "ui": {
-                        "mode": "esm",
-                        "entry": "ui/entry.js",
-                        "assets": "ui",
-                        "routes": [{ "path": "/dev", "title": "Dev", "placement": "sidebar" }],
-                    },
-                }],
-            })
-            .to_string(),
-        )
-        .unwrap();
-        std::fs::write(
-            override_dir.join("ui/entry.js"),
-            b"export function mount() { return 'local-override'; }",
-        )
-        .unwrap();
-
-        let client = Client::boot(
-            BootMode::Files {
-                url: format!("http://127.0.0.1:{}", env.hosted.port),
-                paths: env.client_paths.clone(),
-            },
-            Some(override_dir.clone()),
-        );
-        let state = client
-            .sync_bundles()
-            .await
-            .expect("sync merges override over same-named daemon bundle");
-        assert!(
-            matches!(state, BundleSyncState::Ready { module_count, .. } if module_count > 0),
-            "local-only override must not report module_count 0: {state:?}"
-        );
-        let customs: Vec<_> = client
-            .current_ui_modules()
-            .into_iter()
-            .filter(|m| m.bundle == "custom-notes")
-            .collect();
-        assert_eq!(
-            customs.len(),
-            1,
-            "daemon copy filtered, local copy kept: {customs:?}"
-        );
-        assert_eq!(
-            customs[0].cache_dir.as_deref(),
-            Some(override_dir.join("ui").as_path()),
-            "same-named bundle must resolve to the local override dir"
-        );
-
-        // Same daemon generation: editing the override files must still be
-        // picked up by a manual sync (no early return on stale pinned sha).
-        let sha_before = customs[0].ui_sha256.clone();
-        std::fs::write(
-            override_dir.join("ui/entry.js"),
-            b"export function mount() { return 'local-v2'; }",
-        )
-        .unwrap();
-        client
-            .sync_bundles()
-            .await
-            .expect("manual sync after override edit");
-        let refreshed = client
-            .current_ui_modules()
-            .into_iter()
-            .find(|m| m.bundle == "custom-notes")
-            .expect("override bundle still listed");
-        assert_ne!(
-            refreshed.ui_sha256, sha_before,
-            "same-generation manual sync must refresh the edited override sha"
-        );
-
-        drop(client);
-        let _ = std::fs::remove_dir_all(&override_dir);
     }
 }

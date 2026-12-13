@@ -191,7 +191,7 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
     let client_home = TempDir::new().unwrap();
     let admin_home = TempDir::new().unwrap();
     let cfg = json!({ "home": daemon_home.path(), "config": {} }).to_string();
-    let server = serve_wasm_daemon(None, Some(&cfg), "127.0.0.1:0".parse().unwrap())
+    let server = serve_wasm_daemon(Some(&cfg), "127.0.0.1:0".parse().unwrap())
         .await
         .expect("daemon starts");
     let daemon_paths = RidePaths::new(daemon_home.path());
@@ -200,12 +200,10 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
     std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).unwrap();
     std::fs::copy(daemon_paths.jwt_key(), admin_paths.jwt_key()).unwrap();
 
-    let client =
-        Client::with_syncing_files(client_paths, format!("http://127.0.0.1:{}", server.port));
+    let client = Client::with_files(client_paths, format!("http://127.0.0.1:{}", server.port));
     let mut updates_rx = client.modules_updated();
     wait_initial_connect(&client, &mut updates_rx).await;
-    let admin =
-        Client::with_syncing_files(admin_paths, format!("http://127.0.0.1:{}", server.port));
+    let admin = Client::with_files(admin_paths, format!("http://127.0.0.1:{}", server.port));
 
     // Track connection state transitions from here on: hot-swap must NEVER drop the WebSocket!
     let mut conn_rx = client.connection_state();

@@ -52,13 +52,7 @@ impl Daemon {
             }
         }
 
-        // The engine is the directory a caller or the environment names; a
-        // binary with neither loads only the bundles installed under the home.
-        let bundle_dir = config
-            .bundle_dir
-            .take()
-            .or_else(|| std::env::var_os("RIDE_BUNDLE_DIR").map(std::path::PathBuf::from));
-        let server = serve_daemon_with_auth(addr, &paths, remote_secret, bundle_dir.as_deref())
+        let server = serve_daemon_with_auth(addr, &paths, remote_secret)
             .await
             .map_err(|err| {
                 if err.starts_with("bind ") {

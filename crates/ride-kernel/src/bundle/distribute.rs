@@ -33,9 +33,7 @@ struct ClientBundleSource {
     approved: Vec<DangerousPermission>,
     /// Modules the user switched off one by one: never distributed, so
     /// clients unload them exactly as if the bundle had dropped them.
-    /// Development overrides carry none — they have no host record.
     disabled_modules: Vec<String>,
-    is_override: bool,
 }
 
 struct CacheBuildState<'a> {
@@ -50,29 +48,8 @@ struct CacheBuildState<'a> {
 impl ModuleLoader {
     fn collect_client_sources(&self) -> Result<Vec<ClientBundleSource>, String> {
         let mut out = Vec::new();
-        let mut overridden = HashSet::new();
-        let override_dirs = self
-            .override_dirs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        for (name, dir) in override_dirs {
-            let path = dir.join(archive::MANIFEST);
-            let raw = std::fs::read_to_string(&path)
-                .map_err(|err| format!("{}: {err}", path.display()))?;
-            let manifest = BundleManifest::parse(&raw)?;
-            let approved = manifest.permissions.dangerous.clone();
-            overridden.insert(name);
-            out.push(ClientBundleSource {
-                manifest,
-                code_dir: dir,
-                approved,
-                disabled_modules: Vec::new(),
-                is_override: true,
-            });
-        }
         for state in self.list()? {
-            if overridden.contains(&state.name) || !state.enabled || state.last_error.is_some() {
+            if !state.enabled || state.last_error.is_some() {
                 continue;
             }
             let dirs = BundleDirs::new(&self.context().paths, &state.name);
@@ -90,7 +67,6 @@ impl ModuleLoader {
                 code_dir: dirs.code(),
                 approved: state.approved,
                 disabled_modules: state.disabled_modules.clone(),
-                is_override: false,
             });
         }
         Ok(out)
@@ -118,9 +94,7 @@ impl ModuleLoader {
         };
         let mut modules = Vec::new();
         for src in self.collect_client_sources()? {
-            let oci_index = (!src.is_override)
-                .then(|| OciAssetIndex::load(&src.code_dir))
-                .flatten();
+            let oci_index = OciAssetIndex::load(&src.code_dir);
             for module in src.manifest.modules.iter().filter(|m| {
                 !src.disabled_modules.contains(&m.name)
                     && (m.target == ModuleTarget::Client || m.ui.is_some() || m.tui.is_some())

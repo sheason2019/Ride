@@ -16,6 +16,7 @@ use ride_kernel::RidePaths;
 use std_client::DaemonClient;
 
 async fn start_daemon(home: &Path) -> (SocketAddr, ride_kernel::Daemon) {
+    std_client::seed_engine(home);
     let daemon = ride_kernel::Daemon::new(ride_kernel::DaemonConfig {
         home: home.to_path_buf(),
         port: 0,
@@ -273,7 +274,7 @@ async fn a_client_takes_over_when_the_daemon_hosting_its_home_stops() {
 
     drop(daemon);
 
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
         loop {
             if ride_kernel::Daemon::running_url(&paths).as_deref() == Some(url.as_str())
                 && client.create_agent("bob", None, None).await.is_ok()

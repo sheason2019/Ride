@@ -3,21 +3,30 @@
     reason = "helpers are shared across multiple integration test binaries"
 )]
 
-//! The engine as the tests boot it: the directory `RIDE_BUNDLE_DIR` names,
-//! with `bundle.json` and every wasm it declares beside each other. BUILD.md
-//! section 1, stage ①, fills that directory; nothing here writes into it.
+//! The engine as the tests boot it: the staged build directory containing
+//! `bundle.json` and every wasm it declares beside each other. BUILD.md
+//! section 1 fills that directory; nothing here writes into it.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-/// The directory `RIDE_BUNDLE_DIR` names, for the kernel's development
-/// override (no install, no state.json). Every wasm the manifest there
-/// declares is checked to be in place.
+/// The staged engine build directory. Every wasm the manifest there declares is
+/// checked to be in place.
 pub fn engine_dir() -> PathBuf {
     engine_wasm_modules();
     engine_root()
+}
+
+/// Seeds the staged engine bundle into `home` so a test daemon boots from
+/// installed disk bundles using the real production load path.
+pub fn seed_engine(home: &Path) {
+    if home.join("bundles/ride-std/state.json").is_file() {
+        return;
+    }
+    ride_kernel::bundle::seed_bundle_from_dir(&ride_kernel::RidePaths::new(home), &engine_dir())
+        .expect("seed staged ride-std bundle into test home");
 }
 
 /// Every wasm file the `bundle.json` there declares, keyed as the bundle
@@ -57,12 +66,17 @@ pub fn engine_wasm_modules() -> HashMap<String, Vec<u8>> {
     modules
 }
 
-/// Where the environment says the engine is. Unset means the setup BUILD.md
-/// section 1 describes was skipped; that is reported, never run on.
+/// Where the staged build outputs live: `CARGO_TARGET_DIR/wasm32-wasip2/release`
+/// when set, or `<workspace>/target/wasm32-wasip2/release`.
 fn engine_root() -> PathBuf {
-    std::env::var_os("RIDE_BUNDLE_DIR")
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
-        .expect(
-            "RIDE_BUNDLE_DIR names the directory the engine is loaded from (BUILD.md section 1, stage ①)",
-        )
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .and_then(Path::parent)
+                .expect("workspace root")
+                .join("target")
+        });
+    target_dir.join("wasm32-wasip2/release")
 }

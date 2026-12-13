@@ -359,7 +359,7 @@ fn check_kernel_module(
 ) -> ride_kernel::ModuleManifest {
     let wasm = format!("{}.wasm", name.replace('-', "_"));
     let bytes = std::fs::read(wasm_engine::engine_dir().join(&wasm))
-        .unwrap_or_else(|e| panic!("{wasm} beside bundle.json RIDE_BUNDLE_DIR names: {e}"));
+        .unwrap_or_else(|e| panic!("{wasm} in staged bundle directory: {e}"));
     let manifest = bundle
         .modules
         .iter()
@@ -395,11 +395,11 @@ fn check_kernel_module(
 )]
 async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     let wasm_path = wasm_engine::engine_dir().join("ride_std_workspace.wasm");
-    let wasm_bytes = std::fs::read(&wasm_path)
-        .expect("ride_std_workspace.wasm beside the bundle.json RIDE_BUNDLE_DIR names");
+    let wasm_bytes =
+        std::fs::read(&wasm_path).expect("ride_std_workspace.wasm in staged bundle directory");
     let agent_wasm_path = wasm_engine::engine_dir().join("ride_std_agent.wasm");
-    let agent_wasm_bytes = std::fs::read(&agent_wasm_path)
-        .expect("ride_std_agent.wasm beside the bundle.json RIDE_BUNDLE_DIR names");
+    let agent_wasm_bytes =
+        std::fs::read(&agent_wasm_path).expect("ride_std_agent.wasm in staged bundle directory");
 
     // 1. Verify ride-kernel loads the external `bundle.json`, prepares the
     //    module without instantiating it, and exposes its manifest.
@@ -696,8 +696,8 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     }))
     .unwrap();
 
+    wasm_engine::seed_engine(home.path());
     let hosted = ride_kernel::host::serve_wasm_daemon(
-        Some(&wasm_engine::engine_dir()),
         Some(&config_json),
         SocketAddr::from(([127, 0, 0, 1], 0)),
     )

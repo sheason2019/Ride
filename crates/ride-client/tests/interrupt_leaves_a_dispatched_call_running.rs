@@ -471,6 +471,7 @@ async fn an_interrupted_agent_leaves_its_sub_agents_dispatched_call_running() {
     tokio::spawn(async move { axum::serve(listener, app).await.expect("the stub serves") });
 
     // The daemon: a workspace of its own whose only model is the stub.
+    std_client::seed_engine(home.path());
     let daemon = Daemon::new(DaemonConfig {
         home: home.path().to_path_buf(),
         config: Some(json!({

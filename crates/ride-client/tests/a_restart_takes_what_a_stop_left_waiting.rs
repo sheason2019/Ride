@@ -184,6 +184,7 @@ async fn a_restart_takes_what_a_stop_left_waiting() {
 
     // The daemon: a workspace of its own whose only model is the stub.
     let home = tempfile::tempdir().unwrap();
+    std_client::seed_engine(home.path());
     let daemon_config = || DaemonConfig {
         home: home.path().to_path_buf(),
         config: Some(json!({

@@ -6,7 +6,7 @@ use std::sync::Weak;
 use std::sync::atomic::Ordering;
 
 use ride_kernel::KernelError;
-use ride_kernel::bundle::{ClientBundleManifest, ClientBundleModuleEntry};
+use ride_kernel::bundle::ClientBundleModuleEntry;
 use ride_kernel::wasm::{ModuleTarget, ModuleTuiManifest, ModuleUiManifest, wasm_executor};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
@@ -14,8 +14,8 @@ use tokio::sync::watch;
 
 use super::runtime::entry_capabilities;
 pub(crate) use super::sync_cache::{
-    collect_synced_tui_modules, collect_synced_ui_modules, has_cached_ui,
-    modules_from_override_dir, read_cached_blob, write_cached_blob, write_cached_ui,
+    collect_synced_tui_modules, collect_synced_ui_modules, has_cached_ui, read_cached_blob,
+    write_cached_blob, write_cached_ui,
 };
 use super::{AbortGuard, Client, ClientInner, ConnectionState};
 
@@ -200,14 +200,6 @@ pub(crate) fn spawn_sync_loop(weak: Weak<ClientInner>) -> AbortGuard {
     AbortGuard(abort)
 }
 
-struct FetchedManifest {
-    manifest: ClientBundleManifest,
-    pinned_clients: Vec<SyncedClientModule>,
-    pinned_uis: Vec<SyncedUiModule>,
-    pinned_tuis: Vec<SyncedTuiModule>,
-    module_count: usize,
-}
-
 fn error_message(err: &KernelError) -> String {
     let msg = err.reason();
     if msg.trim().is_empty() {
@@ -294,87 +286,6 @@ impl Client {
             .await
     }
 
-    /// The bundles a `RIDE_BUNDLE_DIR` override pins to the local disk: the
-    /// daemon still syncs everything else, but its copies of these bundle
-    /// names never overwrite the developer's working tree.
-    fn pinned_override_modules(
-        &self,
-    ) -> (
-        Vec<SyncedClientModule>,
-        Vec<SyncedUiModule>,
-        Vec<SyncedTuiModule>,
-    ) {
-        match self.inner.override_dir.as_deref() {
-            Some(dir) => modules_from_override_dir(dir, &self.inner.paths, &self.inner.bus),
-            None => (Vec::new(), Vec::new(), Vec::new()),
-        }
-    }
-
-    /// Whether the inventories already hold exactly the pinned override
-    /// entries the disk currently yields. The same-generation early return
-    /// is only sound while this stays true: a developer editing override
-    /// files must be picked up by the next manual sync even though the
-    /// daemon generation did not move.
-    fn pinned_still_current(
-        &self,
-        pinned_clients: &[SyncedClientModule],
-        pinned_uis: &[SyncedUiModule],
-        pinned_tuis: &[SyncedTuiModule],
-    ) -> bool {
-        same_pinned_modules(&self.current_client_modules(), pinned_clients, |m| {
-            m.bundle.as_str()
-        }) && same_pinned_modules(&self.current_ui_modules(), pinned_uis, |m| {
-            m.bundle.as_str()
-        }) && same_pinned_modules(&self.current_tui_modules(), pinned_tuis, |m| {
-            m.bundle.as_str()
-        })
-    }
-
-    /// Fetch the daemon manifest with override-pinned bundles filtered out,
-    /// plus the pinned local entries and the merged module total.
-    async fn fetch_filtered_manifest(
-        &self,
-        was_ready: bool,
-    ) -> Result<FetchedManifest, KernelError> {
-        let mut manifest = match self.bundle_channel().client_manifest().await {
-            Ok(manifest) => manifest,
-            Err(err) => {
-                let msg = error_message(&err);
-                if was_ready {
-                    self.emit_hot_sync_warning(&msg);
-                } else {
-                    self.set_error_state(msg);
-                }
-                return Err(err);
-            }
-        };
-        let (pinned_clients, pinned_uis, pinned_tuis) = self.pinned_override_modules();
-        if !pinned_clients.is_empty() || !pinned_uis.is_empty() || !pinned_tuis.is_empty() {
-            let overridden: HashSet<&str> = pinned_clients
-                .iter()
-                .map(|m| m.bundle.as_str())
-                .chain(pinned_uis.iter().map(|m| m.bundle.as_str()))
-                .chain(pinned_tuis.iter().map(|m| m.bundle.as_str()))
-                .collect();
-            manifest
-                .modules
-                .retain(|entry| !overridden.contains(entry.bundle.as_str()));
-        }
-        let module_count = effective_module_count(
-            &manifest.modules,
-            &pinned_clients,
-            &pinned_uis,
-            &pinned_tuis,
-        );
-        Ok(FetchedManifest {
-            manifest,
-            pinned_clients,
-            pinned_uis,
-            pinned_tuis,
-            module_count,
-        })
-    }
-
     pub(crate) async fn sync_bundles_with_reason(
         &self,
         reason: SyncReason,
@@ -402,21 +313,23 @@ impl Client {
                 .connection_state
                 .send_replace(ConnectionState::Syncing);
         }
-        let FetchedManifest {
-            manifest,
-            pinned_clients,
-            pinned_uis,
-            pinned_tuis,
-            module_count,
-        } = self.fetch_filtered_manifest(was_ready).await?;
-        let has_pinned =
-            !pinned_clients.is_empty() || !pinned_uis.is_empty() || !pinned_tuis.is_empty();
+        let manifest = match self.bundle_channel().client_manifest().await {
+            Ok(manifest) => manifest,
+            Err(err) => {
+                let msg = error_message(&err);
+                if was_ready {
+                    self.emit_hot_sync_warning(&msg);
+                } else {
+                    self.set_error_state(msg);
+                }
+                return Err(err);
+            }
+        };
+        let module_count = manifest.modules.len();
         if was_ready
             && manifest.generation > 0
             && manifest.generation == self.applied_generation()
             && !matches!(reason, SyncReason::Reconnect)
-            && (!has_pinned
-                || self.pinned_still_current(&pinned_clients, &pinned_uis, &pinned_tuis))
         {
             let ready = BundleSyncState::Ready {
                 module_count,
@@ -443,7 +356,7 @@ impl Client {
         let prev_clients = self.current_client_modules();
         let prev_uis = self.current_ui_modules();
         let prev_tuis = self.current_tui_modules();
-        let (mut synced_clients, warnings) = match self
+        let (synced_clients, warnings) = match self
             .reconcile_client_modules(&cache_dir, &manifest.modules)
             .await
         {
@@ -458,11 +371,8 @@ impl Client {
                 return Err(err);
             }
         };
-        synced_clients.extend(pinned_clients);
-        let mut synced_ui = collect_synced_ui_modules(&ui_cache_dir, &manifest.modules);
-        synced_ui.extend(pinned_uis);
-        let mut synced_tui = collect_synced_tui_modules(&cache_dir, &manifest.modules);
-        synced_tui.extend(pinned_tuis);
+        let synced_ui = collect_synced_ui_modules(&ui_cache_dir, &manifest.modules);
+        let synced_tui = collect_synced_tui_modules(&cache_dir, &manifest.modules);
         invalidate_changed_streams(self, &prev_uis, &synced_ui, &prev_tuis, &synced_tui);
         let effective_changed = if changed_bundles.is_empty() {
             diff_changed_bundles(
@@ -754,45 +664,6 @@ impl Client {
         }
         Ok((inventory, warnings))
     }
-}
-
-/// The module total a sync reports: distinct `(bundle, module)` pairs over
-/// the daemon entries that survived override filtering plus every pinned
-/// local entry, so an override-only client never reports zero while it is
-/// serving local modules.
-fn effective_module_count(
-    manifest_modules: &[ClientBundleModuleEntry],
-    pinned_clients: &[SyncedClientModule],
-    pinned_uis: &[SyncedUiModule],
-    pinned_tuis: &[SyncedTuiModule],
-) -> usize {
-    let mut keys: HashSet<(&str, &str)> = HashSet::new();
-    for entry in manifest_modules {
-        keys.insert((entry.bundle.as_str(), entry.manifest.name.as_str()));
-    }
-    for entry in pinned_clients {
-        keys.insert((entry.bundle.as_str(), entry.module.as_str()));
-    }
-    for entry in pinned_uis {
-        keys.insert((entry.bundle.as_str(), entry.module.as_str()));
-    }
-    for entry in pinned_tuis {
-        keys.insert((entry.bundle.as_str(), entry.module.as_str()));
-    }
-    keys.len()
-}
-
-fn same_pinned_modules<T: PartialEq>(
-    current: &[T],
-    pinned: &[T],
-    bundle_of: impl Fn(&T) -> &str,
-) -> bool {
-    let overridden: HashSet<&str> = pinned.iter().map(&bundle_of).collect();
-    current
-        .iter()
-        .filter(|entry| overridden.contains(bundle_of(entry)))
-        .all(|entry| pinned.contains(entry))
-        && pinned.iter().all(|entry| current.contains(entry))
 }
 
 fn invalidate_changed_streams(
