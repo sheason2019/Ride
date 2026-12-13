@@ -504,3 +504,31 @@ fn forced_theme_override_paints_full_screen_canvas_instead_of_reset() {
         .expect("missing bottom shadow");
     assert_eq!(half_shadow.bg, expected);
 }
+
+#[test]
+fn enabled_bundle_with_last_error_renders_error_badge_instead_of_enabled() {
+    let mut screen = DaemonScreen::default();
+    connect_local(&mut screen);
+    screen.set_bundles(vec![BundleView {
+        name: "ride-std".to_string(),
+        version: "0.1.0".to_string(),
+        enabled: true,
+        declared: vec![],
+        approved: vec![],
+        pending: vec![],
+        modules: vec!["ride-std-sources".to_string()],
+        disabled_modules: vec![],
+        module_views: vec![],
+        essential: true,
+        order: 0,
+        source: BundleSource::Binary,
+        installed_at: String::new(),
+        last_error: Some("module `ride-std-sources` init failed: acl denied".to_string()),
+    }]);
+    screen.sub_view = super::daemon::DaemonSubView::Detail;
+
+    let buf = render_with_theme(&screen, 96, 28, &SurfaceTheme::dark(None));
+    let text = buf_to_text(&buf);
+    assert!(text.contains("运行异常"), "expected error badge:\n{text}");
+    assert!(!text.contains("已启用"), "must not show enabled:\n{text}");
+}

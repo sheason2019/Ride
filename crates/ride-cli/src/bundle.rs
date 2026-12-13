@@ -588,10 +588,12 @@ fn print_report(report: &BundleReport) {
         "{} {}: {}",
         report.name,
         report.version,
-        if report.enabled {
-            "running"
+        if let Some(err) = &report.last_error {
+            format!("enabled, runtime error: {err}")
+        } else if report.enabled {
+            "running".to_string()
         } else {
-            "installed, not running"
+            "installed, not running".to_string()
         }
     );
     if !report.pending.is_empty() {

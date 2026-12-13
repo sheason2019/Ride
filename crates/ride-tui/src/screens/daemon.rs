@@ -386,6 +386,13 @@ impl DaemonScreen {
             return;
         }
         self.panel = None;
+        if let Some(err) = report.last_error {
+            self.notice = Some((
+                true,
+                format!("{} v{} 运行异常：{err}", report.name, report.version),
+            ));
+            return;
+        }
         let status = if report.warnings.iter().any(|w| w == "already up to date") {
             "已是最新版本"
         } else if report.enabled {

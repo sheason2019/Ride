@@ -57,6 +57,10 @@ pub struct BundleReport {
     /// Declared capabilities nothing on the table provides. Warnings only: a
     /// provider may legitimately be installed afterwards.
     pub warnings: Vec<String>,
+    /// Runtime error recorded if declarative activation succeeded (`enabled: true`)
+    /// while mounting/probing failed, keeping declarative and runtime state separate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
 }
 
 /// The loader a [`crate::wasm::Bus`] carries. It holds what installing needs
@@ -700,6 +704,7 @@ impl ModuleLoader {
             enabled,
             pending,
             warnings,
+            last_error: None,
         }
     }
 }

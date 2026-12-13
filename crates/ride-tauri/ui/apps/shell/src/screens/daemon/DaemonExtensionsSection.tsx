@@ -282,7 +282,14 @@ export function DaemonExtensionsSection({
                             <span>{status.label}</span>
                           </button>
                         ) : (
-                          <span className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
+                          <span
+                            className={cn(
+                              'items-center gap-1.5 text-xs',
+                              status.hasError
+                                ? 'inline-flex font-medium text-destructive'
+                                : 'hidden text-muted-foreground sm:inline-flex',
+                            )}
+                          >
                             <span
                               aria-hidden="true"
                               className={cn('size-1.5 rounded-full', status.dotClass)}

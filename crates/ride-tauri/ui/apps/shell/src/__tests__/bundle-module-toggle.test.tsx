@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
-import { ToastProvider } from '@ride/ui';
+import { RideMotionProvider, ToastProvider } from '@ride/ui';
 import type { BundleView } from '@ride/sdk';
 import { BundlesTab } from '../modules/settings/BundlesTab';
 import { useBundleManager } from '../modules/settings/useBundleManager';
@@ -268,5 +268,100 @@ describe('BundlesTab module-level switches', () => {
       'aria-checked',
       'true',
     );
+  });
+
+  it('shows error status instead of running when an enabled bundle has last_error', async () => {
+    const bridge = makeBridge();
+    const onRefreshBundles = vi.fn().mockResolvedValue(undefined);
+    const brokenBundle = makeBundle({
+      name: 'ride-std',
+      last_error:
+        'module `ride-std-sources` init failed: module `ride-std::ride-std-sources` is not permitted to emit on channel `ride-std::core::ext-config`',
+    });
+
+    function ErrorHarness({ lang }: { lang: 'zh' | 'en' }) {
+      const mgr = useBundleManager({ bridge, uiModules: [], onRefreshBundles });
+      return (
+        <ToastProvider>
+          <DaemonExtensionsSection
+            key={lang}
+            ready
+            bundles={[brokenBundle]}
+            bundleSync={{ phase: 'ready', module_count: 0, ui_module_count: 0 }}
+            canUpgrade={false}
+            canRemove={false}
+            actionBusy={false}
+            manager={mgr}
+            onRefreshBundles={onRefreshBundles}
+            onRetrySync={vi.fn().mockResolvedValue(undefined)}
+          />
+        </ToastProvider>
+      );
+    }
+
+    await i18n.changeLanguage('zh');
+    const { rerender } = render(<ErrorHarness lang="zh" />);
+    const zhLabel = screen.getByText('运行异常');
+    const zhStatus = zhLabel.parentElement as HTMLElement;
+    expect(zhStatus.className).toContain('text-destructive');
+    expect(zhStatus.querySelector('.bg-destructive')).toBeInTheDocument();
+    expect(screen.queryByText('运行中')).not.toBeInTheDocument();
+
+    await i18n.changeLanguage('en');
+    rerender(<ErrorHarness lang="en" />);
+    const enLabel = screen.getByText('error');
+    const enStatus = enLabel.parentElement as HTMLElement;
+    expect(enStatus.className).toContain('text-destructive');
+    expect(screen.queryByText('running')).not.toBeInTheDocument();
+  });
+
+  it('shows error toast and refreshes when enabling a bundle transitions enabled=true with last_error', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const bridge = {
+      ...makeBridge(),
+      bundleSetEnabled: vi.fn().mockResolvedValue({
+        name: 'ride-std',
+        version: '0.1.0',
+        enabled: true,
+        pending: [],
+        last_error: 'module `ride-std-sources` init failed: acl denied',
+      }),
+    } as unknown as HostBridge;
+    const onRefreshBundles = vi.fn().mockResolvedValue(undefined);
+
+    function ToggleInner() {
+      const mgr = useBundleManager({ bridge, uiModules: [], onRefreshBundles });
+      return (
+        <DaemonExtensionsSection
+          ready
+          bundles={[makeBundle({ name: 'ride-std', enabled: false })]}
+          bundleSync={{ phase: 'ready', module_count: 0, ui_module_count: 0 }}
+          canUpgrade={false}
+          canRemove={false}
+          actionBusy={false}
+          manager={mgr}
+          onRefreshBundles={onRefreshBundles}
+          onRetrySync={vi.fn().mockResolvedValue(undefined)}
+        />
+      );
+    }
+
+    render(
+      <RideMotionProvider>
+        <ToastProvider>
+          <ToggleInner />
+        </ToastProvider>
+      </RideMotionProvider>,
+    );
+    await user.click(screen.getByRole('button', { name: 'Enable' }));
+
+    await waitFor(() => {
+      expect(bridge.bundleSetEnabled).toHaveBeenCalledWith('ride-std', true, []);
+      expect(onRefreshBundles).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByText('module `ride-std-sources` init failed: acl denied')).toBeInTheDocument();
+    expect(screen.queryByText('ride-std is now running')).not.toBeInTheDocument();
+    await act(async () => {});
   });
 });

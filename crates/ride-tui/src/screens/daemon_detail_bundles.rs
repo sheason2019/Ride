@@ -152,6 +152,8 @@ fn build_bundle_card(
         .unwrap_or(0);
     let (tone, badge) = if !b.pending.is_empty() {
         (Tone::Warn, "待审批")
+    } else if b.last_error.is_some() {
+        (Tone::Err, "运行异常")
     } else if b.enabled {
         (Tone::Ok, "已启用")
     } else {

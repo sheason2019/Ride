@@ -12,15 +12,19 @@ export function getBundleStatus(
   bundle: BundleView,
   isIncompatible = false,
 ) {
-  const hasWarning = isIncompatible || bundle.pending.length > 0 || Boolean(bundle.last_error);
+  const hasError = Boolean(bundle.last_error);
+  const hasWarning = isIncompatible || bundle.pending.length > 0;
   const dotClass = hasWarning
     ? 'bg-amber-500'
-    : bundle.enabled
-      ? 'bg-emerald-500'
-      : 'bg-slate-400 dark:bg-slate-500';
-  const badgeVariant =
-    bundle.pending.length > 0
-      ? ('warning' as const)
+    : hasError
+      ? 'bg-destructive'
+      : bundle.enabled
+        ? 'bg-emerald-500'
+        : 'bg-slate-400 dark:bg-slate-500';
+  const badgeVariant = hasWarning
+    ? ('warning' as const)
+    : hasError
+      ? ('destructive' as const)
       : bundle.enabled
         ? ('success' as const)
         : ('secondary' as const);
@@ -28,10 +32,12 @@ export function getBundleStatus(
     ? t('bundleIncompatible')
     : bundle.pending.length > 0
       ? t('bundleApprovalNeeded')
-      : bundle.enabled
-        ? t('bundleRunning')
-        : t('bundleDisabled');
-  return { dotClass, badgeVariant, label };
+      : hasError
+        ? t('bundleError')
+        : bundle.enabled
+          ? t('bundleRunning')
+          : t('bundleDisabled');
+  return { dotClass, badgeVariant, label, hasError };
 }
 
 export function BundleInstallBar({ manager }: { manager: BundleManagerState }) {

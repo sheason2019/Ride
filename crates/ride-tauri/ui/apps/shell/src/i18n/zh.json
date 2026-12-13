@@ -15,6 +15,7 @@
   "bundleDisabledNotice": "{{name}} 已停用",
   "bundleEnable": "启用",
   "bundleEnabledNotice": "{{name}} 已运行",
+  "bundleError": "运行异常",
   "bundleIncompatible": "不兼容",
   "bundleIncompatibleActionLabel": "查看 {{name}} 不兼容详情",
   "bundleIncompatibleDialogTitle": "{{name}} 版本不兼容",

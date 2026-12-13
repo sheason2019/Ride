@@ -262,12 +262,16 @@ export function useBundleManager({
     setBusyName(bundle.name);
     try {
       const report = await bridge.bundleSetEnabled(bundle.name, !bundle.enabled, bundle.approved);
-      showToast(
-        report.enabled
-          ? t('bundleEnabledNotice', { name: bundle.name })
-          : t('bundleDisabledNotice', { name: bundle.name }),
-        'info',
-      );
+      if (report.last_error) {
+        showToast(report.last_error, 'error');
+      } else {
+        showToast(
+          report.enabled
+            ? t('bundleEnabledNotice', { name: bundle.name })
+            : t('bundleDisabledNotice', { name: bundle.name }),
+          'info',
+        );
+      }
       await onRefreshBundles();
     } catch (err) {
       showToast(errorMessage(err), 'error');
@@ -308,8 +312,12 @@ export function useBundleManager({
         setSpecInput('');
         showToast(t('bundleInstalledNotice', { name: report.name }), 'success');
       } else {
-        await bridge.bundleSetEnabled(approvalBundle.name, true, all);
-        showToast(t('bundleEnabledNotice', { name: approvalBundle.name }), 'success');
+        const report = await bridge.bundleSetEnabled(approvalBundle.name, true, all);
+        if (report.last_error) {
+          showToast(report.last_error, 'error');
+        } else {
+          showToast(t('bundleEnabledNotice', { name: approvalBundle.name }), 'success');
+        }
       }
       setApprovalBundle(null);
       await onRefreshBundles();

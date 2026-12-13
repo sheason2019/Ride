@@ -118,6 +118,7 @@ export interface BundleReport {
   enabled: boolean;
   pending: string[];
   warnings?: string[];
+  last_error?: string | null;
 }
 
 export interface RemoteBundlePreview {

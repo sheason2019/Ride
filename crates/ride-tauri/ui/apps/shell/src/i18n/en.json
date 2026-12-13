@@ -15,6 +15,7 @@
   "bundleDisabledNotice": "{{name}} is now off",
   "bundleEnable": "Enable",
   "bundleEnabledNotice": "{{name}} is now running",
+  "bundleError": "error",
   "bundleIncompatible": "Incompatible",
   "bundleIncompatibleActionLabel": "Inspect {{name}} incompatibility",
   "bundleIncompatibleDialogTitle": "{{name}} is incompatible",

@@ -72,14 +72,16 @@ impl ModuleLoader {
             });
         }
         for state in self.list()? {
-            if overridden.contains(&state.name) || !state.enabled {
+            if overridden.contains(&state.name) || !state.enabled || state.last_error.is_some() {
                 continue;
             }
             let dirs = BundleDirs::new(&self.context().paths, &state.name);
             if !dirs.code().join(archive::MANIFEST).is_file() {
                 continue;
             }
-            let manifest = self.installed_manifest(&dirs)?;
+            let Ok(manifest) = self.installed_manifest(&dirs) else {
+                continue;
+            };
             if !bundle_effectively_enabled(&manifest, &state) {
                 continue;
             }

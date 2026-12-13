@@ -29,7 +29,9 @@ pub struct GcReport {
 impl ModuleLoader {
     /// Turn an installed bundle on or off. Enabling refuses while any declared
     /// permission is unapproved, rather than running it without the host
-    /// capabilities it asked for.
+    /// capabilities it asked for. Once permissions are satisfied, `enabled`
+    /// captures the user's declarative switch while any runtime startup error
+    /// is recorded in `last_error`.
     pub async fn set_enabled(
         &self,
         bus: &crate::wasm::Bus,
@@ -42,21 +44,54 @@ impl ModuleLoader {
         let dirs = BundleDirs::new(&self.context.paths, name);
         let mut state = BundleState::load(&dirs.state())?
             .ok_or_else(|| format!("bundle `{name}` is not installed"))?;
-        let manifest = self.installed_manifest(&dirs)?;
+        let manifest = self.installed_manifest(&dirs);
         if !enabled {
-            let report = self.report(&manifest, false, Vec::new(), Vec::new());
-            let names: Vec<String> = manifest
-                .modules
-                .iter()
-                .filter(|module| module.target == self.context.target && module.wasm.is_some())
-                .map(|module| module.name.clone())
-                .collect();
+            let names: Vec<String> = match &manifest {
+                Ok(manifest) => manifest
+                    .modules
+                    .iter()
+                    .filter(|module| module.target == self.context.target && module.wasm.is_some())
+                    .map(|module| module.name.clone())
+                    .collect(),
+                Err(_) => vec![name.to_string()],
+            };
             unmount_named_modules(bus, &names).await?;
             state.enabled = false;
+            state.last_error = None;
             state.save(&dirs.state())?;
             self.bump_generation();
+            let report = match &manifest {
+                Ok(manifest) => self.report(manifest, false, Vec::new(), Vec::new()),
+                Err(_) => BundleReport {
+                    name: state.name,
+                    version: state.version,
+                    installed: true,
+                    enabled: false,
+                    pending: Vec::new(),
+                    warnings: Vec::new(),
+                    last_error: None,
+                },
+            };
             return Ok(report);
         }
+        let manifest = match manifest {
+            Ok(manifest) => manifest,
+            Err(err) => {
+                state.enabled = true;
+                state.last_error = Some(err.clone());
+                state.save(&dirs.state())?;
+                self.bump_generation();
+                return Ok(BundleReport {
+                    name: state.name,
+                    version: state.version,
+                    installed: true,
+                    enabled: true,
+                    pending: Vec::new(),
+                    warnings: Vec::new(),
+                    last_error: Some(err),
+                });
+            }
+        };
         let mut approved_now = false;
         for permission in approve {
             if manifest.permissions.dangerous.contains(permission)
@@ -76,24 +111,48 @@ impl ModuleLoader {
                 names(&pending).join(", ")
             ));
         }
-        let modules =
-            self.prepare_bundle(&dirs, &manifest, &state.approved, &state.disabled_modules)?;
-        let modules = self.probe_batch(bus, modules).await?;
-        let mut warnings = Vec::new();
-        let (orders, repositioned) = self
-            .mount_probed_from(bus, modules, &state.module_orders)
-            .await?;
-        warnings.extend(repositioned);
-        state.enabled = true;
-        // A module the user switched off keeps its onion position, so
-        // re-enabling it later puts it back where it was.
-        let mut merged = retained_disabled_orders(&state.module_orders, &state.disabled_modules);
-        merged.extend(orders);
-        state.module_orders = merged;
-        state.last_error = None;
-        state.save(&dirs.state())?;
-        self.bump_generation();
-        Ok(self.report(&manifest, true, Vec::new(), warnings))
+        let activation =
+            match self.prepare_bundle(&dirs, &manifest, &state.approved, &state.disabled_modules) {
+                Ok(modules) => match self.probe_batch(bus, modules).await {
+                    Ok(probed) => {
+                        self.mount_probed_from(bus, probed, &state.module_orders)
+                            .await
+                    }
+                    Err(err) => Err(err),
+                },
+                Err(err) => Err(err),
+            };
+        match activation {
+            Ok((orders, warnings)) => {
+                state.enabled = true;
+                // A module the user switched off keeps its onion position, so
+                // re-enabling it later puts it back where it was.
+                let mut merged =
+                    retained_disabled_orders(&state.module_orders, &state.disabled_modules);
+                merged.extend(orders);
+                state.module_orders = merged;
+                state.last_error = None;
+                state.save(&dirs.state())?;
+                self.bump_generation();
+                Ok(self.report(&manifest, true, Vec::new(), warnings))
+            }
+            Err(err) => {
+                let kernel_modules: Vec<String> = manifest
+                    .modules
+                    .iter()
+                    .filter(|module| module.target == self.context.target && module.wasm.is_some())
+                    .map(|module| module.name.clone())
+                    .collect();
+                let _ = unmount_named_modules(bus, &kernel_modules).await;
+                state.enabled = true;
+                state.last_error = Some(err.clone());
+                state.save(&dirs.state())?;
+                self.bump_generation();
+                let mut report = self.report(&manifest, true, Vec::new(), Vec::new());
+                report.last_error = Some(err);
+                Ok(report)
+            }
+        }
     }
 
     /// Switch one module of an installed bundle on or off, leaving the rest
@@ -245,6 +304,18 @@ impl ModuleLoader {
         Ok(())
     }
 
+    /// Persist (or clear) `last_error` on an installed bundle's `state.json`
+    /// when it changed, leaving untouched records off disk.
+    pub(crate) fn record_bundle_error(&self, name: &str, error: Option<String>) {
+        let dirs = BundleDirs::new(&self.context.paths, name);
+        if let Ok(Some(mut state)) = BundleState::load(&dirs.state())
+            && state.last_error != error
+        {
+            state.last_error = error;
+            let _ = state.save(&dirs.state());
+        }
+    }
+
     /// Mount every installed bundle that is switched on and fully approved onto `orchestrator`.
     pub fn mount_installed(
         &self,
@@ -273,16 +344,14 @@ impl ModuleLoader {
                 }
                 Err(err) => {
                     eprintln!("bundle `{}` did not mount: {err}", state.name);
-                    let mut stopped = state.clone();
-                    stopped.last_error = Some(err.clone());
-                    let dirs = BundleDirs::new(&self.context.paths, &state.name);
-                    let _ = stopped.save(&dirs.state());
+                    self.record_bundle_error(&state.name, Some(err.clone()));
                     broken.push(format!("{}: {err}", state.name));
                 }
             }
         }
         pending.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-        for (saved, _bundle, _index, module) in pending {
+        let mut failed_mount_bundles = HashSet::new();
+        for (saved, bundle, _index, module) in pending {
             let name = module.manifest().name;
             let placement = if saved == usize::MAX {
                 Placement::Fresh
@@ -299,8 +368,13 @@ impl ModuleLoader {
                     }
                 });
             if let Err(err) = result {
+                self.record_bundle_error(&bundle, Some(err.clone()));
+                failed_mount_bundles.insert(bundle);
                 broken.push(format!("{name}: {err}"));
             }
+        }
+        for bundle in failed_mount_bundles {
+            bus.remove_bundle_local(&bundle);
         }
         if broken.is_empty() {
             Ok(())
@@ -477,7 +551,7 @@ impl ModuleLoader {
             Err(err) => BundleView {
                 name: state.name.clone(),
                 version: state.version.clone(),
-                enabled: false,
+                enabled: state.enabled,
                 declared: Vec::new(),
                 approved: state.approved.clone(),
                 pending: Vec::new(),
@@ -894,5 +968,78 @@ mod tests {
             .await
             .expect_err("the manifest declares no such module");
         assert!(err.contains("has no module `nope`"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn enabling_a_broken_bundle_records_enabled_and_last_error() {
+        let (home, loader, _orchestrator, bus) = harness();
+        let manifest = serde_json::json!({
+            "name": "broken-demo",
+            "version": "0.1.0",
+            "protocol": crate::wasm::PROTOCOL_VERSION,
+            "modules": [{
+                "name": "broken-mod",
+                "version": "0.1.0",
+                "target": "kernel",
+                "phase": "extension",
+                "wasm": "missing.wasm",
+            }],
+        });
+        let dirs = seed_bundle(home.path(), "broken-demo", manifest, |state| {
+            state.last_error = Some("previous boot error".into());
+        });
+
+        let disabled = loader
+            .set_enabled(&bus, "broken-demo", false, &[])
+            .await
+            .expect("disabling a broken bundle succeeds");
+        assert!(!disabled.enabled);
+        assert_eq!(disabled.last_error, None);
+        let saved_disabled = BundleState::load(&dirs.state()).unwrap().unwrap();
+        assert!(!saved_disabled.enabled);
+        assert_eq!(saved_disabled.last_error, None);
+
+        let reenabled = loader
+            .set_enabled(&bus, "broken-demo", true, &[])
+            .await
+            .expect("enabling updates declarative state even when startup fails");
+        assert!(reenabled.enabled);
+        assert!(
+            reenabled
+                .last_error
+                .as_deref()
+                .is_some_and(|msg| msg.contains("missing.wasm")),
+            "{reenabled:?}"
+        );
+        let saved_enabled = BundleState::load(&dirs.state()).unwrap().unwrap();
+        assert!(saved_enabled.enabled);
+        assert!(saved_enabled.last_error.is_some());
+
+        let view = loader
+            .list_views()
+            .unwrap()
+            .into_iter()
+            .find(|v| v.name == "broken-demo")
+            .unwrap();
+        assert!(view.enabled);
+        assert!(view.last_error.is_some());
+        assert!(
+            loader.client_manifest().unwrap().modules.is_empty(),
+            "errored bundle is still withheld from client distribution"
+        );
+
+        let disabled_again = loader
+            .set_enabled(&bus, "broken-demo", false, &[])
+            .await
+            .expect("disabling clears runtime error again");
+        assert!(!disabled_again.enabled);
+        assert_eq!(disabled_again.last_error, None);
+        assert_eq!(
+            BundleState::load(&dirs.state())
+                .unwrap()
+                .unwrap()
+                .last_error,
+            None
+        );
     }
 }

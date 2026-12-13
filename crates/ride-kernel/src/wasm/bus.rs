@@ -221,20 +221,14 @@ impl Bus {
             .collect()
     }
 
-    /// Runs every mounted module's `init` hook after a cold boot. The
-    /// synchronous mount does not run hooks, so this is where a freshly booted
-    /// daemon lets each module open what it serves — the same hook a swap
-    /// runs as its health probe. An error refuses the boot.
-    pub async fn init_all(&self) -> Result<(), String> {
-        for module in self.running_modules() {
-            if let Some(Err(err)) = module.init(self).await {
-                return Err(format!(
-                    "module `{}` init failed: {err}",
-                    module.manifest().name
-                ));
-            }
-        }
-        Ok(())
+    /// Synchronously drop every mounted module belonging to `bundle_name`
+    /// before `init` has run (used to keep mount failures atomic per bundle).
+    pub(crate) fn remove_bundle_local(&self, bundle_name: &str) {
+        self.table
+            .write()
+            .expect("orchestrator lock")
+            .modules
+            .retain(|entry| entry.module.bundle_name() != Some(bundle_name));
     }
 
     /// Put `module` on the table without running its `init` hook, at
