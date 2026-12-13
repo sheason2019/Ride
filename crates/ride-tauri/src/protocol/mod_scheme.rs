@@ -564,6 +564,11 @@ pub fn build_l2_html_csp(bundle: &str, module: Option<&str>) -> String {
             "ride-mod://{bundle}/ https://ride-mod.localhost/{bundle}/ http://ride-mod.localhost/{bundle}/"
         ),
     };
+    let dev_ancestors = if cfg!(debug_assertions) {
+        " http://localhost:1420 http://127.0.0.1:1420"
+    } else {
+        ""
+    };
     format!(
         "default-src 'none'; \
          script-src {prefix}; \
@@ -572,7 +577,7 @@ pub fn build_l2_html_csp(bundle: &str, module: Option<&str>) -> String {
          font-src {prefix} data:; \
          media-src {prefix} ride-media: https://ride-media.localhost http://ride-media.localhost data: blob:; \
          connect-src 'none'; \
-         frame-ancestors 'self' tauri://localhost https://tauri.localhost http://tauri.localhost"
+         frame-ancestors 'self' tauri://localhost https://tauri.localhost http://tauri.localhost{dev_ancestors}"
     )
 }
 
@@ -1299,5 +1304,21 @@ mod tests {
             .find("export function applyRemainingInsets")
             .expect("applyRemainingInsets present")..];
         assert_all(insets_body, &inset_markers, "insets.ts");
+    }
+
+    #[test]
+    fn mod_scheme_allows_dev_server_frame_ancestors_in_debug_builds() {
+        let csp = build_l2_html_csp("ride-std", Some("ride-std-chat"));
+        let ancestors = csp
+            .split("frame-ancestors ")
+            .nth(1)
+            .expect("frame-ancestors present");
+        if cfg!(debug_assertions) {
+            assert!(ancestors.contains("http://localhost:1420"), "csp={csp}");
+            assert!(ancestors.contains("http://127.0.0.1:1420"), "csp={csp}");
+        } else {
+            assert!(!ancestors.contains("http://localhost:1420"), "csp={csp}");
+            assert!(!ancestors.contains("http://127.0.0.1:1420"), "csp={csp}");
+        }
     }
 }

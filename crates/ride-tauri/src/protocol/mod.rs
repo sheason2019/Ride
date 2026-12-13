@@ -248,8 +248,13 @@ pub fn allowed_origin(headers: &HeaderMap) -> &'static str {
     if origin == "null" {
         return "*";
     }
-    if cfg!(debug_assertions) && origin == "http://localhost:1420" {
-        return "http://localhost:1420";
+    if cfg!(debug_assertions) {
+        if origin == "http://localhost:1420" {
+            return "http://localhost:1420";
+        }
+        if origin == "http://127.0.0.1:1420" {
+            return "http://127.0.0.1:1420";
+        }
     }
     if cfg!(any(windows, target_os = "android")) {
         "https://tauri.localhost"
@@ -464,6 +469,10 @@ mod tests {
         assert_eq!(allow("https://tauri.localhost"), "https://tauri.localhost");
         assert_eq!(allow("tauri://localhost"), "tauri://localhost");
         assert_eq!(allow("null"), "*");
+        if cfg!(debug_assertions) {
+            assert_eq!(allow("http://localhost:1420"), "http://localhost:1420");
+            assert_eq!(allow("http://127.0.0.1:1420"), "http://127.0.0.1:1420");
+        }
     }
 
     #[test]
