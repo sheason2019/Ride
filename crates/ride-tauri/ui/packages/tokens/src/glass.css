@@ -69,7 +69,9 @@
   .glass-pane-amethyst,
   .glass-pane-rose,
   .glass-pane-elevated,
-  .glass-scrim {
+  .glass-scrim,
+  .ride-pressable.glass-pane-card:hover,
+  .ride-pressable.glass-pane-card:active {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     background-image: none !important;
@@ -177,7 +179,9 @@
   .glass-pane-amethyst,
   .glass-pane-rose,
   .glass-pane-elevated,
-  .glass-scrim {
+  .glass-scrim,
+  .ride-pressable.glass-pane-card:hover,
+  .ride-pressable.glass-pane-card:active {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     background-image: none !important;

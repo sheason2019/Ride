@@ -818,4 +818,29 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(newNameInput.value).toBe('');
     expect(screen.getAllByPlaceholderText(namePlaceholder)).toHaveLength(1);
   });
+
+  it('uses stained-glass blur and tint transitions instead of scale transforms on buttons, rows, and interactive cards', () => {
+    const motionCss = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../../../packages/tokens/src/motion.css'),
+      'utf8',
+    );
+    const cardTsx = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../../../packages/ui/src/components/card.tsx'),
+      'utf8',
+    );
+
+    const pulseIdx = motionCss.indexOf('@keyframes ride-status-pulse');
+    expect(pulseIdx).toBeGreaterThan(0);
+    const interactiveCss = motionCss.slice(0, pulseIdx);
+    expect(interactiveCss).not.toMatch(/scale\(/);
+    expect(interactiveCss).not.toContain('press-scale-row');
+    expect(interactiveCss).not.toContain('box-shadow');
+    expect(motionCss).not.toContain('control-hover-shadow');
+    expect(interactiveCss).not.toContain('--glass-backdrop-control-hover');
+    expect(interactiveCss).toContain('--glass-pane-card-hover-backdrop');
+    expect(interactiveCss).toContain('--glass-pane-card-active-backdrop');
+    expect(interactiveCss).toContain('--glass-row-hover-bg');
+    expect(interactiveCss).toContain('--glass-row-active-bg');
+    expect(cardTsx).not.toContain('active:scale');
+  });
 });

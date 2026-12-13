@@ -1664,8 +1664,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(localRow.className).not.toContain('hover:bg-foreground/[0.035]');
     expect(remoteRow.className).not.toContain('hover:bg-foreground/[0.035]');
     expect(addBtn.className).toContain('ride-pressable-row');
-    expect(localBtn.className).toContain('ride-pressable-row');
-    expect(remoteBtn.className).toContain('ride-pressable-row');
+    expect(localRow.className).toContain('ride-pressable-row');
+    expect(remoteRow.className).toContain('ride-pressable-row');
+    expect(localBtn.className).not.toContain('ride-pressable-row');
+    expect(remoteBtn.className).not.toContain('ride-pressable-row');
     expect(localBtn.className).toContain('focus-visible:ring-2');
     expect(localBtn.className).toContain('outline-none');
     expect(document.activeElement).toBe(document.body);

@@ -373,7 +373,7 @@ export function MorphNavDrawer({
                   className={cn(
                     'ride-pressable-row flex h-10 cursor-pointer items-center gap-2.5 rounded-2xl px-3 text-left text-sm outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/40',
                     active
-                      ? 'bg-primary/14 font-medium text-primary dark:bg-primary/22'
+                      ? 'bg-primary/14 font-medium text-primary hover:bg-primary/20 dark:bg-primary/22 dark:hover:bg-primary/28'
                       : 'text-muted-foreground',
                   )}
                 >

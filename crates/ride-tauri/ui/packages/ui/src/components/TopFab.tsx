@@ -30,7 +30,7 @@ export function TopFab({
   const reducedMotion = usePrefersReducedMotion();
   const classes = cn(
     'inline-flex h-[var(--ride-top-fab-size,48px)] shrink-0 items-center justify-center outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/40',
-    !reducedMotion && 'ride-pressable',
+    interactive && !reducedMotion && 'ride-pressable',
     shape === 'round'
       ? 'w-[var(--ride-top-fab-size,48px)] rounded-full text-lg [&_svg]:pointer-events-none'
       : 'min-w-0 max-w-full rounded-full px-4 text-sm font-medium [&_svg]:pointer-events-none [&_svg]:shrink-0',

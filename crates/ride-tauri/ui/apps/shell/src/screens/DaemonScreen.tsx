@@ -637,7 +637,7 @@ export function DaemonScreen({
                     <div
                       key={item.key}
                       className={cn(
-                        'group relative flex min-h-[58px] items-center',
+                        'ride-pressable-row group relative flex min-h-[58px] items-center',
                         canForget && 'pr-4',
                       )}
                     >
@@ -647,7 +647,7 @@ export function DaemonScreen({
                         disabled={switchingUrl !== null}
                         onClick={() => void handleSelectDaemon(item.url)}
                         className={cn(
-                          'ride-pressable-row flex min-h-[58px] min-w-0 flex-1 items-center gap-3 py-2.5 text-left outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50',
+                          'flex min-h-[58px] min-w-0 flex-1 items-center gap-3 py-2.5 text-left outline-none cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50',
                           canForget ? 'pl-4' : 'px-4',
                         )}
                       >
@@ -687,7 +687,7 @@ export function DaemonScreen({
                           className="ml-0 flex w-0 shrink-0 items-center justify-end overflow-hidden py-[6px] -my-[6px] opacity-0 pointer-events-none transition-[width,margin-left,opacity] duration-[160ms] ease-out motion-reduce:transition-none group-hover:ml-1.5 group-hover:w-8 group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:ml-1.5 group-focus-within:w-8 group-focus-within:opacity-100 group-focus-within:pointer-events-auto"
                         >
                           <IconButton
-                            variant="tonal"
+                            variant="destructive"
                             size="xs"
                             label={t('delete')}
                             data-testid={`daemon-forget-item-${item.key}`}

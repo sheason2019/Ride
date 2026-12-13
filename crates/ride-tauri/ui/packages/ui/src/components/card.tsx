@@ -2,7 +2,7 @@ import type { HTMLAttributes, ReactNode } from 'react';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '../lib/utils';
 
-const cardVariants = cva('rounded-2xl text-card-foreground transition-all duration-150', {
+const cardVariants = cva('rounded-2xl text-card-foreground transition-colors duration-150', {
   variants: {
     variant: {
       default: 'glass-pane-card',
@@ -46,7 +46,7 @@ export function Card({
       className={cn(
         cardVariants({ variant }),
         'p-4',
-        interactive && 'cursor-pointer hover:brightness-[1.02] active:scale-[0.995]',
+        interactive && 'ride-pressable cursor-pointer',
         className,
       )}
       {...props}

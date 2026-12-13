@@ -4,11 +4,11 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '../lib/utils';
 
 const solidPrimary =
-  'bg-primary text-primary-foreground shadow-xs hover:bg-primary/90 active:bg-primary/85';
+  'bg-primary text-primary-foreground shadow-xs hover:bg-[var(--glass-primary-hover-bg)] active:bg-[var(--glass-primary-active-bg)]';
 const frostedControl =
   'bg-glass-control text-foreground hover:bg-glass-control-hover active:bg-glass-control-active';
 const cobaltGlass =
-  'bg-primary/12 text-primary hover:bg-primary/18 active:bg-primary/24 dark:bg-primary/18 dark:hover:bg-primary/25';
+  'bg-primary/12 text-primary hover:bg-primary/20 active:bg-primary/28 dark:bg-primary/18 dark:hover:bg-primary/26 dark:active:bg-primary/35';
 const transparentGhost =
   'bg-transparent text-foreground/85 hover:bg-glass-control-hover hover:text-foreground active:bg-glass-control-active';
 
@@ -20,14 +20,14 @@ const buttonVariants = cva(
         default: solidPrimary,
         filled: solidPrimary,
         destructive:
-          'bg-destructive/12 text-destructive hover:bg-destructive/18 active:bg-destructive/24 focus-visible:ring-destructive/25',
+          'bg-destructive/12 text-destructive hover:bg-destructive/20 active:bg-destructive/28 dark:hover:bg-destructive/24 dark:active:bg-destructive/34 focus-visible:ring-destructive/25',
         outline: `${frostedControl} border border-glass-lead-line`,
         outlined: `${frostedControl} border border-glass-lead-line`,
         secondary: frostedControl,
         tonal: frostedControl,
         elevated: frostedControl,
         ghost: transparentGhost,
-        text: 'bg-transparent text-primary hover:bg-primary/10 active:bg-primary/16',
+        text: 'bg-transparent text-primary hover:bg-primary/10 active:bg-primary/18',
         link: 'bg-transparent text-primary underline underline-offset-4 hover:text-primary/85',
         glass: frostedControl,
         cobalt: cobaltGlass,

@@ -59,7 +59,7 @@ export function ListItem({
         lines === 2 && 'min-h-14',
         lines === 3 && 'min-h-16',
         interactive && 'ride-pressable-row cursor-pointer focus-visible:ring-[3px] focus-visible:ring-ring/40',
-        selected && 'bg-primary/12 text-foreground dark:bg-primary/20',
+        selected && 'bg-primary/12 text-foreground hover:bg-primary/18 dark:bg-primary/20 dark:hover:bg-primary/28',
         disabled && 'pointer-events-none opacity-40',
         className,
       )}

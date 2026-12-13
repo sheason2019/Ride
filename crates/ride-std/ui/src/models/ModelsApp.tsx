@@ -539,7 +539,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                   {provider.name || t('untitledProvider')}
                 </span>
                 <IconButton
-                  variant="ghost"
+                  variant="destructive"
                   size="xs"
                   label={t('deleteProvider')}
                   onClick={() => setProviders((prev) => prev.filter((_, i) => i !== pIdx))}
@@ -666,7 +666,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                   data-testid={`model-entry-${m.idKey}`}
                   className="flex flex-col overflow-hidden rounded-xl bg-glass-inset"
                 >
-                  <div className="flex items-center gap-1 px-2 py-1.5">
+                  <div className="ride-pressable-row flex items-center gap-1 px-2 py-1.5">
                     <button
                       type="button"
                       aria-expanded={expanded}
@@ -675,7 +675,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                       onClick={() =>
                         setExpandedModels((prev) => ({ ...prev, [m.idKey]: !expanded }))
                       }
-                      className="ride-pressable-row flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
                     >
                       <span
                         className="inline-flex items-center justify-center transition-transform duration-200 motion-reduce:transition-none"
@@ -696,7 +696,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                       )}
                     </button>
                     <IconButton
-                      variant="ghost"
+                      variant="destructive"
                       size="xs"
                       label={t('deleteModel')}
                       onClick={() =>

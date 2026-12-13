@@ -210,7 +210,6 @@ export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
                 <IconButton
                   variant="ghost"
                   size="xs"
-                  data-no-row-scale
                   label={expanded ? 'Collapse' : 'Expand'}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -248,7 +247,6 @@ export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
                 <IconButton
                   variant="ghost"
                   size="xs"
-                  data-no-row-scale
                   key={`${slot.bundle}/${slot.module}:${slot.route}`}
                   label={slotTitle(slot)}
                   data-testid={`open-slot-${slot.module}-${agent.id}`}
@@ -264,9 +262,8 @@ export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
                 </IconButton>
               ))}
               <IconButton
-                variant="ghost"
+                variant="destructive"
                 size="xs"
-                data-no-row-scale
                 label={t('deleteAgent')}
                 data-testid={`delete-agent-${agent.id}`}
                 onClick={(e) => {

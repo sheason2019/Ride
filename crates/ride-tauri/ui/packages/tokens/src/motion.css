@@ -1,4 +1,4 @@
-/* Ride Motion Tokens & GPU-Composited Interaction Primitives */
+/* Ride Motion Tokens & Cathedral Glass Interaction Primitives */
 
 :root {
   --ease-out-quint: cubic-bezier(0.23, 1, 0.32, 1);
@@ -7,7 +7,6 @@
 
   --duration-instant: 90ms;
   --duration-press: 80ms;
-  --press-scale-row: 0.98;
   --duration-fast: 130ms;
   --duration-normal: 180ms;
   --duration-panel: 220ms;
@@ -15,45 +14,56 @@
 
 .ride-pressable {
   transition:
-    transform var(--duration-panel) var(--ease-out-quint),
-    background-color var(--duration-panel) var(--ease-out-quint),
-    border-color var(--duration-panel) var(--ease-out-quint),
-    color var(--duration-panel) var(--ease-out-quint),
-    opacity var(--duration-panel) var(--ease-out-quint);
+    background-color var(--duration-normal) var(--ease-out-quint),
+    border-color var(--duration-normal) var(--ease-out-quint),
+    color var(--duration-normal) var(--ease-out-quint),
+    opacity var(--duration-normal) var(--ease-out-quint);
 }
 
-.ride-pressable:hover {
-  transition-duration: var(--duration-normal);
+.ride-pressable.glass-pane-card {
+  transition:
+    background-color var(--duration-normal) var(--ease-out-quint),
+    backdrop-filter var(--duration-normal) var(--ease-out-quint),
+    -webkit-backdrop-filter var(--duration-normal) var(--ease-out-quint),
+    border-color var(--duration-normal) var(--ease-out-quint),
+    color var(--duration-normal) var(--ease-out-quint),
+    opacity var(--duration-normal) var(--ease-out-quint);
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .ride-pressable:hover:not(:disabled) {
-    transform: scale(1.05);
+  .ride-pressable.glass-pane-card:hover:not(:disabled) {
+    background-color: var(--glass-pane-card-hover-bg);
+    -webkit-backdrop-filter: var(--glass-pane-card-hover-backdrop, blur(32px) saturate(185%));
+    backdrop-filter: var(--glass-pane-card-hover-backdrop, blur(32px) saturate(185%));
   }
 }
 
 .ride-pressable:active:not(:disabled) {
   transition-duration: var(--duration-press);
-  transform: scale(0.94);
+}
+
+.ride-pressable.glass-pane-card:active:not(:disabled) {
+  background-color: var(--glass-pane-card-active-bg);
+  -webkit-backdrop-filter: var(--glass-pane-card-active-backdrop, blur(16px) saturate(195%));
+  backdrop-filter: var(--glass-pane-card-active-backdrop, blur(16px) saturate(195%));
 }
 
 .ride-pressable-row {
   transition:
-    transform var(--duration-panel) var(--ease-out-quint),
-    background-color var(--duration-panel) var(--ease-out-quint),
-    color var(--duration-panel) var(--ease-out-quint),
-    opacity var(--duration-panel) var(--ease-out-quint);
+    background-color var(--duration-normal) var(--ease-out-quint),
+    color var(--duration-normal) var(--ease-out-quint),
+    opacity var(--duration-normal) var(--ease-out-quint);
 }
 
-.ride-pressable-row:hover {
-  transition-duration: var(--duration-normal);
+@media (hover: hover) and (pointer: fine) {
+  .ride-pressable-row:hover:not(:disabled):not([aria-current="page"]):not([data-selected="true"]) {
+    background-color: var(--glass-row-hover-bg);
+  }
 }
 
-/* Nested action buttons opt out via [data-no-row-scale] so a row never
-   compounds its 0.98 scale with a child's 0.94 press scale. */
-.ride-pressable-row:active:not(:disabled):not(:has([data-no-row-scale]:active)) {
+.ride-pressable-row:active:not(:disabled):not([aria-current="page"]):not([data-selected="true"]):not(:has(.ride-pressable:active)) {
   transition-duration: var(--duration-press);
-  transform: scale(var(--press-scale-row));
+  background-color: var(--glass-row-active-bg);
 }
 
 @keyframes ride-status-pulse {
@@ -72,11 +82,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ride-pressable:hover:not(:disabled),
-  .ride-pressable:active:not(:disabled),
-  .ride-pressable-row:active:not(:disabled),
-  .ride-pressable-row:active:not(:disabled):not(:has([data-no-row-scale]:active)) {
-    transform: none;
+  .ride-pressable,
+  .ride-pressable-row {
+    transition-duration: 0ms;
   }
   .ride-status-pulse {
     animation: none;

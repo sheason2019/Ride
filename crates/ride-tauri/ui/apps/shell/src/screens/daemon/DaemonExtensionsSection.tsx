@@ -269,7 +269,6 @@ export function DaemonExtensionsSection({
                         {isIncompatible ? (
                           <button
                             type="button"
-                            data-no-row-scale
                             data-testid={`bundle-incompatible-btn-${bundle.name}`}
                             aria-label={t('bundleIncompatibleActionLabel', { name: bundle.name })}
                             onClick={() => openIncompatibleDialog(bundle.name)}
@@ -301,7 +300,6 @@ export function DaemonExtensionsSection({
                           <Button
                             variant="cobalt"
                             size="sm"
-                            data-no-row-scale
                             className="pointer-events-auto"
                             onClick={() => manager.setApprovalBundle(bundle)}
                           >
@@ -312,7 +310,6 @@ export function DaemonExtensionsSection({
                           variant="tonal"
                           size="sm"
                           disabled={isBusy}
-                          data-no-row-scale
                           className="pointer-events-auto text-muted-foreground"
                           onClick={() => void manager.handleToggle(bundle)}
                         >
@@ -382,10 +379,9 @@ export function DaemonExtensionsSection({
                                 <div>
                                   {canRemove && (
                                     <Button
-                                      variant="tonal"
+                                      variant="destructive"
                                       size="sm"
                                       disabled={isBusy}
-                                      className="text-destructive/80"
                                       onClick={() => manager.setRemoveTarget(bundle)}
                                     >
                                       {t('bundleRemove')}
