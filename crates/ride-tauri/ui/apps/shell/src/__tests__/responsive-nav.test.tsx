@@ -5,6 +5,7 @@ import { RideMotionProvider } from '@ride/ui';
 import type { SyncedUiModule } from '@ride/sdk';
 import '../i18n';
 import i18n from '../i18n';
+import { DesktopWindowControls } from '../layout/DesktopWindowChrome';
 import { ResponsiveScaffold, type ResponsiveScaffoldProps } from '../layout/ResponsiveScaffold';
 import { handleRideBack, installRideBackHandler } from '../state/backStack';
 import { classifyBreakpoint, type Breakpoint } from '../state/useBreakpoint';
@@ -379,13 +380,20 @@ describe('5-breakpoint responsive navigation', () => {
 
     try {
       const { container, rerender, unmount } = renderScaffold({ breakpoint: 'large' });
-      await waitFor(() => {
-        expect(screen.getByTestId('desktop-titlebar')).toBeInTheDocument();
-      });
+      const titlebar = await screen.findByTestId('desktop-titlebar');
+      expect(titlebar.className).toContain('items-stretch');
+      expect(titlebar.className).toContain('pr-0');
       expect(container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(1);
-      expect(screen.getByTestId('window-minimize-btn')).toBeInTheDocument();
-      expect(screen.getByTestId('window-maximize-btn')).toBeInTheDocument();
-      expect(screen.getByTestId('window-close-btn')).toBeInTheDocument();
+      const minBtn = screen.getByTestId('window-minimize-btn');
+      const maxBtn = screen.getByTestId('window-maximize-btn');
+      const closeBtn = screen.getByTestId('window-close-btn');
+      for (const btn of [minBtn, maxBtn, closeBtn]) {
+        expect(btn.className).toContain('w-[46px]');
+        expect(btn.className).toContain('h-full');
+        expect(btn.className).toContain('rounded-none');
+      }
+      expect(closeBtn.className).toContain('hover:bg-[#e81123]');
+      expect(closeBtn.className).toContain('hover:text-white');
       expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
       // The custom titlebar already occupies normal flow above <main>; guests
       // only clear the 72px floating FAB row, never the titlebar again.
@@ -407,6 +415,63 @@ describe('5-breakpoint responsive navigation', () => {
       if (prevEventInternals === undefined) delete win.__TAURI_EVENT_PLUGIN_INTERNALS__;
       else win.__TAURI_EVENT_PLUGIN_INTERNALS__ = prevEventInternals;
       if (origUa) Object.defineProperty(Navigator.prototype, 'userAgent', origUa);
+    }
+  });
+
+  it('switches maximize/restore labels and dispatches window actions in DesktopWindowControls', async () => {
+    await i18n.changeLanguage('en');
+    const win = window as unknown as {
+      __TAURI_INTERNALS__?: { invoke: unknown };
+    };
+    const prevTauri = win.__TAURI_INTERNALS__;
+    const invokeMock = vi.fn().mockResolvedValue(true);
+    win.__TAURI_INTERNALS__ = { invoke: invokeMock };
+
+    try {
+      const { rerender } = render(
+        <DesktopWindowControls windowState={{ fullscreen: false, maximized: false }} />,
+      );
+
+      const minBtn = screen.getByTestId('window-minimize-btn');
+      const maxBtn = screen.getByTestId('window-maximize-btn');
+      const closeBtn = screen.getByTestId('window-close-btn');
+
+      expect(minBtn).toHaveAttribute('aria-label', 'Minimize');
+      expect(maxBtn).toHaveAttribute('aria-label', 'Maximize');
+      expect(maxBtn).toHaveAttribute('title', 'Maximize');
+      expect(closeBtn).toHaveAttribute('aria-label', 'Close');
+
+      fireEvent.click(minBtn);
+      fireEvent.click(maxBtn);
+      fireEvent.click(closeBtn);
+
+      await waitFor(() => {
+        expect(invokeMock).toHaveBeenCalledWith(
+          'window_action',
+          { action: 'minimize' },
+          undefined,
+        );
+        expect(invokeMock).toHaveBeenCalledWith(
+          'window_action',
+          { action: 'toggle_maximize' },
+          undefined,
+        );
+        expect(invokeMock).toHaveBeenCalledWith(
+          'window_action',
+          { action: 'close' },
+          undefined,
+        );
+      });
+
+      rerender(<DesktopWindowControls windowState={{ fullscreen: false, maximized: true }} />);
+      expect(screen.getByTestId('window-maximize-btn')).toHaveAttribute(
+        'aria-label',
+        'Restore Down',
+      );
+      expect(screen.getByTestId('window-maximize-btn')).toHaveAttribute('title', 'Restore Down');
+    } finally {
+      if (prevTauri === undefined) delete win.__TAURI_INTERNALS__;
+      else win.__TAURI_INTERNALS__ = prevTauri;
     }
   });
 });

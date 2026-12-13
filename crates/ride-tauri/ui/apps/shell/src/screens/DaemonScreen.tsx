@@ -405,7 +405,7 @@ export function DaemonScreen({
         <div
           data-tauri-drag-region
           data-testid="daemon-drag-region"
-          className="absolute inset-x-0 top-0 z-20 flex h-[38px] items-center justify-end px-3 select-none"
+          className="absolute inset-x-0 top-0 z-20 flex h-[38px] items-stretch justify-end select-none"
           style={{
             paddingTop: 'var(--inset-top, 0px)',
             paddingLeft: 'var(--inset-left, 0px)',

@@ -120,6 +120,7 @@
   "openDaemonPage": "打开 Daemon 管理页",
   "preview": "预览",
   "resetZoom": "重置缩放",
+  "restoreWindow": "向下还原",
   "retry": "重试",
   "retrySync": "重试同步",
   "settingsTitle": "设置",
