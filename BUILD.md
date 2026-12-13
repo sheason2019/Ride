@@ -19,7 +19,7 @@ server 与 client 两个独立模块，共用一个 wasm，以及附着在 `ride
        -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time \
        -p ride-std-chat-tui -p ride-std-workspace-tui -p ride-std-models-tui -p ride-std-persona-tui --target wasm32-wasip2
         →  target/wasm32-wasip2/release/ride_std_*.wasm（15 个 wasm + bundle.json + ui/）
-           开发/测试热安装：运行 node scripts/package-ride-std.mjs 产出 dist/ride-std.oci（跑集成测试另可加 --stage-only）
+           开发/测试热安装：运行 node scripts/package-ride-std.mjs 产出 dist/ride-std.oci 与 dist/ride-std-<version>.oci.tar.gz（跑集成测试另可加 --stage-only）
         ↓   通过 OCI 热安装把 bundle 写入目标 home 的 bundles/ride-std/
 ② cargo build -p ride-cli          →  target/<profile>/ride      TUI / CLI
    (cd crates/ride-tauri && ./ui/node_modules/.bin/tauri build)             桌面端 GUI（dmg/AppImage/deb/msi）
@@ -36,7 +36,7 @@ server 与 client 两个独立模块，共用一个 wasm，以及附着在 `ride
 `ghcr.io/sheason2019/ride-std:protocol-0.1.0`）会替你完成 CAS 校验与安装；各壳层 0-UI 空工作区也提供外置推荐目录一键安装入口。
 
 开发和正式环境走同一条磁盘与热安装路径：构建完 wasm 后运行 `node scripts/package-ride-std.mjs`
-产出 `dist/ride-std.oci`，通过 `ride bundle install ./dist/ride-std.oci` 或 GUI 扩展页直接热安装到运行中的 Daemon（或提前安装到目标 home）；内核启动时只加载 home 里已安装的 bundle，没有任何环境变量旁路或 `target/` 回退。集成测试通过 `seed_bundle_from_dir` 从暂存目录（`--stage-only`）写入各自的临时测试 `home`。
+产出 `dist/ride-std.oci` 与 `dist/ride-std-<version>.oci.tar.gz`，通过 `ride bundle install ./dist/ride-std.oci` 或 GUI 扩展页「选择本地包…」直接热安装 `.oci.tar.gz` 到运行中的 Daemon（或提前安装到目标 home）；内核启动时只加载 home 里已安装的 bundle，没有任何环境变量旁路或 `target/` 回退。集成测试通过 `seed_bundle_from_dir` 从暂存目录（`--stage-only`）写入各自的临时测试 `home`。
 
 **实测**（Linux，本树）：
 
@@ -204,8 +204,8 @@ Copy-Item target\release\ride.exe "$env:USERPROFILE\.cargo\bin\ride.exe" -Force
   - CLI：`ride bundle install ride-std`（通过外置推荐目录解析为 `ghcr.io/sheason2019/ride-std:protocol-0.1.0`，先执行 `InspectRemote` 预览再拉取 CAS 层）或安装离线 `.oci.tar` / `.oci` 目录；支持 `ride bundle mirror set <registry> <mirror>`、离线 `ride bundle rollback ride-std` 与 `ride bundle gc`。
   - TUI / Tauri 0-UI 空工作区：从外置可覆写推荐目录（`config/bundle-catalog.default.json`，可用 `<home>/config.json` 覆写）直接一键安装 -> 权限审批 -> 热替换秒进工作区。
 - **本地构建与 OCI 热安装**：运行
-  `node scripts/package-ride-std.mjs --format oci --oci-tar --verify-determinism` 产出
-  `dist/ride-std.oci` 与 `dist/ride-std-<version>.oci.tar`，随后通过 `ride bundle install` 或 GUI 扩展页直接热安装到运行中的 Daemon；跑 Rust 集成测试前另执行 `--stage-only` 写入 `target/wasm32-wasip2/release`。
+  `node scripts/package-ride-std.mjs --format oci --verify-determinism` 产出
+  `dist/ride-std.oci` 与可直接通过 GUI「选择本地包…」导入的 `dist/ride-std-<version>.oci.tar.gz`，随后通过 `ride bundle install` 或 GUI 扩展页直接热安装到运行中的 Daemon；跑 Rust 集成测试前另执行 `--stage-only` 写入 `target/wasm32-wasip2/release`。
 
 ## 4. 验证 bundle 安装（唯一不能跳过的一步）
 

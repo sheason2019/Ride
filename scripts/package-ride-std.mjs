@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Stage or package the ride-std bundle (bundle.json, *.wasm, and module ui/ assets)
- * as a deterministic OCI Image Layout v1.1 (and optional .oci.tar archive).
+ * as a deterministic OCI Image Layout v1.1 and .oci.tar.gz archive.
  * Pure Node.js ESM using built-in modules only.
  */
 
@@ -276,10 +276,15 @@ function packageOciRelease(
   fs.mkdirSync(blobsDir, { recursive: true });
 
   const tarEntries = [];
+  const seenBlobRels = new Set();
   const writeBlob = (bytes) => {
     const hex = sha256Hex(bytes);
+    const rel = `blobs/sha256/${hex}`;
     fs.writeFileSync(path.join(blobsDir, hex), bytes);
-    tarEntries.push({ rel: `blobs/sha256/${hex}`, data: bytes });
+    if (!seenBlobRels.has(rel)) {
+      seenBlobRels.add(rel);
+      tarEntries.push({ rel, data: bytes });
+    }
     return { digest: `sha256:${hex}`, size: bytes.length };
   };
 
@@ -389,8 +394,8 @@ function packageOciRelease(
 
   let tarPath = null;
   if (emitOciTar) {
-    tarPath = path.join(distDir, `${name}-${refName}.oci.tar`);
-    fs.writeFileSync(tarPath, buildDeterministicTar(tarEntries));
+    tarPath = path.join(distDir, `${name}-${refName}.oci.tar.gz`);
+    fs.writeFileSync(tarPath, buildDeterministicTarGz(tarEntries));
   }
   const metadata = {
     name,
@@ -442,7 +447,7 @@ function main() {
       "skip-ui-build": { type: "boolean", default: false },
       "dist-dir": { type: "string", default: "dist" },
       format: { type: "string", default: "oci" },
-      "oci-tar": { type: "boolean", default: false },
+      "oci-tar": { type: "boolean", default: true },
       "verify-determinism": { type: "boolean", default: false },
       "repo-url": { type: "string", default: "" },
       tag: { type: "string", default: "dev" },
@@ -456,7 +461,7 @@ function main() {
 
   if (values.help) {
     process.stdout.write(
-      "Usage: node scripts/package-ride-std.mjs [--root PATH] [--wasm-dir PATH] [--stage-only] [--skip-ui-build] [--dist-dir PATH] [--format oci] [--oci-tar] [--verify-determinism] [--repo-url URL] [--tag TAG] [--git-sha SHA] [--built-at ISO]\n",
+      "Usage: node scripts/package-ride-std.mjs [--root PATH] [--wasm-dir PATH] [--stage-only] [--skip-ui-build] [--dist-dir PATH] [--format oci] [--oci-tar] [--no-oci-tar] [--verify-determinism] [--repo-url URL] [--tag TAG] [--git-sha SHA] [--built-at ISO]\n",
     );
     return;
   }
@@ -508,7 +513,7 @@ function main() {
         const h1 = sha256Hex(fs.readFileSync(first.tarPath));
         const h2 = sha256Hex(fs.readFileSync(second.tarPath));
         if (h1 !== h2) {
-          throw new Error(`determinism check failed for oci.tar: ${h1} !== ${h2}`);
+          throw new Error(`determinism check failed for oci.tar.gz: ${h1} !== ${h2}`);
         }
       }
       process.stdout.write(

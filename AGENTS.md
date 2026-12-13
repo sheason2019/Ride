@@ -53,7 +53,7 @@
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
   只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。门禁在本仓库实测过**零误拦**（干净树 exit 0，热缓存约 5 秒），所以「它挡了我」不是跳过它的理由，是修代码的理由。
 - **内核不含引擎，bundle 全走磁盘**：仓库里没有 `build.rs`，`ride-kernel` 零内嵌 wasm；它启动时只从
-  `<home>/bundles/<name>/code/` 扫描并挂载已安装且启用的 bundle（没有任何环境变量覆盖路径）。构建 15 个 `ride-std` wasm 后运行 `node scripts/package-ride-std.mjs` 生成 OCI bundle（如 `dist/ride-std.oci`），再通过 `ride bundle install` 或 GUI 扩展管理页热安装到运行中的 Daemon 并同步到客户端；
+  `<home>/bundles/<name>/code/` 扫描并挂载已安装且启用的 bundle（没有任何环境变量覆盖路径）。构建 15 个 `ride-std` wasm 后运行 `node scripts/package-ride-std.mjs` 生成 OCI bundle（`dist/ride-std.oci` 与供 GUI「选择本地包…」直接导入的 `dist/ride-std-<version>.oci.tar.gz`），再通过 `ride bundle install` 或 GUI 扩展管理页热安装到运行中的 Daemon 并同步到客户端；
   集成测试直接读取 `target/wasm32-wasip2/release/`（由 `node scripts/package-ride-std.mjs --stage-only` 暂存 `bundle.json` 与 `ui/`）并将其 seed 进临时测试 `home`。
   发布时先把 OCI bundle 安装到目标 home 的 `bundles/ride-std/`，再分发原生程序。
 - **铁律：严禁擅自合入 `main`！**
