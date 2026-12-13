@@ -534,34 +534,25 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     expect(screen.queryByText(/运行前需要你的批准/)).not.toBeInTheDocument();
 
     // A bundle published at runtime announces itself with a Review action,
-    // and the pending count shows on the FAB dot and the settings badge.
+    // and the pending count shows on the FAB dot and the daemon drawer row.
     pushBundles([calm, oldRisky, agentRisky]);
     expect(await screen.findByText(/agent-risky 已安装/)).toBeInTheDocument();
-    expect(screen.getByTestId('nav-badge-settings')).toHaveTextContent('2');
+    expect(screen.getByTestId('nav-badge-daemon')).toHaveTextContent('2');
 
     await user.click(screen.getByRole('button', { name: '去审批' }));
     await waitFor(() => {
-      expect(screen.getByTestId('settings-bundles-tab')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
     });
-    expect(screen.getByRole('radio', { name: '扩展包 (2)' })).toBeInTheDocument();
 
-    // Pending bundles sort ahead of running ones, approval included.
-    const cards = screen
-      .getByTestId('settings-bundles-tab')
-      .querySelectorAll('[data-testid^="bundle-card-"]');
-    expect([...cards].map((card) => card.getAttribute('data-testid'))).toEqual([
-      'bundle-card-old-risky',
-      'bundle-card-agent-risky',
-      'bundle-card-calm-bundle',
-    ]);
-    const riskyCard = screen.getByTestId('bundle-card-agent-risky');
+    // Pending bundles keep their cards accessible in Daemon Detail for approval.
+    const riskyCard = screen.getByTestId('daemon-bundle-row-agent-risky');
     await user.click(within(riskyCard).getByRole('button', { name: '审批' }));
     await user.click(screen.getByTestId('bundle-approve-confirm-btn'));
     await waitFor(() => {
       expect(bridge.bundleSetEnabled).toHaveBeenCalledWith('agent-risky', true, ['host_fs']);
     });
 
-    // Approval lands: the bundle syncs in hot, and every pending badge clears.
+    // Approval lands: enter workspace again and every pending badge clears.
     const agentMod = makeMod('agent-risky', 'agent-risky-mod', '0.1.0', 'sha-risky', 'Agent Risky');
     const approvedView = (name: string) =>
       view(name, { enabled: true, approved: ['host_fs'], pending: [] });
@@ -581,18 +572,14 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
         },
       });
     });
+    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
     await waitFor(() => {
       expect(screen.queryByTestId('top-fab-pending-dot')).not.toBeInTheDocument();
     });
-    expect(screen.queryByTestId('nav-badge-settings')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('nav-badge-daemon')).not.toBeInTheDocument();
     expect(screen.getByTestId('nav-drawer-panel')).toHaveTextContent('Agent Risky');
 
-    // A second pending bundle re-toasts, and Review jumps back to the
-    // bundles tab even after the user wandered to General meanwhile.
-    await user.click(screen.getByRole('radio', { name: '外观' }));
-    await waitFor(() => {
-      expect(screen.getByTestId('settings-general-tab')).toBeInTheDocument();
-    });
+    // A second pending bundle re-toasts, and Review jumps back to Daemon Detail.
     pushBundles([
       calm,
       approvedView('old-risky'),
@@ -607,9 +594,9 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       .closest('[data-slot="toast"]') as HTMLElement;
     await user.click(within(secondToast).getByRole('button', { name: '去审批' }));
     await waitFor(() => {
-      expect(screen.getByTestId('settings-bundles-tab')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('bundle-card-second-risky')).toBeInTheDocument();
+    expect(screen.getByTestId('daemon-bundle-row-second-risky')).toBeInTheDocument();
   });
 
   it('toasts the first dangerous publish on an initially empty daemon', async () => {
@@ -657,10 +644,10 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     });
     expect(await screen.findByText(/first-risky 已安装/)).toBeInTheDocument();
     expect(screen.getByTestId('top-fab-pending-dot')).toBeInTheDocument();
-    expect(screen.getByTestId('nav-badge-settings')).toHaveTextContent('1');
+    expect(screen.getByTestId('nav-badge-daemon')).toHaveTextContent('1');
     await user.click(screen.getByRole('button', { name: '去审批' }));
     await waitFor(() => {
-      expect(screen.getByTestId('bundle-card-first-risky')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-bundle-row-first-risky')).toBeInTheDocument();
     });
   });
 

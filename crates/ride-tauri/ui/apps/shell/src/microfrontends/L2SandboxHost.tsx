@@ -544,7 +544,7 @@ export function L2SandboxHost({
       data-testid={`l2-sandbox-host-${scope}`}
       className={cn(
         'relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-transparent',
-        scope !== 'main' && scope !== 'settings' && 'rounded-2xl',
+        scope !== 'main' && 'rounded-2xl',
         className,
       )}
     >
@@ -558,7 +558,7 @@ export function L2SandboxHost({
             active={visible}
             shown={visible && loaded}
             testId={`l2-sandbox-slot-${slot.mod.module}`}
-            className={scope !== 'main' && scope !== 'settings' ? 'rounded-2xl' : undefined}
+            className={scope !== 'main' ? 'rounded-2xl' : undefined}
           >
             <iframe
             key={frameKey}

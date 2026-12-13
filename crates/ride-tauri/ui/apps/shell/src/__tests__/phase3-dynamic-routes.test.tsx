@@ -129,7 +129,7 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     expect(drawerPanel).not.toHaveTextContent('Chat');
     expect(drawerPanel).not.toHaveTextContent('Workspace');
     expect(drawerPanel).not.toHaveTextContent('New agent');
-    expect(drawerPanel).toHaveTextContent('Settings');
+    expect(drawerPanel).not.toHaveTextContent('Settings');
 
     await user.click(screen.getByTestId('nav-drawer-close'));
     const drawerContent = screen.getByTestId('nav-drawer-content');
@@ -147,7 +147,7 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     expect(screen.queryByTestId('command-item-nav:chat')).not.toBeInTheDocument();
     expect(screen.queryByTestId('command-item-nav:workspace')).not.toBeInTheDocument();
     expect(screen.queryByTestId('command-item-action:new-chat')).not.toBeInTheDocument();
-    expect(screen.getByTestId('command-item-nav:settings')).toBeInTheDocument();
+    expect(screen.queryByTestId('command-item-nav:settings')).not.toBeInTheDocument();
     await user.keyboard('{Escape}');
 
     // Disabling the last extension leaves no reachable route: the shell
@@ -295,21 +295,22 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     const latestSdk = await connectIframe(betaIframe);
     expect(latestSdk.navigation.getSubPath()).toBe('/index');
 
-    // Sidebar ordering by (order, bundle, module, path):
-    // 1. Beta Second (order 10), 2. Alpha Main (order 30), 3. Beta Default (order 50), 4. Settings
+    // Sidebar ordering by (order, bundle, module, path) + secondary settings_tab route:
+    // 1. Beta Second (order 10), 2. Alpha Main (order 30), 3. Beta Default (order 50), 4. Alpha Prefs
     await user.click(screen.getByTestId('top-fab-drawer-trigger'));
     const drawerPanel = await screen.findByTestId('nav-drawer-panel');
     const navButtons = within(drawerPanel)
       .getAllByRole('button')
       .filter((btn) =>
-        ['贝塔次页', '阿尔法主页', '贝塔默认页', '设置'].includes(btn.textContent ?? ''),
+        ['贝塔次页', '阿尔法主页', '贝塔默认页', '阿尔法设置'].includes(btn.textContent ?? ''),
       );
     expect(navButtons.map((b) => b.textContent)).toEqual([
       '贝塔次页',
       '阿尔法主页',
       '贝塔默认页',
-      '设置',
+      '阿尔法设置',
     ]);
+    expect(drawerPanel).not.toHaveTextContent('设置\n');
     expect(drawerPanel).not.toHaveTextContent('对话');
     expect(drawerPanel).not.toHaveTextContent('工作区');
 
@@ -338,16 +339,21 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       screen.getByTestId('command-item-mod:alpha-bundle/shared-name:/index'),
     ).toHaveTextContent('阿尔法主页');
     expect(
-      screen.getByTestId('command-item-ext:alpha-bundle/shared-name:/prefs'),
+      screen.getByTestId('command-item-mod:alpha-bundle/shared-name:/prefs'),
     ).toHaveTextContent('阿尔法设置');
 
-    // Selecting dynamic settings_tab item opens Settings straight to that extension tab in L2 iframe
-    await user.click(screen.getByTestId('command-item-ext:alpha-bundle/shared-name:/prefs'));
+    // Selecting dynamic settings_tab item opens that route directly in the main L2 guest host
+    await user.click(screen.getByTestId('command-item-mod:alpha-bundle/shared-name:/prefs'));
     await waitFor(() => {
-      expect(screen.getByTestId('settings-screen')).toBeInTheDocument();
-      const settingsHost = screen.getByTestId('l2-sandbox-host-settings');
-      const iframe = within(settingsHost).getByTestId('l2-sandbox-iframe-shared-name');
-      expect(iframe.getAttribute('src')).toBe(
+      expect(screen.queryByTestId('settings-screen')).not.toBeInTheDocument();
+      const mainHost = screen.getByTestId('l2-sandbox-host-main');
+      const frames = within(mainHost).getAllByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement[];
+      const visible = frames.find(
+        (f) =>
+          f.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active') ===
+          'true',
+      );
+      expect(visible?.getAttribute('src')).toBe(
         'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html?v=sha-alpha',
       );
     });

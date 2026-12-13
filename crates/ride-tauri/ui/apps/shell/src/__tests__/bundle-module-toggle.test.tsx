@@ -5,7 +5,7 @@ import '../i18n';
 import i18n from '../i18n';
 import { RideMotionProvider, ToastProvider } from '@ride/ui';
 import type { BundleView } from '@ride/sdk';
-import { BundlesTab } from '../modules/settings/BundlesTab';
+import { BundleModuleSwitchList } from '../components/BundleManagement';
 import { useBundleManager } from '../modules/settings/useBundleManager';
 import { DaemonExtensionsSection } from '../screens/daemon/DaemonExtensionsSection';
 import type { HostBridge } from '../state/hostBridge';
@@ -58,27 +58,34 @@ function makeBundle(overrides: Partial<BundleView> = {}): BundleView {
   };
 }
 
-function renderTab(bundles: BundleView[], bridge: HostBridge = makeBridge()) {
+function renderSwitches(bundles: BundleView[], bridge: HostBridge = makeBridge()) {
   const onRefreshBundles = vi.fn().mockResolvedValue(undefined);
-  const result = render(
-    <ToastProvider>
-      <BundlesTab
-        bridge={bridge}
-        bundles={bundles}
-        uiModules={[]}
-        onRefreshBundles={onRefreshBundles}
-      />
-    </ToastProvider>,
-  );
-  return { ...result, onRefreshBundles };
+  function SwitchHarness({ items }: { items: BundleView[] }) {
+    const mgr = useBundleManager({ bridge, uiModules: [], onRefreshBundles });
+    return (
+      <ToastProvider>
+        <div data-testid="bundle-module-switches-harness">
+          {items.map((bundle) => (
+            <BundleModuleSwitchList key={bundle.name} bundle={bundle} manager={mgr} />
+          ))}
+        </div>
+      </ToastProvider>
+    );
+  }
+  const result = render(<SwitchHarness items={bundles} />);
+  return {
+    ...result,
+    rerenderItems: (next: BundleView[]) => result.rerender(<SwitchHarness items={next} />),
+    onRefreshBundles,
+  };
 }
 
-describe('BundlesTab module-level switches', () => {
+describe('BundleModuleSwitchList module-level switches', () => {
   it('draws each module toggle from its own state and calls the bridge per module', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const bridge = makeBridge();
-    renderTab([makeBundle()], bridge);
+    renderSwitches([makeBundle()], bridge);
 
     const modA = screen.getByRole('switch', { name: 'Toggle mod-a' });
     const modB = screen.getByRole('switch', { name: 'Toggle mod-b' });
@@ -103,48 +110,35 @@ describe('BundlesTab module-level switches', () => {
   it('follows a fresh bundles listing without a page reload', async () => {
     await i18n.changeLanguage('en');
     const bridge = makeBridge();
-    const onRefreshBundles = vi.fn().mockResolvedValue(undefined);
-    const view = (bundles: BundleView[]) => (
-      <ToastProvider>
-        <BundlesTab
-          bridge={bridge}
-          bundles={bundles}
-          uiModules={[]}
-          onRefreshBundles={onRefreshBundles}
-        />
-      </ToastProvider>
-    );
-    const { rerender } = render(view([makeBundle()]));
+    const { rerenderItems } = renderSwitches([makeBundle()], bridge);
     expect(screen.getByRole('switch', { name: 'Toggle mod-b' })).toHaveAttribute(
       'aria-checked',
       'false',
     );
 
-    rerender(
-      view([
-        makeBundle({
-          disabled_modules: [],
-          module_views: [
-            {
-              name: 'mod-a',
-              target: 'kernel',
-              enabled: true,
-              has_wasm: true,
-              has_ui: false,
-              has_tui: false,
-            },
-            {
-              name: 'mod-b',
-              target: 'client',
-              enabled: true,
-              has_wasm: false,
-              has_ui: true,
-              has_tui: true,
-            },
-          ],
-        }),
-      ]),
-    );
+    rerenderItems([
+      makeBundle({
+        disabled_modules: [],
+        module_views: [
+          {
+            name: 'mod-a',
+            target: 'kernel',
+            enabled: true,
+            has_wasm: true,
+            has_ui: false,
+            has_tui: false,
+          },
+          {
+            name: 'mod-b',
+            target: 'client',
+            enabled: true,
+            has_wasm: false,
+            has_ui: true,
+            has_tui: true,
+          },
+        ],
+      }),
+    ]);
     expect(screen.getByRole('switch', { name: 'Toggle mod-b' })).toHaveAttribute(
       'aria-checked',
       'true',
@@ -155,7 +149,7 @@ describe('BundlesTab module-level switches', () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const bridge = makeBridge();
-    renderTab([makeBundle({ essential: true })], bridge);
+    renderSwitches([makeBundle({ essential: true })], bridge);
 
     const modA = screen.getByRole('switch', { name: 'Toggle mod-a' });
     expect(modA).not.toHaveAttribute('aria-disabled', 'true');
@@ -167,7 +161,7 @@ describe('BundlesTab module-level switches', () => {
 
   it('greys every module switch while the bundle awaits approval or is off', async () => {
     await i18n.changeLanguage('en');
-    const pending = renderTab([
+    const pending = renderSwitches([
       makeBundle({ name: 'pending-demo', enabled: false, pending: ['host_fs'] }),
     ]);
     const pendingSwitch = screen.getByRole('switch', { name: 'Toggle mod-a' });
@@ -175,7 +169,7 @@ describe('BundlesTab module-level switches', () => {
     expect(pendingSwitch.getAttribute('title')).toBeTruthy();
     pending.unmount();
 
-    renderTab([makeBundle({ name: 'off-demo', enabled: false, pending: [] })]);
+    renderSwitches([makeBundle({ name: 'off-demo', enabled: false, pending: [] })]);
     expect(screen.getByRole('switch', { name: 'Toggle mod-b' })).toHaveAttribute(
       'aria-disabled',
       'true',
@@ -186,7 +180,7 @@ describe('BundlesTab module-level switches', () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const bridge = makeBridge();
-    renderTab([makeBundle({ module_views: undefined })], bridge);
+    renderSwitches([makeBundle({ module_views: undefined })], bridge);
 
     const modB = screen.getByRole('switch', { name: 'Toggle mod-b' });
     expect(modB).toHaveAttribute('aria-checked', 'false');

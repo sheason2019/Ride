@@ -97,12 +97,12 @@ ride bundle [--url <URL>] [--home <HOME>] dev <SOURCE> [--approve <PERM>...] [--
 
 ## 4. UI & `settings_tab` Layout Contract
 
-Guest L2 modules running under `SettingsScreen` (`placement: "settings_tab"`) mount in `L2SandboxHost` with `scope="settings"`, full viewport width, and remaining height beneath the Settings header (`flex-1 min-h-0`, no `rounded-2xl` bottom clipping, no outer double scrollbars). Follow these rules so third-party settings tabs align cleanly with the shell:
+Guest L2 modules declaring `placement: "settings_tab"` mount directly inside `L2SandboxHost` with `scope="main"` as full-screen L2 pages (listed in the navigation drawer's secondary section and CommandPalette), with full `sdk.layout.topBar` primary FAB support and floating top-bar clearance just like `sidebar` routes. Follow these rules so settings tabs align cleanly with the shell:
 
-- **Own your internal scroll container**: give your iframe root full height (`h-full min-h-0 flex flex-col overflow-hidden`) and put scrolling on the inner content wrapper (`min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pt-2 pb-8`).
-- **Match the shell content column width**: wrap inner settings content in `mx-auto flex w-full max-w-[760px] flex-col gap-4` so cards align with the Settings header (`max-w-[760px]`) and leave room for card shadows without edge clipping.
-- **Respect injected insets**: leave bottom clearance using `--inset-bottom` and `--keyboard-height` (in monorepo UI, `<SafeArea bottomInset="keyboard">`), and keep using host-injected glass/theme tokens rather than hardcoded opaque backgrounds.
-- **Respect L2 sandbox CSP**: `sandbox="allow-scripts"` with `connect-src 'none'` forbids direct `fetch()` and inline `<script>`; route external HTTP/RPC through `sdk.ext.http` / `sdk.rpc.call` / `sdk.stream.subscribe` (declared in `ui.capabilities`).
+- **Own your internal scroll container**: give your iframe root full height (`h-full min-h-0 flex flex-col overflow-hidden`) and put scrolling on the inner content wrapper (`min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pt-4 pb-8`).
+- **Clear the floating top bar & insets**: apply `var(--ride-chrome-top)` + `var(--inset-top)` at the top and `--inset-bottom` / `--keyboard-height` at the bottom (in monorepo UI, `<SafeArea bottomInset="keyboard" minimum={{ top: 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px))' }}>`).
+- **Match the shell content column width**: wrap inner settings content in `mx-auto flex w-full max-w-[760px] flex-col gap-4` so cards align cleanly across pages and leave room for card shadows without edge clipping.
+- **Keep host theme & sandbox CSP**: rely on host-injected glass/theme CSS tokens instead of hardcoded opaque backgrounds; `sandbox="allow-scripts"` with `connect-src 'none'` forbids direct `fetch()` and inline `<script>`, so route external HTTP/RPC through `sdk.ext.http` / `sdk.rpc.call` / `sdk.stream.subscribe` (declared in `ui.capabilities`).
 
 ## 5. Verify, Isolate & Roll Back
 

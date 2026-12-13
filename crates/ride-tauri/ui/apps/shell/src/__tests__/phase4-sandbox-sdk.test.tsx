@@ -667,14 +667,18 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
         alphaPort.postMessage({ id, kind, payload });
       });
 
-    // Navigate from mod-alpha to Settings -> exact same HTMLIFrameElement node preserved!
+    // Navigate from mod-alpha to /settings/bundles -> opens Tier-1 Daemon Detail
+    // while keeping mod-alpha's iframe warm if returning or routing to Daemon page.
     await act(async () => {
-      await callAlpha('navigation:navigateApp', { targetRoute: '/settings' });
+      await callAlpha('navigation:navigateApp', { targetRoute: '/settings/bundles' });
     });
     await waitFor(() => {
-      expect(screen.getByTestId('settings-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('l2-sandbox-iframe-mod-alpha')).toBe(alphaFrame);
+    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('l2-sandbox-iframe-mod-alpha')).toBe(alphaFrame);
+    });
 
     // navigateModule delivers routeParams to target module
     await act(async () => {

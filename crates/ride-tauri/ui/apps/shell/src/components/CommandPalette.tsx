@@ -12,7 +12,6 @@ import {
 } from '@ride/ui';
 import type { SyncedUiModule } from '@ride/sdk';
 import type { ThemePreference } from '@ride/tokens';
-import type { SettingsTabId } from '../modules/settings/SettingsScreen';
 import { useBackHandler } from '../state/backStack';
 import {
   collectSortedModuleRoutes,
@@ -33,7 +32,6 @@ export interface CommandPaletteProps {
   onOpenChange: (open: boolean) => void;
   uiModules: SyncedUiModule[];
   onSelectNav: (nav: NavDestination) => void;
-  onSelectSettingsTab?: (tab: SettingsTabId) => void;
   onChangeTheme: (theme: ThemePreference) => void;
   onOpenDaemonPage: () => void;
 }
@@ -43,7 +41,6 @@ export function CommandPalette({
   onOpenChange,
   uiModules,
   onSelectNav,
-  onSelectSettingsTab,
   onChangeTheme,
   onOpenDaemonPage,
 }: CommandPaletteProps) {
@@ -65,27 +62,15 @@ export function CommandPalette({
       uiModules,
       'settings_tab',
     ).map((r) => ({
-      id: r.settingsTabKey,
+      id: r.key,
       label: resolveLocalizedTitle(r.title, r.titleI18n, i18n.language),
       hint: `${t('navSettings')} · ${r.bundle}`,
       icon: <Settings className="size-4" />,
-      run: () => {
-        if (onSelectSettingsTab) {
-          onSelectSettingsTab(r.settingsTabKey);
-        } else {
-          onSelectNav('settings');
-        }
-      },
+      run: () => onSelectNav(r.key),
     }));
 
     const nav: CommandPaletteItem[] = [
       ...sidebarDynamicItems,
-      {
-        id: 'nav:settings',
-        label: t('navSettings'),
-        icon: <Settings className="size-4" />,
-        run: () => onSelectNav('settings'),
-      },
       ...settingsDynamicItems,
       {
         id: 'action:daemon',
@@ -120,7 +105,6 @@ export function CommandPalette({
   }, [
     uiModules,
     onSelectNav,
-    onSelectSettingsTab,
     onChangeTheme,
     onOpenDaemonPage,
     t,

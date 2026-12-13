@@ -84,7 +84,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
     expect(result.current.connectionReady).toBe(true);
     expect(result.current.daemonPageOpen).toBe(true);
     expect(result.current.hasEnteredWorkspace).toBe(false);
-    expect(result.current.activeNav).toBe('settings');
+    expect(result.current.activeNav).toBeNull();
     expect(result.current.hasAvailableRoutes).toBe(false);
     expect(result.current.canEnterWorkspace).toBe(false);
 
@@ -113,7 +113,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
 
     expect(result.current.daemonPageOpen).toBe(true);
     expect(result.current.hasEnteredWorkspace).toBe(false);
-    expect(result.current.activeNav).toBe('settings');
+    expect(result.current.activeNav).toBeNull();
 
     act(() => {
       emit?.({
@@ -134,7 +134,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
     expect(result.current.hasEnteredWorkspace).toBe(true);
   });
 
-  it('does not count settings-only routes as enterable and returns to the daemon detail start when all sidebar routes disappear inside Tier-2', async () => {
+  it('counts settings_tab routes as enterable and returns to the daemon detail start when all routes disappear inside Tier-2', async () => {
     let emit: ((frame: HostEventFrame) => void) | null = null;
     const settingsOnlyModule: SyncedUiModule = {
       bundle: 'settings-bundle',
@@ -172,17 +172,12 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
       emit?.({ type: 'ui_modules', data: [settingsOnlyModule] });
     });
 
-    expect(result.current.hasAvailableRoutes).toBe(false);
-    expect(result.current.canEnterWorkspace).toBe(false);
+    expect(result.current.hasAvailableRoutes).toBe(true);
+    expect(result.current.canEnterWorkspace).toBe(true);
+    expect(result.current.activeNav).toBe('mod:settings-bundle/settings-mod:/prefs');
 
     act(() => {
-      result.current.enterWorkspace();
-    });
-    expect(result.current.daemonPageOpen).toBe(true);
-    expect(result.current.hasEnteredWorkspace).toBe(false);
-
-    act(() => {
-      emit?.({ type: 'ui_modules', data: [sampleModule] });
+      emit?.({ type: 'ui_modules', data: [sampleModule, settingsOnlyModule] });
     });
     expect(result.current.hasAvailableRoutes).toBe(true);
 
@@ -198,28 +193,28 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
     await waitFor(() => {
       expect(result.current.daemonPageOpen).toBe(true);
     });
-    expect(result.current.activeNav).toBe('settings');
+    expect(result.current.activeNav).toBeNull();
     expect(result.current.hasAvailableRoutes).toBe(false);
 
     // Routes returning must not auto-re-enter Tier-2 (no re-entry loop),
     // and the remembered module route was cleared on the way out.
     act(() => {
-      emit?.({ type: 'ui_modules', data: [sampleModule] });
+      emit?.({ type: 'ui_modules', data: [sampleModule, settingsOnlyModule] });
     });
     expect(result.current.daemonPageOpen).toBe(true);
     expect(result.current.activeNav).toBe('mod:demo-bundle/demo-mod:/home');
 
-    // Leaving Tier-2 from the settings nav itself also returns to Tier-1
-    // once no sidebar route remains.
+    // Selecting a settings_tab route keeps it active across refreshes while present,
+    // then returns to Tier-1 if all routes vanish.
     act(() => {
       result.current.enterWorkspace();
     });
     expect(result.current.daemonPageOpen).toBe(false);
     act(() => {
-      result.current.setActiveNav('settings');
+      result.current.setActiveNav('mod:settings-bundle/settings-mod:/prefs');
     });
     act(() => {
-      emit?.({ type: 'ui_modules', data: [settingsOnlyModule] });
+      emit?.({ type: 'ui_modules', data: [] });
     });
     await waitFor(() => {
       expect(result.current.daemonPageOpen).toBe(true);

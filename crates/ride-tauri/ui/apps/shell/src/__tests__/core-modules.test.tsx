@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
@@ -10,14 +10,10 @@ i18n.addResourceBundle('en', 'translation', stdEn, true, true);
 i18n.addResourceBundle('zh', 'translation', stdZh, true, true);
 import { ToastProvider } from '@ride/ui';
 import type {
-  BundleView,
   ModuleStreamEvent,
   RideModuleContext,
   RideModuleSdk,
-  SyncedUiModule,
 } from '@ride/sdk';
-import type { HostBridge } from '../state/hostBridge';
-import { SettingsScreen } from '../modules/settings/SettingsScreen';
 import { ChatRow } from '../../../../../../ride-std/ui/src/chat/ChatRow';
 import { ChatApp } from '../../../../../../ride-std/ui/src/chat/ChatApp';
 import { WorkspaceApp } from '../../../../../../ride-std/ui/src/workspace/WorkspaceApp';
@@ -31,43 +27,6 @@ import type {
   PromptView,
   SlashCommand,
 } from '../../../../../../ride-std/ui/src/shared/types';
-
-function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
-  return {
-    prefsLoad: vi.fn().mockResolvedValue({
-      theme: 'light',
-      locale: 'en',
-      daemons: [],
-      current: '',
-      token: '',
-    }),
-    prefsSave: vi.fn().mockResolvedValue(undefined),
-    bootStart: vi.fn().mockResolvedValue({
-      ready: true,
-      connection_ready: true,
-      ui_module_count: 1,
-      url: 'http://127.0.0.1:17433',
-      bundle_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
-    }),
-    daemonSwitch: vi.fn().mockResolvedValue({
-      ready: true,
-      connection_ready: true,
-      ui_module_count: 1,
-      url: 'http://127.0.0.1:17433',
-      bundle_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
-    }),
-    daemonForget: vi.fn().mockResolvedValue([]),
-    bundleInstallUrl: vi.fn().mockResolvedValue({ name: 'x', version: '0.1.0', enabled: true, pending: [] }),
-    bundleInstallBytes: vi.fn().mockResolvedValue({ name: 'x', version: '0.1.0', enabled: true, pending: [] }),
-    bundleSetEnabled: vi.fn().mockResolvedValue({ name: 'x', version: '0.1.0', enabled: true, pending: [] }),
-    bundlesList: vi.fn().mockResolvedValue([]),
-    uiModulesList: vi.fn().mockResolvedValue([]),
-    syncBundles: vi.fn().mockResolvedValue({ phase: 'ready', module_count: 1, ui_module_count: 1 }),
-    subscribeHostEvents: vi.fn().mockResolvedValue(undefined),
-    pickBundleArchive: vi.fn().mockResolvedValue(null),
-    ...overrides,
-  };
-}
 
 const dummyContext: RideModuleContext = {
   daemonUrl: 'http://127.0.0.1:17433',
@@ -483,7 +442,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     });
   });
 
-  it('validates L2 ModelsApp config over sdk.ext.http and renders dynamic settings_tab & BundlesTab in purified SettingsScreen', async () => {
+  it('validates L2 ModelsApp config over sdk.ext.http', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
 
@@ -542,158 +501,6 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       expect(modelsHttp).toHaveBeenCalledWith(
         expect.objectContaining({ module: 'self', method: 'PUT', path: '/config' }),
       );
-    });
-
-    cleanup();
-
-    const bundles: BundleView[] = [
-      {
-        name: 'ride-std',
-        version: '0.1.0',
-        enabled: true,
-        declared: [],
-        approved: [],
-        pending: [],
-        modules: ['ride-std-persona', 'ride-std-dispatch'],
-        essential: false,
-        order: 1,
-        source: 'builtin',
-        installed_at: '2026-12-07T00:00:00Z',
-        last_error: null,
-      },
-    ];
-
-    const uiModules: SyncedUiModule[] = [
-      {
-        bundle: 'ride-std',
-        module: 'ride-std-workspace',
-        version: '0.1.0',
-        ui: {
-          trust: 'trusted',
-          mode: 'iframe',
-          assets: 'ui/models',
-          entry: 'ui/models/index.html',
-          capabilities: ['context.read', 'ext_http:self'],
-          routes: [{ path: '/models', title: 'Models', placement: 'settings_tab', order: 10 }],
-        },
-        ui_sha256: 'sha-models',
-        cache_dir: null,
-      },
-    ];
-
-    render(
-      <ToastProvider>
-        <SettingsScreen
-          bridge={makeBridge()}
-          theme="light"
-          onChangeTheme={vi.fn().mockResolvedValue(undefined)}
-          locale="en"
-          onChangeLocale={vi.fn().mockResolvedValue(undefined)}
-          bundles={bundles}
-          uiModules={uiModules}
-          onRefreshBundles={vi.fn().mockResolvedValue(undefined)}
-          daemonUrl="http://127.0.0.1:17433"
-          remoteUrl=""
-          onOpenDaemonPage={vi.fn()}
-          themeSnapshot={{ mode: 'light', tokens: {} }}
-          isCompact={false}
-          createSdkForModule={() => makeSdk()}
-          moduleContext={dummyContext}
-        />
-      </ToastProvider>,
-    );
-
-    expect(screen.getByTestId('settings-header')).not.toHaveAttribute('data-tauri-drag-region');
-    await user.click(screen.getByRole('radio', { name: 'Models' }));
-    await waitFor(() => {
-      expect(screen.getByTestId('l2-sandbox-iframe-ride-std-workspace')).toBeInTheDocument();
-    });
-
-    await user.click(screen.getByRole('radio', { name: 'Bundles' }));
-    await waitFor(() => {
-      const card = screen.getByTestId('bundle-card-ride-std');
-      expect(card).toBeInTheDocument();
-      const modulesSection = screen.getByTestId('bundle-modules-ride-std');
-      expect(modulesSection).toBeInTheDocument();
-      const modList = within(modulesSection).getByTestId('bundle-modules-list');
-      expect(modList.tagName).toBe('UL');
-      expect(within(modList).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
-        'ride-std-persona',
-        'ride-std-dispatch',
-      ]);
-    });
-  });
-
-  it('SettingsScreen top padding clears both the FAB row and the raw top inset', async () => {
-    await i18n.changeLanguage('en');
-    render(
-      <ToastProvider>
-        <SettingsScreen
-          bridge={makeBridge()}
-          theme="light"
-          onChangeTheme={vi.fn().mockResolvedValue(undefined)}
-          locale="en"
-          onChangeLocale={vi.fn().mockResolvedValue(undefined)}
-          bundles={[]}
-          uiModules={[]}
-          onRefreshBundles={vi.fn().mockResolvedValue(undefined)}
-          daemonUrl="http://127.0.0.1:17433"
-          remoteUrl=""
-          onOpenDaemonPage={vi.fn()}
-          themeSnapshot={{ mode: 'light', tokens: {} }}
-          isCompact={false}
-          createSdkForModule={() => makeSdk()}
-          moduleContext={dummyContext}
-        />
-      </ToastProvider>,
-    );
-    const settingsStyle = screen.getByTestId('settings-screen').style;
-    expect(settingsStyle.paddingTop).toContain('--ride-chrome-top');
-    expect(settingsStyle.paddingTop).toContain('--inset-top');
-    // Bottom + landscape sides: the full-bleed scaffold consumes no
-    // insets, so the scroller itself must clear nav bar, keyboard and
-    // notch edges or bottom cards hide behind them.
-    expect(settingsStyle.paddingBottom).toContain('--inset-bottom');
-    expect(settingsStyle.paddingBottom).toContain('--keyboard-height');
-    expect(settingsStyle.paddingLeft).toContain('--inset-left');
-    expect(settingsStyle.paddingRight).toContain('--inset-right');
-  });
-
-  it('SettingsScreen tab switch resets the scroller to the top before the new tab paints', async () => {
-    await i18n.changeLanguage('en');
-    render(
-      <ToastProvider>
-        <SettingsScreen
-          bridge={makeBridge()}
-          theme="light"
-          onChangeTheme={vi.fn().mockResolvedValue(undefined)}
-          locale="en"
-          onChangeLocale={vi.fn().mockResolvedValue(undefined)}
-          bundles={[]}
-          uiModules={[]}
-          onRefreshBundles={vi.fn().mockResolvedValue(undefined)}
-          daemonUrl="http://127.0.0.1:17433"
-          remoteUrl=""
-          onOpenDaemonPage={vi.fn()}
-          themeSnapshot={{ mode: 'light', tokens: {} }}
-          isCompact={false}
-          createSdkForModule={() => makeSdk()}
-          moduleContext={dummyContext}
-        />
-      </ToastProvider>,
-    );
-    const scroller = screen.getByTestId('settings-screen');
-    scroller.scrollTop = 240;
-    expect(scroller.scrollTop).toBe(240);
-
-    fireEvent.click(screen.getByRole('radio', { name: 'Bundles' }));
-
-    // The entering tab defines the scroller height from the first frame
-    // (PageTransition popLayout); the layout effect must zero scrollTop
-    // in the same commit so leftover depth never clamps mid-animation.
-    expect(scroller.scrollTop).toBe(0);
-    await waitFor(() => {
-      expect(screen.queryByTestId('settings-general-tab')).not.toBeInTheDocument();
     });
   });
 

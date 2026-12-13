@@ -19,6 +19,8 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { SyncedUiModule, TopBarDeclaration } from '@ride/sdk';
+import type { ThemePreference } from '@ride/tokens';
+import type { LocalePreference } from '../i18n';
 import {
   collectSortedModuleRoutes,
   findActiveModuleRoute,
@@ -81,7 +83,7 @@ export function renderModuleIcon(iconName?: string | null, size = 18): ReactNode
 
 export interface ResponsiveScaffoldProps {
   breakpoint: Breakpoint;
-  activeNav: NavDestination;
+  activeNav: NavDestination | null;
   onSelectNav: (nav: NavDestination) => void;
   daemonLabel: string;
   daemonReady?: boolean;
@@ -89,9 +91,13 @@ export interface ResponsiveScaffoldProps {
   onOpenDaemonPage: () => void;
   uiModules?: SyncedUiModule[];
   /** Installed bundles waiting for the user's approval, shown as a badge
-   *  on the settings nav item and a dot on the closed FAB. */
+   *  on the daemon row and a dot on the closed FAB. */
   pendingBundleCount?: number;
   onOpenCommandPalette?: () => void;
+  theme?: ThemePreference;
+  locale?: LocalePreference;
+  onChangeTheme?: (theme: ThemePreference) => void;
+  onChangeLocale?: (locale: LocalePreference) => void;
   /** Active module's declarative top-bar contribution (center title +
    *  right primary action). Null/absent renders the default title capsule. */
   topBar?: TopBarDeclaration | null;
@@ -117,12 +123,16 @@ export function ResponsiveScaffold({
   uiModules = [],
   pendingBundleCount = 0,
   onOpenCommandPalette,
+  theme,
+  locale,
+  onChangeTheme,
+  onChangeLocale,
   topBar,
   onTopAction,
   onChromeTopChange,
   children,
 }: ResponsiveScaffoldProps) {
-  const { t, i18n } = useTranslation();
+  const { i18n } = useTranslation();
   const { isMacOverlay, isCustomChrome, windowState } = useDesktopWindowChrome();
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -140,35 +150,40 @@ export function ResponsiveScaffold({
     () => collectSortedModuleRoutes(uiModules, 'sidebar'),
     [uiModules],
   );
+  const settingsRoutes = useMemo(
+    () => collectSortedModuleRoutes(uiModules, 'settings_tab'),
+    [uiModules],
+  );
 
   const navItems: MorphNavItem[] = useMemo(
-    () => [
-      ...sidebarRoutes.map((r) => ({
+    () =>
+      sidebarRoutes.map((r) => ({
         id: r.key as NavDestination,
         label: resolveLocalizedTitle(r.title, r.titleI18n, i18n.language),
         icon: renderModuleIcon(r.icon, 18),
       })),
-      {
-        id: 'settings' as NavDestination,
-        label: t('navSettings'),
-        icon: <Settings size={18} strokeWidth={1.75} />,
-        badge: pendingBundleCount > 0 ? pendingBundleCount : undefined,
-      },
-    ],
-    [sidebarRoutes, i18n.language, t, pendingBundleCount],
+    [sidebarRoutes, i18n.language],
+  );
+
+  const secondaryNavItems: MorphNavItem[] = useMemo(
+    () =>
+      settingsRoutes.map((r) => ({
+        id: r.key as NavDestination,
+        label: resolveLocalizedTitle(r.title, r.titleI18n, i18n.language),
+        icon: renderModuleIcon(r.icon, 18),
+      })),
+    [settingsRoutes, i18n.language],
   );
 
   const activeRoute = useMemo(
-    () => findActiveModuleRoute(activeNav, sidebarRoutes),
-    [activeNav, sidebarRoutes],
+    () =>
+      activeNav ? findActiveModuleRoute(activeNav, [...sidebarRoutes, ...settingsRoutes]) : null,
+    [activeNav, sidebarRoutes, settingsRoutes],
   );
 
-  const defaultTitle =
-    activeNav === 'settings'
-      ? t('settingsTitle')
-      : activeRoute
-        ? resolveLocalizedTitle(activeRoute.title, activeRoute.titleI18n, i18n.language)
-        : 'Ride';
+  const defaultTitle = activeRoute
+    ? resolveLocalizedTitle(activeRoute.title, activeRoute.titleI18n, i18n.language)
+    : 'Ride';
   const centerTitle = topBar?.title?.trim() ? topBar.title : defaultTitle;
   const titleActionId = topBar?.titleActionId?.trim() ? topBar.titleActionId : undefined;
 
@@ -221,13 +236,19 @@ export function ResponsiveScaffold({
               open={drawerOpen}
               onOpenChange={setDrawerOpen}
               navItems={navItems}
+              secondaryNavItems={secondaryNavItems}
               activeNav={activeNav}
               onSelectNav={onSelectNav}
               daemonLabel={daemonLabel}
               daemonReady={daemonReady}
               connectionReady={connectionReady}
+              pendingBundleCount={pendingBundleCount}
               onOpenDaemonPage={onOpenDaemonPage}
               onOpenCommandPalette={onOpenCommandPalette}
+              theme={theme}
+              locale={locale}
+              onChangeTheme={onChangeTheme}
+              onChangeLocale={onChangeLocale}
             />
           }
         />

@@ -34,6 +34,7 @@ export interface HostShellState {
   hasAvailableRoutes: boolean;
   canEnterWorkspace: boolean;
   daemonPageOpen: boolean;
+  daemonStartAtDetail: boolean;
   hasEnteredWorkspace: boolean;
   url: string;
   remoteUrl: string;
@@ -52,8 +53,8 @@ export interface HostShellState {
   error: HostFailure | null;
   theme: ThemePreference;
   locale: LocalePreference;
-  activeNav: NavDestination;
-  defaultNav: NavDestination;
+  activeNav: NavDestination | null;
+  defaultNav: NavDestination | null;
 }
 
 function readInitialThemePreference(): ThemePreference {
@@ -85,6 +86,7 @@ export function useHostShell(customBridge?: HostBridge) {
   const [ready, setReady] = useState(false);
   const [connectionReady, setConnectionReady] = useState(false);
   const [daemonPageOpen, setDaemonPageOpen] = useState(true);
+  const [daemonStartAtDetail, setDaemonStartAtDetail] = useState(false);
   const [hasEnteredWorkspace, setHasEnteredWorkspace] = useState(false);
   const [url, setUrl] = useState('');
   const [remoteUrl, setRemoteUrl] = useState('');
@@ -102,7 +104,7 @@ export function useHostShell(customBridge?: HostBridge) {
   const [error, setError] = useState<HostFailure | null>(null);
   const [theme, setThemeState] = useState<ThemePreference>(() => readInitialThemePreference());
   const [locale, setLocaleState] = useState<LocalePreference>('system');
-  const [activeNav, setActiveNavState] = useState<NavDestination>('settings');
+  const [activeNav, setActiveNavState] = useState<NavDestination | null>(null);
 
   const rememberedRouteRef = useRef<NavDestination | null>(null);
   const prevConnectionReadyRef = useRef(false);
@@ -117,58 +119,63 @@ export function useHostShell(customBridge?: HostBridge) {
     () => collectSortedModuleRoutes(uiModules, 'settings_tab'),
     [uiModules],
   );
+  const allNavRoutes = useMemo(
+    () => [...sidebarRoutes, ...settingsRoutes],
+    [sidebarRoutes, settingsRoutes],
+  );
   const defaultNav = useMemo(
     () =>
       electDefaultRoute({
         sidebarRoutes,
+        settingsRoutes,
         rememberedRoute: rememberedRouteRef.current,
       }),
-    [sidebarRoutes],
+    [sidebarRoutes, settingsRoutes],
   );
-  const hasAvailableRoutes = sidebarRoutes.length > 0;
+  const hasAvailableRoutes = allNavRoutes.length > 0;
   const canEnterWorkspace = connectionReady && hasAvailableRoutes;
 
   const setActiveNav = useCallback((next: NavDestination) => {
-    if (next !== 'settings') {
-      rememberedRouteRef.current = next;
-    }
+    rememberedRouteRef.current = next;
     setActiveNavState(next);
   }, []);
 
   useEffect(() => {
-    if (!daemonPageOpen && sidebarRoutes.length === 0) {
+    if (!daemonPageOpen && allNavRoutes.length === 0) {
       rememberedRouteRef.current = null;
       setDaemonPageOpen(true);
-      setActiveNavState(electDefaultRoute({ sidebarRoutes, rememberedRoute: null }));
+      setActiveNavState(null);
       return;
     }
     setActiveNavState((current) => {
-      if (current === 'settings' && !daemonPageOpen) return current;
-      if (current.startsWith('mod:')) {
-        const stillEnabled = findActiveModuleRoute(current, sidebarRoutes);
+      if (current && current.startsWith('mod:')) {
+        const stillEnabled = findActiveModuleRoute(current, allNavRoutes);
         if (stillEnabled) return stillEnabled.key;
         return electDefaultRoute({
           sidebarRoutes,
+          settingsRoutes,
           rememberedRoute: null,
         });
       }
       return electDefaultRoute({
         sidebarRoutes,
+        settingsRoutes,
         rememberedRoute: rememberedRouteRef.current,
       });
     });
-    // sidebarRoutes only: daemonPageOpen is read, not reacted to, so manual
-    // Tier-1/Tier-2 switches never re-run the election (which would reset a
-    // user-chosen settings nav back to the remembered module route).
+    // Route lists only: daemonPageOpen is read, not reacted to, so manual
+    // Tier-1/Tier-2 switches never re-run the election.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sidebarRoutes]);
+  }, [allNavRoutes, sidebarRoutes, settingsRoutes]);
 
-  const openDaemonPage = useCallback(() => {
+  const openDaemonPage = useCallback((detail = false) => {
+    setDaemonStartAtDetail(detail);
     setDaemonPageOpen(true);
   }, []);
 
   const enterWorkspace = useCallback(() => {
     if (!connectionReady || !hasAvailableRoutes) return;
+    setDaemonStartAtDetail(false);
     setDaemonPageOpen(false);
     setHasEnteredWorkspace(true);
   }, [connectionReady, hasAvailableRoutes]);
@@ -384,6 +391,7 @@ export function useHostShell(customBridge?: HostBridge) {
         setBundlesLoaded(false);
         setUiModules([]);
         setHasEnteredWorkspace(false);
+        setDaemonStartAtDetail(false);
         rememberedRouteRef.current = null;
         setDaemonPageOpen(true);
         await bridge.subscribeHostEvents(handleEvent);
@@ -412,6 +420,7 @@ export function useHostShell(customBridge?: HostBridge) {
     hasAvailableRoutes,
     canEnterWorkspace,
     daemonPageOpen,
+    daemonStartAtDetail,
     hasEnteredWorkspace,
     url,
     remoteUrl,

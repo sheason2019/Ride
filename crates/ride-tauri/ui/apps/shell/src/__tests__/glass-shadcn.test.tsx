@@ -36,9 +36,10 @@ import { getThemeTokenSnapshot } from '@ride/tokens';
 import { applyThemeTokenSnapshot } from '@ride/sdk';
 import { DaemonAppSettingsButton } from '../components/DaemonAppSettingsButton';
 import { syncNativeWindowTheme, useTheme } from '../state/useTheme';
-import { BundlesTab } from '../modules/settings/BundlesTab';
+import { BundleModuleSwitchList } from '../components/BundleManagement';
+import { useBundleManager } from '../modules/settings/useBundleManager';
 import type { HostBridge } from '../state/hostBridge';
-import type { RideModuleSdk } from '@ride/sdk';
+import type { BundleView, RideModuleSdk } from '@ride/sdk';
 import { ModelsApp } from '../../../../../../ride-std/ui/src/models/ModelsApp';
 
 function GlassComponentsHarness() {
@@ -436,9 +437,8 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(fakeRoot.dataset.nativeVibrancy).toBe('true');
   });
 
-  it('replaces native select in ModelsApp and native checkbox in BundlesTab with shadcn Select & Switch', async () => {
+  it('replaces native select in ModelsApp and native checkbox in BundleModuleSwitchList with shadcn Select & Switch', async () => {
     await i18n.changeLanguage('en');
-    const user = userEvent.setup();
     const bridge = {
       prefsLoad: vi.fn(),
       prefsSave: vi.fn(),
@@ -493,30 +493,34 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       ui: { toast: vi.fn() },
     } as unknown as RideModuleSdk;
 
+    const demoBundle: BundleView = {
+      name: 'demo-bundle',
+      version: '0.1.0',
+      enabled: true,
+      declared: [],
+      approved: [],
+      pending: [],
+      modules: ['demo'],
+      essential: false,
+      order: 1,
+      source: 'builtin',
+      installed_at: '2026-12-08T00:00:00Z',
+      last_error: null,
+    };
+
+    function SwitchListWrapper() {
+      const mgr = useBundleManager({
+        bridge,
+        uiModules: [],
+        onRefreshBundles: vi.fn().mockResolvedValue(undefined),
+      });
+      return <BundleModuleSwitchList bundle={demoBundle} manager={mgr} />;
+    }
+
     const { container } = render(
       <ToastProvider>
         <ModelsApp sdk={moduleSdk} />
-        <BundlesTab
-          bridge={bridge}
-          bundles={[
-            {
-              name: 'demo-bundle',
-              version: '0.1.0',
-              enabled: true,
-              declared: [],
-              approved: [],
-              pending: [],
-              modules: ['demo'],
-              essential: false,
-              order: 1,
-              source: 'builtin',
-              installed_at: '2026-12-08T00:00:00Z',
-              last_error: null,
-            },
-          ]}
-          uiModules={[]}
-          onRefreshBundles={vi.fn().mockResolvedValue(undefined)}
-        />
+        <SwitchListWrapper />
       </ToastProvider>,
     );
 
@@ -526,7 +530,6 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(container.querySelector('select')).toBeNull();
     expect(screen.getByRole('combobox', { name: 'Protocol' })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Remove' }));
     await waitFor(() => {
       const switches = screen.getAllByRole('switch');
       expect(switches[switches.length - 1]).toHaveAttribute('data-slot', 'switch');

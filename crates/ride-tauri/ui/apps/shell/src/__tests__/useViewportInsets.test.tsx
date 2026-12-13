@@ -291,7 +291,7 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
         <ToastProvider>
           <ResponsiveScaffold
             breakpoint="compact"
-            activeNav="settings"
+            activeNav="mod:b/mod-0:/0"
             onSelectNav={vi.fn()}
             daemonLabel="Local"
             onOpenDaemonPage={vi.fn()}
@@ -388,7 +388,7 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
         <ToastProvider>
           <ResponsiveScaffold
             breakpoint="expanded"
-            activeNav="settings"
+            activeNav="mod:b/mod-0:/0"
             onSelectNav={vi.fn()}
             daemonLabel="Local"
             onOpenDaemonPage={vi.fn()}

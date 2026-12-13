@@ -1,6 +1,5 @@
-import { Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Button, Card, Switch, TextField, cn } from '@ride/ui';
+import { Badge, Switch, cn } from '@ride/ui';
 import type { BundleView } from '@ride/sdk';
 import {
   describeBundlePermission,
@@ -38,37 +37,6 @@ export function getBundleStatus(
           ? t('bundleRunning')
           : t('bundleDisabled');
   return { dotClass, badgeVariant, label, hasError };
-}
-
-export function BundleInstallBar({ manager }: { manager: BundleManagerState }) {
-  const { t } = useTranslation();
-  const busy = manager.busyName === '__install__';
-  const empty = !manager.specInput.trim();
-
-  return (
-    <Card variant="cobalt" className="flex flex-wrap items-center gap-x-2 gap-y-3 p-4">
-      <TextField
-        placeholder={t('bundleInstallSpecHint')}
-        aria-label={t('bundleInstallSpecLabel')}
-        value={manager.specInput}
-        onChange={(e) => manager.setSpecInput(e.target.value)}
-        containerClassName="min-w-0 basis-[220px] flex-1"
-      />
-      <Button
-        variant="cobalt"
-        size="sm"
-        disabled={empty || busy}
-        data-testid="bundle-install-url-btn"
-        onClick={() => void manager.handleInstallUrl()}
-      >
-        <Plus size={15} />
-        <span>{t('bundleInstallAction')}</span>
-      </Button>
-      <Button variant="tonal" size="sm" disabled={busy} onClick={() => void manager.handlePickArchive()}>
-        {t('bundleChooseLocalArchive')}
-      </Button>
-    </Card>
-  );
 }
 
 export function BundleModuleSwitchList({

@@ -316,10 +316,10 @@ describe('Android back through the shell', () => {
     expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
   });
 
-  it('unwinds workspace settings to the default route, then to the daemon page, then false at the list root', async () => {
+  it('unwinds non-default workspace route to the default route, then to the daemon page, then false at the list root', async () => {
     const user = userEvent.setup();
     const bridge = makeBridge({
-      uiModulesList: resolved([makeSidebarMod('chat-mod', true)]),
+      uiModulesList: resolved([makeSidebarMod('chat-mod', true), makeSidebarMod('models-mod', false)]),
     });
     render(<App bridge={bridge} />);
 
@@ -337,10 +337,15 @@ describe('Android back through the shell', () => {
 
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     expect(screen.getByTestId('command-palette')).toBeInTheDocument();
-    await user.click(screen.getByTestId('command-item-nav:settings'));
+    await user.click(screen.getByTestId('command-item-mod:third-party/models-mod:/models-mod'));
     await waitFor(() => {
       expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument();
-      expect(screen.getByTestId('settings-screen')).toBeInTheDocument();
+      const modelsFrame = screen.getByTestId(
+        'l2-sandbox-iframe-models-mod',
+      ) as HTMLIFrameElement;
+      expect(
+        modelsFrame.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
+      ).toBe('true');
     });
 
     act(() => {

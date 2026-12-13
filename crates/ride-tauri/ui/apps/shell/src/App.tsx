@@ -32,7 +32,6 @@ import { ResponsiveScaffold } from './layout/ResponsiveScaffold';
 import { L2SandboxHost } from './microfrontends/L2SandboxHost';
 import { collectSortedSlotEntries, ModuleSlotHost } from './microfrontends/ModuleSlotHost';
 import { SandboxPoolContext, SandboxPoolManager } from './microfrontends/SandboxPoolManager';
-import { SettingsScreen, type SettingsTabId } from './modules/settings/SettingsScreen';
 import { DaemonScreen } from './screens/DaemonScreen';
 import type { HostBridge } from './state/hostBridge';
 import {
@@ -95,12 +94,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
   const [activeSlotDrawer, setActiveSlotDrawer] = useState<ActiveSlotDrawer | null>(null);
-  // `seq` increments on every request so re-asking for the tab already
-  // showing (bundles -> general -> bundles via a toast) still retriggers
-  // the settings screen; a bare tab id would compare equal and not fire.
-  const [requestedSettingsTab, setRequestedSettingsTab] = useState<
-    { tab: SettingsTabId; seq: number } | undefined
-  >(undefined);
   const [moduleRouteParams, setModuleRouteParams] = useState<
     Record<string, { path: string; params: Record<string, unknown> }>
   >({});
@@ -118,15 +111,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const activeTopBarIdentityRef = useRef('');
 
   const showDaemonScreen =
-    !shell.connectionReady || shell.daemonPageOpen || shell.sidebarRoutes.length === 0;
-
-  const openSettingsTab = useCallback(
-    (tab: SettingsTabId) => {
-      setRequestedSettingsTab((prev) => ({ tab, seq: (prev?.seq ?? 0) + 1 }));
-      shell.setActiveNav('settings');
-    },
-    [shell],
-  );
+    !shell.connectionReady || shell.daemonPageOpen || !shell.hasAvailableRoutes;
 
   const pendingBundleCount = useMemo(
     () => shell.bundles.filter((b) => !b.enabled && b.pending.length > 0).length,
@@ -162,14 +147,14 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         seen.set(bundle.name, sig);
         showToast(t('bundlePendingApprovalNotice', { name: bundle.name }), 'warning', {
           label: t('bundleReviewAction'),
-          onClick: () => openSettingsTab('bundles'),
+          onClick: () => shell.openDaemonPage(true),
         });
       }
     }
     for (const name of [...seen.keys()]) {
       if (!pending.some((b) => b.name === name)) seen.delete(name);
     }
-  }, [shell.bundles, shell.bundlesLoaded, shell.url, showToast, t, openSettingsTab]);
+  }, [shell, shell.bundles, shell.bundlesLoaded, shell.url, showToast, t]);
 
   const handleGlobalShortcut = useCallback(
     (e: Pick<SandboxShortcutEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey'>): boolean => {
@@ -181,7 +166,11 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         return true;
       }
       if (e.key === ',') {
-        shell.setActiveNav('settings');
+        if (shell.settingsRoutes.length > 0) {
+          shell.setActiveNav(shell.settingsRoutes[0].key);
+        } else {
+          shell.openDaemonPage(true);
+        }
         return true;
       }
       return false;
@@ -222,7 +211,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     if (showDaemonScreen) {
       return false;
     }
-    if (shell.activeNav !== shell.defaultNav) {
+    if (shell.defaultNav && shell.activeNav !== shell.defaultNav) {
       shell.setActiveNav(shell.defaultNav);
       return true;
     }
@@ -438,11 +427,11 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       );
       shell.enterWorkspace();
       if (resolved?.kind === 'nav') {
-        if (resolved.settingsTab) {
-          openSettingsTab(resolved.settingsTab as SettingsTabId);
-        } else {
-          shell.setActiveNav(resolved.nav);
-        }
+        shell.setActiveNav(resolved.nav);
+        return;
+      }
+      if (resolved?.kind === 'daemon') {
+        shell.openDaemonPage(Boolean(resolved.openDetail));
         return;
       }
       const modExists = shell.uiModules.some((m) => m.bundle === bundle && m.module === mod);
@@ -450,7 +439,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         shell.setActiveNav(makeModuleRouteKey(bundle, mod, cleanPath));
       }
     },
-    [shell, openSettingsTab],
+    [shell],
   );
 
   const createSdkForModule = useCallback(
@@ -521,20 +510,20 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
             shell.settingsRoutes,
             shell.defaultNav,
           );
-          if (!resolved || resolved.kind === 'daemon' || !shell.connectionReady) {
-            shell.openDaemonPage();
+          if (!resolved || !shell.connectionReady) {
+            shell.openDaemonPage(Boolean(resolved?.kind === 'daemon' && resolved.openDetail));
+            return;
+          }
+          if (resolved.kind === 'daemon') {
+            shell.openDaemonPage(Boolean(resolved.openDetail));
             return;
           }
           shell.enterWorkspace();
-          if (resolved.settingsTab) {
-            openSettingsTab(resolved.settingsTab as SettingsTabId);
-          } else {
-            shell.setActiveNav(resolved.nav);
-          }
+          shell.setActiveNav(resolved.nav);
         },
         navigateModule,
         goBack: async () => {
-          if (shell.connectionReady) {
+          if (shell.connectionReady && shell.defaultNav) {
             shell.enterWorkspace();
             shell.setActiveNav(shell.defaultNav);
           } else {
@@ -571,18 +560,20 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         platform: detectPlatform(),
         locale: i18n.language,
       }),
-    [shell, poolManager, slotAdapter, navigateModule, openSettingsTab, showToast, i18n.language],
+    [shell, poolManager, slotAdapter, navigateModule, showToast, i18n.language],
   );
 
   const daemonLabel = shell.remoteUrl || t('daemonLocal');
 
   const activeModuleView = useMemo(() => {
-    const sidebarMatch = findActiveModuleRoute(shell.activeNav, shell.sidebarRoutes);
-    if (sidebarMatch) {
-      const override = moduleRouteParams[`${sidebarMatch.bundle}/${sidebarMatch.module}`];
+    if (!shell.activeNav) return null;
+    const allNavRoutes = [...shell.sidebarRoutes, ...shell.settingsRoutes];
+    const match = findActiveModuleRoute(shell.activeNav, allNavRoutes);
+    if (match) {
+      const override = moduleRouteParams[`${match.bundle}/${match.module}`];
       return {
-        mod: sidebarMatch.mod,
-        subPath: override?.path ?? sidebarMatch.path,
+        mod: match.mod,
+        subPath: override?.path ?? match.path,
         routeParams: override?.params ?? {},
       };
     }
@@ -598,7 +589,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       subPath: override?.path ?? parsed.path ?? '/',
       routeParams: override?.params ?? {},
     };
-  }, [shell.activeNav, shell.sidebarRoutes, shell.uiModules, moduleRouteParams]);
+  }, [shell.activeNav, shell.sidebarRoutes, shell.settingsRoutes, shell.uiModules, moduleRouteParams]);
 
   const activeTopBarIdentity = activeModuleView
     ? `${activeModuleView.mod.bundle}/${activeModuleView.mod.module}/main`
@@ -702,9 +693,10 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 onRefreshBundles={shell.refreshBundles}
                 onEnterWorkspace={shell.enterWorkspace}
                 startAtDetail={
-                  shell.connectionReady &&
-                  shell.hasEnteredWorkspace &&
-                  shell.sidebarRoutes.length === 0
+                  shell.daemonStartAtDetail ||
+                  (shell.connectionReady &&
+                    shell.hasEnteredWorkspace &&
+                    !shell.hasAvailableRoutes)
                 }
               />
             </TierLayer>
@@ -724,34 +716,15 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 uiModules={shell.uiModules}
                 pendingBundleCount={pendingBundleCount}
                 onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+                theme={shell.theme}
+                locale={shell.locale}
+                onChangeTheme={(theme) => void shell.setTheme(theme)}
+                onChangeLocale={(locale) => void shell.setLocale(locale)}
               >
                 <div
                   data-testid="host-ready-screen"
                   className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
                 >
-                  <ViewLayer active={shell.activeNav === 'settings'} testId="tier-page-settings">
-                    <SettingsScreen
-                      bridge={shell.bridge}
-                      theme={shell.theme}
-                      onChangeTheme={shell.setTheme}
-                      locale={shell.locale}
-                      onChangeLocale={shell.setLocale}
-                      bundles={shell.bundles}
-                      bundleAliases={shell.bundleCatalog.aliases}
-                      uiModules={shell.uiModules}
-                      onRefreshBundles={shell.refreshBundles}
-                      daemonUrl={shell.url}
-                      remoteUrl={shell.remoteUrl}
-                      onOpenDaemonPage={shell.openDaemonPage}
-                      themeSnapshot={themeSnapshot}
-                      isCompact={breakpoint === 'compact'}
-                      chromeTopPx={chromeTopPx}
-                      createSdkForModule={createSdkForModule}
-                      moduleContext={moduleContext}
-                      requestedTab={requestedSettingsTab}
-                    />
-                  </ViewLayer>
-
                   <ViewLayer active={Boolean(activeModuleView)} testId="tier-page-module">
                     <L2SandboxHost
                       scope="main"
@@ -790,9 +763,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
               onOpenChange={setCommandPaletteOpen}
               uiModules={shell.uiModules}
               onSelectNav={shell.setActiveNav}
-              onSelectSettingsTab={openSettingsTab}
               onChangeTheme={(theme) => void shell.setTheme(theme)}
-              onOpenDaemonPage={shell.openDaemonPage}
+              onOpenDaemonPage={() => shell.openDaemonPage()}
             />
 
             <Sheet

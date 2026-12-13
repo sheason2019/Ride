@@ -1,14 +1,10 @@
 import type { ModuleUiPlacement, SyncedUiModule } from '@ride/sdk';
 
 export type ModuleRouteKey = `mod:${string}/${string}:${string}`;
-export type NavDestination =
-  | 'settings'
-  | ModuleRouteKey
-  | `mod:${string}`;
+export type NavDestination = ModuleRouteKey | `mod:${string}`;
 
 export interface ResolvedModuleRoute {
   key: ModuleRouteKey;
-  settingsTabKey: `ext:${string}/${string}:${string}`;
   appPath: string;
   bundle: string;
   module: string;
@@ -79,7 +75,6 @@ export function collectSortedModuleRoutes(
       const path = normalizeRoutePath(r.path);
       routes.push({
         key: makeModuleRouteKey(mod.bundle, mod.module, path),
-        settingsTabKey: `ext:${mod.bundle}/${mod.module}:${path}`,
         appPath: makeModuleAppPath(mod.bundle, mod.module, path),
         bundle: mod.bundle,
         module: mod.module,
@@ -142,16 +137,18 @@ export function findActiveModuleRoute(
 
 export function electDefaultRoute(opts: {
   sidebarRoutes: ResolvedModuleRoute[];
+  settingsRoutes?: ResolvedModuleRoute[];
   rememberedRoute: NavDestination | null;
-}): NavDestination {
-  const { sidebarRoutes, rememberedRoute } = opts;
+}): NavDestination | null {
+  const { sidebarRoutes, settingsRoutes = [], rememberedRoute } = opts;
+  const allRoutes = [...sidebarRoutes, ...settingsRoutes];
 
   if (rememberedRoute && rememberedRoute.startsWith('mod:')) {
-    const exact = findActiveModuleRoute(rememberedRoute, sidebarRoutes);
+    const exact = findActiveModuleRoute(rememberedRoute, allRoutes);
     if (exact) return exact.key;
     const parsed = parseModuleNavKey(rememberedRoute);
     if (parsed) {
-      const sameMod = sidebarRoutes.find(
+      const sameMod = allRoutes.find(
         (r) => r.bundle === parsed.bundle && r.module === parsed.module,
       );
       if (sameMod) return sameMod.key;
@@ -162,31 +159,35 @@ export function electDefaultRoute(opts: {
   if (flaggedDefault) return flaggedDefault.key;
 
   if (sidebarRoutes.length > 0) return sidebarRoutes[0].key;
+  if (settingsRoutes.length > 0) return settingsRoutes[0].key;
 
-  return 'settings';
+  return null;
 }
 
 export function resolveAppRouteTarget(
   targetRoute: string,
   sidebarRoutes: ResolvedModuleRoute[],
   settingsRoutes: ResolvedModuleRoute[],
-  defaultNav: NavDestination,
+  defaultNav: NavDestination | null,
 ):
-  | { kind: 'daemon' }
-  | { kind: 'nav'; nav: NavDestination; settingsTab?: string }
+  | { kind: 'daemon'; openDetail?: boolean }
+  | { kind: 'nav'; nav: NavDestination }
   | null {
   const raw = targetRoute.trim();
   if (!raw || raw === '/') {
-    return { kind: 'nav', nav: defaultNav };
+    return defaultNav ? { kind: 'nav', nav: defaultNav } : { kind: 'daemon' };
   }
   if (raw === '/daemon') {
     return { kind: 'daemon' };
   }
-  if (raw === '/settings') {
-    return { kind: 'nav', nav: 'settings' };
-  }
   if (raw === '/settings/bundles') {
-    return { kind: 'nav', nav: 'settings', settingsTab: 'bundles' };
+    return { kind: 'daemon', openDetail: true };
+  }
+  if (raw === '/settings') {
+    if (settingsRoutes.length > 0) {
+      return { kind: 'nav', nav: settingsRoutes[0].key };
+    }
+    return { kind: 'daemon', openDetail: true };
   }
   if (raw.startsWith('/m/')) {
     const rest = raw.slice(3);
@@ -215,11 +216,7 @@ export function resolveAppRouteTarget(
           ? settingsRoutes.find((r) => r.bundle === bundle && r.module === mod)
           : undefined);
       if (settingsMatch) {
-        return {
-          kind: 'nav',
-          nav: 'settings',
-          settingsTab: settingsMatch.settingsTabKey,
-        };
+        return { kind: 'nav', nav: settingsMatch.key };
       }
     }
   }

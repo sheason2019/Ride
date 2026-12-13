@@ -29,6 +29,13 @@ const chatMod: SyncedUiModule = {
         order: 1,
         is_default: true,
       },
+      {
+        path: '/prefs',
+        title: 'Prefs',
+        placement: 'settings_tab',
+        icon: 'settings',
+        order: 10,
+      },
     ],
   },
   ui_sha256: 'sha-chat',
@@ -103,7 +110,7 @@ describe('5-breakpoint responsive navigation', () => {
     expect(chatIcon).toBeTruthy();
     expect(screen.getByTestId('top-fab-drawer-trigger').querySelector('img')).toBeNull();
 
-    rerender(scaffold('settings'));
+    rerender(scaffold('mod:demo/chat:/prefs'));
     expect(triggerIconOf()).toBe(chatIcon);
 
     rerender(scaffold('mod:demo/chat:/home'));
@@ -118,7 +125,7 @@ describe('5-breakpoint responsive navigation', () => {
       <RideMotionProvider>
         <ResponsiveScaffold
           breakpoint="expanded"
-          activeNav="settings"
+          activeNav="mod:demo/chat:/prefs"
           onSelectNav={vi.fn()}
           daemonLabel="Local"
           onOpenDaemonPage={vi.fn()}
@@ -160,7 +167,7 @@ describe('5-breakpoint responsive navigation', () => {
       <RideMotionProvider>
         <ResponsiveScaffold
           breakpoint="expanded"
-          activeNav="settings"
+          activeNav="mod:demo/chat:/prefs"
           onSelectNav={vi.fn()}
           daemonLabel="Local"
           onOpenDaemonPage={vi.fn()}
@@ -172,7 +179,7 @@ describe('5-breakpoint responsive navigation', () => {
         </ResponsiveScaffold>
       </RideMotionProvider>,
     );
-    expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Settings');
+    expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Prefs');
     expect(screen.queryByTestId('top-fab-action')).not.toBeInTheDocument();
   });
 
