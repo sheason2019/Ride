@@ -198,7 +198,12 @@ fn link_denied(err: &std::io::Error) -> bool {
         // `Uncategorized`, so the raw errno is checked too.
         matches!(err.raw_os_error(), Some(1 | 13 | 18))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // ERROR_ACCESS_DENIED (5) | ERROR_NOT_SAME_DEVICE (17).
+        matches!(err.raw_os_error(), Some(5 | 17))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         false
     }

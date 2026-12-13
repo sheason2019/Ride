@@ -1138,4 +1138,105 @@ mod fix_tests {
             "the second module keeps its position"
         );
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn hot_install_skips_recompiling_unchanged_kernel_wasm_when_ui_updates() {
+        let harness = Harness::new();
+        let make_tar = |version: &str, wasm_bytes: Vec<u8>, ui_body: &str| {
+            let manifest = serde_json::json!({
+                "name": "hello-bundle",
+                "version": version,
+                "protocol": "0.1.0",
+                "permissions": { "dangerous": [] },
+                "modules": [
+                    {
+                        "name": "hello-bundle",
+                        "version": version,
+                        "target": "kernel",
+                        "phase": "extension",
+                        "wasm": "hello_bundle.wasm",
+                        "emits": [NETWORK_HOST, "proof"],
+                        "listens": [HELLO, "proof"],
+                    },
+                    {
+                        "name": "hello-ui",
+                        "version": version,
+                        "target": "client",
+                        "phase": "extension",
+                        "ui": {
+                            "trust": "sandboxed",
+                            "mode": "esm",
+                            "assets": "ui",
+                            "entry": "ui/entry.js",
+                            "capabilities": ["context.read"],
+                            "routes": [{ "path": "/main", "title": "Main", "placement": "sidebar" }]
+                        }
+                    }
+                ],
+            })
+            .to_string();
+            oci_tar_bytes(
+                &manifest,
+                &[
+                    wasm_layer("hello_bundle.wasm", &wasm_bytes, "kernel", "hello-bundle"),
+                    oci_tar::ui_layer("ui", &[("entry.js", ui_body.as_bytes())], "hello-ui"),
+                ],
+            )
+        };
+
+        let gen_before = harness.loader.generation();
+        harness
+            .install(
+                &make_tar("0.1.0", fixture_wasm(), "export const v = 1;"),
+                &[],
+            )
+            .await
+            .expect("initial install");
+        assert!(
+            !harness.proofs().is_empty(),
+            "initial install runs init proof: {:?}",
+            harness.proofs()
+        );
+        harness.proofs.lock().unwrap().clear();
+
+        // Update ONLY the UI layer while keeping kernel wasm & module manifest identical.
+        harness
+            .install(
+                &make_tar("0.1.0", fixture_wasm(), "export const v = 2;"),
+                &[],
+            )
+            .await
+            .expect("ui-only hot install");
+        assert!(
+            harness.loader.generation() > gen_before + 1,
+            "generation bumps so clients pull new UI"
+        );
+        assert!(
+            harness.proofs().is_empty(),
+            "unchanged kernel wasm must not teardown or re-init: {:?}",
+            harness.proofs()
+        );
+        assert_eq!(
+            std::fs::read_to_string(harness.bundle_dir("hello-bundle").join("code/ui/entry.js"))
+                .expect("updated UI on disk"),
+            "export const v = 2;"
+        );
+        hello(&harness.bus)
+            .await
+            .expect("kept kernel module keeps serving");
+
+        // Changing the kernel module declaration swaps it as expected.
+        harness
+            .install(
+                &make_tar("0.2.0", fixture_wasm(), "export const v = 2;"),
+                &[],
+            )
+            .await
+            .expect("version bump swaps kernel module");
+        assert!(
+            harness.proofs().len() >= 2,
+            "changed kernel module triggers teardown + init: {:?}",
+            harness.proofs()
+        );
+    }
 }

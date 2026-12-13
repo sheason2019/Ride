@@ -359,7 +359,7 @@ describe('guest topBar declarations (stage 2 P3)', () => {
     await waitFor(() => {
       expect(harness.lastDecl()).toEqual({
         title: 'Models',
-        primaryAction: { id: 'models:add-provider', label: '+ Add provider', icon: 'plus' },
+        primaryAction: { id: 'models:add-provider', label: 'Add provider', icon: 'plus' },
       });
     });
     expect(screen.queryByTestId('add-provider-btn')).not.toBeInTheDocument();

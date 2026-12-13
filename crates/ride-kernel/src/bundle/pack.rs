@@ -14,7 +14,7 @@
 //! refused, and the packed total must fit the artifact size cap.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
@@ -68,6 +68,13 @@ fn csv(values: &BTreeSet<String>) -> String {
     values.iter().cloned().collect::<Vec<_>>().join(",")
 }
 
+pub(super) fn slash_path(path: &Path) -> String {
+    path.components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 fn tar_bytes(entries: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     {
@@ -102,6 +109,74 @@ pub fn pack_bundle_dir_to_oci_tar(dir: &Path) -> Result<Vec<u8>, String> {
 /// packed — the value `oras cp` / `oras tag` address as `@sha256:<hex>`.
 pub fn pack_bundle_dir_to_oci_tar_with_digest(dir: &Path) -> Result<(Vec<u8>, String), String> {
     pack_bundle_dir(dir)
+}
+
+/// Validates a local OCI Image Layout directory (`oci-layout` + `index.json`
+/// + `blobs/sha256/*`) and serializes it into `.oci.tar` bytes suitable for
+/// uploading to a remote daemon via `bundles_install`.
+pub fn pack_oci_layout_dir_to_tar(dir: &Path) -> Result<Vec<u8>, String> {
+    super::layout::load_oci_layout(dir)?;
+    let entries = super::layout::read_layout_dir(dir)?;
+    tar_bytes(&entries)
+}
+
+/// What a local install path resolves to for a daemon client: loopback daemons
+/// read the canonical disk path directly, while remote daemons receive a
+/// packed `.oci.tar` payload over the bundle RPC channel.
+pub enum LocalBundlePayload {
+    Path(PathBuf),
+    Archive(Vec<u8>),
+}
+
+/// Resolves a local bundle source (`<name>.oci` layout dir, `.oci.tar` /
+/// `.oci.tar.gz` archive, or optionally a plain directory containing
+/// `bundle.json`) into the payload expected by either a loopback or remote
+/// daemon.
+pub fn prepare_local_install(
+    path: &Path,
+    is_loopback: bool,
+    allow_plain_dir: bool,
+) -> Result<LocalBundlePayload, String> {
+    if !path.exists() {
+        return Err(format!(
+            "cannot read bundle `{}`: No such file or directory",
+            path.display()
+        ));
+    }
+    let abs = path
+        .canonicalize()
+        .map_err(|err| format!("cannot resolve OCI path `{}`: {err}", path.display()))?;
+    if abs.is_dir() && super::layout::is_oci_layout_path(&abs) {
+        return if is_loopback {
+            Ok(LocalBundlePayload::Path(abs))
+        } else {
+            Ok(LocalBundlePayload::Archive(pack_oci_layout_dir_to_tar(
+                &abs,
+            )?))
+        };
+    }
+    if allow_plain_dir && abs.is_dir() && abs.join(archive::MANIFEST).is_file() {
+        return Ok(LocalBundlePayload::Archive(pack_bundle_dir_to_oci_tar(
+            &abs,
+        )?));
+    }
+    if super::layout::is_oci_tar_path(&abs) {
+        return if is_loopback {
+            Ok(LocalBundlePayload::Path(abs))
+        } else {
+            let bytes = std::fs::read(&abs).map_err(|err| format!("{}: {err}", abs.display()))?;
+            Ok(LocalBundlePayload::Archive(bytes))
+        };
+    }
+    let expected = if allow_plain_dir {
+        "an OCI layout directory, a plain bundle directory with bundle.json, or a .oci.tar / .oci.tar.gz file"
+    } else {
+        "an OCI layout directory or a .oci.tar / .oci.tar.gz file"
+    };
+    Err(format!(
+        "`{}` is not an OCI bundle: expected {expected}",
+        path.display()
+    ))
 }
 
 fn pack_bundle_dir(dir: &Path) -> Result<(Vec<u8>, String), String> {
@@ -168,7 +243,7 @@ fn collect_layers(
             add_layer(
                 &mut layers,
                 named(
-                    rel.to_string_lossy().into_owned(),
+                    slash_path(&rel),
                     RIDE_WASM_MEDIA_TYPE,
                     "module-wasm",
                     target,
@@ -182,7 +257,7 @@ fn collect_layers(
             add_layer(
                 &mut layers,
                 named(
-                    rel.to_string_lossy().into_owned(),
+                    slash_path(&rel),
                     RIDE_WASM_MEDIA_TYPE,
                     "tui-wasm",
                     "tui",
@@ -197,7 +272,7 @@ fn collect_layers(
             // file is missing; the confined read also refuses symlinks.
             let _ = confined_source_file(canon_root, dir, &entry_rel)?;
             let bytes = pack_ui_tar_gz(dir, &dir.join(&assets_rel))?;
-            let prefix = assets_rel.to_string_lossy().into_owned();
+            let prefix = slash_path(&assets_rel);
             let mut layer = named(
                 format!("{prefix}.tar.gz"),
                 RIDE_UI_LAYER_MEDIA_TYPE,
@@ -576,5 +651,28 @@ mod tests {
         std::os::unix::fs::symlink(&outside, dir.join("ui/entry.js")).unwrap();
         let err = pack_bundle_dir_to_oci_tar(&dir).unwrap_err();
         assert!(err.contains("symlink"), "{err}");
+    }
+
+    #[test]
+    fn pack_oci_layout_dir_round_trips_into_installable_tar() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plain_dir = tmp.path().join("plain");
+        write_bundle(
+            &plain_dir,
+            pure_ui_manifest(),
+            &[("ui/entry.js", b"export function render() { return 'ok'; }")],
+        );
+        let (initial_tar, expected_digest) =
+            pack_bundle_dir_to_oci_tar_with_digest(&plain_dir).unwrap();
+        let layout_dir = tmp.path().join("demo.oci");
+        std::fs::create_dir_all(&layout_dir).unwrap();
+        tar::Archive::new(initial_tar.as_slice())
+            .unpack(&layout_dir)
+            .unwrap();
+
+        let tar_bytes = pack_oci_layout_dir_to_tar(&layout_dir).unwrap();
+        let verified = load_oci_tar_bytes(&tar_bytes).unwrap();
+        assert_eq!(verified.manifest_digest, expected_digest);
+        assert_eq!(verified.bundle_manifest.name, "hello-bundle");
     }
 }

@@ -206,6 +206,9 @@ Copy-Item target\release\ride.exe "$env:USERPROFILE\.cargo\bin\ride.exe" -Force
 - **本地构建与 OCI 热安装**：运行
   `node scripts/package-ride-std.mjs --format oci --verify-determinism` 产出
   `dist/ride-std.oci` 与可直接通过 GUI「选择本地包…」导入的 `dist/ride-std-<version>.oci.tar.gz`，随后通过 `ride bundle install` 或 GUI 扩展页直接热安装到运行中的 Daemon；跑 Rust 集成测试前另执行 `--stage-only` 写入 `target/wasm32-wasip2/release`。
+- **类 `tauri dev` 自动热监听（推荐本地迭代）**：
+  - 第三方/通用 bundle：`ride bundle dev ./my-bundle [--url <daemon-url>]`（监听变化并自动热安装给指定 Daemon）。
+  - `ride-std` 仓库内开发：`node scripts/dev-ride-std.mjs [--url <daemon-url>] [--watch-wasm]`（按改动的子模块增量重编 UI/wasm，刷新 `.oci` 后直接推给运行中的 Daemon，内核自动跳过未变更模块）。
 
 ## 4. 验证 bundle 安装（唯一不能跳过的一步）
 

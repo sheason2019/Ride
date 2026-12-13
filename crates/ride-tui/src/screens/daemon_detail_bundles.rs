@@ -159,7 +159,7 @@ fn build_bundle_card(
     } else {
         (Tone::Muted, "已停用")
     };
-    let src_short = bundle_source_short(&b.source, b.essential);
+    let src_short = bundle_source_short(&b.source);
 
     if !selected {
         let row_bg = theme.card_bg;
@@ -290,7 +290,10 @@ fn bundle_action_labels(b: &BundleView) -> Vec<&'static str> {
     } else {
         acts.push("[Space] 启用");
     }
-    if matches!(b.source, BundleSource::Oci { .. }) {
+    if matches!(
+        &b.source,
+        BundleSource::Oci { reference, .. } if !reference.is_empty()
+    ) {
         acts.push("[u] 升级");
     }
     if matches!(
@@ -307,10 +310,10 @@ fn bundle_action_labels(b: &BundleView) -> Vec<&'static str> {
     acts
 }
 
-fn bundle_source_short(source: &BundleSource, essential: bool) -> String {
+fn bundle_source_short(source: &BundleSource) -> String {
     match source {
-        BundleSource::Binary if essential => "内置".to_string(),
         BundleSource::Binary => "本地".to_string(),
+        BundleSource::Oci { reference, .. } if reference.is_empty() => "本地 OCI".to_string(),
         BundleSource::Oci { reference, .. } => reference.clone(),
     }
 }

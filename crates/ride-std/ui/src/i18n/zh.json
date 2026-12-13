@@ -1,6 +1,6 @@
 {
-  "addModel": "+ 添加模型",
-  "addProvider": "+ 添加服务商",
+  "addModel": "添加模型",
+  "addProvider": "添加服务商",
   "agents": "Agent",
   "apiKey": "API Key",
   "attachImage": "添加图片",

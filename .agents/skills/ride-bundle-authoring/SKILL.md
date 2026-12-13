@@ -27,7 +27,7 @@ Boundary rules:
 
 - **Android embedded daemon is zero-build, pure-UI only for authoring in-app.** There, author a bundle as `bundle_json` + `files` text through the `bundle_publish` tool (see §5). Do not try to compile WASM on the device, and do not assume a host filesystem path or shell is reachable from the agent context. WASM artifacts are built on desktop/Linux and installed as finished packages.
 - **Desktop / remote Linux daemon supports every form**, including kernel/client WASM and TUI views, local directory installs, and registry installs.
-- There is **no `ride bundle init` scaffolding and no dev-server/HMR override**: iteration is always *edit → pack or publish → install → the shell reloads by content hash*. Pure-UI republish is the fast loop (no build step).
+- There is **no `ride bundle init` scaffolding and no dev-server/HMR override**: iteration uses the real install pipeline — `ride bundle dev ./my-bundle` (or `edit → pack/install → the shell reloads by content hash`). Pure-UI republish is the fast loop (no build step, and the kernel skips recompiling unchanged server WASM).
 
 ## 2. `bundle.json` contract
 
@@ -114,13 +114,14 @@ From a terminal (desktop or against a remote daemon):
 
 ```sh
 ride bundle install ./my-bundle            # plain directory, packed automatically
+ride bundle dev ./my-bundle                # watch local directory/OCI layout and hot-install on change
 ride bundle install ./my-bundle.oci.tar    # packed archive (see §7)
 ride bundle install ghcr.io/<owner>/<repo> # remote ref; defaults to the protocol-0.1.0 tag
 ride bundle list
 ride bundle info ghcr.io/<owner>/<repo>    # preview name/digest/dangerous permissions before installing
 ```
 
-After any republish the shell reloads UI by its new content hash — no restart, no cache busting by hand.
+After any republish the shell reloads UI by its new content hash — no restart, no cache busting by hand. For full hot-reload setups (Vite/Cargo watch pairings, daemon targeting, permission inheritance, `settings_tab` layout rules, and `scripts/dev-ride-std.mjs`), see the [ride-bundle-hotload](../ride-bundle-hotload/SKILL.md) skill.
 
 ## 6. Per-module enable/disable (current API)
 

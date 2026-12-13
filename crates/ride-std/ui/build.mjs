@@ -173,7 +173,28 @@ function resolveSharedDepsPlugin() {
   };
 }
 
-const targets = ['chat', 'workspace', 'models'];
+const ALL_TARGETS = ['chat', 'workspace', 'models'];
+
+function parseOnlyTargets(argv) {
+  const idx = argv.indexOf('--only');
+  if (idx === -1) return ALL_TARGETS;
+  const raw = argv[idx + 1] ?? '';
+  const selected = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (selected.length === 0) {
+    throw new Error('--only requires at least one target: chat, workspace, or models');
+  }
+  for (const name of selected) {
+    if (!ALL_TARGETS.includes(name)) {
+      throw new Error(`Unknown --only target "${name}" (expected one of: ${ALL_TARGETS.join(', ')})`);
+    }
+  }
+  return [...new Set(selected)];
+}
+
+const targets = parseOnlyTargets(process.argv.slice(2));
 
 for (const name of targets) {
   const entryDir = path.join(uiDir, 'entries', name);

@@ -203,7 +203,7 @@ fn select_manifest_descriptor(index: &ImageIndex) -> Result<&oci_spec::image::De
     )
 }
 
-fn read_layout_dir(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
+pub(super) fn read_layout_dir(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let canon_root = root
         .canonicalize()
         .map_err(|err| format!("{}: {err}", root.display()))?;

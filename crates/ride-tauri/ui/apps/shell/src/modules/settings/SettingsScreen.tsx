@@ -131,18 +131,24 @@ export function SettingsScreen({
     <div
       ref={scrollerRef}
       data-testid="settings-screen"
-      className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
+      className={
+        activeExt
+          ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
+          : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto'
+      }
       style={{
         paddingTop: 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px) + 1rem)',
-        paddingBottom: 'calc(var(--inset-bottom, 0px) + var(--keyboard-height, 0px) + 2rem)',
+        paddingBottom: activeExt
+          ? '0px'
+          : 'calc(var(--inset-bottom, 0px) + var(--keyboard-height, 0px) + 2rem)',
         paddingLeft: 'calc(var(--inset-left, 0px) + 1rem)',
         paddingRight: 'calc(var(--inset-right, 0px) + 1rem)',
       }}
     >
-      <div className="mx-auto flex w-full max-w-[760px] flex-col gap-5">
+      <div className="flex min-h-0 w-full flex-1 flex-col gap-5">
         <div
           data-testid="settings-header"
-          className="flex flex-wrap items-center justify-between gap-3"
+          className="mx-auto flex w-full max-w-[760px] shrink-0 flex-wrap items-center justify-between gap-3"
         >
           <h1 className="m-0 text-xl font-semibold tracking-tight text-foreground">
             {t('settingsTitle')}
@@ -155,7 +161,11 @@ export function SettingsScreen({
           />
         </div>
 
-        <PageTransition transitionKey={activeTab} variant="view">
+        <PageTransition
+          transitionKey={activeTab}
+          variant="view"
+          className={activeExt ? 'flex min-h-0 flex-1 flex-col' : 'mx-auto w-full max-w-[760px]'}
+        >
           {activeTab === 'general' && (
           <div data-testid="settings-general-tab" className="flex flex-col gap-3.5">
             <Card variant="glass" className="flex flex-col gap-3.5 p-5">
@@ -232,7 +242,7 @@ export function SettingsScreen({
         {activeExt && (
           <L2SandboxHost
             scope="settings"
-            className="-mx-4 -mt-2 w-[calc(100%+2rem)] min-h-[min(24rem,65dvh)]"
+            className="-mx-4 -mt-2 min-h-0 w-[calc(100%+2rem)] flex-1"
             mod={activeExt.mod}
             sdk={createSdkForModule(
               activeExt.mod.module,

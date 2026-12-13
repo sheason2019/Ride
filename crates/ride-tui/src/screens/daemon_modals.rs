@@ -348,14 +348,18 @@ fn inspect_body(
         "已停用"
     };
     let source = match &view.source {
-        BundleSource::Binary if view.essential => "内置核心".to_string(),
         BundleSource::Binary => "本地安装".to_string(),
         BundleSource::Oci {
             reference, digest, ..
         } => {
             let hex = digest.strip_prefix("sha256:").unwrap_or(digest);
             let hash = hex.get(..12).unwrap_or(hex);
-            format!("OCI {reference} · #{hash}")
+            let label = if reference.is_empty() {
+                "本地归档"
+            } else {
+                reference.as_str()
+            };
+            format!("OCI {label} · #{hash}")
         }
     };
     let mods = if view.modules.is_empty() {

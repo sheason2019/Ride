@@ -16,10 +16,10 @@ use std::io::{IsTerminal, Write};
 use clap::{Args, Subcommand};
 use ride_kernel::RidePaths;
 use ride_kernel::bundle::{
-    BundleCatalogConfig, BundleReport, BundleSource, BundleView, RemoteBundlePreview,
-    describe_permission, is_oci_spec, load_catalog, oci_auth, pack_bundle_dir_to_oci_tar,
+    BundleCatalogConfig, BundleReport, BundleSource, BundleView, LocalBundlePayload,
+    RemoteBundlePreview, describe_permission, is_oci_spec, load_catalog, oci_auth,
     pack_bundle_dir_to_oci_tar_with_digest, parse_permission, permission_name,
-    resolve_bundle_alias,
+    prepare_local_install, resolve_bundle_alias,
 };
 use ride_kernel::http_client::KernelHttpClient;
 use serde_json::Value;
@@ -60,6 +60,20 @@ enum BundleCommand {
         /// Install and leave it off, approving nothing yet
         #[arg(long)]
         no_mount: bool,
+    },
+    /// Watch a local bundle or OCI layout directory and hot-install on change
+    Dev {
+        /// Local OCI layout directory, plain bundle directory (`bundle.json`), or `.oci.tar` / `.oci.tar.gz` archive
+        source: String,
+        /// Approve one dangerous permission; repeatable
+        #[arg(long = "approve", value_parser = permission_parser)]
+        approve: Vec<String>,
+        /// Approve everything the bundle declares on initial install (non-interactive stdin only)
+        #[arg(long)]
+        yes: bool,
+        /// Polling interval in milliseconds
+        #[arg(long, default_value_t = 300)]
+        interval_ms: u64,
     },
     /// Pack a plain bundle directory (`bundle.json` + `ui/` + the wasm files it names) into an OCI tar archive
     Pack {
@@ -212,6 +226,12 @@ impl BundleArgs {
                 yes,
                 no_mount,
             } => install(&client, &catalog, &source, approve, yes, no_mount).await,
+            BundleCommand::Dev {
+                source,
+                approve,
+                yes,
+                interval_ms,
+            } => dev(&client, &catalog, &source, approve, yes, interval_ms).await,
             BundleCommand::Upgrade { name, approve, yes } => {
                 upgrade(&client, &name, approve, yes).await
             }
@@ -389,6 +409,25 @@ fn run_pack(
     Ok(())
 }
 
+async fn push_local_bundle(
+    client: &KernelHttpClient,
+    path: &std::path::Path,
+    approve: &[String],
+) -> Result<BundleReport, Box<dyn std::error::Error>> {
+    let report =
+        match prepare_local_install(path, ride_kernel::host::is_loopback(client.url()), true)? {
+            LocalBundlePayload::Path(abs) => {
+                client
+                    .bundles_install_path(&abs.to_string_lossy(), approve)
+                    .await?
+            }
+            LocalBundlePayload::Archive(archive) => {
+                client.bundles_install(archive, approve).await?
+            }
+        };
+    Ok(report)
+}
+
 async fn install(
     client: &KernelHttpClient,
     catalog: &BundleCatalogConfig,
@@ -406,42 +445,7 @@ async fn install(
     let initial = if ask_or_auto { &[][..] } else { &approve[..] };
     let resolved_remote = resolve_bundle_alias(source, catalog);
     let report = if std::path::Path::new(source).exists() {
-        let abs = std::fs::canonicalize(source)?;
-        if abs.is_dir() && ride_kernel::bundle::is_oci_layout_path(&abs) {
-            if !ride_kernel::host::is_loopback(client.url()) {
-                return Err(
-                    "remote daemon cannot read a local OCI layout path directly; push to an OCI registry instead"
-                        .into(),
-                );
-            }
-            client
-                .bundles_install_path(&abs.to_string_lossy(), initial)
-                .await?
-        } else if abs.is_dir() && abs.join("bundle.json").is_file() {
-            // Plain directory: pack in memory and upload the archive bytes,
-            // so installation works against a remote daemon too.
-            let archive = pack_bundle_dir_to_oci_tar(&abs)?;
-            client.bundles_install(archive, initial).await?
-        } else if abs.is_dir() {
-            return Err(format!(
-                "`{source}` is not a bundle: expected an OCI layout directory, a plain bundle directory with bundle.json, or a .oci.tar / .oci.tar.gz file"
-            )
-            .into());
-        } else if ride_kernel::bundle::is_oci_tar_path(&abs) {
-            if ride_kernel::host::is_loopback(client.url()) {
-                client
-                    .bundles_install_path(&abs.to_string_lossy(), initial)
-                    .await?
-            } else {
-                let archive = std::fs::read(&abs)?;
-                client.bundles_install(archive, initial).await?
-            }
-        } else {
-            return Err(format!(
-                "`{source}` is not a bundle: expected an OCI layout directory, a plain bundle directory with bundle.json, or a .oci.tar / .oci.tar.gz file"
-            )
-            .into());
-        }
+        push_local_bundle(client, std::path::Path::new(source), initial).await?
     } else if is_oci_spec(&resolved_remote) && interactive && ask_or_auto {
         let preview = client.bundles_inspect_remote(&resolved_remote).await?;
         print_preview(&preview);
@@ -479,6 +483,111 @@ async fn install(
         .into());
     };
     finish_approval(client, report, interactive, ask_or_auto, yes).await
+}
+
+fn snapshot_tree(
+    root: &std::path::Path,
+) -> std::collections::BTreeMap<std::path::PathBuf, (u64, u128)> {
+    fn walk(
+        root: &std::path::Path,
+        dir: &std::path::Path,
+        out: &mut std::collections::BTreeMap<std::path::PathBuf, (u64, u128)>,
+    ) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            let name = entry.file_name();
+            if matches!(
+                name.to_str(),
+                Some(".git" | "node_modules" | "target" | ".determinism-check")
+            ) {
+                continue;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                walk(root, &path, out);
+            } else if meta.is_file() {
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+                out.insert(rel, (meta.len(), mtime));
+            }
+        }
+    }
+
+    let mut out = std::collections::BTreeMap::new();
+    if root.is_file() {
+        if let Ok(meta) = std::fs::metadata(root) {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            out.insert(std::path::PathBuf::from("."), (meta.len(), mtime));
+        }
+        return out;
+    }
+    walk(root, root, &mut out);
+    out
+}
+
+async fn dev(
+    client: &KernelHttpClient,
+    catalog: &BundleCatalogConfig,
+    source: &str,
+    approve: Vec<String>,
+    yes: bool,
+    interval_ms: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let source_path = std::path::Path::new(source);
+    if !source_path.exists() {
+        return Err(format!("`{source}` does not exist on disk").into());
+    }
+    install(client, catalog, source, approve.clone(), yes, false).await?;
+    println!("watching {source} -> {} (Ctrl+C to stop)", client.url());
+    let mut baseline = snapshot_tree(source_path);
+    let period = std::time::Duration::from_millis(interval_ms.max(100));
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                println!("stopped watching {source}");
+                return Ok(());
+            }
+            _ = tokio::time::sleep(period) => {}
+        }
+        let next = snapshot_tree(source_path);
+        if next == baseline {
+            continue;
+        }
+        let mut settled = next;
+        for _ in 0..5 {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let probe = snapshot_tree(source_path);
+            if probe == settled {
+                break;
+            }
+            settled = probe;
+        }
+        baseline = settled;
+        let started = std::time::Instant::now();
+        match push_local_bundle(client, source_path, &approve).await {
+            Ok(report) => {
+                let ms = started.elapsed().as_millis();
+                print!("[{ms}ms] reloaded ");
+                print_report(&report);
+            }
+            Err(err) => {
+                eprintln!("[error] reload {source} failed: {err}");
+            }
+        }
+    }
 }
 
 async fn upgrade(
@@ -661,13 +770,18 @@ fn print_bundles(bundles: &[BundleView]) {
                 last_good_digest,
                 ..
             } => {
+                let label = if reference.is_empty() {
+                    "local"
+                } else {
+                    reference.as_str()
+                };
                 let short = digest.get(..19).unwrap_or(digest);
                 match last_good_digest {
                     Some(prev) => {
                         let prev_short = prev.get(..19).unwrap_or(prev);
-                        println!("  source: oci {reference} ({short}, rollback: {prev_short})");
+                        println!("  source: oci {label} ({short}, rollback: {prev_short})");
                     }
-                    None => println!("  source: oci {reference} ({short})"),
+                    None => println!("  source: oci {label} ({short})"),
                 }
             }
             BundleSource::Binary => {}
@@ -774,6 +888,14 @@ mod tests {
                     && output.as_deref() == Some(std::path::Path::new("out.oci.tar"))
         ));
 
+        let dev_cmd =
+            Cli::try_parse_from(["ride-bundle", "dev", "./my-bundle", "--interval-ms", "200"])
+                .expect("parses dev");
+        assert!(matches!(
+            dev_cmd.bundle.command,
+            BundleCommand::Dev { source, interval_ms: 200, .. } if source == "./my-bundle"
+        ));
+
         let upgrade =
             Cli::try_parse_from(["ride-bundle", "upgrade", "ride-std"]).expect("parses upgrade");
         assert!(matches!(
@@ -830,6 +952,25 @@ mod tests {
         )
         .unwrap();
         assert!(oci_auth::load_mirrors(&paths).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snapshot_tree_detects_edits_and_ignores_build_artifacts() {
+        let dir = std::env::temp_dir().join(format!("ride-cli-snap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ui")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
+        std::fs::write(dir.join("bundle.json"), "{}").unwrap();
+        std::fs::write(dir.join("ui/entry.js"), "v1").unwrap();
+        std::fs::write(dir.join("node_modules/pkg/ignored.js"), "x").unwrap();
+
+        let first = snapshot_tree(&dir);
+        assert_eq!(first.len(), 2);
+
+        std::fs::write(dir.join("ui/entry.js"), "v2-updated").unwrap();
+        let second = snapshot_tree(&dir);
+        assert_ne!(first, second);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

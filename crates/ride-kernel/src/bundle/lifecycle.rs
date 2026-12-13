@@ -56,6 +56,7 @@ impl ModuleLoader {
                 Err(_) => vec![name.to_string()],
             };
             unmount_named_modules(bus, &names).await?;
+            self.clear_bundle_fingerprints(name);
             state.enabled = false;
             state.last_error = None;
             state.save(&dirs.state())?;
@@ -111,19 +112,31 @@ impl ModuleLoader {
                 names(&pending).join(", ")
             ));
         }
-        let activation =
-            match self.prepare_bundle(&dirs, &manifest, &state.approved, &state.disabled_modules) {
-                Ok(modules) => match self.probe_batch(bus, modules).await {
-                    Ok(probed) => {
-                        self.mount_probed_from(bus, probed, &state.module_orders)
-                            .await
-                    }
+        let activation = match self.prepare_bundle_with_fps(
+            &dirs.code(),
+            &manifest,
+            &state.approved,
+            &state.disabled_modules,
+        ) {
+            Ok(with_fps) => {
+                let modules: Vec<_> = with_fps.iter().map(|(m, _)| Arc::clone(m)).collect();
+                match self.probe_batch(bus, modules).await {
+                    Ok(probed) => self
+                        .mount_probed_from(bus, probed, &state.module_orders)
+                        .await
+                        .map(|res| (res, with_fps)),
                     Err(err) => Err(err),
-                },
-                Err(err) => Err(err),
-            };
+                }
+            }
+            Err(err) => Err(err),
+        };
         match activation {
-            Ok((orders, warnings)) => {
+            Ok(((orders, warnings), with_fps)) => {
+                let fps: Vec<(String, String)> = with_fps
+                    .into_iter()
+                    .map(|(m, fp)| (m.manifest().name, fp))
+                    .collect();
+                self.record_mounted_fingerprints(name, &fps);
                 state.enabled = true;
                 // A module the user switched off keeps its onion position, so
                 // re-enabling it later puts it back where it was.
@@ -144,6 +157,7 @@ impl ModuleLoader {
                     .map(|module| module.name.clone())
                     .collect();
                 let _ = unmount_named_modules(bus, &kernel_modules).await;
+                self.clear_bundle_fingerprints(name);
                 state.enabled = true;
                 state.last_error = Some(err.clone());
                 state.save(&dirs.state())?;
@@ -229,6 +243,11 @@ impl ModuleLoader {
                 if let Some(at) = orders.get(module_name).copied() {
                     state.module_orders.insert(module_name.to_string(), at);
                 }
+                if let Ok(fp) =
+                    Self::module_fingerprint(&dirs.code(), &manifest, &module, &state.approved)
+                {
+                    self.record_mounted_fingerprints(name, &[(module_name.to_string(), fp)]);
+                }
             }
             state
                 .disabled_modules
@@ -246,6 +265,7 @@ impl ModuleLoader {
         }
         if module.target == self.context.target && module.wasm.is_some() {
             unmount_named_modules(bus, &[module_name.to_string()]).await?;
+            self.clear_module_fingerprint(name, module_name);
         }
         state.disabled_modules.push(module_name.to_string());
         state.disabled_modules.sort();
@@ -279,6 +299,7 @@ impl ModuleLoader {
             Err(_) => vec![name.to_string()],
         };
         unmount_named_modules(bus, &module_names).await?;
+        self.clear_bundle_fingerprints(name);
         let _ = std::fs::remove_file(dirs.state());
         let _ = std::fs::remove_dir_all(dirs.code());
         if purge {
@@ -319,12 +340,18 @@ impl ModuleLoader {
     /// Mount every installed bundle that is switched on and fully approved onto `orchestrator`.
     pub fn mount_installed(&self, orchestrator: &crate::wasm::Orchestrator) -> Result<(), String> {
         let bus = orchestrator.bus();
-        let mut pending: Vec<(usize, String, usize, Arc<dyn crate::wasm::BusModule>)> = Vec::new();
+        let mut pending: Vec<(
+            usize,
+            String,
+            usize,
+            Arc<dyn crate::wasm::BusModule>,
+            String,
+        )> = Vec::new();
         let mut broken = Vec::new();
         for state in self.list()? {
-            match self.mountable_modules(&state) {
+            match self.mountable_modules_with_fps(&state) {
                 Ok(modules) => {
-                    for (index, module) in modules.into_iter().enumerate() {
+                    for (index, (module, fp)) in modules.into_iter().enumerate() {
                         let name = module.manifest().name;
                         let saved = state.module_orders.get(&name).copied();
                         pending.push((
@@ -332,6 +359,7 @@ impl ModuleLoader {
                             state.name.clone(),
                             index,
                             module,
+                            fp,
                         ));
                     }
                 }
@@ -344,7 +372,8 @@ impl ModuleLoader {
         }
         pending.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
         let mut failed_mount_bundles = HashSet::new();
-        for (saved, bundle, _index, module) in pending {
+        let mut mounted_fps: Vec<(String, String, String)> = Vec::new();
+        for (saved, bundle, _index, module, fp) in pending {
             let name = module.manifest().name;
             let placement = if saved == usize::MAX {
                 Placement::Fresh
@@ -364,10 +393,18 @@ impl ModuleLoader {
                 self.record_bundle_error(&bundle, Some(err.clone()));
                 failed_mount_bundles.insert(bundle);
                 broken.push(format!("{name}: {err}"));
+            } else {
+                mounted_fps.push((bundle, name, fp));
+            }
+        }
+        for (bundle, name, fp) in mounted_fps {
+            if !failed_mount_bundles.contains(&bundle) {
+                self.record_mounted_fingerprints(&bundle, &[(name, fp)]);
             }
         }
         for bundle in failed_mount_bundles {
             bus.remove_bundle_local(&bundle);
+            self.clear_bundle_fingerprints(&bundle);
         }
         if broken.is_empty() {
             Ok(())
@@ -380,32 +417,45 @@ impl ModuleLoader {
         }
     }
 
-    fn prepare_bundle(
-        &self,
-        dirs: &BundleDirs,
-        manifest: &BundleManifest,
-        approved: &[DangerousPermission],
-        disabled_modules: &[String],
-    ) -> Result<Vec<Arc<dyn crate::wasm::BusModule>>, String> {
-        self.prepare_bundle_from(&dirs.code(), manifest, approved, disabled_modules)
-    }
-
-    pub(super) fn prepare_bundle_from(
+    fn prepare_bundle_with_fps(
         &self,
         code: &std::path::Path,
         manifest: &BundleManifest,
         approved: &[DangerousPermission],
         disabled_modules: &[String],
-    ) -> Result<Vec<Arc<dyn crate::wasm::BusModule>>, String> {
-        let mut prepared = Vec::new();
-        for module in manifest.modules.iter().filter(|module| {
-            module.target == self.context.target && !disabled_modules.contains(&module.name)
-        }) {
-            if let Some(module) = self.prepare_one_module(code, manifest, module, approved)? {
-                prepared.push(module);
+    ) -> Result<Vec<(Arc<dyn crate::wasm::BusModule>, String)>, String> {
+        let mut out = Vec::new();
+        for module in manifest
+            .modules
+            .iter()
+            .filter(|m| m.target == self.context.target && !disabled_modules.contains(&m.name))
+        {
+            if let Some(prepared) = self.prepare_one_module(code, manifest, module, approved)? {
+                let fp = Self::module_fingerprint(code, manifest, module, approved)?;
+                out.push((prepared, fp));
             }
         }
-        Ok(prepared)
+        Ok(out)
+    }
+
+    fn mountable_modules_with_fps(
+        &self,
+        state: &BundleState,
+    ) -> Result<Vec<(Arc<dyn crate::wasm::BusModule>, String)>, String> {
+        let dirs = BundleDirs::new(&self.context.paths, &state.name);
+        if !dirs.code().join(archive::MANIFEST).is_file() || !state.enabled {
+            return Ok(Vec::new());
+        }
+        let manifest = self.installed_manifest(&dirs)?;
+        if !bundle_effectively_enabled(&manifest, state) {
+            return Ok(Vec::new());
+        }
+        self.prepare_bundle_with_fps(
+            &dirs.code(),
+            &manifest,
+            &state.approved,
+            &state.disabled_modules,
+        )
     }
 
     /// Compile one declared module from `code`. `Ok(None)` for a module that
@@ -431,21 +481,6 @@ impl ModuleLoader {
                 .runtime
                 .prepare_module(module.clone(), context, &bytes)?,
         ) as Arc<dyn crate::wasm::BusModule>))
-    }
-
-    fn mountable_modules(
-        &self,
-        state: &BundleState,
-    ) -> Result<Vec<Arc<dyn crate::wasm::BusModule>>, String> {
-        let dirs = BundleDirs::new(&self.context.paths, &state.name);
-        if !dirs.code().join(archive::MANIFEST).is_file() || !state.enabled {
-            return Ok(Vec::new());
-        }
-        let manifest = self.installed_manifest(&dirs)?;
-        if !bundle_effectively_enabled(&manifest, state) {
-            return Ok(Vec::new());
-        }
-        self.prepare_bundle(&dirs, &manifest, &state.approved, &state.disabled_modules)
     }
 
     /// Every installed bundle, as the daemon would answer "is this running?".

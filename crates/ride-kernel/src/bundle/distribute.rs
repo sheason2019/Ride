@@ -181,10 +181,10 @@ fn build_client_module_entry(
             return Ok(None);
         };
         let wasm_rel = archive::safe_relative(wasm)?;
-        let wasm_key = wasm_rel.to_string_lossy();
+        let wasm_key = super::pack::slash_path(&wasm_rel);
         if let Some(blob_ref) = oci_index
             .as_ref()
-            .and_then(|idx| idx.wasm_blobs.get(wasm_key.as_ref()))
+            .and_then(|idx| idx.wasm_blobs.get(&wasm_key))
             && state
                 .cas
                 .has_verified(&blob_ref.sha256, Some(blob_ref.size))
@@ -203,10 +203,10 @@ fn build_client_module_entry(
     };
     let (ui_sha256, ui_size, ui_routes) = if let Some(ui) = module.ui.as_ref() {
         let assets_rel = archive::safe_relative(&ui.normalized_assets())?;
-        let assets_key = assets_rel.to_string_lossy();
+        let assets_key = super::pack::slash_path(&assets_rel);
         if let Some(blob_ref) = oci_index
             .as_ref()
-            .and_then(|idx| idx.ui_layers.get(assets_key.as_ref()))
+            .and_then(|idx| idx.ui_layers.get(&assets_key))
             && state
                 .cas
                 .has_verified(&blob_ref.sha256, Some(blob_ref.size))
@@ -244,10 +244,10 @@ fn build_client_module_entry(
         tui_capabilities,
     ) = if let Some(tui) = module.tui.as_ref() {
         let tui_rel = archive::safe_relative(&tui.normalized_wasm())?;
-        let tui_key = tui_rel.to_string_lossy();
+        let tui_key = super::pack::slash_path(&tui_rel);
         let (digest, len) = if let Some(blob_ref) = oci_index
             .as_ref()
-            .and_then(|idx| idx.wasm_blobs.get(tui_key.as_ref()))
+            .and_then(|idx| idx.wasm_blobs.get(&tui_key))
             && state
                 .cas
                 .has_verified(&blob_ref.sha256, Some(blob_ref.size))

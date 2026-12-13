@@ -2,7 +2,7 @@
 //! [`Orchestrator`] routing, Wasmtime 50 Component Model execution,
 //! native host OS/HTTP/WebSocket capabilities ([`host`]), and the
 //! orchestrator a UI shell boots for the `ride-std` client module
-//! ([`host::boot_client_orchestrator`]).
+//! ([`host::boot_thin_client_orchestrator`]).
 
 pub mod auth;
 mod auth_store;

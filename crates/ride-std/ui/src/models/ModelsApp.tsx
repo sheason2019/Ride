@@ -458,13 +458,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
           : 'min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pt-4 pb-8 sm:pt-6'
       }
     >
-      <div
-        className={
-          embedded
-            ? 'flex w-full flex-col gap-4'
-            : 'mx-auto flex w-full max-w-[760px] flex-col gap-4'
-        }
-      >
+      <div className="mx-auto flex w-full max-w-[760px] flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         {!useTopBarFab && (
           <div>
@@ -474,7 +468,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
         )}
         <div className="ml-auto flex flex-wrap gap-x-2 gap-y-3">
           <Button
-            variant="ghost"
+            variant="tonal"
             size="xs"
             onClick={() => void handleExport()}
             data-testid="export-settings-btn"
@@ -483,7 +477,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
             <span>{t('settingsExport')}</span>
           </Button>
           <Button
-            variant="ghost"
+            variant="tonal"
             size="xs"
             onClick={() => setImportOpen(true)}
             data-testid="import-settings-btn"
@@ -491,7 +485,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
             <Upload size={14} />
             <span>{t('settingsImport')}</span>
           </Button>
-          <Button variant="ghost" size="xs" onClick={() => void handleReload()}>
+          <Button variant="tonal" size="xs" onClick={() => void handleReload()}>
             <RefreshCw size={14} />
             <span>{t('bundlesRefresh')}</span>
           </Button>
@@ -631,7 +625,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                   {t('modelsCount', { count: provider.models.length })}
                 </span>
                 <Button
-                  variant="ghost"
+                  variant="tonal"
                   size="xs"
                   onClick={() => {
                     const modelKey = `m-${Date.now()}`;
@@ -659,7 +653,8 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
                     );
                   }}
                 >
-                  {t('addModel')}
+                  <Plus size={14} />
+                  <span>{t('addModel')}</span>
                 </Button>
               </div>
 
@@ -886,7 +881,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
             >
               {t('copyErrorDetails')}
             </Button>
-            <Button variant="ghost" onClick={() => setExportText(null)}>
+            <Button variant="tonal" onClick={() => setExportText(null)}>
               {t('close')}
             </Button>
           </>
@@ -902,7 +897,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
         description={t('settingsImportConfirm')}
         actions={
           <>
-            <Button variant="ghost" onClick={() => setImportOpen(false)}>
+            <Button variant="tonal" onClick={() => setImportOpen(false)}>
               {t('cancel')}
             </Button>
             <Button

@@ -199,18 +199,6 @@ async fn init_boot_modules(
     Ok(())
 }
 
-/// Boots a `ModuleTarget::Client` [`Orchestrator`] from disk the same way. The
-/// credential rides on every mounted module's context through the loader, and
-/// the remote URL drives the one dial this boot performs.
-pub async fn boot_client_orchestrator(
-    paths: &RidePaths,
-    credential: ClientCredential,
-    allow_takeover: bool,
-    remote_url: Option<String>,
-) -> Result<Orchestrator, String> {
-    boot_client_orchestrator_inner(paths, credential, allow_takeover, remote_url, true).await
-}
-
 /// Boots a thin `ModuleTarget::Client` [`Orchestrator`] with only the native
 /// kernel bridge and connection hub, ready to pull and mount bundles from its
 /// daemon after linking.
@@ -219,16 +207,6 @@ pub async fn boot_thin_client_orchestrator(
     credential: ClientCredential,
     allow_takeover: bool,
     remote_url: Option<String>,
-) -> Result<Orchestrator, String> {
-    boot_client_orchestrator_inner(paths, credential, allow_takeover, remote_url, false).await
-}
-
-async fn boot_client_orchestrator_inner(
-    paths: &RidePaths,
-    credential: ClientCredential,
-    allow_takeover: bool,
-    remote_url: Option<String>,
-    mount_installed: bool,
 ) -> Result<Orchestrator, String> {
     let wasm = global_wasm_runtime()?;
     let loader = Arc::new(crate::bundle::ModuleLoader::new(
@@ -240,9 +218,6 @@ async fn boot_client_orchestrator_inner(
     // still has to dial its daemon to ask for one.
     let connections =
         orchestrator.init_connections(Some(credential), allow_takeover.then(|| paths.clone()));
-    if mount_installed && let Err(err) = loader.mount_installed(&orchestrator) {
-        eprintln!("warning: {err}");
-    }
     // A cold boot runs every module's `init` here, before anyone calls into a
     // slice. The one remote dial belongs here too — not in each instantiation.
     init_boot_modules(&orchestrator, false).await?;
@@ -272,7 +247,7 @@ mod tests {
             server.orchestrator.connections().is_some(),
             "daemon connection hub must be open even with zero bundles installed"
         );
-        let client = boot_client_orchestrator(
+        let client = boot_thin_client_orchestrator(
             &paths,
             ClientCredential::key(&paths).expect("key"),
             true,

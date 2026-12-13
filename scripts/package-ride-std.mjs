@@ -26,10 +26,14 @@ const RIDE_BUNDLE_CONFIG_MEDIA_TYPE = "application/vnd.ride.bundle.config.v1+jso
 const RIDE_WASM_MEDIA_TYPE = "application/wasm";
 const RIDE_UI_LAYER_MEDIA_TYPE = "application/vnd.ride.ui.v1.tar+gzip";
 
-function buildModuleUis(root) {
+function buildModuleUis(root, onlyUi = "") {
   const buildScript = path.join(root, "crates/ride-std/ui/build.mjs");
   if (!fs.existsSync(buildScript)) return;
-  execFileSync(process.execPath, [buildScript], {
+  const args = [buildScript];
+  if (onlyUi) {
+    args.push("--only", onlyUi);
+  }
+  execFileSync(process.execPath, args, {
     cwd: root,
     stdio: "inherit",
   });
@@ -448,6 +452,8 @@ function main() {
       "dist-dir": { type: "string", default: "dist" },
       format: { type: "string", default: "oci" },
       "oci-tar": { type: "boolean", default: true },
+      "no-oci-tar": { type: "boolean", default: false },
+      "only-ui": { type: "string", default: "" },
       "verify-determinism": { type: "boolean", default: false },
       "repo-url": { type: "string", default: "" },
       tag: { type: "string", default: "dev" },
@@ -461,7 +467,7 @@ function main() {
 
   if (values.help) {
     process.stdout.write(
-      "Usage: node scripts/package-ride-std.mjs [--root PATH] [--wasm-dir PATH] [--stage-only] [--skip-ui-build] [--dist-dir PATH] [--format oci] [--oci-tar] [--no-oci-tar] [--verify-determinism] [--repo-url URL] [--tag TAG] [--git-sha SHA] [--built-at ISO]\n",
+      "Usage: node scripts/package-ride-std.mjs [--root PATH] [--wasm-dir PATH] [--stage-only] [--skip-ui-build] [--only-ui TARGETS] [--dist-dir PATH] [--format oci] [--oci-tar] [--no-oci-tar] [--verify-determinism] [--repo-url URL] [--tag TAG] [--git-sha SHA] [--built-at ISO]\n",
     );
     return;
   }
@@ -472,7 +478,7 @@ function main() {
 
   const root = path.resolve(values.root);
   if (!values["skip-ui-build"]) {
-    buildModuleUis(root);
+    buildModuleUis(root, values["only-ui"]);
   }
   const wasmDir = path.resolve(root, values["wasm-dir"]);
   if (values["stage-only"]) {
@@ -482,6 +488,7 @@ function main() {
 
   const distDir = path.resolve(root, values["dist-dir"]);
   const gitSha = String(values["git-sha"]).slice(0, 8);
+  const emitOciTar = values["oci-tar"] && !values["no-oci-tar"];
   const first = packageOciRelease(
     root,
     wasmDir,
@@ -489,7 +496,7 @@ function main() {
     gitSha,
     values["built-at"],
     values["repo-url"],
-    values["oci-tar"],
+    emitOciTar,
     values.tag,
     true,
   );
@@ -504,7 +511,7 @@ function main() {
         gitSha,
         values["built-at"],
         values["repo-url"],
-        values["oci-tar"],
+        emitOciTar,
         values.tag,
         true,
       );

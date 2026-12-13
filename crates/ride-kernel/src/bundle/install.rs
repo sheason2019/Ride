@@ -23,14 +23,18 @@
 //! four capability checks inside `HostState` need no changes: an unmounted
 //! module has no `BundleContext` to read permissions from.
 
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use super::archive;
+use super::cas::OciAssetIndex;
 use super::lifecycle::unmount_named_modules;
+use super::pack::slash_path;
 use super::state::{BundleSource, BundleState};
-use super::{BundleDirs, LoaderContext, pending_permissions, valid_bundle_name};
-use crate::wasm::{BundleManifest, DangerousPermission, Placement};
+use super::{BundleDirs, LoaderContext, pending_permissions, sha256_hex, valid_bundle_name};
+use crate::wasm::{BundleManifest, DangerousPermission, ModuleManifest, Placement};
 
 pub(super) struct CommitOptions<'a> {
     pub(super) source: BundleSource,
@@ -75,7 +79,8 @@ pub struct ModuleLoader {
     pub(super) context: LoaderContext,
     pub(super) lock: tokio::sync::Mutex<()>,
     generation: AtomicU64,
-    pub(super) manifest_cache: std::sync::Mutex<Option<super::distribute::ClientManifestCache>>,
+    pub(super) manifest_cache: Mutex<Option<super::distribute::ClientManifestCache>>,
+    pub(super) mounted_fingerprints: Mutex<HashMap<(String, String), String>>,
 }
 
 impl ModuleLoader {
@@ -84,8 +89,80 @@ impl ModuleLoader {
             context,
             lock: tokio::sync::Mutex::new(()),
             generation: AtomicU64::new(1),
-            manifest_cache: std::sync::Mutex::new(None),
+            manifest_cache: Mutex::new(None),
+            mounted_fingerprints: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub(super) fn module_fingerprint(
+        code: &Path,
+        manifest: &BundleManifest,
+        module: &ModuleManifest,
+        approved: &[DangerousPermission],
+    ) -> Result<String, String> {
+        let Some(wasm) = module.wasm.as_deref() else {
+            return Ok(String::new());
+        };
+        let wasm_rel = archive::safe_relative(wasm)?;
+        let wasm_key = slash_path(&wasm_rel);
+        let oci_index = OciAssetIndex::load(code);
+        let wasm_sha = if let Some(blob_ref) = oci_index
+            .as_ref()
+            .and_then(|idx| idx.wasm_blobs.get(&wasm_key))
+        {
+            blob_ref.sha256.clone()
+        } else {
+            let path = code.join(&wasm_rel);
+            let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+            sha256_hex(&bytes)
+        };
+        let mod_json = serde_json::to_vec(module).map_err(|err| err.to_string())?;
+        let perms = manifest.module_permissions(module, approved);
+        let mut perm_names: Vec<&str> = perms
+            .dangerous
+            .iter()
+            .map(|perm| super::permission_name(*perm))
+            .collect();
+        perm_names.sort_unstable();
+        perm_names.dedup();
+        let combined = serde_json::json!({
+            "wasm": wasm_sha,
+            "module": String::from_utf8_lossy(&mod_json),
+            "perms": perm_names,
+        });
+        Ok(sha256_hex(combined.to_string().as_bytes()))
+    }
+
+    pub(super) fn has_matching_fingerprint(&self, bundle: &str, module: &str, fp: &str) -> bool {
+        self.mounted_fingerprints
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(bundle.to_string(), module.to_string()))
+            .is_some_and(|cur| cur == fp)
+    }
+
+    pub(super) fn record_mounted_fingerprints(&self, bundle: &str, entries: &[(String, String)]) {
+        let mut map = self
+            .mounted_fingerprints
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for (module, fp) in entries {
+            map.insert((bundle.to_string(), module.clone()), fp.clone());
+        }
+    }
+
+    pub(super) fn clear_module_fingerprint(&self, bundle: &str, module: &str) {
+        self.mounted_fingerprints
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(bundle.to_string(), module.to_string()));
+    }
+
+    pub(super) fn clear_bundle_fingerprints(&self, bundle: &str) {
+        self.mounted_fingerprints
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(b, _), _| b != bundle);
     }
 
     pub fn generation(&self) -> u64 {
@@ -145,7 +222,12 @@ impl ModuleLoader {
             &staging,
             approve,
             CommitOptions {
-                source: BundleSource::Binary,
+                source: BundleSource::Oci {
+                    reference: String::new(),
+                    digest: pkg.manifest_digest,
+                    config_digest: pkg.config_digest,
+                    last_good_digest: None,
+                },
                 expected_name: None,
                 preserve_last_good: true,
                 inherit_approvals,
@@ -297,6 +379,11 @@ impl ModuleLoader {
                         )
                         .await;
                 }
+                if reference.trim().is_empty() {
+                    return Err(format!(
+                        "bundle `{name}` was installed from a local OCI archive and has no remote source to upgrade from"
+                    ));
+                }
                 let path = std::path::Path::new(reference);
                 if super::layout::is_oci_layout_path(path) {
                     return self.install_oci_layout(bus, path, approve).await;
@@ -433,19 +520,69 @@ impl ModuleLoader {
                 candidates.dedup();
                 unmount_named_modules(bus, &candidates).await?;
             }
+            self.clear_bundle_fingerprints(&manifest.name);
             self.commit(manifest, &dirs, existing.as_ref(), &approved, source)?;
             self.bump_generation();
             return Ok(self.report(manifest, false, pending, Vec::new()));
         }
         let disabled_modules = inherited_disabled_modules(manifest, existing.as_ref());
-        let staged = match self.prepare_bundle_from(staging, manifest, &approved, &disabled_modules)
-        {
-            Ok(staged) => staged,
-            Err(err) => {
-                let _ = std::fs::remove_dir_all(staging);
-                return Err(err);
+        let old_kernel_modules: Vec<String> = self
+            .installed_manifest(&dirs)
+            .ok()
+            .map(|old| {
+                old.modules
+                    .iter()
+                    .filter(|m| m.target == self.context.target && m.wasm.is_some())
+                    .map(|m| m.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let active_modules: Vec<&ModuleManifest> = manifest
+            .modules
+            .iter()
+            .filter(|module| {
+                module.target == self.context.target
+                    && module.wasm.is_some()
+                    && !disabled_modules.contains(&module.name)
+            })
+            .collect();
+        let active_names: HashSet<&str> = active_modules.iter().map(|m| m.name.as_str()).collect();
+        let to_unmount: Vec<String> = old_kernel_modules
+            .into_iter()
+            .filter(|name| !active_names.contains(name.as_str()))
+            .collect();
+
+        let mut kept: Vec<(String, String)> = Vec::new();
+        let mut to_load: Vec<(&ModuleManifest, String)> = Vec::new();
+        for module in active_modules {
+            let fp = match Self::module_fingerprint(staging, manifest, module, &approved) {
+                Ok(fp) => fp,
+                Err(err) => {
+                    let _ = std::fs::remove_dir_all(staging);
+                    return Err(err);
+                }
+            };
+            if self.has_matching_fingerprint(&manifest.name, &module.name, &fp)
+                && bus.mounted_order(&module.name).is_some()
+            {
+                kept.push((module.name.clone(), fp));
+            } else {
+                to_load.push((module, fp));
             }
-        };
+        }
+
+        let mut staged = Vec::with_capacity(to_load.len());
+        for (module, _) in &to_load {
+            match self.prepare_one_module(staging, manifest, module, &approved) {
+                Ok(Some(prepared)) => staged.push(prepared),
+                Ok(None) => {}
+                Err(err) => {
+                    let _ = std::fs::remove_dir_all(staging);
+                    return Err(err);
+                }
+            }
+        }
         let probe = match self.probe_batch(bus, staged).await {
             Ok(probe) => probe,
             Err(err) => {
@@ -454,21 +591,36 @@ impl ModuleLoader {
             }
         };
         let state = self.commit(manifest, &dirs, existing.as_ref(), &approved, source)?;
+        if !to_unmount.is_empty() {
+            let _ = unmount_named_modules(bus, &to_unmount).await;
+            for name in &to_unmount {
+                self.clear_module_fingerprint(&manifest.name, name);
+            }
+        }
         let mut warnings = Vec::new();
         match self.mount_probed_from(bus, probe, &previous_orders).await {
             Ok((orders, repositioned)) => {
                 warnings.extend(repositioned);
+                let new_fps: Vec<(String, String)> = to_load
+                    .iter()
+                    .map(|(m, fp)| (m.name.clone(), fp.clone()))
+                    .collect();
+                self.record_mounted_fingerprints(&manifest.name, &new_fps);
                 let mut state = state;
                 state.enabled = true;
-                // Disabled modules did not mount, so their saved positions
-                // are not in `orders`: carry them over from the record
-                // `commit` retained, or re-enabling would lose their place.
-                let mut merged: std::collections::BTreeMap<String, usize> = state
+                // Disabled and kept unchanged modules carry their onion
+                // positions over alongside newly mounted orders.
+                let mut merged: BTreeMap<String, usize> = state
                     .module_orders
                     .iter()
                     .filter(|(name, _)| disabled_modules.contains(name))
                     .map(|(name, at)| (name.clone(), *at))
                     .collect();
+                for (name, _) in &kept {
+                    if let Some(at) = bus.mounted_order(name) {
+                        merged.insert(name.clone(), at);
+                    }
+                }
                 merged.extend(orders);
                 state.module_orders = merged;
                 state.last_error = None;
@@ -477,6 +629,14 @@ impl ModuleLoader {
                 Ok(self.report(manifest, true, Vec::new(), warnings))
             }
             Err(err) => {
+                let all_kernel: Vec<String> = manifest
+                    .modules
+                    .iter()
+                    .filter(|m| m.target == self.context.target && m.wasm.is_some())
+                    .map(|m| m.name.clone())
+                    .collect();
+                let _ = unmount_named_modules(bus, &all_kernel).await;
+                self.clear_bundle_fingerprints(&manifest.name);
                 let mut state = state;
                 state.enabled = false;
                 state.last_error = Some(err.clone());

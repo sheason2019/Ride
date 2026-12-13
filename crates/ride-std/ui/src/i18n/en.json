@@ -1,6 +1,6 @@
 {
-  "addModel": "+ Add model",
-  "addProvider": "+ Add provider",
+  "addModel": "Add model",
+  "addProvider": "Add provider",
   "agents": "Agents",
   "apiKey": "API Key",
   "attachImage": "Attach an image",
