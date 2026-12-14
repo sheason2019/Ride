@@ -28,6 +28,7 @@ import {
 import { CommandPalette } from './components/CommandPalette';
 import { ImageLightbox, type LightboxImage } from './components/ImageLightbox';
 import { ViewLayer } from './components/ViewLayer';
+import { DesktopWindowChromeOverlay } from './layout/DesktopWindowChrome';
 import { ResponsiveScaffold } from './layout/ResponsiveScaffold';
 import { L2SandboxHost } from './microfrontends/L2SandboxHost';
 import { collectSortedSlotEntries, ModuleSlotHost } from './microfrontends/ModuleSlotHost';
@@ -703,6 +704,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           ) : (
             <TierLayer key="tier-2-workspace">
               <ResponsiveScaffold
+                renderWindowChrome={false}
                 breakpoint={breakpoint}
                 activeNav={shell.activeNav}
                 onSelectNav={shell.setActiveNav}
@@ -828,6 +830,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
             <ImageLightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />
           </>
         )}
+
+        <DesktopWindowChromeOverlay fallbackTestId={showDaemonScreen ? 'daemon-drag-region' : undefined} />
       </div>
     </SandboxPoolContext.Provider>
   );

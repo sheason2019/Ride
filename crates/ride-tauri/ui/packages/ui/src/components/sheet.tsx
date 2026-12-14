@@ -40,8 +40,8 @@ export function SheetContent({
     side === 'bottom'
       ? 'top-4 right-[calc(1rem+var(--inset-right,0px))]'
       : side === 'left'
-        ? 'top-[calc(1rem+var(--inset-top,0px))] right-4'
-        : 'top-[calc(1rem+var(--inset-top,0px))] right-[calc(1rem+var(--inset-right,0px))]';
+        ? 'top-[calc(1rem+var(--ride-window-chrome-top,0px)+var(--inset-top,0px))] right-4'
+        : 'top-[calc(1rem+var(--ride-window-chrome-top,0px)+var(--inset-top,0px))] right-[calc(1rem+var(--inset-right,0px))]';
 
   const consumedClass =
     side === 'bottom'

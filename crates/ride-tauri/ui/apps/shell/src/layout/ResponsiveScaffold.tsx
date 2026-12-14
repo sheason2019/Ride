@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   Bot,
   Check,
@@ -28,7 +28,12 @@ import {
   type NavDestination,
 } from '../state/moduleRoutes';
 import type { Breakpoint } from '../state/useBreakpoint';
-import { DesktopTitlebar, MacTrafficLightSpacer, useDesktopWindowChrome } from './DesktopWindowChrome';
+import {
+  DESKTOP_TITLEBAR_HEIGHT_PX,
+  DesktopTitlebar,
+  MacTrafficLightSpacer,
+  useDesktopWindowChrome,
+} from './DesktopWindowChrome';
 import { MorphNavDrawer, type MorphNavItem } from './MorphNavDrawer';
 import { TopFabBar, type TopFabPrimaryAction } from './TopFabBar';
 
@@ -102,10 +107,15 @@ export interface ResponsiveScaffoldProps {
    *  right primary action). Null/absent renders the default title capsule. */
   topBar?: TopBarDeclaration | null;
   onTopAction?: (actionId: string) => void;
-  /** Reports the floating FAB-row height so the host can push it to guests
-   *  as chromeTop. Desktop titlebar/traffic-light strip occupy normal flow
-   *  above <main>, so they are not part of this value. */
+  /** Reports the floating top-chrome height (desktop overlay offset + FAB row)
+   *  so the host can push it to guests as chromeTop. Desktop titlebar and
+   *  traffic-light drag strips overlay inside <main> rather than occupying
+   *  flow above it, so guest iframes and masks cover 100% of the window. */
   onChromeTopChange?: (chromeTopPx: number) => void;
+  /** Whether to render desktop window chrome overlays locally (default true).
+   *  App.tsx mounts DesktopWindowChromeOverlay at the root stacking context
+   *  and passes false to keep a single always-on-top drag strip. */
+  renderWindowChrome?: boolean;
   children: ReactNode;
 }
 
@@ -130,6 +140,7 @@ export function ResponsiveScaffold({
   topBar,
   onTopAction,
   onChromeTopChange,
+  renderWindowChrome = true,
   children,
 }: ResponsiveScaffoldProps) {
   const { i18n } = useTranslation();
@@ -137,9 +148,15 @@ export function ResponsiveScaffold({
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const macSpacerVisible = isMacOverlay && !windowState.fullscreen;
-  // Guests only clear the floating FAB row they render under; the desktop
-  // titlebar / macOS traffic-light strip above <main> already pushed it down.
-  const chromeTopPx = TOP_BAR_PAD_PX * 2 + TOP_FAB_SIZE_PX;
+  // Desktop drag/titlebar overlays sit inside <main> from y = 0 so guest
+  // iframes and scrim masks fill the whole window; push the floating FAB row
+  // (and guests' safe clearance) below the overlay strip.
+  const topBarOffsetPx = macSpacerVisible
+    ? DESKTOP_TITLEBAR_HEIGHT_PX
+    : isCustomChrome
+      ? DESKTOP_TITLEBAR_HEIGHT_PX + TOP_BAR_PAD_PX
+      : TOP_BAR_PAD_PX;
+  const chromeTopPx = topBarOffsetPx + TOP_FAB_SIZE_PX + TOP_BAR_PAD_PX;
 
   useEffect(() => {
     document.documentElement.style.setProperty('--ride-chrome-top', `${chromeTopPx}px`);
@@ -202,11 +219,8 @@ export function ResponsiveScaffold({
     <div
       data-breakpoint={breakpoint}
       data-fullscreen={windowState.fullscreen ? 'true' : 'false'}
-      className="glass-pane-vellum ride-tier2-caustic relative flex h-full w-full flex-col overflow-hidden border-0 text-foreground"
+      className="glass-pane-vellum ride-tier2-caustic relative flex h-full w-full flex-col overflow-hidden border-0! shadow-none! text-foreground"
     >
-      {isCustomChrome && <DesktopTitlebar windowState={windowState} />}
-      {macSpacerVisible && <MacTrafficLightSpacer />}
-
       <main
         data-slot="scaffold-main"
         className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-0"
@@ -214,8 +228,13 @@ export function ResponsiveScaffold({
         // panel/scrim): glass-pane-vellum only forms one implicitly via
         // backdrop-filter, which disappears under reduced-transparency
         // or engines without backdrop-filter support — the drawer then
-        // escaped upward over the titlebar/traffic lights.
-        style={{ contain: 'layout' }}
+        // stayed unanchored or scrolled unexpectedly.
+        style={
+          {
+            contain: 'layout',
+            '--ride-top-bar-offset': `${topBarOffsetPx}px`,
+          } as CSSProperties
+        }
       >
         <div
           data-slot="scaffold-main-content"
@@ -253,6 +272,8 @@ export function ResponsiveScaffold({
           }
         />
       </main>
+      {renderWindowChrome && isCustomChrome && <DesktopTitlebar windowState={windowState} />}
+      {renderWindowChrome && macSpacerVisible && <MacTrafficLightSpacer />}
     </div>
   );
 }

@@ -31,7 +31,7 @@ export function TopFabBar({
       data-testid="top-fab-bar"
       className="pointer-events-none absolute inset-x-0 top-0 z-40 flex items-start gap-[var(--ride-top-bar-gap,8px)] transition-opacity duration-150"
       style={{
-        paddingTop: 'calc(var(--ride-top-bar-pad, 12px) + var(--inset-top, 0px))',
+        paddingTop: 'calc(var(--ride-top-bar-offset, var(--ride-top-bar-pad, 12px)) + var(--inset-top, 0px))',
         paddingLeft: 'calc(var(--ride-top-bar-pad, 12px) + var(--inset-left, 0px))',
         paddingRight: 'calc(var(--ride-top-bar-pad, 12px) + var(--inset-right, 0px))',
       }}

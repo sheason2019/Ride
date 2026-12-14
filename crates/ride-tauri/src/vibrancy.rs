@@ -124,4 +124,18 @@ mod tests {
             "capabilities/default.json must allow core:window:allow-toggle-maximize"
         );
     }
+
+    #[test]
+    fn tauri_conf_sets_aligned_macos_traffic_light_position() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("tauri.conf.json must be valid JSON");
+        let win = conf["app"]["windows"]
+            .as_array()
+            .and_then(|windows| windows.first())
+            .expect("tauri.conf.json must declare a main window");
+        assert_eq!(win["titleBarStyle"].as_str(), Some("Overlay"));
+        assert_eq!(win["hiddenTitle"].as_bool(), Some(true));
+        assert_eq!(win["trafficLightPosition"]["x"].as_f64(), Some(12.0));
+        assert_eq!(win["trafficLightPosition"]["y"].as_f64(), Some(20.0));
+    }
 }

@@ -1574,14 +1574,14 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
     });
 
-    // Tier-1 list view: ONLY the dedicated overlaid h-[38px] top drag strip has data-tauri-drag-region
+    // Tier-1 list view: ONLY the dedicated overlaid h-9 top drag strip has data-tauri-drag-region
     const topStrip = screen.getByTestId('daemon-drag-region');
     expect(topStrip).toHaveAttribute('data-tauri-drag-region');
-    expect(topStrip.className).toContain('absolute');
+    expect(topStrip.className).toContain('fixed');
     expect(topStrip.className).toContain('inset-x-0');
     expect(topStrip.className).toContain('top-0');
-    expect(topStrip.className).toContain('z-20');
-    expect(topStrip.className).toContain('h-[38px]');
+    expect(topStrip.className).toContain('z-[200]');
+    expect(topStrip.className).toContain('h-9');
     expect(container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(1);
 
     // Main frame, canvas, list view, and interactive controls MUST NOT have data-tauri-drag-region
@@ -1599,7 +1599,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       'data-tauri-drag-region',
     );
 
-    // Drill into detail view: still ONLY the top h-[38px] strip has data-tauri-drag-region, and detail view clears it safely
+    // Drill into detail view: still ONLY the top h-9 strip has data-tauri-drag-region, and detail view clears it safely
     await user.click(localRow);
     await waitFor(() => {
       expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();

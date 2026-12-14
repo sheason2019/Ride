@@ -350,9 +350,21 @@ describe('5-breakpoint responsive navigation', () => {
       });
       const spacer = screen.getByTestId('macos-traffic-light-spacer');
       expect(spacer).toHaveAttribute('data-tauri-drag-region');
-      expect(spacer.className).toContain('h-[38px]');
+      expect(spacer.className).toContain('fixed');
+      expect(spacer.className).toContain('inset-x-0');
+      expect(spacer.className).toContain('top-0');
+      expect(spacer.className).toContain('z-[200]');
+      expect(spacer.className).toContain('h-9');
+      expect(spacer.className).toContain('bg-transparent');
+      const mainEl = container.querySelector('main[data-slot="scaffold-main"]') as HTMLElement;
+      const scaffoldRoot = container.querySelector('[data-breakpoint]') as HTMLElement;
+      expect(scaffoldRoot.className).toContain('border-0!');
+      expect(mainEl).not.toContainElement(spacer);
+      expect(mainEl.style.getPropertyValue('--ride-top-bar-offset')).toBe('36px');
+      expect(document.documentElement.style.getPropertyValue('--ride-chrome-top')).toBe('96px');
       expect(container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(1);
       expect(screen.getByTestId('top-fab-drawer-trigger')).not.toHaveAttribute('data-tauri-drag-region');
+      expect(screen.getByTestId('top-fab-drawer-trigger').className).not.toContain('ride-pressable');
       expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
       expect(screen.queryByTestId('main-drag-region')).not.toBeInTheDocument();
       unmount();
@@ -388,12 +400,20 @@ describe('5-breakpoint responsive navigation', () => {
     try {
       const { container, rerender, unmount } = renderScaffold({ breakpoint: 'large' });
       const titlebar = await screen.findByTestId('desktop-titlebar');
+      expect(titlebar.className).toContain('fixed');
+      expect(titlebar.className).toContain('inset-x-0');
+      expect(titlebar.className).toContain('top-0');
+      expect(titlebar.className).toContain('z-[200]');
+      expect(titlebar.className).toContain('h-9');
       expect(titlebar.className).toContain('items-stretch');
       expect(titlebar.className).toContain('pr-0');
       expect(titlebar.className).toContain('border-0');
       expect(titlebar.className).toContain('bg-transparent');
       expect(titlebar.className).not.toContain('glass-pane-cobalt');
       expect(titlebar.textContent).toBe('');
+      const mainEl = container.querySelector('main[data-slot="scaffold-main"]') as HTMLElement;
+      expect(mainEl).not.toContainElement(titlebar);
+      expect(mainEl.style.getPropertyValue('--ride-top-bar-offset')).toBe('48px');
       expect(container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(1);
       const minBtn = screen.getByTestId('window-minimize-btn');
       const maxBtn = screen.getByTestId('window-maximize-btn');
@@ -406,9 +426,9 @@ describe('5-breakpoint responsive navigation', () => {
       expect(closeBtn.className).toContain('hover:bg-[#e81123]');
       expect(closeBtn.className).toContain('hover:text-white');
       expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
-      // The custom titlebar already occupies normal flow above <main>; guests
-      // only clear the 72px floating FAB row, never the titlebar again.
-      expect(document.documentElement.style.getPropertyValue('--ride-chrome-top')).toBe('72px');
+      // The custom titlebar overlays inside <main>, so chromeTop includes the
+      // 48px top-bar offset plus the 48px FAB row and 12px bottom gap (108px).
+      expect(document.documentElement.style.getPropertyValue('--ride-chrome-top')).toBe('108px');
 
       Object.defineProperty(Navigator.prototype, 'userAgent', {
         configurable: true,

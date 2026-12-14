@@ -194,12 +194,14 @@ export function DesktopWindowControls({ windowState }: { windowState: DesktopWin
   );
 }
 
+export const DESKTOP_TITLEBAR_HEIGHT_PX = 36;
+
 export function DesktopTitlebar({ windowState }: { windowState: DesktopWindowState }) {
   return (
     <header
       data-testid="desktop-titlebar"
       data-tauri-drag-region
-      className="z-30 flex h-9 shrink-0 items-stretch justify-end border-0 bg-transparent pr-0 select-none"
+      className="pointer-events-auto fixed inset-x-0 top-0 z-[200] flex h-9 items-stretch justify-end border-0 bg-transparent pr-0 select-none"
     >
       <DesktopWindowControls windowState={windowState} />
     </header>
@@ -215,7 +217,42 @@ export function MacTrafficLightSpacer({
     <div
       data-tauri-drag-region
       data-testid={testId}
-      className="h-[38px] w-full shrink-0 select-none"
+      className="pointer-events-auto fixed inset-x-0 top-0 z-[200] h-9 w-full bg-transparent select-none"
     />
   );
+}
+
+export function DesktopWindowChromeOverlay({ fallbackTestId }: { fallbackTestId?: string }) {
+  const { platform, isMacOverlay, isCustomChrome, windowState } = useDesktopWindowChrome();
+  const isMobile = platform === 'ios' || platform === 'android';
+  const windowChromeTopPx =
+    isCustomChrome || (isMacOverlay && !windowState.fullscreen) ? DESKTOP_TITLEBAR_HEIGHT_PX : 0;
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    const root = document.documentElement;
+    root.style.setProperty('--ride-window-chrome-top', `${windowChromeTopPx}px`);
+    return () => {
+      root.style.removeProperty('--ride-window-chrome-top');
+    };
+  }, [windowChromeTopPx]);
+
+  if (isMobile) return null;
+  if (isCustomChrome) return <DesktopTitlebar windowState={windowState} />;
+  if (isMacOverlay) return windowState.fullscreen ? null : <MacTrafficLightSpacer />;
+  if (fallbackTestId) {
+    return (
+      <div
+        data-tauri-drag-region
+        data-testid={fallbackTestId}
+        className="pointer-events-auto fixed inset-x-0 top-0 z-[200] flex h-9 items-stretch justify-end bg-transparent select-none"
+        style={{
+          paddingTop: 'var(--inset-top, 0px)',
+          paddingLeft: 'var(--inset-left, 0px)',
+          paddingRight: 'var(--inset-right, 0px)',
+        }}
+      />
+    );
+  }
+  return null;
 }

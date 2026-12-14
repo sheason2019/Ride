@@ -36,7 +36,7 @@ import { BundleDialogs } from '../components/BundleDialogs';
 import { DaemonAppSettingsButton } from '../components/DaemonAppSettingsButton';
 import { DaemonConnectDialog } from '../components/DaemonConnectDialog';
 import type { LocalePreference } from '../i18n';
-import { DesktopWindowControls, useDesktopWindowChrome } from '../layout/DesktopWindowChrome';
+import { useDesktopWindowChrome } from '../layout/DesktopWindowChrome';
 import { useBundleManager } from '../modules/settings/useBundleManager';
 import type { HostBridge } from '../state/hostBridge';
 import { useBackHandler } from '../state/backStack';
@@ -135,7 +135,7 @@ export function DaemonScreen({
 }: DaemonScreenProps) {
   const { t } = useTranslation();
   const { showToast } = useToast();
-  const { platform, isCustomChrome, windowState } = useDesktopWindowChrome();
+  const { platform, windowState } = useDesktopWindowChrome();
   const isMobile = platform === 'ios' || platform === 'android';
   const mgr = useBundleManager({
     bridge,
@@ -396,22 +396,7 @@ export function DaemonScreen({
       data-fullscreen={windowState.fullscreen ? 'true' : 'false'}
       className="relative z-10 flex h-full w-full flex-col overflow-hidden text-foreground"
     >
-      {isMobile ? (
-        <SafeArea top right={false} bottom={false} left={false} className="shrink-0" />
-      ) : (
-        <div
-          data-tauri-drag-region
-          data-testid="daemon-drag-region"
-          className="absolute inset-x-0 top-0 z-20 flex h-[38px] items-stretch justify-end select-none"
-          style={{
-            paddingTop: 'var(--inset-top, 0px)',
-            paddingLeft: 'var(--inset-left, 0px)',
-            paddingRight: 'var(--inset-right, 0px)',
-          }}
-        >
-          {isCustomChrome && <DesktopWindowControls windowState={windowState} />}
-        </div>
-      )}
+      {isMobile && <SafeArea top right={false} bottom={false} left={false} className="shrink-0" />}
 
       <main
         className="relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto"

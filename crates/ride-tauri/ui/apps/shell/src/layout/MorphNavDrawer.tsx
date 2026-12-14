@@ -247,7 +247,7 @@ export function MorphNavDrawer({
         transition={scrimTransition}
         onClick={close}
         className={cn(
-          'glass-scrim fixed inset-0 z-40',
+          'glass-scrim fixed -inset-2 z-40',
           open ? 'pointer-events-auto' : 'pointer-events-none',
         )}
         style={{ visibility: contentVisibility, willChange: 'opacity' }}
@@ -262,7 +262,7 @@ export function MorphNavDrawer({
         onKeyDown={onPanelKeyDown}
         className="glass-pane-drawer pointer-events-auto fixed z-50 overflow-hidden text-foreground"
         style={{
-          top: 'calc(var(--ride-top-bar-pad, 12px) + var(--inset-top, 0px))',
+          top: 'calc(var(--ride-top-bar-offset, var(--ride-top-bar-pad, 12px)) + var(--inset-top, 0px))',
           left: 'calc(var(--ride-top-bar-pad, 12px) + var(--inset-left, 0px))',
           borderRadius: '24px',
           contain: 'layout style',
@@ -283,7 +283,7 @@ export function MorphNavDrawer({
           aria-label={t('expandSidebar')}
           title={t('expandSidebar')}
           onClick={() => onOpenChange(true)}
-          className="absolute top-0 left-0 ride-pressable inline-flex h-[var(--ride-top-fab-size,48px)] w-[var(--ride-top-fab-size,48px)] cursor-pointer items-center justify-center rounded-full text-foreground outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+          className="absolute top-0 left-0 inline-flex h-[var(--ride-top-fab-size,48px)] w-[var(--ride-top-fab-size,48px)] cursor-pointer items-center justify-center rounded-full text-foreground outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
           style={{ willChange: 'opacity' }}
         >
           <span aria-hidden="true" className="inline-flex items-center justify-center">
@@ -314,7 +314,8 @@ export function MorphNavDrawer({
           className="absolute top-0 left-0 flex flex-col gap-3 overflow-x-hidden overflow-y-auto overscroll-contain p-3"
           style={{
             width: panelSize.width,
-            maxHeight: 'calc(100dvh - var(--inset-top, 0px) - 24px)',
+            maxHeight:
+              'calc(100dvh - var(--ride-top-bar-offset, var(--ride-top-bar-pad, 12px)) - var(--inset-top, 0px) - var(--ride-top-bar-pad, 12px))',
             visibility: contentVisibility,
             pointerEvents: open ? 'auto' : 'none',
             transform: 'none',
