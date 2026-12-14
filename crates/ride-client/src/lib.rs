@@ -31,6 +31,7 @@ use ride_kernel::host::{
 use ride_kernel::{Bus, Orchestrator};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -346,7 +347,7 @@ impl Client {
     pub async fn bundles_install(
         &self,
         archive: Vec<u8>,
-        approve: &[String],
+        approve: &BTreeMap<String, Vec<String>>,
     ) -> Result<BundleReport, KernelError> {
         let report = self.bundle_channel().install(archive, approve).await?;
         if report.enabled {
@@ -365,7 +366,7 @@ impl Client {
     pub async fn bundles_install_url(
         &self,
         spec: &str,
-        approve: &[String],
+        approve: &BTreeMap<String, Vec<String>>,
     ) -> Result<BundleReport, KernelError> {
         let report = self.bundle_channel().install_url(spec, approve).await?;
         if report.enabled {
@@ -377,7 +378,7 @@ impl Client {
     pub async fn bundles_install_path(
         &self,
         path: &str,
-        approve: &[String],
+        approve: &BTreeMap<String, Vec<String>>,
     ) -> Result<BundleReport, KernelError> {
         let report = self.bundle_channel().install_path(path, approve).await?;
         if report.enabled {
@@ -389,7 +390,7 @@ impl Client {
     pub async fn bundles_upgrade(
         &self,
         name: &str,
-        approve: &[String],
+        approve: &BTreeMap<String, Vec<String>>,
     ) -> Result<BundleReport, KernelError> {
         let report = self.bundle_channel().upgrade(name, approve).await?;
         if report.enabled {
@@ -414,7 +415,7 @@ impl Client {
         &self,
         name: &str,
         enabled: bool,
-        approve: &[String],
+        approve: &BTreeMap<String, Vec<String>>,
     ) -> Result<BundleReport, KernelError> {
         let report = self
             .bundle_channel()
@@ -429,10 +430,11 @@ impl Client {
         name: &str,
         module: &str,
         enabled: bool,
+        approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         let report = self
             .bundle_channel()
-            .set_module_enabled(name, module, enabled)
+            .set_module_enabled(name, module, enabled, approve)
             .await?;
         let _ = self.sync_bundles().await;
         Ok(report)
@@ -543,10 +545,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn thin_client_syncs_empty_daemon_to_connected_state() {
-        let dir =
-            std::env::temp_dir().join(format!("ride-client-empty-sync-{}", std::process::id()));
+    async fn start_empty_daemon(label: &str) -> (PathBuf, ride_kernel::host::HostedWasmServer) {
+        let dir = std::env::temp_dir().join(format!(
+            "ride-client-{label}-{}-{}",
+            std::process::id(),
+            ride_kernel::bundle::sha256_hex(label.as_bytes())
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp home");
         let cfg = serde_json::json!({ "home": dir.display().to_string() }).to_string();
@@ -556,6 +560,12 @@ mod tests {
         )
         .await
         .expect("empty daemon starts");
+        (dir, hosted)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn thin_client_syncs_empty_daemon_to_connected_state() {
+        let (dir, hosted) = start_empty_daemon("empty-sync").await;
         let client = Client::with_files(
             RidePaths::new(&dir),
             format!("http://127.0.0.1:{}", hosted.port),
@@ -588,20 +598,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn thin_client_reports_sync_error_when_daemon_rejects_auth() {
-        let dir = std::env::temp_dir().join(format!(
-            "ride-client-auth-err-{}-{}",
-            std::process::id(),
-            ride_kernel::bundle::sha256_hex(b"seed")
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp home");
-        let cfg = serde_json::json!({ "home": dir.display().to_string() }).to_string();
-        let hosted = ride_kernel::host::serve_wasm_daemon(
-            Some(&cfg),
-            std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
-        )
-        .await
-        .expect("empty daemon starts");
+        let (dir, hosted) = start_empty_daemon("auth-err").await;
         let client =
             Client::with_token(format!("http://127.0.0.1:{}", hosted.port), "invalid-token");
         let mut watch = client.sync_state();

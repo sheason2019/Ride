@@ -1,8 +1,39 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useToast } from '@ride/ui';
-import type { BundleView, SyncedUiModule } from '@ride/sdk';
+import type { BundleView, ModuleApprovalMap, SyncedUiModule } from '@ride/sdk';
 import { asHostFailure, type HostBridge } from '../../state/hostBridge';
+
+export interface ApprovalRequest {
+  name: string;
+  version: string;
+  pendingModules: ModuleApprovalMap;
+  singleModule?: string;
+  remoteSpec?: string;
+  downloadInfo?: { missingBytes: number; totalBytes: number };
+}
+
+export function bundlePendingEntries(
+  pendingModules?: ModuleApprovalMap | null,
+): Array<[string, string[]]> {
+  return Object.entries(pendingModules ?? {})
+    .filter(([, perms]) => perms.length > 0)
+    .sort(([a], [b]) => a.localeCompare(b));
+}
+
+export function hasPendingModules(pendingModules?: ModuleApprovalMap | null): boolean {
+  return bundlePendingEntries(pendingModules).length > 0;
+}
+
+export function bundleApprovedPermissions(bundle: BundleView): string[] {
+  const out: string[] = [];
+  for (const mod of bundle.module_views ?? []) {
+    for (const perm of mod.approved ?? []) {
+      if (!out.includes(perm)) out.push(perm);
+    }
+  }
+  return out;
+}
 
 function errorMessage(err: unknown): string {
   return asHostFailure(err).message;
@@ -102,13 +133,11 @@ export function useBundleManager({
   const [installError, setInstallError] = useState('');
   const [busyName, setBusyName] = useState<string | null>(null);
   const [busyModuleKey, setBusyModuleKey] = useState<string | null>(null);
-  const [approvalBundle, setApprovalBundle] = useState<BundleView | null>(null);
+  const [approvalBundle, setApprovalBundle] = useState<ApprovalRequest | null>(null);
+  const [selectedApprovalModules, setSelectedApprovalModules] = useState<Record<string, boolean>>(
+    {},
+  );
   const [approveError, setApproveError] = useState('');
-  const [pendingRemoteSpec, setPendingRemoteSpec] = useState<string | null>(null);
-  const [remoteDownloadInfo, setRemoteDownloadInfo] = useState<{
-    missingBytes: number;
-    totalBytes: number;
-  } | null>(null);
   const [removeTarget, setRemoveTarget] = useState<BundleView | null>(null);
   const [purgeData, setPurgeData] = useState(false);
   const [daemonVersion, setDaemonVersion] = useState<string | null>(null);
@@ -151,26 +180,36 @@ export function useBundleManager({
     return map;
   }, [uiModules]);
 
+  const openApprovalRequest = (req: ApprovalRequest | null) => {
+    setApproveError('');
+    if (!req) {
+      setApprovalBundle(null);
+      setSelectedApprovalModules({});
+      return;
+    }
+    const nextSelected: Record<string, boolean> = {};
+    for (const [moduleName] of bundlePendingEntries(req.pendingModules)) {
+      nextSelected[moduleName] = true;
+    }
+    setSelectedApprovalModules(nextSelected);
+    setApprovalBundle(req);
+  };
+
+  const toggleApprovalModule = (moduleName: string, checked: boolean) => {
+    setApproveError('');
+    setSelectedApprovalModules((prev) => ({ ...prev, [moduleName]: checked }));
+  };
+
   const promptPendingApproval = (report: {
     name: string;
     version: string;
-    pending: string[];
+    pending: ModuleApprovalMap;
   }) => {
-    if (report.pending && report.pending.length > 0) {
-      setApproveError('');
-      setApprovalBundle({
+    if (hasPendingModules(report.pending)) {
+      openApprovalRequest({
         name: report.name,
         version: report.version,
-        enabled: false,
-        declared: report.pending,
-        approved: [],
-        pending: report.pending,
-        modules: [],
-        essential: false,
-        order: 0,
-        source: null,
-        installed_at: '',
-        last_error: null,
+        pendingModules: report.pending,
       });
     }
   };
@@ -183,31 +222,21 @@ export function useBundleManager({
     try {
       if (bridge.bundleInspectRemote && looksLikeOciSpec(spec)) {
         const preview = await bridge.bundleInspectRemote(spec);
-        if (preview.dangerous_permissions.length > 0) {
-          setApproveError('');
-          setPendingRemoteSpec(spec);
-          setRemoteDownloadInfo({
-            missingBytes: preview.missing_layer_bytes,
-            totalBytes: preview.total_layer_bytes,
-          });
-          setApprovalBundle({
+        if (hasPendingModules(preview.module_permissions)) {
+          openApprovalRequest({
             name: preview.name,
             version: preview.version,
-            enabled: false,
-            declared: preview.dangerous_permissions,
-            approved: [],
-            pending: preview.dangerous_permissions,
-            modules: preview.modules,
-            essential: false,
-            order: 0,
-            source: { kind: 'oci', reference: preview.reference, digest: preview.digest },
-            installed_at: '',
-            last_error: null,
+            pendingModules: preview.module_permissions,
+            remoteSpec: spec,
+            downloadInfo: {
+              missingBytes: preview.missing_layer_bytes,
+              totalBytes: preview.total_layer_bytes,
+            },
           });
           return true;
         }
       }
-      const report = await bridge.bundleInstallUrl(spec, []);
+      const report = await bridge.bundleInstallUrl(spec, {});
       setSpecInput('');
       showToast(t('bundleInstalledNotice', { name: report.name }), 'success');
       await onRefreshBundles();
@@ -233,9 +262,9 @@ export function useBundleManager({
       if (!picked) return false;
       const report =
         picked.path && bridge.bundleInstallPath
-          ? await bridge.bundleInstallPath(picked.path, [])
+          ? await bridge.bundleInstallPath(picked.path, {})
           : picked.bytes
-            ? await bridge.bundleInstallBytes(picked.bytes, [])
+            ? await bridge.bundleInstallBytes(picked.bytes, {})
             : null;
       if (report) {
         showToast(t('bundleInstalledNotice', { name: report.name }), 'success');
@@ -255,13 +284,17 @@ export function useBundleManager({
   };
 
   const handleToggle = async (bundle: BundleView) => {
-    if (!bundle.enabled && bundle.pending.length > 0) {
-      setApprovalBundle(bundle);
+    if (!bundle.enabled && hasPendingModules(bundle.pending_modules)) {
+      openApprovalRequest({
+        name: bundle.name,
+        version: bundle.version,
+        pendingModules: bundle.pending_modules,
+      });
       return;
     }
     setBusyName(bundle.name);
     try {
-      const report = await bridge.bundleSetEnabled(bundle.name, !bundle.enabled, bundle.approved);
+      const report = await bridge.bundleSetEnabled(bundle.name, !bundle.enabled, {});
       if (report.last_error) {
         showToast(report.last_error, 'error');
       } else {
@@ -282,9 +315,20 @@ export function useBundleManager({
 
   const handleToggleModule = async (bundle: BundleView, moduleName: string, enabled: boolean) => {
     if (!bridge.bundleSetModuleEnabled) return;
+    const modView = bundle.module_views?.find((m) => m.name === moduleName);
+    const pendingForModule = modView?.pending ?? bundle.pending_modules?.[moduleName] ?? [];
+    if (enabled && pendingForModule.length > 0) {
+      openApprovalRequest({
+        name: bundle.name,
+        version: bundle.version,
+        pendingModules: { [moduleName]: pendingForModule },
+        singleModule: moduleName,
+      });
+      return;
+    }
     setBusyModuleKey(`${bundle.name}::${moduleName}`);
     try {
-      await bridge.bundleSetModuleEnabled(bundle.name, moduleName, enabled);
+      await bridge.bundleSetModuleEnabled(bundle.name, moduleName, enabled, []);
       showToast(
         enabled
           ? t('bundleModuleEnabledNotice', { name: moduleName })
@@ -301,25 +345,45 @@ export function useBundleManager({
 
   const handleApprove = async () => {
     if (!approvalBundle || busyName) return;
+    const chosen: ModuleApprovalMap = {};
+    for (const [moduleName, perms] of bundlePendingEntries(approvalBundle.pendingModules)) {
+      if (selectedApprovalModules[moduleName] !== false) {
+        chosen[moduleName] = perms;
+      }
+    }
+    if (Object.keys(chosen).length === 0) {
+      setApproveError(t('bundleApprovalSelectAtLeastOne'));
+      return;
+    }
     setApproveError('');
     setBusyName(approvalBundle.name);
     try {
-      const all = Array.from(new Set([...approvalBundle.approved, ...approvalBundle.pending]));
-      if (pendingRemoteSpec) {
-        const report = await bridge.bundleInstallUrl(pendingRemoteSpec, all);
-        setPendingRemoteSpec(null);
-        setRemoteDownloadInfo(null);
+      if (approvalBundle.singleModule && bridge.bundleSetModuleEnabled) {
+        const modName = approvalBundle.singleModule;
+        const report = await bridge.bundleSetModuleEnabled(
+          approvalBundle.name,
+          modName,
+          true,
+          chosen[modName] ?? [],
+        );
+        if (report.last_error) {
+          showToast(report.last_error, 'error');
+        } else {
+          showToast(t('bundleModuleEnabledNotice', { name: modName }), 'success');
+        }
+      } else if (approvalBundle.remoteSpec) {
+        const report = await bridge.bundleInstallUrl(approvalBundle.remoteSpec, chosen);
         setSpecInput('');
         showToast(t('bundleInstalledNotice', { name: report.name }), 'success');
       } else {
-        const report = await bridge.bundleSetEnabled(approvalBundle.name, true, all);
+        const report = await bridge.bundleSetEnabled(approvalBundle.name, true, chosen);
         if (report.last_error) {
           showToast(report.last_error, 'error');
         } else {
           showToast(t('bundleEnabledNotice', { name: approvalBundle.name }), 'success');
         }
       }
-      setApprovalBundle(null);
+      openApprovalRequest(null);
       await onRefreshBundles();
     } catch (err) {
       const message = errorMessage(err);
@@ -334,13 +398,16 @@ export function useBundleManager({
     if (!bridge.bundleUpgrade) return;
     setBusyName(bundle.name);
     try {
-      const report = await bridge.bundleUpgrade(bundle.name, bundle.approved);
+      const report = await bridge.bundleUpgrade(bundle.name, {});
       if (report?.warnings?.some((w) => w.includes('up to date'))) {
         showToast(t('bundleAlreadyUpToDate', { name: bundle.name }), 'info');
       } else {
         showToast(t('bundleUpgradedNotice', { name: bundle.name }), 'success');
       }
       await onRefreshBundles();
+      if (report) {
+        promptPendingApproval(report);
+      }
     } catch (err) {
       showToast(errorMessage(err), 'error');
     } finally {
@@ -385,15 +452,23 @@ export function useBundleManager({
     setInstallError,
     busyName,
     approvalBundle,
+    selectedApprovalModules,
+    toggleApprovalModule,
     approveError,
-    remoteDownloadInfo,
-    setApprovalBundle: (bundle: BundleView | null) => {
-      setApproveError('');
+    setApprovalBundle: (bundle: BundleView | ApprovalRequest | null) => {
       if (!bundle) {
-        setPendingRemoteSpec(null);
-        setRemoteDownloadInfo(null);
+        openApprovalRequest(null);
+        return;
       }
-      setApprovalBundle(bundle);
+      if ('pendingModules' in bundle) {
+        openApprovalRequest(bundle);
+        return;
+      }
+      openApprovalRequest({
+        name: bundle.name,
+        version: bundle.version,
+        pendingModules: bundle.pending_modules,
+      });
     },
     removeTarget,
     setRemoveTarget,

@@ -19,10 +19,15 @@ import {
   BundleModuleSwitchList,
   getBundleStatus,
 } from '../../components/BundleManagement';
-import type { BundleManagerState } from '../../modules/settings/useBundleManager';
+import {
+  bundleApprovedPermissions,
+  hasPendingModules,
+  type BundleManagerState,
+} from '../../modules/settings/useBundleManager';
 import { useBackHandler } from '../../state/backStack';
 
-export const INCOMPATIBLE_MESSAGE_PATTERN = /abi|mismatch|version|incompatib|protocol/i;
+export const INCOMPATIBLE_MESSAGE_PATTERN =
+  /abi|mismatch|version|incompatib|protocol|state format|outdated/i;
 
 export function findIncompatibleBundleNames(
   bundles: BundleView[],
@@ -296,7 +301,7 @@ export function DaemonExtensionsSection({
                             <span>{status.label}</span>
                           </span>
                         )}
-                        {bundle.pending.length > 0 && (
+                        {hasPendingModules(bundle.pending_modules) && (
                           <Button
                             variant="cobalt"
                             size="sm"
@@ -306,15 +311,30 @@ export function DaemonExtensionsSection({
                             {t('bundleApprove')}
                           </Button>
                         )}
-                        <Button
-                          variant="tonal"
-                          size="sm"
-                          disabled={isBusy}
-                          className="pointer-events-auto text-muted-foreground"
-                          onClick={() => void manager.handleToggle(bundle)}
-                        >
-                          {bundle.enabled ? t('bundleDisable') : t('bundleEnable')}
-                        </Button>
+                        {isIncompatible && !bundle.enabled && bundle.modules.length === 0 ? (
+                          canRemove && (
+                            <Button
+                              variant="destructive"
+                              size="sm"
+                              disabled={isBusy}
+                              data-testid={`bundle-remove-row-btn-${bundle.name}`}
+                              className="pointer-events-auto"
+                              onClick={() => manager.setRemoveTarget(bundle)}
+                            >
+                              {t('bundleRemove')}
+                            </Button>
+                          )
+                        ) : (
+                          <Button
+                            variant="tonal"
+                            size="sm"
+                            disabled={isBusy}
+                            className="pointer-events-auto text-muted-foreground"
+                            onClick={() => void manager.handleToggle(bundle)}
+                          >
+                            {bundle.enabled ? t('bundleDisable') : t('bundleEnable')}
+                          </Button>
+                        )}
                       </div>
                     </div>
 
@@ -340,7 +360,7 @@ export function DaemonExtensionsSection({
                               <div className="text-destructive select-text">{bundle.last_error}</div>
                             )}
                             <BundleExpandedDetails
-                              permissions={bundle.approved}
+                              permissions={bundleApprovedPermissions(bundle)}
                               modules={[]}
                             />
                             <BundleModuleSwitchList bundle={bundle} manager={manager} />
@@ -496,6 +516,20 @@ export function DaemonExtensionsSection({
               >
                 {t('retrySync')}
               </Button>
+              {canRemove && (
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  data-testid="daemon-remove-incompatible-bundle-btn"
+                  disabled={isIncompatibleBusy || actionBusy}
+                  onClick={() => {
+                    closeIncompatibleDialog();
+                    manager.setRemoveTarget(incompatibleBundle);
+                  }}
+                >
+                  {t('bundleRemove')}
+                </Button>
+              )}
               {canUpgrade && (
                 <Button
                   variant="default"

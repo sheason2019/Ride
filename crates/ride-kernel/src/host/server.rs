@@ -310,8 +310,7 @@ mod tests {
         }
         std::fs::write(dirs.code().join("bundle.json"), manifest.to_string())
             .expect("manifest write");
-        let mut state = crate::bundle::BundleState::new(bundle_name, "0.1.0");
-        state.enabled = true;
+        let state = crate::bundle::BundleState::new(bundle_name, "0.1.0");
         state.save(&dirs.state()).expect("state save");
 
         let server = serve_daemon_with_auth(SocketAddr::from(([127, 0, 0, 1], 0)), &paths, None)
@@ -340,7 +339,6 @@ mod tests {
             "name": "demo-ui",
             "version": "0.1.0",
             "protocol": "0.1.0",
-            "permissions": { "dangerous": [] },
             "modules": [{
                 "name": "demo-ui-client",
                 "version": "0.1.0",
@@ -481,8 +479,7 @@ mod tests {
         let dirs = crate::bundle::BundleDirs::new(&paths, "broken-std");
         std::fs::create_dir_all(dirs.code()).expect("broken code dir");
         std::fs::write(dirs.code().join("bundle.json"), "{ not json").expect("broken manifest");
-        let mut state = crate::bundle::BundleState::new("broken-std", "0.1.0");
-        state.enabled = true;
+        let state = crate::bundle::BundleState::new("broken-std", "0.1.0");
         state.save(&dirs.state()).expect("broken state");
 
         let server = serve_daemon_with_auth(SocketAddr::from(([127, 0, 0, 1], 0)), &paths, None)
@@ -531,15 +528,13 @@ mod tests {
 
         let healthy_dirs = crate::bundle::BundleDirs::new(&paths, "healthy-bundle");
         let mut healthy_state = crate::bundle::BundleState::new("healthy-bundle", "0.1.0");
-        healthy_state.enabled = true;
         healthy_state.last_error = Some("stale error".into());
         healthy_state
             .save(&healthy_dirs.state())
             .expect("save healthy state");
 
         let broken_dirs = crate::bundle::BundleDirs::new(&paths, "broken-bundle");
-        let mut broken_state = crate::bundle::BundleState::new("broken-bundle", "0.1.0");
-        broken_state.enabled = true;
+        let broken_state = crate::bundle::BundleState::new("broken-bundle", "0.1.0");
         broken_state
             .save(&broken_dirs.state())
             .expect("save broken state");

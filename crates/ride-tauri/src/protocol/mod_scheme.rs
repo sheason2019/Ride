@@ -631,22 +631,33 @@ fn manifest_ui_assets(
 }
 
 /// Whether a direct `ride-mod://` request for this module must be refused
-/// on the host record alone: the bundle's `state.json` exists and says the
-/// bundle is switched off or this module was switched off on its own. A
-/// bundle with no record on this home is not blocked here — there is no
-/// host decision to honour, and the synced-module list remains the gate.
+/// on the host record alone: the bundle's `state.json` exists and says this
+/// module was switched off on its own or has unapproved dangerous permissions.
+/// A bundle with no record on this home is not blocked here — there is no host
+/// decision to honour, and the synced-module list remains the gate.
 fn module_ui_blocked(paths: &RidePaths, bundle_name: &str, module_name: &str) -> bool {
     let dirs = BundleDirs::new(paths, bundle_name);
-    match ride_kernel::bundle::BundleState::load(&dirs.state()) {
-        Ok(Some(state)) => {
-            !state.enabled
-                || state
-                    .disabled_modules
-                    .iter()
-                    .any(|disabled| disabled == module_name)
-        }
-        _ => false,
+    let Ok(Some(state)) = ride_kernel::bundle::BundleState::load(&dirs.state()) else {
+        return false;
+    };
+    if state
+        .disabled_modules
+        .iter()
+        .any(|disabled| disabled == module_name)
+    {
+        return true;
     }
+    let Ok(raw) = std::fs::read_to_string(dirs.code().join("bundle.json")) else {
+        return false;
+    };
+    let Ok(manifest) = ride_kernel::BundleManifest::parse(&raw) else {
+        return false;
+    };
+    manifest
+        .modules
+        .iter()
+        .find(|module| module.name == module_name)
+        .is_some_and(|module| !ride_kernel::bundle::module_effectively_enabled(module, &state))
 }
 
 fn resolve_module_ui_root(
@@ -1020,7 +1031,6 @@ mod tests {
         });
         std::fs::write(dirs.code().join("bundle.json"), manifest.to_string()).unwrap();
         let mut state = ride_kernel::bundle::BundleState::new("two-ui", "0.1.0");
-        state.enabled = true;
         state.disabled_modules = vec!["persona".to_string()];
         state.save(&dirs.state()).unwrap();
 
@@ -1035,11 +1045,11 @@ mod tests {
         assert_eq!(allowed.status(), StatusCode::OK);
         assert!(String::from_utf8_lossy(allowed.body()).contains("other"));
 
-        // A switched-off bundle refuses every module the same way.
+        // Disabling the sibling module blocks it the same way.
         let mut state = ride_kernel::bundle::BundleState::load(&dirs.state())
             .unwrap()
             .expect("state exists");
-        state.enabled = false;
+        state.disabled_modules = vec!["persona".to_string(), "other".to_string()];
         state.save(&dirs.state()).unwrap();
         let blocked = get(&paths, "ride-mod://two-ui/other/entry.js", None);
         assert_eq!(blocked.status(), StatusCode::NOT_FOUND);

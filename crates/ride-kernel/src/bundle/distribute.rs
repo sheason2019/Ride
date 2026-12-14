@@ -12,9 +12,10 @@ use tar::Builder;
 use super::archive;
 use super::cas::{BlobCas, OciAssetIndex};
 use super::install::ModuleLoader;
+use super::state::BundleState;
 use super::{
-    BundleDirs, ClientBundleManifest, ClientBundleModuleEntry, bundle_effectively_enabled,
-    is_valid_sha256_hex, sha256_hex,
+    BundleDirs, ClientBundleManifest, ClientBundleModuleEntry, is_valid_sha256_hex,
+    module_approved_permissions, module_effectively_enabled, sha256_hex,
 };
 use crate::wasm::{BundleManifest, DangerousPermission, ModuleManifest, ModuleTarget};
 
@@ -30,10 +31,7 @@ pub(super) struct ClientManifestCache {
 struct ClientBundleSource {
     manifest: BundleManifest,
     code_dir: PathBuf,
-    approved: Vec<DangerousPermission>,
-    /// Modules the user switched off one by one: never distributed, so
-    /// clients unload them exactly as if the bundle had dropped them.
-    disabled_modules: Vec<String>,
+    state: BundleState,
 }
 
 struct CacheBuildState<'a> {
@@ -49,7 +47,7 @@ impl ModuleLoader {
     fn collect_client_sources(&self) -> Result<Vec<ClientBundleSource>, String> {
         let mut out = Vec::new();
         for state in self.list()? {
-            if !state.enabled || state.last_error.is_some() {
+            if state.last_error.is_some() {
                 continue;
             }
             let dirs = BundleDirs::new(&self.context().paths, &state.name);
@@ -59,14 +57,17 @@ impl ModuleLoader {
             let Ok(manifest) = self.installed_manifest(&dirs) else {
                 continue;
             };
-            if !bundle_effectively_enabled(&manifest, &state) {
+            let has_active_client_module = manifest.modules.iter().any(|m| {
+                (m.target == ModuleTarget::Client || m.ui.is_some() || m.tui.is_some())
+                    && module_effectively_enabled(m, &state)
+            });
+            if !has_active_client_module {
                 continue;
             }
             out.push(ClientBundleSource {
                 manifest,
                 code_dir: dirs.code(),
-                approved: state.approved,
-                disabled_modules: state.disabled_modules.clone(),
+                state,
             });
         }
         Ok(out)
@@ -96,7 +97,7 @@ impl ModuleLoader {
         for src in self.collect_client_sources()? {
             let oci_index = OciAssetIndex::load(&src.code_dir);
             for module in src.manifest.modules.iter().filter(|m| {
-                !src.disabled_modules.contains(&m.name)
+                module_effectively_enabled(m, &src.state)
                     && (m.target == ModuleTarget::Client || m.ui.is_some() || m.tui.is_some())
             }) {
                 if let Some(entry) =
@@ -159,9 +160,10 @@ impl ModuleLoader {
         approved: &[DangerousPermission],
         bytes: &[u8],
     ) -> Result<Arc<dyn crate::wasm::BusModule>, String> {
-        let context = self
-            .context()
-            .bundle_context(bundle_name, &manifest.name, approved);
+        let effective = manifest.effective_permissions(approved);
+        let context =
+            self.context()
+                .bundle_context(bundle_name, &manifest.name, &effective.dangerous);
         Ok(Arc::new(self.context().runtime.prepare_module(
             manifest.clone(),
             context,
@@ -279,10 +281,7 @@ fn build_client_module_entry(
     } else {
         (None, None, Vec::new(), Vec::new(), Vec::new(), Vec::new())
     };
-    let approved = src
-        .manifest
-        .module_permissions(module, &src.approved)
-        .dangerous;
+    let approved = module_approved_permissions(module, &src.state);
     Ok(Some(ClientBundleModuleEntry {
         bundle: src.manifest.name.clone(),
         version: src.manifest.version.clone(),
@@ -430,8 +429,7 @@ mod tests {
         manifest: serde_json::Value,
     ) -> Arc<ModuleLoader> {
         std::fs::write(dirs.code().join("bundle.json"), manifest.to_string()).expect("bundle.json");
-        let mut state = BundleState::new(name, "0.1.0");
-        state.enabled = true;
+        let state = BundleState::new(name, "0.1.0");
         state.save(&dirs.state()).expect("state");
         let runtime = WasmRuntime::new().expect("runtime");
         Arc::new(ModuleLoader::new(LoaderContext::new(

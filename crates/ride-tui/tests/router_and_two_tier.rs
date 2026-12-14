@@ -133,7 +133,10 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
 
     // 4. Install real OCI-tarred TUI bundle on daemon and sync -> default Page A mounts.
     let archive_bytes = build_bundle_tar(&wasm_bytes);
-    let report = client.bundles_install(archive_bytes, &[]).await.unwrap();
+    let report = client
+        .bundles_install(archive_bytes, &Default::default())
+        .await
+        .unwrap();
     assert!(report.enabled, "bundle should be enabled: {report:?}");
     client.sync_bundles().await.unwrap();
 

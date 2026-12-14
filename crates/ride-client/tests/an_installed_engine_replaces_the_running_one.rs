@@ -45,12 +45,66 @@ use std_client::DaemonClient;
 /// Long enough for a 12 MB component to instantiate and reopen a workspace.
 const WITHIN: Duration = Duration::from_secs(120);
 
-/// An engine as a code bundle: the same OCI tar any other bundle is installed from.
-fn engine_tar() -> Vec<u8> {
-    // The engine is its declared files, whatever the count: the tar carries
-    // the manifest config, every wasm layer, and every module UI layer the
-    // manifest names, which is exactly what an install stages into `code/`.
-    bundle_dir_oci_tar(&wasm_engine::engine_dir())
+/// An engine as a code bundle with a distinct `version` on the bundle and
+/// every declared module so reinstalling replaces the running modules instead
+/// of matching the mounted fingerprint cache.
+fn replacement_engine_tar(version: &str) -> Vec<u8> {
+    fn copy_tree(src: &Path, dst: &Path) {
+        std::fs::create_dir_all(dst).unwrap();
+        for entry in std::fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let src_path = entry.path();
+            let dst_path = dst.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&src_path, &dst_path);
+            } else {
+                std::fs::copy(&src_path, &dst_path).unwrap();
+            }
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let src = wasm_engine::engine_dir();
+    copy_tree(&src, tmp.path());
+    let mut manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(src.join("bundle.json")).unwrap()).unwrap();
+    manifest["version"] = json!(version);
+    if let Some(modules) = manifest["modules"].as_array_mut() {
+        for module in modules {
+            module["version"] = json!(version);
+        }
+    }
+    std::fs::write(
+        tmp.path().join("bundle.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    bundle_dir_oci_tar(tmp.path())
+}
+
+/// Approvals derived directly from the staged `ride-std` manifest so every
+/// module with dangerous permissions is approved under its own name.
+fn engine_approvals() -> std::collections::BTreeMap<String, Vec<String>> {
+    let raw = std::fs::read_to_string(wasm_engine::engine_dir().join("bundle.json"))
+        .expect("engine bundle.json reads");
+    let manifest = ride_kernel::BundleManifest::parse(&raw).expect("engine bundle manifest parses");
+    manifest
+        .declared_module_permissions()
+        .into_iter()
+        .map(|(module, perms)| {
+            let names = perms
+                .into_iter()
+                .map(|perm| {
+                    serde_json::to_value(perm)
+                        .unwrap()
+                        .as_str()
+                        .unwrap()
+                        .to_string()
+                })
+                .collect();
+            (module, names)
+        })
+        .collect()
 }
 
 /// Boot a daemon on `home` from this checkout's fresh wasm, with the engine
@@ -136,10 +190,7 @@ async fn an_installed_engine_replaces_the_running_one_and_keeps_the_workspace() 
     // Install the engine through the same door any bundle uses. No flag, no
     // separate command: the install surface is the whole of the privilege.
     let report = client
-        .bundles_install(
-            engine_tar(),
-            &["host_fs", "host_exec", "host_env", "host_net"].map(str::to_string),
-        )
+        .bundles_install(replacement_engine_tar("0.2.0"), &engine_approvals())
         .await
         .expect("installing an engine succeeds");
     assert_eq!(report.name, "ride-std");
@@ -224,16 +275,22 @@ async fn an_installed_engine_replaces_the_running_one_and_keeps_the_workspace() 
     // the daemon's HTTP and bundle doors are native, so they stay reachable
     // and a caller can always enable it again.
     client
-        .bundles_set_enabled("ride-std", false, &[])
+        .bundles_set_enabled("ride-std", false, &Default::default())
         .await
         .expect("switching a bundle off succeeds");
-    client
-        .bundles_set_enabled("ride-std", true, &[])
+    let reenabled = client
+        .bundles_set_enabled("ride-std", true, &Default::default())
         .await
         .expect("switching a bundle back on succeeds");
+    assert_eq!(
+        reenabled.last_error, None,
+        "switching a bundle back on should not fail activation: {reenabled:?}"
+    );
     let still = version(&client).await;
     assert!(still["mounted"].as_array().is_some());
-    let read = client.get_agent(&id).await.expect("still serving");
+    let read = client.get_agent(&id).await.unwrap_or_else(|err| {
+        panic!("still serving failed: {err:?}; reenabled={reenabled:?}; version={still}")
+    });
     assert_eq!(read.id, id);
 }
 
@@ -263,10 +320,7 @@ async fn an_engine_that_cannot_open_the_workspace_never_replaces_the_running_one
     // side, and it is deliberately before the probe.
     std::fs::write(home.path().join("config.json"), "{ not json").unwrap();
     let refused = client
-        .bundles_install(
-            engine_tar(),
-            &["host_fs", "host_exec", "host_env", "host_net"].map(str::to_string),
-        )
+        .bundles_install(replacement_engine_tar("0.2.0"), &engine_approvals())
         .await;
     assert!(
         refused.is_err(),

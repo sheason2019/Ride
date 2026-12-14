@@ -366,7 +366,7 @@ fn check_kernel_module(
         .find(|m| m.target == ride_kernel::ModuleTarget::Kernel && m.name == name)
         .unwrap_or_else(|| panic!("the kernel {name} module"))
         .clone();
-    let perms = bundle.module_permissions(&manifest, &bundle.permissions.dangerous);
+    let perms = manifest.permissions.clone();
     let context = ride_kernel::BundleContext::new(
         bundle.name.clone(),
         ride_kernel::RidePaths::new(home).bundle_sandbox(&bundle.name),
@@ -421,7 +421,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
     let context = ride_kernel::BundleContext::new(
         bundle.name.clone(),
         ride_kernel::RidePaths::new(home.path()).bundle_sandbox(&bundle.name),
-        bundle.module_permissions(&module_manifest, &bundle.permissions.dangerous),
+        module_manifest.permissions.clone(),
     );
     let runtime = WasmRuntime::new().expect("wasmtime 50 runtime initializes");
     let module = runtime
@@ -485,8 +485,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         })
         .expect("the kernel ride-std-agent module")
         .clone();
-    let agent_perms =
-        bundle.module_permissions(&agent_module_manifest, &bundle.permissions.dangerous);
+    let agent_perms = agent_module_manifest.permissions.clone();
     assert!(
         agent_perms.dangerous.is_empty(),
         "ride-std-agent requires zero dangerous permissions: {:?}",
@@ -571,10 +570,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         ],
     );
     assert!(
-        bundle
-            .module_permissions(&subagents_manifest, &bundle.permissions.dangerous)
-            .dangerous
-            .is_empty(),
+        subagents_manifest.permissions.dangerous.is_empty(),
         "ride-std-subagents requires zero dangerous permissions"
     );
     let persona_manifest = check_kernel_module(
@@ -591,10 +587,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         ],
     );
     assert!(
-        bundle
-            .module_permissions(&persona_manifest, &bundle.permissions.dangerous)
-            .dangerous
-            .is_empty(),
+        persona_manifest.permissions.dangerous.is_empty(),
         "ride-std-persona requires zero dangerous permissions"
     );
     let sources_manifest = check_kernel_module(
@@ -613,9 +606,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         ],
     );
     assert_eq!(
-        bundle
-            .module_permissions(&sources_manifest, &bundle.permissions.dangerous)
-            .dangerous,
+        sources_manifest.permissions.dangerous,
         [ride_kernel::DangerousPermission::HostExec]
     );
     check_kernel_module(
@@ -642,10 +633,7 @@ async fn ride_kernel_loads_ride_std_wasm_and_executes_full_agent_tool_loop() {
         ],
     );
     assert!(
-        bundle
-            .module_permissions(&time_manifest, &bundle.permissions.dangerous)
-            .dangerous
-            .is_empty(),
+        time_manifest.permissions.dangerous.is_empty(),
         "ride-std-time requires zero dangerous permissions"
     );
 

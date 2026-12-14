@@ -229,7 +229,7 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
         &["context.read"],
     );
     admin
-        .bundles_install(archive_v1.clone(), &[])
+        .bundles_install(archive_v1.clone(), &Default::default())
         .await
         .unwrap();
     let ev1 = recv_matching(&mut updates_rx, |u| {
@@ -254,7 +254,10 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
         "export const ver = 2;",
         &["context.read", "topic:read:shared.*"],
     );
-    admin.bundles_install(archive_v2, &[]).await.unwrap();
+    admin
+        .bundles_install(archive_v2, &Default::default())
+        .await
+        .unwrap();
     let ev2 = recv_matching(&mut updates_rx, |u| {
         u.reason == SyncReason::HotReload && u.generation > ev1.generation
     })
@@ -282,7 +285,10 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
     );
 
     // 3. Downgrade back to v1 via local client -> Manual sync + generation deduplication (no duplicate HotReload).
-    client.bundles_install(archive_v1, &[]).await.unwrap();
+    client
+        .bundles_install(archive_v1, &Default::default())
+        .await
+        .unwrap();
     let ev3 = recv_matching(&mut updates_rx, |u| {
         u.reason == SyncReason::Manual && u.generation > ev2.generation
     })
@@ -300,7 +306,7 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
 
     // 4. Failed install while running -> does NOT break ConnectionState or existing modules!
     let err = admin
-        .bundles_install(b"corrupt-archive-bytes".to_vec(), &[])
+        .bundles_install(b"corrupt-archive-bytes".to_vec(), &Default::default())
         .await
         .expect_err("corrupt archive rejected");
     assert!(!err.to_string().is_empty());
@@ -315,7 +321,7 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
 
     // 5. Disable & re-enable & remove from admin -> client hot-reloads over WebSocket.
     admin
-        .bundles_set_enabled("hot-client-bundle", false, &[])
+        .bundles_set_enabled("hot-client-bundle", false, &Default::default())
         .await
         .unwrap();
     let ev4 = recv_matching(&mut updates_rx, |u| {
@@ -325,7 +331,7 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
     assert!(ev4.ui_modules.is_empty());
 
     admin
-        .bundles_set_enabled("hot-client-bundle", true, &[])
+        .bundles_set_enabled("hot-client-bundle", true, &Default::default())
         .await
         .unwrap();
     let ev5 = recv_matching(&mut updates_rx, |u| {

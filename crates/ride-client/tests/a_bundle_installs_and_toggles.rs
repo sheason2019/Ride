@@ -13,6 +13,7 @@
 #[path = "common/std_client.rs"]
 mod std_client;
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
@@ -85,12 +86,12 @@ fn bundle_tar(dangerous: &[&str]) -> Vec<u8> {
         "name": "hello-bundle",
         "version": "0.1.0",
         "protocol": "0.1.0",
-        "permissions": { "dangerous": dangerous },
         "modules": [{
             "name": "hello-bundle",
             "version": "0.1.0",
             "target": "kernel",
             "phase": "extension",
+            "permissions": { "dangerous": dangerous },
             "wasm": "hello_bundle.wasm",
             "emits": [
                 "ride:kernel/ride-network-host@0.1.0",
@@ -182,7 +183,7 @@ async fn a_bundle_installs_toggles_and_is_removed_keeping_its_data() {
 
     // ---- install ----
     let installed = client
-        .bundles_install(bundle_tar(&[]), &[])
+        .bundles_install(bundle_tar(&[]), &BTreeMap::new())
         .await
         .expect("install succeeds");
     assert_eq!(installed.name, "hello-bundle");
@@ -210,7 +211,7 @@ async fn a_bundle_installs_toggles_and_is_removed_keeping_its_data() {
 
     // ---- disable ----
     let disabled = client
-        .bundles_set_enabled("hello-bundle", false, &[])
+        .bundles_set_enabled("hello-bundle", false, &BTreeMap::new())
         .await
         .expect("disable succeeds");
     assert!(!disabled.enabled);
@@ -225,7 +226,7 @@ async fn a_bundle_installs_toggles_and_is_removed_keeping_its_data() {
 
     // ---- enable ----
     let enabled = client
-        .bundles_set_enabled("hello-bundle", true, &[])
+        .bundles_set_enabled("hello-bundle", true, &BTreeMap::new())
         .await
         .expect("enable succeeds");
     assert!(enabled.enabled);
@@ -263,13 +264,16 @@ async fn a_bundle_that_asks_for_a_dangerous_permission_waits_for_approval() {
     // The same bundle, declaring `host_fs`, installed with nothing approved.
     let archive = bundle_tar(&["host_fs"]);
     let report = client
-        .bundles_install(archive, &[])
+        .bundles_install(archive, &BTreeMap::new())
         .await
         .expect("install succeeds");
     assert!(!report.enabled);
     assert_eq!(
         report.pending,
-        vec![DangerousPermission::HostFs],
+        BTreeMap::from([(
+            "hello-bundle".to_string(),
+            vec![DangerousPermission::HostFs]
+        )]),
         "{report:?}"
     );
     // It is on disk, listed, and not running.
@@ -288,7 +292,7 @@ async fn a_bundle_that_asks_for_a_dangerous_permission_waits_for_approval() {
 
     // Enabling it without approving is refused, with a sentence that says why.
     let err = client
-        .bundles_set_enabled("hello-bundle", true, &[])
+        .bundles_set_enabled("hello-bundle", true, &BTreeMap::new())
         .await
         .expect_err("enable is refused");
     assert!(err.reason().contains("host_fs"), "{}", err.reason());
@@ -296,7 +300,11 @@ async fn a_bundle_that_asks_for_a_dangerous_permission_waits_for_approval() {
     // Approving it in the same call is the one step a person takes after
     // reading the request: no archive is uploaded again, and the bundle mounts.
     let approved = client
-        .bundles_set_enabled("hello-bundle", true, &["host_fs".to_string()])
+        .bundles_set_enabled(
+            "hello-bundle",
+            true,
+            &BTreeMap::from([("hello-bundle".to_string(), vec!["host_fs".to_string()])]),
+        )
         .await
         .expect("enabling with approval succeeds");
     assert!(approved.enabled, "{approved:?}");
@@ -314,12 +322,16 @@ async fn a_bundle_that_asks_for_a_permission_is_not_mounted_after_a_restart() {
     let client = DaemonClient::with_files(RidePaths::new(home.path()), url);
     client.select("");
     let archive = bundle_tar(&["host_fs"]);
-    client.bundles_install(archive, &[]).await.expect("install");
-    // Turn the intention on by hand, as someone editing the file might.
+    client
+        .bundles_install(archive, &BTreeMap::new())
+        .await
+        .expect("install");
+    // Even if `disabled_modules` is cleared by hand, lack of approval keeps
+    // the module unmounted across a restart.
     let record = home.path().join("bundles/hello-bundle/state.json");
     let mut state: Value =
         serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
-    state["enabled"] = json!(true);
+    state["disabled_modules"] = json!([]);
     std::fs::write(&record, state.to_string()).unwrap();
 
     // A restart: a fresh daemon over the same home.

@@ -621,16 +621,30 @@ async fn disabling_ride_std_falls_back_to_empty_workspace_screen() {
     wait_until(Duration::from_secs(10), || client.connection_ready()).await;
 
     let archive_bytes = build_staged_ride_std_tar(&bundle_dir);
+    let manifest_raw = std::fs::read_to_string(bundle_dir.join("bundle.json")).unwrap();
+    let engine_approvals: std::collections::BTreeMap<String, Vec<String>> =
+        ride_kernel::BundleManifest::parse(&manifest_raw)
+            .unwrap()
+            .declared_module_permissions()
+            .into_iter()
+            .map(|(module, perms)| {
+                (
+                    module,
+                    perms
+                        .into_iter()
+                        .map(|perm| {
+                            serde_json::to_value(perm)
+                                .unwrap()
+                                .as_str()
+                                .unwrap()
+                                .to_string()
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
     let report = client
-        .bundles_install(
-            archive_bytes,
-            &[
-                "host_fs".to_string(),
-                "host_exec".to_string(),
-                "host_env".to_string(),
-                "host_net".to_string(),
-            ],
-        )
+        .bundles_install(archive_bytes, &engine_approvals)
         .await
         .expect("install ride-std tar");
     assert!(report.enabled, "expected ride-std enabled: {report:?}");
@@ -647,7 +661,7 @@ async fn disabling_ride_std_falls_back_to_empty_workspace_screen() {
     assert!(!chat.contains("Ctrl+K 命令面板"), "{chat}");
 
     let disabled = client
-        .bundles_set_enabled("ride-std", false, &[])
+        .bundles_set_enabled("ride-std", false, &Default::default())
         .await
         .expect("disable ride-std");
     assert!(!disabled.enabled);

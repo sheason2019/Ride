@@ -82,10 +82,10 @@ function makeBridge(
       bundle_sync: { phase: 'ready', module_count: initialMods.length, ui_module_count: initialMods.length },
     }),
     daemonForget: vi.fn().mockResolvedValue([]),
-    bundleInstallUrl: vi.fn().mockResolvedValue({ name: 'alpha-bundle', version: '0.1.0', enabled: true, pending: [] }),
-    bundleInstallBytes: vi.fn().mockResolvedValue({ name: 'alpha-bundle', version: '0.1.0', enabled: true, pending: [] }),
-    bundleUpgrade: vi.fn().mockResolvedValue({ name: 'alpha-bundle', version: '0.2.0', enabled: true, pending: [] }),
-    bundleSetEnabled: vi.fn().mockResolvedValue({ name: 'alpha-bundle', version: '0.1.0', enabled: true, pending: [] }),
+    bundleInstallUrl: vi.fn().mockResolvedValue({ name: 'alpha-bundle', version: '0.1.0', enabled: true, pending: {} }),
+    bundleInstallBytes: vi.fn().mockResolvedValue({ name: 'alpha-bundle', version: '0.1.0', enabled: true, pending: {} }),
+    bundleUpgrade: vi.fn().mockResolvedValue({ name: 'alpha-bundle', version: '0.2.0', enabled: true, pending: {} }),
+    bundleSetEnabled: vi.fn().mockResolvedValue({ name: 'alpha-bundle', version: '0.1.0', enabled: true, pending: {} }),
     bundleRemove: vi.fn().mockResolvedValue({}),
     bundlesList: vi.fn().mockResolvedValue([]),
     uiModulesList: vi.fn().mockResolvedValue(initialMods),
@@ -485,9 +485,7 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       name,
       version: '0.1.0',
       enabled: false,
-      declared: ['host_fs'],
-      approved: [],
-      pending: ['host_fs'],
+      pending_modules: { [`${name}-mod`]: ['host_fs'] },
       modules: [`${name}-mod`],
       essential: false,
       order: 0,
@@ -496,7 +494,7 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       last_error: null,
       ...extra,
     });
-    const calm = view('calm-bundle', { enabled: true, declared: [], pending: [] });
+    const calm = view('calm-bundle', { enabled: true, pending_modules: {} });
     const oldRisky = view('old-risky');
     const agentRisky = view('agent-risky');
     // The boot/refresh syncs re-read this list; keeping it in step with the
@@ -549,13 +547,15 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     await user.click(within(riskyCard).getByRole('button', { name: '审批' }));
     await user.click(screen.getByTestId('bundle-approve-confirm-btn'));
     await waitFor(() => {
-      expect(bridge.bundleSetEnabled).toHaveBeenCalledWith('agent-risky', true, ['host_fs']);
+      expect(bridge.bundleSetEnabled).toHaveBeenCalledWith('agent-risky', true, {
+        'agent-risky-mod': ['host_fs'],
+      });
     });
 
     // Approval lands: enter workspace again and every pending badge clears.
     const agentMod = makeMod('agent-risky', 'agent-risky-mod', '0.1.0', 'sha-risky', 'Agent Risky');
     const approvedView = (name: string) =>
-      view(name, { enabled: true, approved: ['host_fs'], pending: [] });
+      view(name, { enabled: true, pending_modules: {} });
     bundlesNow = [calm, approvedView('old-risky'), approvedView('agent-risky')];
     act(() => {
       eventCb?.({
@@ -611,9 +611,7 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       name: 'first-risky',
       version: '0.1.0',
       enabled: false,
-      declared: ['host_fs'],
-      approved: [],
-      pending: ['host_fs'],
+      pending_modules: { 'first-risky-mod': ['host_fs'] },
       modules: ['first-risky-mod'],
       essential: false,
       order: 0,
@@ -666,9 +664,7 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       name,
       version: '0.1.0',
       enabled: false,
-      declared: ['host_fs'],
-      approved: [],
-      pending: ['host_fs'],
+      pending_modules: { [`${name}-mod`]: ['host_fs'] },
       modules: [`${name}-mod`],
       essential: false,
       order: 0,

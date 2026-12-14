@@ -6,7 +6,6 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ride_kernel::DangerousPermission;
 use ride_kernel::bundle::{BundleSource, BundleView, permission_name};
-use ride_tui_widgets::text::wrap_chunks;
 
 use super::daemon_forms::Panel;
 use super::kit::modal::{
@@ -114,9 +113,13 @@ pub(super) fn render_modal(panel: &Panel, frame: &mut Frame, area: Rect, theme: 
             format!("卸载 · {bundle}"),
             remove_body(*essential, *choice, inner_w, theme),
         ),
-        Panel::BundleInspect { view, tui_count } => (
+        Panel::BundleInspect {
+            view,
+            tui_count,
+            cursor,
+        } => (
             format!("扩展包档案 · {}", view.name),
-            inspect_body(view, *tui_count, inner_w, theme),
+            inspect_body(view, *tui_count, *cursor, inner_w, theme),
         ),
         Panel::Settings {
             home,
@@ -278,7 +281,7 @@ fn remove_body(
 }
 
 fn approve_body(
-    pending: &[DangerousPermission],
+    pending: &[(String, DangerousPermission)],
     checked: &[bool],
     cursor: usize,
     download_info: Option<(u64, u64)>,
@@ -303,17 +306,18 @@ fn approve_body(
         ));
         lines.push(styled_line_bg(Vec::new(), w, theme.modal_bg));
     }
-    for (i, perm) in pending.iter().enumerate() {
+    for (i, (module, perm)) in pending.iter().enumerate() {
         let marker = if checked[i] { "[✓]" } else { "[ ]" };
         let color = if checked[i] {
             theme.accent
         } else {
             theme.status_warn
         };
+        let label = format!("{module} · {}", permission_name(*perm));
         lines.push(choice_line(
             i == cursor,
             marker,
-            permission_name(*perm),
+            &label,
             Some(describe_permission_zh(*perm)),
             color,
             w,
@@ -324,7 +328,7 @@ fn approve_body(
     lines.push(styled_line_bg(Vec::new(), w, theme.modal_bg));
     lines.push(modal_buttons_line(
         &[
-            ("↵ 批准启用", true),
+            ("↵ 批准所选", true),
             ("Space 切换", false),
             ("a 全选", false),
         ],
@@ -334,13 +338,24 @@ fn approve_body(
     lines
 }
 
+fn format_perm_list(perms: &[DangerousPermission]) -> String {
+    perms
+        .iter()
+        .map(|p| permission_name(*p))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 fn inspect_body(
     view: &BundleView,
     tui_count: usize,
+    cursor: usize,
     w: usize,
     theme: &SurfaceTheme,
 ) -> Vec<Line<'static>> {
-    let status = if !view.pending.is_empty() {
+    let status = if !view.pending_modules.is_empty() && view.enabled {
+        "部分待审"
+    } else if !view.pending_modules.is_empty() {
         "待审批"
     } else if view.enabled {
         "已启用"
@@ -362,13 +377,6 @@ fn inspect_body(
             format!("OCI {label} · #{hash}")
         }
     };
-    let mods = if view.modules.is_empty() {
-        "-".to_string()
-    } else {
-        view.modules.join(", ")
-    };
-    let approved: Vec<&str> = view.approved.iter().map(|p| permission_name(*p)).collect();
-    let pending: Vec<&str> = view.pending.iter().map(|p| permission_name(*p)).collect();
 
     let mut lines = Vec::new();
     for (k, v, color) in [
@@ -376,7 +384,9 @@ fn inspect_body(
         (
             "状态",
             status,
-            if view.enabled {
+            if !view.pending_modules.is_empty() {
+                theme.status_warn
+            } else if view.enabled {
                 theme.status_ok
             } else {
                 theme.status_warn
@@ -400,39 +410,48 @@ fn inspect_body(
     ] {
         lines.push(kv_line(k, v, color, w, theme));
     }
-    for chunk in wrap_chunks(&format!("模块  {mods}"), w) {
-        lines.push(styled_line_bg(
-            vec![Span::styled(
-                chunk,
-                Style::new().fg(theme.fg_primary).bg(theme.modal_bg),
-            )],
-            w,
-            theme.modal_bg,
-        ));
-    }
-    if !approved.is_empty() {
-        lines.push(kv_line(
-            "已批",
-            &approved.join(", "),
-            theme.status_ok,
-            w,
-            theme,
-        ));
-    }
-    if !pending.is_empty() {
-        lines.push(kv_line(
-            "待审",
-            &pending.join(", "),
-            theme.status_warn,
-            w,
-            theme,
-        ));
+    if !view.module_views.is_empty() {
+        lines.push(styled_line_bg(Vec::new(), w, theme.modal_bg));
+        for (i, mod_view) in view.module_views.iter().enumerate() {
+            let (badge, color) = if !mod_view.pending.is_empty() {
+                ("[待审]", theme.status_warn)
+            } else if mod_view.enabled {
+                ("[启用]", theme.status_ok)
+            } else {
+                ("[停用]", theme.fg_muted)
+            };
+            let mut note_parts = Vec::new();
+            if !mod_view.approved.is_empty() {
+                note_parts.push(format!("已批:{}", format_perm_list(&mod_view.approved)));
+            }
+            if !mod_view.pending.is_empty() {
+                note_parts.push(format!("待审:{}", format_perm_list(&mod_view.pending)));
+            }
+            let note = if note_parts.is_empty() {
+                None
+            } else {
+                Some(note_parts.join(" "))
+            };
+            lines.push(choice_line(
+                i == cursor,
+                badge,
+                &mod_view.name,
+                note.as_deref(),
+                color,
+                w,
+                theme,
+            ));
+        }
     }
     if let Some(err) = &view.last_error {
         lines.extend(error_lines(Some(err), w, theme));
     }
     lines.push(styled_line_bg(Vec::new(), w, theme.modal_bg));
-    lines.push(modal_buttons_line(&[("Esc / ↵ 关闭", false)], w, theme));
+    lines.push(modal_buttons_line(
+        &[("Space/↵ 启停或审批", true), ("Esc 关闭", false)],
+        w,
+        theme,
+    ));
     lines
 }
 

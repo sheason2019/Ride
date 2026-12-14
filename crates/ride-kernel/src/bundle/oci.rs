@@ -10,6 +10,7 @@ use oci_client::{Client, Reference};
 use oci_spec::image::ImageIndex;
 use serde::{Deserialize, Serialize};
 
+use super::ModuleApprovalMap;
 use super::cas::BlobCas;
 use super::layout::stage_from_cas;
 pub use super::oci_auth::{ParsedOciRef, is_oci_spec, parse_oci_reference};
@@ -22,7 +23,7 @@ use super::oci_contract::{
 use super::oci_verify::{load_trust_policy, verify_remote_signature};
 use super::sha256_hex;
 use crate::host::RidePaths;
-use crate::wasm::{BundleManifest, DangerousPermission, ModuleTarget};
+use crate::wasm::{BundleManifest, ModuleTarget};
 
 const LAYER_CONCURRENCY: usize = 4;
 const MAX_429_RETRIES: usize = 3;
@@ -35,7 +36,8 @@ pub struct RemoteBundlePreview {
     pub reference: String,
     pub digest: String,
     pub config_digest: String,
-    pub dangerous_permissions: Vec<DangerousPermission>,
+    #[serde(default)]
+    pub module_permissions: ModuleApprovalMap,
     pub modules: Vec<String>,
     pub total_layer_bytes: u64,
     pub missing_layer_bytes: u64,
@@ -264,7 +266,7 @@ pub async fn inspect_remote(paths: &RidePaths, spec: &str) -> Result<RemoteBundl
         reference: session.parsed.canonical,
         digest: format!("sha256:{}", fetched.validated.manifest_digest),
         config_digest: format!("sha256:{}", fetched.validated.config_digest),
-        dangerous_permissions: fetched.bundle_manifest.permissions.dangerous.clone(),
+        module_permissions: fetched.bundle_manifest.declared_module_permissions(),
         modules: fetched
             .bundle_manifest
             .modules

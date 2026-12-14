@@ -87,9 +87,10 @@ fn sample_bundles() -> Vec<BundleView> {
             name: "acme-tools".to_string(),
             version: "1.2.0".to_string(),
             enabled: false,
-            declared: vec![DangerousPermission::HostFs, DangerousPermission::HostNet],
-            approved: vec![],
-            pending: vec![DangerousPermission::HostFs, DangerousPermission::HostNet],
+            pending_modules: std::collections::BTreeMap::from([(
+                "tool-runner".into(),
+                vec![DangerousPermission::HostFs, DangerousPermission::HostNet],
+            )]),
             modules: vec!["tool-runner".into(), "tool-viewer-tui".into()],
             disabled_modules: vec![],
             module_views: vec![],
@@ -108,9 +109,7 @@ fn sample_bundles() -> Vec<BundleView> {
             name: "中文扩展包".to_string(),
             version: "0.4.2".to_string(),
             enabled: true,
-            declared: vec![],
-            approved: vec![],
-            pending: vec![],
+            pending_modules: std::collections::BTreeMap::new(),
             modules: vec!["chat".into(), "workspace".into()],
             disabled_modules: vec![],
             module_views: vec![],
@@ -272,7 +271,7 @@ fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
         "{zone2_text}"
     );
     assert!(
-        zone2_text.contains("待审：host_fs · host_net"),
+        zone2_text.contains("待审：tool-runner:host_fs · tool-runner:host_net"),
         "{zone2_text}"
     );
     assert!(
@@ -288,17 +287,23 @@ fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
         approve_view.contains("权限审批 · acme-tools"),
         "{approve_view}"
     );
-    assert!(approve_view.contains("[✓] host_fs"), "{approve_view}");
+    assert!(
+        approve_view.contains("[✓] tool-runner · host_fs"),
+        "{approve_view}"
+    );
     screen.handle_key(ch('a'), true);
     screen.handle_key(key(KeyCode::Enter), true);
     let err_view = buf_to_text(&render_with_theme(&screen, 100, 32, &theme));
-    assert!(err_view.contains("需勾选全部权限"), "{err_view}");
+    assert!(err_view.contains("请至少勾选一项权限"), "{err_view}");
     screen.handle_key(ch('a'), true);
     assert_eq!(
         screen.handle_key(key(KeyCode::Enter), true),
         DaemonAction::Enable {
             bundle: "acme-tools".to_string(),
-            approve: vec!["host_fs".to_string(), "host_net".to_string()],
+            approve: std::collections::BTreeMap::from([(
+                "tool-runner".to_string(),
+                vec!["host_fs".to_string(), "host_net".to_string()],
+            )]),
         }
     );
 
@@ -513,9 +518,7 @@ fn enabled_bundle_with_last_error_renders_error_badge_instead_of_enabled() {
         name: "ride-std".to_string(),
         version: "0.1.0".to_string(),
         enabled: true,
-        declared: vec![],
-        approved: vec![],
-        pending: vec![],
+        pending_modules: std::collections::BTreeMap::new(),
         modules: vec!["ride-std-sources".to_string()],
         disabled_modules: vec![],
         module_views: vec![],
@@ -531,4 +534,124 @@ fn enabled_bundle_with_last_error_renders_error_badge_instead_of_enabled() {
     let text = buf_to_text(&buf);
     assert!(text.contains("运行异常"), "expected error badge:\n{text}");
     assert!(!text.contains("已启用"), "must not show enabled:\n{text}");
+}
+
+#[test]
+fn approve_modal_allows_selecting_subset_of_modules_and_inspect_approves_inline() {
+    use ride_kernel::bundle::BundleModuleView;
+    use std::collections::BTreeMap;
+
+    let mut screen = DaemonScreen::default();
+    connect_local(&mut screen);
+    screen.set_bundles(vec![BundleView {
+        name: "split-bundle".to_string(),
+        version: "1.0.0".to_string(),
+        enabled: true,
+        pending_modules: BTreeMap::from([
+            ("mod-a".into(), vec![DangerousPermission::HostFs]),
+            ("mod-b".into(), vec![DangerousPermission::HostNet]),
+        ]),
+        modules: vec!["safe-mod".into(), "mod-a".into(), "mod-b".into()],
+        disabled_modules: vec![],
+        module_views: vec![
+            BundleModuleView {
+                name: "safe-mod".into(),
+                target: ride_kernel::ModuleTarget::Kernel,
+                enabled: true,
+                disabled: false,
+                declared: vec![],
+                approved: vec![],
+                pending: vec![],
+                has_wasm: true,
+                has_ui: false,
+                has_tui: false,
+            },
+            BundleModuleView {
+                name: "mod-a".into(),
+                target: ride_kernel::ModuleTarget::Kernel,
+                enabled: false,
+                disabled: false,
+                declared: vec![DangerousPermission::HostFs],
+                approved: vec![],
+                pending: vec![DangerousPermission::HostFs],
+                has_wasm: true,
+                has_ui: false,
+                has_tui: false,
+            },
+            BundleModuleView {
+                name: "mod-b".into(),
+                target: ride_kernel::ModuleTarget::Kernel,
+                enabled: false,
+                disabled: false,
+                declared: vec![DangerousPermission::HostNet],
+                approved: vec![],
+                pending: vec![DangerousPermission::HostNet],
+                has_wasm: true,
+                has_ui: false,
+                has_tui: false,
+            },
+        ],
+        essential: false,
+        order: 0,
+        source: BundleSource::Binary,
+        installed_at: String::new(),
+        last_error: None,
+    }]);
+    screen.sub_view = super::daemon::DaemonSubView::Detail;
+    screen.detail_zone = super::daemon::DetailZone::Bundles;
+
+    // Press `p` -> open bundle-level approval modal and uncheck `mod-b` (2nd item).
+    assert!(matches!(
+        screen.handle_key(ch('p'), true),
+        super::daemon::DaemonAction::None
+    ));
+    assert!(matches!(
+        screen.handle_key(key(KeyCode::Down), true),
+        super::daemon::DaemonAction::None
+    ));
+    assert!(matches!(
+        screen.handle_key(ch(' '), true),
+        super::daemon::DaemonAction::None
+    ));
+    let action = screen.handle_key(key(KeyCode::Enter), true);
+    match action {
+        super::daemon::DaemonAction::Enable { bundle, approve } => {
+            assert_eq!(bundle, "split-bundle");
+            assert_eq!(
+                approve,
+                BTreeMap::from([("mod-a".to_string(), vec!["host_fs".to_string()])])
+            );
+        }
+        other => panic!("expected selective Enable action, got {other:?}"),
+    }
+
+    // Re-open BundleInspect via `v`, move down to `mod-a` (pending), approve inline.
+    screen.finish_ok("ok");
+    assert!(matches!(
+        screen.handle_key(ch('v'), true),
+        super::daemon::DaemonAction::None
+    ));
+    assert!(matches!(
+        screen.handle_key(key(KeyCode::Down), true),
+        super::daemon::DaemonAction::None
+    ));
+    assert!(matches!(
+        screen.handle_key(key(KeyCode::Enter), true),
+        super::daemon::DaemonAction::None
+    ));
+    let single = screen.handle_key(key(KeyCode::Enter), true);
+    match single {
+        super::daemon::DaemonAction::SetModuleEnabled {
+            bundle,
+            module,
+            enabled,
+            approve,
+        } => {
+            assert_eq!(bundle, "split-bundle");
+            assert_eq!(module, "mod-a");
+            assert!(enabled);
+            assert_eq!(approve, vec!["host_fs".to_string()]);
+        }
+        other => panic!("expected inline SetModuleEnabled action, got {other:?}"),
+    }
 }

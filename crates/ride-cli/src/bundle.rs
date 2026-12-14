@@ -11,20 +11,23 @@
 //! directly: the daemon's routing, authentication, and reconnection are what a
 //! client here already has.
 
+use std::collections::BTreeMap;
 use std::io::{IsTerminal, Write};
 
 use clap::{Args, Subcommand};
 use ride_kernel::RidePaths;
 use ride_kernel::bundle::{
     BundleCatalogConfig, BundleReport, BundleSource, BundleView, LocalBundlePayload,
-    RemoteBundlePreview, describe_permission, is_oci_spec, load_catalog, oci_auth,
-    pack_bundle_dir_to_oci_tar_with_digest, parse_permission, permission_name,
+    ModuleApprovalMap, RemoteBundlePreview, describe_permission, is_oci_spec, load_catalog,
+    oci_auth, pack_bundle_dir_to_oci_tar_with_digest, parse_permission, permission_name,
     prepare_local_install, resolve_bundle_alias,
 };
 use ride_kernel::http_client::KernelHttpClient;
 use serde_json::Value;
 
 const DEFAULT_CATALOG_JSON: &str = include_str!("../../../config/bundle-catalog.default.json");
+
+type CliApprovalMap = BTreeMap<String, Vec<String>>;
 
 #[derive(Debug, Args)]
 pub struct BundleArgs {
@@ -50,9 +53,9 @@ enum BundleCommand {
     Install {
         /// Bundle alias, OCI reference (`ghcr.io/org/bundle`, `owner/repo[@tag]`), local OCI layout directory, plain bundle directory with `bundle.json` (packed automatically), or `.oci.tar` / `.oci.tar.gz` file
         source: String,
-        /// Approve one dangerous permission; repeatable
-        #[arg(long = "approve", value_parser = permission_parser)]
-        approve: Vec<String>,
+        /// Approve dangerous permissions as `<module>:<perm>` (comma-separated allowed); repeatable
+        #[arg(long = "approve", value_parser = module_approve_parser)]
+        approve: Vec<(String, Vec<String>)>,
         /// Approve everything the bundle declares. Only with a non-interactive
         /// stdin, so a pipe cannot grant a capability silently
         #[arg(long)]
@@ -65,9 +68,9 @@ enum BundleCommand {
     Dev {
         /// Local OCI layout directory, plain bundle directory (`bundle.json`), or `.oci.tar` / `.oci.tar.gz` archive
         source: String,
-        /// Approve one dangerous permission; repeatable
-        #[arg(long = "approve", value_parser = permission_parser)]
-        approve: Vec<String>,
+        /// Approve dangerous permissions as `<module>:<perm>` (comma-separated allowed); repeatable
+        #[arg(long = "approve", value_parser = module_approve_parser)]
+        approve: Vec<(String, Vec<String>)>,
         /// Approve everything the bundle declares on initial install (non-interactive stdin only)
         #[arg(long)]
         yes: bool,
@@ -86,9 +89,9 @@ enum BundleCommand {
     /// Upgrade an installed bundle from its recorded remote source
     Upgrade {
         name: String,
-        /// Approve one dangerous permission; repeatable
-        #[arg(long = "approve", value_parser = permission_parser)]
-        approve: Vec<String>,
+        /// Approve dangerous permissions as `<module>:<perm>` (comma-separated allowed); repeatable
+        #[arg(long = "approve", value_parser = module_approve_parser)]
+        approve: Vec<(String, Vec<String>)>,
         /// Approve every newly declared permission (non-interactive stdin only)
         #[arg(long)]
         yes: bool,
@@ -100,12 +103,10 @@ enum BundleCommand {
     /// Switch an installed bundle on
     Enable {
         name: String,
-        /// Approve one dangerous permission while enabling; repeatable. Not
-        /// accepted with `--module`: a module toggle never approves
-        #[arg(long = "approve", value_parser = permission_parser)]
+        /// Approve dangerous permissions while enabling (`<module>:<perm>`, or `<perm>` with `--module`); repeatable
+        #[arg(long = "approve")]
         approve: Vec<String>,
-        /// Switch only this one module on, leaving the rest of the bundle
-        /// as it is. The bundle must already be enabled and fully approved
+        /// Switch only this one module on, optionally approving its permissions with `--approve`
         #[arg(long)]
         module: Option<String>,
     },
@@ -162,10 +163,71 @@ enum MirrorCommand {
     Remove { registry: String },
 }
 
-/// The four permissions a manifest may declare, spelled as the manifest spells
-/// them. The kernel owns the parse so the CLI and the daemon cannot drift.
-fn permission_parser(name: &str) -> Result<String, String> {
-    parse_permission(name).map(|permission| permission_name(permission).to_string())
+/// Parse `<module>:<perm[,perm...]>` for bundle-level `--approve`.
+fn module_approve_parser(spec: &str) -> Result<(String, Vec<String>), String> {
+    let Some((module, raw_perms)) = spec.split_once(':') else {
+        return Err(format!(
+            "expected `<module>:<permission>` for `--approve` (got `{spec}`)"
+        ));
+    };
+    let module = module.trim();
+    if module.is_empty() {
+        return Err(format!(
+            "module name cannot be empty in `--approve {spec}`; use `<module>:<permission>`"
+        ));
+    }
+    if raw_perms.trim().is_empty() {
+        return Err(format!(
+            "missing permission name after `:` in `--approve {spec}`"
+        ));
+    }
+    let mut perms = Vec::new();
+    for part in raw_perms.split(',') {
+        let name = permission_name(parse_permission(part.trim())?).to_string();
+        if !perms.contains(&name) {
+            perms.push(name);
+        }
+    }
+    Ok((module.to_string(), perms))
+}
+
+fn collect_module_approvals(specs: Vec<(String, Vec<String>)>) -> BTreeMap<String, Vec<String>> {
+    let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (module, perms) in specs {
+        let entry = map.entry(module).or_default();
+        for perm in perms {
+            if !entry.contains(&perm) {
+                entry.push(perm);
+            }
+        }
+    }
+    map
+}
+
+fn parse_single_module_approvals(module: &str, specs: &[String]) -> Result<Vec<String>, String> {
+    let mut perms = Vec::new();
+    for spec in specs {
+        let items = if let Some((target_mod, raw_perms)) = spec.split_once(':') {
+            if target_mod.trim() != module {
+                return Err(format!(
+                    "`--approve {spec}` names module `{}` but `--module {module}` was selected",
+                    target_mod.trim()
+                ));
+            }
+            raw_perms
+                .split(',')
+                .map(|p| Ok(permission_name(parse_permission(p.trim())?).to_string()))
+                .collect::<Result<Vec<_>, String>>()?
+        } else {
+            vec![permission_name(parse_permission(spec.trim())?).to_string()]
+        };
+        for perm in items {
+            if !perms.contains(&perm) {
+                perms.push(perm);
+            }
+        }
+    }
+    Ok(perms)
 }
 
 impl BundleArgs {
@@ -209,104 +271,137 @@ impl BundleArgs {
         }
         let catalog = load_catalog(&paths, Some(DEFAULT_CATALOG_JSON));
         let client = ride_kernel::http_client::for_home(self.url, &paths)?;
-        match self.command {
-            BundleCommand::List => {
-                print_bundles(&client.bundles().await?);
-                Ok(())
-            }
-            BundleCommand::Info { spec } => {
-                let resolved = resolve_bundle_alias(&spec, &catalog);
-                let preview = client.bundles_inspect_remote(&resolved).await?;
-                print_preview(&preview);
-                Ok(())
-            }
-            BundleCommand::Install {
-                source,
-                approve,
+        run_daemon_command(self.command, &client, &catalog).await
+    }
+}
+
+async fn run_daemon_command(
+    command: BundleCommand,
+    client: &KernelHttpClient,
+    catalog: &BundleCatalogConfig,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match command {
+        BundleCommand::List => {
+            print_bundles(&client.bundles().await?);
+            Ok(())
+        }
+        BundleCommand::Info { spec } => {
+            let resolved = resolve_bundle_alias(&spec, catalog);
+            let preview = client.bundles_inspect_remote(&resolved).await?;
+            print_preview(&preview);
+            Ok(())
+        }
+        BundleCommand::Install {
+            source,
+            approve,
+            yes,
+            no_mount,
+        } => {
+            install(
+                client,
+                catalog,
+                &source,
+                collect_module_approvals(approve),
                 yes,
                 no_mount,
-            } => install(&client, &catalog, &source, approve, yes, no_mount).await,
-            BundleCommand::Dev {
-                source,
-                approve,
+            )
+            .await
+        }
+        BundleCommand::Dev {
+            source,
+            approve,
+            yes,
+            interval_ms,
+        } => {
+            dev(
+                client,
+                catalog,
+                &source,
+                collect_module_approvals(approve),
                 yes,
                 interval_ms,
-            } => dev(&client, &catalog, &source, approve, yes, interval_ms).await,
-            BundleCommand::Upgrade { name, approve, yes } => {
-                upgrade(&client, &name, approve, yes).await
-            }
-            BundleCommand::Rollback { name } => {
-                print_report(&client.bundles_rollback(&name).await?);
-                Ok(())
-            }
-            BundleCommand::Gc => {
-                let gc = client.bundles_gc().await?;
-                println!(
-                    "gc complete: removed {} blobs ({} bytes freed), kept {} blobs",
-                    gc.removed_blobs, gc.freed_bytes, gc.kept_blobs
-                );
-                Ok(())
-            }
-            BundleCommand::Enable {
-                name,
-                approve,
-                module,
-            } => {
-                match module {
-                    Some(module) => {
-                        if !approve.is_empty() {
-                            return Err("`--approve` belongs to whole-bundle enable; \
-                                 a module toggle never approves permissions"
-                                .into());
-                        }
-                        let report = client
-                            .bundles_set_module_enabled(&name, &module, true)
-                            .await?;
-                        println!("{name} module {module} enabled");
-                        print_report(&report);
-                    }
-                    None => {
-                        print_report(&client.bundles_set_enabled(&name, true, &approve).await?);
-                    }
-                }
-                Ok(())
-            }
-            BundleCommand::Disable { name, module } => {
-                match module {
-                    Some(module) => {
-                        let report = client
-                            .bundles_set_module_enabled(&name, &module, false)
-                            .await?;
-                        println!("{name} module {module} disabled");
-                        print_report(&report);
-                    }
-                    None => {
-                        print_report(&client.bundles_set_enabled(&name, false, &[]).await?);
-                    }
-                }
-                Ok(())
-            }
-            BundleCommand::Remove { name, purge } => {
-                let value = client.bundles_remove(&name, purge).await?;
-                println!(
-                    "removed {}{}",
-                    value
-                        .get("removed")
-                        .and_then(Value::as_str)
-                        .unwrap_or(&name),
-                    if purge {
-                        ", data and all"
-                    } else {
-                        ", its data kept"
-                    }
-                );
-                Ok(())
-            }
-            BundleCommand::Login { .. }
-            | BundleCommand::Logout { .. }
-            | BundleCommand::Mirror { .. }
-            | BundleCommand::Pack { .. } => unreachable!(),
+            )
+            .await
         }
+        BundleCommand::Upgrade { name, approve, yes } => {
+            upgrade(client, &name, collect_module_approvals(approve), yes).await
+        }
+        BundleCommand::Rollback { name } => {
+            print_report(&client.bundles_rollback(&name).await?);
+            Ok(())
+        }
+        BundleCommand::Gc => {
+            let gc = client.bundles_gc().await?;
+            println!(
+                "gc complete: removed {} blobs ({} bytes freed), kept {} blobs",
+                gc.removed_blobs, gc.freed_bytes, gc.kept_blobs
+            );
+            Ok(())
+        }
+        BundleCommand::Enable {
+            name,
+            approve,
+            module,
+        } => {
+            match module {
+                Some(module) => {
+                    let perms = parse_single_module_approvals(&module, &approve)?;
+                    let report = client
+                        .bundles_set_module_enabled(&name, &module, true, &perms)
+                        .await?;
+                    println!("{name} module {module} enabled");
+                    print_report(&report);
+                }
+                None => {
+                    let parsed = approve
+                        .iter()
+                        .map(|s| module_approve_parser(s))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let map = collect_module_approvals(parsed);
+                    print_report(&client.bundles_set_enabled(&name, true, &map).await?);
+                }
+            }
+            Ok(())
+        }
+        BundleCommand::Disable { name, module } => {
+            match module {
+                Some(module) => {
+                    let report = client
+                        .bundles_set_module_enabled(&name, &module, false, &[])
+                        .await?;
+                    println!("{name} module {module} disabled");
+                    print_report(&report);
+                }
+                None => {
+                    print_report(
+                        &client
+                            .bundles_set_enabled(&name, false, &BTreeMap::new())
+                            .await?,
+                    );
+                }
+            }
+            Ok(())
+        }
+        BundleCommand::Remove { name, purge } => {
+            let value = client.bundles_remove(&name, purge).await?;
+            println!(
+                "removed {}{}",
+                value
+                    .get("removed")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&name),
+                if purge {
+                    ", data and all"
+                } else {
+                    ", its data kept"
+                }
+            );
+            Ok(())
+        }
+        BundleCommand::Login { .. }
+        | BundleCommand::Logout { .. }
+        | BundleCommand::Mirror { .. }
+        | BundleCommand::Pack { .. } => unreachable!(),
     }
 }
 
@@ -412,7 +507,7 @@ fn run_pack(
 async fn push_local_bundle(
     client: &KernelHttpClient,
     path: &std::path::Path,
-    approve: &[String],
+    approve: &BTreeMap<String, Vec<String>>,
 ) -> Result<BundleReport, Box<dyn std::error::Error>> {
     let report =
         match prepare_local_install(path, ride_kernel::host::is_loopback(client.url()), true)? {
@@ -432,7 +527,7 @@ async fn install(
     client: &KernelHttpClient,
     catalog: &BundleCatalogConfig,
     source: &str,
-    mut approve: Vec<String>,
+    mut approve: BTreeMap<String, Vec<String>>,
     yes: bool,
     no_mount: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -442,27 +537,23 @@ async fn install(
         approve.clear();
     }
     let ask_or_auto = !no_mount && approve.is_empty();
-    let initial = if ask_or_auto { &[][..] } else { &approve[..] };
+    let empty = BTreeMap::new();
+    let initial = if ask_or_auto { &empty } else { &approve };
     let resolved_remote = resolve_bundle_alias(source, catalog);
     let report = if std::path::Path::new(source).exists() {
         push_local_bundle(client, std::path::Path::new(source), initial).await?
     } else if is_oci_spec(&resolved_remote) && interactive && ask_or_auto {
         let preview = client.bundles_inspect_remote(&resolved_remote).await?;
         print_preview(&preview);
-        if !preview.dangerous_permissions.is_empty() {
-            print!("Download and grant these permissions? [y/N] ");
-            std::io::stdout().flush()?;
-            let mut answer = String::new();
-            std::io::stdin().read_line(&mut answer)?;
-            if !matches!(answer.trim(), "y" | "Y" | "yes") {
+        if !preview.module_permissions.is_empty() {
+            let Some(preapproved) = prompt_module_approvals(
+                "Download and grant permissions? [y=all, s=select modules, N=cancel] ",
+                &preview.module_permissions,
+            )?
+            else {
                 println!("cancelled");
                 return Ok(());
-            }
-            let preapproved: Vec<String> = preview
-                .dangerous_permissions
-                .iter()
-                .map(|p| permission_name(*p).to_string())
-                .collect();
+            };
             let report = client
                 .bundles_install_url(&resolved_remote, &preapproved)
                 .await?;
@@ -542,7 +633,7 @@ async fn dev(
     client: &KernelHttpClient,
     catalog: &BundleCatalogConfig,
     source: &str,
-    approve: Vec<String>,
+    approve: BTreeMap<String, Vec<String>>,
     yes: bool,
     interval_ms: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -593,7 +684,7 @@ async fn dev(
 async fn upgrade(
     client: &KernelHttpClient,
     name: &str,
-    approve: Vec<String>,
+    approve: BTreeMap<String, Vec<String>>,
     yes: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let interactive = std::io::stdin().is_terminal();
@@ -601,6 +692,66 @@ async fn upgrade(
     let ask_or_auto = approve.is_empty();
     let report = client.bundles_upgrade(name, &approve).await?;
     finish_approval(client, report, interactive, ask_or_auto, yes).await
+}
+
+fn approval_map_from_permissions(pending: &ModuleApprovalMap) -> CliApprovalMap {
+    pending
+        .iter()
+        .map(|(module, perms)| {
+            (
+                module.clone(),
+                perms
+                    .iter()
+                    .map(|p| permission_name(*p).to_string())
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn prompt_module_approvals(
+    prompt: &str,
+    pending: &ModuleApprovalMap,
+) -> Result<Option<CliApprovalMap>, Box<dyn std::error::Error>> {
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    match answer.trim() {
+        "y" | "Y" | "yes" => Ok(Some(approval_map_from_permissions(pending))),
+        "s" | "S" | "select" => {
+            let mut selected = BTreeMap::new();
+            for (module, perms) in pending {
+                let list: Vec<&str> = perms.iter().map(|p| permission_name(*p)).collect();
+                print!("  Grant `{module}` ({})? [y/N] ", list.join(", "));
+                std::io::stdout().flush()?;
+                let mut per_mod = String::new();
+                std::io::stdin().read_line(&mut per_mod)?;
+                if matches!(per_mod.trim(), "y" | "Y" | "yes") {
+                    selected.insert(
+                        module.clone(),
+                        list.into_iter().map(str::to_string).collect(),
+                    );
+                }
+            }
+            Ok((!selected.is_empty()).then_some(selected))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn print_pending_modules(pending: &ModuleApprovalMap) {
+    for (module, perms) in pending {
+        let names: Vec<&str> = perms.iter().map(|p| permission_name(*p)).collect();
+        println!("    {module}: {}", names.join(", "));
+        for permission in perms {
+            println!(
+                "      {:<10} {}",
+                permission_name(*permission),
+                describe_permission(*permission)
+            );
+        }
+    }
 }
 
 fn ensure_yes_flag(yes: bool, interactive: bool) -> Result<(), Box<dyn std::error::Error>> {
@@ -624,39 +775,36 @@ async fn finish_approval(
         print_report(&report);
         return Ok(());
     }
-    let pending_names: Vec<String> = report
-        .pending
-        .iter()
-        .map(|p| permission_name(*p).to_string())
-        .collect();
     if interactive {
-        println!("{} {} asks for:", report.name, report.version);
-        for permission in &report.pending {
-            println!(
-                "  {:<10} {}",
-                permission_name(*permission),
-                describe_permission(*permission)
-            );
-        }
-        print!("Grant these? The bundle stays installed and off without them. [y/N] ");
-        std::io::stdout().flush()?;
-        let mut answer = String::new();
-        std::io::stdin().read_line(&mut answer)?;
-        if !matches!(answer.trim(), "y" | "Y" | "yes") {
+        println!(
+            "{} {} has pending module permissions:",
+            report.name, report.version
+        );
+        print_pending_modules(&report.pending);
+        let Some(selected) = prompt_module_approvals(
+            "Grant these? Unapproved modules stay off. [y=all, s=select modules, N=keep off] ",
+            &report.pending,
+        )?
+        else {
             print_report(&report);
             return Ok(());
-        }
+        };
         let report = client
-            .bundles_set_enabled(&report.name, true, &pending_names)
+            .bundles_set_enabled(&report.name, true, &selected)
             .await?;
         print_report(&report);
         return Ok(());
     }
     if yes {
-        eprintln!("approving without asking: {}", pending_names.join(", "));
-        let report = client
-            .bundles_set_enabled(&report.name, true, &pending_names)
-            .await?;
+        let all = approval_map_from_permissions(&report.pending);
+        eprintln!(
+            "approving without asking: {}",
+            all.iter()
+                .map(|(m, perms)| format!("{m}:{}", perms.join(",")))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        let report = client.bundles_set_enabled(&report.name, true, &all).await?;
         print_report(&report);
         return Ok(());
     }
@@ -680,15 +828,9 @@ fn print_preview(preview: &RemoteBundlePreview) {
         preview.missing_layer_count,
         preview.missing_layer_bytes
     );
-    if !preview.dangerous_permissions.is_empty() {
-        println!("  dangerous permissions:");
-        for permission in &preview.dangerous_permissions {
-            println!(
-                "    {:<10} {}",
-                permission_name(*permission),
-                describe_permission(*permission)
-            );
-        }
+    if !preview.module_permissions.is_empty() {
+        println!("  module permissions:");
+        print_pending_modules(&preview.module_permissions);
     }
 }
 
@@ -706,19 +848,21 @@ fn print_report(report: &BundleReport) {
         }
     );
     if !report.pending.is_empty() {
-        let names: Vec<&str> = report.pending.iter().map(|p| permission_name(*p)).collect();
-        println!("  waiting for approval: {}", names.join(", "));
-        for permission in &report.pending {
+        println!("  waiting for approval:");
+        print_pending_modules(&report.pending);
+        if let Some((first_mod, first_perms)) = report.pending.iter().next()
+            && let Some(first_perm) = first_perms.first()
+        {
+            let p = permission_name(*first_perm);
             println!(
-                "    {:<10} {}",
-                permission_name(*permission),
-                describe_permission(*permission)
+                "  `ride bundle enable {} --module {first_mod} --approve {p}` grants {first_mod}",
+                report.name
+            );
+            println!(
+                "  `ride bundle enable {} --approve {first_mod}:{p}` grants across modules",
+                report.name
             );
         }
-        println!(
-            "  `ride bundle enable {} --approve <permission>` grants one",
-            report.name
-        );
     }
     for warning in &report.warnings {
         println!("  warning: {warning}");
@@ -731,37 +875,45 @@ fn print_bundles(bundles: &[BundleView]) {
         return;
     }
     for bundle in bundles {
-        let approved = bundle
-            .approved
-            .iter()
-            .map(|p| permission_name(*p))
-            .collect::<Vec<_>>()
-            .join(",");
         println!(
-            "{:<24} {:<10} {:<10} approved: {}",
+            "{:<24} {:<10} {}",
             bundle.name,
             bundle.version,
             if bundle.enabled {
                 "enabled"
             } else {
                 "disabled"
-            },
-            if approved.is_empty() {
-                "none"
-            } else {
-                &approved
             }
         );
-        if !bundle.pending.is_empty() {
-            let names: Vec<&str> = bundle.pending.iter().map(|p| permission_name(*p)).collect();
-            println!("  waiting for approval: {}", names.join(", "));
-            for permission in &bundle.pending {
-                println!(
-                    "    {:<10} {}",
-                    permission_name(*permission),
-                    describe_permission(*permission)
-                );
-            }
+        for module in &bundle.module_views {
+            let status = if module.enabled {
+                "enabled"
+            } else if !module.pending.is_empty() {
+                "pending"
+            } else {
+                "disabled"
+            };
+            let format_list = |list: &[ride_kernel::DangerousPermission]| {
+                if list.is_empty() {
+                    "none".to_string()
+                } else {
+                    list.iter()
+                        .map(|p| permission_name(*p))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                }
+            };
+            println!(
+                "  {:<22} {:<10} approved: {} pending: {}",
+                module.name,
+                status,
+                format_list(&module.approved),
+                format_list(&module.pending)
+            );
+        }
+        if !bundle.pending_modules.is_empty() {
+            println!("  waiting for approval:");
+            print_pending_modules(&bundle.pending_modules);
         }
         match &bundle.source {
             BundleSource::Oci {
@@ -800,9 +952,19 @@ mod tests {
     #[test]
     fn a_permission_a_manifest_could_declare_is_accepted() {
         for name in ["host_fs", "host_exec", "host_env", "host_net"] {
-            assert_eq!(permission_parser(name).expect(name), name);
+            let (module, perms) =
+                module_approve_parser(&format!("mod-a:{name}")).expect("module approve parses");
+            assert_eq!(module, "mod-a");
+            assert_eq!(perms, vec![name]);
+            assert_eq!(
+                parse_single_module_approvals("mod-a", &[name.into()]).expect(name),
+                vec![name]
+            );
         }
-        assert!(permission_parser("host_disk").is_err());
+        assert!(module_approve_parser("host_fs").is_err());
+        assert!(module_approve_parser(":host_fs").is_err());
+        assert!(module_approve_parser("mod-a:host_disk").is_err());
+        assert!(parse_single_module_approvals("mod-a", &["mod-b:host_fs".into()]).is_err());
     }
 
     #[test]
@@ -812,20 +974,23 @@ mod tests {
             "version": "0.1.0",
             "installed": true,
             "enabled": false,
-            "pending": ["host_fs", "host_exec"],
+            "pending": { "hello-mod": ["host_fs", "host_exec"] },
             "warnings": [],
         }))
         .expect("report decodes");
         assert_eq!(
             report.pending,
-            vec![DangerousPermission::HostFs, DangerousPermission::HostExec]
+            BTreeMap::from([(
+                "hello-mod".to_string(),
+                vec![DangerousPermission::HostFs, DangerousPermission::HostExec]
+            )])
         );
         let empty: BundleReport = serde_json::from_value(serde_json::json!({
             "name": "x",
             "version": "0.1.0",
             "installed": true,
             "enabled": true,
-            "pending": [],
+            "pending": {},
             "warnings": [],
         }))
         .expect("empty report decodes");
@@ -847,22 +1012,30 @@ mod tests {
             "install",
             "owner/repo@v0.1.0",
             "--approve",
-            "host_net",
+            "hello-mod:host_net",
         ])
         .expect("parses install");
         assert!(matches!(
             parsed.bundle.command,
             BundleCommand::Install { source, approve, .. }
-                if source == "owner/repo@v0.1.0" && approve == vec!["host_net"]
+                if source == "owner/repo@v0.1.0"
+                    && approve == vec![("hello-mod".to_string(), vec!["host_net".to_string()])]
         ));
 
-        let module_enable =
-            Cli::try_parse_from(["ride-bundle", "enable", "ride-std", "--module", "persona"])
-                .expect("parses module enable");
+        let module_enable = Cli::try_parse_from([
+            "ride-bundle",
+            "enable",
+            "ride-std",
+            "--module",
+            "persona",
+            "--approve",
+            "host_fs",
+        ])
+        .expect("parses module enable");
         assert!(matches!(
             module_enable.bundle.command,
-            BundleCommand::Enable { name, module: Some(module), .. }
-                if name == "ride-std" && module == "persona"
+            BundleCommand::Enable { name, module: Some(module), approve }
+                if name == "ride-std" && module == "persona" && approve == vec!["host_fs"]
         ));
         let module_disable =
             Cli::try_parse_from(["ride-bundle", "disable", "ride-std", "--module", "persona"])

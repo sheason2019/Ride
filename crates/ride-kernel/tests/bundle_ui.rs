@@ -165,7 +165,7 @@ async fn install_checks_ui_entry_and_distributes_deterministic_ui_blob() {
         )],
     );
     let err = loader
-        .install(&bus, &missing_entry_archive, &[])
+        .install(&bus, &missing_entry_archive, &Default::default())
         .await
         .expect_err("missing ui.entry must fail");
     assert!(err.contains("declared entry"), "{err}");
@@ -220,7 +220,7 @@ async fn install_checks_ui_entry_and_distributes_deterministic_ui_blob() {
         ],
     );
     let report = loader
-        .install(&bus, &good_archive, &[])
+        .install(&bus, &good_archive, &Default::default())
         .await
         .expect("install succeeds");
     assert!(report.enabled);

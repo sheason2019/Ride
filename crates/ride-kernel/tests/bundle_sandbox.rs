@@ -18,7 +18,7 @@ fn write_bundle(dir: &Path, name: &str, permissions: &str, modules: &[(&str, &st
         .iter()
         .map(|(module, accepts)| {
             format!(
-                r#"{{"name":"{module}","target":"kernel","wasm":"ride_std_workspace.wasm","phase":"core","emits":["ride:kernel/sys@0.1.0","ride:kernel/process@0.1.0","ride:kernel/ride-network-host@0.1.0","ride:std/turn-prepare@0.1.0","ride:std/provider-request@0.1.0","ride:std/tool-catalog@0.1.0","ride:std/tool-execute@0.1.0","ride:std/prompt-ingest@0.1.0","ride:std/slash@0.1.0","ride:std/chat@0.1.0","ride:std/agents@0.1.0"],"accepts":{accepts}}}"#
+                r#"{{"name":"{module}","target":"kernel","wasm":"ride_std_workspace.wasm","phase":"core","permissions":{{"dangerous":[{permissions}]}},"emits":["ride:kernel/sys@0.1.0","ride:kernel/process@0.1.0","ride:kernel/ride-network-host@0.1.0","ride:std/turn-prepare@0.1.0","ride:std/provider-request@0.1.0","ride:std/tool-catalog@0.1.0","ride:std/tool-execute@0.1.0","ride:std/prompt-ingest@0.1.0","ride:std/slash@0.1.0","ride:std/chat@0.1.0","ride:std/agents@0.1.0"],"accepts":{accepts}}}"#
             )
         })
         .collect();
@@ -27,18 +27,22 @@ fn write_bundle(dir: &Path, name: &str, permissions: &str, modules: &[(&str, &st
   "name": "{name}",
   "version": "0.1.0",
   "protocol": "0.1.0",
-  "permissions": {{ "dangerous": [{permissions}] }},
   "modules": [{}]
 }}"#,
         modules.join(",")
     );
     std::fs::write(dir.join("bundle.json"), manifest).unwrap();
-    let wasm_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("target/wasm32-wasip2/release/ride_std_workspace.wasm");
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("target")
+        });
+    let wasm_path = target_dir.join("wasm32-wasip2/release/ride_std_workspace.wasm");
     let wasm =
         std::fs::read(&wasm_path).unwrap_or_else(|err| panic!("{}: {err}", wasm_path.display()));
     std::fs::write(dir.join("ride_std_workspace.wasm"), wasm).unwrap();
@@ -55,19 +59,19 @@ fn load_bundle(
     dir: &Path,
     sandbox_dir: &Path,
     target: ModuleTarget,
-) -> (BundleContext, Vec<(String, ride_kernel::WasmModule)>) {
+) -> Vec<(String, BundleContext, ride_kernel::WasmModule)> {
     let raw = std::fs::read_to_string(dir.join("bundle.json")).expect("bundle.json reads");
     let manifest = BundleManifest::parse(&raw).expect("the bundle parses");
-    let context = BundleContext::new(
-        manifest.name.clone(),
-        sandbox_dir.to_path_buf(),
-        manifest.permissions.clone(),
-    );
-    let prepared = manifest
+    manifest
         .modules
         .iter()
         .filter(|module| module.target == target)
         .map(|module| {
+            let context = BundleContext::new(
+                manifest.name.clone(),
+                sandbox_dir.to_path_buf(),
+                module.permissions.clone(),
+            );
             let wasm = module
                 .wasm
                 .as_deref()
@@ -76,15 +80,14 @@ fn load_bundle(
             let prepared = runtime
                 .prepare_module(module.clone(), context.clone(), &bytes)
                 .expect("the module prepares");
-            (module.name.clone(), prepared)
+            (module.name.clone(), context, prepared)
         })
-        .collect();
-    (context, prepared)
+        .collect()
 }
 
-fn mount(prepared: Vec<(String, ride_kernel::WasmModule)>) -> Orchestrator {
+fn mount(prepared: Vec<(String, BundleContext, ride_kernel::WasmModule)>) -> Orchestrator {
     let orchestrator = Orchestrator::new();
-    for (_, module) in prepared {
+    for (_, _, module) in prepared {
         orchestrator.mount_module(std::sync::Arc::new(module));
     }
     orchestrator
@@ -118,14 +121,14 @@ async fn bundle_manifest_shares_one_sandbox_and_grants_only_declared_permissions
     // Bundle a declares nothing dangerous, so neither of its modules may use
     // one — the declaration is the whole grant, not a hint.
     let sandbox_a = paths.bundle_sandbox("sandbox-a");
-    let (context_a, modules_a) = load_bundle(&runtime, &dir_a, &sandbox_a, ModuleTarget::Kernel);
-    assert_eq!(context_a.sandbox_dir, sandbox_a);
-    assert!(context_a.permissions.dangerous.is_empty());
+    let modules_a = load_bundle(&runtime, &dir_a, &sandbox_a, ModuleTarget::Kernel);
     assert_eq!(modules_a.len(), 2);
-    for (name, module) in &modules_a {
+    for (name, context, module) in &modules_a {
+        assert_eq!(context.sandbox_dir, sandbox_a);
+        assert!(context.permissions.dangerous.is_empty());
         assert!(
             module.permissions().dangerous.is_empty(),
-            "module `{name}` was granted a permission its bundle never declared"
+            "module `{name}` was granted a permission its module never declared"
         );
         for permission in [
             DangerousPermission::HostFs,
@@ -135,7 +138,7 @@ async fn bundle_manifest_shares_one_sandbox_and_grants_only_declared_permissions
         ] {
             assert!(
                 !module.permissions().allows(permission),
-                "module `{name}` may use {permission:?} its bundle never declared"
+                "module `{name}` may use {permission:?} its module never declared"
             );
         }
     }
@@ -156,11 +159,11 @@ async fn bundle_manifest_shares_one_sandbox_and_grants_only_declared_permissions
     // Bundle b declares all four, so its one module may use all four — and a
     // sibling bundle's sandbox is still not its own.
     let sandbox_b = paths.bundle_sandbox("sandbox-b");
-    let (context_b, modules_b) = load_bundle(&runtime, &dir_b, &sandbox_b, ModuleTarget::Kernel);
+    let modules_b = load_bundle(&runtime, &dir_b, &sandbox_b, ModuleTarget::Kernel);
+    assert_eq!(modules_b.len(), 1);
+    let (name, context_b, module) = &modules_b[0];
     assert_eq!(context_b.sandbox_dir, sandbox_b);
     assert_eq!(context_b.permissions.dangerous.len(), 4);
-    assert_eq!(modules_b.len(), 1);
-    let (name, module) = &modules_b[0];
     assert_eq!(name, "gamma");
     for permission in [
         DangerousPermission::HostFs,

@@ -82,16 +82,16 @@ export function createBrowserFallbackBridge(): HostBridge {
     },
     async daemonReconnect() {},
     async bundleInstallUrl(spec) {
-      return { name: spec, version: '0.1.0', enabled: true, pending: [] };
+      return { name: spec, version: '0.1.0', enabled: true, pending: {} };
     },
     async bundleInstallBytes() {
-      return { name: 'local-bundle', version: '0.1.0', enabled: true, pending: [] };
+      return { name: 'local-bundle', version: '0.1.0', enabled: true, pending: {} };
     },
     async bundleUpgrade(name) {
-      return { name, version: '0.1.0', enabled: true, pending: [] };
+      return { name, version: '0.1.0', enabled: true, pending: {} };
     },
     async bundleSetEnabled(name, enabled) {
-      return { name, version: '0.1.0', enabled, pending: [] };
+      return { name, version: '0.1.0', enabled, pending: {} };
     },
     async bundleRemove() {
       return {};

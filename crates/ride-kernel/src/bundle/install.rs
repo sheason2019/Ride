@@ -33,7 +33,11 @@ use super::cas::OciAssetIndex;
 use super::lifecycle::unmount_named_modules;
 use super::pack::slash_path;
 use super::state::{BundleSource, BundleState};
-use super::{BundleDirs, LoaderContext, pending_permissions, sha256_hex, valid_bundle_name};
+use super::{
+    BundleDirs, LoaderContext, ModuleApprovalMap, bundle_has_active_modules,
+    bundle_pending_permissions, module_approved_permissions, module_effectively_enabled,
+    sha256_hex, valid_bundle_name,
+};
 use crate::wasm::{BundleManifest, DangerousPermission, ModuleManifest, Placement};
 
 pub(super) struct CommitOptions<'a> {
@@ -46,6 +50,8 @@ pub(super) struct CommitOptions<'a> {
     pub(super) inherit_approvals: bool,
 }
 
+type StagedModulesPartition<'a> = (Vec<(String, String)>, Vec<(&'a ModuleManifest, String)>);
+
 /// What an install, an enable, or a removal reports back. Serialized as JSON
 /// because the shape grows as later phases add sources, build logs, and
 /// notices; a WIT record would make each of those a contract change.
@@ -55,13 +61,15 @@ pub struct BundleReport {
     pub version: String,
     pub installed: bool,
     pub enabled: bool,
-    /// The dangerous permissions declared but not yet approved: while this is
-    /// non-empty the bundle is on disk and not running.
-    pub pending: Vec<DangerousPermission>,
+    /// Dangerous permissions declared per module that are not yet approved.
+    /// Pending modules remain on disk and unmounted while zero-permission or
+    /// already-approved sibling modules run independently.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending: ModuleApprovalMap,
     /// Declared capabilities nothing on the table provides. Warnings only: a
     /// provider may legitimately be installed afterwards.
     pub warnings: Vec<String>,
-    /// Runtime error recorded if declarative activation succeeded (`enabled: true`)
+    /// Runtime error recorded if declarative activation succeeded
     /// while mounting/probing failed, keeping declarative and runtime state separate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
@@ -96,9 +104,8 @@ impl ModuleLoader {
 
     pub(super) fn module_fingerprint(
         code: &Path,
-        manifest: &BundleManifest,
         module: &ModuleManifest,
-        approved: &[DangerousPermission],
+        module_approved: &[DangerousPermission],
     ) -> Result<String, String> {
         let Some(wasm) = module.wasm.as_deref() else {
             return Ok(String::new());
@@ -117,7 +124,7 @@ impl ModuleLoader {
             sha256_hex(&bytes)
         };
         let mod_json = serde_json::to_vec(module).map_err(|err| err.to_string())?;
-        let perms = manifest.module_permissions(module, approved);
+        let perms = module.effective_permissions(module_approved);
         let mut perm_names: Vec<&str> = perms
             .dangerous
             .iter()
@@ -183,33 +190,34 @@ impl ModuleLoader {
     }
 
     /// Install (or upgrade) the code bundle in an OCI tar archive
-    /// (`.oci.tar` / `.oci.tar.gz` bytes), approving `approve`.
+    /// (`.oci.tar` / `.oci.tar.gz` bytes), approving `approve` per module.
     pub async fn install(
         &self,
         bus: &crate::wasm::Bus,
         archive: &[u8],
-        approve: &[DangerousPermission],
+        approve: &ModuleApprovalMap,
     ) -> Result<BundleReport, String> {
         self.install_archive(bus, archive, approve, true).await
     }
 
     /// Install an archive with no approvals and no inheritance from the
     /// previous version: the agent-publish door. New code that declares
-    /// dangerous permissions lands disabled and pending, however the same
-    /// name was approved before; a zero-danger bundle still goes live.
+    /// dangerous permissions lands pending per module, however the same
+    /// module was approved before; zero-danger modules still go live.
     pub async fn install_unapproved(
         &self,
         bus: &crate::wasm::Bus,
         archive: &[u8],
     ) -> Result<BundleReport, String> {
-        self.install_archive(bus, archive, &[], false).await
+        self.install_archive(bus, archive, &BTreeMap::new(), false)
+            .await
     }
 
     async fn install_archive(
         &self,
         bus: &crate::wasm::Bus,
         archive: &[u8],
-        approve: &[DangerousPermission],
+        approve: &ModuleApprovalMap,
         inherit_approvals: bool,
     ) -> Result<BundleReport, String> {
         let pkg = super::layout::load_oci_tar_bytes(archive)?;
@@ -269,7 +277,7 @@ impl ModuleLoader {
         &self,
         bus: &crate::wasm::Bus,
         spec: &str,
-        approve: &[DangerousPermission],
+        approve: &ModuleApprovalMap,
     ) -> Result<BundleReport, String> {
         let catalog = super::catalog::load_catalog(&self.context.paths, None);
         let resolved = super::catalog::resolve_bundle_alias(spec, &catalog);
@@ -307,7 +315,7 @@ impl ModuleLoader {
         &self,
         bus: &crate::wasm::Bus,
         name: &str,
-        approve: &[DangerousPermission],
+        approve: &ModuleApprovalMap,
     ) -> Result<BundleReport, String> {
         valid_bundle_name(name)?;
         let dirs = BundleDirs::new(&self.context.paths, name);
@@ -325,10 +333,10 @@ impl ModuleLoader {
                         dirs.code().join(archive::MANIFEST).is_file() && state.last_error.is_none();
                     if parsed.digest.is_some() && approve.is_empty() && healthy {
                         let manifest = self.installed_manifest(&dirs)?;
-                        let pending = pending_permissions(&manifest.permissions, &state.approved);
+                        let pending = bundle_pending_permissions(&manifest, &state);
                         return Ok(self.report(
                             &manifest,
-                            state.enabled && pending.is_empty(),
+                            bundle_has_active_modules(&manifest, &state),
                             pending,
                             vec![format!(
                                 "pinned to immutable digest {}; install a new tag or digest to change",
@@ -341,11 +349,10 @@ impl ModuleLoader {
                             super::oci::check_remote_digest(&self.context.paths, reference).await?;
                         if remote_digest == *current_digest {
                             let manifest = self.installed_manifest(&dirs)?;
-                            let pending =
-                                pending_permissions(&manifest.permissions, &state.approved);
+                            let pending = bundle_pending_permissions(&manifest, &state);
                             return Ok(self.report(
                                 &manifest,
-                                state.enabled && pending.is_empty(),
+                                bundle_has_active_modules(&manifest, &state),
                                 pending,
                                 vec!["already up to date".into()],
                             ));
@@ -404,7 +411,7 @@ impl ModuleLoader {
         &self,
         bus: &crate::wasm::Bus,
         path: &std::path::Path,
-        approve: &[DangerousPermission],
+        approve: &ModuleApprovalMap,
     ) -> Result<BundleReport, String> {
         if super::layout::is_oci_layout_path(path) {
             return self.install_oci_layout(bus, path, approve).await;
@@ -420,7 +427,7 @@ impl ModuleLoader {
         &self,
         bus: &crate::wasm::Bus,
         path: &std::path::Path,
-        approve: &[DangerousPermission],
+        approve: &ModuleApprovalMap,
     ) -> Result<BundleReport, String> {
         let pkg = super::layout::load_oci_layout(path)?;
         let _serialized = self.lock.lock().await;
@@ -452,7 +459,7 @@ impl ModuleLoader {
         bus: &crate::wasm::Bus,
         manifest: &BundleManifest,
         staging: &std::path::Path,
-        approve: &[DangerousPermission],
+        approve: &ModuleApprovalMap,
         opts: CommitOptions<'_>,
     ) -> Result<BundleReport, String> {
         let CommitOptions {
@@ -471,80 +478,44 @@ impl ModuleLoader {
                 manifest.name
             ));
         }
+        if let Err(err) = validate_approval_targets(manifest, approve) {
+            let _ = std::fs::remove_dir_all(staging);
+            return Err(err);
+        }
         let dirs = BundleDirs::new(&self.context.paths, &manifest.name);
-        let existing = BundleState::load(&dirs.state())?;
+        let existing = BundleState::load(&dirs.state()).ok().flatten();
         if preserve_last_good
-            && let (
-                Some(BundleState {
-                    source:
-                        BundleSource::Oci {
-                            digest: prev_digest,
-                            ..
-                        },
-                    ..
-                }),
-                BundleSource::Oci {
-                    digest: new_digest,
-                    last_good_digest,
-                    ..
-                },
-            ) = (existing.as_ref(), &mut source)
-            && prev_digest != new_digest
+            && let Some(prev_digest) = existing_oci_digest(existing.as_ref())
+            && let BundleSource::Oci {
+                digest: new_digest,
+                last_good_digest,
+                ..
+            } = &mut source
+            && prev_digest != *new_digest
         {
-            *last_good_digest = Some(prev_digest.clone());
+            *last_good_digest = Some(prev_digest);
         }
         let previous_orders = existing
             .as_ref()
             .map(|state| state.module_orders.clone())
             .unwrap_or_default();
-        let approved = approved_for(manifest, existing.as_ref(), approve, inherit_approvals);
-        let pending = pending_permissions(&manifest.permissions, &approved);
-        if !pending.is_empty() {
-            // Disabled on disk must mean disabled at runtime: a previously
-            // enabled version's modules come off the table before the new
-            // code lands, or they would keep serving under the old approval.
-            // Only the old installed manifest may name unmount targets —
-            // the incoming manifest is untrusted, and borrowing its module
-            // names here would let a new bundle unmount other bundles'
-            // running modules by declaring colliding names.
-            if existing.as_ref().is_some_and(|state| state.enabled)
-                && let Ok(old) = self.installed_manifest(&dirs)
-            {
-                let mut candidates: Vec<String> = old
-                    .modules
-                    .iter()
-                    .filter(|module| module.target == self.context.target)
-                    .map(|module| module.name.clone())
-                    .collect();
-                candidates.sort();
-                candidates.dedup();
-                unmount_named_modules(bus, &candidates).await?;
-            }
-            self.clear_bundle_fingerprints(&manifest.name);
-            self.commit(manifest, &dirs, existing.as_ref(), &approved, source)?;
-            self.bump_generation();
-            return Ok(self.report(manifest, false, pending, Vec::new()));
-        }
+        let module_approvals =
+            approved_for(manifest, existing.as_ref(), approve, inherit_approvals);
         let disabled_modules = inherited_disabled_modules(manifest, existing.as_ref());
-        let old_kernel_modules: Vec<String> = self
-            .installed_manifest(&dirs)
-            .ok()
-            .map(|old| {
-                old.modules
-                    .iter()
-                    .filter(|m| m.target == self.context.target && m.wasm.is_some())
-                    .map(|m| m.name.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut provisional = BundleState::new(&manifest.name, &manifest.version);
+        provisional.module_approvals = module_approvals.clone();
+        provisional.disabled_modules = disabled_modules.clone();
+        let pending = bundle_pending_permissions(manifest, &provisional);
+        let bundle_active = bundle_has_active_modules(manifest, &provisional);
 
+        let old_kernel_modules = self.old_target_kernel_modules(&dirs);
         let active_modules: Vec<&ModuleManifest> = manifest
             .modules
             .iter()
             .filter(|module| {
                 module.target == self.context.target
                     && module.wasm.is_some()
-                    && !disabled_modules.contains(&module.name)
+                    && module_effectively_enabled(module, &provisional)
             })
             .collect();
         let active_names: HashSet<&str> = active_modules.iter().map(|m| m.name.as_str()).collect();
@@ -553,36 +524,26 @@ impl ModuleLoader {
             .filter(|name| !active_names.contains(name.as_str()))
             .collect();
 
-        let mut kept: Vec<(String, String)> = Vec::new();
-        let mut to_load: Vec<(&ModuleManifest, String)> = Vec::new();
-        for module in active_modules {
-            let fp = match Self::module_fingerprint(staging, manifest, module, &approved) {
-                Ok(fp) => fp,
-                Err(err) => {
-                    let _ = std::fs::remove_dir_all(staging);
-                    return Err(err);
-                }
-            };
-            if self.has_matching_fingerprint(&manifest.name, &module.name, &fp)
-                && bus.mounted_order(&module.name).is_some()
-            {
-                kept.push((module.name.clone(), fp));
-            } else {
-                to_load.push((module, fp));
+        let (kept, to_load) = match self.partition_staged_modules(
+            bus,
+            manifest,
+            staging,
+            &provisional,
+            &active_modules,
+        ) {
+            Ok(parts) => parts,
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(staging);
+                return Err(err);
             }
-        }
-
-        let mut staged = Vec::with_capacity(to_load.len());
-        for (module, _) in &to_load {
-            match self.prepare_one_module(staging, manifest, module, &approved) {
-                Ok(Some(prepared)) => staged.push(prepared),
-                Ok(None) => {}
-                Err(err) => {
-                    let _ = std::fs::remove_dir_all(staging);
-                    return Err(err);
-                }
+        };
+        let staged = match self.prepare_staged_batch(staging, manifest, &provisional, &to_load) {
+            Ok(staged) => staged,
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(staging);
+                return Err(err);
             }
-        }
+        };
         let probe = match self.probe_batch(bus, staged).await {
             Ok(probe) => probe,
             Err(err) => {
@@ -590,7 +551,13 @@ impl ModuleLoader {
                 return Err(err);
             }
         };
-        let state = self.commit(manifest, &dirs, existing.as_ref(), &approved, source)?;
+        let mut state = self.commit(
+            manifest,
+            &dirs,
+            existing.as_ref(),
+            &module_approvals,
+            source,
+        )?;
         if !to_unmount.is_empty() {
             let _ = unmount_named_modules(bus, &to_unmount).await;
             for name in &to_unmount {
@@ -606,16 +573,7 @@ impl ModuleLoader {
                     .map(|(m, fp)| (m.name.clone(), fp.clone()))
                     .collect();
                 self.record_mounted_fingerprints(&manifest.name, &new_fps);
-                let mut state = state;
-                state.enabled = true;
-                // Disabled and kept unchanged modules carry their onion
-                // positions over alongside newly mounted orders.
-                let mut merged: BTreeMap<String, usize> = state
-                    .module_orders
-                    .iter()
-                    .filter(|(name, _)| disabled_modules.contains(name))
-                    .map(|(name, at)| (name.clone(), *at))
-                    .collect();
+                let mut merged = retained_unmounted_orders(&state.module_orders, &active_names);
                 for (name, _) in &kept {
                     if let Some(at) = bus.mounted_order(name) {
                         merged.insert(name.clone(), at);
@@ -626,7 +584,7 @@ impl ModuleLoader {
                 state.last_error = None;
                 state.save(&dirs.state())?;
                 self.bump_generation();
-                Ok(self.report(manifest, true, Vec::new(), warnings))
+                Ok(self.report(manifest, bundle_active, pending, warnings))
             }
             Err(err) => {
                 let all_kernel: Vec<String> = manifest
@@ -637,14 +595,66 @@ impl ModuleLoader {
                     .collect();
                 let _ = unmount_named_modules(bus, &all_kernel).await;
                 self.clear_bundle_fingerprints(&manifest.name);
-                let mut state = state;
-                state.enabled = false;
                 state.last_error = Some(err.clone());
                 state.save(&dirs.state())?;
                 self.bump_generation();
                 Err(err)
             }
         }
+    }
+
+    fn old_target_kernel_modules(&self, dirs: &BundleDirs) -> Vec<String> {
+        self.installed_manifest(dirs)
+            .ok()
+            .map(|old| {
+                old.modules
+                    .iter()
+                    .filter(|m| m.target == self.context.target)
+                    .map(|m| m.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn partition_staged_modules<'a>(
+        &self,
+        bus: &crate::wasm::Bus,
+        manifest: &BundleManifest,
+        staging: &Path,
+        state: &BundleState,
+        active_modules: &[&'a ModuleManifest],
+    ) -> Result<StagedModulesPartition<'a>, String> {
+        let mut kept = Vec::new();
+        let mut to_load = Vec::new();
+        for &module in active_modules {
+            let approved = module_approved_permissions(module, state);
+            let fp = Self::module_fingerprint(staging, module, &approved)?;
+            if self.has_matching_fingerprint(&manifest.name, &module.name, &fp)
+                && bus.mounted_order(&module.name).is_some()
+            {
+                kept.push((module.name.clone(), fp));
+            } else {
+                to_load.push((module, fp));
+            }
+        }
+        Ok((kept, to_load))
+    }
+
+    fn prepare_staged_batch(
+        &self,
+        staging: &Path,
+        manifest: &BundleManifest,
+        state: &BundleState,
+        to_load: &[(&ModuleManifest, String)],
+    ) -> Result<Vec<Arc<dyn crate::wasm::BusModule>>, String> {
+        let mut staged = Vec::with_capacity(to_load.len());
+        for (module, _) in to_load {
+            let approved = module_approved_permissions(module, state);
+            if let Some(prepared) = self.prepare_one_module(staging, manifest, module, &approved)? {
+                staged.push(prepared);
+            }
+        }
+        Ok(staged)
     }
 
     /// Health-probe a prepared batch, tearing down the instances that already
@@ -673,7 +683,7 @@ impl ModuleLoader {
         manifest: &BundleManifest,
         dirs: &BundleDirs,
         existing: Option<&BundleState>,
-        approved: &[DangerousPermission],
+        module_approvals: &ModuleApprovalMap,
         source: BundleSource,
     ) -> Result<BundleState, String> {
         let staging = BundleDirs::staging_root(&self.context.paths).join(&manifest.name);
@@ -696,7 +706,7 @@ impl ModuleLoader {
                 .map_err(|err| format!("{}: {err}", dirs.code().display()))?;
         }
         let mut state = BundleState::new(&manifest.name, &manifest.version);
-        state.approved = approved.to_vec();
+        state.module_approvals = module_approvals.clone();
         state.source = source;
         // The user's per-module switches are host state, not part of the
         // artifact being replaced: carry them across the upgrade (pruned
@@ -760,7 +770,7 @@ impl ModuleLoader {
         &self,
         manifest: &BundleManifest,
         enabled: bool,
-        pending: Vec<DangerousPermission>,
+        pending: ModuleApprovalMap,
         warnings: Vec<String>,
     ) -> BundleReport {
         BundleReport {
@@ -773,6 +783,39 @@ impl ModuleLoader {
             last_error: None,
         }
     }
+}
+
+fn existing_oci_digest(existing: Option<&BundleState>) -> Option<String> {
+    match existing.map(|state| &state.source) {
+        Some(BundleSource::Oci { digest, .. }) => Some(digest.clone()),
+        _ => None,
+    }
+}
+
+fn retained_unmounted_orders(
+    orders: &BTreeMap<String, usize>,
+    active_names: &HashSet<&str>,
+) -> BTreeMap<String, usize> {
+    orders
+        .iter()
+        .filter(|(name, _)| !active_names.contains(name.as_str()))
+        .map(|(name, at)| (name.clone(), *at))
+        .collect()
+}
+
+pub(super) fn validate_approval_targets(
+    manifest: &BundleManifest,
+    approve: &ModuleApprovalMap,
+) -> Result<(), String> {
+    for module_name in approve.keys() {
+        if !manifest.modules.iter().any(|m| &m.name == module_name) {
+            return Err(format!(
+                "bundle `{}` has no module `{module_name}` to approve",
+                manifest.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The previous version's per-module off-switches that still name a module
@@ -796,32 +839,41 @@ fn inherited_disabled_modules(
     disabled
 }
 
-/// An upgrade keeps what was approved before and asks only about what is new:
-/// re-approving the same permission every time trains the user to press yes.
-/// A permission the new manifest dropped is forgotten rather than carried.
-/// With `inherit` false (agent publish) the slate starts empty: only the
-/// permissions approved in this call count, so an empty approval re-asks
-/// for every dangerous permission the new code declares.
+/// An upgrade keeps each module's prior approvals and asks only about what
+/// is newly declared for that module. Dropped modules and dropped permissions
+/// are pruned automatically. With `inherit` false (agent publish), every
+/// module starts empty so new code cannot silently run under old approvals.
 fn approved_for(
     manifest: &BundleManifest,
     existing: Option<&BundleState>,
-    approve: &[DangerousPermission],
+    approve: &ModuleApprovalMap,
     inherit: bool,
-) -> Vec<DangerousPermission> {
-    let mut approved = if inherit {
-        existing
-            .map(|state| state.approved.clone())
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    for permission in &manifest.permissions.dangerous {
-        if approve.contains(permission) && !approved.contains(permission) {
-            approved.push(*permission);
+) -> ModuleApprovalMap {
+    let mut out = BTreeMap::new();
+    for module in &manifest.modules {
+        let mut approved = if inherit {
+            existing
+                .and_then(|state| state.module_approvals.get(&module.name))
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if let Some(extra) = approve.get(&module.name) {
+            for permission in extra {
+                if module.permissions.dangerous.contains(permission)
+                    && !approved.contains(permission)
+                {
+                    approved.push(*permission);
+                }
+            }
+        }
+        approved.retain(|permission| module.permissions.dangerous.contains(permission));
+        if !approved.is_empty() {
+            out.insert(module.name.clone(), approved);
         }
     }
-    approved.retain(|permission| manifest.permissions.dangerous.contains(permission));
-    approved
+    out
 }
 
 pub(super) fn names(permissions: &[DangerousPermission]) -> Vec<String> {
@@ -839,43 +891,57 @@ pub(super) fn names(permissions: &[DangerousPermission]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bundle::pending_permissions;
     use crate::wasm::BundlePermissions;
 
     #[test]
     fn a_permission_declared_but_not_approved_stays_pending_across_a_restart() {
-        // What a boot asks: `enabled` is an intention, availability is the
-        // intersection. A hand edit to `enabled: true` therefore cannot grant a
-        // capability that was refused before the restart.
-        let declared = BundlePermissions {
+        let mut module = ModuleManifest::new("risky-mod");
+        module.permissions = BundlePermissions {
             dangerous: vec![DangerousPermission::HostFs, DangerousPermission::HostEnv],
         };
         let mut state = BundleState::new("hello-bundle", "0.1.0");
-        state.enabled = true;
-        state.approved = vec![DangerousPermission::HostEnv];
+        state
+            .module_approvals
+            .insert("risky-mod".into(), vec![DangerousPermission::HostEnv]);
         assert_eq!(
-            pending_permissions(&declared, &state.approved),
+            pending_permissions(
+                &module.permissions,
+                state
+                    .module_approvals
+                    .get("risky-mod")
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[])
+            ),
             vec![DangerousPermission::HostFs],
             "the unapproved permission is still pending after a restart"
         );
-        state.approved = declared.dangerous.clone();
-        assert!(pending_permissions(&declared, &state.approved).is_empty());
+        state
+            .module_approvals
+            .insert("risky-mod".into(), module.permissions.dangerous.clone());
+        assert!(crate::bundle::module_effectively_enabled(&module, &state));
     }
 
     #[test]
     fn unapproved_publish_does_not_inherit_a_previous_approval() {
         let mut manifest = BundleManifest::new("hello-bundle", "0.2.0");
-        manifest.permissions = BundlePermissions {
-            dangerous: vec![DangerousPermission::HostFs],
-        };
+        manifest.modules = vec![
+            ModuleManifest::new("risky").with_permissions(BundlePermissions {
+                dangerous: vec![DangerousPermission::HostFs],
+            }),
+            ModuleManifest::new("calm"),
+        ];
         let mut state = BundleState::new("hello-bundle", "0.1.0");
-        state.approved = vec![DangerousPermission::HostFs];
+        state
+            .module_approvals
+            .insert("risky".into(), vec![DangerousPermission::HostFs]);
         assert_eq!(
-            approved_for(&manifest, Some(&state), &[], true),
-            vec![DangerousPermission::HostFs],
-            "a named upgrade keeps the approval it already has"
+            approved_for(&manifest, Some(&state), &BTreeMap::new(), true),
+            BTreeMap::from([("risky".into(), vec![DangerousPermission::HostFs])]),
+            "a named upgrade keeps the per-module approval it already has"
         );
         assert!(
-            approved_for(&manifest, Some(&state), &[], false).is_empty(),
+            approved_for(&manifest, Some(&state), &BTreeMap::new(), false).is_empty(),
             "an agent publish must re-ask: inheriting would run new code \
              under an approval granted to old code"
         );

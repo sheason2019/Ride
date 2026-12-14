@@ -8,11 +8,12 @@
 //!
 //! * [`archive`] holds the size caps and the path whitelist every unpack path
 //!   obeys; [`layout`] reads and verifies the OCI layout.
-//! * [`state`] is the host-side record — `enabled`, `approved`, `order`,
-//!   `sha256` — in `bundles/<name>/state.json`, above the guest's sandbox so
-//!   a bundle can neither read nor rewrite what it was allowed to do.
+//! * [`state`] is the host-side record — `module_approvals`,
+//!   `disabled_modules`, `module_orders`, `source` — in
+//!   `bundles/<name>/state.json`, above the guest's sandbox so a bundle can
+//!   neither read nor rewrite what its modules were allowed to do.
 //! * [`install`] is the choreography: staging directory, atomic rename,
-//!   upgrade-vs-install, and the mount that only happens once the declared
+//!   upgrade-vs-install, and mounting every active module whose declared
 //!   dangerous permissions are approved.
 //!
 //! The guest-side lifecycle hooks live in `wasm/host/actor.rs` and the
@@ -22,14 +23,19 @@
 //! `kernel::bundles` channel; its driver here is the [`ModuleLoader`] the host
 //! puts on the [`Bus`] at boot.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::host::RidePaths;
 use crate::wasm::{
-    BundleManifest, BundlePermissions, DangerousPermission, ModuleTarget, WasmRuntime,
+    BundleManifest, BundlePermissions, DangerousPermission, ModuleManifest, ModuleTarget,
+    WasmRuntime,
 };
+
+/// Per-module dangerous permissions keyed by module name.
+pub type ModuleApprovalMap = BTreeMap<String, Vec<DangerousPermission>>;
 
 mod archive;
 pub mod cas;
@@ -123,35 +129,30 @@ pub fn is_valid_sha256_hex(raw: &str) -> bool {
 }
 
 /// One installed bundle as every client reads it: the record on disk
-/// (`enabled`, `approved`, `order`, `source`, `installed_at`) joined with the
-/// manifest inside `code/` (`version`, `declared`, `modules`).
+/// (`module_approvals`, `disabled_modules`, `module_orders`, `source`,
+/// `installed_at`) joined with the manifest inside `code/`.
 ///
 /// This is the listing shape the bundle channel sends and every shell draws —
 /// one struct, so the TUI and the GUI cannot disagree about what "running"
-/// means. `enabled` is the intersection the kernel actually honours, not the
-/// intention in `state.json`.
+/// means. `enabled` is true when at least one module in the bundle is
+/// effectively running.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BundleView {
     pub name: String,
     pub version: String,
     pub enabled: bool,
-    /// The dangerous permissions the manifest declares.
-    pub declared: Vec<DangerousPermission>,
-    /// The dangerous permissions a user approved.
-    pub approved: Vec<DangerousPermission>,
-    /// Declared but not approved: while this is non-empty the bundle is
-    /// installed and not running.
-    pub pending: Vec<DangerousPermission>,
+    /// Per-module unapproved dangerous permissions. Modules listed here wait in
+    /// `pending` while zero-permission or already-approved sibling modules run.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_modules: ModuleApprovalMap,
     /// The module names the manifest declares.
     pub modules: Vec<String>,
-    /// The modules the user switched off one by one. A module is running
-    /// only when this bundle is effectively `enabled` and its name is not
-    /// listed here.
+    /// The modules the user switched off one by one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_modules: Vec<String>,
-    /// One row per declared module, carrying its own toggle state and what
-    /// it is made of, so a shell can draw a per-module switch without
-    /// re-parsing the manifest.
+    /// One row per declared module, carrying its own switch/permission state
+    /// and what it is made of, so a shell can draw per-module switches and
+    /// approvals without re-parsing the manifest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub module_views: Vec<BundleModuleView>,
     /// Whether this bundle is part of the platform rather than an optional
@@ -163,16 +164,23 @@ pub struct BundleView {
     pub last_error: Option<String>,
 }
 
-/// One declared module as a listing draws it. `enabled` is the module's
-/// own toggle — whether the user switched it off one by one — independent
-/// of the bundle-level switch: the module actually runs only when the
-/// bundle is effectively enabled *and* this is true. No module carries an
-/// exemption flag: every module of every bundle can be toggled.
+/// One declared module as a listing draws it. `enabled` is true iff the
+/// module is not explicitly `disabled` AND its `pending` permissions are empty.
+/// No module carries an exemption flag: every module of every bundle can be
+/// toggled and approved independently.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BundleModuleView {
     pub name: String,
     pub target: ModuleTarget,
     pub enabled: bool,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub declared: Vec<DangerousPermission>,
+    #[serde(default)]
+    pub approved: Vec<DangerousPermission>,
+    #[serde(default)]
+    pub pending: Vec<DangerousPermission>,
     pub has_wasm: bool,
     pub has_ui: bool,
     pub has_tui: bool,
@@ -230,7 +238,7 @@ pub fn seed_bundle_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> 
     valid_bundle_name(&manifest.name)?;
     let dirs = install_dirs(paths, &manifest.name);
     // If the same version is already installed, leave it alone.
-    if let Some(existing) = BundleState::load(&dirs.join("state.json"))?
+    if let Ok(Some(existing)) = BundleState::load(&dirs.join("state.json"))
         && existing.version == manifest.version
         && dirs.join("code").join("bundle.json").is_file()
     {
@@ -290,8 +298,7 @@ pub fn seed_bundle_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> 
     }
     std::fs::rename(&staging, &code).map_err(|err| err.to_string())?;
     let mut state = BundleState::new(manifest.name.clone(), manifest.version.clone());
-    state.enabled = true;
-    state.approved = manifest.permissions.dangerous.clone();
+    state.module_approvals = manifest.declared_module_permissions();
     state.save(&dirs.join("state.json"))
 }
 
@@ -405,10 +412,10 @@ pub fn valid_bundle_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The dangerous permissions a manifest declares that have not been approved
-/// yet: what `install` reports as `pending`, and what keeps a bundle from
-/// mounting. Order follows the declaration so the report reads like the
-/// manifest did.
+/// The dangerous permissions a module declares that have not been approved
+/// yet: what `install` reports per module in `pending`, and what keeps that
+/// module from mounting. Order follows the declaration so the report reads
+/// like the manifest did.
 pub fn pending_permissions(
     required: &BundlePermissions,
     approved: &[DangerousPermission],
@@ -421,12 +428,57 @@ pub fn pending_permissions(
         .collect()
 }
 
-/// Whether a bundle actually runs: switched on in `state.json` and every
-/// declared dangerous permission approved. The single spelling of the
-/// boot gate every surface — mounting, client distribution, listings —
-/// reads, so the three cannot drift apart on what "enabled" means.
-pub fn bundle_effectively_enabled(manifest: &BundleManifest, state: &BundleState) -> bool {
-    state.enabled && pending_permissions(&manifest.permissions, &state.approved).is_empty()
+/// Approved permissions recorded for `module`, intersected with what `module`
+/// still declares in the installed manifest.
+pub fn module_approved_permissions(
+    module: &ModuleManifest,
+    state: &BundleState,
+) -> Vec<DangerousPermission> {
+    state
+        .module_approvals
+        .get(&module.name)
+        .map(|approved| module.effective_permissions(approved).dangerous)
+        .unwrap_or_default()
+}
+
+/// Dangerous permissions declared by `module` that have not been approved yet.
+pub fn module_pending_permissions(
+    module: &ModuleManifest,
+    state: &BundleState,
+) -> Vec<DangerousPermission> {
+    let approved = module_approved_permissions(module, state);
+    pending_permissions(&module.permissions, &approved)
+}
+
+/// Whether `module` is effectively active: not explicitly disabled and every
+/// dangerous permission it declares is approved. The single spelling of the
+/// boot gate every surface — mounting, client distribution, listings — reads.
+pub fn module_effectively_enabled(module: &ModuleManifest, state: &BundleState) -> bool {
+    !state.disabled_modules.contains(&module.name)
+        && module_pending_permissions(module, state).is_empty()
+}
+
+/// All modules in `manifest` that still have unapproved dangerous permissions.
+pub fn bundle_pending_permissions(
+    manifest: &BundleManifest,
+    state: &BundleState,
+) -> ModuleApprovalMap {
+    let mut out = BTreeMap::new();
+    for module in &manifest.modules {
+        let pending = module_pending_permissions(module, state);
+        if !pending.is_empty() {
+            out.insert(module.name.clone(), pending);
+        }
+    }
+    out
+}
+
+/// Whether at least one module in `manifest` is effectively active.
+pub fn bundle_has_active_modules(manifest: &BundleManifest, state: &BundleState) -> bool {
+    manifest
+        .modules
+        .iter()
+        .any(|module| module_effectively_enabled(module, state))
 }
 
 /// The directories one installed bundle owns. `code` is the artifact (the

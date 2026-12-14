@@ -84,11 +84,18 @@ export type BundleSyncState =
       message: string;
     };
 
+export type ModuleApprovalMap = Record<string, string[]>;
+
 export interface BundleModuleView {
   name: string;
   target: 'kernel' | 'client';
-  /** The module's own toggle, independent of the bundle-level switch. */
+  /** Whether the module is currently running (not disabled and no pending approvals). */
   enabled: boolean;
+  /** Whether the user switched this module off. */
+  disabled?: boolean;
+  declared?: string[];
+  approved?: string[];
+  pending?: string[];
   has_wasm: boolean;
   has_ui: boolean;
   has_tui: boolean;
@@ -98,9 +105,7 @@ export interface BundleView {
   name: string;
   version: string;
   enabled: boolean;
-  declared: string[];
-  approved: string[];
-  pending: string[];
+  pending_modules: ModuleApprovalMap;
   modules: string[];
   /** Modules the user switched off one by one. */
   disabled_modules?: string[];
@@ -116,7 +121,7 @@ export interface BundleReport {
   name: string;
   version: string;
   enabled: boolean;
-  pending: string[];
+  pending: ModuleApprovalMap;
   warnings?: string[];
   last_error?: string | null;
 }
@@ -128,7 +133,7 @@ export interface RemoteBundlePreview {
   reference: string;
   digest: string;
   config_digest: string;
-  dangerous_permissions: string[];
+  module_permissions: ModuleApprovalMap;
   modules: string[];
   total_layer_bytes: number;
   missing_layer_bytes: number;

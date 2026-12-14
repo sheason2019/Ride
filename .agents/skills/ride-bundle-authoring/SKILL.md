@@ -38,18 +38,23 @@ Top level:
   "name": "my-bundle",
   "version": "0.1.0",
   "protocol": "0.1.0",
-  "permissions": { "dangerous": [] },
   "essential": false,
-  "modules": [ { "name": "my-module", "target": "kernel", "phase": "extension" } ]
+  "modules": [
+    {
+      "name": "my-module",
+      "target": "kernel",
+      "phase": "extension",
+      "permissions": { "dangerous": [] }
+    }
+  ]
 }
 ```
 
 - `name` — bundle identity and install directory name. Must be 1–64 chars, start with a lowercase letter or digit, and use only `[a-z0-9._-]`. Two bundles may not share a name on one home.
 - `version` — semver of the bundle. This value is also the OCI tag a packed layout answers to (`org.opencontainers.image.ref.name`), so `oras cp --from-oci-layout <file>:<version>` must use exactly it.
 - `protocol` — must be exactly `"0.1.0"`; the kernel refuses any other protocol at parse time. Omit it only in throwaway fixtures — always write it in a real bundle.
-- `permissions.dangerous` — subset of `host_fs` / `host_exec` / `host_env` / `host_net`. Declare the minimum; an empty list needs no approval and installs live immediately.
 - `essential` — platform bundles only. Third-party bundles must **not** declare `"essential": true`; the agent publish door rejects it, and it must never overwrite `ride-std` or any other essential bundle.
-- `modules` — non-empty array. Module names of WASM modules are bus-wide addresses: a WASM module name already owned by another installed bundle cannot be re-declared (the publish door refuses it).
+- `modules` — non-empty array. Each module owns its own `permissions` and activation gate; zero-perm / already-approved modules start immediately while unapproved sibling modules wait in `pending`. Module names of WASM modules are bus-wide addresses: a WASM module name already owned by another installed bundle cannot be re-declared (the publish door refuses it).
 
 Per module:
 
@@ -58,7 +63,7 @@ Per module:
 - `listens` — inbound bus channels this module serves (`kernel::module_rpc`, `kernel::ext_http`, your own `my.channel`, …). Declared here, never at runtime.
 - `emits` — outbound channels / WIT interfaces it may emit onto; patterns are exact names or a trailing `*` prefix.
 - `accepts` — WIT interface names it implements as a guest, e.g. `ride:kernel/ride-network-guest@0.1.0`.
-- `permissions.dangerous` (optional) — least-privilege subset of the bundle list; every entry must also be declared at bundle level. Omit to inherit the bundle's approved set.
+- `permissions.dangerous` (optional, default `[]`) — subset of `host_fs` / `host_exec` / `host_env` / `host_net` required by this module. Declare the minimum per module; an empty/omitted list needs no approval and activates immediately.
 - `capabilities` (optional) — non-UI capabilities, e.g. `media:serve`.
 - `ui` — `{ trust, mode, assets, entry, routes, slots, shared_context_topics, capabilities }`. `entry` must stay inside `assets`; `esm` entries end `.js`/`.mjs`, `iframe` entries end `.html`/`.htm`. Routes need a `/`-prefixed `path` and non-empty `title` (`placement`: `sidebar` | `agent_action` | `settings_tab` | `slot` | `hidden`).
 - `tui` — `{ wasm, routes, commands, shared_context_topics, capabilities }`; `wasm` must be bundle-relative and end `.wasm`, route paths are unique and `/`-prefixed, command ids must be unique. TUI views are full guest programs (see `crates/ride-tui-sdk/wit/tui-view.wit` in the Ride repo for the current contract); there is no TUI template in this skill — copy a working TUI module's shape (e.g. the `ride-std` chat/workspace TUI modules) rather than inventing one.
@@ -128,19 +133,19 @@ After any republish the shell reloads UI by its new content hash — no restart,
 Every module of every bundle can be switched individually — **no module is exempt** (essential bundles and `core`/`intercept` phases included); the bundle switch and the module switches are orthogonal.
 
 ```sh
-ride bundle enable <bundle>                  # whole bundle (approvals via --approve if needed)
-ride bundle disable <bundle>
-ride bundle enable <bundle> --module <mod>   # one module; bundle must already be enabled with nothing pending
-ride bundle disable <bundle> --module <mod>  # one module off, the rest keep running
+ride bundle enable <bundle> [--approve <mod>:<perm>...]       # batch-enable bundle modules
+ride bundle disable <bundle>                                 # batch-disable bundle modules
+ride bundle enable <bundle> --module <mod> [--approve <perm>...] # enable (and optionally approve) one module
+ride bundle disable <bundle> --module <mod>                  # one module off, the rest keep running
 ```
 
-The Shell's Settings → Bundles tab draws the same per-module switches (`BundlesTab`); they are greyed while the bundle itself is off or still awaiting approval. A module toggle never grants permissions (`--approve` with `--module` is refused).
+The Shell's Settings → Bundles tab draws the same per-module switches (`BundlesTab`), allowing any module to be toggled or approved individually inline (no bundle-wide lock).
 
-State lives host-side in `<home>/bundles/<name>/state.json` under `disabled_modules`:
+State lives host-side in `<home>/bundles/<name>/state.json` (`format: 2`) under `module_approvals` and `disabled_modules`:
 
-- Upgrades inherit the **intersection** of the previous list with the new manifest's module names (dropped modules are forgotten, new modules start on).
-- An agent republish of the same bundle does **not** clear the user's disabled modules.
-- A module is active only when the bundle is effectively enabled (on, nothing pending) **and** its name is absent from `disabled_modules`.
+- Upgrades keep each module's prior approvals in `module_approvals` and inherit the **intersection** of `disabled_modules` with the new manifest's module names.
+- An agent republish of the same bundle clears approvals cleanly (`module_approvals` starts empty) and does **not** clear the user's `disabled_modules`.
+- A module is active only when its name is absent from `disabled_modules` **and** every permission in its `permissions.dangerous` is in `module_approvals[module]`.
 
 Use module toggles to bisect a broken bundle module-by-module instead of uninstalling it.
 
@@ -172,7 +177,7 @@ Offline sharing: attach the `.oci.tar` to a GitHub Release or send the file; rec
 
 - [ ] `name` matches the bundle regex; `protocol` is exactly `"0.1.0"`; `version` is the tag you will push.
 - [ ] No `"essential": true`, no attempt to overwrite `ride-std`; WASM module names do not collide with another installed bundle.
-- [ ] Dangerous permissions are the minimum, declared at bundle level; module-level subsets never exceed the bundle list. Pure-UI/sandbox-only bundles declare `"dangerous": []`.
+- [ ] Dangerous permissions are the minimum, declared per module (`modules[].permissions.dangerous`); pure-UI/sandbox-only modules omit `permissions` or declare `"dangerous": []`.
 - [ ] `ui.entry` is inside `ui.assets` and its extension matches `ui.mode`; every capability the code calls is declared.
 - [ ] No `fetch()`/network access from UI code; backend traffic goes through `sdk.ext.http` / `sdk.rpc.call`.
 - [ ] iframe HTML contains no inline `<script>` (L2 `script-src` has no `'unsafe-inline'`); scripts are external files inside `ui.assets`.

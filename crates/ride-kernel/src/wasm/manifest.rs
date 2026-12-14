@@ -248,10 +248,10 @@ pub struct ModuleManifest {
     /// Connection channels this module may `listen` on.
     #[serde(default)]
     pub listens: Vec<String>,
-    /// Optional least-privilege subset of the bundle's dangerous permissions.
-    /// Omitting it inherits the bundle's approved permissions.
+    /// Dangerous permissions declared by this module (least privilege: omitted
+    /// or empty grants zero dangerous host capabilities).
     #[serde(default)]
-    pub permissions: Option<BundlePermissions>,
+    pub permissions: BundlePermissions,
     /// Optional non-UI capabilities declared by this module (e.g. `media:serve`).
     #[serde(default)]
     pub capabilities: Vec<String>,
@@ -274,7 +274,7 @@ impl ModuleManifest {
             emits: Vec::new(),
             accepts: Vec::new(),
             listens: Vec::new(),
-            permissions: None,
+            permissions: BundlePermissions::default(),
             capabilities: Vec::new(),
             ui: None,
             tui: None,
@@ -294,6 +294,26 @@ impl ModuleManifest {
     pub fn with_emit(mut self, pattern: impl Into<String>) -> Self {
         self.emits.push(pattern.into());
         self
+    }
+
+    /// Declare the dangerous permissions requested by this module.
+    pub fn with_permissions(mut self, permissions: BundlePermissions) -> Self {
+        self.permissions = permissions;
+        self
+    }
+
+    /// Computes the effective dangerous permissions for this module given its
+    /// approved permission list: the intersection of declared and approved.
+    pub fn effective_permissions(&self, approved: &[DangerousPermission]) -> BundlePermissions {
+        BundlePermissions {
+            dangerous: self
+                .permissions
+                .dangerous
+                .iter()
+                .copied()
+                .filter(|perm| approved.contains(perm))
+                .collect(),
+        }
     }
 
     /// Declare one network channel this module listens on.
@@ -323,8 +343,6 @@ pub struct BundleManifest {
     pub version: String,
     #[serde(default = "default_protocol")]
     pub protocol: String,
-    #[serde(default)]
-    pub permissions: BundlePermissions,
     /// An essential bundle is part of the platform itself: shells must keep it
     /// running and cannot disable or remove it. Optional bundles default to
     /// `false`, so existing manifests need no change.
@@ -340,7 +358,6 @@ impl BundleManifest {
             name: name.into(),
             version: version.into(),
             protocol: PROTOCOL_VERSION.to_string(),
-            permissions: BundlePermissions::default(),
             essential: false,
             modules: Vec::new(),
         }
@@ -356,53 +373,25 @@ impl BundleManifest {
         }
         for module in &manifest.modules {
             validate_module_patterns(module)?;
-            validate_module_permissions(&manifest.permissions, module)?;
             validate_module_ui(module)?;
             validate_module_tui(module)?;
         }
         Ok(manifest)
     }
 
-    /// Computes the effective dangerous permissions for `module` given the
-    /// bundle-wide approved list: an explicit `module.permissions` narrows to
-    /// the intersection with `approved`; omitting it inherits `approved`.
-    pub fn module_permissions(
+    /// Every module in this bundle that declares at least one dangerous
+    /// permission, mapped to its declared list in declaration order.
+    pub fn declared_module_permissions(
         &self,
-        module: &ModuleManifest,
-        approved: &[DangerousPermission],
-    ) -> BundlePermissions {
-        match &module.permissions {
-            Some(declared) => BundlePermissions {
-                dangerous: declared
-                    .dangerous
-                    .iter()
-                    .copied()
-                    .filter(|perm| approved.contains(perm))
-                    .collect(),
-            },
-            None => BundlePermissions {
-                dangerous: approved.to_vec(),
-            },
+    ) -> std::collections::BTreeMap<String, Vec<DangerousPermission>> {
+        let mut out = std::collections::BTreeMap::new();
+        for module in &self.modules {
+            if !module.permissions.dangerous.is_empty() {
+                out.insert(module.name.clone(), module.permissions.dangerous.clone());
+            }
         }
+        out
     }
-}
-
-fn validate_module_permissions(
-    bundle: &BundlePermissions,
-    module: &ModuleManifest,
-) -> Result<(), String> {
-    let Some(declared) = &module.permissions else {
-        return Ok(());
-    };
-    for perm in &declared.dangerous {
-        if !bundle.allows(*perm) {
-            return Err(format!(
-                "module `{}` requests `{perm:?}` which is not declared by its bundle",
-                module.name
-            ));
-        }
-    }
-    Ok(())
 }
 
 pub(crate) fn validate_module_patterns(module: &ModuleManifest) -> Result<(), String> {
@@ -717,56 +706,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn module_permissions_enforce_bundle_ceiling_and_least_privilege() {
+    fn module_permissions_default_to_empty_and_intersect_with_approved() {
         let raw = r#"{
             "name": "demo",
             "version": "0.1.0",
-            "permissions": { "dangerous": ["host_fs", "host_net"] },
             "modules": [
                 { "name": "zero", "permissions": { "dangerous": [] } },
                 { "name": "net-only", "permissions": { "dangerous": ["host_net"] } },
-                { "name": "inherited" }
+                { "name": "omitted" }
             ]
         }"#;
         let bundle = BundleManifest::parse(raw).expect("valid bundle");
         let approved = &[DangerousPermission::HostFs, DangerousPermission::HostNet];
         assert!(
-            bundle
-                .module_permissions(&bundle.modules[0], approved)
+            bundle.modules[0]
+                .effective_permissions(approved)
                 .dangerous
                 .is_empty()
         );
         assert_eq!(
-            bundle
-                .module_permissions(&bundle.modules[1], approved)
-                .dangerous,
+            bundle.modules[1].effective_permissions(approved).dangerous,
             vec![DangerousPermission::HostNet]
         );
-        assert_eq!(
-            bundle
-                .module_permissions(&bundle.modules[2], approved)
-                .dangerous,
-            approved.to_vec()
+        assert!(
+            bundle.modules[2]
+                .effective_permissions(approved)
+                .dangerous
+                .is_empty(),
+            "omitting module permissions defaults to zero dangerous capabilities"
         );
         assert!(
-            bundle
-                .module_permissions(&bundle.modules[1], &[DangerousPermission::HostFs])
+            bundle.modules[1]
+                .effective_permissions(&[DangerousPermission::HostFs])
                 .dangerous
                 .is_empty()
         );
-    }
-
-    #[test]
-    fn module_requesting_undeclared_bundle_permission_is_refused() {
-        let raw = r#"{
-            "name": "demo",
-            "version": "0.1.0",
-            "permissions": { "dangerous": ["host_fs"] },
-            "modules": [
-                { "name": "greedy", "permissions": { "dangerous": ["host_net"] } }
-            ]
-        }"#;
-        assert!(BundleManifest::parse(raw).is_err());
+        let declared = bundle.declared_module_permissions();
+        assert_eq!(declared.len(), 1);
+        assert_eq!(
+            declared.get("net-only"),
+            Some(&vec![DangerousPermission::HostNet])
+        );
     }
 
     #[test]

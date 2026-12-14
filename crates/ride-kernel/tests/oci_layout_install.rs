@@ -58,12 +58,12 @@ fn write_oci_layout(
         "name": "hello-oci",
         "version": "0.1.0",
         "protocol": protocol,
-        "permissions": { "dangerous": ["host_fs"] },
         "modules": [{
             "name": "hello-oci-mod",
             "version": "0.1.0",
             "target": "kernel",
             "phase": "extension",
+            "permissions": { "dangerous": ["host_fs"] },
             "wasm": "hello.wasm",
             "ui": {
                 "trust": "sandboxed",
@@ -192,8 +192,12 @@ async fn installs_from_oci_layout_dir_and_oci_tar() {
         ModuleTarget::Kernel,
     )));
     let orch1 = Orchestrator::new();
+    let approve = std::collections::BTreeMap::from([(
+        "hello-oci-mod".to_string(),
+        vec![DangerousPermission::HostFs],
+    )]);
     let report = loader1
-        .install_oci_layout(&orch1.bus(), &layout_dir, &[DangerousPermission::HostFs])
+        .install_oci_layout(&orch1.bus(), &layout_dir, &approve)
         .await
         .expect("install from oci dir");
     assert!(report.installed && report.enabled);
@@ -218,8 +222,12 @@ async fn installs_from_oci_layout_dir_and_oci_tar() {
         ModuleTarget::Kernel,
     )));
     let orch2 = Orchestrator::new();
+    let approve2 = std::collections::BTreeMap::from([(
+        "hello-oci-mod".to_string(),
+        vec![DangerousPermission::HostFs],
+    )]);
     let report2 = loader2
-        .install_path(&orch2.bus(), &tar_path, &[DangerousPermission::HostFs])
+        .install_path(&orch2.bus(), &tar_path, &approve2)
         .await
         .expect("install from .oci.tar");
     assert!(report2.installed && report2.enabled);
@@ -244,7 +252,7 @@ async fn rejects_incompatible_protocol_unreferenced_layers_and_corrupt_blobs() {
     let bad_proto = tmp.path().join("bad-proto.oci");
     write_oci_layout(&bad_proto, "99.0.0", false);
     let err = loader
-        .install_oci_layout(&orch.bus(), &bad_proto, &[])
+        .install_oci_layout(&orch.bus(), &bad_proto, &Default::default())
         .await
         .unwrap_err();
     assert!(err.contains("99.0.0"), "{err}");
@@ -252,7 +260,7 @@ async fn rejects_incompatible_protocol_unreferenced_layers_and_corrupt_blobs() {
     let extra_layer = tmp.path().join("extra.oci");
     write_oci_layout(&extra_layer, ride_kernel::wasm::PROTOCOL_VERSION, true);
     let err = loader
-        .install_oci_layout(&orch.bus(), &extra_layer, &[])
+        .install_oci_layout(&orch.bus(), &extra_layer, &Default::default())
         .await
         .unwrap_err();
     assert!(err.contains("unreferenced layer"), "{err}");
@@ -264,7 +272,7 @@ async fn rejects_incompatible_protocol_unreferenced_layers_and_corrupt_blobs() {
     bytes.push(b' ');
     std::fs::write(&manifest_path, bytes).unwrap();
     let err = loader
-        .install_oci_layout(&orch.bus(), &corrupt, &[])
+        .install_oci_layout(&orch.bus(), &corrupt, &Default::default())
         .await
         .unwrap_err();
     assert!(
@@ -304,8 +312,12 @@ async fn installs_from_oci_tar_and_tar_gz_bytes() {
             ModuleTarget::Kernel,
         )));
         let orch = Orchestrator::new();
+        let approve = std::collections::BTreeMap::from([(
+            "hello-oci-mod".to_string(),
+            vec![DangerousPermission::HostFs],
+        )]);
         let report = loader
-            .install(&orch.bus(), bytes, &[DangerousPermission::HostFs])
+            .install(&orch.bus(), bytes, &approve)
             .await
             .unwrap_or_else(|err| panic!("install {label} bytes: {err}"));
         assert!(report.installed && report.enabled, "{label}: {report:?}");
@@ -328,13 +340,13 @@ async fn rejects_zip_and_garbage_install_payloads() {
 
     let zip_bytes = b"PK\x03\x04not-an-oci-archive";
     let err = loader
-        .install(&orch.bus(), zip_bytes, &[])
+        .install(&orch.bus(), zip_bytes, &Default::default())
         .await
         .unwrap_err();
     assert!(err.contains("got a zip archive"), "{err}");
 
     let err = loader
-        .install(&orch.bus(), b"not an archive at all", &[])
+        .install(&orch.bus(), b"not an archive at all", &Default::default())
         .await
         .unwrap_err();
     assert!(!err.is_empty());
@@ -342,7 +354,7 @@ async fn rejects_zip_and_garbage_install_payloads() {
     let zip_path = tmp.path().join("hello-bundle.zip");
     std::fs::write(&zip_path, zip_bytes).unwrap();
     let err = loader
-        .install_path(&orch.bus(), &zip_path, &[])
+        .install_path(&orch.bus(), &zip_path, &Default::default())
         .await
         .unwrap_err();
     assert!(err.contains("is not an OCI bundle"), "{err}");

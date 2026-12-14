@@ -221,7 +221,12 @@ home=<目标 home>
 # 构建 15 个 wasm 并打包确定性 OCI Layout，再通过 ride bundle install 安装到目标 home：
 node scripts/package-ride-std.mjs --format oci --verify-determinism --tag 0.1.0
 ride bundle install ./dist/ride-std.oci --home "$home" \
-    --approve host_fs --approve host_exec --approve host_env --approve host_net
+    --approve ride-std-instructions:host_fs,host_env \
+    --approve ride-std-workspace:host_fs,host_env \
+    --approve ride-std-provider:host_net \
+    --approve ride-std-dispatch-server:host_fs,host_exec,host_env \
+    --approve ride-std-dispatch-client:host_fs,host_exec,host_env \
+    --approve ride-std-sources:host_exec
 ```
 
 验证：`ride doctor --url <url> --home <home>` 的 `mounted` 列出模块、`bundles` 列出

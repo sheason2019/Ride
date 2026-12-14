@@ -87,12 +87,12 @@ pub fn publish_bundle(
         "name": "hello-oci",
         "version": version,
         "protocol": protocol,
-        "permissions": { "dangerous": ["host_fs"] },
         "modules": [{
             "name": "hello-oci-mod",
             "version": version,
             "target": "kernel",
             "phase": "extension",
+            "permissions": { "dangerous": ["host_fs"] },
             "wasm": "hello.wasm",
             "ui": {
                 "trust": "sandboxed",

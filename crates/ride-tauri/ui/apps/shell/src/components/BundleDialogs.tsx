@@ -2,6 +2,7 @@ import { ShieldAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, Dialog, ProgressRing, Switch } from '@ride/ui';
 import {
+  bundlePendingEntries,
   describeBundlePermission,
   type BundleManagerState,
 } from '../modules/settings/useBundleManager';
@@ -11,9 +12,10 @@ export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
   const { t } = useTranslation();
   const {
     approvalBundle,
+    selectedApprovalModules,
+    toggleApprovalModule,
     approveError,
     busyName,
-    remoteDownloadInfo,
     setApprovalBundle,
     handleApprove,
     removeTarget,
@@ -23,10 +25,12 @@ export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
     handleRemove,
   } = manager;
 
-  const downloadSummary = remoteDownloadInfo
-    ? `${Math.ceil(remoteDownloadInfo.missingBytes / 1024)} KB / ${Math.ceil(remoteDownloadInfo.totalBytes / 1024)} KB`
+  const downloadSummary = approvalBundle?.downloadInfo
+    ? `${Math.ceil(approvalBundle.downloadInfo.missingBytes / 1024)} KB / ${Math.ceil(approvalBundle.downloadInfo.totalBytes / 1024)} KB`
     : null;
   const approving = approvalBundle !== null && busyName === approvalBundle.name;
+  const pendingEntries = bundlePendingEntries(approvalBundle?.pendingModules);
+  const showModuleSwitches = !approvalBundle?.singleModule && pendingEntries.length > 1;
 
   // A non-dismissible busy approval consumes back without closing, so the
   // press cannot fall through and unwind the page underneath the dialog.
@@ -91,11 +95,32 @@ export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
               {downloadSummary}
             </div>
           )}
-          <div className="flex flex-wrap gap-1.5">
-            {(approvalBundle?.pending ?? []).map((perm) => (
-              <Badge key={perm} variant="glass" className="rounded-md">
-                {describeBundlePermission(t, perm)}
-              </Badge>
+          <div className="flex flex-col gap-2">
+            {pendingEntries.map(([modName, perms]) => (
+              <div
+                key={modName}
+                data-testid={`approval-module-${modName}`}
+                className="flex flex-col gap-1.5 rounded-lg border border-glass-lead-line-subtle bg-glass-inset px-3 py-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-xs font-medium text-foreground">{modName}</span>
+                  {showModuleSwitches && (
+                    <Switch
+                      aria-label={t('bundleModuleToggleLabel', { module: modName })}
+                      checked={selectedApprovalModules[modName] !== false}
+                      disabled={approving}
+                      onCheckedChange={(checked) => toggleApprovalModule(modName, checked)}
+                    />
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {perms.map((perm) => (
+                    <Badge key={perm} variant="glass" className="rounded-md">
+                      {describeBundlePermission(t, perm)}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
             ))}
           </div>
           {approveError && (
@@ -131,7 +156,11 @@ export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
             >
               {t('cancel')}
             </Button>
-            <Button variant="destructive" onClick={() => void handleRemove()}>
+            <Button
+              variant="destructive"
+              data-testid="bundle-remove-confirm-btn"
+              onClick={() => void handleRemove()}
+            >
               {t('bundleRemove')}
             </Button>
           </>

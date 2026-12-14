@@ -5,6 +5,7 @@
 )]
 mod oci_tar;
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use oci_tar::{oci_tar_bytes, ui_layer, wasm_layer};
@@ -44,15 +45,15 @@ fn build_client_ui_bundle_tar(
         "name": name,
         "version": version,
         "protocol": "0.1.0",
-        "permissions": {
-            "dangerous": permissions
-        },
         "modules": [
             {
                 "name": format!("{name}-ui"),
                 "version": version,
                 "target": "client",
                 "phase": "extension",
+                "permissions": {
+                    "dangerous": permissions
+                },
                 "wasm": "mod.wasm",
                 "ui": {
                     "trust": "sandboxed",
@@ -146,7 +147,7 @@ async fn generation_only_bumps_on_success_and_caches_client_manifest() {
 
     // 1. Failed install (broken archive) does NOT bump generation and does NOT broadcast Changed.
     let err = channel
-        .install(b"not-an-archive".to_vec(), &[])
+        .install(b"not-an-archive".to_vec(), &BTreeMap::new())
         .await
         .expect_err("broken archive rejected");
     assert!(!err.to_string().is_empty());
@@ -166,7 +167,10 @@ async fn generation_only_bumps_on_success_and_caches_client_manifest() {
         &["host_fs"],
         "export function mount() { return () => {}; }",
     );
-    let report = channel.install(archive_v1.clone(), &[]).await.unwrap();
+    let report = channel
+        .install(archive_v1.clone(), &BTreeMap::new())
+        .await
+        .unwrap();
     assert!(!report.enabled);
     assert_eq!(loader.generation(), 2);
     let notice: BundleChangeNotice = tokio::time::timeout(Duration::from_secs(2), changes.recv())
@@ -178,7 +182,7 @@ async fn generation_only_bumps_on_success_and_caches_client_manifest() {
 
     // 3. Failed enable (missing dangerous permission approval) must NOT bump generation or broadcast Changed.
     let err = channel
-        .set_enabled("hot-test", true, &[])
+        .set_enabled("hot-test", true, &BTreeMap::new())
         .await
         .expect_err("unapproved enable refused");
     assert!(err.to_string().contains("dangerous"));
@@ -192,7 +196,11 @@ async fn generation_only_bumps_on_success_and_caches_client_manifest() {
 
     // 4. Approved enable -> generation bumps to 3, Changed fires, manifest + blob cache works.
     let enabled = channel
-        .set_enabled("hot-test", true, &["host_fs".to_string()])
+        .set_enabled(
+            "hot-test",
+            true,
+            &BTreeMap::from([("hot-test-ui".to_string(), vec!["host_fs".to_string()])]),
+        )
         .await
         .unwrap();
     assert!(enabled.enabled);
@@ -212,7 +220,10 @@ async fn generation_only_bumps_on_success_and_caches_client_manifest() {
     assert!(loader.client_blob(&ui_sha).unwrap().is_some());
 
     // 5. Disable & remove each bump generation cleanly and broadcast Changed.
-    channel.set_enabled("hot-test", false, &[]).await.unwrap();
+    channel
+        .set_enabled("hot-test", false, &BTreeMap::new())
+        .await
+        .unwrap();
     assert_eq!(loader.generation(), 4);
     let notice = tokio::time::timeout(Duration::from_secs(2), changes.recv())
         .await

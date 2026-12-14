@@ -150,7 +150,9 @@ fn build_bundle_card(
         .get(&b.name)
         .copied()
         .unwrap_or(0);
-    let (tone, badge) = if !b.pending.is_empty() {
+    let (tone, badge) = if !b.pending_modules.is_empty() && b.enabled {
+        (Tone::Warn, "部分待审")
+    } else if !b.pending_modules.is_empty() {
         (Tone::Warn, "待审批")
     } else if b.last_error.is_some() {
         (Tone::Err, "运行异常")
@@ -236,8 +238,15 @@ fn build_bundle_card(
         ));
     }
 
-    if !b.pending.is_empty() {
-        let perms: Vec<&str> = b.pending.iter().map(|p| permission_name(*p)).collect();
+    if !b.pending_modules.is_empty() {
+        let perms: Vec<String> = b
+            .pending_modules
+            .iter()
+            .flat_map(|(module, list)| {
+                list.iter()
+                    .map(move |p| format!("{module}:{}", permission_name(*p)))
+            })
+            .collect();
         out.push(styled_line_bg(
             vec![
                 rail_span(true, row_bg, theme),
@@ -283,11 +292,12 @@ fn build_bundle_card(
 
 fn bundle_action_labels(b: &BundleView) -> Vec<&'static str> {
     let mut acts = Vec::new();
-    if !b.pending.is_empty() {
+    if !b.pending_modules.is_empty() {
         acts.push("[p] 审批启用");
-    } else if b.enabled {
+    }
+    if b.enabled {
         acts.push("[Space] 停用");
-    } else {
+    } else if b.pending_modules.is_empty() {
         acts.push("[Space] 启用");
     }
     if matches!(

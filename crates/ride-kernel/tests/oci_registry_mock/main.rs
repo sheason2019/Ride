@@ -51,8 +51,12 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
     );
 
     // 2. Install remote -> pulls 2 layers via 307 CDN redirect without auth leakage.
+    let approve = std::collections::BTreeMap::from([(
+        "hello-oci-mod".to_string(),
+        vec![DangerousPermission::HostFs],
+    )]);
     let report1 = loader
-        .install_remote(&orch.bus(), &spec, &[DangerousPermission::HostFs])
+        .install_remote(&orch.bus(), &spec, &approve)
         .await
         .expect("install_remote v0.1.0");
     assert!(report1.enabled);
@@ -70,7 +74,7 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
     let gets_before = state.manifest_get_hits.load(Ordering::SeqCst);
     let heads_before = state.manifest_head_hits.load(Ordering::SeqCst);
     let up_to_date = loader
-        .upgrade(&orch.bus(), "hello-oci", &[])
+        .upgrade(&orch.bus(), "hello-oci", &Default::default())
         .await
         .expect("upgrade when unchanged");
     assert!(up_to_date.warnings.iter().any(|w| w.contains("up to date")));
@@ -92,7 +96,7 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
     assert_eq!(rev1.wasm_digest, rev2.wasm_digest);
     assert_ne!(rev1.ui_digest, rev2.ui_digest);
     let report2 = loader
-        .upgrade(&orch.bus(), "hello-oci", &[])
+        .upgrade(&orch.bus(), "hello-oci", &Default::default())
         .await
         .expect("upgrade v0.1.1");
     assert_eq!(report2.version, "0.1.1");
@@ -186,12 +190,12 @@ async fn mock_oci_mirror_pinning_protocol_mismatch_tamper_and_signature_fallback
         &untrusted_key,
         "ci-key",
     );
+    let approve = std::collections::BTreeMap::from([(
+        "hello-oci-mod".to_string(),
+        vec![DangerousPermission::HostFs],
+    )]);
     let err_forged = loader
-        .install_remote(
-            &orch.bus(),
-            "acme/std@v0.1.0",
-            &[DangerousPermission::HostFs],
-        )
+        .install_remote(&orch.bus(), "acme/std@v0.1.0", &approve)
         .await
         .unwrap_err();
     assert!(err_forged.contains("no valid signature"), "{err_forged}");
@@ -217,11 +221,7 @@ async fn mock_oci_mirror_pinning_protocol_mismatch_tamper_and_signature_fallback
         .unwrap()
         .insert(rev.ui_digest.clone(), b"corrupt-tampered-bytes".to_vec());
     let err_tamper = loader
-        .install_remote(
-            &orch.bus(),
-            "acme/std@v0.1.0",
-            &[DangerousPermission::HostFs],
-        )
+        .install_remote(&orch.bus(), "acme/std@v0.1.0", &approve)
         .await
         .unwrap_err();
     assert!(
@@ -233,7 +233,7 @@ async fn mock_oci_mirror_pinning_protocol_mismatch_tamper_and_signature_fallback
     // Pinned @sha256: install succeeds and upgrade respects digest pin.
     let pinned_spec = format!("acme/std@{}", rev.manifest_digest);
     let installed = loader
-        .install_remote(&orch.bus(), &pinned_spec, &[DangerousPermission::HostFs])
+        .install_remote(&orch.bus(), &pinned_spec, &approve)
         .await
         .expect("signed pinned install succeeds");
     assert!(installed.enabled);
@@ -243,7 +243,7 @@ async fn mock_oci_mirror_pinning_protocol_mismatch_tamper_and_signature_fallback
     ));
 
     let pinned_upgrade = loader
-        .upgrade(&orch.bus(), "hello-oci", &[])
+        .upgrade(&orch.bus(), "hello-oci", &Default::default())
         .await
         .expect("pinned upgrade notice");
     assert!(

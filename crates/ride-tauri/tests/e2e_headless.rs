@@ -454,7 +454,7 @@ async fn ride_std_lifecycle_dynamic_ui_modules_rpc_stream_and_disable_fallback()
 
     // Disabling ride-std drops all UI modules cleanly without breaking connection.
     client
-        .bundles_set_enabled("ride-std", false, &[])
+        .bundles_set_enabled("ride-std", false, &Default::default())
         .await
         .expect("disable ride-std");
     assert!(client.connection_ready());

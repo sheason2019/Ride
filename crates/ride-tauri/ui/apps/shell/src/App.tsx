@@ -45,6 +45,10 @@ import {
 import { installRideBackHandler, useBackHandler } from './state/backStack';
 import { useBreakpoint } from './state/useBreakpoint';
 import { useHostShell } from './state/useHostShell';
+import {
+  bundlePendingEntries,
+  hasPendingModules,
+} from './modules/settings/useBundleManager';
 import { useTheme } from './state/useTheme';
 import { useViewportInsets } from './state/useViewportInsets';
 
@@ -115,7 +119,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     !shell.connectionReady || shell.daemonPageOpen || !shell.hasAvailableRoutes;
 
   const pendingBundleCount = useMemo(
-    () => shell.bundles.filter((b) => !b.enabled && b.pending.length > 0).length,
+    () => shell.bundles.filter((b) => hasPendingModules(b.pending_modules)).length,
     [shell.bundles],
   );
 
@@ -134,8 +138,11 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       seenPendingBundlesRef.current = null;
     }
     if (!shell.bundlesLoaded) return;
-    const pending = shell.bundles.filter((b) => !b.enabled && b.pending.length > 0);
-    const signature = (b: (typeof pending)[number]) => `${b.version}:${b.pending.join(',')}`;
+    const pending = shell.bundles.filter((b) => hasPendingModules(b.pending_modules));
+    const signature = (b: (typeof pending)[number]) =>
+      `${b.version}:${bundlePendingEntries(b.pending_modules)
+        .map(([modName, perms]) => `${modName}:${perms.join(',')}`)
+        .join(';')}`;
     let seen = seenPendingBundlesRef.current;
     if (seen === null) {
       seen = new Map(pending.map((b) => [b.name, signature(b)]));

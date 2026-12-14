@@ -2,9 +2,6 @@
   "name": "ride-std-persona",
   "version": "0.1.0",
   "protocol": "0.1.0",
-  "permissions": {
-    "dangerous": []
-  },
   "modules": [
     {
       "name": "ride-std-persona",

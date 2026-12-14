@@ -85,14 +85,14 @@ node scripts/dev-ride-std.mjs --url http://127.0.0.1:17433 --home "$env:USERPROF
 Exact CLI syntax:
 
 ```sh
-ride bundle [--url <URL>] [--home <HOME>] dev <SOURCE> [--approve <PERM>...] [--yes] [--interval-ms 300]
+ride bundle [--url <URL>] [--home <HOME>] dev <SOURCE> [--approve <MODULE>:<PERM>...] [--yes] [--interval-ms 300]
 ```
 
 - **Subcommand ordering rule**: `--url` and `--home` belong to `ride bundle` (for example `ride bundle --url http://127.0.0.1:17433 dev ./my-bundle`), **not** before `bundle` (`ride --url ... bundle ...` fails).
 - **Custom `--home` daemon**: pass matching `--home <HOME>` so the CLI signs requests with that daemon home's client key.
 - **Dangerous permissions**:
-  - `"permissions": { "dangerous": [] }` installs live without prompts.
-  - Interactive terminal: approves interactively on the first install, or pass explicit `--approve host_net` (repeatable: `host_fs`, `host_exec`, `host_env`, `host_net`).
+  - Permissions are declared per module inside `modules[].permissions.dangerous` (default `[]` — omit or keep empty for zero dangerous permissions, installing live without prompts).
+  - Interactive terminal: approves interactively per module on the first install, or pass explicit `--approve <module>:<perm>` (comma-separated allowed, repeatable: `host_fs`, `host_exec`, `host_env`, `host_net`).
   - Non-interactive stdin (CI / scripted wrappers): pass `--yes` with piped stdin (`--yes` is intentionally rejected on an interactive TTY so capabilities are never granted blindly).
 
 ## 4. UI & `settings_tab` Layout Contract
@@ -118,7 +118,7 @@ ride bundle rollback <name>                    # roll back offline to last_good_
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `the subcommand 'bundle' cannot be used with '--url <URL>'` | `--url` placed before `bundle` | Move flags after `bundle`: `ride bundle --url <URL> dev ...` |
-| `--yes` errors immediately in terminal | Interactive TTY blocks `--yes` | Omit `--yes` and answer the prompt once, or pass `--approve <perm>` |
+| `--yes` errors immediately in terminal | Interactive TTY blocks `--yes` | Omit `--yes` and answer the prompt once, or pass `--approve <module>:<perm>` |
 | Hot-reload fires mid-build or pushes source files | `ride bundle dev` points at repo root holding both `src/` and `dist/` | Output built assets + `bundle.json` into a separate `dist-bundle/` and watch only that |
 | Settings tab content clipped or double-scrolled | Bundle page lacks `h-full overflow-y-auto` or centers at a different width | Use full-height flex root + `overflow-y-auto` scroller + `mx-auto max-w-[760px]` |
 | `dev-ride-std.mjs` cannot find `ride.exe` or Vite deps in a fresh worktree | `CARGO_TARGET_DIR` unset or `node_modules` missing | Set `CARGO_TARGET_DIR` to the shared `target` dir and run `pnpm --dir crates/ride-tauri/ui install --frozen-lockfile` |

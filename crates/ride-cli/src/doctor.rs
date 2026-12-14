@@ -267,9 +267,20 @@ fn bundle_checks(version: &Value) -> Vec<Check> {
             ));
             continue;
         }
-        let pending: Vec<&str> = bundle["pending"]
-            .as_array()
-            .map(|list| list.iter().filter_map(Value::as_str).collect())
+        let pending: Vec<String> = bundle["pending_modules"]
+            .as_object()
+            .map(|modules| {
+                modules
+                    .iter()
+                    .flat_map(|(module, list)| {
+                        list.as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(move |perm| format!("{module}:{perm}"))
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         if !pending.is_empty() {
             checks.push(Check::warn(
@@ -402,19 +413,14 @@ mod tests {
         let version = json!({
             "bundles": [{
                 "name": "hello", "version": "0.1.0", "enabled": false,
-                "pending": ["host_fs"], "approved": [],
+                "pending_modules": { "hello-mod": ["host_fs"] },
             }],
         });
         let checks = bundle_checks(&version);
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].level, Level::Warn);
-        assert!(
-            checks[0]
-                .next
-                .as_deref()
-                .unwrap_or("")
-                .contains("--approve")
-        );
+        let next = checks[0].next.as_deref().unwrap_or("");
+        assert!(next.contains("--approve hello-mod:host_fs"), "{next}");
     }
 
     #[test]

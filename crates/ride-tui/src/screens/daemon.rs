@@ -4,7 +4,7 @@
 //! Page 2 (`Detail`): Node overview / Primary CTA (`Zone 1`) + Installed Bundles (`Zone 2`).
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
@@ -15,7 +15,7 @@ use ride_kernel::bundle::{BundleReport, BundleView, permission_name};
 use ride_tui_widgets::editor::Editor;
 
 use super::daemon_detail_view::render_detail_page;
-use super::daemon_forms::{Panel, handle_panel_key, paste_into_panel};
+use super::daemon_forms::{Panel, flatten_pending, handle_panel_key, paste_into_panel};
 use super::daemon_list_view::render_list_page;
 use super::kit::SurfaceTheme;
 
@@ -68,10 +68,16 @@ pub enum DaemonAction {
     Install(String),
     InstallApproved {
         spec: String,
-        approve: Vec<String>,
+        approve: BTreeMap<String, Vec<String>>,
     },
     Enable {
         bundle: String,
+        approve: BTreeMap<String, Vec<String>>,
+    },
+    SetModuleEnabled {
+        bundle: String,
+        module: String,
+        enabled: bool,
         approve: Vec<String>,
     },
     Disable(String),
@@ -344,15 +350,17 @@ impl DaemonScreen {
             false,
             format!("{} v{} 需要权限审批", preview.name, preview.version),
         ));
-        let count = preview.dangerous_permissions.len();
+        let items = flatten_pending(&preview.module_permissions);
+        let count = items.len();
         self.panel = Some(Panel::Approve {
             bundle: preview.name,
             version: preview.version,
             checked: vec![true; count],
-            pending: preview.dangerous_permissions,
+            pending: items,
             cursor: 0,
             remote_spec: Some(spec),
             download_info: Some((preview.missing_layer_bytes, preview.total_layer_bytes)),
+            single_module: None,
             error: None,
         });
     }
@@ -368,7 +376,11 @@ impl DaemonScreen {
             self.detail_zone = DetailZone::Bundles;
         }
         if !report.pending.is_empty() {
-            let names: Vec<&str> = report.pending.iter().map(|p| permission_name(*p)).collect();
+            let items = flatten_pending(&report.pending);
+            let names: Vec<String> = items
+                .iter()
+                .map(|(m, p)| format!("{m}:{}", permission_name(*p)))
+                .collect();
             self.notice = Some((
                 true,
                 format!("{} 待审批：{}", report.name, names.join("、")),
@@ -376,11 +388,12 @@ impl DaemonScreen {
             self.panel = Some(Panel::Approve {
                 bundle: report.name,
                 version: report.version,
-                checked: vec![true; report.pending.len()],
-                pending: report.pending,
+                checked: vec![true; items.len()],
+                pending: items,
                 cursor: 0,
                 remote_spec: None,
                 download_info: None,
+                single_module: None,
                 error: None,
             });
             return;

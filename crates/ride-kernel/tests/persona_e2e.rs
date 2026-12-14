@@ -25,7 +25,10 @@ fn workspace_root() -> PathBuf {
 
 fn persona_wasm() -> Vec<u8> {
     let root = workspace_root();
-    let artifact = root.join("target/wasm32-wasip2/release/ride_std_persona.wasm");
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("target"));
+    let artifact = target_dir.join("wasm32-wasip2/release/ride_std_persona.wasm");
     let src_dir = root.join("crates/ride-std/ride-std-persona");
     let sources = [
         src_dir.join("src/lib.rs"),
@@ -405,7 +408,7 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
     // 1. Install real v0.1.0 persona bundle (WASM config + UI layer).
     let archive_v1 = persona_bundle_tar(None);
     let report = loader
-        .install(&bus, &archive_v1, &[])
+        .install(&bus, &archive_v1, &Default::default())
         .await
         .expect("install persona v1");
     assert!(report.installed);
@@ -483,7 +486,7 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
     // 4. Upgrade to v0.2.0 and confirm persona data & ext::http stay intact.
     let archive_v2 = persona_bundle_tar(Some("0.2.0"));
     let report_v2 = loader
-        .install(&bus, &archive_v2, &[])
+        .install(&bus, &archive_v2, &Default::default())
         .await
         .expect("upgrade persona to 0.2.0");
     assert!(report_v2.enabled);
@@ -498,7 +501,7 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
 
     // 5. Disable -> re-enable -> uninstall lifecycle.
     let disabled = loader
-        .set_enabled(&bus, "ride-std-persona", false, &[])
+        .set_enabled(&bus, "ride-std-persona", false, &Default::default())
         .await
         .expect("disable persona");
     assert!(!disabled.enabled);
@@ -506,7 +509,7 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
     assert!(loader.client_manifest().unwrap().modules.is_empty());
 
     let reenabled = loader
-        .set_enabled(&bus, "ride-std-persona", true, &[])
+        .set_enabled(&bus, "ride-std-persona", true, &Default::default())
         .await
         .expect("re-enable persona");
     assert!(reenabled.enabled);

@@ -229,23 +229,30 @@ export const hostApi = {
   },
   bundlesList: () => invoke<BundleView[]>('bundles_list'),
   uiModulesList: () => invoke<SyncedUiModule[]>('ui_modules_list'),
-  bundleInstallBytes: (bytes: Uint8Array, approve: string[] = []) =>
+  bundleInstallBytes: (bytes: Uint8Array, approve: import('./types').ModuleApprovalMap = {}) =>
     invoke<BundleReport>('bundle_install_bytes', { bytes: Array.from(bytes), approve }),
-  bundleInstallPath: (path: string, approve: string[] = []) =>
+  bundleInstallPath: (path: string, approve: import('./types').ModuleApprovalMap = {}) =>
     invoke<BundleReport>('bundle_install_path', { path, approve }),
   bundleInspectRemote: (spec: string) =>
     invoke<RemoteBundlePreview>('bundle_inspect_remote', { spec }),
-  bundleInstallUrl: (spec: string, approve: string[] = []) =>
+  bundleInstallUrl: (spec: string, approve: import('./types').ModuleApprovalMap = {}) =>
     invoke<BundleReport>('bundle_install_url', { spec, approve }),
-  bundleUpgrade: (name: string, approve: string[] = []) =>
+  bundleUpgrade: (name: string, approve: import('./types').ModuleApprovalMap = {}) =>
     invoke<BundleReport>('bundle_upgrade', { name, approve }),
   bundleRollback: (name: string) =>
     invoke<BundleReport>('bundle_rollback', { name }),
   bundleGc: () => invoke<import('./types').GcReport>('bundle_gc'),
-  bundleSetEnabled: (name: string, enabled: boolean, approve: string[] = []) =>
-    invoke<BundleReport>('bundle_set_enabled', { name, enabled, approve }),
-  bundleSetModuleEnabled: (name: string, module: string, enabled: boolean) =>
-    invoke<BundleReport>('bundle_set_module_enabled', { name, module, enabled }),
+  bundleSetEnabled: (
+    name: string,
+    enabled: boolean,
+    approve: import('./types').ModuleApprovalMap = {},
+  ) => invoke<BundleReport>('bundle_set_enabled', { name, enabled, approve }),
+  bundleSetModuleEnabled: (
+    name: string,
+    module: string,
+    enabled: boolean,
+    approve: string[] = [],
+  ) => invoke<BundleReport>('bundle_set_module_enabled', { name, module, enabled, approve }),
   bundleRemove: (name: string, purge = false) =>
     invoke<unknown>('bundle_remove', { name, purge }),
   bundleVersion: () => invoke<{ client: unknown; daemon: unknown }>('bundle_version'),

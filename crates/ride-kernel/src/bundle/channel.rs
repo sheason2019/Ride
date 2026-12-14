@@ -22,7 +22,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot, watch};
 
-use crate::bundle::{BundleReport, BundleView, MAX_BUNDLE_ARTIFACT_BYTES, parse_permission};
+use crate::bundle::{
+    BundleReport, BundleView, MAX_BUNDLE_ARTIFACT_BYTES, ModuleApprovalMap, parse_permission,
+};
 use crate::hub::ConnectionHub;
 use crate::wasm::{
     Bus, BusModule, CHAIN_CALLER_BUNDLE, CHAIN_PEER, CHAIN_REQUEST, DangerousPermission,
@@ -152,12 +154,12 @@ pub enum BundleOp {
     Install {
         archive_base64: String,
         #[serde(default)]
-        approve: Vec<String>,
+        approve: BTreeMap<String, Vec<String>>,
     },
     InstallPath {
         path: String,
         #[serde(default)]
-        approve: Vec<String>,
+        approve: BTreeMap<String, Vec<String>>,
     },
     InspectRemote {
         spec: String,
@@ -165,12 +167,12 @@ pub enum BundleOp {
     InstallUrl {
         spec: String,
         #[serde(default)]
-        approve: Vec<String>,
+        approve: BTreeMap<String, Vec<String>>,
     },
     Upgrade {
         name: String,
         #[serde(default)]
-        approve: Vec<String>,
+        approve: BTreeMap<String, Vec<String>>,
     },
     Rollback {
         name: String,
@@ -179,19 +181,19 @@ pub enum BundleOp {
     Enable {
         name: String,
         #[serde(default)]
-        approve: Vec<String>,
+        approve: BTreeMap<String, Vec<String>>,
     },
     Disable {
         name: String,
     },
-    /// Switch one module of a bundle on or off. Deliberately carries no
-    /// `approve` field: a module toggle can never grant a dangerous
-    /// permission, and enabling a module under a pending or disabled
-    /// bundle is refused by the loader.
+    /// Switch one module of a bundle on or off, optionally granting dangerous
+    /// permissions for that module when enabling it.
     SetModuleEnabled {
         name: String,
         module: String,
         enabled: bool,
+        #[serde(default)]
+        approve: Vec<String>,
     },
     Remove {
         name: String,
@@ -372,13 +374,13 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
             archive_base64,
             approve,
         } => {
-            let approve = approved(&approve)?;
+            let approve = parse_module_approvals(&approve)?;
             let archive = decode_archive(&archive_base64)?;
             let report = loader.install(bus, &archive, &approve).await?;
             Ok(json!(report))
         }
         BundleOp::InstallPath { path, approve } => {
-            let approve = approved(&approve)?;
+            let approve = parse_module_approvals(&approve)?;
             let report = loader
                 .install_path(bus, std::path::Path::new(&path), &approve)
                 .await?;
@@ -389,12 +391,12 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
             Ok(json!(preview))
         }
         BundleOp::InstallUrl { spec, approve } => {
-            let approve = approved(&approve)?;
+            let approve = parse_module_approvals(&approve)?;
             let report = loader.install_remote(bus, &spec, &approve).await?;
             Ok(json!(report))
         }
         BundleOp::Upgrade { name, approve } => {
-            let approve = approved(&approve)?;
+            let approve = parse_module_approvals(&approve)?;
             let report = loader.upgrade(bus, &name, &approve).await?;
             Ok(json!(report))
         }
@@ -407,21 +409,25 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
             Ok(json!(report))
         }
         BundleOp::Enable { name, approve } => {
-            let approve = approved(&approve)?;
+            let approve = parse_module_approvals(&approve)?;
             let report = loader.set_enabled(bus, &name, true, &approve).await?;
             Ok(json!(report))
         }
         BundleOp::Disable { name } => {
-            let report = loader.set_enabled(bus, &name, false, &[]).await?;
+            let report = loader
+                .set_enabled(bus, &name, false, &ModuleApprovalMap::new())
+                .await?;
             Ok(json!(report))
         }
         BundleOp::SetModuleEnabled {
             name,
             module,
             enabled,
+            approve,
         } => {
+            let approve = parse_permission_list(&approve)?;
             let report = loader
-                .set_module_enabled(bus, &name, &module, enabled)
+                .set_module_enabled(bus, &name, &module, enabled, &approve)
                 .await?;
             Ok(json!(report))
         }
@@ -460,13 +466,23 @@ pub fn notify_bundles_changed(bus: &Bus, changed_bundles: Vec<String>) {
 
 /// The approvals a request carries, by the spelling a manifest uses. An
 /// unknown name is refused rather than ignored.
-fn approved(names: &[String]) -> Result<Vec<DangerousPermission>, String> {
+fn parse_permission_list(names: &[String]) -> Result<Vec<DangerousPermission>, String> {
     let mut out = Vec::with_capacity(names.len());
     for name in names {
         let permission = parse_permission(name)?;
         if !out.contains(&permission) {
             out.push(permission);
         }
+    }
+    Ok(out)
+}
+
+fn parse_module_approvals(
+    raw: &BTreeMap<String, Vec<String>>,
+) -> Result<ModuleApprovalMap, String> {
+    let mut out = BTreeMap::new();
+    for (module, names) in raw {
+        out.insert(module.clone(), parse_permission_list(names)?);
     }
     Ok(out)
 }
@@ -713,13 +729,13 @@ impl BundleChannel {
     pub async fn install(
         &self,
         archive: Vec<u8>,
-        approve: &[String],
+        approve: &BTreeMap<String, Vec<String>>,
     ) -> Result<BundleReport, KernelError> {
         let archive_base64 = base64::engine::general_purpose::STANDARD.encode(archive);
         let value = self
             .rpc(BundleOp::Install {
                 archive_base64,
-                approve: approve.to_vec(),
+                approve: approve.clone(),
             })
             .await?;
         report_of(value)
@@ -740,12 +756,12 @@ impl BundleChannel {
     pub async fn install_url(
         &self,
         spec: &str,
-        approve: &[String],
+        approve: &BTreeMap<String, Vec<String>>,
     ) -> Result<BundleReport, KernelError> {
         let value = self
             .rpc(BundleOp::InstallUrl {
                 spec: spec.to_string(),
-                approve: approve.to_vec(),
+                approve: approve.clone(),
             })
             .await?;
         report_of(value)
@@ -754,12 +770,12 @@ impl BundleChannel {
     pub async fn install_path(
         &self,
         path: &str,
-        approve: &[String],
+        approve: &BTreeMap<String, Vec<String>>,
     ) -> Result<BundleReport, KernelError> {
         let value = self
             .rpc(BundleOp::InstallPath {
                 path: path.to_string(),
-                approve: approve.to_vec(),
+                approve: approve.clone(),
             })
             .await?;
         report_of(value)
@@ -768,12 +784,12 @@ impl BundleChannel {
     pub async fn upgrade(
         &self,
         name: &str,
-        approve: &[String],
+        approve: &BTreeMap<String, Vec<String>>,
     ) -> Result<BundleReport, KernelError> {
         let value = self
             .rpc(BundleOp::Upgrade {
                 name: name.to_string(),
-                approve: approve.to_vec(),
+                approve: approve.clone(),
             })
             .await?;
         report_of(value)
@@ -797,12 +813,12 @@ impl BundleChannel {
         &self,
         name: &str,
         enabled: bool,
-        approve: &[String],
+        approve: &BTreeMap<String, Vec<String>>,
     ) -> Result<BundleReport, KernelError> {
         let op = if enabled {
             BundleOp::Enable {
                 name: name.to_string(),
-                approve: approve.to_vec(),
+                approve: approve.clone(),
             }
         } else {
             BundleOp::Disable {
@@ -817,12 +833,14 @@ impl BundleChannel {
         name: &str,
         module: &str,
         enabled: bool,
+        approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         report_of(
             self.rpc(BundleOp::SetModuleEnabled {
                 name: name.to_string(),
                 module: module.to_string(),
                 enabled,
+                approve: approve.to_vec(),
             })
             .await?,
         )
@@ -915,7 +933,7 @@ mod tests {
             id: "1".into(),
             op: BundleOp::Enable {
                 name: "hello".into(),
-                approve: vec!["host_fs".into()],
+                approve: BTreeMap::from([("hello-mod".into(), vec!["host_fs".into()])]),
             },
         };
         let text = serde_json::to_string(&request).expect("serializes");
@@ -928,7 +946,7 @@ mod tests {
             id: "2".into(),
             op: BundleOp::InstallUrl {
                 spec: "owner/repo".into(),
-                approve: vec![],
+                approve: BTreeMap::new(),
             },
         };
         let url_text = serde_json::to_string(&url_req).expect("serializes");
@@ -943,12 +961,21 @@ mod tests {
 
     #[test]
     fn an_unknown_permission_is_refused_rather_than_ignored() {
-        let err = approved(&["host_disk".into()]).expect_err("unknown");
+        let err = parse_permission_list(&["host_disk".into()]).expect_err("unknown");
         assert!(err.contains("host_disk"), "{err}");
         assert_eq!(
-            approved(&["host_fs".into(), "host_fs".into()]).expect("known"),
+            parse_permission_list(&["host_fs".into(), "host_fs".into()]).expect("known"),
             vec![DangerousPermission::HostFs],
             "a repeated approval is one approval"
+        );
+        let parsed = parse_module_approvals(&BTreeMap::from([(
+            "mod-a".into(),
+            vec!["host_fs".into(), "host_fs".into()],
+        )]))
+        .expect("module approvals parse");
+        assert_eq!(
+            parsed,
+            BTreeMap::from([("mod-a".into(), vec![DangerousPermission::HostFs])])
         );
     }
 
@@ -973,14 +1000,14 @@ mod tests {
         assert!(
             BundleOp::InstallUrl {
                 spec: "owner/repo".into(),
-                approve: vec![],
+                approve: BTreeMap::new(),
             }
             .mutates()
         );
         assert!(
             BundleOp::Upgrade {
                 name: "x".into(),
-                approve: vec![],
+                approve: BTreeMap::new(),
             }
             .mutates()
         );
@@ -996,6 +1023,7 @@ mod tests {
                 name: "x".into(),
                 module: "y".into(),
                 enabled: false,
+                approve: vec![],
             }
             .mutates()
         );
@@ -1013,13 +1041,13 @@ mod tests {
             "name": name,
             "version": "0.1.0",
             "protocol": crate::wasm::PROTOCOL_VERSION,
-            "permissions": { "dangerous": dangerous },
             "essential": essential,
             "modules": [{
                 "name": module,
                 "version": "0.1.0",
                 "target": "kernel",
                 "phase": "extension",
+                "permissions": { "dangerous": dangerous },
                 "ui": {
                     "mode": "esm",
                     "entry": "ui/entry.js",
@@ -1062,8 +1090,9 @@ mod tests {
             .expect("seed manifest");
         std::fs::write(dirs.code().join("ui/entry.js"), "export const v = 1;").expect("seed entry");
         let mut state = crate::bundle::BundleState::new(name, "0.1.0");
-        state.enabled = true;
-        state.approved = vec![DangerousPermission::HostFs];
+        state
+            .module_approvals
+            .insert(module.into(), vec![DangerousPermission::HostFs]);
         state.save(&dirs.state()).expect("seed state");
         dirs
     }
@@ -1083,8 +1112,7 @@ mod tests {
         let manifest = publish_manifest("ride-std", "ride-std-workspace", &["host_fs"], true);
         std::fs::write(dirs.code().join("bundle.json"), manifest.to_string())
             .expect("essential manifest");
-        let mut state = crate::bundle::BundleState::new("ride-std", "0.1.0");
-        state.enabled = true;
+        let state = crate::bundle::BundleState::new("ride-std", "0.1.0");
         state.save(&dirs.state()).expect("essential state");
         let runtime = crate::wasm::WasmRuntime::new().expect("runtime");
         let loader = Arc::new(crate::bundle::ModuleLoader::new(
@@ -1113,7 +1141,6 @@ mod tests {
             "name": name,
             "version": "0.1.0",
             "protocol": crate::wasm::PROTOCOL_VERSION,
-            "permissions": { "dangerous": [] },
             "modules": [{
                 "name": module,
                 "version": "0.1.0",
@@ -1202,7 +1229,10 @@ mod tests {
             .await
             .expect("dangerous publish still installs");
         assert!(!report.enabled, "{report:?}");
-        assert_eq!(report.pending, vec![DangerousPermission::HostFs]);
+        assert_eq!(
+            report.pending,
+            BTreeMap::from([("risky-mod".into(), vec![DangerousPermission::HostFs])])
+        );
         let view = loader
             .list_views()
             .expect("views")
@@ -1210,7 +1240,10 @@ mod tests {
             .find(|view| view.name == "risky-pub")
             .expect("risky view");
         assert!(!view.enabled);
-        assert_eq!(view.pending, vec![DangerousPermission::HostFs]);
+        assert_eq!(
+            view.pending_modules,
+            BTreeMap::from([("risky-mod".into(), vec![DangerousPermission::HostFs])])
+        );
     }
 
     #[tokio::test]
@@ -1289,13 +1322,15 @@ mod tests {
             .await
             .expect("republish installs");
         assert!(!report.enabled, "{report:?}");
-        assert_eq!(report.pending, vec![DangerousPermission::HostFs]);
+        assert_eq!(
+            report.pending,
+            BTreeMap::from([("foo-mod".into(), vec![DangerousPermission::HostFs])])
+        );
         let saved = crate::bundle::BundleState::load(&dirs.state())
             .expect("state loads")
             .expect("state present");
-        assert!(!saved.enabled, "disabled on disk: {saved:?}");
         assert!(
-            saved.approved.is_empty(),
+            saved.module_approvals.is_empty(),
             "no inherited approval: {saved:?}"
         );
         assert!(
@@ -1328,7 +1363,7 @@ mod tests {
             )
             .await
             .expect("republish installs");
-        assert!(report.enabled, "{report:?}");
+        assert!(!report.enabled, "sole module stays disabled: {report:?}");
         let saved = crate::bundle::BundleState::load(&dirs.state())
             .expect("state loads")
             .expect("state present");
@@ -1386,7 +1421,13 @@ mod tests {
             .await
             .expect("the colliding bundle still installs, pending");
         assert!(!report.enabled, "{report:?}");
-        assert_eq!(report.pending, vec![DangerousPermission::HostFs]);
+        assert_eq!(
+            report.pending,
+            BTreeMap::from([(
+                "ride-std-workspace".into(),
+                vec![DangerousPermission::HostFs]
+            )])
+        );
         assert!(
             bus.mounted_modules()
                 .contains(&"ride-std-workspace".to_string()),

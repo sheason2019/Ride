@@ -10,6 +10,7 @@ import type {
   HostEventFrame,
   HostFailure,
   MediaProxyInfo,
+  ModuleApprovalMap,
   ModuleStreamEvent,
   PickedFileMeta,
   PrefsSnapshot,
@@ -24,15 +25,20 @@ export interface HostBridge {
   daemonSwitch(url: string, secret?: string | null): Promise<BootStatus>;
   daemonReconnect?(): Promise<void>;
   daemonForget(url: string): Promise<PrefsSnapshot['daemons']>;
-  bundleInstallUrl(spec: string, approve?: string[]): Promise<BundleReport>;
+  bundleInstallUrl(spec: string, approve?: ModuleApprovalMap): Promise<BundleReport>;
   bundleInspectRemote?(spec: string): Promise<RemoteBundlePreview>;
-  bundleInstallBytes(bytes: Uint8Array, approve?: string[]): Promise<BundleReport>;
-  bundleInstallPath?(path: string, approve?: string[]): Promise<BundleReport>;
-  bundleUpgrade?(name: string, approve?: string[]): Promise<BundleReport>;
+  bundleInstallBytes(bytes: Uint8Array, approve?: ModuleApprovalMap): Promise<BundleReport>;
+  bundleInstallPath?(path: string, approve?: ModuleApprovalMap): Promise<BundleReport>;
+  bundleUpgrade?(name: string, approve?: ModuleApprovalMap): Promise<BundleReport>;
   bundleRollback?(name: string): Promise<BundleReport>;
   bundleGc?(): Promise<{ kept_blobs: number; removed_blobs: number; freed_bytes: number }>;
-  bundleSetEnabled(name: string, enabled: boolean, approve?: string[]): Promise<BundleReport>;
-  bundleSetModuleEnabled?(name: string, module: string, enabled: boolean): Promise<BundleReport>;
+  bundleSetEnabled(name: string, enabled: boolean, approve?: ModuleApprovalMap): Promise<BundleReport>;
+  bundleSetModuleEnabled?(
+    name: string,
+    module: string,
+    enabled: boolean,
+    approve?: string[],
+  ): Promise<BundleReport>;
   bundleRemove?(name: string, purge?: boolean): Promise<unknown>;
   bundleVersion?(): Promise<{ client: unknown; daemon: unknown }>;
   bundleCatalog?(): Promise<BundleCatalogConfig>;
@@ -114,14 +120,14 @@ function createBrowserDevStub(): HostBridge {
     bootStart: async (url) => unavailable(url),
     daemonSwitch: async (url) => unavailable(url),
     daemonForget: async () => [],
-    bundleInstallUrl: async (name) => ({ name, version: '0.0.0', enabled: false, pending: [] }),
-    bundleInstallBytes: async () => ({ name: '', version: '0.0.0', enabled: false, pending: [] }),
-    bundleSetEnabled: async (name, enabled) => ({ name, version: '0.0.0', enabled, pending: [] }),
+    bundleInstallUrl: async (name) => ({ name, version: '0.0.0', enabled: false, pending: {} }),
+    bundleInstallBytes: async () => ({ name: '', version: '0.0.0', enabled: false, pending: {} }),
+    bundleSetEnabled: async (name, enabled) => ({ name, version: '0.0.0', enabled, pending: {} }),
     bundleSetModuleEnabled: async (name, _module, enabled) => ({
       name,
       version: '0.0.0',
       enabled,
-      pending: [],
+      pending: {},
     }),
     bundlesList: async () => [],
     bundleCatalog: async () => ({ aliases: {} }),
@@ -148,8 +154,8 @@ export function createTauriBridge(): HostBridge {
     bundleRollback: (name) => hostApi.bundleRollback(name),
     bundleGc: () => hostApi.bundleGc(),
     bundleSetEnabled: (name, enabled, approve) => hostApi.bundleSetEnabled(name, enabled, approve),
-    bundleSetModuleEnabled: (name, module, enabled) =>
-      hostApi.bundleSetModuleEnabled(name, module, enabled),
+    bundleSetModuleEnabled: (name, module, enabled, approve) =>
+      hostApi.bundleSetModuleEnabled(name, module, enabled, approve),
     bundleRemove: (name, purge) => hostApi.bundleRemove(name, purge),
     bundleVersion: () => hostApi.bundleVersion(),
     bundleCatalog: () => hostApi.bundleCatalog(),

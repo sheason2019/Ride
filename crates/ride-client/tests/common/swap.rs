@@ -24,7 +24,7 @@ fn manifest_of(name: &str) -> (ModuleManifest, BundlePermissions) {
         .find(|module| module.target == ModuleTarget::Kernel && module.name == name)
         .unwrap_or_else(|| panic!("the kernel module {name}"))
         .clone();
-    let permissions = bundle.module_permissions(&manifest, &bundle.permissions.dangerous);
+    let permissions = manifest.permissions.clone();
     (manifest, permissions)
 }
 

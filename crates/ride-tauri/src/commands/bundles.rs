@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use ride_client::{BundleSyncState, Client, SyncedUiModule};
 use ride_kernel::bundle::{
     BundleCatalogConfig, BundleReport, BundleView, GcReport, RemoteBundlePreview, load_catalog,
@@ -51,8 +53,9 @@ pub async fn bundles_list(state: State<'_, HostState>) -> Result<Vec<BundleView>
 pub async fn bundle_install_bytes(
     state: State<'_, HostState>,
     bytes: Vec<u8>,
-    approve: Vec<String>,
+    approve: Option<BTreeMap<String, Vec<String>>>,
 ) -> Result<BundleReport, Failure> {
+    let approve = approve.unwrap_or_default();
     state
         .client()?
         .bundles_install(bytes, &approve)
@@ -64,8 +67,9 @@ pub async fn bundle_install_bytes(
 pub async fn bundle_install_path(
     state: State<'_, HostState>,
     path: String,
-    approve: Vec<String>,
+    approve: Option<BTreeMap<String, Vec<String>>>,
 ) -> Result<BundleReport, Failure> {
+    let approve = approve.unwrap_or_default();
     let client = state.client()?;
     let payload = ride_kernel::bundle::prepare_local_install(
         std::path::Path::new(&path),
@@ -101,8 +105,9 @@ pub async fn bundle_inspect_remote(
 pub async fn bundle_install_url(
     state: State<'_, HostState>,
     spec: String,
-    approve: Vec<String>,
+    approve: Option<BTreeMap<String, Vec<String>>>,
 ) -> Result<BundleReport, Failure> {
+    let approve = approve.unwrap_or_default();
     state
         .client()?
         .bundles_install_url(&spec, &approve)
@@ -114,8 +119,9 @@ pub async fn bundle_install_url(
 pub async fn bundle_upgrade(
     state: State<'_, HostState>,
     name: String,
-    approve: Vec<String>,
+    approve: Option<BTreeMap<String, Vec<String>>>,
 ) -> Result<BundleReport, Failure> {
+    let approve = approve.unwrap_or_default();
     state
         .client()?
         .bundles_upgrade(&name, &approve)
@@ -145,8 +151,9 @@ pub async fn bundle_set_enabled(
     state: State<'_, HostState>,
     name: String,
     enabled: bool,
-    approve: Vec<String>,
+    approve: Option<BTreeMap<String, Vec<String>>>,
 ) -> Result<BundleReport, Failure> {
+    let approve = approve.unwrap_or_default();
     state
         .client()?
         .bundles_set_enabled(&name, enabled, &approve)
@@ -160,10 +167,12 @@ pub async fn bundle_set_module_enabled(
     name: String,
     module: String,
     enabled: bool,
+    approve: Option<Vec<String>>,
 ) -> Result<BundleReport, Failure> {
+    let approve = approve.unwrap_or_default();
     state
         .client()?
-        .bundles_set_module_enabled(&name, &module, enabled)
+        .bundles_set_module_enabled(&name, &module, enabled, &approve)
         .await
         .map_err(Failure::from)
 }

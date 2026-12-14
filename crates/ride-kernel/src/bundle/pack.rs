@@ -113,7 +113,7 @@ pub fn pack_bundle_dir_to_oci_tar_with_digest(dir: &Path) -> Result<(Vec<u8>, St
 
 /// Validates a local OCI Image Layout directory (`oci-layout` + `index.json`
 /// + `blobs/sha256/*`) and serializes it into `.oci.tar` bytes suitable for
-/// uploading to a remote daemon via `bundles_install`.
+///   uploading to a remote daemon via `bundles_install`.
 pub fn pack_oci_layout_dir_to_tar(dir: &Path) -> Result<Vec<u8>, String> {
     super::layout::load_oci_layout(dir)?;
     let entries = super::layout::read_layout_dir(dir)?;

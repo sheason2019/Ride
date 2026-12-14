@@ -333,7 +333,7 @@ fn render_detail_footer(
             let has_pending = screen
                 .filtered_bundles()
                 .get(screen.bundle_cursor)
-                .is_some_and(|(_, b)| !b.pending.is_empty());
+                .is_some_and(|(_, b)| !b.pending_modules.is_empty());
             if has_pending {
                 render_keybar(
                     frame,

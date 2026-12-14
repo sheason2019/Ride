@@ -136,59 +136,68 @@ impl TuiAppHost {
                 }
                 false
             }
+            action => self.enqueue_bundle_action(action),
+        }
+    }
+
+    fn enqueue_bundle_action(&mut self, action: DaemonAction) -> bool {
+        let client = self.client.clone();
+        match action {
             DaemonAction::Install(spec) => {
                 let resolved = if std::path::Path::new(&spec).exists() {
                     spec
                 } else {
                     ride_kernel::bundle::resolve_bundle_alias(&spec, &self.bundle_catalog)
                 };
-                let client = self.client.clone();
                 self.jobs
                     .push(Box::pin(install_bundle_job(client, resolved)));
-                false
             }
             DaemonAction::InstallApproved { spec, approve } => {
-                let client = self.client.clone();
                 self.jobs.push(Box::pin(async move {
                     let res = client.bundles_install_url(&spec, &approve).await;
                     DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
                 }));
-                false
             }
             DaemonAction::Enable { bundle, approve } => {
-                let client = self.client.clone();
                 self.jobs.push(Box::pin(async move {
                     let res = client.bundles_set_enabled(&bundle, true, &approve).await;
                     DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
                 }));
-                false
+            }
+            DaemonAction::SetModuleEnabled {
+                bundle,
+                module,
+                enabled,
+                approve,
+            } => {
+                self.jobs.push(Box::pin(async move {
+                    let res = client
+                        .bundles_set_module_enabled(&bundle, &module, enabled, &approve)
+                        .await;
+                    DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
+                }));
             }
             DaemonAction::Disable(bundle) => {
-                let client = self.client.clone();
                 self.jobs.push(Box::pin(async move {
-                    let res = client.bundles_set_enabled(&bundle, false, &[]).await;
+                    let res = client
+                        .bundles_set_enabled(&bundle, false, &Default::default())
+                        .await;
                     DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
                 }));
-                false
             }
             DaemonAction::Upgrade(bundle) => {
-                let client = self.client.clone();
                 self.jobs.push(Box::pin(async move {
-                    let res = client.bundles_upgrade(&bundle, &[]).await;
+                    let res = client.bundles_upgrade(&bundle, &Default::default()).await;
                     DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
                 }));
-                false
             }
             DaemonAction::Rollback(bundle) => {
-                let client = self.client.clone();
                 self.jobs.push(Box::pin(async move {
                     let res = client.bundles_rollback(&bundle).await;
                     DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
                 }));
-                false
             }
             DaemonAction::Remove { bundle, purge } => {
-                let client = self.client.clone();
                 self.jobs.push(Box::pin(async move {
                     let res = client
                         .bundles_remove(&bundle, purge)
@@ -197,9 +206,10 @@ impl TuiAppHost {
                         .map_err(|e| e.to_string());
                     DaemonJobResult::BundleRemoved(res)
                 }));
-                false
             }
+            _ => {}
         }
+        false
     }
 
     pub(crate) fn handle_job_result(&mut self, job: DaemonJobResult) {
@@ -308,11 +318,11 @@ pub(crate) async fn install_bundle_job(client: Client, spec: String) -> DaemonJo
         ) {
             Ok(ride_kernel::bundle::LocalBundlePayload::Path(abs)) => {
                 client
-                    .bundles_install_path(&abs.to_string_lossy(), &[])
+                    .bundles_install_path(&abs.to_string_lossy(), &Default::default())
                     .await
             }
             Ok(ride_kernel::bundle::LocalBundlePayload::Archive(bytes)) => {
-                client.bundles_install(bytes, &[]).await
+                client.bundles_install(bytes, &Default::default()).await
             }
             Err(err) => Err(ride_kernel::KernelError::Transport(err)),
         };
@@ -320,11 +330,11 @@ pub(crate) async fn install_bundle_job(client: Client, spec: String) -> DaemonJo
     }
     if ride_kernel::bundle::is_oci_spec(&spec) {
         return match client.bundles_inspect_remote(&spec).await {
-            Ok(preview) if !preview.dangerous_permissions.is_empty() => {
+            Ok(preview) if !preview.module_permissions.is_empty() => {
                 DaemonJobResult::RemoteInspected { spec, preview }
             }
             Ok(_) => {
-                let res = client.bundles_install_url(&spec, &[]).await;
+                let res = client.bundles_install_url(&spec, &Default::default()).await;
                 DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
             }
             Err(err) => DaemonJobResult::BundleReport(Err(err.to_string())),

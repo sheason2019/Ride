@@ -19,6 +19,7 @@ use futures::StreamExt;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// How long one CLI request may wait for its answer. An install unpacks,
@@ -152,12 +153,12 @@ impl KernelHttpClient {
     pub async fn bundles_install(
         &self,
         archive: Vec<u8>,
-        approve: &[String],
+        approve: &BTreeMap<String, Vec<String>>,
     ) -> Result<BundleReport, KernelError> {
         use base64::Engine as _;
         self.rpc_typed(BundleOp::Install {
             archive_base64: base64::engine::general_purpose::STANDARD.encode(archive),
-            approve: approve.to_vec(),
+            approve: approve.clone(),
         })
         .await
     }
@@ -175,11 +176,11 @@ impl KernelHttpClient {
     pub async fn bundles_install_url(
         &self,
         spec: &str,
-        approve: &[String],
+        approve: &BTreeMap<String, Vec<String>>,
     ) -> Result<BundleReport, KernelError> {
         self.rpc_typed(BundleOp::InstallUrl {
             spec: spec.to_string(),
-            approve: approve.to_vec(),
+            approve: approve.clone(),
         })
         .await
     }
@@ -187,11 +188,11 @@ impl KernelHttpClient {
     pub async fn bundles_install_path(
         &self,
         path: &str,
-        approve: &[String],
+        approve: &BTreeMap<String, Vec<String>>,
     ) -> Result<BundleReport, KernelError> {
         self.rpc_typed(BundleOp::InstallPath {
             path: path.to_string(),
-            approve: approve.to_vec(),
+            approve: approve.clone(),
         })
         .await
     }
@@ -199,12 +200,12 @@ impl KernelHttpClient {
     pub async fn bundles_upgrade(
         &self,
         name: &str,
-        approve: &[String],
+        approve: &BTreeMap<String, Vec<String>>,
     ) -> Result<BundleReport, KernelError> {
         valid_bundle_name(name).map_err(KernelError::invalid)?;
         self.rpc_typed(BundleOp::Upgrade {
             name: name.to_string(),
-            approve: approve.to_vec(),
+            approve: approve.clone(),
         })
         .await
     }
@@ -225,13 +226,13 @@ impl KernelHttpClient {
         &self,
         name: &str,
         enabled: bool,
-        approve: &[String],
+        approve: &BTreeMap<String, Vec<String>>,
     ) -> Result<BundleReport, KernelError> {
         valid_bundle_name(name).map_err(KernelError::invalid)?;
         let op = if enabled {
             BundleOp::Enable {
                 name: name.to_string(),
-                approve: approve.to_vec(),
+                approve: approve.clone(),
             }
         } else {
             BundleOp::Disable {
@@ -246,12 +247,14 @@ impl KernelHttpClient {
         name: &str,
         module: &str,
         enabled: bool,
+        approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         valid_bundle_name(name).map_err(KernelError::invalid)?;
         self.rpc_typed(BundleOp::SetModuleEnabled {
             name: name.to_string(),
             module: module.to_string(),
             enabled,
+            approve: approve.to_vec(),
         })
         .await
     }

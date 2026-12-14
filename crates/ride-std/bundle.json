@@ -2,14 +2,6 @@
   "name": "ride-std",
   "version": "0.1.0",
   "protocol": "0.1.0",
-  "permissions": {
-    "dangerous": [
-      "host_fs",
-      "host_exec",
-      "host_env",
-      "host_net"
-    ]
-  },
   "modules": [
     {
       "name": "ride-std-instructions",

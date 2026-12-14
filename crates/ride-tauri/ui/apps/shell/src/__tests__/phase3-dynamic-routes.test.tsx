@@ -44,25 +44,25 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       name: 'custom-notes',
       version: '0.1.0',
       enabled: true,
-      pending: [],
+      pending: {},
     }),
     bundleInstallBytes: vi.fn().mockResolvedValue({
       name: 'custom-notes',
       version: '0.1.0',
       enabled: true,
-      pending: [],
+      pending: {},
     }),
     bundleUpgrade: vi.fn().mockResolvedValue({
       name: 'custom-notes',
       version: '0.2.0',
       enabled: true,
-      pending: [],
+      pending: {},
     }),
     bundleSetEnabled: vi.fn().mockResolvedValue({
       name: 'custom-notes',
       version: '0.1.0',
       enabled: true,
-      pending: [],
+      pending: {},
     }),
     bundleRemove: vi.fn().mockResolvedValue({}),
     bundlesList: vi.fn().mockResolvedValue([]),
@@ -428,9 +428,7 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
         name: 'custom-notes',
         version: '0.1.0',
         enabled: true,
-        declared: [],
-        approved: [],
-        pending: [],
+        pending_modules: {},
         modules: ['notes-ui'],
         essential: false,
         order: 1,
@@ -455,7 +453,7 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
         name: 'custom-notes',
         version: '0.2.0',
         enabled: true,
-        pending: [],
+        pending: {},
       }),
     });
 
@@ -495,7 +493,7 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
 
     await user.click(within(dialog).getByTestId('daemon-upgrade-bundle-btn'));
     await waitFor(() => {
-      expect(bridge.bundleUpgrade).toHaveBeenCalledWith('custom-notes', []);
+      expect(bridge.bundleUpgrade).toHaveBeenCalledWith('custom-notes', {});
     });
   });
 });

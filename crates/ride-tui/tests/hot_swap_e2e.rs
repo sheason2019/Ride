@@ -105,7 +105,10 @@ async fn install_and_wait_label(
     archive: Vec<u8>,
     expected_label: &str,
 ) {
-    client.bundles_install(archive, &[]).await.unwrap();
+    client
+        .bundles_install(archive, &Default::default())
+        .await
+        .unwrap();
     wait_until(Duration::from_secs(30), || {
         host.sync_from_client();
         host.router.routes.iter().any(|r| r.label == expected_label)
@@ -127,7 +130,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     let mut host = make_host(client.clone(), cache.path());
     let archive_v1 = build_hot_tui_tar("0.1.0", &wasm_v1, "Page A", "Alpha: Open Page B", true);
     client
-        .bundles_install(archive_v1.clone(), &[])
+        .bundles_install(archive_v1.clone(), &Default::default())
         .await
         .unwrap();
     wait_until(Duration::from_secs(30), || {
@@ -254,7 +257,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     // 5. Failed install during active session must not break active view.
     assert!(
         client
-            .bundles_install(b"corrupt-archive".to_vec(), &[])
+            .bundles_install(b"corrupt-archive".to_vec(), &Default::default())
             .await
             .is_err()
     );
@@ -263,7 +266,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
 
     // 6. Disable bundle -> EmptyWorkspaceScreen; re-enable -> auto-mounts /page-a!
     client
-        .bundles_set_enabled("test-bundle", false, &[])
+        .bundles_set_enabled("test-bundle", false, &Default::default())
         .await
         .unwrap();
     wait_until(Duration::from_secs(30), || {
@@ -275,7 +278,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     assert!(host.router.active_page.is_none(), "{empty_screen}");
 
     client
-        .bundles_set_enabled("test-bundle", true, &[])
+        .bundles_set_enabled("test-bundle", true, &Default::default())
         .await
         .unwrap();
     wait_until(Duration::from_secs(30), || {
