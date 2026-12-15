@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use ratatui::buffer::Buffer;
-use ride_client::SyncedModule;
+use ride_kernel::SyncedModule;
 use ride_tui_sdk::types::{Presentation, RouteMode, Size, ThemePalette};
 
 use crate::runtime::{RegisteredCommandEntry, RegisteredRouteEntry, RouteHandle, TuiRouteRegistry};

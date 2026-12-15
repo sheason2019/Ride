@@ -8,7 +8,7 @@ pub mod storage;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
-use ride_client::{BundleSyncState, Client};
+use ride_kernel::{BundleSyncState, KernelRuntime};
 use serde::Serialize;
 use tokio::sync::watch;
 
@@ -27,7 +27,7 @@ pub struct BootStatus {
 
 #[derive(Default)]
 pub struct HostState {
-    client: RwLock<Option<Client>>,
+    client: RwLock<Option<KernelRuntime>>,
     tauri_registry: RwLock<Option<Arc<TauriRouteRegistry>>>,
     stream_stop: Mutex<Option<watch::Sender<bool>>>,
     stream_handles: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
@@ -38,7 +38,7 @@ pub struct HostState {
 }
 
 impl HostState {
-    pub fn client(&self) -> Result<Client, Failure> {
+    pub fn client(&self) -> Result<KernelRuntime, Failure> {
         self.client
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -51,14 +51,14 @@ impl HostState {
             })
     }
 
-    pub fn optional_client(&self) -> Option<Client> {
+    pub fn optional_client(&self) -> Option<KernelRuntime> {
         self.client
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
 
-    pub fn replace_client(&self, next: Client, registry: Arc<TauriRouteRegistry>) {
+    pub fn replace_client(&self, next: KernelRuntime, registry: Arc<TauriRouteRegistry>) {
         self.stop_event_stream();
         self.stop_all_module_streams();
         *self

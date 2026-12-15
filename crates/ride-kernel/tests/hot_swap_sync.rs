@@ -1,4 +1,4 @@
-#[path = "../../ride-kernel/tests/common/oci_tar.rs"]
+#[path = "common/oci_tar.rs"]
 #[allow(
     dead_code,
     reason = "helpers are shared across multiple integration test binaries"
@@ -9,14 +9,15 @@ use oci_tar::{assets_layer, oci_tar_bytes, wasm_layer};
 use std::path::Path;
 use std::time::Duration;
 
-use ride_client::{BundleModulesUpdated, BundleSyncState, Client, SyncReason};
-use ride_kernel::host::{RidePaths, serve_wasm_daemon};
+use ride_kernel::{
+    BundleModulesUpdated, BundleSyncState, ConnectionState, KernelConfig, KernelRuntime, RidePaths,
+    SyncReason,
+};
 use serde_json::json;
 use tempfile::TempDir;
 
 fn listener_fixture_wasm() -> Vec<u8> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../ride-kernel/tests/fixtures/network-listener");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/network-listener");
     let artifact = dir.join("target/wasm32-wasip2/release/network_listener.wasm");
     if !artifact.is_file() {
         let output = std::process::Command::new(env!("CARGO"))
@@ -117,7 +118,7 @@ async fn recv_matching(
 }
 
 async fn wait_initial_connect(
-    client: &Client,
+    client: &KernelRuntime,
     updates_rx: &mut tokio::sync::broadcast::Receiver<BundleModulesUpdated>,
 ) {
     let mut conn_rx = client.connection_state();
@@ -157,20 +158,28 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
     let daemon_home = TempDir::new().unwrap();
     let client_home = TempDir::new().unwrap();
     let admin_home = TempDir::new().unwrap();
-    let cfg = json!({ "home": daemon_home.path(), "config": {} }).to_string();
-    let server = serve_wasm_daemon(Some(&cfg), "127.0.0.1:0".parse().unwrap())
-        .await
-        .expect("daemon starts");
+    let server = KernelRuntime::start(
+        KernelConfig::center(daemon_home.path())
+            .with_bind("127.0.0.1:0".parse().unwrap())
+            .with_initial_config(json!({})),
+    )
+    .await
+    .expect("daemon starts");
     let daemon_paths = RidePaths::new(daemon_home.path());
     let client_paths = RidePaths::new(client_home.path());
     let admin_paths = RidePaths::new(admin_home.path());
     std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).unwrap();
     std::fs::copy(daemon_paths.jwt_key(), admin_paths.jwt_key()).unwrap();
 
-    let client = Client::with_files(client_paths, format!("http://127.0.0.1:{}", server.port));
+    let url = format!("http://127.0.0.1:{}", server.port().unwrap());
+    let client = KernelRuntime::start(KernelConfig::peer(url.clone()).with_paths(client_paths))
+        .await
+        .expect("peer client starts");
     let mut updates_rx = client.modules_updated();
     wait_initial_connect(&client, &mut updates_rx).await;
-    let admin = Client::with_files(admin_paths, format!("http://127.0.0.1:{}", server.port));
+    let admin = KernelRuntime::start(KernelConfig::peer(url).with_paths(admin_paths))
+        .await
+        .expect("admin peer starts");
 
     // Track connection state transitions from here on: hot-swap must NEVER drop the WebSocket!
     let mut conn_rx = client.connection_state();
@@ -178,7 +187,7 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
         while conn_rx.changed().await.is_ok() {
             let state = conn_rx.borrow().clone();
             assert!(
-                matches!(state, ride_client::ConnectionState::Connected { .. }),
+                matches!(state, ConnectionState::Connected { .. }),
                 "connection dropped during hot-swap: {state:?}"
             );
         }

@@ -1,141 +1,45 @@
-//! Booting an engine onto a fresh [`Orchestrator`] and serving it.
-//!
-//! The two boot functions prepare and mount every module a `bundle.json`
-//! declares for their target, in declaration order — the multi-file shape the
-//! split bundle needs. [`HostedWasmServer`] is what a caller holds while it
-//! runs: dropping it aborts the listener and runs each mounted module's
-//! `teardown`, so a stopped daemon leaves the document it reached.
+//! Center (daemon) runtime startup, lock claim, HTTP/WebSocket serving,
+//! embedded daemon management, and boot-time bundle isolation.
 
-use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::fs::File;
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
 
-use super::RidePaths;
-use super::http::serve_orchestrator_http;
-use crate::auth::{AuthGate, ClientCredential};
-use crate::wasm::{HostExtension, NodeRole, Orchestrator, WasmRuntime};
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
 
-/// A running Wasm-backed daemon instance hosted by [`Orchestrator`] and Axum.
-pub struct HostedWasmServer {
-    pub port: u16,
-    pub orchestrator: Orchestrator,
-    server: tokio::task::AbortHandle,
+use super::{
+    AbortGuard, KernelBootError, KernelConfig, KernelRuntime, KernelRuntimeInner, RuntimeMode,
+    boot_orchestrator,
+};
+use crate::auth::AuthGate;
+use crate::host::http::serve_orchestrator_http;
+use crate::host::lock::{acquire_exclusive_lock, is_file_locked};
+use crate::host::{DEFAULT_PORT, RidePaths, local_url};
+use crate::wasm::{NodeRole, Orchestrator, WasmRuntime};
+
+#[derive(Serialize, Deserialize)]
+struct Holder {
+    pid: u32,
+    url: Option<String>,
 }
 
-impl Drop for HostedWasmServer {
-    fn drop(&mut self) {
-        self.server.abort();
-        // A graceful close is a retirement, not just an abort: the goodbye a
-        // swap would run — each module's `teardown`, whose retire flushes
-        // what the conversations still owe the disk — runs here too, so a
-        // stopped daemon leaves the document it reached, and the next one
-        // reads it. Spawned because Drop cannot await; the task owns the
-        // orchestrator, so the stores outlive the goodbye instead of the
-        // goodbye being lost with them. Outside a runtime there is nothing
-        // to spawn on, and the store drops exactly as before.
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let orchestrator = self.orchestrator.clone();
-            runtime.spawn(async move {
-                let modules = orchestrator.bus().running_modules();
-                futures::future::join_all(modules.iter().map(|module| module.teardown())).await;
-                drop(orchestrator);
-            });
-        }
-    }
-}
+static EMBEDDED_RUNTIME: Mutex<Option<KernelRuntime>> = Mutex::new(None);
 
-/// Boots a daemon on `bind`. Every module comes from the installed bundles
-/// under `<home>/bundles/`. A home with no bundles boots fine — the native
-/// HTTP doors stay up so a caller can install one.
-pub async fn serve_wasm_daemon(
-    config_json: Option<&str>,
-    bind: SocketAddr,
-) -> Result<HostedWasmServer, String> {
-    let home = config_json
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .and_then(|value| value["home"].as_str().map(PathBuf::from))
-        .unwrap_or_else(|| RidePaths::default().root().to_path_buf());
-    let remote_secret = config_json
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .and_then(|value| value["remote_secret"].as_str().map(str::to_string));
-    // A direct boot names its workspace config in the envelope; write it to
-    // `<home>/config.json`, the file the guest reads in its own `init`.
-    if let Some(raw) = config_json
-        && let Some(value) = serde_json::from_str::<Value>(raw).ok()
-        && !value["config"].is_null()
-    {
-        let config_file = home.join("config.json");
-        if !config_file.exists() {
-            if let Some(parent) = config_file.parent() {
-                std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-            }
-            let mut body =
-                serde_json::to_string_pretty(&value["config"]).map_err(|err| err.to_string())?;
-            if let Some(secret) = &remote_secret {
-                let mut object = value["config"].clone();
-                if let Some(map) = object.as_object_mut() {
-                    map.insert(
-                        "remote_secret".into(),
-                        serde_json::Value::String(secret.clone()),
-                    );
-                }
-                body = serde_json::to_string_pretty(&object).map_err(|err| err.to_string())?;
-            }
-            std::fs::write(&config_file, body).map_err(|err| err.to_string())?;
-        }
-    }
-    serve_daemon_with_auth(bind, &RidePaths::new(home), remote_secret).await
-}
-
-/// The boot both entry points end in: the home and the secret are settled,
-/// and the modules on disk are mounted. Each mounted module then runs its
-/// `init` hook before the HTTP gateway starts answering.
-pub(crate) async fn serve_daemon_with_auth(
-    bind: SocketAddr,
-    paths: &RidePaths,
-    remote_secret: Option<String>,
-) -> Result<HostedWasmServer, String> {
-    let auth = AuthGate::open(paths).map_err(|err| err.to_string())?;
-    auth.admit(remote_secret).map_err(|err| err.to_string())?;
-    let orchestrator = boot_wasm_orchestrator(paths)?;
-    init_boot_modules(&orchestrator, true).await?;
-    let (bound, server) = serve_orchestrator_http(orchestrator.clone(), bind, auth)
-        .await
-        .map_err(|e| format!("bind {bind}: {e}"))?;
-    Ok(HostedWasmServer {
-        port: bound.port(),
-        orchestrator,
-        server,
-    })
+pub(crate) struct CenterState {
+    pub(crate) port: u16,
+    /// Server handle is declared BEFORE `_claim` so dropping `CenterState`
+    /// aborts the HTTP/Wasm server before releasing the `daemon.lock` file lock.
+    pub(crate) server: AbortGuard,
+    pub(crate) _claim: Option<File>,
 }
 
 pub(crate) fn global_wasm_runtime() -> Result<&'static WasmRuntime, String> {
-    static GLOBAL_WASM: std::sync::OnceLock<Result<WasmRuntime, String>> =
-        std::sync::OnceLock::new();
+    static GLOBAL_WASM: OnceLock<Result<WasmRuntime, String>> = OnceLock::new();
     GLOBAL_WASM
         .get_or_init(WasmRuntime::new)
         .as_ref()
         .map_err(Clone::clone)
-}
-
-/// Boots an [`Orchestrator`] whose modules all come from the installed bundles
-/// under `<home>/bundles/`. No module name or file name is assumed by the
-/// kernel — each bundle's own `bundle.json` declares what it brings.
-pub fn boot_wasm_orchestrator(paths: &RidePaths) -> Result<Orchestrator, String> {
-    let wasm = global_wasm_runtime()?;
-    let loader = Arc::new(crate::bundle::ModuleLoader::new(
-        crate::bundle::LoaderContext::new(wasm.clone(), paths.clone(), NodeRole::Center),
-    ));
-    let orchestrator = Orchestrator::new().with_loader(loader.clone());
-    // The hub exists before any module does: a daemon booted on an empty home
-    // with zero installed bundles still has to accept WebSocket links so a
-    // client can install its first bundle over `kernel::bundles`.
-    orchestrator.init_connections(None, None);
-    if let Err(err) = loader.mount_installed(&orchestrator) {
-        eprintln!("warning: {err}");
-    }
-    Ok(orchestrator)
 }
 
 /// Runs each cold-booted module's `init` hook in onion order. An error in a
@@ -143,12 +47,10 @@ pub fn boot_wasm_orchestrator(paths: &RidePaths) -> Result<Orchestrator, String>
 /// only that bundle (unmounts its modules and records `last_error` when
 /// `persist_errors` is true) so the host stays reachable for bundle
 /// upgrades/removal.
-async fn init_boot_modules(
+pub(crate) async fn init_boot_modules(
     orchestrator: &Orchestrator,
     persist_errors: bool,
 ) -> Result<(), String> {
-    use std::collections::HashSet;
-
     let bus = orchestrator.bus();
     let loader = persist_errors.then(|| bus.loader()).flatten();
     let mut failed_bundles: HashSet<String> = HashSet::new();
@@ -199,90 +101,215 @@ async fn init_boot_modules(
     Ok(())
 }
 
-/// Boots a `NodeRole::Peer` [`Orchestrator`] with only the native kernel
-/// bridge, connection hub, and caller-supplied [`HostExtension`]s, ready to
-/// pull and mount bundles from its center daemon after linking.
-pub async fn boot_peer_orchestrator(
-    paths: &RidePaths,
-    credential: ClientCredential,
-    allow_takeover: bool,
-    remote_url: Option<String>,
-    extensions: Vec<Arc<dyn HostExtension>>,
-) -> Result<Orchestrator, String> {
-    let wasm = global_wasm_runtime()?.clone().with_extensions(extensions);
-    let loader = Arc::new(crate::bundle::ModuleLoader::new(
-        crate::bundle::LoaderContext::new(wasm, paths.clone(), NodeRole::Peer)
-            .with_client(credential.clone(), allow_takeover),
-    ));
-    let orchestrator = Orchestrator::for_role(NodeRole::Peer).with_loader(loader.clone());
-    let connections =
-        orchestrator.init_connections(Some(credential), allow_takeover.then(|| paths.clone()));
-    init_boot_modules(&orchestrator, false).await?;
-    if let Some(url) = remote_url {
-        connections.spawn_remote(orchestrator.bus(), url);
+pub(crate) async fn start_center(
+    mut config: KernelConfig,
+) -> Result<KernelRuntime, KernelBootError> {
+    let claim = if config.exclusive_lock {
+        Some(acquire_claim(&config.paths)?)
+    } else {
+        None
+    };
+    std::fs::create_dir_all(config.paths.root())?;
+
+    let remote_secret = config.remote_secret.take();
+    if let Some(mut value) = config.initial_config.take() {
+        let config_file = config.paths.config();
+        if !config_file.exists() {
+            if let Some(secret) = &remote_secret
+                && let Some(map) = value.as_object_mut()
+            {
+                map.insert(
+                    "remote_secret".into(),
+                    serde_json::Value::String(secret.clone()),
+                );
+            }
+            std::fs::write(
+                &config_file,
+                serde_json::to_string_pretty(&value)
+                    .map_err(|err| KernelBootError::Wasm(err.to_string()))?,
+            )?;
+        }
     }
-    Ok(orchestrator)
+
+    let auth =
+        AuthGate::open(&config.paths).map_err(|err| KernelBootError::Wasm(err.to_string()))?;
+    auth.admit(remote_secret)
+        .map_err(|err| KernelBootError::Wasm(err.to_string()))?;
+    let orchestrator = boot_orchestrator(&config.paths, NodeRole::Center, None, config.extensions)
+        .await
+        .map_err(KernelBootError::Wasm)?;
+
+    let (bound, server) = serve_orchestrator_http(orchestrator.clone(), config.bind, auth)
+        .await
+        .map_err(|e| KernelBootError::Bind {
+            addr: config.bind,
+            message: format!("bind {}: {e}", config.bind),
+        })?;
+    let port = bound.port();
+    let url = local_url(port);
+    if config.exclusive_lock {
+        record_holder(&config.paths.daemon_holder(), Some(&url));
+    }
+    let bus = orchestrator.bus();
+    Ok(KernelRuntime {
+        inner: Arc::new(KernelRuntimeInner {
+            role: NodeRole::Center,
+            url,
+            paths: config.paths,
+            orchestrator,
+            bus,
+            mode: RuntimeMode::Center(CenterState {
+                port,
+                server: AbortGuard(server),
+                _claim: claim,
+            }),
+        }),
+    })
+}
+
+pub(crate) fn running_daemon_url(paths: &RidePaths) -> Option<String> {
+    if is_file_locked(&paths.daemon_lock()) {
+        read_holder(&paths.daemon_holder())?.url
+    } else {
+        None
+    }
+}
+
+pub(crate) fn last_daemon_port(paths: &RidePaths) -> Option<u16> {
+    let url = read_holder(&paths.daemon_holder())?.url?;
+    url.rsplit_once(':')?.1.parse().ok()
+}
+
+pub(crate) fn embedded_orchestrator() -> Option<Orchestrator> {
+    EMBEDDED_RUNTIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|rt| rt.orchestrator().clone())
+}
+
+pub(crate) async fn ensure_embedded_in(paths: &RidePaths) -> Result<String, KernelBootError> {
+    static EMBEDDED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = EMBEDDED.lock().await;
+    if let Some(url) = running_daemon_url(paths) {
+        return Ok(url);
+    }
+    let mut config =
+        KernelConfig::center_from_home(paths.root().to_path_buf())?.with_exclusive_lock(true);
+    if let Some(port) = last_daemon_port(paths) {
+        config = config.with_port(port);
+    }
+    // The daemon that just let go of the claim may still hold the port for a
+    // moment while its server task winds down; wait for it to release before
+    // booting a successor, so the retry stays cheap.
+    if config.bind.port() != 0 {
+        let mut waited = std::time::Duration::ZERO;
+        while waited < std::time::Duration::from_secs(5) {
+            match tokio::net::TcpListener::bind(config.bind).await {
+                Ok(probe) => {
+                    drop(probe);
+                    break;
+                }
+                Err(_) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    waited += std::time::Duration::from_millis(50);
+                }
+            }
+        }
+    }
+    let started = match KernelRuntime::start(config.clone()).await {
+        Err(KernelBootError::Bind { .. }) if config.bind.port() != DEFAULT_PORT => {
+            KernelRuntime::start(config.with_port(DEFAULT_PORT)).await
+        }
+        other => other,
+    };
+    match started {
+        Ok(runtime) => {
+            let url = runtime.url().to_string();
+            *EMBEDDED_RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(runtime);
+            Ok(url)
+        }
+        Err(KernelBootError::AlreadyRunning(_)) => {
+            if let Some(url) = running_daemon_url(paths) {
+                return Ok(url);
+            }
+            Err(KernelBootError::AlreadyRunning(None))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn acquire_claim(paths: &RidePaths) -> Result<File, KernelBootError> {
+    std::fs::create_dir_all(paths.root())?;
+    match acquire_exclusive_lock(&paths.daemon_lock())? {
+        Ok(claim) => {
+            let _ = std::fs::remove_file(paths.daemon_holder());
+            Ok(claim)
+        }
+        Err(()) => {
+            let pid = read_holder(&paths.daemon_holder()).map(|h| h.pid);
+            Err(KernelBootError::AlreadyRunning(pid))
+        }
+    }
+}
+
+fn record_holder(path: &Path, url: Option<&str>) {
+    let holder = Holder {
+        pid: std::process::id(),
+        url: url.map(str::to_string),
+    };
+    if let Ok(body) = serde_json::to_string(&holder) {
+        let _ = std::fs::write(path, body);
+    }
+}
+
+fn read_holder(path: &Path) -> Option<Holder> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::ClientCredential;
+    use crate::wasm::BusModule;
+    use std::net::SocketAddr;
 
     #[tokio::test]
     async fn empty_daemon_accepts_bundle_channel_link() {
-        let dir = std::env::temp_dir().join(format!(
-            "ride-empty-daemon-link-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).expect("temp home");
-        let paths = RidePaths::new(&dir);
-        let server = serve_daemon_with_auth(SocketAddr::from(([127, 0, 0, 1], 0)), &paths, None)
-            .await
-            .expect("empty daemon starts");
-        assert!(
-            server.orchestrator.connections().is_some(),
-            "daemon connection hub must be open even with zero bundles installed"
-        );
-        let client = boot_peer_orchestrator(
-            &paths,
-            ClientCredential::key(&paths).expect("key"),
-            true,
-            Some(format!("http://127.0.0.1:{}", server.port)),
-            Vec::new(),
+        let home = tempfile::tempdir().unwrap();
+        let paths = RidePaths::new(home.path());
+        let server = KernelRuntime::start(
+            KernelConfig::center(home.path()).with_bind(SocketAddr::from(([127, 0, 0, 1], 0))),
         )
         .await
-        .expect("client boots");
-        let bundles = client
+        .expect("empty daemon starts");
+        assert!(
+            server.orchestrator().connections().is_some(),
+            "daemon connection hub must be open even with zero bundles installed"
+        );
+        let peer = KernelRuntime::start(
+            KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
+                .with_paths(paths.clone()),
+        )
+        .await
+        .expect("peer boots");
+        let bundles = peer
             .bundle_channel()
             .expect("bundle channel")
             .list()
             .await
             .expect("bundle list over empty daemon link");
         assert!(bundles.is_empty());
-        if let Some(connections) = client.connections() {
-            connections.shutdown();
-        }
-        drop(client);
+        drop(peer);
         drop(server);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     struct BundleDistHarness {
-        dir: std::path::PathBuf,
+        _dir: tempfile::TempDir,
         base_url: String,
         cred: ClientCredential,
-        client: Orchestrator,
-        _server: HostedWasmServer,
-    }
-
-    impl Drop for BundleDistHarness {
-        fn drop(&mut self) {
-            if let Some(connections) = self.client.connections() {
-                connections.shutdown();
-            }
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
+        peer: KernelRuntime,
+        _server: KernelRuntime,
     }
 
     async fn start_bundle_dist_harness(
@@ -290,13 +317,8 @@ mod tests {
         manifest: serde_json::Value,
         files: &[(&str, &[u8])],
     ) -> BundleDistHarness {
-        let dir = std::env::temp_dir().join(format!(
-            "ride-{bundle_name}-dist-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).expect("temp home");
-        let paths = RidePaths::new(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RidePaths::new(dir.path());
         let dirs = crate::bundle::BundleDirs::new(&paths, bundle_name);
         std::fs::create_dir_all(dirs.code()).expect("bundle code dir");
         for (rel, bytes) in files {
@@ -311,35 +333,32 @@ mod tests {
         let state = crate::bundle::BundleState::new(bundle_name, "0.1.0");
         state.save(&dirs.state()).expect("state save");
 
-        let server = serve_daemon_with_auth(SocketAddr::from(([127, 0, 0, 1], 0)), &paths, None)
-            .await
-            .expect("daemon starts");
-        let base_url = format!("http://127.0.0.1:{}", server.port);
+        let server = KernelRuntime::start(
+            KernelConfig::center(dir.path()).with_bind(SocketAddr::from(([127, 0, 0, 1], 0))),
+        )
+        .await
+        .expect("daemon starts");
+        let base_url = format!("http://127.0.0.1:{}", server.port().unwrap());
         let cred = ClientCredential::key(&paths).expect("key");
-        let client = boot_peer_orchestrator(
-            &paths,
-            cred.clone(),
-            true,
-            Some(base_url.clone()),
-            Vec::new(),
+        let peer = KernelRuntime::start(
+            KernelConfig::peer(base_url.clone())
+                .with_paths(paths)
+                .with_credential(cred.clone()),
         )
         .await
         .expect("peer boots");
         BundleDistHarness {
-            dir,
+            _dir: dir,
             base_url,
             cred,
-            client,
+            peer,
             _server: server,
         }
     }
 
     #[tokio::test]
     async fn daemon_serves_peer_manifest_and_authenticated_blobs() {
-        let wasm_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
-            "tests/fixtures/network-listener/target/wasm32-wasip2/release/network_listener.wasm",
-        );
-        let wasm_bytes = std::fs::read(&wasm_path).expect("network_listener.wasm exists");
+        let wasm_bytes = crate::bundle::test_network_listener_wasm();
         let expected_sha = crate::bundle::sha256_hex(&wasm_bytes);
         let manifest = serde_json::json!({
             "name": "demo-ui",
@@ -358,7 +377,7 @@ mod tests {
             start_bundle_dist_harness("demo-ui", manifest, &[("demo_ui.wasm", &wasm_bytes)]).await;
 
         let peer_manifest = h
-            .client
+            .peer
             .bundle_channel()
             .expect("bundle channel")
             .peer_manifest()
@@ -405,10 +424,7 @@ mod tests {
 
     #[tokio::test]
     async fn daemon_serves_assets_and_wasm_blobs_over_http_endpoint() {
-        let wasm_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
-            "tests/fixtures/network-listener/target/wasm32-wasip2/release/network_listener.wasm",
-        );
-        let wasm_bytes = std::fs::read(&wasm_path).expect("network_listener.wasm exists");
+        let wasm_bytes = crate::bundle::test_network_listener_wasm();
         let expected_sha = crate::bundle::sha256_hex(&wasm_bytes);
         let manifest = serde_json::json!({
             "name": "demo-assets-http",
@@ -434,7 +450,7 @@ mod tests {
         .await;
 
         let peer_manifest = h
-            .client
+            .peer
             .bundle_channel()
             .expect("bundle channel")
             .peer_manifest()
@@ -458,7 +474,7 @@ mod tests {
         fail: Option<&'static str>,
     }
 
-    impl crate::wasm::BusModule for MockInitModule {
+    impl BusModule for MockInitModule {
         fn manifest(&self) -> crate::wasm::ModuleManifest {
             crate::wasm::ModuleManifest::new(self.name)
         }
@@ -478,33 +494,26 @@ mod tests {
 
     #[tokio::test]
     async fn daemon_boots_and_accepts_client_link_when_installed_bundle_is_corrupt() {
-        let dir = std::env::temp_dir().join(format!(
-            "ride-corrupt-bundle-boot-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).expect("temp home");
-        let paths = RidePaths::new(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RidePaths::new(dir.path());
         let dirs = crate::bundle::BundleDirs::new(&paths, "broken-std");
         std::fs::create_dir_all(dirs.code()).expect("broken code dir");
         std::fs::write(dirs.code().join("bundle.json"), "{ not json").expect("broken manifest");
         let state = crate::bundle::BundleState::new("broken-std", "0.1.0");
         state.save(&dirs.state()).expect("broken state");
 
-        let server = serve_daemon_with_auth(SocketAddr::from(([127, 0, 0, 1], 0)), &paths, None)
-            .await
-            .expect("daemon still starts when an installed bundle is corrupt");
-        let cred = ClientCredential::key(&paths).expect("key");
-        let client = boot_peer_orchestrator(
-            &paths,
-            cred,
-            true,
-            Some(format!("http://127.0.0.1:{}", server.port)),
-            Vec::new(),
+        let server = KernelRuntime::start(
+            KernelConfig::center(dir.path()).with_bind(SocketAddr::from(([127, 0, 0, 1], 0))),
+        )
+        .await
+        .expect("daemon still starts when an installed bundle is corrupt");
+        let peer = KernelRuntime::start(
+            KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
+                .with_paths(paths),
         )
         .await
         .expect("peer connects even when an installed bundle is corrupt");
-        let channel = client.bundle_channel().expect("bundle channel");
+        let channel = peer.bundle_channel().expect("bundle channel");
         let listed = channel.list().await.expect("bundle list");
         let broken = listed
             .iter()
@@ -518,23 +527,14 @@ mod tests {
             .expect("peer_manifest skips corrupt bundle cleanly");
         assert!(peer_manifest.modules.is_empty());
 
-        if let Some(connections) = client.connections() {
-            connections.shutdown();
-        }
-        drop(client);
+        drop(peer);
         drop(server);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn init_boot_modules_isolates_failing_installed_bundle_and_keeps_healthy_bundles() {
-        let dir = std::env::temp_dir().join(format!(
-            "ride-init-isolation-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).expect("temp home");
-        let paths = RidePaths::new(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RidePaths::new(dir.path());
 
         let healthy_dirs = crate::bundle::BundleDirs::new(&paths, "healthy-bundle");
         let mut healthy_state = crate::bundle::BundleState::new("healthy-bundle", "0.1.0");
@@ -603,7 +603,5 @@ mod tests {
         let recorded = broken_after.last_error.expect("broken last_error recorded");
         assert!(recorded.contains("broken-fail"), "{recorded}");
         assert!(recorded.contains("acl denied"), "{recorded}");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

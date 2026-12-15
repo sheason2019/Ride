@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_client::ConnectionState;
+use ride_kernel::ConnectionState;
 use ride_tui_widgets::text::scroll_top;
 
 use super::daemon::{DaemonProbeStatus, DaemonScreen};

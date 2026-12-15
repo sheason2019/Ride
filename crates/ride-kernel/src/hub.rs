@@ -26,7 +26,8 @@ use futures::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 
 use crate::auth::ClientCredential;
-use crate::host::{Daemon, RidePaths};
+use crate::host::RidePaths;
+use crate::runtime::KernelRuntime;
 pub use crate::socket::ClientSocket;
 use crate::wasm::{KernelError, Orchestrator};
 
@@ -420,10 +421,11 @@ impl ConnectionHub {
         // its own here would delay the dial — and its refusal — by seconds.
         if crate::host::is_loopback(url)
             && let Some(paths) = &self.paths
-            && Daemon::running_url(paths).is_none()
-            && Daemon::last_port(paths).is_some_and(|port| url.ends_with(&format!(":{port}")))
+            && KernelRuntime::running_daemon_url(paths).is_none()
+            && KernelRuntime::last_daemon_port(paths)
+                .is_some_and(|port| url.ends_with(&format!(":{port}")))
         {
-            let _ = Daemon::embedded_in(paths).await;
+            let _ = KernelRuntime::ensure_embedded_in(paths).await;
         }
         let dial = self.socket.connect_ws(url, &headers).await;
         let dial = match dial {
@@ -433,7 +435,7 @@ impl ConnectionHub {
                     && crate::host::is_loopback(url)
                     && let Some(paths) = &self.paths
                 {
-                    let _ = Daemon::embedded_in(paths).await;
+                    let _ = KernelRuntime::ensure_embedded_in(paths).await;
                     self.socket.connect_ws(url, &headers).await
                 } else {
                     Err((status, msg))

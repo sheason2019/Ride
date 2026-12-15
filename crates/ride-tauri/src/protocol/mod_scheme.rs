@@ -1,9 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use ride_client::SyncedModule;
-use ride_kernel::RidePaths;
 use ride_kernel::bundle::BundleDirs;
 use ride_kernel::wasm::BundleManifest;
+use ride_kernel::{RidePaths, SyncedModule};
 use tauri::http::{Request, Response};
 
 use super::{

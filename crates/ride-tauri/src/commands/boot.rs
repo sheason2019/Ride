@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ride_client::Client;
+use ride_kernel::{KernelConfig, KernelRuntime};
 use serde::Serialize;
 use tauri::ipc::{Channel, Response};
 use tauri::{State, WebviewWindow};
@@ -34,18 +34,15 @@ pub async fn connect_client(
 ) -> Result<BootStatus, Failure> {
     let base = match url {
         Some(url) if !url.trim().is_empty() => url.trim().to_string(),
-        _ => ride_kernel::Daemon::embedded().await?,
+        _ => KernelRuntime::ensure_embedded().await?,
     };
     let registry = Arc::new(TauriRouteRegistry::new());
     let ext = Arc::new(TauriHostExtension::new(Arc::clone(&registry)));
-    let client = tokio::task::spawn_blocking(move || match token {
-        Some(token) if !token.trim().is_empty() => {
-            Client::with_token_and_extensions(base, token, vec![ext])
-        }
-        _ => Client::connect_with_extensions(Some(base), vec![ext]),
-    })
-    .await
-    .map_err(|err| Failure::internal(err.to_string()))?;
+    let mut cfg = KernelConfig::peer(base).with_extensions(vec![ext]);
+    if let Some(token) = token.filter(|t| !t.trim().is_empty()) {
+        cfg = cfg.with_token(token);
+    }
+    let client = KernelRuntime::start(cfg).await?;
 
     state.replace_client(client, registry);
     Ok(state.boot_status_snapshot())

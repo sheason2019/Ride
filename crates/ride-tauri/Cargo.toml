@@ -18,7 +18,6 @@ tauri = { version = "2.13", features = ["macos-private-api"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 ride-kernel = { path = "../ride-kernel" }
-ride-client = { path = "../ride-client" }
 chrono = { workspace = true }
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }

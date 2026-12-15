@@ -5,7 +5,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use ride_client::ConnectionState;
+use ride_kernel::ConnectionState;
 use ride_tui_widgets::text::clip_display_width;
 use unicode_width::UnicodeWidthStr;
 

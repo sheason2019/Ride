@@ -415,6 +415,7 @@ fn mount_host_preopen(
     }
     #[cfg(windows)]
     {
+        let _ = ride_root;
         for letter in b'A'..=b'Z' {
             let drive = char::from(letter);
             let root = format!("{drive}:\\");

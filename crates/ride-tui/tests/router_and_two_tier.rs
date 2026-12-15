@@ -10,8 +10,7 @@ use std::time::Duration;
 
 use crossterm::event::KeyCode;
 use ratatui::layout::Rect;
-use ride_client::Client;
-use ride_kernel::host::RidePaths;
+use ride_kernel::{KernelConfig, KernelRuntime, RidePaths};
 use ride_tui::HostInput;
 use ride_tui::runtime::create_tui_extension;
 use ride_tui::screens::DaemonSubView;
@@ -28,11 +27,13 @@ use common::{
 async fn assert_disconnected_daemon_list(area: Rect) {
     let disconnected_home = TempDir::new().unwrap();
     let (reg, ext) = create_tui_extension();
-    let disconnected_client = Client::with_files_and_extensions(
-        RidePaths::new(disconnected_home.path()),
-        "http://127.0.0.1:1".to_string(),
-        vec![ext],
-    );
+    let disconnected_client = KernelRuntime::start(
+        KernelConfig::peer("http://127.0.0.1:1")
+            .with_paths(RidePaths::new(disconnected_home.path()))
+            .with_extensions(vec![ext]),
+    )
+    .await
+    .unwrap();
     let mut disconnected_host = make_host(disconnected_client, reg);
     assert!(disconnected_host.is_layer1_active());
     assert_eq!(

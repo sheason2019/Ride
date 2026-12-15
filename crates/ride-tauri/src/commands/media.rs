@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use ride_client::{Client, MODULE_RPC_CHANNEL, ModuleAddress};
+use ride_kernel::{KernelRuntime, MODULE_RPC_CHANNEL, ModuleAddress};
 use serde_json::{Value, json};
 use tauri::State;
 use tauri::http::StatusCode;
@@ -38,7 +38,7 @@ fn encode_base64(input: &[u8]) -> String {
     out
 }
 
-pub(crate) fn find_media_provider(client: &Client) -> Result<ModuleAddress, Failure> {
+pub(crate) fn find_media_provider(client: &KernelRuntime) -> Result<ModuleAddress, Failure> {
     if let Some(found) = client
         .current_modules()
         .into_iter()
@@ -55,7 +55,7 @@ pub(crate) fn find_media_provider(client: &Client) -> Result<ModuleAddress, Fail
 }
 
 fn resolve_media_provider(
-    client: &Client,
+    client: &KernelRuntime,
     bundle: Option<&str>,
     module: Option<&str>,
 ) -> Result<ModuleAddress, Failure> {
@@ -77,7 +77,7 @@ fn resolve_media_provider(
 }
 
 pub(crate) async fn resolve_media_file(
-    client: &Client,
+    client: &KernelRuntime,
     scope: &str,
     rel: &str,
 ) -> Result<PathBuf, Failure> {
@@ -86,7 +86,7 @@ pub(crate) async fn resolve_media_file(
 }
 
 async fn resolve_media_file_for_provider(
-    client: &Client,
+    client: &KernelRuntime,
     provider: &ModuleAddress,
     scope: &str,
     rel: &str,

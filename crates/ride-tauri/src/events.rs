@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use ride_client::{Client, SyncedModule};
 use ride_kernel::bundle::BundleView;
+use ride_kernel::{BundleModulesUpdated, KernelRuntime, SyncedModule};
 use serde_json::{Value, json};
 use tauri::ipc::{Channel, Response};
 use tokio::sync::broadcast::error::RecvError;
@@ -30,7 +30,7 @@ pub fn encode_frame(value: &Value) -> Vec<u8> {
 }
 
 pub fn spawn_host_event_stream(
-    client: Client,
+    client: KernelRuntime,
     registry: Arc<TauriRouteRegistry>,
     channel: Channel<Response>,
     mut stopped: watch::Receiver<bool>,
@@ -38,7 +38,7 @@ pub fn spawn_host_event_stream(
     let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<Value>();
     let mut handles = vec![
         spawn_watch_forwarder(
-            client.bundles_stream(),
+            client.bundle_channel().expect("peer").watch(),
             "bundles",
             frame_tx.clone(),
             stopped.clone(),
@@ -173,7 +173,7 @@ fn spawn_ui_modules_forwarder(
 }
 
 fn spawn_modules_updated_forwarder(
-    mut rx: tokio::sync::broadcast::Receiver<ride_client::BundleModulesUpdated>,
+    mut rx: tokio::sync::broadcast::Receiver<BundleModulesUpdated>,
     registry: Arc<TauriRouteRegistry>,
     tx: mpsc::UnboundedSender<Value>,
     mut stopped: watch::Receiver<bool>,

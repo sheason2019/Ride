@@ -20,8 +20,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::{Position, Rect};
-use ride_client::Client;
-use ride_kernel::host::{HostedWasmServer, RidePaths, serve_wasm_daemon};
+use ride_kernel::{KernelConfig, KernelRuntime, RidePaths};
 use ride_tui::runtime::{TuiRouteRegistry, create_tui_extension};
 use ride_tui::{MemoryClipboard, SandboxLimits, TuiAppHost};
 use ride_tui_sdk::types::{CommandSpec, Presentation, RoutePlacement, RouteSpec};
@@ -198,19 +197,20 @@ pub fn build_bundle_tar(wasm_bytes: &[u8]) -> Vec<u8> {
     )
 }
 
-pub async fn boot_isolated_daemon() -> (HostedWasmServer, Client, Arc<TuiRouteRegistry>, TempDir) {
+pub async fn boot_isolated_daemon() -> (KernelRuntime, KernelRuntime, Arc<TuiRouteRegistry>, TempDir)
+{
     let home = TempDir::new().unwrap();
-    let cfg = serde_json::json!({
-        "home": home.path(),
-        "config": {}
-    })
-    .to_string();
-    let server = serve_wasm_daemon(Some(&cfg), "127.0.0.1:0".parse().unwrap())
-        .await
-        .expect("serve_wasm_daemon boots");
-    let url = format!("http://127.0.0.1:{}", server.port);
+    let server = KernelRuntime::start(
+        KernelConfig::center(home.path())
+            .with_bind("127.0.0.1:0".parse().unwrap())
+            .with_initial_config(serde_json::json!({})),
+    )
+    .await
+    .expect("center runtime boots");
+    let port = server.port().unwrap();
+    let url = format!("http://127.0.0.1:{port}");
     for _ in 0..50 {
-        if tokio::net::TcpStream::connect(("127.0.0.1", server.port))
+        if tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .is_ok()
         {
@@ -220,16 +220,22 @@ pub async fn boot_isolated_daemon() -> (HostedWasmServer, Client, Arc<TuiRouteRe
     }
     let paths = RidePaths::new(home.path());
     let (registry, ext) = create_tui_extension();
-    let client = Client::with_files_and_extensions(paths, url, vec![ext]);
+    let client = KernelRuntime::start(
+        KernelConfig::peer(url)
+            .with_paths(paths)
+            .with_extensions(vec![ext]),
+    )
+    .await
+    .expect("peer runtime boots");
     (server, client, registry, home)
 }
 
-pub fn make_host(client: Client, registry: Arc<TuiRouteRegistry>) -> TuiAppHost {
+pub fn make_host(client: KernelRuntime, registry: Arc<TuiRouteRegistry>) -> TuiAppHost {
     make_host_with_limits(client, registry, SandboxLimits::default())
 }
 
 pub fn make_host_with_limits(
-    client: Client,
+    client: KernelRuntime,
     registry: Arc<TuiRouteRegistry>,
     limits: SandboxLimits,
 ) -> TuiAppHost {
@@ -237,7 +243,11 @@ pub fn make_host_with_limits(
     TuiAppHost::new(client, registry, clipboard, limits).expect("TuiAppHost initializes")
 }
 
-pub async fn install_and_sync_routes(client: &Client, host: &mut TuiAppHost, archive: Vec<u8>) {
+pub async fn install_and_sync_routes(
+    client: &KernelRuntime,
+    host: &mut TuiAppHost,
+    archive: Vec<u8>,
+) {
     client
         .bundles_install(archive, &Default::default())
         .await

@@ -1,6 +1,7 @@
-//! The pure WASIp3 microkernel (`ride:kernel@0.2.0`): declarative [`BusModule`] /
-//! [`Orchestrator`] routing, Wasmtime 51 Component Model execution, and
-//! native host OS/HTTP/WebSocket capabilities ([`host`]).
+//! The pure WASIp3 microkernel (`ride:kernel@0.2.0`): isomorphic
+//! [`KernelRuntime`] (Center or Peer via `KernelConfig::remote_url`),
+//! declarative [`BusModule`] / [`Orchestrator`] routing, Wasmtime 51 Component
+//! Model execution, and native host OS/HTTP/WebSocket capabilities ([`host`]).
 
 pub mod auth;
 mod auth_store;
@@ -10,7 +11,9 @@ pub mod host;
 pub mod http_client;
 pub mod hub;
 pub mod module_channel;
+pub mod runtime;
 pub mod socket;
+pub mod storage;
 pub mod transport;
 pub mod wasm;
 
@@ -21,9 +24,17 @@ pub use auth::{
 };
 pub use build_info::{BUILD_INFO, BUILD_VERSION_LONG, BuildInfo};
 
-pub use host::{
-    DEFAULT_PORT, Daemon, DaemonConfig, DaemonError, RidePaths, daemon_url, declare_machine,
-    is_loopback, local_url,
+pub use host::{DEFAULT_PORT, RidePaths, daemon_url, declare_machine, is_loopback, local_url};
+
+pub use module_channel::{
+    MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL, MODULE_STREAM_CHANNEL, ModuleAddress,
+    ModuleDispatchChannel, ModuleStreamSubscription, ScopedHttpReply, ScopedHttpRequest,
+    ScopedStreamEvent, authorize_module_call, capability_matches,
+};
+
+pub use runtime::{
+    BundleModulesUpdated, BundleSyncState, ConnectionState, KERNEL_FLUSH_CHANNEL, KernelBootError,
+    KernelConfig, KernelRuntime, MountedModule, SyncReason, SyncedModule,
 };
 
 pub use wasm::{

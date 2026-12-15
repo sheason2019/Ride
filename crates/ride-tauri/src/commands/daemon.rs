@@ -1,4 +1,4 @@
-use ride_client::Client;
+use ride_kernel::http_client::{login, probe};
 use tauri::State;
 
 use crate::error::Failure;
@@ -14,14 +14,12 @@ pub fn daemon_list() -> Result<Vec<DaemonEntry>, Failure> {
 
 #[tauri::command]
 pub async fn daemon_probe(url: String, token: Option<String>) -> Result<(), Failure> {
-    Client::probe(&url, token.as_deref())
-        .await
-        .map_err(Failure::from)
+    probe(&url, token.as_deref()).await.map_err(Failure::from)
 }
 
 #[tauri::command]
 pub async fn daemon_login(url: String, secret: String) -> Result<String, Failure> {
-    Client::login(&url, &secret).await.map_err(Failure::from)
+    login(&url, &secret).await.map_err(Failure::from)
 }
 
 #[tauri::command]
@@ -59,12 +57,12 @@ pub async fn daemon_switch(
 
     let normalized = ride_kernel::daemon_url(&clean).map_err(Failure::invalid)?;
     let token = match secret.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(secret) => Some(Client::login(&normalized, secret).await?),
+        Some(secret) => Some(login(&normalized, secret).await?),
         None => prefs::token_for(&normalized)?,
     };
 
     if !ride_kernel::is_loopback(&normalized) || token.is_some() {
-        Client::probe(&normalized, token.as_deref()).await?;
+        probe(&normalized, token.as_deref()).await?;
     }
 
     let status = connect_client(&state, Some(normalized.clone()), token.clone()).await?;

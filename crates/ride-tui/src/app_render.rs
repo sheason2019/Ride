@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Span;
 use ratatui::widgets::{Block, Paragraph};
-use ride_client::ConnectionState;
+use ride_kernel::ConnectionState;
 
 use crate::runtime::{composite_into, place_cursor, render_error_pane};
 use crate::screens::kit::{apply_backdrop_scrim, fit_ellipsis, paint_two_tone_card, row_lr_bg};

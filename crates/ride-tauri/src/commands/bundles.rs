@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use ride_client::BundleSyncState;
+use ride_kernel::BundleSyncState;
 use ride_kernel::bundle::{
     BundleCatalogConfig, BundleReport, BundleView, GcReport, RemoteBundlePreview, load_catalog,
 };
@@ -47,7 +47,12 @@ pub async fn sync_bundles(
 
 #[tauri::command]
 pub async fn bundles_list(state: State<'_, HostState>) -> Result<Vec<BundleView>, Failure> {
-    state.client()?.bundles().await.map_err(Failure::from)
+    state
+        .client()?
+        .bundle_channel()?
+        .list()
+        .await
+        .map_err(Failure::from)
 }
 
 #[tauri::command]
@@ -97,7 +102,8 @@ pub async fn bundle_inspect_remote(
 ) -> Result<RemoteBundlePreview, Failure> {
     state
         .client()?
-        .bundles_inspect_remote(&spec)
+        .bundle_channel()?
+        .inspect_remote(&spec)
         .await
         .map_err(Failure::from)
 }
@@ -144,7 +150,12 @@ pub async fn bundle_rollback(
 
 #[tauri::command]
 pub async fn bundle_gc(state: State<'_, HostState>) -> Result<GcReport, Failure> {
-    state.client()?.bundles_gc().await.map_err(Failure::from)
+    state
+        .client()?
+        .bundle_channel()?
+        .gc()
+        .await
+        .map_err(Failure::from)
 }
 
 #[tauri::command]
@@ -194,7 +205,10 @@ pub async fn bundle_remove(
 #[tauri::command]
 pub async fn bundle_version(state: State<'_, HostState>) -> Result<Value, Failure> {
     let daemon = match state.optional_client() {
-        Some(client) => client.version().await.ok(),
+        Some(client) => match client.bundle_channel() {
+            Ok(ch) => ch.version().await.ok(),
+            Err(_) => None,
+        },
         None => None,
     };
     Ok(json!({
@@ -204,7 +218,7 @@ pub async fn bundle_version(state: State<'_, HostState>) -> Result<Value, Failur
 }
 
 pub(crate) fn collect_ui_modules(
-    client: &ride_client::Client,
+    client: &ride_kernel::KernelRuntime,
     registry: Option<&TauriRouteRegistry>,
 ) -> Vec<TauriUiModuleDto> {
     let Some(reg) = registry else {
@@ -252,7 +266,11 @@ mod tests {
         std::fs::create_dir_all(&disk_ui).unwrap();
         std::fs::write(disk_ui.join("entry.js"), "export function mount() {}").unwrap();
 
-        let client = ride_client::Client::with_files(paths, "http://127.0.0.1:1".to_string());
+        let client = ride_kernel::KernelRuntime::start(
+            ride_kernel::KernelConfig::peer("http://127.0.0.1:1").with_paths(paths),
+        )
+        .await
+        .unwrap();
         let reg = TauriRouteRegistry::new();
         assert!(collect_ui_modules(&client, Some(&reg)).is_empty());
         let _ = std::fs::remove_dir_all(&home);

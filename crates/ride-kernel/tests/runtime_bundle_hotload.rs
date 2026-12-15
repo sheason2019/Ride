@@ -1,20 +1,18 @@
 //! End-to-end: a plain bundle directory packed with the kernel's production
-//! packer installs into a running daemon and reaches a connected client with
-//! no restart — the runtime-create-bundle loop, minus the agent tool that
-//! drives it (Phase 2).
+//! packer installs into a running daemon and reaches a connected peer with
+//! no restart.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use ride_client::{BundleModulesUpdated, Client, SyncReason};
-use ride_kernel::DangerousPermission;
-use ride_kernel::RidePaths;
 use ride_kernel::bundle::pack_bundle_dir_to_oci_tar;
+use ride_kernel::{
+    BundleModulesUpdated, DangerousPermission, KernelConfig, KernelRuntime, RidePaths, SyncReason,
+};
 
 fn listener_fixture_wasm() -> Vec<u8> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../ride-kernel/tests/fixtures/network-listener");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/network-listener");
     let artifact = dir.join("target/wasm32-wasip2/release/network_listener.wasm");
     if !artifact.is_file() {
         let output = std::process::Command::new(env!("CARGO"))
@@ -62,35 +60,26 @@ fn write_plain_bundle(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_approval() {
-    let stamp = format!(
-        "{}-{}",
-        std::process::id(),
-        ride_kernel::bundle::sha256_hex(b"runtime-bundle-hotload")
-    );
-    let daemon_home = std::env::temp_dir().join(format!("ride-daemon-hotload-{stamp}"));
-    let client_home = std::env::temp_dir().join(format!("ride-client-hotload-{stamp}"));
-    let plain_dir = std::env::temp_dir().join(format!("ride-plain-bundle-{stamp}"));
-    let _ = std::fs::remove_dir_all(&daemon_home);
-    let _ = std::fs::remove_dir_all(&client_home);
-    let _ = std::fs::remove_dir_all(&plain_dir);
-    std::fs::create_dir_all(&daemon_home).expect("daemon home");
-    std::fs::create_dir_all(&client_home).expect("client home");
-    let daemon_paths = RidePaths::new(&daemon_home);
-    let client_paths = RidePaths::new(&client_home);
+    let daemon_home = tempfile::tempdir().unwrap();
+    let client_home = tempfile::tempdir().unwrap();
+    let work_dir = tempfile::tempdir().unwrap();
+    let plain_dir = work_dir.path().join("plain");
+    let daemon_paths = RidePaths::new(daemon_home.path());
+    let client_paths = RidePaths::new(client_home.path());
 
-    let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
-    let hosted = ride_kernel::host::serve_wasm_daemon(
-        Some(&cfg),
-        std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+    let hosted = KernelRuntime::start(
+        KernelConfig::center(daemon_home.path()).with_bind("127.0.0.1:0".parse().unwrap()),
     )
     .await
     .expect("daemon starts");
     std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
 
-    let client = Client::with_files(
-        client_paths.clone(),
-        format!("http://127.0.0.1:{}", hosted.port),
-    );
+    let client = KernelRuntime::start(
+        KernelConfig::peer(format!("http://127.0.0.1:{}", hosted.port().unwrap()))
+            .with_paths(client_paths.clone()),
+    )
+    .await
+    .expect("peer starts");
 
     // A brand-new pure UI bundle appears on the client with no restart.
     write_plain_bundle(
@@ -157,7 +146,7 @@ async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_app
 
     // A bundle declaring dangerous permissions installs disabled and never
     // reaches the client without explicit approval.
-    let risky_dir = plain_dir.with_extension("risky");
+    let risky_dir = work_dir.path().join("risky");
     write_plain_bundle(
         &risky_dir,
         "risky-bundle",
@@ -191,47 +180,32 @@ async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_app
             .any(|m| m.bundle == "risky-bundle"),
         "pending bundle must not sync to the peer"
     );
-
-    drop(client);
-    drop(hosted);
-    let _ = std::fs::remove_dir_all(&daemon_home);
-    let _ = std::fs::remove_dir_all(&client_home);
-    let _ = std::fs::remove_dir_all(&plain_dir);
-    let _ = std::fs::remove_dir_all(&risky_dir);
 }
 
 /// The production loop: an independent client installs into the daemon and
-/// an already-online `Client` learns about it purely from the sync loop's
+/// an already-online `KernelRuntime` learns about it purely from the sync loop's
 /// `Changed` handling — no manual `sync_bundles()` call.
 #[tokio::test(flavor = "multi_thread")]
 async fn external_install_reaches_online_client_via_hot_reload_event() {
-    let stamp = format!(
-        "{}-{}",
-        std::process::id(),
-        ride_kernel::bundle::sha256_hex(b"runtime-bundle passive hotload")
-    );
-    let daemon_home = std::env::temp_dir().join(format!("ride-daemon-passive-{stamp}"));
-    let client_home = std::env::temp_dir().join(format!("ride-client-passive-{stamp}"));
-    let plain_dir = std::env::temp_dir().join(format!("ride-plain-passive-{stamp}"));
-    let _ = std::fs::remove_dir_all(&daemon_home);
-    let _ = std::fs::remove_dir_all(&client_home);
-    let _ = std::fs::remove_dir_all(&plain_dir);
-    std::fs::create_dir_all(&daemon_home).expect("daemon home");
-    std::fs::create_dir_all(&client_home).expect("client home");
-    let daemon_paths = RidePaths::new(&daemon_home);
-    let client_paths = RidePaths::new(&client_home);
+    let daemon_home = tempfile::tempdir().unwrap();
+    let client_home = tempfile::tempdir().unwrap();
+    let work_dir = tempfile::tempdir().unwrap();
+    let plain_dir = work_dir.path().join("plain");
+    let daemon_paths = RidePaths::new(daemon_home.path());
+    let client_paths = RidePaths::new(client_home.path());
 
-    let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
-    let hosted = ride_kernel::host::serve_wasm_daemon(
-        Some(&cfg),
-        std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+    let hosted = KernelRuntime::start(
+        KernelConfig::center(daemon_home.path()).with_bind("127.0.0.1:0".parse().unwrap()),
     )
     .await
     .expect("daemon starts");
     std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
-    let url = format!("http://127.0.0.1:{}", hosted.port);
+    let url = format!("http://127.0.0.1:{}", hosted.port().unwrap());
 
-    let client = Client::with_files(client_paths.clone(), url.clone());
+    let client =
+        KernelRuntime::start(KernelConfig::peer(url.clone()).with_paths(client_paths.clone()))
+            .await
+            .expect("peer starts");
     client.sync_bundles().await.expect("initial sync");
     let mut updates = client.modules_updated();
 
@@ -279,12 +253,6 @@ async fn external_install_reaches_online_client_via_hot_reload_event() {
             .any(|m| m.bundle == "pushed-bundle"),
         "peer inventory updated passively"
     );
-
-    drop(client);
-    drop(hosted);
-    let _ = std::fs::remove_dir_all(&daemon_home);
-    let _ = std::fs::remove_dir_all(&client_home);
-    let _ = std::fs::remove_dir_all(&plain_dir);
 }
 
 fn publish_files_request(
@@ -385,47 +353,36 @@ async fn wait_for_hot_reload(
     .expect("online client receives a passive HotReload")
 }
 
-/// Phase 2 loop: the agent-publish door (here driven host-side in the
-/// daemon's own process, which is exactly the identity the guest tool's
-/// emit ends up stamped with) publishes into a live daemon; the online
-/// client picks a zero-danger bundle up passively, a dangerous bundle
-/// waits disabled for the user's approval, and approving it — through the
-/// ordinary peer door a shell uses — brings it live the same passive way.
+/// Phase 2 loop: the agent-publish door publishes into a live daemon; the
+/// online peer picks a zero-danger bundle up passively, a dangerous bundle
+/// waits disabled for the user's approval, and approving it brings it live.
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_publish_reaches_online_client_and_waits_for_user_approval() {
-    let stamp = format!(
-        "{}-{}",
-        std::process::id(),
-        ride_kernel::bundle::sha256_hex(b"agent-publish-hotload")
-    );
-    let daemon_home = std::env::temp_dir().join(format!("ride-daemon-agentpub-{stamp}"));
-    let client_home = std::env::temp_dir().join(format!("ride-client-agentpub-{stamp}"));
-    let _ = std::fs::remove_dir_all(&daemon_home);
-    let _ = std::fs::remove_dir_all(&client_home);
-    std::fs::create_dir_all(&daemon_home).expect("daemon home");
-    std::fs::create_dir_all(&client_home).expect("client home");
-    seed_essential_ride_std(&daemon_home);
-    let daemon_paths = RidePaths::new(&daemon_home);
-    let client_paths = RidePaths::new(&client_home);
+    let daemon_home = tempfile::tempdir().unwrap();
+    let client_home = tempfile::tempdir().unwrap();
+    seed_essential_ride_std(daemon_home.path());
+    let daemon_paths = RidePaths::new(daemon_home.path());
+    let client_paths = RidePaths::new(client_home.path());
 
-    let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
-    let hosted = ride_kernel::host::serve_wasm_daemon(
-        Some(&cfg),
-        std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+    let hosted = KernelRuntime::start(
+        KernelConfig::center(daemon_home.path()).with_bind("127.0.0.1:0".parse().unwrap()),
     )
     .await
     .expect("daemon starts");
     std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
-    let url = format!("http://127.0.0.1:{}", hosted.port);
+    let url = format!("http://127.0.0.1:{}", hosted.port().unwrap());
 
-    let client = Client::with_files(client_paths.clone(), url.clone());
+    let client =
+        KernelRuntime::start(KernelConfig::peer(url.clone()).with_paths(client_paths.clone()))
+            .await
+            .expect("peer starts");
     client.sync_bundles().await.expect("initial sync");
     let mut updates = client.modules_updated();
-    let mut bundles_watch = client.bundles_stream();
+    let mut bundles_watch = client.bundle_channel().expect("peer").watch();
 
     // Zero-danger `files` publish: live on the online client with no
     // restart and no manual sync.
-    let bus = hosted.orchestrator.bus();
+    let bus = hosted.orchestrator().bus();
     let report = bus
         .publish_bundle_as(
             "ride-std",
@@ -530,11 +487,6 @@ async fn agent_publish_reaches_online_client_and_waits_for_user_approval() {
             .any(|m| m.bundle == "agent-risky" && m.assets_dir.is_some()),
         "approved bundle syncs to the online peer"
     );
-
-    drop(client);
-    drop(hosted);
-    let _ = std::fs::remove_dir_all(&daemon_home);
-    let _ = std::fs::remove_dir_all(&client_home);
 }
 
 fn write_two_module_bundle(dir: &Path, bundle: &str) {
@@ -563,33 +515,27 @@ fn write_two_module_bundle(dir: &Path, bundle: &str) {
     std::fs::write(dir.join("bundle.json"), manifest.to_string()).unwrap();
 }
 
-async fn start_daemon_and_client(
-    stamp: &str,
-) -> (
-    std::path::PathBuf,
-    std::path::PathBuf,
-    ride_kernel::host::HostedWasmServer,
-    Client,
+async fn start_daemon_and_client() -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    KernelRuntime,
+    KernelRuntime,
     String,
 ) {
-    let daemon_home = std::env::temp_dir().join(format!("ride-daemon-{stamp}"));
-    let client_home = std::env::temp_dir().join(format!("ride-client-{stamp}"));
-    let _ = std::fs::remove_dir_all(&daemon_home);
-    let _ = std::fs::remove_dir_all(&client_home);
-    std::fs::create_dir_all(&daemon_home).expect("daemon home");
-    std::fs::create_dir_all(&client_home).expect("client home");
-    let daemon_paths = RidePaths::new(&daemon_home);
-    let client_paths = RidePaths::new(&client_home);
-    let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
-    let hosted = ride_kernel::host::serve_wasm_daemon(
-        Some(&cfg),
-        std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+    let daemon_home = tempfile::tempdir().unwrap();
+    let client_home = tempfile::tempdir().unwrap();
+    let daemon_paths = RidePaths::new(daemon_home.path());
+    let client_paths = RidePaths::new(client_home.path());
+    let hosted = KernelRuntime::start(
+        KernelConfig::center(daemon_home.path()).with_bind("127.0.0.1:0".parse().unwrap()),
     )
     .await
     .expect("daemon starts");
     std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
-    let url = format!("http://127.0.0.1:{}", hosted.port);
-    let client = Client::with_files(client_paths, url.clone());
+    let url = format!("http://127.0.0.1:{}", hosted.port().unwrap());
+    let client = KernelRuntime::start(KernelConfig::peer(url.clone()).with_paths(client_paths))
+        .await
+        .expect("peer starts");
     (daemon_home, client_home, hosted, client, url)
 }
 
@@ -621,18 +567,13 @@ async fn wait_for_module_presence(
 /// same CAS cache entry, and neither direction restarts anything.
 #[tokio::test(flavor = "multi_thread")]
 async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() {
-    let stamp = format!(
-        "{}-{}",
-        std::process::id(),
-        ride_kernel::bundle::sha256_hex(b"module-toggle-hotload")
-    );
-    let plain_dir = std::env::temp_dir().join(format!("ride-toggle-bundle-{stamp}"));
-    let _ = std::fs::remove_dir_all(&plain_dir);
-    let (daemon_home, client_home, hosted, client, url) = start_daemon_and_client(&stamp).await;
-    let client_paths = RidePaths::new(&client_home);
+    let work_dir = tempfile::tempdir().unwrap();
+    let plain_dir = work_dir.path().join("toggle");
+    let (_daemon_home, client_home, _hosted, client, url) = start_daemon_and_client().await;
+    let client_paths = RidePaths::new(client_home.path());
     client.sync_bundles().await.expect("initial sync");
     let mut updates = client.modules_updated();
-    let mut bundles_watch = client.bundles_stream();
+    let mut bundles_watch = client.bundle_channel().expect("peer").watch();
     let installer =
         ride_kernel::http_client::for_home(Some(url), &client_paths).expect("installer builds");
 
@@ -752,25 +693,14 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
         .await
         .expect("batch re-enable restores remaining module");
     wait_for_module_presence(&mut updates, "toggle-bundle", "mod-b", true).await;
-
-    drop(client);
-    drop(hosted);
-    let _ = std::fs::remove_dir_all(&daemon_home);
-    let _ = std::fs::remove_dir_all(&client_home);
-    let _ = std::fs::remove_dir_all(&plain_dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() {
-    let stamp = format!(
-        "{}-{}",
-        std::process::id(),
-        ride_kernel::bundle::sha256_hex(b"split-module-approval-hotload")
-    );
-    let split_dir = std::env::temp_dir().join(format!("ride-split-bundle-{stamp}"));
-    let _ = std::fs::remove_dir_all(&split_dir);
-    let (daemon_home, client_home, hosted, client, url) = start_daemon_and_client(&stamp).await;
-    let client_paths = RidePaths::new(&client_home);
+    let work_dir = tempfile::tempdir().unwrap();
+    let split_dir = work_dir.path().join("split");
+    let (_daemon_home, client_home, _hosted, client, url) = start_daemon_and_client().await;
+    let client_paths = RidePaths::new(client_home.path());
     client.sync_bundles().await.expect("initial sync");
     let mut updates = client.modules_updated();
     let installer =
@@ -838,10 +768,4 @@ async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() 
         .expect("inline module approve succeeds");
     assert!(inline_approved.pending.is_empty(), "{inline_approved:?}");
     wait_for_module_presence(&mut updates, "split-bundle", "risky-mod", true).await;
-
-    drop(client);
-    drop(hosted);
-    let _ = std::fs::remove_dir_all(&daemon_home);
-    let _ = std::fs::remove_dir_all(&client_home);
-    let _ = std::fs::remove_dir_all(&split_dir);
 }

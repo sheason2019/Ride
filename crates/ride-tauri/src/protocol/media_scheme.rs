@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use ride_client::Client;
+use ride_kernel::KernelRuntime;
 use tauri::http::{Request, Response, StatusCode};
 
 use crate::commands::media::resolve_media_file;
@@ -11,7 +11,7 @@ use super::{
 };
 
 pub async fn handle_media_request(
-    client: Option<Client>,
+    client: Option<KernelRuntime>,
     request: Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
     let origin = allowed_origin(request.headers());

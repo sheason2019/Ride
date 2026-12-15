@@ -6,10 +6,9 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
-use ride_client::{BundleSyncState, ConnectionState};
-use ride_kernel::DaemonEntry;
 use ride_kernel::bundle::{BundleSource, BundleView};
 use ride_kernel::wasm::DangerousPermission;
+use ride_kernel::{BundleSyncState, ConnectionState, DaemonEntry};
 use unicode_width::UnicodeWidthStr;
 
 use super::kit::{SurfaceTheme, ThemeBrightness, apply_backdrop_scrim, paint_card_shadow};

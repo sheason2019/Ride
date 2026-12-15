@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use ride_client::SyncedModule;
+use ride_kernel::SyncedModule;
 use ride_kernel::wasm::{HostExtension, HostState};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;

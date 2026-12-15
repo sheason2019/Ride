@@ -84,7 +84,7 @@ fn build_hot_tui_tar(
 }
 
 async fn install_and_wait_label(
-    client: &ride_client::Client,
+    client: &ride_kernel::KernelRuntime,
     host: &mut ride_tui::TuiAppHost,
     archive: Vec<u8>,
     expected_label: &str,

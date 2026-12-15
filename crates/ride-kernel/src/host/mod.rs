@@ -1,41 +1,14 @@
-//! The host side of the kernel: the native capabilities a daemon is made of.
-//!
-//! * `engine` — which wasm files this process runs, and where they came from;
-//! * `process` — spawning a host process and pumping its pipes;
-//! * `daemon` — the daemon config, the exclusive lock that makes a second
-//!   daemon refuse to start, and the running-daemon handle;
-//! * `server` — booting the engine onto an orchestrator and serving HTTP +
-//!   WebSocket;
-//! * `http` — the Axum gateway's own handlers (auth, the bus door).
-//!
-//! Those files are this module's layout, not its interface: what a caller may
-//! name is what the re-exports below say, so a later merge or split of them is
-//! a change no caller can observe.
-//!
-//! What stays here is the vocabulary the rest of the crate addresses this
-//! module by: the machine code, the home layout ([`RidePaths`]), the loopback
-//! and URL rules, and the `ride-std` bundle the daemon serves.
+//! The host side of the kernel: native OS paths, process spawning, exclusive
+//! lock, and the Axum HTTP/WebSocket gateway.
 
 use std::path::{Path, PathBuf};
 
-// The files below are this module's own layout, not its interface: what a
-// caller may name is what the `pub use` lines say. Keeping them private means
-// a later split or merge of these files is a change no caller can observe.
-mod daemon;
-mod handle;
-mod http;
-mod lock;
+pub(crate) mod http;
+pub(crate) mod lock;
 mod process;
-mod server;
 mod stdio;
 
-pub use daemon::{DaemonConfig, DaemonError};
-pub use handle::Daemon;
 pub use process::spawn_process;
-pub(crate) use server::serve_daemon_with_auth;
-pub use server::{
-    HostedWasmServer, boot_peer_orchestrator, boot_wasm_orchestrator, serve_wasm_daemon,
-};
 pub use stdio::StderrRedirect;
 
 static DECLARED_MACHINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();

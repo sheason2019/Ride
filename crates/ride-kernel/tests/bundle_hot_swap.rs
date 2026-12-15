@@ -11,13 +11,12 @@ use std::time::Duration;
 use oci_tar::{assets_layer, oci_tar_bytes, wasm_layer};
 
 use futures::future::BoxFuture;
-use ride_kernel::auth::ClientCredential;
 use ride_kernel::bundle::channel::BundleChangeNotice;
-use ride_kernel::host::{RidePaths, boot_peer_orchestrator, serve_wasm_daemon};
 use ride_kernel::module_channel::{MODULE_STREAM_CHANNEL, ModuleAddress};
 use ride_kernel::wasm::{
     Bus, BusModule, KernelError, ListenerInvocation, ModuleManifest, ModulePhase,
 };
+use ride_kernel::{KernelConfig, KernelRuntime, RidePaths};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -116,24 +115,26 @@ impl BusModule for StreamProducer {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
     let home = TempDir::new().unwrap();
-    let cfg = json!({ "home": home.path(), "config": {} }).to_string();
-    let server = serve_wasm_daemon(Some(&cfg), "127.0.0.1:0".parse().unwrap())
-        .await
-        .expect("daemon boots");
-    let url = format!("http://127.0.0.1:{}", server.port);
+    let server = KernelRuntime::start(
+        KernelConfig::center(home.path())
+            .with_bind("127.0.0.1:0".parse().unwrap())
+            .with_initial_config(json!({})),
+    )
+    .await
+    .expect("daemon boots");
+    let url = format!("http://127.0.0.1:{}", server.port().unwrap());
     let paths = RidePaths::new(home.path());
-    let cred = ClientCredential::key(&paths).unwrap();
-    let peer_orch = boot_peer_orchestrator(&paths, cred, true, Some(url), vec![])
+    let peer = KernelRuntime::start(KernelConfig::peer(url).with_paths(paths))
         .await
-        .expect("peer orchestrator");
-    let channel = peer_orch.bundle_channel().expect("bundle channel");
+        .expect("peer runtime");
+    let channel = peer.bundle_channel().expect("bundle channel");
     let mut linked = channel.linked_watch();
     while !*linked.borrow() {
         linked.changed().await.unwrap();
     }
     let mut changes = channel.changes();
 
-    let loader = server.orchestrator.bus().loader().expect("loader");
+    let loader = server.orchestrator().bus().loader().expect("loader");
     assert_eq!(loader.generation(), 1);
 
     // 1. Failed install (broken archive) does NOT bump generation and does NOT broadcast Changed.
@@ -234,12 +235,15 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn swap_and_unmount_close_active_remote_module_streams() {
     let home = TempDir::new().unwrap();
-    let cfg = json!({ "home": home.path(), "config": {} }).to_string();
-    let server = serve_wasm_daemon(Some(&cfg), "127.0.0.1:0".parse().unwrap())
-        .await
-        .expect("daemon boots");
+    let server = KernelRuntime::start(
+        KernelConfig::center(home.path())
+            .with_bind("127.0.0.1:0".parse().unwrap())
+            .with_initial_config(json!({})),
+    )
+    .await
+    .expect("daemon boots");
     server
-        .orchestrator
+        .orchestrator()
         .mount_and_start(std::sync::Arc::new(StreamProducer {
             bundle: "hot-stream".to_string(),
             module: "producer".to_string(),
@@ -247,18 +251,17 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
         .await
         .expect("mount producer");
 
-    let url = format!("http://127.0.0.1:{}", server.port);
+    let url = format!("http://127.0.0.1:{}", server.port().unwrap());
     let paths = RidePaths::new(home.path());
-    let cred = ClientCredential::key(&paths).unwrap();
-    let peer_orch = boot_peer_orchestrator(&paths, cred, true, Some(url), vec![])
+    let peer = KernelRuntime::start(KernelConfig::peer(url).with_paths(paths))
         .await
-        .expect("peer orchestrator");
-    let bundles = peer_orch.bundle_channel().unwrap();
+        .expect("peer runtime");
+    let bundles = peer.bundle_channel().unwrap();
     let mut linked = bundles.linked_watch();
     while !*linked.borrow() {
         linked.changed().await.unwrap();
     }
-    let dispatch = peer_orch.module_dispatch_channel().unwrap();
+    let dispatch = peer.module_dispatch_channel().unwrap();
     let caller = ModuleAddress::host();
     let target = ModuleAddress::new("hot-stream", "producer");
 
@@ -268,7 +271,7 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
         .await
         .expect("subscribe succeeds");
     server
-        .orchestrator
+        .orchestrator()
         .swap_module(
             "producer",
             std::sync::Arc::new(StreamProducer {
@@ -289,7 +292,7 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
         .await
         .expect("resubscribe succeeds");
     server
-        .orchestrator
+        .orchestrator()
         .unmount_module("producer")
         .await
         .expect("unmount succeeds");

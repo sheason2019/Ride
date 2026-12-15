@@ -6,10 +6,9 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ride_kernel::KernelError;
-use ride_kernel::host::RidePaths;
-
-use crate::sync::SyncedModule;
+use crate::KernelError;
+use crate::host::RidePaths;
+use crate::runtime::SyncedModule;
 
 /// Maximum serialized JSON payload size (5 MiB) for one `(bundle, module)` KV store.
 pub const MAX_MODULE_STORAGE_BYTES: usize = 5 * 1024 * 1024;
@@ -218,10 +217,8 @@ mod tests {
 
     #[test]
     fn storage_isolates_modules_and_avoids_name_collisions() {
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("ride-storage-iso-{}-{seq}", std::process::id()));
-        let paths = RidePaths::new(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RidePaths::new(dir.path());
 
         storage_set(&paths, "a.b", "m.1", "k", "dot").unwrap();
         storage_set(&paths, "a_b", "m_1", "k", "underscore").unwrap();
@@ -247,15 +244,12 @@ mod tests {
             storage_get(&paths, "a_b", "m_1", "k").unwrap().as_deref(),
             Some("underscore")
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn storage_enforces_5mib_quota_and_rejects_unsafe_segments() {
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("ride-storage-quota-{}-{seq}", std::process::id()));
-        let paths = RidePaths::new(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RidePaths::new(dir.path());
 
         let oversized = "x".repeat(MAX_MODULE_STORAGE_BYTES + 1);
         let err = storage_set(&paths, "demo", "mod-a", "big", &oversized).unwrap_err();
@@ -264,6 +258,5 @@ mod tests {
         assert!(storage_set(&paths, "../evil", "mod-a", "k", "v").is_err());
         assert!(storage_set(&paths, "demo", "a/b", "k", "v").is_err());
         assert!(storage_set(&paths, "demo", "mod-a", "", "v").is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

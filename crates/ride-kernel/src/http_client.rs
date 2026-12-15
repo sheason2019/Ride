@@ -322,7 +322,8 @@ pub async fn probe(url: &str, token: Option<&str>) -> Result<(), KernelError> {
         Some(token) => ClientCredential::Token(token.into()),
         None => {
             if crate::host::is_loopback(url)
-                && let Ok(resolved) = crate::host::Daemon::embedded_in(&paths).await
+                && let Ok(resolved) =
+                    crate::runtime::KernelRuntime::ensure_embedded_in(&paths).await
             {
                 target = resolved;
             }
@@ -400,7 +401,7 @@ pub fn for_home(
 ) -> Result<KernelHttpClient, KernelError> {
     let url = match url {
         Some(typed) => crate::host::daemon_url(&typed)?,
-        None => crate::host::Daemon::running_url(paths)
+        None => crate::runtime::KernelRuntime::running_daemon_url(paths)
             .unwrap_or_else(|| crate::host::local_url(crate::host::DEFAULT_PORT)),
     };
     let credential =

@@ -106,6 +106,10 @@ pub(super) enum HostMountPlan {
     /// The ride home alone. The Android app sandbox may refuse to open `/`
     /// as a preopen, so the mount shrinks to the one tree the guest must
     /// reach, and paths are re-rooted at `/` (see [`guest_ride_home`]).
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "only constructed in unix preopen fallback")
+    )]
     RideHome,
 }
 

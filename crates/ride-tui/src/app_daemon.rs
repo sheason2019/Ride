@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 use futures::future::BoxFuture;
 use futures::stream::StreamExt;
 use ratatui::layout::Rect;
-use ride_client::Client;
 use ride_kernel::bundle::{BundleReport, BundleView};
+use ride_kernel::http_client::{login, probe};
+use ride_kernel::{KernelConfig, KernelRuntime};
 use ride_tui_sdk::types::{Size, TuiEvent};
 
 use crate::runtime::{HostServices, SandboxLimits, TuiRouteRegistry, create_tui_extension};
@@ -31,7 +32,7 @@ pub(crate) enum DaemonJobResult {
     Connected {
         url: String,
         is_local: bool,
-        result: Result<Option<(Client, Arc<TuiRouteRegistry>)>, String>,
+        result: Result<Option<(KernelRuntime, Arc<TuiRouteRegistry>)>, String>,
         need_secret: bool,
     },
 }
@@ -42,7 +43,11 @@ impl TuiAppHost {
     pub(crate) fn enqueue_refresh_bundles(&self) {
         let client = self.client.clone();
         self.jobs.push(Box::pin(async move {
-            DaemonJobResult::BundlesListed(client.bundles().await.map_err(|e| e.to_string()))
+            let res = match client.bundle_channel() {
+                Ok(ch) => ch.list().await,
+                Err(e) => Err(e),
+            };
+            DaemonJobResult::BundlesListed(res.map_err(|e| e.to_string()))
         }));
     }
 
@@ -81,7 +86,7 @@ impl TuiAppHost {
                 }
                 let paths = self.paths.clone();
                 let target = if is_local {
-                    ride_kernel::Daemon::running_url(&paths).unwrap_or(url)
+                    KernelRuntime::running_daemon_url(&paths).unwrap_or(url)
                 } else {
                     url
                 };
@@ -108,7 +113,7 @@ impl TuiAppHost {
                     .set_saved_daemons(ride_kernel::auth::list_daemons(self.paths.root()));
                 if !self.active_is_local && self.client.url() == url {
                     let paths = self.paths.clone();
-                    let local_url = ride_kernel::Daemon::running_url(&paths)
+                    let local_url = KernelRuntime::running_daemon_url(&paths)
                         .unwrap_or_else(|| ride_kernel::local_url(ride_kernel::DEFAULT_PORT));
                     self.jobs.push(Box::pin(connect_daemon_job(
                         paths, local_url, None, true, false,
@@ -291,13 +296,13 @@ impl TuiAppHost {
         }
     }
 
-    fn replace_client(&mut self, new_client: Client, new_registry: Arc<TuiRouteRegistry>) {
+    fn replace_client(&mut self, new_client: KernelRuntime, new_registry: Arc<TuiRouteRegistry>) {
         self.client = new_client.clone();
         self.conn_rx = new_client.connection_state();
         self.sync_rx = new_client.sync_state();
         self.modules_rx = new_client.modules();
         self.routes_rx = new_registry.watch();
-        self.bundles_rx = new_client.bundles_stream();
+        self.bundles_rx = new_client.bundle_channel().expect("peer").watch();
         self.modules_updated_rx = new_client.modules_updated();
         self.services = Arc::new(HostServices::new(
             new_client,
@@ -311,7 +316,7 @@ impl TuiAppHost {
     }
 }
 
-pub(crate) async fn install_bundle_job(client: Client, spec: String) -> DaemonJobResult {
+pub(crate) async fn install_bundle_job(client: KernelRuntime, spec: String) -> DaemonJobResult {
     let local_path = std::path::Path::new(&spec);
     if local_path.exists() {
         let res = match ride_kernel::bundle::prepare_local_install(
@@ -332,7 +337,11 @@ pub(crate) async fn install_bundle_job(client: Client, spec: String) -> DaemonJo
         return DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()));
     }
     if ride_kernel::bundle::is_oci_spec(&spec) {
-        return match client.bundles_inspect_remote(&spec).await {
+        let inspected = match client.bundle_channel() {
+            Ok(ch) => ch.inspect_remote(&spec).await,
+            Err(err) => Err(err),
+        };
+        return match inspected {
             Ok(preview) if !preview.module_permissions.is_empty() => {
                 DaemonJobResult::RemoteInspected { spec, preview }
             }
@@ -347,11 +356,11 @@ pub(crate) async fn install_bundle_job(client: Client, spec: String) -> DaemonJo
 }
 
 async fn probe_daemon_job(paths: ride_kernel::RidePaths, url: String) -> DaemonJobResult {
-    let status = match Client::probe(&url, None).await {
+    let status = match probe(&url, None).await {
         Ok(()) => DaemonProbeStatus::Online,
         Err(err) if err.is_unauthorized() => {
             if let Some(tok) = ride_kernel::auth::stored_token(paths.root(), &url)
-                && Client::probe(&url, Some(&tok)).await.is_ok()
+                && probe(&url, Some(&tok)).await.is_ok()
             {
                 DaemonProbeStatus::Online
             } else {
@@ -372,17 +381,32 @@ async fn connect_daemon_job(
 ) -> DaemonJobResult {
     let secret = secret.or_else(|| std::env::var("RIDE_SECRET").ok().filter(|s| !s.is_empty()));
     if let Some(sec) = secret {
-        return match Client::login(&url, &sec).await {
+        return match login(&url, &sec).await {
             Ok(token) => {
                 let _ = ride_kernel::auth::remember_token(paths.root(), &url, &token);
                 let (registry, ext) = create_tui_extension();
-                let client = Client::with_token_and_extensions(url.clone(), token, vec![ext]);
-                let _ = client.sync_bundles().await;
-                DaemonJobResult::Connected {
-                    url,
-                    is_local,
-                    result: Ok(Some((client, registry))),
-                    need_secret: false,
+                match KernelRuntime::start(
+                    KernelConfig::peer(url.clone())
+                        .with_token(token)
+                        .with_extensions(vec![ext]),
+                )
+                .await
+                {
+                    Ok(client) => {
+                        let _ = client.sync_bundles().await;
+                        DaemonJobResult::Connected {
+                            url,
+                            is_local,
+                            result: Ok(Some((client, registry))),
+                            need_secret: false,
+                        }
+                    }
+                    Err(err) => DaemonJobResult::Connected {
+                        url,
+                        is_local,
+                        result: Err(err.to_string()),
+                        need_secret: false,
+                    },
                 }
             }
             Err(err) => DaemonJobResult::Connected {
@@ -394,19 +418,34 @@ async fn connect_daemon_job(
         };
     }
 
-    match Client::probe(&url, None).await {
+    match probe(&url, None).await {
         Err(err) if err.is_unauthorized() => {
             if let Some(tok) = ride_kernel::auth::stored_token(paths.root(), &url)
-                && Client::probe(&url, Some(&tok)).await.is_ok()
+                && probe(&url, Some(&tok)).await.is_ok()
             {
                 let (registry, ext) = create_tui_extension();
-                let client = Client::with_token_and_extensions(url.clone(), tok, vec![ext]);
-                let _ = client.sync_bundles().await;
-                return DaemonJobResult::Connected {
-                    url,
-                    is_local,
-                    result: Ok(Some((client, registry))),
-                    need_secret: false,
+                return match KernelRuntime::start(
+                    KernelConfig::peer(url.clone())
+                        .with_token(tok)
+                        .with_extensions(vec![ext]),
+                )
+                .await
+                {
+                    Ok(client) => {
+                        let _ = client.sync_bundles().await;
+                        DaemonJobResult::Connected {
+                            url,
+                            is_local,
+                            result: Ok(Some((client, registry))),
+                            need_secret: false,
+                        }
+                    }
+                    Err(err) => DaemonJobResult::Connected {
+                        url,
+                        is_local,
+                        result: Err(err.to_string()),
+                        need_secret: false,
+                    },
                 };
             }
             DaemonJobResult::Connected {
@@ -421,13 +460,28 @@ async fn connect_daemon_job(
                 let _ = ride_kernel::auth::remember_daemon(paths.root(), &url, None);
             }
             let (registry, ext) = create_tui_extension();
-            let client = Client::with_files_and_extensions(paths, url.clone(), vec![ext]);
-            let _ = client.sync_bundles().await;
-            DaemonJobResult::Connected {
-                url,
-                is_local,
-                result: Ok(Some((client, registry))),
-                need_secret: false,
+            match KernelRuntime::start(
+                KernelConfig::peer(url.clone())
+                    .with_paths(paths)
+                    .with_extensions(vec![ext]),
+            )
+            .await
+            {
+                Ok(client) => {
+                    let _ = client.sync_bundles().await;
+                    DaemonJobResult::Connected {
+                        url,
+                        is_local,
+                        result: Ok(Some((client, registry))),
+                        need_secret: false,
+                    }
+                }
+                Err(err) => DaemonJobResult::Connected {
+                    url,
+                    is_local,
+                    result: Err(err.to_string()),
+                    need_secret: false,
+                },
             }
         }
         Err(err) => DaemonJobResult::Connected {
@@ -449,15 +503,15 @@ pub async fn run_connect(
     let mut session = TerminalSession::enter()?;
 
     let (registry, ext) = create_tui_extension();
-    let client = match (url, token) {
-        (Some(u), Some(t)) => Client::with_token_and_extensions(u, t, vec![ext]),
-        (None, Some(t)) => Client::with_token_and_extensions(
-            ride_kernel::local_url(ride_kernel::DEFAULT_PORT),
-            t,
-            vec![ext],
-        ),
-        (u, None) => Client::connect_with_extensions(u, vec![ext]),
-    };
+    let cfg = match (url, token) {
+        (Some(u), Some(t)) => KernelConfig::peer(u).with_token(t),
+        (None, Some(t)) => {
+            KernelConfig::peer(ride_kernel::local_url(ride_kernel::DEFAULT_PORT)).with_token(t)
+        }
+        (u, None) => KernelConfig::peer_local(ride_kernel::RidePaths::default(), u),
+    }
+    .with_extensions(vec![ext]);
+    let client = KernelRuntime::start(cfg).await?;
     let mut host = TuiAppHost::new(
         client,
         registry,

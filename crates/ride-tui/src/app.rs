@@ -12,10 +12,10 @@ use std::time::Instant;
 
 use futures::stream::{FuturesUnordered, StreamExt};
 use ratatui::layout::Rect;
-use ride_client::{
-    BundleModulesUpdated, BundleSyncState, Client, ConnectionState, SyncReason, SyncedModule,
-};
 use ride_kernel::bundle::{BundleCatalogConfig, BundleView, load_catalog};
+use ride_kernel::{
+    BundleModulesUpdated, BundleSyncState, ConnectionState, KernelRuntime, SyncReason, SyncedModule,
+};
 use ride_tui_sdk::types::{HostAction, LogLevel, Size, TuiEvent};
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -29,7 +29,7 @@ use daemon::DaemonJob;
 pub use daemon::run_connect;
 
 pub struct TuiAppHost {
-    pub client: Client,
+    pub client: KernelRuntime,
     pub services: Arc<HostServices>,
     pub registry: Arc<TuiRouteRegistry>,
     pub router: Router,
@@ -59,7 +59,7 @@ pub struct TuiAppHost {
 
 impl TuiAppHost {
     pub fn new(
-        client: Client,
+        client: KernelRuntime,
         registry: Arc<TuiRouteRegistry>,
         clipboard: Arc<dyn ClipboardProvider>,
         limits: SandboxLimits,
@@ -76,7 +76,7 @@ impl TuiAppHost {
         let sync_rx = client.sync_state();
         let modules_rx = client.modules();
         let routes_rx = registry.watch();
-        let bundles_rx = client.bundles_stream();
+        let bundles_rx = client.bundle_channel().expect("peer").watch();
         let modules_updated_rx = client.modules_updated();
 
         let active_is_local = ride_kernel::is_loopback(client.url());

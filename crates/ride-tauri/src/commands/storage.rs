@@ -1,4 +1,4 @@
-use ride_client::storage::{
+use ride_kernel::storage::{
     ensure_module_storage_capability, storage_get, storage_keys, storage_remove, storage_set,
 };
 use tauri::State;
@@ -68,9 +68,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use ride_client::SyncedModule;
-    use ride_client::storage::MAX_MODULE_STORAGE_BYTES;
-    use ride_kernel::RidePaths;
+    use ride_kernel::storage::MAX_MODULE_STORAGE_BYTES;
+    use ride_kernel::{RidePaths, SyncedModule};
 
     #[test]
     fn tauri_adapter_maps_shared_storage_errors_to_failure_codes() {

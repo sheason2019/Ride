@@ -171,18 +171,14 @@ impl Cli {
         let home = args
             .home
             .unwrap_or_else(|| ride_kernel::RidePaths::default().root().to_path_buf());
-        let config = ride_kernel::DaemonConfig::load(home.clone())?;
-        let daemon = ride_kernel::Daemon::new(ride_kernel::DaemonConfig {
-            home: home.clone(),
-            bind: args.bind,
-            port: args.port,
-            ..config
-        })
-        .await?;
+        let config = ride_kernel::KernelConfig::center_from_home(home.clone())?
+            .with_bind(std::net::SocketAddr::new(args.bind, args.port))
+            .with_exclusive_lock(true);
+        let daemon = ride_kernel::KernelRuntime::start(config).await?;
         println!(
             "listening on http://{}:{}, workspace {}",
             args.bind,
-            daemon.port,
+            daemon.port().unwrap_or(args.port),
             home.display()
         );
         wait_for_shutdown().await?;

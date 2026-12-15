@@ -4,22 +4,21 @@
 use std::time::Duration;
 
 use ride_kernel::auth::TokenIssuer;
-use ride_kernel::{Daemon, DaemonConfig, RidePaths};
+use ride_kernel::{KernelConfig, KernelRuntime, RidePaths};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 #[tokio::test]
 async fn socket_auth_rejects_unauthenticated_upgrades_at_host_gateway() {
     let home = tempfile::tempdir().unwrap();
-    let daemon = Daemon::new(DaemonConfig {
-        home: home.path().to_path_buf(),
-        port: 0,
-        ..DaemonConfig::default()
-    })
-    .await
-    .expect("daemon boots");
+    let daemon = KernelRuntime::start(KernelConfig::center(home.path()).with_port(0))
+        .await
+        .expect("daemon boots");
 
-    let url = format!("ws://127.0.0.1:{}/api/models/events", daemon.port);
+    let url = format!(
+        "ws://127.0.0.1:{}/api/models/events",
+        daemon.port().unwrap()
+    );
     let refused = tokio_tungstenite::connect_async(url.clone())
         .await
         .expect_err("an unauthenticated upgrade is refused");

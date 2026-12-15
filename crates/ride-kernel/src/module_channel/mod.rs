@@ -580,3 +580,111 @@ pub(crate) fn parse_stream_emit(
     let payload = val.get("payload").cloned().unwrap_or(val);
     Some((bundle, module, channel, sub_id, payload))
 }
+
+pub fn capability_matches(
+    declared: &[String],
+    caller: &ModuleAddress,
+    target: &ModuleAddress,
+    kind: &str,
+) -> bool {
+    let same_module = caller == target;
+    let same_bundle = caller.bundle == target.bundle;
+    let prefixes: &[&str] = match kind {
+        "ext_http" => &["ext_http", "ext.http"],
+        "module_rpc" => &["module_rpc", "rpc"],
+        "module_stream" => &["module_stream"],
+        _ => &[kind],
+    };
+    for cap in declared {
+        if cap == "*" {
+            return true;
+        }
+        for prefix in prefixes {
+            if cap == &format!("{prefix}:*") {
+                return true;
+            }
+            if same_module && cap == &format!("{prefix}:self") {
+                return true;
+            }
+            if cap == &format!("{prefix}:{}/*", target.bundle) {
+                return true;
+            }
+            if cap == &format!("{prefix}:{}/{}", target.bundle, target.module) {
+                return true;
+            }
+            if same_bundle && cap == &format!("{prefix}:{}", target.module) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Verifies that `caller` is allowed to invoke `kind` on `target`.
+/// Host-trusted callers (`host` / `shell`) bypass module capability sandboxing.
+pub fn authorize_module_call(
+    caller: &ModuleAddress,
+    target: &ModuleAddress,
+    kind: &str,
+    modules: &[crate::runtime::SyncedModule],
+) -> Result<(), KernelError> {
+    if caller.bundle == "host" || caller.bundle == "shell" {
+        return Ok(());
+    }
+    let mut any_active = false;
+    let mut matched = false;
+    for m in modules
+        .iter()
+        .filter(|e| e.bundle == caller.bundle && e.module == caller.module)
+    {
+        any_active = true;
+        if capability_matches(&m.capabilities, caller, target, kind) {
+            matched = true;
+            break;
+        }
+    }
+    if !any_active {
+        return Err(KernelError::Http {
+            status: 403,
+            message: format!(
+                "module `{}::{}` is not active",
+                caller.bundle, caller.module
+            ),
+        });
+    }
+    if matched {
+        return Ok(());
+    }
+    Err(KernelError::Http {
+        status: 403,
+        message: format!(
+            "capability denied ({kind}) for module `{}::{}` -> `{}::{}`",
+            caller.bundle, caller.module, target.bundle, target.module
+        ),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capability_matches_self_bundle_wildcard_and_rpc_prefixes() {
+        let m1_caps = vec!["ext_http:self".to_string(), "rpc:self".to_string()];
+        let m2_caps = vec!["ext_http:b2/*".to_string(), "rpc:b2/api".to_string()];
+        let m1 = ModuleAddress::new("b1", "m1");
+        let m2 = ModuleAddress::new("b1", "m2");
+        let b2_api = ModuleAddress::new("b2", "api");
+        let b2_other = ModuleAddress::new("b2", "other");
+
+        assert!(capability_matches(&m1_caps, &m1, &m1, "ext_http"));
+        assert!(capability_matches(&m1_caps, &m1, &m1, "module_rpc"));
+        assert!(!capability_matches(&m1_caps, &m1, &m2, "ext_http"));
+        assert!(!capability_matches(&m1_caps, &m1, &b2_api, "module_rpc"));
+
+        assert!(capability_matches(&m2_caps, &m2, &b2_api, "ext_http"));
+        assert!(capability_matches(&m2_caps, &m2, &b2_other, "ext_http"));
+        assert!(capability_matches(&m2_caps, &m2, &b2_api, "module_rpc"));
+        assert!(!capability_matches(&m2_caps, &m2, &b2_other, "module_rpc"));
+    }
+}

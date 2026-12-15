@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use ride_client::SyncedModule;
+use ride_kernel::SyncedModule;
 use ride_kernel::wasm::{HostExtension, HostState};
 use ride_tui_sdk::types::{CommandSpec, FramePatch, HostAction, LogLevel, RouteSpec, TuiEvent};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -653,15 +653,15 @@ impl bindings::ride::ratatui::host::Host for HostState {
     ) -> Result<(u16, Vec<u8>), String> {
         let (registry, _) = scope_of(self)?;
         let services = services_of(&registry)?;
-        let caller = ride_client::ModuleAddress::new(
+        let caller = ride_kernel::ModuleAddress::new(
             &self.bundle_context().bundle_name,
             &self.module_manifest().name,
         );
-        let target = ride_client::ModuleAddress::new(target_bundle, target_module);
+        let target = ride_kernel::ModuleAddress::new(target_bundle, target_module);
         services.ext_http(
             &caller,
             &target,
-            ride_client::ScopedHttpRequest {
+            ride_kernel::ScopedHttpRequest {
                 method,
                 path,
                 query,
@@ -681,11 +681,11 @@ impl bindings::ride::ratatui::host::Host for HostState {
     ) -> Result<u64, String> {
         let (registry, _) = scope_of(self)?;
         let services = services_of(&registry)?;
-        let caller = ride_client::ModuleAddress::new(
+        let caller = ride_kernel::ModuleAddress::new(
             &self.bundle_context().bundle_name,
             &self.module_manifest().name,
         );
-        let target = ride_client::ModuleAddress::new(target_bundle, target_module);
+        let target = ride_kernel::ModuleAddress::new(target_bundle, target_module);
         let sub_id =
             services.stream_open(view_id, &caller, &target, &channel, filter_json.as_deref())?;
         registry.record_stream(view_id, sub_id);

@@ -5,12 +5,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ride_client::storage::{storage_get, storage_remove, storage_set};
-use ride_client::{
-    Client, MODULE_RPC_CHANNEL, ModuleAddress, ScopedHttpRequest, SyncedModule,
+use ride_kernel::storage::{storage_get, storage_remove, storage_set};
+use ride_kernel::wasm::{BundleContext, ModuleManifest};
+use ride_kernel::{
+    KernelRuntime, MODULE_RPC_CHANNEL, ModuleAddress, ScopedHttpRequest, SyncedModule,
     authorize_module_call,
 };
-use ride_kernel::wasm::{BundleContext, ModuleManifest};
 use ride_tui_sdk::types::LogLevel;
 use tokio::sync::{mpsc, oneshot};
 
@@ -66,7 +66,7 @@ pub struct StreamWake {
 }
 
 pub struct HostServices {
-    pub client: Client,
+    pub client: KernelRuntime,
     pub clipboard: Arc<dyn ClipboardProvider>,
     pub topics: Mutex<TopicBus>,
     pub stream_tx: mpsc::UnboundedSender<StreamWake>,
@@ -76,7 +76,7 @@ pub struct HostServices {
 
 impl HostServices {
     pub fn new(
-        client: Client,
+        client: KernelRuntime,
         clipboard: Arc<dyn ClipboardProvider>,
         stream_tx: mpsc::UnboundedSender<StreamWake>,
     ) -> Self {

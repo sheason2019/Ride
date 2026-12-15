@@ -230,11 +230,11 @@ ride bundle install ./dist/ride-std.oci --home "$home" \
 验证：`ride doctor --url <url> --home <home>` 的 `mounted` 列出模块、`bundles` 列出
 已安装 bundle，`checks` 全绿即安装成功。所有发布与本地开发均通过 OCI CAS + `state.json` 安装加载。
 
-### 4.1 组件测试（`crates/ride-kernel/tests`、`crates/ride-client/tests` 与 `crates/ride-tui/tests`）
+### 4.1 组件测试（`crates/ride-kernel/tests` 与 `crates/ride-tui/tests`）
 
 所有 `ride-std-*` 组件 crate 都导入 `ride:kernel/*`，脱离内核直接用
 `wasmtime run` 跑测试会因为宿主接口未提供而链接失败。它们的宿主集成行为由
-`crates/ride-kernel/tests`、`crates/ride-client/tests` 与 `crates/ride-tui/tests` 下的轻量夹具测试验证，由内核与 client 作为宿主。
+`crates/ride-kernel/tests` 与 `crates/ride-tui/tests` 下的轻量夹具测试验证，由同构内核作为宿主。
 
 `instructions`、`persona`、`sources`、子 agent 的四个工具、以及 `bash` 与文件工具（同构的 `ride-std-dispatch`
 模块，连 `machines` 列表）全部属于 `ride-std` bundle 自己，都在第 ① 步的 12 个 wasm 里：
@@ -247,7 +247,7 @@ ride bundle install ./dist/ride-std.oci --home "$home" \
 | 症状 | 原因 | 修法 |
 |---|---|---|
 | `no module handles \`ride:std-client/session@0.1.0\``（启动 TUI 或跑测试时） | 目标 home 里没有安装 `ride-std`；或未执行 `--stage-only` | 按 §4 安装 `dist/ride-std.oci` 到 home（测试则先跑 `node scripts/package-ride-std.mjs --stage-only`） |
-| 跑 `crates/ride-client/tests` / `crates/ride-tui/tests` 时 `missing staged ...` / `No such file or directory` | `target/wasm32-wasip2/release` 里缺声明的 wasm 或 `bundle.json` | 按 §1 把全部 12 个 wasm 编进 `target/wasm32-wasip2/release` 并运行 `node scripts/package-ride-std.mjs --stage-only` |
+| 跑 `crates/ride-kernel/tests` / `crates/ride-tui/tests` 时 `missing staged ...` / `No such file or directory` | `target/wasm32-wasip2/release` 里缺声明的 wasm 或 `bundle.json` | 按 §1 把全部 12 个 wasm 编进 `target/wasm32-wasip2/release` 并运行 `node scripts/package-ride-std.mjs --stage-only` |
 | `declares \`ride:…\` in accepts but does not export it` / `no module handles \`ride:std/…\`` | 磁盘 `bundle.json` 与 wasm 来自不同构建 | 按 §4 重装同一批 |
 | `Toolchain installation '/usr/lib/jvm/java-21-openjdk' does not provide the required capabilities: [JAVA_COMPILER]` | `JAVA_HOME`/`javac` 指向 **JRE** | `export JAVA_HOME=<JDK 17+>`，确认 `$JAVA_HOME/bin/javac -version` |
 | `link.exe not found`（Windows） | 缺 MSVC C++ 生成工具 | 装 Visual Studio Build Tools |

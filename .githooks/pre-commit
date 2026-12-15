@@ -10,7 +10,7 @@
 # The six gates, and what each one is for:
 #
 #   1. `cargo clippy --tests -- -D warnings` on the native crates (`ride-kernel`,
-#      `ride-client`, `ride-tui-widgets`, `ride-tui-sdk`, `ride-tui`, `ride-cli`, `ride-tauri`).
+#      `ride-tui-widgets`, `ride-tui-sdk`, `ride-tui`, `ride-cli`, `ride-tauri`).
 #   2. The same on every wasm crate of `ride-std` (engine + TUI views) plus
 #      `ride-tui-widgets` and `ride-tui-sdk` (compiled for `wasm32-wasip2`).
 #   3. Copy-paste, via `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`
@@ -57,7 +57,6 @@ if command -v jscpd >/dev/null 2>&1; then
             --baseline .jscpd-baseline.json --fail-on-new-clones 0 \
             --reporters console --no-tips \
             crates/ride-kernel/src \
-            crates/ride-client/src \
             crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
             crates/ride-std/ride-std-instructions/src crates/ride-std/ride-std-dispatch/src \
             crates/ride-std/ride-std-workspace/src \

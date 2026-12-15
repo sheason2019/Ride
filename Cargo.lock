@@ -4688,21 +4688,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ride-client"
-version = "0.1.1"
-dependencies = [
- "base64 0.23.1",
- "flate2",
- "futures",
- "ride-kernel",
- "serde",
- "serde_json",
- "tar",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "ride-kernel"
 version = "0.1.1"
 dependencies = [
@@ -4917,7 +4902,6 @@ version = "0.1.1"
 dependencies = [
  "chrono",
  "futures",
- "ride-client",
  "ride-kernel",
  "serde",
  "serde_json",
@@ -4941,7 +4925,6 @@ dependencies = [
  "futures",
  "png",
  "ratatui",
- "ride-client",
  "ride-kernel",
  "ride-tui-sdk",
  "ride-tui-widgets",

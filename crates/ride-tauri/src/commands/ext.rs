@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
-use ride_client::{
-    MODULE_RPC_CHANNEL, ModuleAddress, ScopedHttpRequest, SyncedModule, authorize_module_call,
+use ride_kernel::{
+    KernelRuntime, MODULE_RPC_CHANNEL, ModuleAddress, ScopedHttpRequest, SyncedModule,
+    authorize_module_call,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -68,7 +69,7 @@ pub fn authorize_ui_call(
 }
 
 pub async fn dispatch_module_ext_http(
-    client: &ride_client::Client,
+    client: &KernelRuntime,
     modules: &[SyncedModule],
     caller: &ModuleAddress,
     target: &ModuleAddress,
@@ -90,7 +91,7 @@ pub async fn dispatch_module_ext_http(
 }
 
 pub async fn dispatch_module_rpc(
-    client: &ride_client::Client,
+    client: &KernelRuntime,
     modules: &[SyncedModule],
     caller: &ModuleAddress,
     target: &ModuleAddress,

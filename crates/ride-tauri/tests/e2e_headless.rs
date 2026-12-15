@@ -1,10 +1,9 @@
 use std::sync::Arc;
 
-use ride_client::{
-    BundleSyncState, Client, MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL, ModuleAddress,
-    ScopedHttpRequest, SyncedModule,
+use ride_kernel::{
+    BundleSyncState, KernelConfig, KernelRuntime, MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL,
+    ModuleAddress, RidePaths, ScopedHttpRequest, SyncedModule,
 };
-use ride_kernel::RidePaths;
 use ride_tauri_lib::commands::HostState;
 use ride_tauri_lib::commands::ext::{dispatch_module_ext_http, dispatch_module_rpc};
 use ride_tauri_lib::ext_host::{TauriHostExtension, TauriRouteRegistry};
@@ -51,7 +50,10 @@ async fn host_state_connects_client_serves_staged_mod_ui_and_flushes() {
     std::fs::create_dir_all(&ui_cache).unwrap();
     std::fs::write(ui_cache.join("entry.js"), b"export function mount() {}").unwrap();
 
-    let client = Client::with_files(paths.clone(), "http://127.0.0.1:1");
+    let client =
+        KernelRuntime::start(KernelConfig::peer("http://127.0.0.1:1").with_paths(paths.clone()))
+            .await
+            .unwrap();
     let state = HostState::default();
     state.replace_client(client, Arc::new(TauriRouteRegistry::new()));
     let snap = state.boot_status_snapshot();
@@ -217,21 +219,22 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
     ride_kernel::bundle::seed_bundle_from_dir(&daemon_paths, &seed_src)
         .expect("seed custom bundle");
 
-    let cfg = serde_json::json!({ "home": daemon_home.display().to_string() }).to_string();
-    let hosted = ride_kernel::host::serve_wasm_daemon(
-        Some(&cfg),
-        std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+    let hosted = KernelRuntime::start(
+        KernelConfig::center(&daemon_home)
+            .with_bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0))),
     )
     .await
     .expect("daemon starts");
     std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
     let registry = Arc::new(TauriRouteRegistry::new());
     let ext = Arc::new(TauriHostExtension::new(Arc::clone(&registry)));
-    let client = Client::with_files_and_extensions(
-        client_paths,
-        format!("http://127.0.0.1:{}", hosted.port),
-        vec![ext],
-    );
+    let client = KernelRuntime::start(
+        KernelConfig::peer(format!("http://127.0.0.1:{}", hosted.port().unwrap()))
+            .with_paths(client_paths)
+            .with_extensions(vec![ext]),
+    )
+    .await
+    .expect("peer starts");
     let mut conn_rx = client.connection_state();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while !conn_rx.borrow().is_ready() {

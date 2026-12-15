@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ride_client::{BundleSyncState, ConnectionState};
+use ride_kernel::{BundleSyncState, ConnectionState};
 
 use super::daemon::{DaemonScreen, DetailZone};
 use super::daemon_detail_bundles::append_zone2_bundles;

@@ -8,7 +8,7 @@ mod oci_tar;
 use std::sync::Arc;
 
 use oci_tar::{assets_layer, oci_tar_bytes, read_tar_gz_entries, wasm_layer};
-use ride_kernel::bundle::{ModuleLoader, seed_bundle_from_dir};
+use ride_kernel::bundle::ModuleLoader;
 use ride_kernel::wasm::BundleManifest;
 use ride_kernel::{NodeRole, Orchestrator, RidePaths, WasmRuntime};
 

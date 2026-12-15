@@ -1,4 +1,4 @@
-use ride_kernel::{DaemonError, KernelError};
+use ride_kernel::{KernelBootError, KernelError};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,22 +77,22 @@ impl From<KernelError> for Failure {
     }
 }
 
-impl From<DaemonError> for Failure {
-    fn from(err: DaemonError) -> Self {
+impl From<KernelBootError> for Failure {
+    fn from(err: KernelBootError) -> Self {
         match err {
-            DaemonError::ConfigParse { path, message } => Self {
+            KernelBootError::ConfigParse { path, message } => Self {
                 code: "config_parse".into(),
                 message,
                 status: None,
                 detail: Some(path.display().to_string()),
             },
-            DaemonError::Bind { addr, message } => Self {
+            KernelBootError::Bind { addr, message } => Self {
                 code: "daemon_bind".into(),
                 message,
                 status: None,
                 detail: Some(addr.to_string()),
             },
-            DaemonError::AlreadyRunning(pid) => Self {
+            KernelBootError::AlreadyRunning(pid) => Self {
                 code: "daemon_running".into(),
                 message: format!(
                     "ride daemon is already running{}; stop it first",
@@ -101,13 +101,19 @@ impl From<DaemonError> for Failure {
                 status: None,
                 detail: pid.map(|pid| pid.to_string()),
             },
-            DaemonError::Wasm(message) => Self {
+            KernelBootError::Wasm(message) => Self {
                 code: "daemon_wasm".into(),
                 message,
                 status: None,
                 detail: None,
             },
-            DaemonError::Io(source) => Self {
+            KernelBootError::Auth(message) => Self {
+                code: "unauthorized".into(),
+                message,
+                status: Some(401),
+                detail: None,
+            },
+            KernelBootError::Io(source) => Self {
                 code: "daemon_io".into(),
                 message: source.to_string(),
                 status: None,
@@ -146,7 +152,7 @@ mod tests {
 
     #[test]
     fn daemon_errors_preserve_detail_fields() {
-        let mapped: Failure = DaemonError::AlreadyRunning(Some(4242)).into();
+        let mapped: Failure = KernelBootError::AlreadyRunning(Some(4242)).into();
         assert_eq!(mapped.code, "daemon_running");
         assert_eq!(mapped.detail.as_deref(), Some("4242"));
     }

@@ -9,9 +9,8 @@ use std::collections::{BTreeMap, HashMap};
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ride_client::{BundleSyncState, ConnectionState};
-use ride_kernel::DaemonEntry;
 use ride_kernel::bundle::{BundleReport, BundleView, permission_name};
+use ride_kernel::{BundleSyncState, ConnectionState, DaemonEntry};
 use ride_tui_widgets::editor::Editor;
 
 use super::daemon_detail_view::render_detail_page;
