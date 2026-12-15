@@ -4,7 +4,8 @@
 mod api;
 mod tools;
 
-use crate::ride::kernel::ride_network_host::Context;
+use crate::ride::kernel::bus::{Context, ModuleContext};
+use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_agent::events::{AgentEvent, Status};
 use crate::ride::std_provider::types::{ContentBlock, Prompt};
 use crate::ride::std_workspace::ext::{
@@ -14,6 +15,7 @@ use crate::ride::std_workspace::ext::{
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::sync::{LazyLock, Mutex};
+use wit_bindgen::rt::async_support::spawn_local;
 
 const FINISHED_CAP: usize = 64;
 
@@ -36,28 +38,48 @@ wit_bindgen::generate!({
 
 pub struct SubagentsComponent;
 
-impl exports::ride::kernel::ride_network_guest::Guest for SubagentsComponent {
-    async fn handle(channel: String, ctx: &Context) -> Result<(), String> {
-        match channel.as_str() {
-            "ride-std::ext::tool-catalog" => tool_catalog(ctx).await,
-            "ride-std::ext::tool-execute" => tool_execute(ctx).await,
-            "ride-std::ext::compaction-facts" => compaction_facts(ctx).await,
-            "ride-std::agent::event" => {
-                let frame = ctx.get_value("request").unwrap_or_default();
-                on_agent_event(&frame).await;
-                Ok(())
-            }
-            other => Err(format!("ride-std-subagents does not listen on `{other}`")),
+impl exports::ride::kernel::module_guest::Guest for SubagentsComponent {
+    async fn start(ctx: ModuleContext) -> Result<(), String> {
+        if ctx.node_info().role != NodeRole::Center {
+            return Ok(());
         }
-    }
-}
-
-impl exports::ride::kernel::ride_module_guest::Guest for SubagentsComponent {
-    async fn init() -> Result<(), String> {
-        Ok(())
-    }
-
-    async fn teardown() -> Result<(), String> {
+        let channels = [
+            "ride-std::ext::tool-catalog",
+            "ride-std::ext::tool-execute",
+            "ride-std::ext::compaction-facts",
+            "ride-std::agent::event",
+        ];
+        let mut subs = Vec::with_capacity(channels.len());
+        for ch in channels {
+            subs.push((ch, ctx.subscribe(ch.to_string()).await?));
+        }
+        for (ch, mut sub) in subs {
+            spawn_local(async move {
+                while let Some(c) = sub.next().await {
+                    spawn_local(async move {
+                        let out = match ch {
+                            "ride-std::ext::tool-catalog" => tool_catalog(&c).await,
+                            "ride-std::ext::tool-execute" => tool_execute(&c).await,
+                            "ride-std::ext::compaction-facts" => compaction_facts(&c).await,
+                            "ride-std::agent::event" => {
+                                let frame = c.get_value("request").unwrap_or_default();
+                                on_agent_event(&frame).await;
+                                Ok(())
+                            }
+                            other => {
+                                Err(format!("ride-std-subagents does not listen on `{other}`"))
+                            }
+                        };
+                        match out {
+                            Ok(()) => c.finish(),
+                            Err(err) => c.fail(&err),
+                        }
+                    });
+                }
+            });
+        }
+        ctx.ready();
+        ctx.wait_teardown().await;
         Ok(())
     }
 }

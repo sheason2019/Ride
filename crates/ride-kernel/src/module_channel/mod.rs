@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use crate::wasm::{
     Bus, BusModule, CHAIN_BYTES, CHAIN_CALLER_BUNDLE, CHAIN_CALLER_MODULE, CHAIN_PEER,
     CHAIN_REQUEST, KernelError, LINK_GONE_CHANNEL, ListenerInvocation, ModuleManifest, ModulePhase,
-    ModuleTarget, wasm_executor,
+    wasm_executor,
 };
 
 pub const MODULE_DISPATCH_CHANNEL: &str = "kernel::modules";
@@ -472,7 +472,6 @@ impl KernelModuleDispatch {
 impl BusModule for KernelModuleDispatch {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new("kernel-modules")
-            .with_target(ModuleTarget::Kernel)
             .with_phase(ModulePhase::Core)
             .with_listen(MODULE_DISPATCH_CHANNEL)
             .with_listen(MODULE_STREAM_CHANNEL)
@@ -480,7 +479,7 @@ impl BusModule for KernelModuleDispatch {
             .with_listen(LINK_GONE_CHANNEL)
     }
 
-    fn invoke_listener(
+    fn deliver(
         &self,
         bus: &Bus,
         invocation: ListenerInvocation,
@@ -499,10 +498,12 @@ impl BusModule for KernelModuleDispatch {
                             .unwrap_or_else(|e| e.into_inner())
                             .retain(|sub| sub.peer != peer);
                     }
-                    let step = bus
-                        .chain_cursor(invocation.chain_id)
-                        .map_err(|err| err.reason())?;
-                    bus.run_network(invocation.chain_id, step).await?;
+                    bus.run_network_frame(
+                        invocation.chain_id,
+                        invocation.frame_id,
+                        invocation.step_index + 1,
+                    )
+                    .await?;
                 }
                 MODULE_STREAM_CHANNEL => {
                     self.handle_stream_emit(&bus, invocation.chain_id);

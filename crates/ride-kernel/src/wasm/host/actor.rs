@@ -1,36 +1,21 @@
-//! The per-module wasm actor: one persistent `Store::run_concurrent` event
-//! loop per [`WasmModule`], the commands it answers, and the drain/retire
-//! plumbing the module table's lifecycle drives. Split out of `wasm.rs`'s
-//! host module; the runtime and resource wiring stay there.
+//! Per-module persistent `Store::run_concurrent` actor loop driving
+//! `module-guest::start(ctx)`, live stream delivery, readiness probe, and
+//! graceful drain/teardown.
 
-use super::{ActiveOnionHop, HostState, WasmRuntime};
+use super::{ActorChannels, HostModuleContext, HostState, PendingDelivery, WasmRuntime};
 use crate::wasm::{
     BundleContext, BundlePermissions, Bus, BusModule, InstanceTask, KernelError,
-    ListenerInvocation, ModuleManifest, NETWORK_LISTENER_IFACE, NetworkContext,
+    ListenerInvocation, ModuleManifest, wit_interface_matches,
 };
 use futures::future::BoxFuture;
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc::{self, UnboundedSender};
-use wasmtime::component::{
-    Accessor, Component, ComponentExportIndex, Instance, Resource, ResourceAny, Val,
-};
+use wasmtime::component::{Accessor, Component, ComponentExportIndex, Instance, ResourceAny, Val};
 
 enum WasmCommand {
-    /// Close the doors on business calls; the loop keeps running so the
-    /// retiring instance can still answer `teardown`.
-    Drain,
-    /// End the actor loop: the store drops when `run_concurrent` returns.
     Shutdown,
-    InvokeListener {
-        invocation: ListenerInvocation,
-        /// Whether this is an event for a stream this instance owns, rather
-        /// than a request seeking an answer. A drained instance answers the
-        /// first — that is what its drain is still for — and refuses the
-        /// second, which belongs to whatever replaced it.
-        callback: bool,
-        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
-    },
     WithInstance {
         task: InstanceTask,
         reply: tokio::sync::oneshot::Sender<Result<Box<dyn std::any::Any + Send>, KernelError>>,
@@ -39,7 +24,6 @@ enum WasmCommand {
 
 pub(super) struct ActorHandle {
     tx: UnboundedSender<WasmCommand>,
-    bus: Bus,
 }
 
 struct AbortOnDrop(tokio::task::AbortHandle);
@@ -50,61 +34,29 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// A compiled WASIp3 component implementing `ride:kernel/module@0.1.0`,
-/// backed by a single persistent `Store::run_concurrent` event loop.
+/// A compiled WASIp3 isomorphic component implementing `ride:kernel/module-guest@0.2.0`.
 pub struct WasmModule {
     pub(super) runtime: WasmRuntime,
     pub(super) component: Component,
     pub(super) manifest: ModuleManifest,
     pub(super) bundle_ctx: BundleContext,
-    pub(super) listener_index: Option<ComponentExportIndex>,
-    pub(super) init_index: Option<ComponentExportIndex>,
-    pub(super) teardown_index: Option<ComponentExportIndex>,
-    /// Set once the table stopped routing here: no new call is accepted.
+    pub(super) start_index: ComponentExportIndex,
+    pub(super) exported_ifaces: Vec<String>,
+    pub(super) active_subs: Arc<RwLock<HashMap<String, UnboundedSender<PendingDelivery>>>>,
     pub(super) draining: Arc<AtomicBool>,
-    /// Calls currently running inside this instance's store.
-    pub(super) active: Arc<AtomicUsize>,
-    /// Woken whenever `active` reaches zero while draining.
+    pub(super) active_deliveries: Arc<AtomicUsize>,
     pub(super) retired: Arc<tokio::sync::Notify>,
-    /// Set once the actor loop ends and the store is dropped.
+    pub(super) teardown_flag: Arc<AtomicBool>,
+    pub(super) teardown_notify: Arc<tokio::sync::Notify>,
     pub(super) finished: Arc<AtomicBool>,
+    pub(super) finished_notify: Arc<tokio::sync::Notify>,
+    pub(super) start_result: Arc<std::sync::Mutex<Option<Result<(), String>>>>,
     pub(super) actor: std::sync::Mutex<Option<ActorHandle>>,
-}
-
-/// One running call: counts itself on the way in and wakes a drain that
-/// is waiting for the instance to fall quiet.
-struct ActiveCall {
-    active: Arc<AtomicUsize>,
-    retired: Arc<tokio::sync::Notify>,
-    draining: Arc<AtomicBool>,
-}
-
-impl ActiveCall {
-    fn enter(module: &WasmModule) -> Self {
-        module.active.fetch_add(1, Ordering::AcqRel);
-        Self {
-            active: module.active.clone(),
-            retired: module.retired.clone(),
-            draining: module.draining.clone(),
-        }
-    }
-}
-
-impl Drop for ActiveCall {
-    fn drop(&mut self) {
-        if self.active.fetch_sub(1, Ordering::AcqRel) == 1 && self.draining.load(Ordering::Acquire)
-        {
-            self.retired.notify_waiters();
-        }
-    }
 }
 
 pub fn wasm_executor() -> &'static tokio::runtime::Runtime {
     static EXEC: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLock::new(|| {
         tokio::runtime::Builder::new_multi_thread()
-            // A fixed pair of workers lets a local daemon's module and the
-            // client's starve each other; a slice of the machine keeps both
-            // moving.
             .worker_threads(std::thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 8)))
             .enable_all()
             .build()
@@ -113,141 +65,129 @@ pub fn wasm_executor() -> &'static tokio::runtime::Runtime {
     &EXEC
 }
 
+type SpawnActorOutcome = (
+    UnboundedSender<WasmCommand>,
+    Option<tokio::sync::oneshot::Receiver<Result<(), String>>>,
+);
+
 impl WasmModule {
-    /// Whether the actor loop has ended and the store is dropped. The
-    /// lifecycle's retirement is observed through this, not awaited.
+    /// Whether the actor loop has ended and the store is dropped.
     pub fn is_finished(&self) -> bool {
         self.finished.load(Ordering::Acquire)
     }
 
-    /// The channel for business calls: refused once the module is draining.
-    fn sender(&self, bus: &Bus) -> Result<UnboundedSender<WasmCommand>, &'static str> {
-        if self.draining.load(Ordering::Acquire) {
-            return Err("wasm module is draining");
-        }
-        self.command_sender(bus)
-    }
-
-    /// The channel for network listeners. A callback stays open across a
-    /// drain: a listener invocation after the table moved is how an in-flight
-    /// stream still reaches the instance that owns it, and finishing that is
-    /// the whole business a drain exists to let happen. A request does not:
-    /// the business doors a drain closes are closed for its listeners too, or
-    /// the retired instance keeps taking new work and the drain never settles.
-    fn listener_sender(
-        &self,
-        bus: &Bus,
-        callback: bool,
-    ) -> Result<UnboundedSender<WasmCommand>, &'static str> {
-        if !callback && self.draining.load(Ordering::Acquire) {
-            return Err("wasm module is draining");
-        }
-        self.command_sender(bus)
-    }
-
-    /// The channel itself, for lifecycle commands (`teardown`, `Shutdown`)
-    /// that must reach a draining instance. Starts the actor if it has none.
-    fn command_sender(&self, bus: &Bus) -> Result<UnboundedSender<WasmCommand>, &'static str> {
+    fn spawn_actor(&self, bus: &Bus) -> Result<SpawnActorOutcome, &'static str> {
         let mut guard = self.actor.lock().expect("wasm actor lock");
         if let Some(handle) = guard.as_ref()
             && !handle.tx.is_closed()
         {
-            return Ok(handle.tx.clone());
+            return Ok((handle.tx.clone(), None));
         }
         let (tx, mut rx) = mpsc::unbounded_channel::<WasmCommand>();
+        let (startup_tx, startup_rx) = tokio::sync::oneshot::channel();
+        let channels = Arc::new(ActorChannels {
+            staged_subs: std::sync::Mutex::new(HashMap::new()),
+            active_subs: Arc::clone(&self.active_subs),
+            ready_done: Arc::new(AtomicBool::new(false)),
+            startup_tx: std::sync::Mutex::new(Some(startup_tx)),
+            teardown_flag: Arc::clone(&self.teardown_flag),
+            teardown_notify: Arc::clone(&self.teardown_notify),
+            active_deliveries: Arc::clone(&self.active_deliveries),
+            retired: Arc::clone(&self.retired),
+            draining: Arc::clone(&self.draining),
+        });
         let runtime = self.runtime.clone();
         let component = self.component.clone();
         let init_bus = bus.clone();
         let module_manifest = self.manifest.clone();
         let module_name = module_manifest.name.clone();
         let bundle_ctx = self.bundle_ctx.clone();
-        let listener_index = self.listener_index;
-        let finished = self.finished.clone();
+        let start_index = self.start_index;
+        let finished = Arc::clone(&self.finished);
+        let finished_notify = Arc::clone(&self.finished_notify);
+        let start_result = Arc::clone(&self.start_result);
+        let active_subs = Arc::clone(&self.active_subs);
         let (abort_tx, abort_rx) = tokio::sync::oneshot::channel();
+        let loop_tx = tx.clone();
         let abort = wasm_executor()
             .spawn(async move {
-                // The store dies with this task: the actor holds its own
-                // abort handle, so an early abort drops the store, and a
-                // drained loop releases it when `run_concurrent` returns.
                 let _abort = abort_rx.await.ok().map(AbortOnDrop);
+                let tick_engine = runtime.engine().clone();
+                let _ticker = AbortOnDrop(
+                    wasm_executor()
+                        .spawn(async move {
+                            let mut interval =
+                                tokio::time::interval(std::time::Duration::from_millis(25));
+                            interval
+                                .set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                            loop {
+                                interval.tick().await;
+                                tick_engine.increment_epoch();
+                            }
+                        })
+                        .abort_handle(),
+                );
                 let (mut store, instance) = match runtime
-                    .instantiate(
-                        &component,
-                        init_bus,
-                        &bundle_ctx,
-                        module_manifest,
-                        listener_index,
-                    )
+                    .instantiate(&component, init_bus, &bundle_ctx, module_manifest)
                     .await
                 {
                     Ok(value) => value,
                     Err(err) => {
-                        while let Some(cmd) = rx.recv().await {
-                            match cmd {
-                                WasmCommand::Drain => {}
-                                WasmCommand::Shutdown => break,
-                                WasmCommand::WithInstance { reply, .. } => {
-                                    let _ = reply
-                                        .send(Err(KernelError::trapped(&module_name, err.clone())));
-                                }
-                                WasmCommand::InvokeListener { reply, .. } => {
-                                    let _ = reply.send(Err(err.clone()));
-                                }
-                            }
-                        }
-                        finished.store(true, Ordering::Release);
+                        fail_startup(&channels, err.clone());
+                        drain_errored_commands(&mut rx, &module_name, &err).await;
+                        finish_actor(&active_subs, &finished, &finished_notify);
                         return;
                     }
                 };
                 let instance = Arc::new(instance);
-                // Whether this instance is on its way out. `Drain` sets it,
-                // and from then on the only listener traffic it takes is the
-                // callbacks its own streams still send.
-                let mut drained = false;
+                let ctx_res = match store.data_mut().table.push(HostModuleContext {
+                    channels: Arc::clone(&channels),
+                }) {
+                    Ok(res) => ResourceAny::try_from_resource(res, &mut store)
+                        .map_err(|err| err.to_string()),
+                    Err(err) => Err(err.to_string()),
+                };
+                let ctx_val = match ctx_res {
+                    Ok(val) => val,
+                    Err(err) => {
+                        fail_startup(&channels, err.to_string());
+                        finish_actor(&active_subs, &finished, &finished_notify);
+                        return;
+                    }
+                };
                 let _ = store
                     .run_concurrent(async move |accessor| {
+                        let start_inst = Arc::clone(&instance);
+                        let start_name = module_name.clone();
+                        let start_channels = Arc::clone(&channels);
+                        let start_res_slot = Arc::clone(&start_result);
+                        let shutdown_tx = loop_tx.clone();
+                        let _ = accessor.spawn(async move |acc| {
+                            let res =
+                                invoke_start(acc, &start_inst, start_index, &start_name, ctx_val)
+                                    .await;
+                            *start_res_slot.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some(res.clone());
+                            // If `start()` exited before calling `ready()`, resolve the probe
+                            // with its clean return (dormant) or error.
+                            if let Some(tx) = start_channels
+                                .startup_tx
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .take()
+                            {
+                                let _ = tx.send(res);
+                            }
+                            let _ = shutdown_tx.send(WasmCommand::Shutdown);
+                            Ok(())
+                        });
                         while let Some(cmd) = rx.recv().await {
                             match cmd {
-                                // Drain closes the business doors (the module's
-                                // `draining` flag refuses new calls); the loop
-                                // stays up so the instance can still answer its
-                                // listeners and `teardown`.
-                                WasmCommand::Drain => drained = true,
                                 WasmCommand::Shutdown => break,
                                 WasmCommand::WithInstance { task, reply } => {
-                                    let instance = instance.clone();
+                                    let inst = Arc::clone(&instance);
                                     let _ = accessor.spawn(async move |acc| {
-                                        let out = task(acc, &instance).await;
-                                        let _ = reply.send(out);
-                                        Ok(())
-                                    });
-                                }
-                                WasmCommand::InvokeListener {
-                                    invocation,
-                                    callback,
-                                    reply,
-                                } => {
-                                    // A callback is served even when drained:
-                                    // it is how an in-flight stream reaches
-                                    // the instance that owns it, and finishing
-                                    // that is what the drain waits for. A
-                                    // request is not, for the same reason
-                                    // `listener_sender` refuses it.
-                                    if !callback && drained {
-                                        let _ =
-                                            reply.send(Err("wasm module is draining".to_string()));
-                                        continue;
-                                    }
-                                    let instance = instance.clone();
-                                    let module_name = module_name.clone();
-                                    let _ = accessor.spawn(async move |acc| {
-                                        let out = invoke_exported_listener(
-                                            acc,
-                                            &instance,
-                                            &module_name,
-                                            invocation,
-                                        )
-                                        .await;
+                                        let out = task(acc, &inst).await;
                                         let _ = reply.send(out);
                                         Ok(())
                                     });
@@ -257,130 +197,80 @@ impl WasmModule {
                     })
                     .await;
                 drop(_abort);
-                finished.store(true, Ordering::Release);
+                finish_actor(&active_subs, &finished, &finished_notify);
             })
             .abort_handle();
         let _ = abort_tx.send(abort);
-        *guard = Some(ActorHandle {
-            tx: tx.clone(),
-            bus: bus.clone(),
-        });
-        Ok(tx)
-    }
-
-    /// Call one exported lifecycle hook (`init` / `teardown`): parameterless
-    /// hooks, so the call carries nothing but the instance it runs in.
-    async fn invoke_hook(&self, bus: &Bus, index: ComponentExportIndex) -> Result<(), String> {
-        let module_name = self.manifest.name.clone();
-        let task: InstanceTask = Box::new(move |acc, instance| {
-            Box::pin(async move {
-                let out = invoke_lifecycle_hook(acc, instance, index, &module_name).await;
-                out.map(|()| Box::new(()) as Box<dyn std::any::Any + Send>)
-            })
-        });
-        let sender = self.command_sender(bus)?;
-        let (reply, rx) = tokio::sync::oneshot::channel();
-        sender
-            .send(WasmCommand::WithInstance { task, reply })
-            .map_err(|_| "wasm module actor stopped")?;
-        let out = rx
-            .await
-            .map_err(|_| "wasm hook call cancelled".to_string())?
-            .map_err(|err| err.reason())?;
-        out.downcast::<()>()
-            .map(|_| ())
-            .map_err(|_| "lifecycle hook result type mismatch".to_string())
+        *guard = Some(ActorHandle { tx: tx.clone() });
+        Ok((tx, Some(startup_rx)))
     }
 }
 
-/// Call one module's `handle(channel, ctx)`. The `ctx` borrow is rebuilt
-/// inside this store from the chain id, so the same chain's bytes are seen
-/// by every listener regardless of which store they run in.
-async fn invoke_exported_listener(
-    accessor: &Accessor<HostState>,
-    instance: &Instance,
-    module_name: &str,
-    invocation: ListenerInvocation,
-) -> Result<(), String> {
-    let index = accessor.with(|mut store| {
-        *store
-            .get()
-            .listener_index
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-    });
-    let index = index.ok_or_else(|| {
-        format!("module `{module_name}` does not export `{NETWORK_LISTENER_IFACE}`")
-    })?;
-    let func = accessor
-        .with(|mut store| instance.get_func(&mut store, index))
-        .ok_or_else(|| format!("module `{module_name}` listener is not callable"))?;
-    // A synthetic borrow carries its chain id as the representation and
-    // needs no table entry, which is what lets the same chain be borrowed
-    // by a listener living in a different store.
-    let ctx: Resource<NetworkContext> = Resource::new_borrow(invocation.chain_id as u32);
-    let ctx = accessor
-        .with(|mut store| ResourceAny::try_from_resource(ctx, &mut store))
-        .map_err(|err| err.to_string())?;
-    let params = vec![Val::String(invocation.channel), Val::Resource(ctx)];
-    let mut results = vec![Val::Result(Ok(None))];
-    let call = accessor
-        .with(|mut store| func.start_call_concurrent(&mut store, &params, &mut results))
-        .map_err(|err| KernelError::trapped(module_name, err.to_string()).reason())?;
-    let group = call.group();
-    let hops = accessor.with(|mut access| access.get().onion_hops.clone());
-    hops.lock().unwrap_or_else(|e| e.into_inner()).insert(
-        group,
-        ActiveOnionHop {
-            chain_id: invocation.chain_id,
-        },
-    );
-    let finished = func.finish_call_concurrent(accessor, call).await;
-    hops.lock()
+fn fail_startup(channels: &ActorChannels, err: String) {
+    if let Some(tx) = channels
+        .startup_tx
+        .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .remove(&group);
-    finished.map_err(|err| KernelError::trapped(module_name, err.to_string()).reason())?;
-    match results.into_iter().next() {
-        Some(Val::Result(Ok(_))) => Ok(()),
-        Some(Val::Result(Err(Some(err)))) => match *err {
-            Val::String(message) => Err(message),
-            other => Err(format!("listener returned a non-string error: {other:?}")),
-        },
-        Some(Val::Result(Err(None))) => Err("listener failed without a message".into()),
-        _ => Err(format!(
-            "module `{module_name}` listener returned no result"
-        )),
+        .take()
+    {
+        let _ = tx.send(Err(err));
     }
 }
 
-/// Run one exported lifecycle hook inside the module's own store: the hooks
-/// are parameterless, so the call is empty and only the hook's own result
-/// decides success.
-async fn invoke_lifecycle_hook(
+async fn drain_errored_commands(
+    rx: &mut mpsc::UnboundedReceiver<WasmCommand>,
+    module_name: &str,
+    err: &str,
+) {
+    while let Some(cmd) = rx.recv().await {
+        match cmd {
+            WasmCommand::Shutdown => break,
+            WasmCommand::WithInstance { reply, .. } => {
+                let _ = reply.send(Err(KernelError::trapped(module_name, err.to_string())));
+            }
+        }
+    }
+}
+
+fn finish_actor(
+    active_subs: &Arc<RwLock<HashMap<String, UnboundedSender<PendingDelivery>>>>,
+    finished: &Arc<AtomicBool>,
+    finished_notify: &Arc<tokio::sync::Notify>,
+) {
+    active_subs
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    finished.store(true, Ordering::Release);
+    finished_notify.notify_waiters();
+}
+
+async fn invoke_start(
     accessor: &Accessor<HostState>,
     instance: &Instance,
     index: ComponentExportIndex,
     module_name: &str,
-) -> Result<(), KernelError> {
+    ctx: ResourceAny,
+) -> Result<(), String> {
     let func = accessor
         .with(|mut store| instance.get_func(&mut store, index))
-        .ok_or_else(|| KernelError::internal("lifecycle hook is not callable"))?;
+        .ok_or_else(|| format!("module `{module_name}` start export is not callable"))?;
+    let params = vec![Val::Resource(ctx)];
     let mut results = vec![Val::Result(Ok(None))];
     let call = accessor
-        .with(|mut store| func.start_call_concurrent(&mut store, &[], &mut results))
-        .map_err(|err| KernelError::trapped(module_name, err.to_string()))?;
+        .with(|mut store| func.start_call_concurrent(&mut store, &params, &mut results))
+        .map_err(|err| KernelError::trapped(module_name, err.to_string()).reason())?;
     func.finish_call_concurrent(accessor, call)
         .await
-        .map_err(|err| KernelError::trapped(module_name, err.to_string()))?;
+        .map_err(|err| KernelError::trapped(module_name, err.to_string()).reason())?;
     match results.into_iter().next() {
         Some(Val::Result(Ok(_))) => Ok(()),
         Some(Val::Result(Err(Some(err)))) => match *err {
-            Val::String(message) => Err(KernelError::internal(message)),
-            other => Err(KernelError::internal(format!(
-                "lifecycle hook returned a non-string error: {other:?}"
-            ))),
+            Val::String(message) => Err(message),
+            other => Err(format!("start returned a non-string error: {other:?}")),
         },
-        _ => Err(KernelError::internal("lifecycle hook returned no result")),
+        Some(Val::Result(Err(None))) => Err("start failed without a message".into()),
+        _ => Err(format!("module `{module_name}` start returned no result")),
     }
 }
 
@@ -401,37 +291,79 @@ impl BusModule for WasmModule {
         Some(self.bundle_ctx.sandbox_dir.clone())
     }
 
-    fn invoke_listener(
+    fn assets_dir(&self) -> Option<std::path::PathBuf> {
+        self.bundle_ctx.assets_dir.clone()
+    }
+
+    fn exports_interface(&self, iface: &str) -> bool {
+        self.exported_ifaces
+            .iter()
+            .any(|exported| wit_interface_matches(exported, iface))
+    }
+
+    fn is_subscribed(&self, channel: &str) -> bool {
+        self.active_subs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(channel)
+            .is_some_and(|tx| !tx.is_closed())
+    }
+
+    fn start(&self, bus: &Bus) -> BoxFuture<'_, Result<(), String>> {
+        let bus = bus.clone();
+        Box::pin(async move {
+            let (_tx, startup_rx) = self.spawn_actor(&bus).map_err(|e| e.to_string())?;
+            let Some(startup_rx) = startup_rx else {
+                return Ok(());
+            };
+            startup_rx.await.map_err(|_| {
+                format!(
+                    "module `{}` actor aborted during startup",
+                    self.manifest.name
+                )
+            })?
+        })
+    }
+
+    fn deliver(
         &self,
         bus: &Bus,
         invocation: ListenerInvocation,
     ) -> BoxFuture<'_, Result<(), String>> {
-        // Whether this invocation may be served by a module that is draining:
-        // one rule, read off the marks the emitter wrote, the same rule the
-        // chain's shape follows.
-        //
-        // `continue` counts here although it is a request: it is only ever
-        // written for a frame that continues a conversation an instance now
-        // draining opened, and refusing it would drop the answer of a turn the
-        // drain exists to let finish. It is not `callback` for anything else —
-        // the chain a `continue` walks is a `next` chain, so the emitter still
-        // reads a `response` back.
-        let route = bus.route_of(invocation.chain_id);
-        let sender = self.listener_sender(bus, route.reaches_draining());
-        let call = ActiveCall::enter(self);
+        let reaches_draining = bus.route_of(invocation.chain_id).reaches_draining();
+        let draining = self.draining.load(Ordering::Acquire);
+        let module_name = self.manifest.name.clone();
+        let sub_tx = self
+            .active_subs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&invocation.channel)
+            .cloned();
         Box::pin(async move {
-            let _call = call;
-            let sender = sender?;
+            if !reaches_draining && draining {
+                return Err("wasm module is draining".to_string());
+            }
+            let Some(tx) = sub_tx else {
+                return Err(format!(
+                    "module `{module_name}` is not subscribed to `{}`",
+                    invocation.channel
+                ));
+            };
             let (reply, rx) = tokio::sync::oneshot::channel();
-            sender
-                .send(WasmCommand::InvokeListener {
-                    invocation,
-                    callback: route.reaches_draining(),
-                    reply,
-                })
-                .map_err(|_| "wasm module actor stopped".to_string())?;
+            let msg = PendingDelivery {
+                chain_id: invocation.chain_id,
+                frame_id: invocation.frame_id,
+                next_index: invocation.step_index + 1,
+                reply,
+            };
+            tx.send(msg).map_err(|_| {
+                format!(
+                    "module `{module_name}` closed subscription `{}`",
+                    invocation.channel
+                )
+            })?;
             rx.await
-                .map_err(|_| "wasm module listener call cancelled".to_string())?
+                .map_err(|_| format!("module `{module_name}` dropped delivery before completing"))?
         })
     }
 
@@ -440,13 +372,14 @@ impl BusModule for WasmModule {
         bus: &Bus,
         task: InstanceTask,
     ) -> BoxFuture<'_, Result<Box<dyn std::any::Any + Send>, KernelError>> {
-        let sender = self
-            .sender(bus)
-            .map_err(|err| KernelError::Stopped(err.to_string()));
-        let call = ActiveCall::enter(self);
+        let bus = bus.clone();
         Box::pin(async move {
-            let _call = call;
-            let sender = sender?;
+            if self.draining.load(Ordering::Acquire) {
+                return Err(KernelError::Stopped("wasm module is draining".to_string()));
+            }
+            let (sender, _) = self
+                .spawn_actor(&bus)
+                .map_err(|e| KernelError::Stopped(e.to_string()))?;
             let (reply, rx) = tokio::sync::oneshot::channel();
             sender
                 .send(WasmCommand::WithInstance { task, reply })
@@ -457,63 +390,44 @@ impl BusModule for WasmModule {
         })
     }
 
-    fn init(&self, bus: &Bus) -> BoxFuture<'_, Option<Result<(), String>>> {
-        let Some(index) = self.init_index else {
-            return Box::pin(async { None });
-        };
-        let bus = bus.clone();
-        Box::pin(async move { Some(self.invoke_hook(&bus, index).await) })
-    }
-
-    fn teardown(&self) -> BoxFuture<'_, Option<Result<(), String>>> {
-        let index = self.teardown_index;
+    fn drain(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            // An instance that never ran has nothing to tear down, and
-            // teardown must not instantiate one just to say goodbye.
-            let bus = self
-                .actor
-                .lock()
-                .expect("wasm actor lock")
-                .as_ref()
-                .map(|h| h.bus.clone());
-            let out = match (index, bus) {
-                // Lifecycle commands go through the raw channel inside
-                // `invoke_hook`: `sender` refuses a draining module.
-                (Some(index), Some(bus)) => Some(self.invoke_hook(&bus, index).await),
-                _ => None,
-            };
-            // Done speaking: end the actor loop so the store drops.
-            if let Some(handle) = self.actor.lock().expect("wasm actor lock").as_ref() {
-                let _ = handle.tx.send(WasmCommand::Shutdown);
+            self.draining.store(true, Ordering::Release);
+            if self.actor.lock().expect("wasm actor lock").is_none() {
+                return;
             }
-            out
+            loop {
+                let wait = self.retired.notified();
+                if self.active_deliveries.load(Ordering::Acquire) == 0 {
+                    break;
+                }
+                wait.await;
+            }
+            self.active_subs
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            self.teardown_flag.store(true, Ordering::Release);
+            self.teardown_notify.notify_waiters();
+            loop {
+                let wait = self.finished_notify.notified();
+                if self.finished.load(Ordering::Acquire) {
+                    break;
+                }
+                wait.await;
+            }
         })
     }
 
-    fn drain(&self) -> BoxFuture<'_, ()> {
+    fn teardown(&self) -> BoxFuture<'_, Option<Result<(), String>>> {
         Box::pin(async move {
-            // Business doors close; the actor loop keeps running so the
-            // instance can still answer `teardown`, and the store keeps
-            // driving the calls already inside it.
-            self.draining.store(true, Ordering::Release);
-            let sender = self
-                .actor
-                .lock()
-                .expect("wasm actor lock")
-                .as_ref()
-                .map(|handle| handle.tx.clone());
-            let Some(sender) = sender else {
-                // Never instantiated: nothing is running, nothing to wait for.
-                return;
-            };
-            let _ = sender.send(WasmCommand::Drain);
-            loop {
-                let quiet = self.retired.notified();
-                if self.active.load(Ordering::Acquire) == 0 {
-                    break;
-                }
-                quiet.await;
+            if let Some(handle) = self.actor.lock().expect("wasm actor lock").as_ref() {
+                let _ = handle.tx.send(WasmCommand::Shutdown);
             }
+            self.start_result
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
         })
     }
 }

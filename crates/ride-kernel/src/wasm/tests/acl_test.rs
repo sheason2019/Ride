@@ -12,7 +12,7 @@ async fn undeclared_emit_is_rejected_at_runtime() {
         .prepare_module(
             ModuleManifest::new("strict-emitter")
                 .with_phase(ModulePhase::Core)
-                .with_emit("ride:kernel/ride-network-host@0.1.0")
+                .with_emit("ride:kernel/bus@0.2.0")
                 .with_listen("undeclared"),
             crate::wasm::BundleContext::new(
                 "strict-bundle",
@@ -23,11 +23,13 @@ async fn undeclared_emit_is_rejected_at_runtime() {
             bytes,
         )
         .unwrap();
-    let bus = Orchestrator::new().with_module(module).bus();
+    let orch = Orchestrator::new();
+    orch.mount_and_start(Arc::new(module)).await.unwrap();
+    let bus = orch.bus();
     let chain = bus.network.open();
-    bus.open_network(chain, "undeclared").unwrap();
+    let frame = bus.open_network(chain, "undeclared").unwrap();
     let err = bus
-        .run_network(chain, 0)
+        .run_network_frame(chain, frame, 0)
         .await
         .expect_err("emitting an undeclared channel must be rejected at runtime");
     assert!(
@@ -44,7 +46,7 @@ async fn guest_cannot_forge_caller_identity_on_emit() {
         .prepare_module(
             ModuleManifest::new("real-module")
                 .with_phase(ModulePhase::Core)
-                .with_emit("ride:kernel/ride-network-host@0.1.0")
+                .with_emit("ride:kernel/bus@0.2.0")
                 .with_emit("probe")
                 .with_listen("spoof"),
             crate::wasm::BundleContext::new(
@@ -57,13 +59,15 @@ async fn guest_cannot_forge_caller_identity_on_emit() {
         )
         .unwrap();
     let probe_listener = listener_module(&runtime, "probe-target", ModulePhase::Core, "probe");
-    let bus = Orchestrator::new()
-        .with_module(spoofer)
-        .with_module(probe_listener)
-        .bus();
+    let orch = Orchestrator::new();
+    orch.mount_and_start(Arc::new(spoofer)).await.unwrap();
+    orch.mount_and_start(Arc::new(probe_listener))
+        .await
+        .unwrap();
+    let bus = orch.bus();
     let chain = bus.network.open();
-    bus.open_network(chain, "spoof").unwrap();
-    bus.run_network(chain, 0).await.unwrap();
+    let frame = bus.open_network(chain, "spoof").unwrap();
+    bus.run_network_frame(chain, frame, 0).await.unwrap();
     assert_eq!(
         bus.network.get(chain, "observed_bundle").as_deref(),
         Some(&b"real-bundle"[..])

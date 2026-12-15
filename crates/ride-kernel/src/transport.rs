@@ -9,32 +9,28 @@
 
 use crate::wasm::{
     Bus, BusModule, CHAIN_CHANNEL, CHAIN_REQUEST, CHAIN_TO, EGRESS_CHANNEL, KernelError,
-    LINK_ERROR_CHANNEL, ListenerInvocation, ModuleManifest, ModulePhase, ModuleTarget,
+    LINK_ERROR_CHANNEL, ListenerInvocation, ModuleManifest, ModulePhase,
 };
 use futures::future::BoxFuture;
 
 /// The listener on `egress`: writes a guest's requests to the wire.
-pub struct SocketTransport {
-    /// The subject this transport serves. An orchestrator only mounts modules
-    /// of its own target, so the manifest has to say which one this is.
-    target: ModuleTarget,
-}
+#[derive(Default)]
+pub struct SocketTransport;
 
 impl SocketTransport {
-    pub fn for_target(target: ModuleTarget) -> Self {
-        Self { target }
+    pub fn new() -> Self {
+        Self
     }
 }
 
 impl BusModule for SocketTransport {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new("socket-transport")
-            .with_target(self.target)
             .with_phase(ModulePhase::Core)
             .with_listen(EGRESS_CHANNEL)
     }
 
-    fn invoke_listener(
+    fn deliver(
         &self,
         bus: &Bus,
         invocation: ListenerInvocation,

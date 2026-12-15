@@ -1,7 +1,7 @@
 //! This module's end of `ride-network`: the frames it writes to a link, and
 //! the single client-side reader slot for `agent-events`.
 
-use crate::ride::kernel::ride_network_host::{self, Context};
+use crate::ride::kernel::bus::{self, Context};
 use std::sync::{LazyLock, Mutex};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -30,7 +30,7 @@ pub(crate) async fn emit(channel: &str, to: Option<&str>, frame: String) -> bool
     if let Some(to) = to {
         ctx.set_value("to", to.as_bytes());
     }
-    ride_network_host::emit(crate::channels::EGRESS.to_string(), &ctx)
+    bus::emit(crate::channels::EGRESS.to_string(), &ctx)
         .await
         .is_ok()
 }

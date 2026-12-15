@@ -2,14 +2,12 @@
 //! navigation history, and Command Palette catalog generation.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use ratatui::buffer::Buffer;
-use ride_client::SyncedTuiModule;
-use ride_kernel::wasm::{ModuleTuiCommand, ModuleTuiPresentation, ModuleTuiRoute};
-use ride_tui_sdk::types::{RouteMode, Size, ThemePalette};
+use ride_client::SyncedModule;
+use ride_tui_sdk::types::{Presentation, RouteMode, Size, ThemePalette};
 
-use crate::runtime::WasmRouteInstance;
+use crate::runtime::{RegisteredCommandEntry, RegisteredRouteEntry, RouteHandle, TuiRouteRegistry};
 
 use super::overlays::{PaletteAction, PaletteEntry};
 
@@ -26,17 +24,17 @@ impl RouteId {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RegisteredRoute {
     pub id: RouteId,
     pub label: String,
-    pub presentation: ModuleTuiPresentation,
+    pub presentation: Presentation,
     pub order: i32,
     pub is_default: bool,
     pub hide_chrome: bool,
-    pub module: SyncedTuiModule,
-    pub wasm_path: PathBuf,
-    pub wasm_sha256: Option<String>,
+    pub entry: RegisteredRouteEntry,
+    pub capabilities: Vec<String>,
+    pub topics: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -44,13 +42,13 @@ pub struct RegisteredCommand {
     pub id: String,
     pub label: String,
     pub route_id: RouteId,
-    pub presentation: ModuleTuiPresentation,
+    pub presentation: Presentation,
     pub shortcut_hint: Option<String>,
 }
 
 pub enum SlotState {
     Running {
-        wasm: WasmRouteInstance,
+        wasm: RouteHandle,
         buffer: Buffer,
         cursor: Option<(u16, u16)>,
         capturing_text_input: bool,
@@ -142,7 +140,7 @@ impl Router {
     pub fn page_routes(&self) -> Vec<&RegisteredRoute> {
         self.routes
             .iter()
-            .filter(|r| r.presentation == ModuleTuiPresentation::Page)
+            .filter(|r| r.presentation == Presentation::Page)
             .collect()
     }
 
@@ -177,23 +175,48 @@ impl Router {
         Some(first.clone())
     }
 
-    /// Synchronizes route catalog from `SyncedTuiModule`s, preserving metadata-only
-    /// updates in-place, deferring swaps for slots actively capturing text input,
-    /// marking existing modals for in-place hot-remount, and evicting removed slots.
-    pub fn sync_modules(&mut self, modules: &[SyncedTuiModule]) {
+    /// Synchronizes route & command catalogs from live `ride:ratatui@0.2.0`
+    /// host registrations matched against active synchronized peer modules.
+    pub fn sync_routes(&mut self, registry: &TuiRouteRegistry, synced: &[SyncedModule]) {
         use ride_tui_sdk::types::LogLevel;
 
         let mut new_routes = Vec::new();
-        let mut new_commands = Vec::new();
-        for m in modules {
-            let Some(wasm_path) = m.wasm_path.clone() else {
+        for entry in registry.snapshot_routes() {
+            let Some(meta) = synced
+                .iter()
+                .find(|m| m.bundle == entry.bundle && m.module == entry.module)
+            else {
                 continue;
             };
-            for r in &m.tui.routes {
-                new_routes.push(build_registered_route(m, r, &wasm_path));
+            let topics = registry.topics_for_instance(entry.instance_id);
+            new_routes.push(build_registered_route(entry, meta, topics));
+        }
+
+        let mut new_commands = Vec::new();
+        for cmd in registry.snapshot_commands() {
+            if synced
+                .iter()
+                .any(|m| m.bundle == cmd.bundle && m.module == cmd.module)
+            {
+                new_commands.push(build_registered_command(cmd));
             }
-            for c in &m.tui.commands {
-                new_commands.push(build_registered_command(m, c));
+        }
+        // Keep routes of synced modules that are currently faulted (e.g. panicked/trapped)
+        // so the top bar and `[R] 重新加载路由` remain intact until restarted or disabled.
+        for slot in self.keep_alive.values().chain(self.modal_stack.iter()) {
+            let crashed_while_synced = (slot.is_faulted() || slot.route.entry.tx.is_closed())
+                && synced
+                    .iter()
+                    .any(|m| m.bundle == slot.route.id.bundle && m.module == slot.route.id.module);
+            if crashed_while_synced && !new_routes.iter().any(|r| r.id == slot.route.id) {
+                let mut preserved = slot.route.clone();
+                if let Some(meta) = synced
+                    .iter()
+                    .find(|m| m.bundle == preserved.id.bundle && m.module == preserved.id.module)
+                {
+                    preserved.capabilities = meta.capabilities.clone();
+                }
+                new_routes.push(preserved);
             }
         }
         new_routes.sort_by(|a, b| {
@@ -282,17 +305,17 @@ impl Router {
         let active_valid = self.active_page.as_ref().is_some_and(|id| {
             self.routes
                 .iter()
-                .any(|r| &r.id == id && r.presentation == ModuleTuiPresentation::Page)
+                .any(|r| &r.id == id && r.presentation == Presentation::Page)
         });
         if !active_valid {
             self.active_page = self
                 .routes
                 .iter()
-                .find(|r| r.presentation == ModuleTuiPresentation::Page && r.is_default)
+                .find(|r| r.presentation == Presentation::Page && r.is_default)
                 .or_else(|| {
                     self.routes
                         .iter()
-                        .find(|r| r.presentation == ModuleTuiPresentation::Page)
+                        .find(|r| r.presentation == Presentation::Page)
                 })
                 .map(|r| r.id.clone());
             if let Some(prev) = prev_active
@@ -405,8 +428,8 @@ impl Router {
         let mut entries = Vec::new();
         for cmd in &self.commands {
             let action = match cmd.presentation {
-                ModuleTuiPresentation::Page => PaletteAction::Navigate(cmd.route_id.clone()),
-                ModuleTuiPresentation::Modal => PaletteAction::OpenModal(cmd.route_id.clone()),
+                Presentation::Page => PaletteAction::Navigate(cmd.route_id.clone()),
+                Presentation::Modal => PaletteAction::OpenModal(cmd.route_id.clone()),
             };
             entries.push(PaletteEntry {
                 label: cmd.label.clone(),
@@ -417,8 +440,8 @@ impl Router {
         }
         for route in &self.routes {
             let action = match route.presentation {
-                ModuleTuiPresentation::Page => PaletteAction::Navigate(route.id.clone()),
-                ModuleTuiPresentation::Modal => PaletteAction::OpenModal(route.id.clone()),
+                Presentation::Page => PaletteAction::Navigate(route.id.clone()),
+                Presentation::Modal => PaletteAction::OpenModal(route.id.clone()),
             };
             entries.push(PaletteEntry {
                 label: format!("路由：{}", route.label),
@@ -485,44 +508,41 @@ fn slot_matches_route(slot: &RouteSlot, next: Option<&RegisteredRoute>) -> bool 
     let Some(next) = next else {
         return false;
     };
-    slot.route.wasm_path == next.wasm_path
-        && slot.route.wasm_sha256 == next.wasm_sha256
-        && slot.route.module.tui.capabilities == next.module.tui.capabilities
-        && slot.route.module.tui.shared_context_topics == next.module.tui.shared_context_topics
+    slot.route.entry.instance_id == next.entry.instance_id && !slot.is_faulted()
 }
 
 fn build_registered_route(
-    m: &SyncedTuiModule,
-    r: &ModuleTuiRoute,
-    wasm_path: &std::path::Path,
+    entry: RegisteredRouteEntry,
+    meta: &SyncedModule,
+    topics: Vec<String>,
 ) -> RegisteredRoute {
     RegisteredRoute {
         id: RouteId {
-            bundle: m.bundle.clone(),
-            module: m.module.clone(),
-            path: r.path.clone(),
+            bundle: entry.bundle.clone(),
+            module: entry.module.clone(),
+            path: entry.spec.path.clone(),
         },
-        label: r.label.clone(),
-        presentation: r.presentation,
-        order: r.order,
-        is_default: r.is_default,
-        hide_chrome: r.hide_chrome,
-        module: m.clone(),
-        wasm_path: wasm_path.to_path_buf(),
-        wasm_sha256: m.tui_sha256.clone(),
+        label: entry.spec.label.clone(),
+        presentation: entry.spec.presentation,
+        order: entry.spec.order,
+        is_default: entry.spec.is_default,
+        hide_chrome: entry.spec.hide_chrome,
+        entry,
+        capabilities: meta.capabilities.clone(),
+        topics,
     }
 }
 
-fn build_registered_command(m: &SyncedTuiModule, c: &ModuleTuiCommand) -> RegisteredCommand {
+fn build_registered_command(c: RegisteredCommandEntry) -> RegisteredCommand {
     RegisteredCommand {
-        id: c.id.clone(),
-        label: c.label.clone(),
+        id: c.spec.id,
+        label: c.spec.label,
         route_id: RouteId {
-            bundle: m.bundle.clone(),
-            module: m.module.clone(),
-            path: c.route_path.clone(),
+            bundle: c.bundle,
+            module: c.module,
+            path: c.spec.route_path,
         },
-        presentation: c.presentation,
-        shortcut_hint: c.shortcut_hint.clone(),
+        presentation: c.spec.presentation,
+        shortcut_hint: None,
     }
 }

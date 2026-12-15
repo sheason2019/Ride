@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use ride_kernel::{
-    BundleContext, BundleManifest, BusModule, DangerousPermission, ModuleTarget, Orchestrator,
+    BundleContext, BundleManifest, BusModule, DangerousPermission, NodeRole, Orchestrator,
     RidePaths, WasmRuntime,
 };
 
@@ -16,17 +16,17 @@ fn write_bundle(dir: &Path, name: &str, permissions: &str, modules: &[(&str, &st
     std::fs::create_dir_all(dir).unwrap();
     let modules: Vec<String> = modules
         .iter()
-        .map(|(module, accepts)| {
+        .map(|(module, listens)| {
             format!(
-                r#"{{"name":"{module}","target":"kernel","wasm":"ride_std_workspace.wasm","phase":"core","permissions":{{"dangerous":[{permissions}]}},"emits":["ride:kernel/sys@0.1.0","ride:kernel/process@0.1.0","ride:kernel/ride-network-host@0.1.0","ride:std/turn-prepare@0.1.0","ride:std/provider-request@0.1.0","ride:std/tool-catalog@0.1.0","ride:std/tool-execute@0.1.0","ride:std/prompt-ingest@0.1.0","ride:std/slash@0.1.0","ride:std/chat@0.1.0","ride:std/agents@0.1.0"],"accepts":{accepts}}}"#
+                r#"{{"name":"{module}","wasm":"ride_std_workspace.wasm","phase":"core","permissions":{{"dangerous":[{permissions}]}},"emits":["ride:kernel/sys@0.2.0","ride:kernel/process@0.2.0","ride:kernel/bus@0.2.0","ride:std/turn-prepare@0.2.0","ride:std/provider-request@0.2.0","ride:std/tool-catalog@0.2.0","ride:std/tool-execute@0.2.0","ride:std/prompt-ingest@0.2.0","ride:std/slash@0.2.0","ride:std/chat@0.2.0","ride:std/agents@0.2.0"],"listens":{listens}}}"#
             )
         })
         .collect();
     let manifest = format!(
         r#"{{
   "name": "{name}",
-  "version": "0.1.0",
-  "protocol": "0.1.0",
+  "version": "0.2.0",
+  "protocol": "0.2.0",
   "modules": [{}]
 }}"#,
         modules.join(",")
@@ -58,14 +58,12 @@ fn load_bundle(
     runtime: &WasmRuntime,
     dir: &Path,
     sandbox_dir: &Path,
-    target: ModuleTarget,
 ) -> Vec<(String, BundleContext, ride_kernel::WasmModule)> {
     let raw = std::fs::read_to_string(dir.join("bundle.json")).expect("bundle.json reads");
     let manifest = BundleManifest::parse(&raw).expect("the bundle parses");
     manifest
         .modules
         .iter()
-        .filter(|module| module.target == target)
         .map(|module| {
             let context = BundleContext::new(
                 manifest.name.clone(),
@@ -104,16 +102,16 @@ async fn bundle_manifest_shares_one_sandbox_and_grants_only_declared_permissions
         "sandbox-a",
         "",
         &[
-            ("alpha", r#"["ride:std/workspace-open@0.1.0"]"#),
+            ("alpha", r#"["ride-std::workspace::open"]"#),
             // One core per iface+func: beta answers a different slice.
-            ("beta", r#"["ride:std/prompt-ingest@0.1.0"]"#),
+            ("beta", r#"["ride-std::ext::prompt-ingest"]"#),
         ],
     );
     write_bundle(
         &dir_b,
         "sandbox-b",
         r#""host_fs", "host_exec", "host_env", "host_net""#,
-        &[("gamma", r#"["ride:std/workspace-open@0.1.0"]"#)],
+        &[("gamma", r#"["ride-std::workspace::open"]"#)],
     );
 
     let runtime = WasmRuntime::new().expect("wasmtime 50 runtime initializes");
@@ -121,7 +119,7 @@ async fn bundle_manifest_shares_one_sandbox_and_grants_only_declared_permissions
     // Bundle a declares nothing dangerous, so neither of its modules may use
     // one — the declaration is the whole grant, not a hint.
     let sandbox_a = paths.bundle_sandbox("sandbox-a");
-    let modules_a = load_bundle(&runtime, &dir_a, &sandbox_a, ModuleTarget::Kernel);
+    let modules_a = load_bundle(&runtime, &dir_a, &sandbox_a);
     assert_eq!(modules_a.len(), 2);
     for (name, context, module) in &modules_a {
         assert_eq!(context.sandbox_dir, sandbox_a);
@@ -159,7 +157,7 @@ async fn bundle_manifest_shares_one_sandbox_and_grants_only_declared_permissions
     // Bundle b declares all four, so its one module may use all four — and a
     // sibling bundle's sandbox is still not its own.
     let sandbox_b = paths.bundle_sandbox("sandbox-b");
-    let modules_b = load_bundle(&runtime, &dir_b, &sandbox_b, ModuleTarget::Kernel);
+    let modules_b = load_bundle(&runtime, &dir_b, &sandbox_b);
     assert_eq!(modules_b.len(), 1);
     let (name, context_b, module) = &modules_b[0];
     assert_eq!(context_b.sandbox_dir, sandbox_b);
@@ -196,12 +194,11 @@ async fn same_bundle_modules_have_isolated_sandboxes_and_collision_free_names() 
     let home = tempfile::tempdir().unwrap();
     let paths = RidePaths::new(home.path());
     let runtime = WasmRuntime::new().expect("wasmtime runtime");
-    let loader =
-        ride_kernel::bundle::LoaderContext::new(runtime, paths.clone(), ModuleTarget::Kernel);
+    let loader = ride_kernel::bundle::LoaderContext::new(runtime, paths.clone(), NodeRole::Center);
 
-    let ctx_alpha = loader.bundle_context("a.b", "alpha", &[]);
-    let ctx_beta = loader.bundle_context("a.b", "beta", &[]);
-    let ctx_underscore = loader.bundle_context("a_b", "alpha", &[]);
+    let ctx_alpha = loader.bundle_context("a.b", "alpha", None, &[]);
+    let ctx_beta = loader.bundle_context("a.b", "beta", None, &[]);
+    let ctx_underscore = loader.bundle_context("a_b", "alpha", None, &[]);
 
     assert_ne!(ctx_alpha.sandbox_dir, ctx_beta.sandbox_dir);
     assert_ne!(ctx_alpha.sandbox_dir, ctx_underscore.sandbox_dir);

@@ -38,25 +38,42 @@ wit_bindgen::generate!({
     ],
 });
 
+use exports::ride::kernel::module_guest::Guest;
+use ride::kernel::bus::ModuleContext;
+use ride::kernel::sys::NodeRole;
+use wit_bindgen::rt::async_support::spawn_local;
+
 pub struct ProviderComponent;
 
-impl exports::ride::kernel::ride_network_guest::Guest for ProviderComponent {
-    async fn handle(
-        channel: String,
-        ctx: &crate::ride::kernel::ride_network_host::Context,
-    ) -> Result<(), String> {
-        streams::handle(&channel, ctx).await
-    }
-}
-
-impl exports::ride::kernel::ride_module_guest::Guest for ProviderComponent {
-    async fn init() -> Result<(), String> {
-        // Nothing to rebuild: streams are in flight only while their handler
-        // runs, and every static is born empty with the instance.
-        Ok(())
-    }
-
-    async fn teardown() -> Result<(), String> {
+impl Guest for ProviderComponent {
+    async fn start(ctx: ModuleContext) -> Result<(), String> {
+        if ctx.node_info().role != NodeRole::Center {
+            return Ok(());
+        }
+        let channels = [
+            streams::STREAM_CHANNEL,
+            streams::CANCEL_CHANNEL,
+            streams::ONION_CHANNEL,
+        ];
+        let mut subs = Vec::with_capacity(channels.len());
+        for ch in channels {
+            subs.push((ch, ctx.subscribe(ch.to_string()).await?));
+        }
+        for (ch, mut sub) in subs {
+            spawn_local(async move {
+                while let Some(c) = sub.next().await {
+                    spawn_local(async move {
+                        if let Err(err) = streams::handle(ch, &c).await {
+                            c.fail(&err);
+                        } else {
+                            c.finish();
+                        }
+                    });
+                }
+            });
+        }
+        ctx.ready();
+        ctx.wait_teardown().await;
         streams::cancel_all();
         Ok(())
     }

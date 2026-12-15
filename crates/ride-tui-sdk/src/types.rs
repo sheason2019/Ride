@@ -234,3 +234,64 @@ pub const fn decode_color(encoded: u32) -> Color {
         _ => Color::Reset,
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutePlacement {
+    #[default]
+    TopBar,
+    Hidden,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Presentation {
+    #[default]
+    Page,
+    Modal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteSpec {
+    pub path: String,
+    pub label: String,
+    pub placement: RoutePlacement,
+    pub presentation: Presentation,
+    pub order: i32,
+    pub is_default: bool,
+    pub hide_chrome: bool,
+}
+
+impl RouteSpec {
+    pub fn page(path: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            label: label.into(),
+            placement: RoutePlacement::TopBar,
+            presentation: Presentation::Page,
+            order: 0,
+            is_default: false,
+            hide_chrome: false,
+        }
+    }
+
+    pub fn modal(path: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            label: label.into(),
+            placement: RoutePlacement::Hidden,
+            presentation: Presentation::Modal,
+            order: 0,
+            is_default: false,
+            hide_chrome: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandSpec {
+    pub id: String,
+    pub label: String,
+    pub route_path: String,
+    pub presentation: Presentation,
+}

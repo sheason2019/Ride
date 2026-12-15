@@ -1,12 +1,16 @@
 //! Generic host event stream over a single `tauri::ipc::Channel<Response>`
-//! forwarding bundle sync, connection status, installed bundles, and UI modules.
+//! forwarding bundle sync, connection status, installed bundles, and live UI modules.
 
-use ride_client::Client;
+use std::sync::Arc;
+
+use ride_client::{Client, SyncedModule};
 use ride_kernel::bundle::BundleView;
 use serde_json::{Value, json};
 use tauri::ipc::{Channel, Response};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc, watch};
+
+use crate::ext_host::TauriRouteRegistry;
 
 pub fn bundle_views_json(list: &Option<Vec<BundleView>>) -> Value {
     list.as_ref()
@@ -27,6 +31,7 @@ pub fn encode_frame(value: &Value) -> Vec<u8> {
 
 pub fn spawn_host_event_stream(
     client: Client,
+    registry: Arc<TauriRouteRegistry>,
     channel: Channel<Response>,
     mut stopped: watch::Receiver<bool>,
 ) -> Vec<tauri::async_runtime::JoinHandle<()>> {
@@ -46,12 +51,11 @@ pub fn spawn_host_event_stream(
             stopped.clone(),
             |state| serde_json::to_value(state).unwrap_or(Value::Null),
         ),
-        spawn_watch_forwarder(
-            client.ui_modules(),
-            "ui_modules",
+        spawn_ui_modules_forwarder(
+            client.modules(),
+            Arc::clone(&registry),
             frame_tx.clone(),
             stopped.clone(),
-            |modules| serde_json::to_value(modules).unwrap_or(Value::Null),
         ),
         spawn_watch_forwarder(
             client.connection_state(),
@@ -62,6 +66,7 @@ pub fn spawn_host_event_stream(
         ),
         spawn_modules_updated_forwarder(
             client.modules_updated(),
+            registry,
             frame_tx.clone(),
             stopped.clone(),
         ),
@@ -128,8 +133,48 @@ where
     })
 }
 
+fn spawn_ui_modules_forwarder(
+    mut mods_rx: watch::Receiver<Vec<SyncedModule>>,
+    registry: Arc<TauriRouteRegistry>,
+    tx: mpsc::UnboundedSender<Value>,
+    mut stopped: watch::Receiver<bool>,
+) -> tauri::async_runtime::JoinHandle<()> {
+    let mut reg_rx = registry.watch();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            if *stopped.borrow() {
+                break;
+            }
+            let synced = mods_rx.borrow_and_update().clone();
+            let _ = reg_rx.borrow_and_update();
+            let dtos = registry.collect_ui_modules(&synced);
+            let payload = serde_json::to_value(&dtos).unwrap_or(Value::Null);
+            if tx
+                .send(json!({ "type": "ui_modules", "data": payload }))
+                .is_err()
+            {
+                break;
+            }
+            tokio::select! {
+                _ = stopped.changed() => break,
+                res = mods_rx.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                }
+                res = reg_rx.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+}
+
 fn spawn_modules_updated_forwarder(
     mut rx: tokio::sync::broadcast::Receiver<ride_client::BundleModulesUpdated>,
+    registry: Arc<TauriRouteRegistry>,
     tx: mpsc::UnboundedSender<Value>,
     mut stopped: watch::Receiver<bool>,
 ) -> tauri::async_runtime::JoinHandle<()> {
@@ -143,7 +188,7 @@ fn spawn_modules_updated_forwarder(
                 msg = rx.recv() => {
                     match msg {
                         Ok(update) => {
-                            let ui_modules = update.ui_modules;
+                            let ui_modules = registry.collect_ui_modules(&update.modules);
                             let frame = json!({
                                 "type": "bundle_modules_updated",
                                 "data": {

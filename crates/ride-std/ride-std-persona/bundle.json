@@ -1,26 +1,33 @@
 {
   "name": "ride-std-persona",
   "version": "0.1.0",
-  "protocol": "0.1.0",
+  "protocol": "0.2.0",
   "modules": [
     {
       "name": "ride-std-persona",
       "version": "0.1.0",
-      "target": "kernel",
-      "wasm": "ride_std_persona.wasm",
       "phase": "extension",
+      "wasm": "ride_std_persona.wasm",
+      "assets": "ui",
       "permissions": {
         "dangerous": []
       },
+      "capabilities": [
+        "context.read",
+        "ext_http:self",
+        "module_rpc:self",
+        "module_rpc:ride-std/ride-std-client",
+        "storage:self",
+        "topic:read:ride-std.active-agent",
+        "ui.toast"
+      ],
       "emits": [
-        "ride:kernel/ride-network-host@0.1.0",
+        "ride:kernel/bus@0.2.0",
+        "ride:tauri/host@0.2.0",
+        "ride:ratatui/host@0.2.0",
         "ride-std::agent::api",
         "ride-std::core::ext-state",
         "ride-std::persist::server"
-      ],
-      "accepts": [
-        "ride:kernel/ride-network-guest@0.1.0",
-        "ride:kernel/ride-module-guest@0.1.0"
       ],
       "listens": [
         "ride-std::ext::instruction",
@@ -29,47 +36,7 @@
         "ride-std::ext::http",
         "kernel::ext_http",
         "kernel::module_rpc"
-      ],
-      "ui": {
-        "trust": "trusted",
-        "mode": "esm",
-        "assets": "ui",
-        "entry": "ui/entry.js",
-        "capabilities": [
-          "context.read",
-          "ext_http:self",
-          "module_rpc:self",
-          "storage:self",
-          "topic:read:ride-std.active-agent",
-          "ui.toast"
-        ],
-        "shared_context_topics": [
-          "ride-std.active-agent"
-        ],
-        "slots": [
-          {
-            "slot_id": "ride-std.chat.action",
-            "title": "Persona",
-            "title_i18n": {
-              "zh": "人设"
-            },
-            "icon": "user",
-            "route": "/persona",
-            "order": 10
-          }
-        ],
-        "routes": [
-          {
-            "path": "/persona",
-            "title": "Persona",
-            "title_i18n": {
-              "zh": "人设"
-            },
-            "placement": "hidden",
-            "icon": "user"
-          }
-        ]
-      }
+      ]
     }
   ]
 }

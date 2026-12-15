@@ -23,7 +23,7 @@ use std::task::Poll;
 
 use crate::http::HttpSseRequest;
 use crate::protocol::{Protocol, ToolCalls};
-use crate::ride::kernel::ride_network_host::{self, Context};
+use crate::ride::kernel::bus::{self, Context};
 
 /// One provider turn: onion, HTTP, and a stream of delta packets.
 pub(crate) const STREAM_CHANNEL: &str = "ride-std::provider::stream";
@@ -312,7 +312,7 @@ async fn onion_pass(
         REQUEST,
         serde_json::to_vec(&http).unwrap_or_default().as_slice(),
     );
-    if let Err(message) = ride_network_host::emit(ONION_CHANNEL.to_string(), &ctx).await {
+    if let Err(message) = bus::emit(ONION_CHANNEL.to_string(), &ctx).await {
         refused(request, ProviderError::Refused(message)).await;
         return None;
     }
@@ -388,7 +388,5 @@ async fn emit_event(event: &ProviderStreamEvent, sink: &str) -> bool {
     let ctx = Context::new();
     ctx.set_value(REQUEST, &request);
     ctx.set_value("callback", b"1".as_slice());
-    ride_network_host::emit(sink.to_string(), &ctx)
-        .await
-        .is_ok()
+    bus::emit(sink.to_string(), &ctx).await.is_ok()
 }

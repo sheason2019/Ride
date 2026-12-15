@@ -1,43 +1,38 @@
-//! Bundle-agnostic client WASM runtime, `(bundle, module)` sandbox isolation,
-//! lifecycle management, and capability authorization for scoped module calls.
+//! Peer WASM runtime, `(bundle, module)` sandbox isolation, lifecycle
+//! management, and capability authorization for scoped module calls.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use ride_kernel::bundle::{ClientBundleModuleEntry, ModuleLoader};
+use ride_kernel::bundle::{ModuleLoader, PeerBundleModuleEntry};
 use ride_kernel::host::{Daemon, RidePaths};
 use ride_kernel::module_channel::ModuleAddress;
 use ride_kernel::wasm::{DangerousPermission, Placement};
 use ride_kernel::{Bus, KernelError};
 
-use crate::sync::{SyncedClientModule, SyncedTuiModule, SyncedUiModule};
+use crate::sync::SyncedModule;
 
-/// Generic flush channel broadcast to mounted client and embedded-daemon modules.
+/// Generic flush channel broadcast to mounted peer and embedded-daemon modules.
 pub const CLIENT_FLUSH_CHANNEL: &str = "kernel::flush";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MountedClientModule {
+#[derive(Debug, Clone, PartialEq)]
+pub struct MountedModule {
     pub bundle: String,
     pub version: String,
     pub module: String,
-    pub sha256: String,
+    pub wasm_sha256: String,
+    pub assets_sha256: Option<String>,
     pub approved: Vec<DangerousPermission>,
     pub capabilities: Vec<String>,
     pub sandbox_dir: PathBuf,
-}
-
-pub(crate) fn entry_capabilities(entry: &ClientBundleModuleEntry) -> Vec<String> {
-    let mut capabilities = entry.manifest.capabilities.clone();
-    if let Some(ui) = entry.manifest.ui.as_ref() {
-        capabilities.extend(ui.capabilities.iter().cloned());
-    }
-    capabilities
+    pub assets_dir: Option<PathBuf>,
+    pub peer_entry: PeerBundleModuleEntry,
 }
 
 #[derive(Default)]
 pub struct ClientModuleRuntime {
-    mounted: Mutex<HashMap<(String, String), MountedClientModule>>,
+    mounted: Mutex<HashMap<(String, String), MountedModule>>,
 }
 
 impl ClientModuleRuntime {
@@ -51,7 +46,7 @@ impl ClientModuleRuntime {
             .unwrap_or_else(|| paths.module_sandbox(bundle, module))
     }
 
-    pub fn mounted_entries(&self) -> Vec<MountedClientModule> {
+    pub fn mounted_entries(&self) -> Vec<MountedModule> {
         self.mounted
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -60,20 +55,21 @@ impl ClientModuleRuntime {
             .collect()
     }
 
-    pub fn matches_entry(&self, entry: &ClientBundleModuleEntry) -> bool {
-        let capabilities = entry_capabilities(entry);
+    pub fn matches_entry(&self, entry: &PeerBundleModuleEntry) -> bool {
         self.mounted
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&(entry.bundle.clone(), entry.manifest.name.clone()))
             .is_some_and(|mounted| {
-                mounted.sha256 == entry.sha256
+                mounted.wasm_sha256 == entry.wasm_sha256
+                    && mounted.assets_sha256 == entry.assets_sha256
                     && mounted.approved == entry.approved
-                    && mounted.capabilities == capabilities
+                    && mounted.capabilities == entry.manifest.capabilities
+                    && mounted.version == entry.version
             })
     }
 
-    pub fn mounted_entry(&self, bundle: &str, module: &str) -> Option<MountedClientModule> {
+    pub fn mounted_entry(&self, bundle: &str, module: &str) -> Option<MountedModule> {
         self.mounted
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -81,22 +77,29 @@ impl ClientModuleRuntime {
             .cloned()
     }
 
-    /// Loads or hot-swaps a `target = client` WASM module inside its isolated
-    /// `(bundle, module)` sandbox directory.
+    /// Loads or hot-swaps a peer WASM module inside its isolated
+    /// `(bundle, module)` sandbox directory with its optional unpacked `assets_dir`.
     pub async fn load_or_reload(
         &self,
         bus: &Bus,
         paths: &RidePaths,
         loader: &ModuleLoader,
-        entry: &ClientBundleModuleEntry,
+        entry: &PeerBundleModuleEntry,
+        assets_dir: Option<PathBuf>,
         bytes: &[u8],
-    ) -> Result<PathBuf, KernelError> {
+    ) -> Result<(PathBuf, Option<PathBuf>), KernelError> {
         let module_name = &entry.manifest.name;
         let sandbox_dir = paths.module_sandbox(&entry.bundle, module_name);
         std::fs::create_dir_all(&sandbox_dir)
             .map_err(|err| KernelError::Transport(format!("{}: {err}", sandbox_dir.display())))?;
         let prepared = loader
-            .prepare_client_module(&entry.bundle, &entry.manifest, &entry.approved, bytes)
+            .prepare_peer_module(
+                &entry.bundle,
+                &entry.manifest,
+                &entry.approved,
+                assets_dir.clone(),
+                bytes,
+            )
             .map_err(KernelError::Transport)?;
         if bus.mounted_order(module_name).is_some() {
             bus.swap(module_name, prepared)
@@ -113,20 +116,23 @@ impl ClientModuleRuntime {
             .unwrap_or_else(|e| e.into_inner())
             .insert(
                 (entry.bundle.clone(), module_name.clone()),
-                MountedClientModule {
+                MountedModule {
                     bundle: entry.bundle.clone(),
                     version: entry.version.clone(),
                     module: module_name.clone(),
-                    sha256: entry.sha256.clone(),
+                    wasm_sha256: entry.wasm_sha256.clone(),
+                    assets_sha256: entry.assets_sha256.clone(),
                     approved: entry.approved.clone(),
-                    capabilities: entry_capabilities(entry),
+                    capabilities: entry.manifest.capabilities.clone(),
                     sandbox_dir: resolved_sandbox.clone(),
+                    assets_dir: assets_dir.clone(),
+                    peer_entry: entry.clone(),
                 },
             );
-        Ok(resolved_sandbox)
+        Ok((resolved_sandbox, assets_dir))
     }
 
-    /// Unmounts a client module and removes its runtime tracking entry while
+    /// Unmounts a peer module and removes its runtime tracking entry while
     /// preserving its persistent sandbox directory on disk.
     pub async fn unload(&self, bus: &Bus, bundle: &str, module: &str) -> Result<(), KernelError> {
         if bus.mounted_order(module).is_some() {
@@ -139,7 +145,7 @@ impl ClientModuleRuntime {
         Ok(())
     }
 
-    /// Broadcasts a generic flush signal to all mounted client modules and any
+    /// Broadcasts a generic flush signal to all mounted peer modules and any
     /// embedded daemon orchestrator.
     pub async fn flush(&self, bus: &Bus) {
         bus.broadcast(CLIENT_FLUSH_CHANNEL, "host", "\"Flush\"".to_string())
@@ -197,46 +203,19 @@ pub fn authorize_module_call(
     caller: &ModuleAddress,
     target: &ModuleAddress,
     kind: &str,
-    ui_modules: &[SyncedUiModule],
-    client_modules: &[SyncedClientModule],
-) -> Result<(), KernelError> {
-    authorize_module_call_with_tui(caller, target, kind, ui_modules, &[], client_modules)
-}
-
-/// Same capability check as [`authorize_module_call`], also inspecting active
-/// [`SyncedTuiModule`] entries.
-pub fn authorize_module_call_with_tui(
-    caller: &ModuleAddress,
-    target: &ModuleAddress,
-    kind: &str,
-    ui_modules: &[SyncedUiModule],
-    tui_modules: &[SyncedTuiModule],
-    client_modules: &[SyncedClientModule],
+    modules: &[SyncedModule],
 ) -> Result<(), KernelError> {
     if caller.bundle == "host" || caller.bundle == "shell" {
         return Ok(());
     }
     let mut any_active = false;
     let mut matched = false;
-    for caps in ui_modules
+    for m in modules
         .iter()
         .filter(|e| e.bundle == caller.bundle && e.module == caller.module)
-        .map(|e| e.ui.capabilities.as_slice())
-        .chain(
-            tui_modules
-                .iter()
-                .filter(|e| e.bundle == caller.bundle && e.module == caller.module)
-                .map(|e| e.tui.capabilities.as_slice()),
-        )
-        .chain(
-            client_modules
-                .iter()
-                .filter(|e| e.bundle == caller.bundle && e.module == caller.module)
-                .map(|e| e.capabilities.as_slice()),
-        )
     {
         any_active = true;
-        if capability_matches(caps, caller, target, kind) {
+        if capability_matches(&m.capabilities, caller, target, kind) {
             matched = true;
             break;
         }

@@ -13,7 +13,7 @@ use futures::future::BoxFuture;
 use ride_kernel::wasm::{Bus, BusModule, ListenerInvocation};
 use ride_kernel::{
     BundleContext, BundleManifest, BundlePermissions, DangerousPermission, ModuleManifest,
-    ModulePhase, Orchestrator, Placement, WasmRuntime,
+    ModulePhase, Orchestrator, WasmRuntime,
 };
 
 const EXT_CONFIG_CHANNEL: &str = "ride-std::core::ext-config";
@@ -30,7 +30,7 @@ impl BusModule for MockWorkspaceExtConfig {
             .with_listen(EXT_CONFIG_CHANNEL)
     }
 
-    fn invoke_listener(
+    fn deliver(
         &self,
         bus: &Bus,
         invocation: ListenerInvocation,
@@ -76,13 +76,10 @@ async fn sources_init_defers_and_recovers_when_ext_config_probe_errors() {
 
     let orch = Orchestrator::new();
     let bus = orch.bus();
-    bus.mount(
-        Placement::Fresh,
-        Arc::new(MockWorkspaceExtConfig {
-            upgraded: Arc::clone(&upgraded),
-            upgraded_hits: Arc::clone(&upgraded_hits),
-        }),
-    )
+    orch.mount_and_start(Arc::new(MockWorkspaceExtConfig {
+        upgraded: Arc::clone(&upgraded),
+        upgraded_hits: Arc::clone(&upgraded_hits),
+    }))
     .await
     .expect("mount mock workspace");
 
@@ -102,9 +99,9 @@ async fn sources_init_defers_and_recovers_when_ext_config_probe_errors() {
         )
         .expect("prepare ride-std-sources module");
 
-    bus.mount(Placement::Fresh, Arc::new(module))
-        .await
-        .expect("ride-std-sources init must succeed when old workspace errors on ext-config probe");
+    orch.mount_and_start(Arc::new(module)).await.expect(
+        "ride-std-sources start must succeed when old workspace errors on ext-config probe",
+    );
 
     // Simulate the new `ride-std-workspace` taking over after `probe_batch`.
     upgraded.store(true, Ordering::Release);

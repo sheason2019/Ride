@@ -19,7 +19,7 @@ pub struct OciBlobRef {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OciAssetIndex {
     #[serde(default)]
-    pub ui_layers: BTreeMap<String, OciBlobRef>,
+    pub asset_layers: BTreeMap<String, OciBlobRef>,
     #[serde(default)]
     pub wasm_blobs: BTreeMap<String, OciBlobRef>,
 }

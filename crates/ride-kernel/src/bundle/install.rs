@@ -87,7 +87,7 @@ pub struct ModuleLoader {
     pub(super) context: LoaderContext,
     pub(super) lock: tokio::sync::Mutex<()>,
     generation: AtomicU64,
-    pub(super) manifest_cache: Mutex<Option<super::distribute::ClientManifestCache>>,
+    pub(super) manifest_cache: Mutex<Option<super::distribute::PeerManifestCache>>,
     pub(super) mounted_fingerprints: Mutex<HashMap<(String, String), String>>,
 }
 
@@ -222,8 +222,7 @@ impl ModuleLoader {
     ) -> Result<BundleReport, String> {
         let pkg = super::layout::load_oci_tar_bytes(archive)?;
         let _serialized = self.lock.lock().await;
-        let staging =
-            super::layout::stage_oci_package(&self.context.paths, self.context.target, &pkg)?;
+        let staging = super::layout::stage_oci_package(&self.context.paths, &pkg)?;
         self.commit_staged_bundle(
             bus,
             &pkg.bundle_manifest,
@@ -287,8 +286,7 @@ impl ModuleLoader {
             ));
         }
         let _serialized = self.lock.lock().await;
-        let pulled =
-            super::oci::pull_and_stage(&self.context.paths, self.context.target, &resolved).await?;
+        let pulled = super::oci::pull_and_stage(&self.context.paths, &resolved).await?;
         let source = BundleSource::Oci {
             reference: pulled.reference,
             digest: pulled.manifest_digest,
@@ -359,12 +357,7 @@ impl ModuleLoader {
                         }
                     }
                     let _serialized = self.lock.lock().await;
-                    let pulled = super::oci::pull_and_stage(
-                        &self.context.paths,
-                        self.context.target,
-                        reference,
-                    )
-                    .await?;
+                    let pulled = super::oci::pull_and_stage(&self.context.paths, reference).await?;
                     let source = BundleSource::Oci {
                         reference: pulled.reference,
                         digest: pulled.manifest_digest,
@@ -431,8 +424,7 @@ impl ModuleLoader {
     ) -> Result<BundleReport, String> {
         let pkg = super::layout::load_oci_layout(path)?;
         let _serialized = self.lock.lock().await;
-        let staging =
-            super::layout::stage_oci_package(&self.context.paths, self.context.target, &pkg)?;
+        let staging = super::layout::stage_oci_package(&self.context.paths, &pkg)?;
         let source = BundleSource::Oci {
             reference: path.display().to_string(),
             digest: pkg.manifest_digest,
@@ -508,18 +500,16 @@ impl ModuleLoader {
         let pending = bundle_pending_permissions(manifest, &provisional);
         let bundle_active = bundle_has_active_modules(manifest, &provisional);
 
-        let old_kernel_modules = self.old_target_kernel_modules(&dirs);
+        let old_modules = self.old_bundle_modules(&dirs);
         let active_modules: Vec<&ModuleManifest> = manifest
             .modules
             .iter()
             .filter(|module| {
-                module.target == self.context.target
-                    && module.wasm.is_some()
-                    && module_effectively_enabled(module, &provisional)
+                module.wasm.is_some() && module_effectively_enabled(module, &provisional)
             })
             .collect();
         let active_names: HashSet<&str> = active_modules.iter().map(|m| m.name.as_str()).collect();
-        let to_unmount: Vec<String> = old_kernel_modules
+        let to_unmount: Vec<String> = old_modules
             .into_iter()
             .filter(|name| !active_names.contains(name.as_str()))
             .collect();
@@ -587,13 +577,13 @@ impl ModuleLoader {
                 Ok(self.report(manifest, bundle_active, pending, warnings))
             }
             Err(err) => {
-                let all_kernel: Vec<String> = manifest
+                let all_wasm: Vec<String> = manifest
                     .modules
                     .iter()
-                    .filter(|m| m.target == self.context.target && m.wasm.is_some())
+                    .filter(|m| m.wasm.is_some())
                     .map(|m| m.name.clone())
                     .collect();
-                let _ = unmount_named_modules(bus, &all_kernel).await;
+                let _ = unmount_named_modules(bus, &all_wasm).await;
                 self.clear_bundle_fingerprints(&manifest.name);
                 state.last_error = Some(err.clone());
                 state.save(&dirs.state())?;
@@ -603,16 +593,10 @@ impl ModuleLoader {
         }
     }
 
-    fn old_target_kernel_modules(&self, dirs: &BundleDirs) -> Vec<String> {
+    fn old_bundle_modules(&self, dirs: &BundleDirs) -> Vec<String> {
         self.installed_manifest(dirs)
             .ok()
-            .map(|old| {
-                old.modules
-                    .iter()
-                    .filter(|m| m.target == self.context.target)
-                    .map(|m| m.name.clone())
-                    .collect()
-            })
+            .map(|old| old.modules.iter().map(|m| m.name.clone()).collect())
             .unwrap_or_default()
     }
 

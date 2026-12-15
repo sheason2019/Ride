@@ -30,8 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::host::RidePaths;
 use crate::wasm::{
-    BundleManifest, BundlePermissions, DangerousPermission, ModuleManifest, ModuleTarget,
-    WasmRuntime,
+    BundleManifest, BundlePermissions, DangerousPermission, ModuleManifest, NodeRole, WasmRuntime,
 };
 
 /// Per-module dangerous permissions keyed by module name.
@@ -57,13 +56,13 @@ pub use archive::{MAX_BUNDLE_ARTIFACT_BYTES, safe_relative};
 pub use catalog::{BundleCatalogConfig, BundleCatalogEntry, load_catalog, resolve_bundle_alias};
 pub use channel::{
     BUNDLE_PUBLISH_CHANNEL, BUNDLES_CHANNEL, BundleChangeNotice, BundlePublishFile,
-    BundlePublishReply, BundlePublishRequest, ClientBundleModule, KernelBundleModule,
+    BundlePublishReply, BundlePublishRequest, KernelBundleModule, PeerBundleModule,
 };
 pub use install::{BundleReport, ModuleLoader};
 pub use layout::{is_oci_layout_path, is_oci_tar_path};
 pub use lifecycle::GcReport;
 pub use oci::{RemoteBundlePreview, is_oci_spec};
-pub use oci_contract::{MAX_UI_ARCHIVE_ENTRIES, unpack_ui_tar_gz};
+pub use oci_contract::{MAX_ASSETS_ARCHIVE_ENTRIES, unpack_assets_tar_gz};
 pub use pack::{
     LocalBundlePayload, pack_bundle_dir_to_oci_tar, pack_bundle_dir_to_oci_tar_with_digest,
     pack_oci_layout_dir_to_tar, prepare_local_install,
@@ -76,41 +75,27 @@ pub fn is_remote_spec(raw: &str) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ClientBundleModuleEntry {
+pub struct PeerBundleModuleEntry {
     pub bundle: String,
     pub version: String,
     pub manifest: crate::wasm::ModuleManifest,
     #[serde(default)]
     pub approved: Vec<DangerousPermission>,
     #[serde(default)]
-    pub sha256: String,
+    pub wasm_sha256: String,
     #[serde(default)]
-    pub size: u64,
+    pub wasm_size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ui_sha256: Option<String>,
+    pub assets_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ui_size: Option<u64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ui_routes: Vec<crate::wasm::ModuleUiRoute>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tui_sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tui_size: Option<u64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tui_routes: Vec<crate::wasm::ModuleTuiRoute>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tui_commands: Vec<crate::wasm::ModuleTuiCommand>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tui_shared_context_topics: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tui_capabilities: Vec<String>,
+    pub assets_size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ClientBundleManifest {
+pub struct PeerBundleManifest {
     #[serde(default)]
     pub generation: u64,
-    pub modules: Vec<ClientBundleModuleEntry>,
+    pub modules: Vec<PeerBundleModuleEntry>,
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -171,7 +156,6 @@ pub struct BundleView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BundleModuleView {
     pub name: String,
-    pub target: ModuleTarget,
     pub enabled: bool,
     #[serde(default)]
     pub disabled: bool,
@@ -181,9 +165,7 @@ pub struct BundleModuleView {
     pub approved: Vec<DangerousPermission>,
     #[serde(default)]
     pub pending: Vec<DangerousPermission>,
-    pub has_wasm: bool,
-    pub has_ui: bool,
-    pub has_tui: bool,
+    pub has_assets: bool,
 }
 
 /// The one spelling of a dangerous permission, parsed from the name a
@@ -254,28 +236,25 @@ pub fn seed_bundle_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> 
         std::fs::copy(source_dir.join("bundle.json"), staging.join("bundle.json"))
             .map_err(|err| err.to_string())?;
         let mut copied = std::collections::HashSet::new();
-        for wasm in manifest.modules.iter().flat_map(|m| {
-            m.wasm
-                .iter()
-                .cloned()
-                .chain(m.tui.iter().map(|t| t.normalized_wasm()))
-        }) {
-            let rel = archive::safe_relative(&wasm)?;
+        for wasm in manifest.modules.iter().filter_map(|m| m.wasm.as_deref()) {
+            let rel = archive::safe_relative(wasm)?;
             if copied.insert(rel.clone()) {
                 let src = confined_source_file(&canon_source, source_dir, &rel)?;
                 let dst = staging.join(&rel);
                 if let Some(parent) = dst.parent() {
                     std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
                 }
-                std::fs::copy(&src, &dst).map_err(|err| err.to_string())?;
+                link_or_copy(&src, &dst).map_err(|err| err.to_string())?;
             }
         }
-        let mut copied_ui_dirs = std::collections::HashSet::new();
-        for ui in manifest.modules.iter().filter_map(|m| m.ui.as_ref()) {
-            let entry_rel = archive::safe_relative(&ui.normalized_entry())?;
-            let _ = confined_source_file(&canon_source, source_dir, &entry_rel)?;
-            let assets_rel = archive::safe_relative(&ui.normalized_assets())?;
-            if copied_ui_dirs.insert(assets_rel.clone()) {
+        let mut copied_asset_dirs = std::collections::HashSet::new();
+        for assets_str in manifest
+            .modules
+            .iter()
+            .filter_map(|m| m.normalized_assets())
+        {
+            let assets_rel = archive::safe_relative(&assets_str)?;
+            if copied_asset_dirs.insert(assets_rel.clone()) {
                 copy_confined_dir(
                     &canon_source,
                     &source_dir.join(&assets_rel),
@@ -373,10 +352,17 @@ pub(crate) fn copy_confined_dir(
         if entry_meta.is_dir() {
             copy_confined_dir(canon_root, &src_path, &dst_path)?;
         } else if entry_meta.is_file() {
-            std::fs::copy(&src_path, &dst_path).map_err(|err| err.to_string())?;
+            link_or_copy(&src_path, &dst_path).map_err(|err| err.to_string())?;
         }
     }
     Ok(())
+}
+
+fn link_or_copy(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::hard_link(src, dst) {
+        Ok(()) => Ok(()),
+        Err(_) => std::fs::copy(src, dst).map(|_| ()),
+    }
 }
 
 fn install_dirs(paths: &RidePaths, name: &str) -> std::path::PathBuf {
@@ -526,20 +512,17 @@ impl BundleDirs {
 pub struct LoaderContext {
     pub runtime: WasmRuntime,
     pub paths: RidePaths,
-    pub target: ModuleTarget,
-    /// The client context every module prepared through this loader receives
-    /// when assembling its `BundleContext`, so a client booting from installed
-    /// bundles gets its credential, remote URL, and takeover flag.
+    pub role: NodeRole,
     pub client_auth: Option<crate::auth::ClientCredential>,
     pub allow_takeover: bool,
 }
 
 impl LoaderContext {
-    pub fn new(runtime: WasmRuntime, paths: RidePaths, target: ModuleTarget) -> Self {
+    pub fn new(runtime: WasmRuntime, paths: RidePaths, role: NodeRole) -> Self {
         Self {
             runtime,
             paths,
-            target,
+            role,
             client_auth: None,
             allow_takeover: false,
         }
@@ -555,12 +538,12 @@ impl LoaderContext {
         self
     }
 
-    /// The `BundleContext` to prepare one module of a bundle with. Kept in
-    /// one place so the disk and override paths cannot drift apart.
+    /// The `BundleContext` to prepare one module of a bundle with.
     pub fn bundle_context(
         &self,
         name: &str,
         module_name: &str,
+        assets_dir: Option<PathBuf>,
         approved: &[DangerousPermission],
     ) -> crate::wasm::BundleContext {
         let mut ctx = crate::wasm::BundleContext::new(
@@ -570,14 +553,66 @@ impl LoaderContext {
                 dangerous: approved.to_vec(),
             },
         )
+        .with_role(self.role)
         .with_module_name(module_name)
         .with_paths(self.paths.clone())
         .with_embedded_takeover(self.allow_takeover);
+        if let Some(assets) = assets_dir {
+            ctx = ctx.with_assets_dir(assets);
+        }
         if let Some(credential) = &self.client_auth {
             ctx = ctx.with_client_auth(credential.clone());
         }
         ctx
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_network_listener_wasm() -> Vec<u8> {
+    static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    BYTES
+        .get_or_init(|| {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/network-listener");
+            let artifact = dir.join("target/wasm32-wasip2/release/network_listener.wasm");
+            let sources = [
+                dir.join("src/lib.rs"),
+                dir.join("wit/kernel.wit"),
+                dir.join("Cargo.toml"),
+            ];
+            let stale = match std::fs::metadata(&artifact) {
+                Ok(meta) => {
+                    let built = meta.modified().expect("artifact mtime");
+                    sources.iter().any(|source| {
+                        std::fs::metadata(source)
+                            .and_then(|meta| meta.modified())
+                            .is_ok_and(|edited| edited > built)
+                    })
+                }
+                Err(_) => true,
+            };
+            if stale {
+                let output = std::process::Command::new(env!("CARGO"))
+                    .current_dir(&dir)
+                    .env("CARGO_TARGET_DIR", dir.join("target"))
+                    .args([
+                        "build",
+                        "--release",
+                        "--target",
+                        "wasm32-wasip2",
+                        "--offline",
+                    ])
+                    .output()
+                    .expect("cargo runs for network-listener fixture");
+                assert!(
+                    output.status.success(),
+                    "network-listener fixture build failed:\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            std::fs::read(&artifact).expect("network_listener.wasm reads")
+        })
+        .clone()
 }
 
 #[cfg(test)]

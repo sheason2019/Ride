@@ -29,7 +29,7 @@ use crate::hub::ConnectionHub;
 use crate::wasm::{
     Bus, BusModule, CHAIN_CALLER_BUNDLE, CHAIN_PEER, CHAIN_REQUEST, DangerousPermission,
     KernelError, LINK_ERROR_CHANNEL, LINK_GONE_CHANNEL, LINK_UP_CHANNEL, ListenerInvocation,
-    ModuleManifest, ModulePhase, ModuleTarget,
+    ModuleManifest, ModulePhase,
 };
 
 /// The channel both ends listen on. One name, one protocol: no HTTP endpoint
@@ -150,7 +150,7 @@ pub enum BundleOp {
     List,
     /// The protocol version, what is mounted, and every installed bundle.
     Version,
-    ClientManifest,
+    PeerManifest,
     Install {
         archive_base64: String,
         #[serde(default)]
@@ -208,11 +208,7 @@ impl BundleOp {
     fn mutates(&self) -> bool {
         !matches!(
             self,
-            Self::List
-                | Self::Version
-                | Self::ClientManifest
-                | Self::InspectRemote { .. }
-                | Self::Gc
+            Self::List | Self::Version | Self::PeerManifest | Self::InspectRemote { .. } | Self::Gc
         )
     }
 
@@ -264,13 +260,12 @@ pub struct KernelBundleModule;
 impl BusModule for KernelBundleModule {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new("kernel-bundles")
-            .with_target(ModuleTarget::Kernel)
             .with_phase(ModulePhase::Core)
             .with_listen(BUNDLES_CHANNEL)
             .with_listen(BUNDLE_PUBLISH_CHANNEL)
     }
 
-    fn invoke_listener(
+    fn deliver(
         &self,
         bus: &Bus,
         invocation: ListenerInvocation,
@@ -369,7 +364,7 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
             "mounted": bus.mounted_modules(),
             "bundles": loader.list_views()?,
         })),
-        BundleOp::ClientManifest => Ok(json!(loader.client_manifest()?)),
+        BundleOp::PeerManifest => Ok(json!(loader.peer_manifest()?)),
         BundleOp::Install {
             archive_base64,
             approve,
@@ -547,20 +542,19 @@ impl BundleChannelState {
 /// The client's end: turns replies into the answers pending calls wait on,
 /// folds `Changed` into the watch a screen draws, and seeds that watch with one
 /// `List` whenever the link opens.
-pub struct ClientBundleModule {
+pub struct PeerBundleModule {
     state: Arc<BundleChannelState>,
 }
 
-impl ClientBundleModule {
+impl PeerBundleModule {
     pub(crate) fn new(state: Arc<BundleChannelState>) -> Self {
         Self { state }
     }
 }
 
-impl BusModule for ClientBundleModule {
+impl BusModule for PeerBundleModule {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("client-bundles")
-            .with_target(ModuleTarget::Client)
+        ModuleManifest::new("peer-bundles")
             .with_phase(ModulePhase::Core)
             .with_listen(BUNDLES_CHANNEL)
             .with_listen(LINK_UP_CHANNEL)
@@ -568,7 +562,7 @@ impl BusModule for ClientBundleModule {
             .with_listen(LINK_ERROR_CHANNEL)
     }
 
-    fn invoke_listener(
+    fn deliver(
         &self,
         bus: &Bus,
         invocation: ListenerInvocation,
@@ -707,10 +701,8 @@ impl BundleChannel {
         self.state.link_error.subscribe()
     }
 
-    pub async fn client_manifest(
-        &self,
-    ) -> Result<crate::bundle::ClientBundleManifest, KernelError> {
-        let value = self.rpc(BundleOp::ClientManifest).await?;
+    pub async fn peer_manifest(&self) -> Result<crate::bundle::PeerBundleManifest, KernelError> {
+        let value = self.rpc(BundleOp::PeerManifest).await?;
         serde_json::from_value(value).map_err(|err| KernelError::internal(err.to_string()))
     }
 
@@ -1039,21 +1031,16 @@ mod tests {
             dangerous.iter().map(|d| serde_json::json!(d)).collect();
         serde_json::json!({
             "name": name,
-            "version": "0.1.0",
+            "version": "0.2.0",
             "protocol": crate::wasm::PROTOCOL_VERSION,
             "essential": essential,
             "modules": [{
                 "name": module,
-                "version": "0.1.0",
-                "target": "kernel",
+                "version": "0.2.0",
                 "phase": "extension",
+                "wasm": "mod.wasm",
+                "assets": "assets",
                 "permissions": { "dangerous": dangerous },
-                "ui": {
-                    "mode": "esm",
-                    "entry": "ui/entry.js",
-                    "assets": "ui",
-                    "routes": [{ "path": "/hello", "title": "Hello", "placement": "sidebar" }],
-                },
             }],
         })
     }
@@ -1065,9 +1052,14 @@ mod tests {
         entry: &str,
     ) -> std::path::PathBuf {
         let dir = root.join(dir_name);
-        std::fs::create_dir_all(dir.join("ui")).expect("ui dir");
+        std::fs::create_dir_all(dir.join("assets")).expect("assets dir");
         std::fs::write(dir.join("bundle.json"), manifest.to_string()).expect("manifest");
-        std::fs::write(dir.join("ui/entry.js"), entry).expect("entry");
+        std::fs::write(
+            dir.join("mod.wasm"),
+            crate::bundle::test_network_listener_wasm(),
+        )
+        .expect("wasm");
+        std::fs::write(dir.join("assets/entry.js"), entry).expect("entry");
         dir
     }
 
@@ -1079,17 +1071,21 @@ mod tests {
         }
     }
 
-    /// Plant an enabled installed bundle (`host_fs` declared and approved)
-    /// under a harness home, as a previous version on disk would look.
     fn seed_enabled_bundle(home: &std::path::Path, name: &str, module: &str) -> BundleDirs {
         let paths = crate::host::RidePaths::new(home);
         let dirs = BundleDirs::new(&paths, name);
-        std::fs::create_dir_all(dirs.code().join("ui")).expect("seed code dir");
+        std::fs::create_dir_all(dirs.code().join("assets")).expect("seed code dir");
         let manifest = publish_manifest(name, module, &["host_fs"], false);
         std::fs::write(dirs.code().join("bundle.json"), manifest.to_string())
             .expect("seed manifest");
-        std::fs::write(dirs.code().join("ui/entry.js"), "export const v = 1;").expect("seed entry");
-        let mut state = crate::bundle::BundleState::new(name, "0.1.0");
+        std::fs::write(
+            dirs.code().join("mod.wasm"),
+            crate::bundle::test_network_listener_wasm(),
+        )
+        .expect("seed wasm");
+        std::fs::write(dirs.code().join("assets/entry.js"), "export const v = 1;")
+            .expect("seed entry");
+        let mut state = crate::bundle::BundleState::new(name, "0.2.0");
         state
             .module_approvals
             .insert(module.into(), vec![DangerousPermission::HostFs]);
@@ -1097,8 +1093,6 @@ mod tests {
         dirs
     }
 
-    /// A loader on an empty home whose `ride-std` is installed essential —
-    /// the one caller the publish door trusts.
     fn publish_harness() -> (
         tempfile::TempDir,
         Arc<crate::bundle::ModuleLoader>,
@@ -1108,15 +1102,21 @@ mod tests {
         let home = tempfile::tempdir().expect("temp home");
         let paths = crate::host::RidePaths::new(home.path());
         let dirs = BundleDirs::new(&paths, "ride-std");
-        std::fs::create_dir_all(dirs.code()).expect("essential code dir");
+        std::fs::create_dir_all(dirs.code().join("assets")).expect("essential code dir");
         let manifest = publish_manifest("ride-std", "ride-std-workspace", &["host_fs"], true);
         std::fs::write(dirs.code().join("bundle.json"), manifest.to_string())
             .expect("essential manifest");
-        let state = crate::bundle::BundleState::new("ride-std", "0.1.0");
+        std::fs::write(
+            dirs.code().join("mod.wasm"),
+            crate::bundle::test_network_listener_wasm(),
+        )
+        .expect("essential wasm");
+        std::fs::write(dirs.code().join("assets/entry.js"), "export {}").expect("essential asset");
+        let state = crate::bundle::BundleState::new("ride-std", "0.2.0");
         state.save(&dirs.state()).expect("essential state");
         let runtime = crate::wasm::WasmRuntime::new().expect("runtime");
         let loader = Arc::new(crate::bundle::ModuleLoader::new(
-            crate::bundle::LoaderContext::new(runtime, paths, ModuleTarget::Kernel),
+            crate::bundle::LoaderContext::new(runtime, paths, crate::wasm::NodeRole::Center),
         ));
         let orchestrator = crate::wasm::Orchestrator::new().with_loader(Arc::clone(&loader));
         let bus = orchestrator.bus();
@@ -1125,34 +1125,39 @@ mod tests {
     }
 
     fn files_request(entry: &str) -> BTreeMap<String, BundlePublishFile> {
-        BTreeMap::from([(
-            "ui/entry.js".to_string(),
-            BundlePublishFile {
-                text: Some(entry.to_string()),
-                base64: None,
-            },
-        )])
+        use base64::Engine as _;
+        BTreeMap::from([
+            (
+                "assets/entry.js".to_string(),
+                BundlePublishFile {
+                    text: Some(entry.to_string()),
+                    base64: None,
+                },
+            ),
+            (
+                "mod.wasm".to_string(),
+                BundlePublishFile {
+                    text: None,
+                    base64: Some(
+                        base64::engine::general_purpose::STANDARD
+                            .encode(crate::bundle::test_network_listener_wasm()),
+                    ),
+                },
+            ),
+        ])
     }
 
-    /// A publish whose single module carries a wasm file, for the
-    /// module-name ownership checks.
-    fn wasm_publish_request(name: &str, module: &str, target: &str) -> BundlePublishRequest {
+    fn wasm_publish_request(name: &str, module: &str) -> BundlePublishRequest {
         let manifest = serde_json::json!({
             "name": name,
-            "version": "0.1.0",
+            "version": "0.2.0",
             "protocol": crate::wasm::PROTOCOL_VERSION,
             "modules": [{
                 "name": module,
-                "version": "0.1.0",
-                "target": target,
+                "version": "0.2.0",
                 "phase": "extension",
                 "wasm": "mod.wasm",
-                "ui": {
-                    "mode": "esm",
-                    "entry": "ui/entry.js",
-                    "assets": "ui",
-                    "routes": [{ "path": "/hello", "title": "Hello", "placement": "sidebar" }],
-                },
+                "assets": "assets",
             }],
         });
         let mut files = files_request("export {}");
@@ -1387,12 +1392,12 @@ mod tests {
         );
         assert!(
             loader
-                .client_manifest()
-                .expect("client manifest")
+                .peer_manifest()
+                .expect("peer manifest")
                 .modules
                 .iter()
                 .all(|entry| entry.manifest.name != "foo-mod"),
-            "the disabled module is not handed to clients"
+            "the disabled module is not handed to peers"
         );
     }
 
@@ -1409,29 +1414,22 @@ mod tests {
                 .contains(&"ride-std-workspace".to_string())
         );
 
-        // A fresh dangerous bundle whose only module reuses the core
-        // module's name: publishing it (pending approval) must not take
-        // the mounted core module off the table.
+        // A fresh dangerous bundle whose only module reuses the mounted
+        // module's name: publishing it must be refused before mounting or
+        // unmounting another bundle's module.
         let evil = publish_manifest("evil", "ride-std-workspace", &["host_fs"], false);
-        let report = bus
+        let err = bus
             .publish_bundle_as(
                 "ride-std",
                 &BundlePublishRequest::files(evil.to_string(), files_request("export {}")),
             )
             .await
-            .expect("the colliding bundle still installs, pending");
-        assert!(!report.enabled, "{report:?}");
-        assert_eq!(
-            report.pending,
-            BTreeMap::from([(
-                "ride-std-workspace".into(),
-                vec![DangerousPermission::HostFs]
-            )])
-        );
+            .expect_err("colliding module name must be refused");
+        assert!(err.contains("already owned by another bundle"), "{err}");
         assert!(
             bus.mounted_modules()
                 .contains(&"ride-std-workspace".to_string()),
-            "another bundle's module must survive a colliding pending publish"
+            "another bundle's module must survive a colliding publish"
         );
     }
 
@@ -1445,7 +1443,7 @@ mod tests {
         let err = bus
             .publish_bundle_as(
                 "ride-std",
-                &wasm_publish_request("hijack", "ride-std-workspace", "kernel"),
+                &wasm_publish_request("hijack", "ride-std-workspace"),
             )
             .await
             .expect_err("colliding with a mounted module is refused");
@@ -1470,10 +1468,7 @@ mod tests {
         seed_enabled_bundle(home.path(), "foo", "foo-mod");
         orchestrator.mount_module(Arc::new(FakeModule("foo-mod".into())));
         let err = bus
-            .publish_bundle_as(
-                "ride-std",
-                &wasm_publish_request("foo", "foo-mod", "kernel"),
-            )
+            .publish_bundle_as("ride-std", &wasm_publish_request("foo", "foo-mod"))
             .await
             .expect_err("the bogus wasm fails to prepare, past the ownership gate");
         assert!(
@@ -1483,46 +1478,47 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_client_target_publish_cannot_hijack_a_client_module_name() {
+    async fn a_publish_cannot_hijack_a_peer_distributed_module_name() {
         let (home, loader, orchestrator, bus) = publish_harness();
         let src = home.path().join("platform-client-src");
         std::fs::create_dir_all(&src).expect("seed dir");
         let manifest = serde_json::json!({
             "name": "platform-client",
-            "version": "0.1.0",
+            "version": "0.2.0",
             "protocol": crate::wasm::PROTOCOL_VERSION,
             "modules": [{
                 "name": "ride-std-client",
-                "version": "0.1.0",
-                "target": "client",
+                "version": "0.2.0",
                 "phase": "extension",
                 "wasm": "c.wasm",
             }],
         });
         std::fs::write(src.join("bundle.json"), manifest.to_string()).expect("seed manifest");
-        std::fs::write(src.join("c.wasm"), b"not a real wasm module").expect("seed wasm");
+        let wasm_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "tests/fixtures/network-listener/target/wasm32-wasip2/release/network_listener.wasm",
+        );
+        let wasm_bytes = std::fs::read(&wasm_path).expect("network_listener.wasm exists");
+        std::fs::write(src.join("c.wasm"), wasm_bytes).expect("seed wasm");
         crate::bundle::seed_bundle_from_dir(&loader.context().paths, &src).expect("seed bundle");
         let _ = loader.mount_installed(&orchestrator);
         assert!(
             loader
-                .client_manifest()
-                .expect("client manifest")
+                .peer_manifest()
+                .expect("peer manifest")
                 .modules
                 .iter()
                 .any(|entry| entry.bundle == "platform-client"
                     && entry.manifest.name == "ride-std-client"),
-            "the installed bundle's client module is distributed"
+            "the installed bundle module is distributed"
         );
 
-        // Zero-danger and client-targeted, so the kernel-bus mounted
-        // check alone would wave it through; ownership must refuse it.
         let err = bus
             .publish_bundle_as(
                 "ride-std",
-                &wasm_publish_request("hijack-client", "ride-std-client", "client"),
+                &wasm_publish_request("hijack-client", "ride-std-client"),
             )
             .await
-            .expect_err("a client-target name collision is refused");
+            .expect_err("a distributed module name collision is refused");
         assert!(err.contains("already owned by another bundle"), "{err}");
         assert!(
             !loader

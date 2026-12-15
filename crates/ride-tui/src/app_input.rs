@@ -40,7 +40,7 @@ impl TuiAppHost {
         if let Some(sdk_mouse) = to_sdk_mouse(&mouse, col - target_rect.x, row - target_rect.y) {
             self.router
                 .dispatch_focused_event(
-                    &self.engine,
+                    &self.registry,
                     &self.services,
                     TuiEvent::Mouse(sdk_mouse),
                     content_size,
@@ -114,18 +114,18 @@ impl TuiAppHost {
             match shortcut {
                 L1HostShortcut::ReloadFaulted => {
                     self.router
-                        .reload_focused(&self.engine, &self.services, rects)
+                        .reload_focused(&self.registry, &self.services, rects)
                         .await;
                 }
                 L1HostShortcut::ToggleSplitFocus => self.router.toggle_split_focus(),
                 L1HostShortcut::NextTab => {
                     self.router
-                        .cycle_page(&self.engine, &self.services, true, content_size)
+                        .cycle_page(&self.registry, &self.services, true, content_size)
                         .await;
                 }
                 L1HostShortcut::PrevTab => {
                     self.router
-                        .cycle_page(&self.engine, &self.services, false, content_size)
+                        .cycle_page(&self.registry, &self.services, false, content_size)
                         .await;
                 }
             }
@@ -135,7 +135,7 @@ impl TuiAppHost {
         if let Some(sdk_key) = to_sdk_key(&key) {
             self.router
                 .dispatch_focused_event(
-                    &self.engine,
+                    &self.registry,
                     &self.services,
                     TuiEvent::Key(sdk_key),
                     content_size,
@@ -179,7 +179,7 @@ impl TuiAppHost {
                 {
                     self.router
                         .cycle_page(
-                            &self.engine,
+                            &self.registry,
                             &self.services,
                             l0 == L0Action::NextRoute,
                             content_size,
@@ -194,7 +194,7 @@ impl TuiAppHost {
                     && self.router.has_modules()
                 {
                     self.router
-                        .select_page_index(&self.engine, &self.services, idx, content_size)
+                        .select_page_index(&self.registry, &self.services, idx, content_size)
                         .await;
                 }
             }
@@ -219,7 +219,7 @@ impl TuiAppHost {
                     let handled = if let Some(sdk_key) = to_sdk_key(&raw_key) {
                         self.router
                             .dispatch_focused_event(
-                                &self.engine,
+                                &self.registry,
                                 &self.services,
                                 TuiEvent::Key(sdk_key),
                                 content_size,
@@ -242,7 +242,7 @@ impl TuiAppHost {
                 {
                     self.router
                         .dispatch_focused_event(
-                            &self.engine,
+                            &self.registry,
                             &self.services,
                             TuiEvent::Key(sdk_key),
                             content_size,
@@ -263,7 +263,7 @@ impl TuiAppHost {
         match action {
             PaletteAction::Navigate(id) => {
                 self.router
-                    .navigate(&self.engine, &self.services, id, None, content_size)
+                    .navigate(&self.registry, &self.services, id, None, content_size)
                     .await;
             }
             PaletteAction::OpenModal(id) => {
@@ -273,7 +273,7 @@ impl TuiAppHost {
                 };
                 self.router
                     .open_modal(
-                        &self.engine,
+                        &self.registry,
                         &self.services,
                         id,
                         None,
@@ -286,7 +286,7 @@ impl TuiAppHost {
             PaletteAction::CloseSplit => self.router.close_split(),
             PaletteAction::GoBack => {
                 self.router
-                    .go_back(&self.engine, &self.services, content_size)
+                    .go_back(&self.registry, &self.services, content_size)
                     .await;
             }
         }

@@ -12,24 +12,28 @@ use crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 use ride_client::Client;
 use ride_kernel::host::RidePaths;
-use ride_kernel::wasm::ModuleTuiPresentation;
 use ride_tui::HostInput;
+use ride_tui::runtime::create_tui_extension;
 use ride_tui::screens::DaemonSubView;
 use ride_tui::shell::RouteId;
+use ride_tui_sdk::types::CommandSpec;
 use tempfile::TempDir;
 
 use common::{
-    alt, boot_isolated_daemon, build_bundle_tar, char_key, click, ctrl, fixture_wasm_path, key,
-    make_host, render_frame_text, render_wide_text, synced_module, wait_until,
+    TestModuleSpec, alt, boot_isolated_daemon, build_bundle_tar, build_tui_bundle_tar, char_key,
+    click, ctrl, fixture_wasm_path, install_and_sync_routes, key, make_host, modal_route,
+    page_route, render_frame_text, render_wide_text, wait_until,
 };
 
-async fn assert_disconnected_daemon_list(cache_path: &std::path::Path, area: Rect) {
+async fn assert_disconnected_daemon_list(area: Rect) {
     let disconnected_home = TempDir::new().unwrap();
-    let disconnected_client = Client::with_files(
+    let (reg, ext) = create_tui_extension();
+    let disconnected_client = Client::with_files_and_extensions(
         RidePaths::new(disconnected_home.path()),
         "http://127.0.0.1:1".to_string(),
+        vec![ext],
     );
-    let mut disconnected_host = make_host(disconnected_client, cache_path);
+    let mut disconnected_host = make_host(disconnected_client, reg);
     assert!(disconnected_host.is_layer1_active());
     assert_eq!(
         disconnected_host.daemon_screen.sub_view(),
@@ -58,14 +62,13 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     let area = Rect::new(0, 0, 100, 26);
 
     // 1. Disconnected client starts in Layer 1 Page 1 (Daemon Manager List).
-    let cache = TempDir::new().unwrap();
-    assert_disconnected_daemon_list(cache.path(), area).await;
+    assert_disconnected_daemon_list(area).await;
 
     // 2. Connected daemon with 0 TUI modules STILL boots into Layer 1 Daemon List (no auto-skip).
-    let (_server, client, home) = boot_isolated_daemon().await;
+    let (_server, client, registry, home) = boot_isolated_daemon().await;
     wait_until(Duration::from_secs(10), || client.connection_ready()).await;
 
-    let mut host = make_host(client.clone(), cache.path());
+    let mut host = make_host(client.clone(), registry);
     assert!(host.is_layer1_active());
     assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::List);
     let (list_view, _) = render_wide_text(&mut host, 100, 26).await;
@@ -141,10 +144,10 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     client.sync_bundles().await.unwrap();
 
     wait_until(Duration::from_secs(5), || {
-        !client.current_tui_modules().is_empty()
+        host.sync_from_client();
+        host.router.has_modules()
     })
     .await;
-    host.sync_from_client();
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
         .await;
     assert!(!host.is_layer1_active());
@@ -193,56 +196,15 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pure_router_keep_alive_modal_palette_topic_sync_and_split_layout() {
     let wasm_path = fixture_wasm_path();
-    let (_server, client, _home) = boot_isolated_daemon().await;
+    let wasm_bytes = std::fs::read(&wasm_path).unwrap();
+    let (_server, client, registry, _home) = boot_isolated_daemon().await;
     wait_until(Duration::from_secs(10), || client.connection_ready()).await;
-    let _ = client.sync_bundles().await;
 
-    let cache = TempDir::new().unwrap();
-    let mut host = make_host(client, cache.path());
-    host.sync_from_client();
+    let mut host = make_host(client.clone(), registry);
     let area = Rect::new(0, 0, 100, 24);
 
-    let alpha = synced_module(
-        "test-bundle",
-        "alpha",
-        &wasm_path,
-        vec![
-            ("/page-a", "Page A", ModuleTuiPresentation::Page, true),
-            ("/page-b", "Page B", ModuleTuiPresentation::Page, false),
-            ("/modal", "Modal Box", ModuleTuiPresentation::Modal, false),
-        ],
-        vec![
-            (
-                "open-b",
-                "Alpha: Open Page B",
-                "/page-b",
-                ModuleTuiPresentation::Page,
-            ),
-            (
-                "open-m",
-                "Alpha: Open Modal",
-                "/modal",
-                ModuleTuiPresentation::Modal,
-            ),
-        ],
-        vec!["shared.*"],
-        vec!["topic:read:shared.*", "topic:write:shared.*"],
-    );
-    let beta = synced_module(
-        "test-bundle",
-        "beta",
-        &wasm_path,
-        vec![(
-            "/listener",
-            "Beta Listener",
-            ModuleTuiPresentation::Page,
-            false,
-        )],
-        vec![],
-        vec!["shared.*"],
-        vec!["topic:read:shared.*"],
-    );
-    host.sync_tui_modules(vec![alpha, beta]);
+    let archive = build_bundle_tar(&wasm_bytes);
+    install_and_sync_routes(&client, &mut host, archive).await;
     host.enter_workspace();
 
     // 1. Default route /page-a: increment counter and publish topic update.
@@ -275,8 +237,8 @@ async fn pure_router_keep_alive_modal_palette_topic_sync_and_split_layout() {
         "expected navigation to /page-b:\n{page_b}"
     );
 
-    // 3. Switch to Beta Listener (Alt+2) and verify cross-module TopicChanged sync!
-    host.handle_input(HostInput::Key(alt('2')), area).await;
+    // 3. Switch to Beta Listener (Alt+3) and verify cross-module TopicChanged sync!
+    host.handle_input(HostInput::Key(alt('3')), area).await;
     let (beta_view, _) = render_frame_text(&mut host, 100, 24).await;
     assert!(
         beta_view.contains("ROUTE=/listener") && beta_view.contains("topic=\"v1\""),
@@ -352,38 +314,40 @@ async fn pure_router_keep_alive_modal_palette_topic_sync_and_split_layout() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hide_chrome_modal_esc_priority_clipboard_image_and_host_actions() {
     let wasm_path = fixture_wasm_path();
-    let (_server, client, _home) = boot_isolated_daemon().await;
+    let wasm_bytes = std::fs::read(&wasm_path).unwrap();
+    let (_server, client, registry, _home) = boot_isolated_daemon().await;
     wait_until(Duration::from_secs(10), || client.connection_ready()).await;
-    let _ = client.sync_bundles().await;
 
-    let cache = TempDir::new().unwrap();
     let clip = std::sync::Arc::new(ride_tui::MemoryClipboard::new(None));
     clip.set_image(Some(vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
     let mut host = ride_tui::TuiAppHost::new(
-        client,
+        client.clone(),
+        registry,
         clip,
-        cache.path().to_path_buf(),
         ride_tui::SandboxLimits::default(),
     )
     .unwrap();
-    host.sync_from_client();
     let area = Rect::new(0, 0, 80, 20);
 
-    let mut module = synced_module(
+    let mut full_route = page_route("/full", "FullView", 1, true);
+    full_route.hide_chrome = true;
+    let archive = build_tui_bundle_tar(
         "chrome-bundle",
-        "mod",
-        &wasm_path,
-        vec![
-            ("/full", "FullView", ModuleTuiPresentation::Page, true),
-            ("/norm", "NormalView", ModuleTuiPresentation::Page, false),
-            ("/modal", "Modal Box", ModuleTuiPresentation::Modal, false),
-        ],
-        vec![],
-        vec![],
-        vec!["ui.clipboard"],
+        "0.1.0",
+        &wasm_bytes,
+        &[TestModuleSpec {
+            name: "mod",
+            routes: vec![
+                full_route,
+                page_route("/norm", "NormalView", 2, false),
+                modal_route("/modal", "Modal Box", 3),
+            ],
+            commands: Vec::<CommandSpec>::new(),
+            topics: vec![],
+            capabilities: vec!["ui.clipboard"],
+        }],
     );
-    module.tui.routes[0].hide_chrome = true;
-    host.sync_tui_modules(vec![module]);
+    install_and_sync_routes(&client, &mut host, archive).await;
     host.enter_workspace();
 
     // 1. hide_chrome: true hides top & bottom bars so row 0 has guest content!

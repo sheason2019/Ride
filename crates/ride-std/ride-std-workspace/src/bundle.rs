@@ -327,7 +327,7 @@ async fn cleanup(created: &[String]) {
 }
 
 /// Lands one imported conversation under `id` by sending the snapshot bytes
-/// directly to `ride-std-persist-server`, so each module keeps its own sandbox.
+/// directly to `ride-std-persist`, so each module keeps its own sandbox.
 async fn land_snapshot(id: &str, conversation: &ConversationBundle) -> Result<(), RideError> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(&conversation.snapshot)

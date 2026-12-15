@@ -28,7 +28,7 @@ pub const BUILD_VERSION_LONG: &str = concat!(
     env!("RIDE_GIT_SHA"),
     ", ",
     env!("RIDE_BUILD_TIME"),
-    ", protocol 0.1.0)"
+    ", protocol 0.2.0)"
 );
 
 #[cfg(test)]

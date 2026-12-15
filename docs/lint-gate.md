@@ -16,16 +16,16 @@
 | # | 拦什么 | 用什么 | 失败时 |
 |---|---|---|---|
 | 1 | Rust 存量与新增的一切 clippy 违规 | `cargo clippy --tests -- -D warnings` | 打印违规行，拒 commit |
-| 2 | 同上，但目标是 wasm 的十一个 `ride-std` 引擎模块、四个 `ride-std-*-tui` 视图模块与 `ride-tui-widgets` / `ride-tui-sdk` | 每个 `cargo clippy -p <crate> --target wasm32-wasip2 --tests -- -D warnings` | 同上 |
+| 2 | 同上，但目标是 wasm 的十二个 `ride-std` 同构模块与 `ride-tui-widgets` / `ride-tui-sdk` | 单条统一 `cargo clippy -p ... --target wasm32-wasip2 --tests -- -D warnings`（一次性合并依赖 features 并行检查 14 个 crate） | 同上 |
 | 3 | 新增的**逐字重复代码**（Rust + TypeScript/TSX） | `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0` | 打印新 clone 的位置，拒 commit |
 | 4 | 超过 1000 生产行的文件（`.rs` / `.ts` / `.tsx`） | pre-commit 内的行数检查 + 冻结清单 | 列出超限文件与上限，拒 commit |
 | 5 | 漂移的 `wit/deps/*.wit` 拷贝 | pre-commit 内对每个拷贝 `cmp` 它的唯一源 | 列出漂移的拷贝与源，拒 commit |
 | 6 | 前端 TypeScript 类型与单测 | `pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck && test` | 打印错误，拒 commit |
 
-第 2 道覆盖**十七个**目标 `wasm32-wasip2` 的 crate：十一个 `ride-std` 模块（`ride-std-agent`、
+第 2 道覆盖**十四个**目标 `wasm32-wasip2` 的 crate：十二个同构 `ride-std` 模块（`ride-std-agent`、
 `ride-std-instructions`、`ride-std-provider`、`ride-std-workspace`、`ride-std-client`、
-`ride-std-dispatch`、`ride-std-persist`、`ride-std-subagents`、`ride-std-persona`、`ride-std-sources`、`ride-std-time`），加上四个纯 Cell+Router TUI 视图模块（`ride-std-chat-tui`、`ride-std-workspace-tui`、`ride-std-models-tui`、`ride-std-persona-tui`），加上共享无 TTY TUI 组件库 `ride-tui-widgets` 与 WASM TUI Guest SDK `ride-tui-sdk`。
-全部十五个 `ride-std` wasm crate 均由 `crates/ride-std/bundle.json` 声明为十三个模块（派发与持久化的 server 与 client 各自是两个独立模块，共用一个 wasm；四个 TUI 视图模块各自通过 `tui.wasm` 附着在对应模块上）。
+`ride-std-dispatch`、`ride-std-persist`、`ride-std-subagents`、`ride-std-persona`、`ride-std-sources`、`ride-std-time`、`ride-std-chat`），加上共享无 TTY TUI 组件库 `ride-tui-widgets` 与 WASM TUI Guest SDK `ride-tui-sdk`。
+全部十二个 `ride-std` wasm crate 均由 `crates/ride-std/bundle.json` 声明为十二个同构模块（TUI 与 GUI 视图已收敛到对应同构模块自身的 Peer 入口中，不再拆分独立 `*-tui` 模块）。
 `ride-std-*` 被 `default-members` 排除（只对 `wasm32-wasip2` 编译），而 `ride-tui-widgets` 与 `ride-tui-sdk` 同时参与 native（`default-members`）与 `wasm32-wasip2` 检查，确保纯逻辑与 `wit_guest` wasm 导出双目标均无警告。
 
 只读文档、脚本的提交可以 `git commit --no-verify`。代码改动不许跳过。
@@ -46,7 +46,7 @@
   `path: "wit"` 一个条目，依赖清单就是这个目录本身。
 - 契约的源在 owner 自己的 `wit/`：`kernel.wit` 在 `ride-kernel`，
   `provider.wit` / `agent.wit` / `persist.wit` / `workspace.wit` / `client.wit` 各在
-  `ride-std-<name>`，`tui-view.wit` 在 `crates/ride-tui-sdk/wit/tui-view.wit`。WASI 0.3 两份的源在 `ride-std-provider/wit/deps/`——
+  `ride-std-<name>`，`ratatui.wit` 在 `crates/ride-tui-sdk/wit/ratatui.wit`，`tauri.wit` 在 `crates/ride-tauri/wit/tauri.wit`。WASI 0.3 两份的源在 `ride-std-provider/wit/deps/`——
   它按需保留 `clocks.wit` 与 `http.wit`（已裁去未用的 `service`/`middleware` world
   及 `cli`/`filesystem`/`random`/`sockets`），其余需要时钟的模块只保留 `clocks.wit`。
 - 契约与 world 分文件，是为了消费方 vendor 契约时不被 owner 的 world 拖进
@@ -417,13 +417,13 @@ cargo fmt
 
 `ride-kernel` 没有 `build.rs`（仓库里哪个 crate 都没有），运行时零内嵌 wasm：它只从 `<home>/bundles/<name>/code/`
 扫描并挂载已安装且启用的 bundle，所以 `cargo check -p ride-kernel --tests` 不依赖任何 wasm
-产物。构建 15 个 `ride-std` wasm 并暂存清单供集成测试 seed 进临时测试 home：
+产物。构建 12 个 `ride-std` wasm 并暂存清单（或按需 `--stage-only`）：
 
 ```sh
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
     -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time \
-    -p ride-std-chat-tui -p ride-std-workspace-tui -p ride-std-models-tui -p ride-std-persona-tui --target wasm32-wasip2
+    -p ride-std-chat --target wasm32-wasip2
 node scripts/package-ride-std.mjs --stage-only
 ```
 

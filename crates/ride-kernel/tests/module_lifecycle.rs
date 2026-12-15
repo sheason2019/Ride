@@ -16,7 +16,7 @@ use ride_kernel::{
     WasmRuntime,
 };
 
-const EMIT: &str = "ride:kernel/ride-network-host@0.1.0";
+const EMIT: &str = "ride:kernel/bus@0.2.0";
 
 fn fixture_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lifecycle-module")
@@ -110,7 +110,7 @@ impl BusModule for ProofObserver {
             .with_listen("proof")
     }
 
-    fn invoke_listener(
+    fn deliver(
         &self,
         bus: &Bus,
         invocation: ListenerInvocation,
@@ -146,11 +146,8 @@ fn text(bytes: Option<Vec<u8>>) -> String {
 async fn a_swap_routes_new_calls_to_the_new_instance() {
     let runtime = WasmRuntime::new().unwrap();
     let old = instance(&runtime, "worker", "old", ModulePhase::Core);
-    let orch = {
-        let o = Orchestrator::new();
-        o.mount_module(old.module.clone());
-        o
-    };
+    let orch = Orchestrator::new();
+    orch.mount_and_start(old.module.clone()).await.unwrap();
     let bus = orch.bus();
 
     let kv = bus.deliver("work", "peer", String::new()).await.unwrap();
@@ -171,11 +168,8 @@ async fn a_swap_routes_new_calls_to_the_new_instance() {
 async fn a_failed_init_keeps_the_old_instance_serving() {
     let runtime = WasmRuntime::new().unwrap();
     let old = instance(&runtime, "worker", "old", ModulePhase::Core);
-    let orch = {
-        let o = Orchestrator::new();
-        o.mount_module(old.module.clone());
-        o
-    };
+    let orch = Orchestrator::new();
+    orch.mount_and_start(old.module.clone()).await.unwrap();
     let bus = orch.bus();
 
     let bad = instance(&runtime, "worker", "fail-init", ModulePhase::Core);
@@ -183,7 +177,10 @@ async fn a_failed_init_keeps_the_old_instance_serving() {
         .swap_module("worker", bad.module.clone())
         .await
         .expect_err("init refuses the replacement");
-    assert!(err.contains("init"), "error names the probe: {err}");
+    assert!(
+        err.contains("start") || err.contains("init"),
+        "error names the probe: {err}"
+    );
 
     let kv = bus.deliver("work", "peer", String::new()).await.unwrap();
     assert_eq!(text(kv.get("who").cloned()), "old");
@@ -193,11 +190,8 @@ async fn a_failed_init_keeps_the_old_instance_serving() {
 async fn a_running_chain_finishes_before_the_old_instance_retires() {
     let runtime = WasmRuntime::new().unwrap();
     let old = instance(&runtime, "worker", "old", ModulePhase::Core);
-    let orch = {
-        let o = Orchestrator::new();
-        o.mount_module(old.module.clone());
-        o
-    };
+    let orch = Orchestrator::new();
+    orch.mount_and_start(old.module.clone()).await.unwrap();
     let bus = orch.bus();
 
     // Pin the timing: the slow handler sleeps 400ms mid-chain.
@@ -232,11 +226,8 @@ async fn a_running_chain_finishes_before_the_old_instance_retires() {
 async fn init_and_teardown_run_and_leave_proof() {
     let runtime = WasmRuntime::new().unwrap();
     let old = instance(&runtime, "worker", "old", ModulePhase::Core);
-    let orch = {
-        let o = Orchestrator::new();
-        o.mount_module(old.module.clone());
-        o
-    };
+    let orch = Orchestrator::new();
+    orch.mount_and_start(old.module.clone()).await.unwrap();
 
     let sink: Arc<Mutex<Vec<String>>> = Arc::default();
     orch.mount_module(Arc::new(ProofObserver { sink: sink.clone() }));
@@ -266,11 +257,8 @@ async fn init_and_teardown_run_and_leave_proof() {
 async fn an_unmounted_module_answers_not_found() {
     let runtime = WasmRuntime::new().unwrap();
     let old = instance(&runtime, "worker", "old", ModulePhase::Core);
-    let orch = {
-        let o = Orchestrator::new();
-        o.mount_module(old.module.clone());
-        o
-    };
+    let orch = Orchestrator::new();
+    orch.mount_and_start(old.module.clone()).await.unwrap();
     let bus = orch.bus();
     bus.deliver("work", "peer", String::new()).await.unwrap();
 
@@ -298,24 +286,24 @@ impl BusModule for InitBlocker {
     fn permissions(&self) -> BundlePermissions {
         self.inner.permissions()
     }
-    fn init(&self, bus: &Bus) -> BoxFuture<'_, Option<Result<(), String>>> {
+    fn start(&self, bus: &Bus) -> BoxFuture<'_, Result<(), String>> {
         let inner = self.inner.clone();
         let gate = self.gate.clone();
         let entered = self.entered.clone();
         let bus = bus.clone();
         Box::pin(async move {
-            let out = inner.init(&bus).await;
+            let out = inner.start(&bus).await;
             *entered.lock().unwrap() = true;
             gate.notified().await;
             out
         })
     }
-    fn invoke_listener(
+    fn deliver(
         &self,
         bus: &Bus,
         invocation: ListenerInvocation,
     ) -> BoxFuture<'_, Result<(), String>> {
-        self.inner.invoke_listener(bus, invocation)
+        self.inner.deliver(bus, invocation)
     }
     fn run_instance(
         &self,
@@ -336,11 +324,8 @@ impl BusModule for InitBlocker {
 async fn a_swap_during_init_is_refused() {
     let runtime = WasmRuntime::new().unwrap();
     let old = instance(&runtime, "worker", "old", ModulePhase::Core);
-    let orch = {
-        let o = Orchestrator::new();
-        o.mount_module(old.module.clone());
-        o
-    };
+    let orch = Orchestrator::new();
+    orch.mount_and_start(old.module.clone()).await.unwrap();
 
     let gate = Arc::new(tokio::sync::Notify::new());
     let entered = Arc::new(Mutex::new(false));
@@ -416,11 +401,8 @@ async fn a_module_without_hooks_swaps_as_before() {
         )
     };
     let old = prepare("hookless");
-    let orch = {
-        let o = Orchestrator::new();
-        o.mount_module(old.clone());
-        o
-    };
+    let orch = Orchestrator::new();
+    orch.mount_and_start(old.clone()).await.unwrap();
     let bus = orch.bus();
     let kv = bus.deliver("onion", "peer", "seed".into()).await.unwrap();
     assert_eq!(

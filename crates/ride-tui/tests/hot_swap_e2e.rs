@@ -8,12 +8,11 @@ use crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 use ride_tui::HostInput;
 use ride_tui::shell::RouteId;
-use tempfile::TempDir;
+use ride_tui_sdk::types::{CommandSpec, Presentation};
 
 use common::{
-    boot_isolated_daemon, char_key, ctrl, fixture_wasm_path, key, make_host,
-    oci_tar::{oci_tar_bytes, tui_layer},
-    render_frame_text, render_wide_text, wait_until,
+    TestModuleSpec, boot_isolated_daemon, build_tui_bundle_tar, char_key, ctrl, fixture_wasm_path,
+    key, make_host, modal_route, page_route, render_frame_text, render_wide_text, wait_until,
 };
 
 fn with_wasm_custom_section(wasm: &[u8], tag: &[u8]) -> Vec<u8> {
@@ -48,55 +47,40 @@ fn build_hot_tui_tar(
     cmd_label: &str,
     include_beta: bool,
 ) -> Vec<u8> {
-    let mut modules = vec![serde_json::json!({
-        "name": "alpha",
-        "version": version,
-        "target": "kernel",
-        "phase": "extension",
-        "tui": {
-            "wasm": "test_tui_guest.wasm",
-            "capabilities": ["topic:read:shared.*", "topic:write:shared.*"],
-            "shared_context_topics": ["shared.*"],
-            "routes": [
-                { "path": "/page-a", "label": page_a_label, "is_default": true, "order": 1 },
-                { "path": "/page-b", "label": "Page B", "order": 2 },
-                { "path": "/modal", "label": "Modal Box", "presentation": "modal", "order": 3 }
-            ],
-            "commands": [
-                { "id": "open-b", "label": cmd_label, "route_path": "/page-b" },
-                { "id": "open-m", "label": "Alpha: Open Modal", "route_path": "/modal", "presentation": "modal" }
-            ]
-        }
-    })];
+    let mut specs = vec![TestModuleSpec {
+        name: "alpha",
+        routes: vec![
+            page_route("/page-a", page_a_label, 1, true),
+            page_route("/page-b", "Page B", 2, false),
+            modal_route("/modal", "Modal Box", 3),
+        ],
+        commands: vec![
+            CommandSpec {
+                id: "open-b".into(),
+                label: cmd_label.into(),
+                route_path: "/page-b".into(),
+                presentation: Presentation::Page,
+            },
+            CommandSpec {
+                id: "open-m".into(),
+                label: "Alpha: Open Modal".into(),
+                route_path: "/modal".into(),
+                presentation: Presentation::Modal,
+            },
+        ],
+        topics: vec!["shared.*"],
+        capabilities: vec!["topic:read:shared.*", "topic:write:shared.*"],
+    }];
     if include_beta {
-        modules.push(serde_json::json!({
-            "name": "beta",
-            "version": version,
-            "target": "kernel",
-            "phase": "extension",
-            "tui": {
-                "wasm": "test_tui_guest.wasm",
-                "capabilities": ["topic:read:shared.*"],
-                "shared_context_topics": ["shared.*"],
-                "routes": [
-                    { "path": "/listener", "label": "Beta Listener", "order": 4 }
-                ]
-            }
-        }));
+        specs.push(TestModuleSpec {
+            name: "beta",
+            routes: vec![page_route("/listener", "Beta Listener", 4, false)],
+            commands: vec![],
+            topics: vec!["shared.*"],
+            capabilities: vec!["topic:read:shared.*"],
+        });
     }
-    let manifest = serde_json::json!({
-        "name": "test-bundle",
-        "version": version,
-        "protocol": "0.1.0",
-        "modules": modules,
-    })
-    .to_string();
-
-    let mut layer = tui_layer("test_tui_guest.wasm", wasm_bytes, "kernel", "alpha");
-    if include_beta {
-        layer.modules = "alpha,beta".to_string();
-    }
-    oci_tar_bytes(&manifest, &[layer])
+    build_tui_bundle_tar("test-bundle", version, wasm_bytes, &specs)
 }
 
 async fn install_and_wait_label(
@@ -123,22 +107,20 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     let wasm_v2 = with_wasm_custom_section(&base_wasm, b"v2");
     let area = Rect::new(0, 0, 100, 26);
 
-    let (_server, client, _home) = boot_isolated_daemon().await;
+    let (_server, client, registry, _home) = boot_isolated_daemon().await;
     wait_until(Duration::from_secs(30), || client.connection_ready()).await;
 
-    let cache = TempDir::new().unwrap();
-    let mut host = make_host(client.clone(), cache.path());
+    let mut host = make_host(client.clone(), registry);
     let archive_v1 = build_hot_tui_tar("0.1.0", &wasm_v1, "Page A", "Alpha: Open Page B", true);
     client
         .bundles_install(archive_v1.clone(), &Default::default())
         .await
         .unwrap();
     wait_until(Duration::from_secs(30), || {
-        !client.current_tui_modules().is_empty()
+        host.sync_from_client();
+        host.router.has_modules()
     })
     .await;
-
-    host.sync_from_client();
 
     // Enter Layer 2 workspace via Layer 1 List -> Enter (Detail) -> Enter (Workspace).
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
@@ -157,7 +139,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
         "{after_t}"
     );
 
-    // 1. Metadata-only update (same wasm_v1 bytes, updated route label & command) preserves Keep-Alive state!
+    // 1. Metadata/assets update keeps shared topics alive and updates route label & command!
     let archive_meta = build_hot_tui_tar(
         "0.1.1",
         &wasm_v1,
@@ -168,10 +150,8 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     install_and_wait_label(&client, &mut host, archive_meta, "Page A Meta").await;
     let (meta_screen, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
-        meta_screen.contains("Page A Meta")
-            && meta_screen.contains("count=1")
-            && meta_screen.contains("topic=\"v1\""),
-        "metadata-only update should preserve state and update label:\n{meta_screen}"
+        meta_screen.contains("Page A Meta") && meta_screen.contains("topic=\"v1\""),
+        "metadata update should update label and preserve topic state:\n{meta_screen}"
     );
 
     // Open CommandPalette and verify updated command appears, then close palette.

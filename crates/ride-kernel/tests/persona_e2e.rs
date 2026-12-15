@@ -10,9 +10,7 @@ use std::sync::{Arc, Mutex};
 use futures::future::BoxFuture;
 use ride_kernel::bundle::ModuleLoader;
 use ride_kernel::wasm::{Bus, BusModule, ListenerInvocation};
-use ride_kernel::{
-    ModuleManifest, ModulePhase, ModuleTarget, Orchestrator, RidePaths, WasmRuntime,
-};
+use ride_kernel::{ModuleManifest, ModulePhase, NodeRole, Orchestrator, RidePaths, WasmRuntime};
 use serde::{Deserialize, Serialize};
 
 fn workspace_root() -> PathBuf {
@@ -75,7 +73,7 @@ fn persona_wasm() -> Vec<u8> {
 )]
 mod oci_tar;
 
-use oci_tar::{oci_tar_bytes, read_tar_gz_entries, ui_layer, wasm_layer};
+use oci_tar::{assets_layer, oci_tar_bytes, read_tar_gz_entries, wasm_layer};
 
 fn persona_bundle_tar(version_override: Option<&str>) -> Vec<u8> {
     let pkg_dir = workspace_root().join("crates/ride-std/ride-std-persona");
@@ -95,8 +93,8 @@ fn persona_bundle_tar(version_override: Option<&str>) -> Vec<u8> {
     oci_tar_bytes(
         &manifest_str,
         &[
-            wasm_layer("ride_std_persona.wasm", &wasm, "kernel", "ride-std-persona"),
-            ui_layer(
+            wasm_layer("ride_std_persona.wasm", &wasm, "ride-std-persona"),
+            assets_layer(
                 "ui",
                 &[("entry.js", entry_js.as_slice())],
                 "ride-std-persona",
@@ -178,7 +176,7 @@ impl BusModule for AgentApiStub {
             .with_listen("ride-std::agent::api")
     }
 
-    fn invoke_listener(
+    fn deliver(
         &self,
         bus: &Bus,
         invocation: ListenerInvocation,
@@ -292,7 +290,7 @@ impl BusModule for ExtStateStub {
             .with_listen("ride-std::core::ext-state")
     }
 
-    fn invoke_listener(
+    fn deliver(
         &self,
         bus: &Bus,
         invocation: ListenerInvocation,
@@ -392,18 +390,22 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
     let loader = Arc::new(ModuleLoader::new(ride_kernel::bundle::LoaderContext::new(
         runtime,
         paths.clone(),
-        ModuleTarget::Kernel,
+        NodeRole::Center,
     )));
     let orch = Orchestrator::new().with_loader(Arc::clone(&loader));
     let bus = orch.bus();
 
     let store = Arc::new(Mutex::new(StubStore::default()));
-    orch.mount_module(Arc::new(AgentApiStub {
+    orch.mount_and_start(Arc::new(AgentApiStub {
         store: Arc::clone(&store),
-    }));
-    orch.mount_module(Arc::new(ExtStateStub {
+    }))
+    .await
+    .expect("mount agent stub");
+    orch.mount_and_start(Arc::new(ExtStateStub {
         store: Arc::clone(&store),
-    }));
+    }))
+    .await
+    .expect("mount ext state stub");
 
     // 1. Install real v0.1.0 persona bundle (WASM config + UI layer).
     let archive_v1 = persona_bundle_tar(None);
@@ -415,21 +417,22 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
     assert!(report.enabled);
     assert_eq!(report.version, "0.1.0");
 
-    // 2. Verify client_manifest exposes ui_sha256 & /persona route, and ui_blob unpacks entry.js.
-    let manifest = loader.client_manifest().expect("client manifest");
+    // 2. Verify peer_manifest exposes assets_sha256, and peer_blob unpacks entry.js.
+    let manifest = loader.peer_manifest().expect("peer manifest");
     let entry = manifest
         .modules
         .iter()
         .find(|m| m.manifest.name == "ride-std-persona")
-        .expect("ride-std-persona in client_manifest");
-    let ui_sha = entry.ui_sha256.as_deref().expect("ui_sha256 present");
-    assert_eq!(entry.ui_routes.len(), 1);
-    assert_eq!(entry.ui_routes[0].path, "/persona");
+        .expect("ride-std-persona in peer_manifest");
+    let assets_sha = entry
+        .assets_sha256
+        .as_deref()
+        .expect("assets_sha256 present");
 
     let blob = loader
-        .client_blob(ui_sha)
-        .expect("client_blob succeeds")
-        .expect("ui blob exists");
+        .peer_blob(assets_sha)
+        .expect("peer_blob succeeds")
+        .expect("assets blob exists");
     let entries = read_tar_gz_entries(&blob);
     let unpacked_entry = String::from_utf8(
         entries
@@ -491,7 +494,7 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
         .expect("upgrade persona to 0.2.0");
     assert!(report_v2.enabled);
     assert_eq!(report_v2.version, "0.2.0");
-    let manifest_v2 = loader.client_manifest().expect("client manifest v2");
+    let manifest_v2 = loader.peer_manifest().expect("peer manifest v2");
     assert_eq!(manifest_v2.modules[0].manifest.version, "0.2.0");
 
     let (status, after_upgrade) =
@@ -506,7 +509,7 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
         .expect("disable persona");
     assert!(!disabled.enabled);
     settled(&bus, "ride-std-persona").await;
-    assert!(loader.client_manifest().unwrap().modules.is_empty());
+    assert!(loader.peer_manifest().unwrap().modules.is_empty());
 
     let reenabled = loader
         .set_enabled(&bus, "ride-std-persona", true, &Default::default())
@@ -524,7 +527,7 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
         .expect("uninstall persona");
     settled(&bus, "ride-std-persona").await;
     assert!(loader.list().unwrap().is_empty());
-    assert!(loader.client_manifest().unwrap().modules.is_empty());
+    assert!(loader.peer_manifest().unwrap().modules.is_empty());
     let bundle_dir = paths.root().join("bundles/ride-std-persona");
     assert!(!bundle_dir.join("code").exists());
     assert!(!bundle_dir.join("state.json").exists());

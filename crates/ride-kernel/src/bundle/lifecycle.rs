@@ -108,19 +108,15 @@ impl ModuleLoader {
         if state_changed {
             state.save(&dirs.state())?;
         }
-        let active_kernel_modules: Vec<&ModuleManifest> = manifest
+        let active_modules: Vec<&ModuleManifest> = manifest
             .modules
             .iter()
-            .filter(|module| {
-                module.target == self.context.target
-                    && module.wasm.is_some()
-                    && module_effectively_enabled(module, &state)
-            })
+            .filter(|module| module.wasm.is_some() && module_effectively_enabled(module, &state))
             .collect();
         let mut to_mount = Vec::new();
         let mut kept_fps = Vec::new();
         let activation = (|| -> Result<Vec<PreparedModule>, String> {
-            for module in &active_kernel_modules {
+            for module in &active_modules {
                 let approved = module_approved_permissions(module, &state);
                 let fp = Self::module_fingerprint(&dirs.code(), module, &approved)?;
                 if self.has_matching_fingerprint(name, &module.name, &fp)
@@ -173,13 +169,13 @@ impl ModuleLoader {
                 Ok(self.report(&manifest, bundle_active, pending, warnings))
             }
             Err(err) => {
-                let kernel_modules: Vec<String> = manifest
+                let all_wasm: Vec<String> = manifest
                     .modules
                     .iter()
-                    .filter(|module| module.target == self.context.target && module.wasm.is_some())
+                    .filter(|module| module.wasm.is_some())
                     .map(|module| module.name.clone())
                     .collect();
-                let _ = unmount_named_modules(bus, &kernel_modules).await;
+                let _ = unmount_named_modules(bus, &all_wasm).await;
                 self.clear_bundle_fingerprints(name);
                 state.last_error = Some(err.clone());
                 state.save(&dirs.state())?;
@@ -203,7 +199,7 @@ impl ModuleLoader {
             Ok(manifest) => manifest
                 .modules
                 .iter()
-                .filter(|module| module.target == self.context.target && module.wasm.is_some())
+                .filter(|module| module.wasm.is_some())
                 .map(|module| module.name.clone())
                 .collect(),
             Err(_) => vec![name.to_string()],
@@ -283,7 +279,7 @@ impl ModuleLoader {
             let was_disabled = state.disabled_modules.iter().any(|d| d == module_name);
             let mod_approved = module_approved_permissions(&module, &state);
             let mut warnings = Vec::new();
-            if module.target == self.context.target && module.wasm.is_some() {
+            if module.wasm.is_some() {
                 let fp = Self::module_fingerprint(&dirs.code(), &module, &mod_approved)?;
                 if !(self.has_matching_fingerprint(name, module_name, &fp)
                     && bus.mounted_order(module_name).is_some())
@@ -327,7 +323,7 @@ impl ModuleLoader {
             let bundle_on = bundle_has_active_modules(&manifest, &state);
             return Ok(self.report(&manifest, bundle_on, pending, Vec::new()));
         }
-        if module.target == self.context.target && module.wasm.is_some() {
+        if module.wasm.is_some() {
             unmount_named_modules(bus, &[module_name.to_string()]).await?;
             self.clear_module_fingerprint(name, module_name);
         }
@@ -359,7 +355,6 @@ impl ModuleLoader {
             Ok(manifest) => manifest
                 .modules
                 .iter()
-                .filter(|module| module.target == self.context.target)
                 .map(|module| module.name.clone())
                 .collect(),
             Err(_) => vec![name.to_string()],
@@ -495,7 +490,7 @@ impl ModuleLoader {
         for module in manifest
             .modules
             .iter()
-            .filter(|m| m.target == self.context.target && module_effectively_enabled(m, state))
+            .filter(|m| module_effectively_enabled(m, state))
         {
             let approved = module_approved_permissions(module, state);
             if let Some(prepared) = self.prepare_one_module(code, manifest, module, &approved)? {
@@ -530,10 +525,14 @@ impl ModuleLoader {
         let Some(wasm) = module.wasm.as_deref() else {
             return Ok(None);
         };
+        let assets_dir = module
+            .normalized_assets()
+            .map(|rel| code.join(rel))
+            .filter(|dir| dir.is_dir());
         let perms = module.effective_permissions(module_approved);
-        let context = self
-            .context
-            .bundle_context(&manifest.name, &module.name, &perms.dangerous);
+        let context =
+            self.context
+                .bundle_context(&manifest.name, &module.name, assets_dir, &perms.dangerous);
         let path = code.join(wasm);
         let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
         Ok(Some(Arc::new(
@@ -633,15 +632,12 @@ impl ModuleLoader {
                     .iter()
                     .map(|module| BundleModuleView {
                         name: module.name.clone(),
-                        target: module.target,
                         enabled: module_effectively_enabled(module, &state),
                         disabled: disabled_modules.contains(&module.name),
                         declared: module.permissions.dangerous.clone(),
                         approved: module_approved_permissions(module, &state),
                         pending: module_pending_permissions(module, &state),
-                        has_wasm: module.wasm.is_some(),
-                        has_ui: module.ui.is_some(),
-                        has_tui: module.tui.is_some(),
+                        has_assets: module.assets.is_some(),
                     })
                     .collect();
                 BundleView {
@@ -733,13 +729,7 @@ impl ModuleLoader {
                 ));
             }
         }
-        let staging = stage_from_cas(
-            &self.context.paths,
-            self.context.target,
-            &cas,
-            &validated,
-            &bundle_manifest,
-        )?;
+        let staging = stage_from_cas(&self.context.paths, &cas, &validated, &bundle_manifest)?;
         let source = BundleSource::Oci {
             reference,
             digest: prev_digest,
@@ -769,7 +759,11 @@ impl ModuleLoader {
         for state in self.list()? {
             let dirs = BundleDirs::new(&self.context.paths, &state.name);
             if let Some(assets) = OciAssetIndex::load(&dirs.code()) {
-                for blob in assets.wasm_blobs.values().chain(assets.ui_layers.values()) {
+                for blob in assets
+                    .wasm_blobs
+                    .values()
+                    .chain(assets.asset_layers.values())
+                {
                     kept.insert(blob.sha256.clone());
                 }
             }
@@ -897,24 +891,17 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::bundle::LoaderContext;
+    use crate::bundle::{LoaderContext, test_network_listener_wasm};
     use crate::host::RidePaths;
-    use crate::wasm::{Bus, ModuleTarget, Orchestrator, WasmRuntime};
+    use crate::wasm::{Bus, NodeRole, Orchestrator, WasmRuntime};
 
-    /// A UI-only module entry: toggling it exercises the state record and
-    /// the listing without needing a compilable wasm file.
-    fn ui_module(name: &str, phase: &str) -> serde_json::Value {
+    fn test_module(name: &str, phase: &str) -> serde_json::Value {
         serde_json::json!({
             "name": name,
-            "version": "0.1.0",
-            "target": "kernel",
+            "version": "0.2.0",
             "phase": phase,
-            "ui": {
-                "mode": "esm",
-                "entry": "ui/entry.js",
-                "assets": "ui",
-                "routes": [{ "path": "/x", "title": "X", "placement": "sidebar" }],
-            },
+            "wasm": "mod.wasm",
+            "assets": "assets",
         })
     }
 
@@ -926,10 +913,11 @@ mod tests {
     ) -> BundleDirs {
         let paths = RidePaths::new(home);
         let dirs = BundleDirs::new(&paths, name);
-        std::fs::create_dir_all(dirs.code().join("ui")).expect("code dir");
+        std::fs::create_dir_all(dirs.code().join("assets")).expect("code dir");
         std::fs::write(dirs.code().join("bundle.json"), manifest.to_string()).expect("manifest");
-        std::fs::write(dirs.code().join("ui/entry.js"), "export {};").expect("entry");
-        let mut state = BundleState::new(name, "0.1.0");
+        std::fs::write(dirs.code().join("mod.wasm"), test_network_listener_wasm()).expect("wasm");
+        std::fs::write(dirs.code().join("assets/entry.js"), "export {};").expect("asset");
+        let mut state = BundleState::new(name, "0.2.0");
         tune(&mut state);
         state.save(&dirs.state()).expect("state");
         dirs
@@ -942,7 +930,7 @@ mod tests {
         let loader = Arc::new(ModuleLoader::new(LoaderContext::new(
             runtime,
             paths,
-            ModuleTarget::Kernel,
+            NodeRole::Center,
         )));
         let orchestrator = Orchestrator::new().with_loader(Arc::clone(&loader));
         let bus = orchestrator.bus();
@@ -952,10 +940,10 @@ mod tests {
     fn two_module_manifest(essential: bool, phase: &str) -> serde_json::Value {
         serde_json::json!({
             "name": "toggle-demo",
-            "version": "0.1.0",
+            "version": "0.2.0",
             "protocol": crate::wasm::PROTOCOL_VERSION,
             "essential": essential,
-            "modules": [ui_module("ui-a", phase), ui_module("ui-b", "extension")],
+            "modules": [test_module("ui-a", phase), test_module("ui-b", "extension")],
         })
     }
 
@@ -995,7 +983,7 @@ mod tests {
             .iter()
             .find(|module| module.name == "ui-a")
             .expect("ui-a view");
-        assert!(!view_a.enabled && view_a.disabled && view_a.has_ui && !view_a.has_wasm);
+        assert!(!view_a.enabled && view_a.disabled && view_a.has_assets);
         let view_b = view
             .module_views
             .iter()
@@ -1144,8 +1132,7 @@ mod tests {
             "protocol": crate::wasm::PROTOCOL_VERSION,
             "modules": [{
                 "name": "broken-mod",
-                "version": "0.1.0",
-                "target": "kernel",
+                "version": "0.2.0",
                 "phase": "extension",
                 "wasm": "missing.wasm",
             }],
@@ -1192,8 +1179,8 @@ mod tests {
         assert!(view.enabled);
         assert!(view.last_error.is_some());
         assert!(
-            loader.client_manifest().unwrap().modules.is_empty(),
-            "errored bundle is still withheld from client distribution"
+            loader.peer_manifest().unwrap().modules.is_empty(),
+            "errored bundle is still withheld from peer distribution"
         );
 
         let disabled_again = loader
@@ -1229,7 +1216,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(loader.list().unwrap().len(), 1);
-        let manifest = loader.client_manifest().expect("healthy sync succeeds");
+        let manifest = loader.peer_manifest().expect("healthy sync succeeds");
         assert_eq!(manifest.modules.len(), 2);
         assert!(manifest.modules.iter().all(|m| m.bundle == "toggle-demo"));
 

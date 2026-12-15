@@ -3,7 +3,7 @@
 //! the `machines` HTTP endpoint.
 
 use crate::machines;
-use crate::ride::kernel::ride_network_host::Context;
+use crate::ride::kernel::bus::Context;
 use crate::ride::std_workspace::ext::{
     ExtHttpRequest, ExtHttpResponse, InstructionResponse, InstructionSection,
 };
@@ -29,7 +29,7 @@ pub(crate) async fn instruction(ctx: &Context) -> Result<(), String> {
 }
 
 /// `ride-std::ext::http` / `kernel::ext_http`: the listing as the `machines` /
-/// `ride-std-dispatch-server` endpoint.
+/// `ride-std-dispatch` endpoint.
 pub(crate) async fn http(ctx: &Context, point_to_point: bool) -> Result<(), String> {
     let raw = ctx.get_value("request").unwrap_or_default();
     let request: ExtHttpRequest = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;

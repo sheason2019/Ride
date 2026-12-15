@@ -1,12 +1,11 @@
 use ride_client::storage::{
-    ensure_ui_storage_capability, storage_get, storage_keys, storage_remove, storage_set,
+    ensure_module_storage_capability, storage_get, storage_keys, storage_remove, storage_set,
 };
 use tauri::State;
 
 use crate::error::Failure;
 
 use super::HostState;
-use super::bundles::collect_ui_modules;
 
 #[tauri::command]
 pub async fn module_storage_get(
@@ -16,8 +15,8 @@ pub async fn module_storage_get(
     key: String,
 ) -> Result<Option<String>, Failure> {
     let client = state.client()?;
-    let modules = collect_ui_modules(&client);
-    ensure_ui_storage_capability(&modules, &bundle, &module)?;
+    let modules = client.current_modules();
+    ensure_module_storage_capability(&modules, &bundle, &module)?;
     let _guard = state.storage_guard();
     storage_get(client.paths(), &bundle, &module, &key).map_err(Failure::from)
 }
@@ -31,8 +30,8 @@ pub async fn module_storage_set(
     value: String,
 ) -> Result<(), Failure> {
     let client = state.client()?;
-    let modules = collect_ui_modules(&client);
-    ensure_ui_storage_capability(&modules, &bundle, &module)?;
+    let modules = client.current_modules();
+    ensure_module_storage_capability(&modules, &bundle, &module)?;
     let _guard = state.storage_guard();
     storage_set(client.paths(), &bundle, &module, &key, &value).map_err(Failure::from)
 }
@@ -45,8 +44,8 @@ pub async fn module_storage_remove(
     key: String,
 ) -> Result<(), Failure> {
     let client = state.client()?;
-    let modules = collect_ui_modules(&client);
-    ensure_ui_storage_capability(&modules, &bundle, &module)?;
+    let modules = client.current_modules();
+    ensure_module_storage_capability(&modules, &bundle, &module)?;
     let _guard = state.storage_guard();
     storage_remove(client.paths(), &bundle, &module, &key).map_err(Failure::from)
 }
@@ -58,44 +57,38 @@ pub async fn module_storage_keys(
     module: String,
 ) -> Result<Vec<String>, Failure> {
     let client = state.client()?;
-    let modules = collect_ui_modules(&client);
-    ensure_ui_storage_capability(&modules, &bundle, &module)?;
+    let modules = client.current_modules();
+    ensure_module_storage_capability(&modules, &bundle, &module)?;
     let _guard = state.storage_guard();
     storage_keys(client.paths(), &bundle, &module).map_err(Failure::from)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
-    use ride_client::SyncedUiModule;
+    use ride_client::SyncedModule;
     use ride_client::storage::MAX_MODULE_STORAGE_BYTES;
     use ride_kernel::RidePaths;
-    use ride_kernel::wasm::{ModuleUiManifest, ModuleUiMode, ModuleUiTrust};
 
     #[test]
     fn tauri_adapter_maps_shared_storage_errors_to_failure_codes() {
         let dir = std::env::temp_dir().join(format!("ride-tauri-storage-{}", uuid::Uuid::new_v4()));
         let paths = RidePaths::new(&dir);
 
-        let modules = vec![SyncedUiModule {
+        let modules = vec![SyncedModule {
             bundle: "b1".to_string(),
-            version: "0.1.0".to_string(),
+            version: "0.2.0".to_string(),
             module: "without-cap".to_string(),
-            ui: ModuleUiManifest {
-                trust: ModuleUiTrust::Sandboxed,
-                mode: ModuleUiMode::Iframe,
-                assets: "ui".to_string(),
-                entry: "ui/index.html".to_string(),
-                routes: Vec::new(),
-                slots: Vec::new(),
-                shared_context_topics: Vec::new(),
-                capabilities: vec!["agent.read".to_string()],
-            },
-            ui_sha256: None,
-            cache_dir: None,
+            wasm_sha256: "0".repeat(64),
+            assets_sha256: None,
+            assets_dir: None,
+            capabilities: vec!["agent.read".to_string()],
+            sandbox_dir: PathBuf::new(),
         }];
 
-        let denied: Failure = ensure_ui_storage_capability(&modules, "b1", "without-cap")
+        let denied: Failure = ensure_module_storage_capability(&modules, "b1", "without-cap")
             .unwrap_err()
             .into();
         assert_eq!(denied.code, "forbidden");

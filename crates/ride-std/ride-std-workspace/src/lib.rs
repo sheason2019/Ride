@@ -22,6 +22,7 @@ mod network;
 mod persist_api;
 mod server;
 mod store;
+mod tui;
 
 wit_bindgen::generate!({
     path: "wit",
@@ -35,49 +36,140 @@ wit_bindgen::generate!({
     ],
 });
 
+use crate::ride::kernel::bus::{Context, ModuleContext};
+use crate::ride::kernel::sys::NodeRole;
+use crate::ride::tauri::host as tauri_host;
+use crate::ride::tauri::types::{I18nEntry, RenderMode, RoutePlacement, RouteSpec, TrustLevel};
+use wit_bindgen::rt::async_support::spawn_local;
+
 const MODULE_NAME: &str = "ride-std-workspace";
+
+const CENTER_CHANNELS: [&str; 15] = [
+    "models",
+    "rpc",
+    "agent-rpc",
+    "agents",
+    "link-gone",
+    "link-error",
+    "kernel::ext_http",
+    "kernel::module_rpc",
+    "ride-std::core::ext-config",
+    "ride-std::agent::api",
+    "ride-std::agent::resolve-media",
+    "ride-std::agent::externalize-media",
+    "ride-std::agent::event",
+    "ride-std::ext::tool-catalog",
+    "ride-std::ext::tool-execute",
+];
 
 pub struct WorkspaceComponent;
 
-impl exports::ride::kernel::ride_network_guest::Guest for WorkspaceComponent {
-    async fn handle(
-        channel: String,
-        ctx: &crate::ride::kernel::ride_network_host::Context,
-    ) -> Result<(), String> {
-        match channel.as_str() {
-            "ride-std::ext::tool-catalog" => return bundle_publish::catalog(ctx).await,
-            "ride-std::ext::tool-execute" => return bundle_publish::execute(ctx).await,
-            _ => {}
+impl exports::ride::kernel::module_guest::Guest for WorkspaceComponent {
+    async fn start(ctx: ModuleContext) -> Result<(), String> {
+        match ctx.node_info().role {
+            NodeRole::Center => {
+                if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+                    eprintln!("life: init begin {MODULE_NAME}");
+                }
+                server::open_workspace().await.map_err(|err| err.message)?;
+                for ch in CENTER_CHANNELS {
+                    let mut sub = ctx.subscribe(ch.to_string()).await?;
+                    let ordered = matches!(
+                        ch,
+                        "ride-std::agent::event" | network::LINK_GONE | network::LINK_ERROR
+                    );
+                    spawn_local(async move {
+                        while let Some(c) = sub.next().await {
+                            if ordered {
+                                finish_msg(dispatch_center(ch, &c).await, &c);
+                            } else {
+                                spawn_local(async move {
+                                    finish_msg(dispatch_center(ch, &c).await, &c);
+                                });
+                            }
+                        }
+                    });
+                }
+                ctx.ready();
+                if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+                    eprintln!("life: init done {MODULE_NAME}");
+                }
+                ctx.wait_teardown().await;
+                if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+                    eprintln!("life: teardown begin {MODULE_NAME}");
+                }
+                server::retire().await;
+                if std::env::var_os("RIDE_LIFE_LOG").is_some() {
+                    eprintln!("life: teardown done {MODULE_NAME}");
+                }
+                Ok(())
+            }
+            NodeRole::Peer => {
+                let has_tauri = ctx.has_extension("ride:tauri@0.2.0");
+                let has_ratatui = ctx.has_extension("ride:ratatui@0.2.0");
+                if !has_tauri && !has_ratatui {
+                    return Ok(());
+                }
+                if has_tauri {
+                    tauri_host::register_topics(&["ride-std.active-agent".to_string()])?;
+                    tauri_host::register_route(&RouteSpec {
+                        path: "/workspace".into(),
+                        title: "Workspace".into(),
+                        title_i18n: vec![I18nEntry {
+                            lang: "zh".into(),
+                            text: "工作区".into(),
+                        }],
+                        placement: RoutePlacement::Sidebar,
+                        icon: Some("workspace".into()),
+                        order: 20,
+                        is_default: false,
+                        entry: "index.html".into(),
+                        mode: RenderMode::Iframe,
+                        trust: TrustLevel::Sandboxed,
+                    })?;
+                    tauri_host::register_route(&RouteSpec {
+                        path: "/models".into(),
+                        title: "Models".into(),
+                        title_i18n: vec![I18nEntry {
+                            lang: "zh".into(),
+                            text: "模型".into(),
+                        }],
+                        placement: RoutePlacement::SettingsTab,
+                        icon: Some("bot".into()),
+                        order: 10,
+                        is_default: false,
+                        entry: "index.html".into(),
+                        mode: RenderMode::Iframe,
+                        trust: TrustLevel::Sandboxed,
+                    })?;
+                }
+                if has_ratatui {
+                    tui::mount_ratatui().await?;
+                }
+                ctx.ready();
+                ctx.wait_teardown().await;
+                Ok(())
+            }
         }
-        if network::is_slice(&channel) {
-            return network::dispatch(&channel, ctx).await;
-        }
-        network::handle(&channel, ctx).await;
-        Ok(())
     }
 }
 
-impl exports::ride::kernel::ride_module_guest::Guest for WorkspaceComponent {
-    async fn init() -> Result<(), String> {
-        if std::env::var_os("RIDE_LIFE_LOG").is_some() {
-            eprintln!("life: init begin {MODULE_NAME}");
-        }
-        server::open_workspace().await.map_err(|err| err.message)?;
-        if std::env::var_os("RIDE_LIFE_LOG").is_some() {
-            eprintln!("life: init done {MODULE_NAME}");
-        }
-        Ok(())
+fn finish_msg(res: Result<(), String>, ctx: &Context) {
+    match res {
+        Ok(()) => ctx.finish(),
+        Err(err) => ctx.fail(&err),
     }
+}
 
-    async fn teardown() -> Result<(), String> {
-        if std::env::var_os("RIDE_LIFE_LOG").is_some() {
-            eprintln!("life: teardown begin {MODULE_NAME}");
+async fn dispatch_center(channel: &str, ctx: &Context) -> Result<(), String> {
+    match channel {
+        "ride-std::ext::tool-catalog" => bundle_publish::catalog(ctx).await,
+        "ride-std::ext::tool-execute" => bundle_publish::execute(ctx).await,
+        _ if network::is_slice(channel) => network::dispatch(channel, ctx).await,
+        _ => {
+            network::handle(channel, ctx).await;
+            Ok(())
         }
-        server::retire().await;
-        if std::env::var_os("RIDE_LIFE_LOG").is_some() {
-            eprintln!("life: teardown done {MODULE_NAME}");
-        }
-        Ok(())
     }
 }
 

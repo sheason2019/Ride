@@ -1,16 +1,5 @@
-//! The module table's lifecycle: mounting at a chosen position, swapping a
-//! mounted module for a replacement, and unmounting one — without stopping the
-//! bus.
-//!
-//! A swap places an instance whose `init` health probe already ran in the
-//! caller (see [`probe`] / [`swap_probed`]) — the probe's failure leaves the
-//! mounted instance serving — then replaces the table entry under the write
-//! lock, keeping its onion position. The old
-//! instance then drains (its running calls get [`DRAIN_TIMEOUT`] to finish),
-//! runs `teardown` (bounded by [`TEARDOWN_TIMEOUT`]), and is dropped, which
-//! aborts its store. While a name is mid-`init` or mid-drain the table marks
-//! it busy and refuses another lifecycle operation on it, so a hook calling
-//! back into the host can neither race its own swap nor deadlock on it.
+//! The module table's lifecycle: starting, probing, mounting, swapping, and
+//! retiring modules without stopping the bus.
 
 use super::{
     Bus, BusModule, DRAIN_TIMEOUT, Lifecycle, Placement, TEARDOWN_TIMEOUT, place,
@@ -18,8 +7,6 @@ use super::{
 };
 use std::sync::Arc;
 
-/// Marks `name` busy for the duration of a lifecycle operation. Dropping the
-/// guard clears the mark even when the operation failed or was cancelled.
 struct Busy<'a> {
     bus: &'a Bus,
     name: String,
@@ -56,19 +43,6 @@ impl Drop for Busy<'_> {
     }
 }
 
-/// Mount `module` at `placement`, running its `init` hook first as the health
-/// probe: an instance that cannot start never reaches the table.
-///
-/// The two placements differ only in where the entry lands — a re-enable must
-/// return to the hole it left, because positions are never renumbered and the
-/// end of the onion is a different set of listeners around it. Everything that
-/// decides whether it may land at all lives in [`super::place`], so the async
-/// and synchronous mounts cannot drift apart.
-///
-/// A name still draining refuses this the same way any mount does: the old
-/// instance has not finished its `teardown`, and mounting over it would race
-/// the store it is tearing down. That refusal is the caller's answer, not
-/// something this function waits out.
 pub(super) async fn mount(
     bus: &Bus,
     placement: Placement,
@@ -76,12 +50,10 @@ pub(super) async fn mount(
 ) -> Result<usize, String> {
     let manifest = module.manifest();
     validate_module_patterns(&manifest)?;
-    // Before the probe, not after: a held position must not cost a guest's
-    // `init`.
     bus.fits(&module, placement)?;
     let busy = Busy::mark(bus, &manifest.name, Lifecycle::Installing)?;
-    if let Some(Err(err)) = module.init(bus).await {
-        return Err(format!("module `{}` init failed: {err}", manifest.name));
+    if let Err(err) = module.start(bus).await {
+        return Err(format!("module `{}` start failed: {err}", manifest.name));
     }
     let placed = place(
         &mut bus.table.write().expect("orchestrator lock"),
@@ -93,26 +65,17 @@ pub(super) async fn mount(
     placed
 }
 
-/// Run `init` on an instance that is not on the table yet, purely as a health
-/// probe. The busy mark covers the init, so a concurrent swap or unmount of the
-/// same name is refused while it runs, exactly as for a normal mount.
-///
-/// The caller owns the probed instance: it must place it with [`mount_probed`]
-/// / [`swap_probed`], or tear it down if the probe failed later in the batch.
 pub(crate) async fn probe(bus: &Bus, module: &Arc<dyn BusModule>) -> Result<(), String> {
     let manifest = module.manifest();
     validate_module_patterns(&manifest)?;
     let busy = Busy::mark(bus, &manifest.name, Lifecycle::Installing)?;
-    if let Some(Err(err)) = module.init(bus).await {
-        return Err(format!("module `{}` init failed: {err}", manifest.name));
+    if let Err(err) = module.start(bus).await {
+        return Err(format!("module `{}` start failed: {err}", manifest.name));
     }
     drop(busy);
     Ok(())
 }
 
-/// Place an instance whose `init` already ran in [`probe`], without probing it
-/// a second time. A failed placement leaves the caller holding an instance it
-/// must tear down.
 pub(crate) fn mount_probed(
     bus: &Bus,
     placement: Placement,
@@ -132,8 +95,6 @@ pub(crate) fn mount_probed(
     placed
 }
 
-/// The checks both swap paths share: the replacement must be named `name`,
-/// be a legal manifest, and serve this table's target.
 fn check_replacement(bus: &Bus, name: &str, module: &Arc<dyn BusModule>) -> Result<(), String> {
     let manifest = module.manifest();
     if manifest.name != name {
@@ -151,15 +112,9 @@ fn check_replacement(bus: &Bus, name: &str, module: &Arc<dyn BusModule>) -> Resu
     {
         return Err(format!("module `{name}` is not mounted"));
     }
-    if manifest.target != table.target {
-        return Err(format!("module `{name}` serves another target"));
-    }
     Ok(())
 }
 
-/// The table half of a swap. `busy` is the mark the caller took — for a
-/// probing swap it covers the `init` as well as this write — and is dropped
-/// here before the old instance's retirement is spawned.
 fn replace_entry(
     bus: &Bus,
     name: &str,
@@ -181,8 +136,6 @@ fn replace_entry(
         entry.permissions = permissions;
         old
     };
-    // The old instance leaves the table but its in-flight streams still speak
-    // to it until the retirement below finishes.
     bus.draining
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -214,13 +167,11 @@ fn spawn_module_retired(bus: &Bus, old: &Arc<dyn BusModule>, name: &str, reason:
     }
 }
 
-/// Replace the entry `name` with `module`, running its `init` first as the
-/// health probe. A failure changes nothing on the table.
 pub(super) async fn swap(bus: &Bus, name: &str, module: Arc<dyn BusModule>) -> Result<(), String> {
     check_replacement(bus, name, &module)?;
     let busy = Busy::mark(bus, name, Lifecycle::Installing)?;
-    if let Some(Err(err)) = module.init(bus).await {
-        return Err(format!("module `{name}` init failed: {err}"));
+    if let Err(err) = module.start(bus).await {
+        return Err(format!("module `{name}` start failed: {err}"));
     }
     let old = replace_entry(bus, name, module, busy);
     spawn_module_retired(bus, &old, name, "module_reloaded");
@@ -230,8 +181,6 @@ pub(super) async fn swap(bus: &Bus, name: &str, module: Arc<dyn BusModule>) -> R
     Ok(())
 }
 
-/// Replace the entry with an instance whose `init` already ran in [`probe`],
-/// skipping the second health probe.
 pub(crate) async fn swap_probed(
     bus: &Bus,
     name: &str,
@@ -247,8 +196,6 @@ pub(crate) async fn swap_probed(
     Ok(())
 }
 
-/// Remove the entry `name` and retire its instance. Its onion position stays
-/// a hole; positions are never renumbered.
 pub(super) async fn unmount(bus: &Bus, name: &str) -> Result<(), String> {
     let busy = Busy::mark(bus, name, Lifecycle::Draining)?;
     let old = {
@@ -265,22 +212,11 @@ pub(super) async fn unmount(bus: &Bus, name: &str) -> Result<(), String> {
     };
     drop(busy);
     spawn_module_retired(bus, &old, name, "module_unmounted");
-    let bus_retire = bus.clone();
-    let module_name = name.to_string();
-    super::host::wasm_executor().spawn(async move { retire(bus_retire, module_name, old).await });
+    retire(bus.clone(), name.to_string(), old).await;
     Ok(())
 }
 
-/// Drain the retired instance's running calls, give its `teardown` hook a
-/// bounded turn, then drop it — the drop aborts its store. The busy mark is
-/// held throughout, so a fresh mount of the same name waits for the old
-/// instance to be fully gone.
 async fn retire(bus: Bus, name: String, module: Arc<dyn BusModule>) {
-    // Hold the draining mark so a fresh mount/swap of this name waits until
-    // the old instance is fully gone. A collision here would mean another
-    // lifecycle operation raced in; it cannot happen on the paths above
-    // (their marks are dropped before this task spawns), but if it ever
-    // does, the instance still retires — only the mark is not ours.
     let _busy = Busy::mark(&bus, &name, Lifecycle::Draining).ok();
     if tokio::time::timeout(DRAIN_TIMEOUT, module.drain())
         .await

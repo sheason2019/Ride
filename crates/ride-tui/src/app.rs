@@ -7,22 +7,20 @@ mod input;
 #[path = "app_render.rs"]
 mod render;
 
-use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
 use futures::stream::{FuturesUnordered, StreamExt};
 use ratatui::layout::Rect;
 use ride_client::{
-    BundleModulesUpdated, BundleSyncState, Client, ConnectionState, SyncReason, SyncedTuiModule,
+    BundleModulesUpdated, BundleSyncState, Client, ConnectionState, SyncReason, SyncedModule,
 };
 use ride_kernel::bundle::{BundleCatalogConfig, BundleView, load_catalog};
 use ride_tui_sdk::types::{HostAction, LogLevel, Size, TuiEvent};
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::platform::ClipboardProvider;
-use crate::runtime::{HostServices, SandboxLimits, StreamWake, WasmTuiEngine};
+use crate::runtime::{HostServices, SandboxLimits, StreamWake, TuiRouteRegistry};
 use crate::screens::{DaemonScreen, EmptyWorkspaceScreen, SurfaceTheme};
 use crate::shell::{CommandPalette, ConfirmDialog, Router, ShellRects, ToastState};
 use crate::terminal::HostInput;
@@ -33,7 +31,7 @@ pub use daemon::run_connect;
 pub struct TuiAppHost {
     pub client: Client,
     pub services: Arc<HostServices>,
-    pub engine: WasmTuiEngine,
+    pub registry: Arc<TuiRouteRegistry>,
     pub router: Router,
     pub daemon_screen: DaemonScreen,
     pub empty_screen: EmptyWorkspaceScreen,
@@ -42,6 +40,7 @@ pub struct TuiAppHost {
     pub toast: ToastState,
     pub theme: SurfaceTheme,
     pub daemon_page_open: bool,
+    pub(crate) limits: SandboxLimits,
     pub(crate) auto_enter_workspace_on_install: bool,
     pub(crate) bundle_catalog: BundleCatalogConfig,
     pub(crate) quit_requested: bool,
@@ -51,7 +50,8 @@ pub struct TuiAppHost {
     pub(crate) stream_rx: mpsc::UnboundedReceiver<StreamWake>,
     pub(crate) conn_rx: watch::Receiver<ConnectionState>,
     pub(crate) sync_rx: watch::Receiver<BundleSyncState>,
-    pub(crate) tui_rx: watch::Receiver<Vec<SyncedTuiModule>>,
+    pub(crate) modules_rx: watch::Receiver<Vec<SyncedModule>>,
+    pub(crate) routes_rx: watch::Receiver<u64>,
     pub(crate) bundles_rx: watch::Receiver<Option<Vec<BundleView>>>,
     pub(crate) modules_updated_rx: broadcast::Receiver<BundleModulesUpdated>,
     pub(crate) jobs: FuturesUnordered<DaemonJob>,
@@ -60,20 +60,22 @@ pub struct TuiAppHost {
 impl TuiAppHost {
     pub fn new(
         client: Client,
+        registry: Arc<TuiRouteRegistry>,
         clipboard: Arc<dyn ClipboardProvider>,
-        cache_dir: PathBuf,
         limits: SandboxLimits,
     ) -> Result<Self, String> {
-        let engine = WasmTuiEngine::new(cache_dir, limits)?;
         let (stream_tx, stream_rx) = mpsc::unbounded_channel();
         let services = Arc::new(HostServices::new(
             client.clone(),
             clipboard,
             stream_tx.clone(),
         ));
+        registry.set_call_timeout(limits.call_timeout);
+        registry.attach_services(Arc::clone(&services));
         let conn_rx = client.connection_state();
         let sync_rx = client.sync_state();
-        let tui_rx = client.tui_modules();
+        let modules_rx = client.modules();
+        let routes_rx = registry.watch();
         let bundles_rx = client.bundles_stream();
         let modules_updated_rx = client.modules_updated();
 
@@ -91,7 +93,7 @@ impl TuiAppHost {
         let mut host = Self {
             client,
             services,
-            engine,
+            registry,
             router,
             daemon_screen: DaemonScreen::default(),
             empty_screen: EmptyWorkspaceScreen,
@@ -100,6 +102,7 @@ impl TuiAppHost {
             toast: ToastState::default(),
             theme,
             daemon_page_open: true,
+            limits,
             auto_enter_workspace_on_install: false,
             bundle_catalog,
             quit_requested: false,
@@ -109,7 +112,8 @@ impl TuiAppHost {
             stream_rx,
             conn_rx,
             sync_rx,
-            tui_rx,
+            modules_rx,
+            routes_rx,
             bundles_rx,
             modules_updated_rx,
             jobs: FuturesUnordered::new(),
@@ -120,9 +124,7 @@ impl TuiAppHost {
         );
         let saved = ride_kernel::auth::list_daemons(host.paths.root());
         host.daemon_screen.set_saved_daemons(saved);
-        let initial_tuis = host.client.current_tui_modules();
-        host.sync_tui_modules(initial_tuis);
-        host.refresh_daemon_status();
+        host.sync_tui_routes();
         host.enqueue_probe_daemons();
         Ok(host)
     }
@@ -144,9 +146,9 @@ impl TuiAppHost {
         self.palette.close();
     }
 
-    pub fn sync_tui_modules(&mut self, modules: Vec<SyncedTuiModule>) {
-        self.services.set_tui_modules(modules.clone());
-        self.router.sync_modules(&modules);
+    pub fn sync_tui_routes(&mut self) {
+        let synced = self.client.current_modules();
+        self.router.sync_routes(&self.registry, &synced);
         if self.auto_enter_workspace_on_install && self.router.has_modules() {
             self.auto_enter_workspace_on_install = false;
             self.enter_workspace();
@@ -167,17 +169,14 @@ impl TuiAppHost {
     pub(crate) fn refresh_daemon_status(&mut self) {
         let conn = self.client.current_connection_state();
         let sync = self.client.sync_state().borrow().clone();
-        let tuis = self.services.snapshot_tui_modules();
-        let mut counts = HashMap::new();
-        for m in &tuis {
-            *counts.entry(m.bundle.clone()).or_insert(0usize) += 1;
-        }
+        let synced = self.client.current_modules();
+        let (tui_total, counts) = self.registry.count_tui_modules_by_bundle(&synced);
         self.daemon_screen.set_connection(
             self.client.url(),
             self.active_is_local,
             conn,
             sync,
-            tuis.len(),
+            tui_total,
             counts,
         );
         self.daemon_screen
@@ -185,19 +184,26 @@ impl TuiAppHost {
     }
 
     pub fn sync_from_client(&mut self) {
-        let mut changed = false;
+        let mut status_changed = false;
         if self.conn_rx.has_changed().unwrap_or(false) {
             let _ = self.conn_rx.borrow_and_update();
-            changed = true;
+            status_changed = true;
         }
         if self.sync_rx.has_changed().unwrap_or(false) {
             let _ = self.sync_rx.borrow_and_update();
-            changed = true;
+            status_changed = true;
         }
-        if self.tui_rx.has_changed().unwrap_or(false) {
-            let modules = self.tui_rx.borrow_and_update().clone();
-            self.sync_tui_modules(modules);
-        } else if changed {
+        let modules_changed = self.modules_rx.has_changed().unwrap_or(false);
+        if modules_changed {
+            let _ = self.modules_rx.borrow_and_update();
+        }
+        let routes_changed = self.routes_rx.has_changed().unwrap_or(false);
+        if routes_changed {
+            let _ = self.routes_rx.borrow_and_update();
+        }
+        if modules_changed || routes_changed {
+            self.sync_tui_routes();
+        } else if status_changed {
             self.refresh_daemon_status();
         }
         if self.bundles_rx.has_changed().unwrap_or(false)
@@ -228,24 +234,10 @@ impl TuiAppHost {
         }
         for bundle in &update.changed_bundles {
             let version = update
-                .tui_modules
+                .modules
                 .iter()
                 .find(|m| &m.bundle == bundle)
-                .map(|m| m.version.as_str())
-                .or_else(|| {
-                    update
-                        .ui_modules
-                        .iter()
-                        .find(|m| &m.bundle == bundle)
-                        .map(|m| m.version.as_str())
-                })
-                .or_else(|| {
-                    update
-                        .client_modules
-                        .iter()
-                        .find(|m| &m.bundle == bundle)
-                        .map(|m| m.version.as_str())
-                });
+                .map(|m| m.version.as_str());
             let msg = match version {
                 Some(ver) => format!("已热更新 {bundle} v{ver}"),
                 None => format!("已停用/卸载 {bundle}"),
@@ -275,7 +267,7 @@ impl TuiAppHost {
         if !self.is_layer1_active() && self.router.has_modules() {
             let rects = self.shell_rects(area);
             self.router
-                .prepare_frame(&self.engine, &self.services, rects)
+                .prepare_frame(&self.registry, &self.services, rects)
                 .await;
             let _ = self.drain_host_actions();
         }
@@ -296,9 +288,9 @@ impl TuiAppHost {
         };
         self.router
             .deliver_stream_event(
-                &self.engine,
+                &self.registry,
                 &self.services,
-                wake.instance_id,
+                wake.view_id,
                 wake.sub_id,
                 wake.payload_json,
                 content_size,
@@ -333,7 +325,7 @@ impl TuiAppHost {
                     };
                     self.router
                         .dispatch_focused_event(
-                            &self.engine,
+                            &self.registry,
                             &self.services,
                             TuiEvent::Resize(sz),
                             sz,
@@ -350,7 +342,7 @@ impl TuiAppHost {
                 } else if self.router.has_modules() {
                     self.router
                         .dispatch_focused_event(
-                            &self.engine,
+                            &self.registry,
                             &self.services,
                             TuiEvent::Paste(text),
                             content_size,

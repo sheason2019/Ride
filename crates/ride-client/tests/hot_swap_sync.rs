@@ -5,7 +5,7 @@
 )]
 mod oci_tar;
 
-use oci_tar::{oci_tar_bytes, ui_layer, wasm_layer};
+use oci_tar::{assets_layer, oci_tar_bytes, wasm_layer};
 use std::path::Path;
 use std::time::Duration;
 
@@ -14,41 +14,24 @@ use ride_kernel::host::{RidePaths, serve_wasm_daemon};
 use serde_json::json;
 use tempfile::TempDir;
 
-fn hello_fixture_wasm() -> Vec<u8> {
-    let dir =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../ride-kernel/tests/fixtures/hello-bundle");
-    let artifact = dir.join("target/wasm32-wasip2/release/hello_bundle.wasm");
-    let sources = [
-        dir.join("src/lib.rs"),
-        dir.join("wit/kernel.wit"),
-        dir.join("Cargo.toml"),
-        dir.join("bundle.json"),
-    ];
-    let stale = match std::fs::metadata(&artifact) {
-        Ok(meta) => {
-            let built = meta.modified().expect("artifact mtime");
-            sources.iter().any(|src| {
-                std::fs::metadata(src)
-                    .and_then(|m| m.modified())
-                    .is_ok_and(|t| t > built)
-            })
-        }
-        Err(_) => true,
-    };
-    if stale {
+fn listener_fixture_wasm() -> Vec<u8> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ride-kernel/tests/fixtures/network-listener");
+    let artifact = dir.join("target/wasm32-wasip2/release/network_listener.wasm");
+    if !artifact.is_file() {
         let output = std::process::Command::new(env!("CARGO"))
             .current_dir(&dir)
             .env("CARGO_TARGET_DIR", dir.join("target"))
             .args(["build", "--release", "--target", "wasm32-wasip2"])
             .output()
-            .expect("cargo runs for hello-bundle");
+            .expect("cargo runs for network-listener");
         assert!(
             output.status.success(),
-            "hello-bundle failed to build:\n{}",
+            "network-listener failed to build:\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    std::fs::read(&artifact).expect("read hello_bundle.wasm")
+    std::fs::read(&artifact).expect("read network_listener.wasm")
 }
 
 fn with_wasm_custom_section(wasm: &[u8], tag: &[u8]) -> Vec<u8> {
@@ -80,30 +63,21 @@ fn with_wasm_custom_section(wasm: &[u8], tag: &[u8]) -> Vec<u8> {
 fn build_hot_bundle_tar(
     version: &str,
     wasm_bytes: &[u8],
-    ui_script: &str,
+    assets_script: &str,
     capabilities: &[&str],
 ) -> Vec<u8> {
     let manifest = json!({
         "name": "hot-client-bundle",
         "version": version,
-        "protocol": "0.1.0",
+        "protocol": "0.2.0",
         "modules": [
             {
                 "name": "hot-client-mod",
                 "version": version,
-                "target": "client",
                 "phase": "extension",
                 "wasm": "hot_client_mod.wasm",
-                "ui": {
-                    "trust": "sandboxed",
-                    "mode": "esm",
-                    "assets": "ui",
-                    "entry": "ui/entry.js",
-                    "capabilities": capabilities,
-                    "routes": [
-                        { "path": "/main", "title": "Hot Main", "placement": "sidebar", "is_default": true }
-                    ]
-                }
+                "assets": "ui",
+                "capabilities": capabilities
             }
         ]
     })
@@ -111,15 +85,10 @@ fn build_hot_bundle_tar(
     oci_tar_bytes(
         &manifest,
         &[
-            wasm_layer(
-                "hot_client_mod.wasm",
-                wasm_bytes,
-                "client",
-                "hot-client-mod",
-            ),
-            ui_layer(
+            wasm_layer("hot_client_mod.wasm", wasm_bytes, "hot-client-mod"),
+            assets_layer(
                 "ui",
-                &[("entry.js", ui_script.as_bytes())],
+                &[("entry.js", assets_script.as_bytes())],
                 "hot-client-mod",
             ),
         ],
@@ -164,9 +133,7 @@ async fn wait_initial_connect(
                                 generation: client.applied_generation(),
                                 reason: SyncReason::InitialConnect,
                                 changed_bundles: Vec::new(),
-                                ui_modules: client.current_ui_modules(),
-                                tui_modules: client.current_tui_modules(),
-                                client_modules: client.current_client_modules(),
+                                modules: client.current_modules(),
                                 warning: None,
                             };
                         }
@@ -217,13 +184,13 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
         }
     });
 
-    let base_wasm = hello_fixture_wasm();
+    let base_wasm = listener_fixture_wasm();
     let wasm_v1 = with_wasm_custom_section(&base_wasm, b"v1");
     let wasm_v2 = with_wasm_custom_section(&base_wasm, b"v2");
 
     // 1. Install v1 from remote peer (admin) -> client receives HotReload purely over WebSocket!
     let archive_v1 = build_hot_bundle_tar(
-        "0.1.0",
+        "0.2.0",
         &wasm_v1,
         "export const ver = 1;",
         &["context.read"],
@@ -237,19 +204,18 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
             && u.changed_bundles.iter().any(|b| b == "hot-client-bundle")
     })
     .await;
-    assert_eq!(ev1.ui_modules.len(), 1);
+    assert_eq!(ev1.modules.len(), 1);
     assert!(
         ev1.warning.is_none(),
         "unexpected warning: {:?}",
         ev1.warning
     );
-    assert_eq!(ev1.client_modules.len(), 1);
-    let sha_v1 = ev1.ui_modules[0].ui_sha256.clone().unwrap();
-    let wasm_sha_v1 = ev1.client_modules[0].sha256.clone();
+    let sha_v1 = ev1.modules[0].assets_sha256.clone().unwrap();
+    let wasm_sha_v1 = ev1.modules[0].wasm_sha256.clone();
 
-    // 2. Upgrade in-place to v2 (new wasm + new UI + added capability) -> generation increments, new ui_sha256.
+    // 2. Upgrade in-place to v2 (new wasm + new assets + added capability) -> generation increments, new assets_sha256.
     let archive_v2 = build_hot_bundle_tar(
-        "0.2.0",
+        "0.2.1",
         &wasm_v2,
         "export const ver = 2;",
         &["context.read", "topic:read:shared.*"],
@@ -267,19 +233,12 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
         "unexpected warning: {:?}",
         ev2.warning
     );
-    assert_eq!(ev2.ui_modules.len(), 1);
-    assert_eq!(ev2.client_modules.len(), 1);
-    let sha_v2 = ev2.ui_modules[0].ui_sha256.clone().unwrap();
+    assert_eq!(ev2.modules.len(), 1);
+    let sha_v2 = ev2.modules[0].assets_sha256.clone().unwrap();
     assert_ne!(sha_v1, sha_v2);
-    assert_ne!(wasm_sha_v1, ev2.client_modules[0].sha256);
+    assert_ne!(wasm_sha_v1, ev2.modules[0].wasm_sha256);
     assert!(
-        ev2.ui_modules[0]
-            .ui
-            .capabilities
-            .contains(&"topic:read:shared.*".to_string())
-    );
-    assert!(
-        ev2.client_modules[0]
+        ev2.modules[0]
             .capabilities
             .contains(&"topic:read:shared.*".to_string())
     );
@@ -299,10 +258,10 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
         ev3.warning
     );
     assert_eq!(
-        ev3.ui_modules[0].ui_sha256.as_deref(),
+        ev3.modules[0].assets_sha256.as_deref(),
         Some(sha_v1.as_str())
     );
-    assert_eq!(ev3.client_modules[0].sha256, wasm_sha_v1);
+    assert_eq!(ev3.modules[0].wasm_sha256, wasm_sha_v1);
 
     // 4. Failed install while running -> does NOT break ConnectionState or existing modules!
     let err = admin
@@ -316,8 +275,7 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
         matches!(sync_now, BundleSyncState::Ready { .. }),
         "unexpected sync state after failed install: {sync_now:?}"
     );
-    assert_eq!(client.current_client_modules().len(), 1);
-    assert_eq!(client.current_ui_modules().len(), 1);
+    assert_eq!(client.current_modules().len(), 1);
 
     // 5. Disable & re-enable & remove from admin -> client hot-reloads over WebSocket.
     admin
@@ -328,7 +286,7 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
         u.reason == SyncReason::HotReload && u.generation > ev3.generation
     })
     .await;
-    assert!(ev4.ui_modules.is_empty());
+    assert!(ev4.modules.is_empty());
 
     admin
         .bundles_set_enabled("hot-client-bundle", true, &Default::default())
@@ -338,7 +296,7 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
         u.reason == SyncReason::HotReload && u.generation > ev4.generation
     })
     .await;
-    assert_eq!(ev5.ui_modules.len(), 1);
+    assert_eq!(ev5.modules.len(), 1);
 
     admin
         .bundles_remove("hot-client-bundle", true)
@@ -348,7 +306,7 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
         u.reason == SyncReason::HotReload && u.generation > ev5.generation
     })
     .await;
-    assert!(ev6.ui_modules.is_empty());
+    assert!(ev6.modules.is_empty());
     assert!(client.connection_ready());
 
     conn_guard.abort();

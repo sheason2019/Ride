@@ -23,7 +23,7 @@ use super::oci_contract::{
 use super::oci_verify::{load_trust_policy, verify_remote_signature};
 use super::sha256_hex;
 use crate::host::RidePaths;
-use crate::wasm::{BundleManifest, ModuleTarget};
+use crate::wasm::BundleManifest;
 
 const LAYER_CONCURRENCY: usize = 4;
 const MAX_429_RETRIES: usize = 3;
@@ -282,11 +282,7 @@ pub async fn inspect_remote(paths: &RidePaths, spec: &str) -> Result<RemoteBundl
 }
 
 /// Pull missing layers incrementally into host CAS and stage into `bundles/.staging/<name>/`.
-pub async fn pull_and_stage(
-    paths: &RidePaths,
-    target: ModuleTarget,
-    spec: &str,
-) -> Result<PulledOciBundle, String> {
+pub async fn pull_and_stage(paths: &RidePaths, spec: &str) -> Result<PulledOciBundle, String> {
     let (session, cas, fetched, _signed) = fetch_and_verify_remote(paths, spec).await?;
     cas.write_verified(&fetched.validated.manifest_digest, &fetched.manifest_bytes)?;
 
@@ -338,13 +334,7 @@ pub async fn pull_and_stage(
         }
     }
 
-    let staging_dir = stage_from_cas(
-        paths,
-        target,
-        &cas,
-        &fetched.validated,
-        &fetched.bundle_manifest,
-    )?;
+    let staging_dir = stage_from_cas(paths, &cas, &fetched.validated, &fetched.bundle_manifest)?;
     Ok(PulledOciBundle {
         reference: session.parsed.canonical,
         manifest_digest: format!("sha256:{}", fetched.validated.manifest_digest),

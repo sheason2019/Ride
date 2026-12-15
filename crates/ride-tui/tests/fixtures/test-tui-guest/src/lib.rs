@@ -1,13 +1,102 @@
 //! Headless integration test WASM guest built on `ride-tui-sdk`.
 
-use ride_tui_sdk::host_api;
 use ride_tui_sdk::ratatui::Frame;
 use ride_tui_sdk::ratatui::layout::Position;
 use ride_tui_sdk::ratatui::style::{Color, Style};
 use ride_tui_sdk::ratatui::widgets::Paragraph;
-use ride_tui_sdk::types::{HostAction, KeyEvent, LogLevel, RouteMode, TuiEvent};
-use ride_tui_sdk::{RenderContext, TuiView, export_tui_view};
+use ride_tui_sdk::types::{
+    CommandSpec, HostAction, KeyEvent, LogLevel, Presentation, RouteMode, RoutePlacement,
+    RouteSpec, TuiEvent,
+};
+use ride_tui_sdk::{RenderContext, TuiView, host_api};
+use serde::Deserialize;
 use unicode_width::UnicodeWidthStr;
+
+mod kernel_bindings {
+    wit_bindgen::generate!({
+        path: "wit",
+        world: "test-tui-guest",
+        generate_all,
+    });
+}
+
+use kernel_bindings::exports::ride::kernel::module_guest::Guest;
+use kernel_bindings::ride::kernel::bus::ModuleContext;
+use kernel_bindings::ride::kernel::sys::NodeRole;
+
+#[derive(Deserialize)]
+struct TestConfig {
+    #[serde(default)]
+    routes: Vec<RouteSpec>,
+    #[serde(default)]
+    commands: Vec<CommandSpec>,
+    #[serde(default)]
+    topics: Vec<String>,
+}
+
+impl Default for TestConfig {
+    fn default() -> Self {
+        Self {
+            routes: vec![
+                RouteSpec {
+                    path: "/page-a".into(),
+                    label: "Page A".into(),
+                    placement: RoutePlacement::TopBar,
+                    presentation: Presentation::Page,
+                    order: 1,
+                    is_default: true,
+                    hide_chrome: false,
+                },
+                RouteSpec {
+                    path: "/page-b".into(),
+                    label: "Page B".into(),
+                    placement: RoutePlacement::TopBar,
+                    presentation: Presentation::Page,
+                    order: 2,
+                    is_default: false,
+                    hide_chrome: false,
+                },
+                RouteSpec::modal("/modal", "Modal Box"),
+            ],
+            commands: Vec::new(),
+            topics: Vec::new(),
+        }
+    }
+}
+
+struct Component;
+
+impl Guest for Component {
+    async fn start(ctx: ModuleContext) -> Result<(), String> {
+        let info = ctx.node_info();
+        if info.role != NodeRole::Peer || !ctx.has_extension("ride:ratatui@0.2.0") {
+            return Ok(());
+        }
+        let cfg: TestConfig = if info.assets_dir.is_some()
+            && let Ok(raw) = std::fs::read_to_string("/assets/tui-test.json")
+        {
+            serde_json::from_str(&raw).map_err(|err| format!("invalid tui-test.json: {err}"))?
+        } else {
+            TestConfig::default()
+        };
+        if !cfg.topics.is_empty() {
+            let refs: Vec<&str> = cfg.topics.iter().map(String::as_str).collect();
+            ride_tui_sdk::register_topics(&refs)?;
+        }
+        for cmd in &cfg.commands {
+            ride_tui_sdk::register_command(cmd)?;
+        }
+        for route in &cfg.routes {
+            let rx = ride_tui_sdk::register_route(route).await?;
+            ride_tui_sdk::spawn_local(ride_tui_sdk::run_route_stream::<TestGuestView>(rx));
+        }
+        ctx.ready();
+        ctx.wait_teardown().await;
+        Ok(())
+    }
+}
+
+kernel_bindings::export!(Component with_types_in kernel_bindings);
 
 #[derive(Default)]
 struct TestGuestView {
@@ -204,5 +293,3 @@ impl TuiView for TestGuestView {
         Ok(())
     }
 }
-
-export_tui_view!(TestGuestView);

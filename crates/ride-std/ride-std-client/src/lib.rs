@@ -29,39 +29,73 @@ pub use crate::exports::ride::std_client::view::{
     ToolPart, ToolStatus, VideoPart,
 };
 
+use crate::ride::kernel::bus::{Context, ModuleContext};
+use crate::ride::kernel::sys::NodeRole;
+use wit_bindgen::rt::async_support::spawn_local;
+
 pub struct ClientComponent;
 
-impl exports::ride::kernel::ride_network_guest::Guest for ClientComponent {
-    /// Client calls no longer travel over network channels. The only channels
-    /// this instance handles are the daemon streams it listens to (`models`,
-    /// `agents`, `rpc`, `link-up`, ...), which the session gateway consumes.
-    async fn handle(
-        channel: String,
-        ctx: &crate::ride::kernel::ride_network_host::Context,
-    ) -> Result<(), String> {
-        match channel.as_str() {
-            "kernel::module_rpc" => client::rpc_bridge::handle_rpc(ctx).await,
-            "kernel::ext_http" => client::rpc_bridge::handle_ext_http(ctx).await,
-            client::rpc_bridge::STREAM_CHANNEL => client::rpc_bridge::handle_stream(ctx).await,
-            _ => {
-                network::handle(&channel, ctx).await;
-                Ok(())
-            }
+impl exports::ride::kernel::module_guest::Guest for ClientComponent {
+    /// Dormant on center nodes; on peers, subscribes to daemon broadcast and
+    /// RPC bridge channels until teardown.
+    async fn start(ctx: ModuleContext) -> Result<(), String> {
+        if ctx.node_info().role != NodeRole::Peer {
+            return Ok(());
         }
+        let channels = [
+            "models",
+            "agents",
+            "rpc",
+            "agent-rpc",
+            "link-gone",
+            "link-error",
+            "link-up",
+            "kernel::module_rpc",
+            "kernel::ext_http",
+            client::rpc_bridge::STREAM_CHANNEL,
+            "ride-std::persist::event",
+        ];
+        for ch in channels {
+            let mut sub = ctx.subscribe(ch.to_string()).await?;
+            let concurrent = matches!(
+                ch,
+                "kernel::module_rpc" | "kernel::ext_http" | client::rpc_bridge::STREAM_CHANNEL
+            );
+            spawn_local(async move {
+                while let Some(c) = sub.next().await {
+                    if concurrent {
+                        spawn_local(async move {
+                            finish_channel(dispatch_channel(ch, &c).await, &c);
+                        });
+                    } else {
+                        finish_channel(dispatch_channel(ch, &c).await, &c);
+                    }
+                }
+            });
+        }
+        ctx.ready();
+        ctx.wait_teardown().await;
+        client::rpc_bridge::cancel_all_subscriptions();
+        Ok(())
     }
 }
 
-impl exports::ride::kernel::ride_module_guest::Guest for ClientComponent {
-    /// A client rebuilds nothing: its routing tables refill as subscribers
-    /// ask again, and everything it knows of the workspace arrives over the
-    /// link. A client keeps no host paths and must not read the daemon's own.
-    async fn init() -> Result<(), String> {
-        Ok(())
+fn finish_channel(res: Result<(), String>, ctx: &Context) {
+    match res {
+        Ok(()) => ctx.finish(),
+        Err(err) => ctx.fail(&err),
     }
+}
 
-    async fn teardown() -> Result<(), String> {
-        client::rpc_bridge::cancel_all_subscriptions();
-        Ok(())
+async fn dispatch_channel(channel: &str, ctx: &Context) -> Result<(), String> {
+    match channel {
+        "kernel::module_rpc" => client::rpc_bridge::handle_rpc(ctx).await,
+        "kernel::ext_http" => client::rpc_bridge::handle_ext_http(ctx).await,
+        client::rpc_bridge::STREAM_CHANNEL => client::rpc_bridge::handle_stream(ctx).await,
+        _ => {
+            network::handle(channel, ctx).await;
+            Ok(())
+        }
     }
 }
 

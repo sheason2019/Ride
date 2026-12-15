@@ -15,7 +15,9 @@ pub(crate) mod store;
 pub(crate) mod types;
 pub(crate) mod wire;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::ride::kernel::bus::{Context, ModuleContext};
+use crate::ride::kernel::sys::NodeRole;
+use wit_bindgen::rt::async_support::spawn_local;
 
 wit_bindgen::generate!({
     path: "wit",
@@ -29,49 +31,77 @@ wit_bindgen::generate!({
     ],
 });
 
-static IS_CLIENT: AtomicBool = AtomicBool::new(false);
-
-fn is_client() -> bool {
-    IS_CLIENT.load(Ordering::Relaxed)
-}
-
 pub struct PersistComponent;
 
-impl exports::ride::kernel::ride_network_guest::Guest for PersistComponent {
-    async fn handle(
-        channel: String,
-        ctx: &crate::ride::kernel::ride_network_host::Context,
-    ) -> Result<(), String> {
-        route(&channel, ctx).await
-    }
-}
-
-impl exports::ride::kernel::ride_module_guest::Guest for PersistComponent {
-    async fn init() -> Result<(), String> {
-        Ok(())
-    }
-
-    async fn teardown() -> Result<(), String> {
-        if is_client() {
-            client::teardown().await;
-        } else {
-            // What this instance still owes the disk lands before it stops: a
-            // successor's first open reads a settled conversation, not one cut
-            // mid-write.
-            server::flush_all().await;
-            for (_, peer) in server::sessions::every() {
-                server::goodbye_peer(&peer).await;
+impl exports::ride::kernel::module_guest::Guest for PersistComponent {
+    async fn start(ctx: ModuleContext) -> Result<(), String> {
+        let role = ctx.node_info().role;
+        let channels: &[&str] = match role {
+            NodeRole::Center => &[
+                channels::SERVER_CHANNEL,
+                channels::RESOLVE_CONTEXT_CHANNEL,
+                channels::AGENT_EVENT_CHANNEL,
+                channels::TOOL_OUTPUT_CHANNEL,
+                channels::CORE_EXT_STATE,
+                channels::AGENT_EVENTS,
+                network::LINK_GONE,
+            ],
+            NodeRole::Peer => &[
+                channels::CLIENT_CHANNEL,
+                channels::AGENT_EVENTS,
+                network::LINK_UP_CH,
+                network::LINK_GONE,
+                network::LINK_ERROR,
+            ],
+        };
+        for &ch in channels {
+            let mut sub = ctx.subscribe(ch.to_string()).await?;
+            let concurrent = matches!(
+                ch,
+                channels::SERVER_CHANNEL
+                    | channels::RESOLVE_CONTEXT_CHANNEL
+                    | channels::CORE_EXT_STATE
+                    | channels::CLIENT_CHANNEL
+            ) || (ch == channels::AGENT_EVENTS && role == NodeRole::Center);
+            spawn_local(async move {
+                while let Some(c) = sub.next().await {
+                    if concurrent {
+                        spawn_local(async move {
+                            finish_route(route(role, ch, &c).await, &c);
+                        });
+                    } else {
+                        finish_route(route(role, ch, &c).await, &c);
+                    }
+                }
+            });
+        }
+        ctx.ready();
+        ctx.wait_teardown().await;
+        match role {
+            NodeRole::Peer => client::teardown().await,
+            NodeRole::Center => {
+                // What this instance still owes the disk lands before it stops: a
+                // successor's first open reads a settled conversation, not one cut
+                // mid-write.
+                server::flush_all().await;
+                for (_, peer) in server::sessions::every() {
+                    server::goodbye_peer(&peer).await;
+                }
+                server::sessions::drop_all();
             }
-            server::sessions::drop_all();
         }
         Ok(())
     }
 }
 
-async fn route(
-    channel: &str,
-    ctx: &crate::ride::kernel::ride_network_host::Context,
-) -> Result<(), String> {
+fn finish_route(res: Result<(), String>, ctx: &Context) {
+    match res {
+        Ok(()) => ctx.finish(),
+        Err(err) => ctx.fail(&err),
+    }
+}
+
+async fn route(role: NodeRole, channel: &str, ctx: &Context) -> Result<(), String> {
     let frame = network::frame_of(ctx);
     let peer = network::peer_of(ctx);
     match channel {
@@ -155,7 +185,6 @@ async fn route(
             .await
         }
         channels::CLIENT_CHANNEL => {
-            IS_CLIENT.store(true, Ordering::Relaxed);
             let request: channels::ClientRequest =
                 serde_json::from_str(&frame).map_err(|err| err.to_string())?;
             let answer = match client::handle(request).await {
@@ -178,12 +207,11 @@ async fn route(
             Ok(())
         }
         channels::AGENT_EVENTS => {
-            agent_events(&peer, &frame).await;
+            agent_events(role, &peer, &frame).await;
             Ok(())
         }
         network::LINK_GONE => {
-            if peer.is_empty() || is_client() {
-                IS_CLIENT.store(true, Ordering::Relaxed);
+            if role == NodeRole::Peer {
                 network::drop_events();
             } else {
                 server::sessions::drop_peer(&peer);
@@ -191,12 +219,10 @@ async fn route(
             Ok(())
         }
         network::LINK_UP_CH => {
-            IS_CLIENT.store(true, Ordering::Relaxed);
             network::link_up().notify_waiters();
             Ok(())
         }
         network::LINK_ERROR => {
-            IS_CLIENT.store(true, Ordering::Relaxed);
             network::deliver_event(frame);
             Ok(())
         }
@@ -224,10 +250,7 @@ fn scope_ext_namespace_parts(
     Ok(format!("{bundle}/{module}::{trimmed}"))
 }
 
-fn scope_ext_request(
-    ctx: &crate::ride::kernel::ride_network_host::Context,
-    request: &mut channels::ExtStateRequest,
-) -> Result<(), String> {
+fn scope_ext_request(ctx: &Context, request: &mut channels::ExtStateRequest) -> Result<(), String> {
     let bundle = ctx
         .get_value("caller_bundle")
         .and_then(|bytes| String::from_utf8(bytes).ok());
@@ -251,9 +274,8 @@ fn response<T: serde::Serialize>(answer: &T) -> Vec<u8> {
     serde_json::to_vec(answer).unwrap_or_default()
 }
 
-async fn agent_events(peer: &str, frame: &str) {
-    if peer.is_empty() || is_client() {
-        IS_CLIENT.store(true, Ordering::Relaxed);
+async fn agent_events(role: NodeRole, peer: &str, frame: &str) {
+    if role == NodeRole::Peer {
         network::deliver_event(frame.to_string());
         return;
     }

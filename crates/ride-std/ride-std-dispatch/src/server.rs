@@ -3,7 +3,7 @@
 //! calls out to a machine — by `call_id`, until their responses come back —
 //! which this machine's own end completes and serves.
 
-use crate::ride::kernel::ride_network_host::Context;
+use crate::ride::kernel::bus::Context;
 use crate::ride::std_provider::types::ContentBlock;
 use crate::ride::std_workspace::ext::{
     CompactionFactsRequest, CompactionFactsResponse, ToolCatalogRequest, ToolCatalogResponse,

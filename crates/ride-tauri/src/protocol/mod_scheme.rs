@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use ride_client::SyncedUiModule;
+use ride_client::SyncedModule;
 use ride_kernel::RidePaths;
 use ride_kernel::bundle::BundleDirs;
 use ride_kernel::wasm::BundleManifest;
@@ -615,8 +615,10 @@ fn manifest_ui_assets(
         {
             continue;
         }
-        let Some(ui) = module.ui else { continue };
-        let assets = dir.join(ui.normalized_assets());
+        let Some(rel_assets) = module.assets else {
+            continue;
+        };
+        let assets = dir.join(rel_assets);
         if let Ok(canon_assets) = assets.canonicalize()
             && canon_assets.starts_with(&canon_root)
             && canon_assets.is_dir()
@@ -662,24 +664,24 @@ fn module_ui_blocked(paths: &RidePaths, bundle_name: &str, module_name: &str) ->
 
 fn resolve_module_ui_root(
     paths: &RidePaths,
-    ui_modules: &[SyncedUiModule],
+    modules: &[SyncedModule],
     bundle_name: &str,
     module_name: &str,
 ) -> Option<PathBuf> {
-    if let Some(entry) = ui_modules
+    if let Some(entry) = modules
         .iter()
         .find(|m| m.bundle == bundle_name && m.module == module_name)
     {
-        if let Some(dir) = entry.cache_dir.as_ref()
+        if let Some(dir) = entry.assets_dir.as_ref()
             && dir.is_dir()
         {
             return Some(dir.clone());
         }
-        if let Some(sha) = entry.ui_sha256.as_deref()
+        if let Some(sha) = entry.assets_sha256.as_deref()
             && ride_kernel::bundle::is_valid_sha256_hex(sha)
         {
             let cached = paths.client_ui_cache().join(sha);
-            if cached.join(".ui-ready").is_file() {
+            if cached.join(".assets-ready").is_file() {
                 return Some(cached);
             }
         }
@@ -705,7 +707,7 @@ pub fn handle_mod_request(paths: &RidePaths, request: &Request<Vec<u8>>) -> Resp
 
 pub fn handle_mod_request_with_modules(
     paths: &RidePaths,
-    ui_modules: &[SyncedUiModule],
+    modules: &[SyncedModule],
     request: &Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
     let origin = allowed_origin(request.headers());
@@ -715,13 +717,12 @@ pub fn handle_mod_request_with_modules(
     };
     if let Some((module_seg, rest)) = target.rel_path.split_once('/')
         && is_safe_segment(module_seg)
-        && let Some(root) = resolve_module_ui_root(paths, ui_modules, &target.scope, module_seg)
+        && let Some(root) = resolve_module_ui_root(paths, modules, &target.scope, module_seg)
     {
         return serve_mod_from_root(&root, rest, request, &target.scope, Some(module_seg));
     }
     if is_safe_segment(&target.rel_path)
-        && let Some(root) =
-            resolve_module_ui_root(paths, ui_modules, &target.scope, &target.rel_path)
+        && let Some(root) = resolve_module_ui_root(paths, modules, &target.scope, &target.rel_path)
     {
         return serve_mod_from_root(&root, "", request, &target.scope, Some(&target.rel_path));
     }
@@ -791,12 +792,11 @@ pub fn serve_mod_from_root(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_kernel::wasm::{ModuleUiManifest, ModuleUiMode, ModuleUiTrust};
     use tauri::http::StatusCode;
 
     fn request(
         paths: &RidePaths,
-        synced: Option<&[SyncedUiModule]>,
+        synced: Option<&[SyncedModule]>,
         uri: &str,
         origin: Option<&str>,
     ) -> Response<Vec<u8>> {
@@ -817,7 +817,7 @@ mod tests {
 
     fn get_synced(
         paths: &RidePaths,
-        synced: &[SyncedUiModule],
+        synced: &[SyncedModule],
         uri: &str,
         origin: Option<&str>,
     ) -> Response<Vec<u8>> {
@@ -831,46 +831,20 @@ mod tests {
     fn ready_cache(paths: &RidePaths, sha: &str) -> PathBuf {
         let dir = paths.client_ui_cache().join(sha);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(".ui-ready"), b"1").unwrap();
+        std::fs::write(dir.join(".assets-ready"), b"1").unwrap();
         dir
     }
 
-    fn synced_module(
-        bundle: &str,
-        module: &str,
-        ui: ModuleUiManifest,
-        sha: &str,
-        cache_dir: PathBuf,
-    ) -> SyncedUiModule {
-        SyncedUiModule {
+    fn synced_module(bundle: &str, module: &str, sha: &str, cache_dir: PathBuf) -> SyncedModule {
+        SyncedModule {
             bundle: bundle.into(),
-            version: "0.1.0".into(),
+            version: "0.2.0".into(),
             module: module.into(),
-            ui,
-            ui_sha256: Some(sha.to_string()),
-            cache_dir: Some(cache_dir),
-        }
-    }
-
-    fn esm_ui(assets: &str, entry: &str) -> ModuleUiManifest {
-        ui_manifest(ModuleUiTrust::Trusted, ModuleUiMode::Esm, assets, entry)
-    }
-
-    fn ui_manifest(
-        trust: ModuleUiTrust,
-        mode: ModuleUiMode,
-        assets: &str,
-        entry: &str,
-    ) -> ModuleUiManifest {
-        ModuleUiManifest {
-            trust,
-            mode,
-            assets: assets.into(),
-            entry: entry.into(),
-            routes: Vec::new(),
-            slots: Vec::new(),
-            shared_context_topics: Vec::new(),
+            wasm_sha256: "0".repeat(64),
+            assets_sha256: Some(sha.to_string()),
+            assets_dir: Some(cache_dir),
             capabilities: Vec::new(),
+            sandbox_dir: PathBuf::new(),
         }
     }
 
@@ -974,7 +948,6 @@ mod tests {
         let synced = vec![synced_module(
             "persona-bundle",
             "ride-std-persona",
-            esm_ui("ui", "ui/entry.js"),
             &sha,
             cache_dir,
         )];
@@ -1012,15 +985,10 @@ mod tests {
         let module = |name: &str, part: &str| {
             serde_json::json!({
                 "name": name,
-                "version": "0.1.0",
-                "target": "kernel",
+                "version": "0.2.0",
                 "phase": "extension",
-                "ui": {
-                    "mode": "esm",
-                    "entry": format!("ui/{part}/entry.js"),
-                    "assets": format!("ui/{part}"),
-                    "routes": [{ "path": "/x", "title": "X", "placement": "sidebar" }],
-                },
+                "wasm": "mod.wasm",
+                "assets": format!("ui/{part}"),
             })
         };
         let manifest = serde_json::json!({
@@ -1065,17 +1033,9 @@ mod tests {
         std::fs::write(dir_a.join("index.html"), "<html>a</html>").unwrap();
         std::fs::write(dir_b.join("index.html"), "<html>b</html>").unwrap();
 
-        let iframe = || {
-            ui_manifest(
-                ModuleUiTrust::Sandboxed,
-                ModuleUiMode::Iframe,
-                "ui",
-                "ui/index.html",
-            )
-        };
         let synced = vec![
-            synced_module("my-bundle", "mod-a", iframe(), &sha_a, dir_a),
-            synced_module("my-bundle", "mod-b", iframe(), &sha_b, dir_b),
+            synced_module("my-bundle", "mod-a", &sha_a, dir_a),
+            synced_module("my-bundle", "mod-b", &sha_b, dir_b),
         ];
 
         let res_a = get_synced(
@@ -1124,7 +1084,6 @@ mod tests {
         let synced = vec![synced_module(
             "ride-std",
             "ride-std-persona",
-            esm_ui("ui/persona", "ui/persona/entry.js"),
             &sha,
             cache_dir,
         )];

@@ -1,8 +1,5 @@
-//! Dispatch: the six machine tools and the road a call takes to one. One wasm
-//! is mounted twice — `ride-std-dispatch-server` on the kernel table,
-//! `ride-std-dispatch-client` on a client's — and the bundle's `listens` say
-//! which channels reach which; here the two halves are two files over one
-//! shared body.
+//! Dispatch: the six machine tools and the road a call takes to one, compiled
+//! into one isomorphic module across center and peer nodes.
 //!
 //! Shared (`machines`, `wire`, the tools): what a `machine` URL is and the
 //! schema field it is placed as, the machines this instance can name, the
@@ -25,9 +22,11 @@ mod server;
 mod tools;
 mod wire;
 
-use crate::ride::kernel::ride_network_host::Context;
+use crate::ride::kernel::bus::{Context, ModuleContext};
+use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use crate::ride::std_workspace::ext::{ToolExecuteRequest, ToolExecuteResponse};
+use wit_bindgen::rt::async_support::spawn_local;
 
 wit_bindgen::generate!({
     path: "wit",
@@ -39,46 +38,82 @@ wit_bindgen::generate!({
 
 pub struct DispatchComponent;
 
-impl exports::ride::kernel::ride_network_guest::Guest for DispatchComponent {
-    async fn handle(channel: String, ctx: &Context) -> Result<(), String> {
-        let request = || ctx.get_value("request").unwrap_or_default();
-        let peer = || {
-            ctx.get_value("peer")
-                .and_then(|value| String::from_utf8(value).ok())
-                .unwrap_or_default()
+impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
+    async fn start(ctx: ModuleContext) -> Result<(), String> {
+        let role = ctx.node_info().role;
+        let channels: &[&str] = match role {
+            NodeRole::Center => {
+                machines::init();
+                &[
+                    "ride-std::ext::tool-catalog",
+                    "ride-std::ext::tool-execute",
+                    "ride-std::ext::compaction-facts",
+                    "ride-std::ext::instruction",
+                    "ride-std::ext::http",
+                    "kernel::ext_http",
+                    "kernel::module_rpc",
+                    machines::JOIN,
+                    machines::LEAVE,
+                    wire::CHANNEL,
+                ]
+            }
+            NodeRole::Peer => &["ride-std::ext::prompt-ingest", wire::CHANNEL],
         };
-        match channel.as_str() {
-            "ride-std::ext::tool-catalog" => server::catalog(ctx).await,
-            "ride-std::ext::tool-execute" => server::execute(ctx).await,
-            "ride-std::ext::compaction-facts" => server::facts(ctx).await,
-            "ride-std::ext::instruction" => listing::instruction(ctx).await,
-            "ride-std::ext::http" => listing::http(ctx, false).await,
-            "kernel::ext_http" => listing::http(ctx, true).await,
-            "kernel::module_rpc" => listing::rpc(ctx),
-            machines::JOIN => {
-                machines::joined(&peer(), &request());
-                Ok(())
-            }
-            machines::LEAVE => {
-                machines::left(&peer());
-                server::fail_owed(&peer(), "the machine left");
-                Ok(())
-            }
-            "ride-std::ext::prompt-ingest" => client::prompt_ingest(ctx).await,
-            wire::CHANNEL => server::serve(&peer(), ctx).await,
-            other => Err(format!("ride-std-dispatch does not listen on `{other}`")),
+        for &ch in channels {
+            let mut sub = ctx.subscribe(ch.to_string()).await?;
+            let concurrent = !matches!(ch, machines::JOIN | machines::LEAVE);
+            spawn_local(async move {
+                while let Some(c) = sub.next().await {
+                    if concurrent {
+                        spawn_local(async move {
+                            match handle_channel(ch, &c).await {
+                                Ok(()) => c.finish(),
+                                Err(err) => c.fail(&err),
+                            }
+                        });
+                    } else {
+                        match handle_channel(ch, &c).await {
+                            Ok(()) => c.finish(),
+                            Err(err) => c.fail(&err),
+                        }
+                    }
+                }
+            });
         }
+        ctx.ready();
+        ctx.wait_teardown().await;
+        server::retire_every_caller();
+        Ok(())
     }
 }
 
-impl exports::ride::kernel::ride_module_guest::Guest for DispatchComponent {
-    async fn init() -> Result<(), String> {
-        machines::init();
-        Ok(())
-    }
-    async fn teardown() -> Result<(), String> {
-        server::retire_every_caller();
-        Ok(())
+async fn handle_channel(channel: &str, ctx: &Context) -> Result<(), String> {
+    let request = || ctx.get_value("request").unwrap_or_default();
+    let peer = || {
+        ctx.get_value("peer")
+            .and_then(|value| String::from_utf8(value).ok())
+            .unwrap_or_default()
+    };
+    match channel {
+        "ride-std::ext::tool-catalog" => server::catalog(ctx).await,
+        "ride-std::ext::tool-execute" => server::execute(ctx).await,
+        "ride-std::ext::compaction-facts" => server::facts(ctx).await,
+        "ride-std::ext::instruction" => listing::instruction(ctx).await,
+        "ride-std::ext::http" => listing::http(ctx, false).await,
+        "kernel::ext_http" => listing::http(ctx, true).await,
+        "kernel::module_rpc" => listing::rpc(ctx),
+        machines::JOIN => {
+            machines::joined(&peer(), &request());
+            Ok(())
+        }
+        machines::LEAVE => {
+            machines::left(&peer());
+            server::fail_owed(&peer(), "the machine left");
+            Ok(())
+        }
+        "ride-std::ext::prompt-ingest" => client::prompt_ingest(ctx).await,
+        wire::CHANNEL => server::serve(&peer(), ctx).await,
+        other => Err(format!("ride-std-dispatch does not listen on `{other}`")),
     }
 }
 

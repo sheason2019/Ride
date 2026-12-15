@@ -94,7 +94,6 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
         data: {
           phase: 'connected',
           module_count: 0,
-          client_module_count: 0,
           ui_module_count: 0,
         },
       });
@@ -253,7 +252,6 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
         data: {
           phase: 'connected',
           module_count: 1,
-          client_module_count: 1,
           ui_module_count: 1,
         },
       });
@@ -291,7 +289,6 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
         data: {
           phase: 'connected',
           module_count: 1,
-          client_module_count: 1,
           ui_module_count: 1,
         },
       });
@@ -320,7 +317,6 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
         data: {
           phase: 'connected',
           module_count: 1,
-          client_module_count: 1,
           ui_module_count: 1,
         },
       });

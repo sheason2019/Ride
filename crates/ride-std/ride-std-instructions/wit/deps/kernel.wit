@@ -1,7 +1,20 @@
-package ride:kernel@0.1.0;
+package ride:kernel@0.2.0;
 
 /// Host identity and working environment (gated by `host_env`).
 interface sys {
+    enum node-role {
+        center,
+        peer,
+    }
+
+    record node-info {
+        role: node-role,
+        home-dir: string,
+        /// Guest path (`/assets`) when this module declares `assets` and they
+        /// are present on disk; `none` otherwise.
+        assets-dir: option<string>,
+    }
+
     record sys-env {
         cwd: string,
         os: string,
@@ -16,8 +29,7 @@ interface sys {
 }
 
 /// Host child-process execution (`host_exec` permission required; WASI 0.3 has
-/// no process-spawning standard). One-shot commands and long-lived companions
-/// share `spawn`.
+/// no process-spawning standard).
 ///
 /// `stdin` carries complete lines without trailing newlines; the host appends
 /// `\n` and closes the pipe when the stream ends. The command is run directly
@@ -47,35 +59,43 @@ interface process {
     spawn: async func(req: spawn-request, stdin: option<stream<string>>) -> result<stream<process-event>, spawn-error>;
 }
 
-/// Host-implemented onion over a named channel. `emit` starts a chain; every
-/// listener registered for the channel sees the same `context`, so values one
-/// listener writes are readable by the ones after it and by the emitter after
-/// the chain returns. Listeners are declared in `bundle.json`, never at runtime.
-interface ride-network-host {
+/// Host-implemented onion bus and isomorphic module execution context.
+interface bus {
+    use sys.{node-info};
+
+    /// Keyed bytes traveling across a named channel.
+    ///
+    /// Outbound callers construct a `context` and pass a borrow to `emit`.
+    /// Listeners pull owned `context` leases from `subscribe` streams; dropping
+    /// a delivered lease without calling `finish` or `fail` resolves that hop
+    /// with `ok(())`.
     resource context {
         constructor();
         next: async func() -> result<_, string>;
         get-value: func(key: string) -> option<list<u8>>;
         set-value: func(key: string, value: list<u8>);
+        finish: func();
+        fail: func(reason: string);
     }
 
     emit: async func(channel: string, ctx: borrow<context>) -> result<_, string>;
+
+    /// Module-scoped execution context passed to `module-guest::start`.
+    resource module-context {
+        node-info: func() -> node-info;
+        has-extension: func(iface: string) -> bool;
+        extensions: func() -> list<string>;
+        subscribe: async func(channel: string) -> result<stream<context>, string>;
+        ready: func();
+        wait-teardown: async func();
+    }
 }
 
-/// Guest-implemented listener. A module declares the channels it serves in
-/// `bundle.json` `listens`; one exported `handle` serves all of them.
-interface ride-network-guest {
-    use ride-network-host.{context};
+/// Single isomorphic module entry point.
+interface module-guest {
+    use bus.{module-context};
 
-    handle: async func(channel: string, ctx: borrow<context>) -> result<_, string>;
-}
-
-/// Guest-implemented lifecycle hooks, both optional: a module that exports
-/// neither mounts, swaps, and unmounts exactly as before. `init` doubles as
-/// the health probe of a swap — a failure keeps the old instance serving.
-interface ride-module-guest {
-    init: async func() -> result<_, string>;
-    teardown: async func() -> result<_, string>;
+    start: async func(ctx: module-context) -> result<_, string>;
 }
 
 /// Sandboxed host-backed SQLite connections scoped strictly to the calling
@@ -112,11 +132,10 @@ interface sqlite {
     }
 }
 
-world kernel-module {
+world ride-module {
     import sys;
     import process;
-    import ride-network-host;
+    import bus;
     import sqlite;
-    export ride-network-guest;
-    export ride-module-guest;
+    export module-guest;
 }

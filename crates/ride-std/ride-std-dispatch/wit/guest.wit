@@ -1,18 +1,11 @@
 package ride:std-dispatch@0.1.0;
 
-/// Dispatch on both tables. The kernel table's module offers the six machine
-/// tools, each taking the `machine` URL it runs at, routes every call to the
-/// machine it names, keeps the list of machines the kernel announces, and
-/// answers the calls that reach this machine over `dispatch`; a client's
-/// module runs those calls and tells the prompt which machine it is. The
-/// bundle's `listens` say which channels reach which table.
+/// Isomorphic dispatch module: offers the six machine tools on center nodes,
+/// routes calls across peers over `dispatch`, maintains the machine listing, and
+/// annotates incoming peer prompts with the owning machine identity.
 world dispatch-guest {
     import ride:std-provider/types@0.1.0;
     import ride:std-workspace/ext@0.1.0;
-    import ride:kernel/sys@0.1.0;
-    import ride:kernel/process@0.1.0;
-    import ride:kernel/ride-network-host@0.1.0;
     import wasi:clocks/monotonic-clock@0.3.0;
-    export ride:kernel/ride-network-guest@0.1.0;
-    export ride:kernel/ride-module-guest@0.1.0;
+    include ride:kernel/ride-module@0.2.0;
 }

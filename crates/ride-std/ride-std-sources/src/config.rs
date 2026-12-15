@@ -32,12 +32,12 @@ async fn call(
 ) -> Result<Option<ExtConfigResponse>, String> {
     let channel = "ride-std::core::ext-config";
     let wire = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
-    let chain = crate::ride::kernel::ride_network_host::Context::new();
+    let chain = crate::ride::kernel::bus::Context::new();
     chain.set_value("request", &wire);
     if optional {
         chain.set_value("optional", b"1".as_slice());
     }
-    crate::ride::kernel::ride_network_host::emit(channel.to_string(), &chain).await?;
+    crate::ride::kernel::bus::emit(channel.to_string(), &chain).await?;
     let Some(answer_bytes) = chain.get_value("response") else {
         if optional {
             return Ok(None);

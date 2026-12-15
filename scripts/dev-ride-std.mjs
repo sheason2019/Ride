@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
-const ALL_UI_TARGETS = ["chat", "workspace", "models"];
+const ALL_UI_TARGETS = ["chat", "workspace"];
 
 function findRideBin(root, explicit) {
   if (explicit) return explicit;
@@ -38,15 +38,10 @@ export function classifyChange(relPath) {
   }
   if (
     rel.startsWith("crates/ride-std/ui/src/workspace/") ||
-    rel.startsWith("crates/ride-std/ui/entries/workspace/")
+    rel.startsWith("crates/ride-std/ui/entries/workspace/") ||
+    rel.startsWith("crates/ride-std/ui/src/models/")
   ) {
     return { uiTargets: ["workspace"], metaOnly: false, wasmCrates: [] };
-  }
-  if (
-    rel.startsWith("crates/ride-std/ui/src/models/") ||
-    rel.startsWith("crates/ride-std/ui/entries/models/")
-  ) {
-    return { uiTargets: ["models"], metaOnly: false, wasmCrates: [] };
   }
   if (
     rel.startsWith("crates/ride-std/ui/src/") ||

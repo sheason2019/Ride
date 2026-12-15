@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod error;
 pub mod events;
+pub mod ext_host;
 pub mod prefs;
 pub mod protocol;
 pub mod vibrancy;
@@ -79,15 +80,11 @@ pub fn run() {
             .app_handle()
             .try_state::<HostState>()
             .and_then(|state| state.optional_client());
-        let (paths, ui_modules) = client
-            .map(|c| (c.paths().clone(), c.current_ui_modules()))
+        let (paths, modules) = client
+            .map(|c| (c.paths().clone(), c.current_modules()))
             .unwrap_or_else(|| (RidePaths::default(), Vec::new()));
         tauri::async_runtime::spawn_blocking(move || {
-            responder.respond(handle_mod_request_with_modules(
-                &paths,
-                &ui_modules,
-                &request,
-            ));
+            responder.respond(handle_mod_request_with_modules(&paths, &modules, &request));
         });
     })
     .register_asynchronous_uri_scheme_protocol("ride-media", |ctx, request, responder| {

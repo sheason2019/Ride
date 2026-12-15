@@ -1,6 +1,6 @@
 [package]
 name = "test-tui-guest"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 
@@ -9,6 +9,9 @@ crate-type = ["cdylib"]
 
 [dependencies]
 ride-tui-sdk = { path = "../../../../ride-tui-sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 unicode-width = "0.2"
+wit-bindgen = { version = "0.64", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
 
 [workspace]

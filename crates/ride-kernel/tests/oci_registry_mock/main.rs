@@ -23,7 +23,7 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
     let rev1 = publish_bundle(
         &state,
         "org/hello-oci",
-        "protocol-0.1.0",
+        "protocol-0.2.0",
         "0.1.0",
         ride_kernel::wasm::PROTOCOL_VERSION,
         b"export function mount() { return () => {}; }",
@@ -66,7 +66,7 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
         Some(&1)
     );
     assert_eq!(
-        state.blob_cdn_hits.lock().unwrap().get(&rev1.ui_digest),
+        state.blob_cdn_hits.lock().unwrap().get(&rev1.assets_digest),
         Some(&1)
     );
 
@@ -88,13 +88,13 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
     let rev2 = publish_bundle(
         &state,
         "org/hello-oci",
-        "protocol-0.1.0",
+        "protocol-0.2.0",
         "0.1.1",
         ride_kernel::wasm::PROTOCOL_VERSION,
         b"export function mount() { console.log('v2'); return () => {}; }",
     );
     assert_eq!(rev1.wasm_digest, rev2.wasm_digest);
-    assert_ne!(rev1.ui_digest, rev2.ui_digest);
+    assert_ne!(rev1.assets_digest, rev2.assets_digest);
     let report2 = loader
         .upgrade(&orch.bus(), "hello-oci", &Default::default())
         .await
@@ -106,7 +106,7 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
         "unchanged wasm layer must not be re-downloaded"
     );
     assert_eq!(
-        state.blob_cdn_hits.lock().unwrap().get(&rev2.ui_digest),
+        state.blob_cdn_hits.lock().unwrap().get(&rev2.assets_digest),
         Some(&1)
     );
 
@@ -215,11 +215,10 @@ async fn mock_oci_mirror_pinning_protocol_mismatch_tamper_and_signature_fallback
     assert!(preview.signed);
 
     // Tampered blob from CDN is rejected before staging.
-    state
-        .tampered_blobs
-        .lock()
-        .unwrap()
-        .insert(rev.ui_digest.clone(), b"corrupt-tampered-bytes".to_vec());
+    state.tampered_blobs.lock().unwrap().insert(
+        rev.assets_digest.clone(),
+        b"corrupt-tampered-bytes".to_vec(),
+    );
     let err_tamper = loader
         .install_remote(&orch.bus(), "acme/std@v0.1.0", &approve)
         .await

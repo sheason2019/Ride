@@ -1,0 +1,154 @@
+package ride:ratatui@0.2.0;
+
+interface types {
+    enum log-level { debug, info, warn, error }
+    enum route-placement { top-bar, hidden }
+    enum presentation { page, modal }
+    enum route-mode { page, modal, split-pane }
+    enum host-action { open-manager, quit }
+
+    record size { width: u16, height: u16 }
+
+    record theme-palette {
+        bg: u32,
+        fg: u32,
+        muted: u32,
+        accent: u32,
+        error: u32,
+        warning: u32,
+        success: u32,
+        user-fg: u32,
+        assistant-fg: u32,
+        border: u32,
+        surface-elevated: u32,
+        card-header-bg: u32,
+        row-focus-bg: u32,
+        input-bg: u32,
+        chip-bg: u32,
+        cta-bg: u32,
+        cta-fg: u32,
+        fg-secondary: u32,
+        code-bg: u32,
+        code-fg: u32,
+        is-light: bool,
+    }
+
+    record key-event {
+        code: string,
+        modifiers: u8,
+    }
+
+    record mouse-event {
+        kind: string,
+        button: string,
+        x: u16,
+        y: u16,
+        modifiers: u8,
+    }
+
+    variant tui-event {
+        mount(tuple<string, option<string>, route-mode, size, theme-palette>),
+        activate(option<string>),
+        deactivate,
+        theme-changed(theme-palette),
+        resize(size),
+        key(key-event),
+        paste(string),
+        mouse(mouse-event),
+        stream-data(tuple<u64, string>),
+        topic-changed(tuple<string, string>),
+        tick(u64),
+    }
+
+    record cell-update {
+        x: u16,
+        y: u16,
+        symbol: string,
+        fg: u32,
+        bg: u32,
+        modifiers: u16,
+    }
+
+    record frame-patch {
+        width: u16,
+        height: u16,
+        full-redraw: bool,
+        cursor: option<tuple<u16, u16>>,
+        capturing-text-input: bool,
+        cells: list<cell-update>,
+    }
+
+    record route-spec {
+        path: string,
+        label: string,
+        placement: route-placement,
+        presentation: presentation,
+        order: s32,
+        is-default: bool,
+        hide-chrome: bool,
+    }
+
+    record command-spec {
+        id: string,
+        label: string,
+        route-path: string,
+        presentation: presentation,
+    }
+
+    record event-request {
+        view-id: u64,
+        event: tui-event,
+    }
+
+    record render-request {
+        view-id: u64,
+        width: u16,
+        height: u16,
+        force-full: bool,
+    }
+
+    variant view-message {
+        event(event-request),
+        render(render-request),
+        close(u64),
+    }
+}
+
+interface host {
+    use types.{
+        command-spec, frame-patch, host-action, log-level, route-spec, view-message,
+    };
+
+    register-route: async func(spec: route-spec) -> result<stream<view-message>, string>;
+    register-command: func(spec: command-spec) -> result<_, string>;
+    register-topics: func(topics: list<string>) -> result<_, string>;
+
+    reply-event: func(view-id: u64, res: result<bool, string>);
+    reply-frame: func(view-id: u64, res: result<frame-patch, string>);
+
+    log: func(level: log-level, msg: string);
+    rpc-call: func(target-bundle: string, target-module: string, channel: string, payload-json: string) -> result<string, string>;
+    ext-http: func(target-bundle: string, target-module: string, method: string, path: string, query: list<tuple<string, string>>, body: list<u8>) -> result<tuple<u16, list<u8>>, string>;
+    stream-open: func(view-id: u64, target-bundle: string, target-module: string, channel: string, filter-json: option<string>) -> result<u64, string>;
+    stream-close: func(view-id: u64, sub-id: u64);
+
+    storage-get: func(key: string) -> result<option<string>, string>;
+    storage-set: func(key: string, value: string) -> result<_, string>;
+    storage-remove: func(key: string) -> result<_, string>;
+    topic-get: func(topic: string) -> result<option<string>, string>;
+    topic-set: func(view-id: u64, topic: string, payload-json: string) -> result<_, string>;
+
+    navigate: func(view-id: u64, route-path: string, params-json: option<string>) -> result<_, string>;
+    open-modal: func(view-id: u64, route-path: string, params-json: option<string>) -> result<_, string>;
+    close-modal: func(view-id: u64) -> result<_, string>;
+    go-back: func(view-id: u64) -> result<_, string>;
+    toast: func(view-id: u64, level: log-level, msg: string);
+    clipboard-write: func(text: string) -> result<_, string>;
+    clipboard-read-text: func() -> result<option<string>, string>;
+    clipboard-read-image: func() -> result<option<list<u8>>, string>;
+    request-host-action: func(view-id: u64, action: host-action) -> result<_, string>;
+}
+
+world ratatui-host {
+    import host;
+}

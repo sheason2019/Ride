@@ -10,7 +10,7 @@ use super::channel::{
     notify_bundles_changed,
 };
 use super::{
-    BundleDirs, BundleReport, MAX_BUNDLE_ARTIFACT_BYTES, MAX_UI_ARCHIVE_ENTRIES,
+    BundleDirs, BundleReport, MAX_ASSETS_ARCHIVE_ENTRIES, MAX_BUNDLE_ARTIFACT_BYTES,
     pack_bundle_dir_to_oci_tar, safe_relative,
 };
 use crate::wasm::Bus;
@@ -34,9 +34,9 @@ fn pack_publish_files(
     bundle_json: &str,
     files: &BTreeMap<String, BundlePublishFile>,
 ) -> Result<Vec<u8>, String> {
-    if files.len() + 1 > MAX_UI_ARCHIVE_ENTRIES {
+    if files.len() + 1 > MAX_ASSETS_ARCHIVE_ENTRIES {
         return Err(format!(
-            "a published bundle holds more than {MAX_UI_ARCHIVE_ENTRIES} files"
+            "a published bundle holds more than {MAX_ASSETS_ARCHIVE_ENTRIES} files"
         ));
     }
     let staging = PublishStaging(
@@ -142,8 +142,8 @@ pub(crate) async fn answer_publish(
         .map(|view| view.modules.clone())
         .unwrap_or_default();
     let mounted = bus.mounted_modules();
-    let client_owned: Vec<String> = loader
-        .client_manifest()?
+    let peer_owned: Vec<String> = loader
+        .peer_manifest()?
         .modules
         .into_iter()
         .filter(|entry| entry.bundle != manifest.name)
@@ -162,7 +162,7 @@ pub(crate) async fn answer_publish(
         if views
             .iter()
             .any(|view| view.name != manifest.name && view.modules.contains(&module.name))
-            || client_owned.contains(&module.name)
+            || peer_owned.contains(&module.name)
         {
             return Err(format!(
                 "module `{}` is already owned by another bundle",

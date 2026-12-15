@@ -33,27 +33,23 @@ function makeBundle(overrides: Partial<BundleView> = {}): BundleView {
     module_views: [
       {
         name: 'mod-a',
-        target: 'kernel',
         enabled: true,
         disabled: false,
         declared: [],
         approved: [],
         pending: [],
         has_wasm: true,
-        has_ui: false,
-        has_tui: false,
+        has_assets: false,
       },
       {
         name: 'mod-b',
-        target: 'client',
         enabled: false,
         disabled: true,
         declared: [],
         approved: [],
         pending: [],
         has_wasm: false,
-        has_ui: true,
-        has_tui: true,
+        has_assets: true,
       },
     ],
     essential: false,
@@ -98,10 +94,8 @@ describe('BundleModuleSwitchList module-level switches', () => {
     const modB = screen.getByRole('switch', { name: 'Toggle mod-b' });
     expect(modA).toHaveAttribute('aria-checked', 'true');
     expect(modB).toHaveAttribute('aria-checked', 'false');
-    expect(screen.getByText('Kernel')).toBeInTheDocument();
-    expect(screen.getByText('Client')).toBeInTheDocument();
-    expect(screen.getByText('UI')).toBeInTheDocument();
-    expect(screen.getByText('TUI')).toBeInTheDocument();
+    expect(screen.getByText('WASM')).toBeInTheDocument();
+    expect(screen.getByText('Assets')).toBeInTheDocument();
     expect(screen.getByText(/Modules run independently/)).toBeInTheDocument();
 
     await user.click(modB);
@@ -129,19 +123,15 @@ describe('BundleModuleSwitchList module-level switches', () => {
         module_views: [
           {
             name: 'mod-a',
-            target: 'kernel',
             enabled: true,
             has_wasm: true,
-            has_ui: false,
-            has_tui: false,
+            has_assets: false,
           },
           {
             name: 'mod-b',
-            target: 'client',
             enabled: true,
             has_wasm: false,
-            has_ui: true,
-            has_tui: true,
+            has_assets: true,
           },
         ],
       }),
@@ -183,27 +173,23 @@ describe('BundleModuleSwitchList module-level switches', () => {
       module_views: [
         {
           name: 'mod-a',
-          target: 'kernel',
           enabled: true,
           disabled: false,
           declared: [],
           approved: [],
           pending: [],
           has_wasm: true,
-          has_ui: false,
-          has_tui: false,
+          has_assets: false,
         },
         {
           name: 'mod-b',
-          target: 'client',
           enabled: false,
           disabled: false,
           declared: ['host_fs'],
           approved: [],
           pending: ['host_fs'],
           has_wasm: false,
-          has_ui: true,
-          has_tui: false,
+          has_assets: true,
         },
       ],
     });
@@ -279,25 +265,21 @@ describe('BundleModuleSwitchList module-level switches', () => {
       module_views: [
         {
           name: 'mod-a',
-          target: 'kernel',
           enabled: false,
           declared: ['host_fs'],
           approved: [],
           pending: ['host_fs'],
           has_wasm: true,
-          has_ui: false,
-          has_tui: false,
+          has_assets: false,
         },
         {
           name: 'mod-b',
-          target: 'client',
           enabled: false,
           declared: ['host_net'],
           approved: [],
           pending: ['host_net'],
           has_wasm: false,
-          has_ui: true,
-          has_tui: false,
+          has_assets: true,
         },
       ],
     });
@@ -402,19 +384,15 @@ describe('BundleModuleSwitchList module-level switches', () => {
             module_views: [
               {
                 name: 'mod-a',
-                target: 'kernel',
                 enabled: true,
                 has_wasm: true,
-                has_ui: false,
-                has_tui: false,
+                has_assets: false,
               },
               {
                 name: 'mod-b',
-                target: 'client',
                 enabled: true,
                 has_wasm: false,
-                has_ui: true,
-                has_tui: true,
+                has_assets: true,
               },
             ],
           }),

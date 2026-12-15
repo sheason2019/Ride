@@ -1,8 +1,6 @@
-//! The pure WASIp3 microkernel (`ride:kernel@0.1.0`): declarative [`BusModule`] /
-//! [`Orchestrator`] routing, Wasmtime 50 Component Model execution,
-//! native host OS/HTTP/WebSocket capabilities ([`host`]), and the
-//! orchestrator a UI shell boots for the `ride-std` client module
-//! ([`host::boot_thin_client_orchestrator`]).
+//! The pure WASIp3 microkernel (`ride:kernel@0.2.0`): declarative [`BusModule`] /
+//! [`Orchestrator`] routing, Wasmtime 51 Component Model execution, and
+//! native host OS/HTTP/WebSocket capabilities ([`host`]).
 
 pub mod auth;
 mod auth_store;
@@ -30,10 +28,9 @@ pub use host::{
 
 pub use wasm::{
     BundleContext, BundleManifest, BundlePermissions, Bus, BusModule, DangerousPermission,
-    KernelError, ModuleManifest, ModulePhase, ModuleTarget, ModuleTuiCommand, ModuleTuiManifest,
-    ModuleTuiPresentation, ModuleTuiRoute, ModuleUiManifest, ModuleUiMode, ModuleUiPlacement,
-    ModuleUiRoute, ModuleUiSlot, ModuleUiTrust, Orchestrator, PROTOCOL_VERSION, Placement,
-    WIT_DEFINITION, WasmModule, WasmRuntime, bindings, wit_interface_matches,
+    HostExtension, KernelError, ModuleManifest, ModulePhase, NodeRole, Orchestrator,
+    PROTOCOL_VERSION, Placement, WIT_DEFINITION, WasmModule, WasmRuntime, bindings,
+    wit_interface_matches,
 };
 
 /// Install the `ring` provider as the process-wide rustls default. reqwest

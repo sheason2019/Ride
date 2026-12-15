@@ -46,8 +46,8 @@ async fn a_drain_hears_callbacks_and_nothing_else() {
     // A plain request: the mounted listener only.
     visits.lock().unwrap().clear();
     let request = network.open();
-    bus.open_network(request, "turn").unwrap();
-    bus.run_network(request, 0).await.unwrap();
+    let req_frame = bus.open_network(request, "turn").unwrap();
+    bus.run_network_frame(request, req_frame, 0).await.unwrap();
     assert_eq!(
         visits.lock().unwrap().as_slice(),
         &["core:turn".to_string()],
@@ -61,12 +61,15 @@ async fn a_drain_hears_callbacks_and_nothing_else() {
     visits.lock().unwrap().clear();
     let callback = network.open();
     network.set(callback, CHAIN_CALLBACK.to_string(), b"1".to_vec());
+    let cb_frame = network.begin(callback, "turn", Vec::new()).unwrap();
     for module in bus.network_steps("turn", true).unwrap() {
         let invocation = ListenerInvocation {
             channel: "turn".to_string(),
             chain_id: callback,
+            frame_id: cb_frame,
+            step_index: 0,
         };
-        module.invoke_listener(&bus, invocation).await.unwrap();
+        module.deliver(&bus, invocation).await.unwrap();
     }
     assert_eq!(
         visits.lock().unwrap().as_slice(),
@@ -117,8 +120,8 @@ async fn a_continued_request_reaches_the_draining_instance_and_is_answered() {
     // on to nobody, and nothing answers.
     visits.lock().unwrap().clear();
     let plain = network.open();
-    bus.open_network(plain, "history").unwrap();
-    bus.run_network(plain, 0).await.unwrap();
+    let plain_frame = bus.open_network(plain, "history").unwrap();
+    bus.run_network_frame(plain, plain_frame, 0).await.unwrap();
     assert_eq!(
         visits.lock().unwrap().as_slice(),
         &["workspace:history".to_string()],
@@ -135,8 +138,10 @@ async fn a_continued_request_reaches_the_draining_instance_and_is_answered() {
     visits.lock().unwrap().clear();
     let continued = network.open();
     network.set(continued, CHAIN_CONTINUE.to_string(), b"1".to_vec());
-    bus.open_network_steps(continued, "history", true).unwrap();
-    bus.run_network(continued, 0).await.unwrap();
+    let cont_frame = bus.open_network_frame(continued, "history", true).unwrap();
+    bus.run_network_frame(continued, cont_frame, 0)
+        .await
+        .unwrap();
     assert_eq!(
         visits.lock().unwrap().as_slice(),
         &[

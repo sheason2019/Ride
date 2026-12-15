@@ -1,6 +1,6 @@
 //! Bus clients for `ride-std::agent::api` and `ride-std::persist::server`.
 
-use crate::ride::kernel::ride_network_host::{self, Context};
+use crate::ride::kernel::bus::{self, Context};
 use crate::ride::std_agent::api::{
     AgentView, ApiReply, ApiRequest, ApiResponse, CreateRequest, GetRequest, PostRequest,
 };
@@ -56,7 +56,7 @@ async fn call_raw<Req: Serialize, Resp: DeserializeOwned>(
     let frame = serde_json::to_vec(request).map_err(|err| err.to_string())?;
     let ctx = Context::new();
     ctx.set_value("request", &frame);
-    ride_network_host::emit(channel.to_string(), &ctx).await?;
+    bus::emit(channel.to_string(), &ctx).await?;
     let answer = ctx
         .get_value("response")
         .ok_or_else(|| format!("nothing answered on `{channel}`"))?;

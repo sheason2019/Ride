@@ -1,6 +1,6 @@
 //! `ride-network` bus helpers and provider delta routing for `ride-std-agent`.
 
-use crate::ride::kernel::ride_network_host::{self, Context};
+use crate::ride::kernel::bus::{self, Context};
 use crate::ride::std_agent::agent::{
     MakeInstructionRequest, MakeInstructionResponse, MediaExternalizeRequest,
     MediaExternalizeResponse, MediaResolveRequest, MediaResolveResponse, ResolveContextRequest,
@@ -78,7 +78,7 @@ impl Drop for CancelOnDrop {
             let ctx = Context::new();
             ctx.set_value(REQUEST, frame.as_slice());
             ctx.set_value(CALLBACK, b"1".as_slice());
-            let _ = ride_network_host::emit(CANCEL_CHANNEL.to_string(), &ctx).await;
+            let _ = bus::emit(CANCEL_CHANNEL.to_string(), &ctx).await;
         }));
     }
 }
@@ -129,7 +129,7 @@ pub(crate) fn stream_provider(
             drop(wit_bindgen::rt::async_support::spawn_local(async move {
                 let ctx = Context::new();
                 ctx.set_value(REQUEST, frame.as_slice());
-                let _ = ride_network_host::emit(STREAM_CHANNEL.to_string(), &ctx).await;
+                let _ = bus::emit(STREAM_CHANNEL.to_string(), &ctx).await;
                 let sink = STREAMS
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -212,7 +212,7 @@ pub(crate) async fn emit_event(event: &AgentEvent) {
     let ctx = Context::new();
     ctx.set_value(REQUEST, &bytes);
     ctx.set_value(CALLBACK, b"1".as_slice());
-    let _ = ride_network_host::emit(AGENT_EVENT.to_string(), &ctx).await;
+    let _ = bus::emit(AGENT_EVENT.to_string(), &ctx).await;
 }
 
 async fn call_optional<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
@@ -223,7 +223,7 @@ async fn call_optional<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>
     let ctx = Context::new();
     ctx.set_value(REQUEST, &bytes);
     ctx.set_value(OPTIONAL, b"1".as_slice());
-    ride_network_host::emit(channel.to_string(), &ctx).await?;
+    bus::emit(channel.to_string(), &ctx).await?;
     match ctx.get_value(RESPONSE) {
         Some(raw) => serde_json::from_slice(&raw)
             .map(Some)
@@ -316,7 +316,7 @@ pub(crate) async fn system_prompt(
     let bytes = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
     let ctx = Context::new();
     ctx.set_value(REQUEST, &bytes);
-    ride_network_host::emit(MAKE_INSTRUCTION.to_string(), &ctx).await?;
+    bus::emit(MAKE_INSTRUCTION.to_string(), &ctx).await?;
     let reply = ctx
         .get_value(RESPONSE)
         .ok_or_else(|| "the instructions module wrote no response".to_string())?;
@@ -390,7 +390,7 @@ pub(crate) async fn call_tool(
             let ctx = Context::new();
             ctx.set_value(REQUEST, &bytes);
             ctx.set_value(CONTINUE, b"1".as_slice());
-            match ride_network_host::emit(TOOL_EXECUTE.to_string(), &ctx).await {
+            match bus::emit(TOOL_EXECUTE.to_string(), &ctx).await {
                 Ok(()) => match ctx.get_value(RESPONSE) {
                     Some(reply) => serde_json::from_slice::<ToolExecuteResponse>(&reply)
                         .unwrap_or_else(|err| {

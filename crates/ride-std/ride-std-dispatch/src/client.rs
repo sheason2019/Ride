@@ -5,7 +5,7 @@
 //! so every frame is a call to run.
 
 use crate::machines;
-use crate::ride::kernel::ride_network_host::Context;
+use crate::ride::kernel::bus::Context;
 use crate::ride::std_provider::types::ContentBlock;
 use crate::ride::std_workspace::ext::{PromptIngestRequest, PromptIngestResponse};
 

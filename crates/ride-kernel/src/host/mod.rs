@@ -34,7 +34,7 @@ pub use handle::Daemon;
 pub use process::spawn_process;
 pub(crate) use server::serve_daemon_with_auth;
 pub use server::{
-    HostedWasmServer, boot_thin_client_orchestrator, boot_wasm_orchestrator, serve_wasm_daemon,
+    HostedWasmServer, boot_peer_orchestrator, boot_wasm_orchestrator, serve_wasm_daemon,
 };
 pub use stdio::StderrRedirect;
 

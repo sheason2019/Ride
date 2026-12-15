@@ -159,10 +159,10 @@ async fn agent_exists_via_api(agent_id: &str) -> bool {
     })) else {
         return false;
     };
-    let ctx = crate::ride::kernel::ride_network_host::Context::new();
+    let ctx = crate::ride::kernel::bus::Context::new();
     ctx.set_value("request", &bytes);
     ctx.set_value("optional", b"1".as_slice());
-    if crate::ride::kernel::ride_network_host::emit("ride-std::agent::api".to_string(), &ctx)
+    if crate::ride::kernel::bus::emit("ride-std::agent::api".to_string(), &ctx)
         .await
         .is_err()
     {

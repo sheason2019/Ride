@@ -1,6 +1,6 @@
-//! Bundle-agnostic client host runtime for Ride: manages the daemon
-//! WebSocket link, bundle/UI synchronization, isolated `(bundle, module)`
-//! client WASM sandboxes, and scoped inter-module HTTP/RPC/stream dispatch.
+//! Bundle-agnostic peer host runtime for Ride: manages the daemon
+//! WebSocket link, bundle/assets synchronization, isolated `(bundle, module)`
+//! WASM sandboxes, and scoped inter-module HTTP/RPC/stream dispatch.
 
 mod runtime;
 pub mod storage;
@@ -13,21 +13,17 @@ pub use ride_kernel::module_channel::{
     ModuleDispatchChannel, ModuleStreamSubscription, ScopedHttpReply, ScopedHttpRequest,
     ScopedStreamEvent,
 };
+pub use ride_kernel::wasm::HostExtension;
 pub use runtime::{
-    CLIENT_FLUSH_CHANNEL, ClientModuleRuntime, MountedClientModule, authorize_module_call,
-    authorize_module_call_with_tui, capability_matches,
+    CLIENT_FLUSH_CHANNEL, ClientModuleRuntime, MountedModule, authorize_module_call,
+    capability_matches,
 };
-pub use sync::{
-    BundleModulesUpdated, BundleSyncState, SyncReason, SyncedClientModule, SyncedTuiModule,
-    SyncedUiModule,
-};
+pub use sync::{BundleModulesUpdated, BundleSyncState, SyncReason, SyncedModule};
 
 use ride_kernel::auth::ClientCredential;
 use ride_kernel::bundle::channel::BundleChannel;
 use ride_kernel::bundle::{BundleReport, BundleView};
-use ride_kernel::host::{
-    DEFAULT_PORT, Daemon, RidePaths, boot_thin_client_orchestrator, local_url,
-};
+use ride_kernel::host::{DEFAULT_PORT, Daemon, RidePaths, boot_peer_orchestrator, local_url};
 use ride_kernel::{Bus, Orchestrator};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -47,14 +43,8 @@ pub enum ConnectionState {
     Disconnected,
     Connecting,
     Syncing,
-    Connected {
-        module_count: usize,
-        client_module_count: usize,
-        ui_module_count: usize,
-    },
-    Error {
-        message: String,
-    },
+    Connected { module_count: usize },
+    Error { message: String },
 }
 
 impl ConnectionState {
@@ -98,12 +88,8 @@ pub(crate) struct ClientInner {
     pub(crate) runtime: ClientModuleRuntime,
     pub(crate) connection_state: watch::Sender<ConnectionState>,
     pub(crate) sync_state: watch::Sender<BundleSyncState>,
-    pub(crate) client_modules: watch::Receiver<Vec<SyncedClientModule>>,
-    pub(crate) client_modules_tx: watch::Sender<Vec<SyncedClientModule>>,
-    pub(crate) ui_modules: watch::Receiver<Vec<SyncedUiModule>>,
-    pub(crate) ui_modules_tx: watch::Sender<Vec<SyncedUiModule>>,
-    pub(crate) tui_modules: watch::Receiver<Vec<SyncedTuiModule>>,
-    pub(crate) tui_modules_tx: watch::Sender<Vec<SyncedTuiModule>>,
+    pub(crate) modules: watch::Receiver<Vec<SyncedModule>>,
+    pub(crate) modules_tx: watch::Sender<Vec<SyncedModule>>,
     pub(crate) applied_generation: AtomicU64,
     pub(crate) modules_updated_tx: broadcast::Sender<BundleModulesUpdated>,
     pub(crate) sync_lock: Arc<tokio::sync::Mutex<()>>,
@@ -132,21 +118,20 @@ pub struct Client {
 }
 
 impl Client {
-    fn boot(mode: BootMode) -> Self {
+    fn boot(mode: BootMode, extensions: Vec<Arc<dyn HostExtension>>) -> Self {
         let (paths, raw_url, credential, takeover, endpoint) = mode.parts();
-        let orchestrator = block_on_here(boot_thin_client_orchestrator(
+        let orchestrator = block_on_here(boot_peer_orchestrator(
             &paths,
             credential.clone(),
             takeover,
             Some(endpoint.to_string()),
+            extensions,
         ))
-        .expect("client orchestrator boots");
+        .expect("peer orchestrator boots");
         let bus = orchestrator.bus();
         let (connection_state, _) = watch::channel(ConnectionState::Connecting);
         let (sync_state, _) = watch::channel(BundleSyncState::Connecting);
-        let (client_modules_tx, client_modules) = watch::channel(Vec::new());
-        let (ui_modules_tx, ui_modules) = watch::channel(Vec::new());
-        let (tui_modules_tx, tui_modules) = watch::channel(Vec::new());
+        let (modules_tx, modules) = watch::channel(Vec::new());
         let (modules_updated_tx, _) = broadcast::channel(32);
         let inner = Arc::new_cyclic(|weak| {
             let sync_abort = sync::spawn_sync_loop(weak.clone());
@@ -159,12 +144,8 @@ impl Client {
                 runtime: ClientModuleRuntime::new(),
                 connection_state,
                 sync_state,
-                client_modules,
-                client_modules_tx,
-                ui_modules,
-                ui_modules_tx,
-                tui_modules,
-                tui_modules_tx,
+                modules,
+                modules_tx,
                 applied_generation: AtomicU64::new(0),
                 modules_updated_tx,
                 sync_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -175,11 +156,18 @@ impl Client {
     }
 
     pub fn connect(url: Option<String>) -> Self {
+        Self::connect_with_extensions(url, Vec::new())
+    }
+
+    pub fn connect_with_extensions(
+        url: Option<String>,
+        extensions: Vec<Arc<dyn HostExtension>>,
+    ) -> Self {
         let paths = RidePaths::default();
         let resolved = url
             .or_else(|| Daemon::running_url(&paths))
             .unwrap_or_else(|| local_url(DEFAULT_PORT));
-        Self::with_files(paths, resolved)
+        Self::with_files_and_extensions(paths, resolved, extensions)
     }
 
     pub fn new(base_url: impl Into<String>) -> Self {
@@ -187,17 +175,39 @@ impl Client {
     }
 
     pub fn with_files(paths: RidePaths, base_url: impl Into<String>) -> Self {
-        Self::boot(BootMode::Files {
-            url: base_url.into(),
-            paths,
-        })
+        Self::with_files_and_extensions(paths, base_url, Vec::new())
+    }
+
+    pub fn with_files_and_extensions(
+        paths: RidePaths,
+        base_url: impl Into<String>,
+        extensions: Vec<Arc<dyn HostExtension>>,
+    ) -> Self {
+        Self::boot(
+            BootMode::Files {
+                url: base_url.into(),
+                paths,
+            },
+            extensions,
+        )
     }
 
     pub fn with_token(base_url: impl Into<String>, token: impl Into<String>) -> Self {
-        Self::boot(BootMode::Token {
-            url: base_url.into(),
-            token: Arc::from(token.into()),
-        })
+        Self::with_token_and_extensions(base_url, token, Vec::new())
+    }
+
+    pub fn with_token_and_extensions(
+        base_url: impl Into<String>,
+        token: impl Into<String>,
+        extensions: Vec<Arc<dyn HostExtension>>,
+    ) -> Self {
+        Self::boot(
+            BootMode::Token {
+                url: base_url.into(),
+                token: Arc::from(token.into()),
+            },
+            extensions,
+        )
     }
 
     pub fn url(&self) -> &str {
@@ -240,6 +250,43 @@ impl Client {
         &self.inner.runtime
     }
 
+    /// Re-instantiates a synchronized peer module from its cached `.wasm` blob
+    /// (for recovering a trapped or faulted WASM view via `[R]`).
+    pub async fn restart_module(&self, bundle: &str, module: &str) -> Result<(), KernelError> {
+        let Some(mounted) = self.inner.runtime.mounted_entry(bundle, module) else {
+            return Err(KernelError::Http {
+                status: 404,
+                message: format!("module `{bundle}::{module}` is not mounted"),
+            });
+        };
+        let Some(loader) = self.inner.bus.loader() else {
+            return Err(KernelError::Transport(
+                "client module loader unavailable".into(),
+            ));
+        };
+        let Some(bytes) = crate::sync_cache::read_cached_blob(
+            &self.inner.paths.client_blob_cache(),
+            &mounted.wasm_sha256,
+        ) else {
+            return Err(KernelError::Transport(format!(
+                "cached wasm blob `{}` missing for `{bundle}::{module}`",
+                mounted.wasm_sha256
+            )));
+        };
+        self.inner
+            .runtime
+            .load_or_reload(
+                &self.inner.bus,
+                &self.inner.paths,
+                &loader,
+                &mounted.peer_entry,
+                mounted.assets_dir,
+                &bytes,
+            )
+            .await?;
+        Ok(())
+    }
+
     /// Returns the isolated host sandbox directory for `(bundle, module)`.
     pub fn module_sandbox_for(&self, bundle: &str, module: &str) -> PathBuf {
         self.inner
@@ -260,13 +307,13 @@ impl Client {
     pub(crate) fn bundle_channel(&self) -> BundleChannel {
         self.orchestrator()
             .bundle_channel()
-            .expect("a client orchestrator carries the bundle channel")
+            .expect("a peer orchestrator carries the bundle channel")
     }
 
     pub fn module_dispatch_channel(&self) -> ModuleDispatchChannel {
         self.orchestrator()
             .module_dispatch_channel()
-            .expect("a client orchestrator carries the module dispatch channel")
+            .expect("a peer orchestrator carries the module dispatch channel")
     }
 
     /// Dispatches a capability-checked scoped HTTP call from `caller` to `target`.
@@ -276,14 +323,7 @@ impl Client {
         target: &ModuleAddress,
         request: ScopedHttpRequest,
     ) -> Result<ScopedHttpReply, KernelError> {
-        authorize_module_call_with_tui(
-            caller,
-            target,
-            "ext_http",
-            &self.current_ui_modules(),
-            &self.current_tui_modules(),
-            &self.current_client_modules(),
-        )?;
+        authorize_module_call(caller, target, "ext_http", &self.current_modules())?;
         self.module_dispatch_channel()
             .ext_http(caller, target, request)
             .await
@@ -297,14 +337,7 @@ impl Client {
         channel: &str,
         request: Value,
     ) -> Result<Value, KernelError> {
-        authorize_module_call_with_tui(
-            caller,
-            target,
-            "module_rpc",
-            &self.current_ui_modules(),
-            &self.current_tui_modules(),
-            &self.current_client_modules(),
-        )?;
+        authorize_module_call(caller, target, "module_rpc", &self.current_modules())?;
         self.module_dispatch_channel()
             .module_rpc(caller, target, channel, request)
             .await
@@ -319,14 +352,7 @@ impl Client {
         channel: &str,
         filter: Option<Value>,
     ) -> Result<ModuleStreamSubscription, KernelError> {
-        authorize_module_call_with_tui(
-            caller,
-            target,
-            "module_stream",
-            &self.current_ui_modules(),
-            &self.current_tui_modules(),
-            &self.current_client_modules(),
-        )?;
+        authorize_module_call(caller, target, "module_stream", &self.current_modules())?;
         self.module_dispatch_channel()
             .subscribe_module_stream(caller, target, channel, filter)
             .await
@@ -470,29 +496,15 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_kernel::wasm::wasm_executor;
+    use ride_kernel::wasm::{
+        BundleContext, BundlePermissions, ModuleManifest, ModulePhase, WasmRuntime, wasm_executor,
+    };
 
     fn hello_fixture_wasm() -> Vec<u8> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../ride-kernel/tests/fixtures/hello-bundle");
         let artifact = dir.join("target/wasm32-wasip2/release/hello_bundle.wasm");
-        let sources = [
-            dir.join("src/lib.rs"),
-            dir.join("wit/kernel.wit"),
-            dir.join("Cargo.toml"),
-        ];
-        let stale = match std::fs::metadata(&artifact) {
-            Ok(meta) => {
-                let built = meta.modified().expect("artifact mtime");
-                sources.iter().any(|source| {
-                    std::fs::metadata(source)
-                        .and_then(|meta| meta.modified())
-                        .is_ok_and(|edited| edited > built)
-                })
-            }
-            Err(_) => true,
-        };
-        if stale {
+        if !artifact.is_file() {
             let output = std::process::Command::new(env!("CARGO"))
                 .current_dir(&dir)
                 .env("CARGO_TARGET_DIR", dir.join("target"))
@@ -501,11 +513,55 @@ mod tests {
                 .expect("cargo runs for hello-bundle fixture");
             assert!(
                 output.status.success(),
-                "hello-bundle fixture failed to build:\n{}",
+                "hello-bundle failed:\n{}",
                 String::from_utf8_lossy(&output.stderr)
             );
         }
         std::fs::read(&artifact).expect("hello-bundle wasm reads")
+    }
+
+    fn network_listener_fixture_wasm() -> Vec<u8> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../ride-kernel/tests/fixtures/network-listener");
+        let artifact = dir.join("target/wasm32-wasip2/release/network_listener.wasm");
+        if !artifact.is_file() {
+            let output = std::process::Command::new(env!("CARGO"))
+                .current_dir(&dir)
+                .env("CARGO_TARGET_DIR", dir.join("target"))
+                .args(["build", "--release", "--target", "wasm32-wasip2"])
+                .output()
+                .expect("cargo runs for network-listener fixture");
+            assert!(
+                output.status.success(),
+                "network-listener failed:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        std::fs::read(&artifact).expect("network-listener wasm reads")
+    }
+
+    fn prepare_center_notes_wasm(sandbox: &Path) -> Arc<ride_kernel::wasm::WasmModule> {
+        let runtime = WasmRuntime::new().expect("wasm runtime");
+        let manifest = ModuleManifest::new("notes-daemon")
+            .with_phase(ModulePhase::Extension)
+            .with_emit("proof")
+            .with_emit("ride:kernel/bus@0.2.0")
+            .with_emit(MODULE_STREAM_CHANNEL)
+            .with_listen(MODULE_HTTP_CHANNEL)
+            .with_listen(MODULE_RPC_CHANNEL)
+            .with_listen("updates")
+            .with_listen("proof");
+        let ctx = BundleContext::new(
+            "custom-notes",
+            sandbox.to_path_buf(),
+            BundlePermissions::default(),
+        )
+        .with_module_name("notes-daemon");
+        Arc::new(
+            runtime
+                .prepare_module(manifest, ctx, hello_fixture_wasm())
+                .expect("prepare center notes-daemon"),
+        )
     }
 
     #[test]
@@ -516,7 +572,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp home");
         let client = Client::with_files(RidePaths::new(&dir), "http://127.0.0.1:1");
         assert!(!client.connection_ready());
-        assert!(client.current_client_modules().is_empty());
+        assert!(client.current_modules().is_empty());
         drop(client);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -574,22 +630,11 @@ mod tests {
             .sync_bundles()
             .await
             .expect("sync against empty daemon");
-        assert_eq!(
-            state,
-            BundleSyncState::Ready {
-                module_count: 0,
-                client_module_count: 0,
-                ui_module_count: 0,
-            }
-        );
+        assert_eq!(state, BundleSyncState::Ready { module_count: 0 });
         assert!(client.connection_ready());
         assert_eq!(
             client.current_connection_state(),
-            ConnectionState::Connected {
-                module_count: 0,
-                client_module_count: 0,
-                ui_module_count: 0,
-            }
+            ConnectionState::Connected { module_count: 0 }
         );
         drop(client);
         drop(hosted);
@@ -632,12 +677,12 @@ mod tests {
     }
 
     #[test]
-    fn write_cached_ui_verifies_sha_unpacks_and_blocks_traversal() {
-        let tmp = std::env::temp_dir().join(format!("ride-ui-cache-test-{}", std::process::id()));
+    fn write_cached_assets_verifies_sha_unpacks_and_blocks_traversal() {
+        let tmp = std::env::temp_dir().join(format!("ride-assets-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
 
-        fn ui_tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        fn assets_tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
             let mut gz = Vec::new();
             {
                 let encoder =
@@ -656,17 +701,15 @@ mod tests {
             gz
         }
 
-        let good_tar_gz = ui_tar_gz(&[("entry.js", b"export const ok = true;")]);
+        let good_tar_gz = assets_tar_gz(&[("entry.js", b"export const ok = true;")]);
         let good_sha = ride_kernel::bundle::sha256_hex(&good_tar_gz);
 
-        let dir = sync::write_cached_ui(&tmp, &good_sha, &good_tar_gz).expect("valid ui cache");
+        let dir = sync::write_cached_assets(&tmp, &good_sha, &good_tar_gz).expect("valid cache");
         assert!(dir.join("entry.js").is_file());
-        assert!(sync::has_cached_ui(&tmp, &good_sha));
-        assert!(sync::write_cached_ui(&tmp, &"0".repeat(64), &good_tar_gz).is_err());
+        assert!(sync::has_cached_assets(&tmp, &good_sha));
+        assert!(sync::write_cached_assets(&tmp, &"0".repeat(64), &good_tar_gz).is_err());
 
         let evil_tar_gz = {
-            // `tar::Builder` refuses to write a `..` path, so stamp the
-            // traversal name into the header bytes by hand.
             let mut gz = Vec::new();
             {
                 let encoder =
@@ -685,7 +728,7 @@ mod tests {
             gz
         };
         let evil_sha = ride_kernel::bundle::sha256_hex(&evil_tar_gz);
-        assert!(sync::write_cached_ui(&tmp, &evil_sha, &evil_tar_gz).is_err());
+        assert!(sync::write_cached_assets(&tmp, &evil_sha, &evil_tar_gz).is_err());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -741,7 +784,7 @@ mod tests {
         ride_kernel::bundle::seed_bundle_from_dir(&daemon_paths, &seed_src).expect("seed bundle");
 
         for (target, bundle, module, content) in sandboxes {
-            let root = if *target == "client" {
+            let root = if *target == "peer" {
                 &client_paths
             } else {
                 &daemon_paths
@@ -769,33 +812,28 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn thin_client_syncs_ui_blob_from_daemon_into_client_cache() {
+    async fn peer_syncs_wasm_and_assets_from_daemon_into_cache() {
+        let wasm = network_listener_fixture_wasm();
+        let expected_sha = ride_kernel::bundle::sha256_hex(&wasm);
         let env = seed_and_serve_bundle(
-            "ui",
+            "assets",
             serde_json::json!({
-                "name": "ui-only-bundle",
-                "version": "0.1.0",
-                "protocol": "0.1.0",
+                "name": "assets-bundle",
+                "version": "0.2.0",
+                "protocol": "0.2.0",
                 "modules": [{
-                    "name": "ui-only-mod",
-                    "version": "0.1.0",
-                    "target": "kernel",
+                    "name": "assets-mod",
+                    "version": "0.2.0",
                     "phase": "extension",
-                    "ui": {
-                        "trust": "trusted",
-                        "mode": "esm",
-                        "assets": "ui",
-                        "entry": "ui/entry.js",
-                        "capabilities": ["agent.read"],
-                        "routes": [{
-                            "path": "/demo",
-                            "title": "Demo",
-                            "placement": "sidebar"
-                        }]
-                    }
+                    "wasm": "mod.wasm",
+                    "assets": "ui",
+                    "capabilities": ["agent.read"]
                 }]
             }),
-            &[("ui/entry.js", b"export function mount() {}")],
+            &[
+                ("mod.wasm", &wasm),
+                ("ui/entry.js", b"export function mount() {}"),
+            ],
             &[],
         )
         .await;
@@ -806,87 +844,61 @@ mod tests {
         );
         let sync_state = client.sync_bundles().await.expect("sync returns ok");
         assert!(client.connection_ready());
-        assert_eq!(
-            sync_state,
-            BundleSyncState::Ready {
-                module_count: 1,
-                client_module_count: 0,
-                ui_module_count: 1,
-            }
-        );
-        let ui_modules = client.current_ui_modules();
-        assert_eq!(ui_modules.len(), 1);
-        assert_eq!(ui_modules[0].bundle, "ui-only-bundle");
-        assert_eq!(ui_modules[0].module, "ui-only-mod");
-        let cache_dir = ui_modules[0]
-            .cache_dir
+        assert_eq!(sync_state, BundleSyncState::Ready { module_count: 1 });
+        let modules = client.current_modules();
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].bundle, "assets-bundle");
+        assert_eq!(modules[0].module, "assets-mod");
+        assert_eq!(modules[0].wasm_sha256, expected_sha);
+        let assets_dir = modules[0]
+            .assets_dir
             .as_ref()
-            .expect("ui cached on client");
-        assert!(cache_dir.starts_with(env.client_paths.client_ui_cache()));
-        assert!(cache_dir.join("entry.js").is_file());
-    }
-
-    fn custom_bundle_manifest_json() -> serde_json::Value {
-        serde_json::json!({
-            "name": "custom-notes",
-            "version": "0.1.0",
-            "protocol": "0.1.0",
-            "modules": [
-                {
-                    "name": "notes-daemon",
-                    "version": "0.1.0",
-                    "target": "kernel",
-                    "phase": "extension",
-                    "wasm": "notes_daemon.wasm",
-                    "listens": [MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL, "updates"],
-                    "emits": [MODULE_STREAM_CHANNEL, "proof"],
-                    "ui": {
-                        "trust": "sandboxed",
-                        "mode": "iframe",
-                        "assets": "ui",
-                        "entry": "ui/index.html",
-                        "capabilities": [
-                            "ext_http:notes-daemon",
-                            "module_rpc:notes-daemon",
-                            "module_stream:notes-daemon"
-                        ],
-                        "routes": [{
-                            "path": "/notes",
-                            "title": "Notes",
-                            "placement": "sidebar"
-                        }]
-                    }
-                },
-                {
-                    "name": "notes-client",
-                    "version": "0.1.0",
-                    "target": "client",
-                    "phase": "extension",
-                    "wasm": "notes_client.wasm",
-                    "listens": [MODULE_HTTP_CHANNEL, CLIENT_FLUSH_CHANNEL],
-                    "emits": ["proof"]
-                }
-            ]
-        })
+            .expect("assets cached on peer");
+        assert!(assets_dir.starts_with(env.client_paths.client_ui_cache()));
+        assert!(assets_dir.join("entry.js").is_file());
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn custom_bundle_syncs_client_wasm_ui_isolates_sandbox_and_dispatches_scoped_calls() {
+    async fn custom_bundle_syncs_peer_wasm_assets_isolates_sandbox_and_dispatches_scoped_calls() {
         let wasm = hello_fixture_wasm();
         let env = seed_and_serve_bundle(
             "custom",
-            custom_bundle_manifest_json(),
+            serde_json::json!({
+                "name": "custom-notes",
+                "version": "0.2.0",
+                "protocol": "0.2.0",
+                "modules": [{
+                    "name": "notes-client",
+                    "version": "0.2.0",
+                    "phase": "extension",
+                    "wasm": "notes_client.wasm",
+                    "assets": "ui",
+                    "capabilities": [
+                        "ext_http:notes-daemon",
+                        "module_rpc:notes-daemon",
+                        "module_stream:notes-daemon"
+                    ],
+                    "listens": [MODULE_HTTP_CHANNEL, CLIENT_FLUSH_CHANNEL]
+                }]
+            }),
             &[
-                ("notes_daemon.wasm", &wasm),
                 ("notes_client.wasm", &wasm),
                 ("ui/index.html", b"<html>notes</html>"),
             ],
             &[
                 ("daemon", "custom-notes", "notes-daemon", b"daemon-notes-id"),
-                ("client", "custom-notes", "notes-client", b"client-notes-id"),
+                ("peer", "custom-notes", "notes-client", b"client-notes-id"),
             ],
         )
         .await;
+        let daemon_sandbox =
+            RidePaths::new(&env.daemon_home).module_sandbox("custom-notes", "notes-daemon");
+        env.hosted
+            .orchestrator
+            .mount_and_start(prepare_center_notes_wasm(&daemon_sandbox))
+            .await
+            .expect("center notes wasm mounts");
+
         let client_sandbox = env
             .client_paths
             .module_sandbox("custom-notes", "notes-client");
@@ -896,28 +908,27 @@ mod tests {
             format!("http://127.0.0.1:{}", env.hosted.port),
         );
         let sync_state = client.sync_bundles().await.expect("custom bundle syncs");
-        assert_eq!(
-            sync_state,
-            BundleSyncState::Ready {
-                module_count: 2,
-                client_module_count: 1,
-                ui_module_count: 1,
-            }
-        );
+        assert_eq!(sync_state, BundleSyncState::Ready { module_count: 1 });
         assert!(client.connection_ready());
 
-        // Isolated per-(bundle, module) sandbox on client.
+        // Isolated per-(bundle, module) sandbox on peer.
         assert_eq!(
             client.module_sandbox_for("custom-notes", "notes-client"),
             client_sandbox
         );
-        let synced_clients = client.current_client_modules();
-        assert_eq!(synced_clients.len(), 1);
-        assert_eq!(synced_clients[0].bundle, "custom-notes");
-        assert_eq!(synced_clients[0].module, "notes-client");
-        assert_eq!(synced_clients[0].sandbox_dir, client_sandbox);
+        let synced = client.current_modules();
+        assert_eq!(synced.len(), 1);
+        assert_eq!(synced[0].bundle, "custom-notes");
+        assert_eq!(synced[0].module, "notes-client");
+        assert_eq!(synced[0].sandbox_dir, client_sandbox);
+        assert!(
+            synced[0]
+                .assets_dir
+                .as_ref()
+                .is_some_and(|d| d.join("index.html").is_file())
+        );
 
-        // Generic flush invokes client-side WASM inside its sandbox.
+        // Generic flush invokes peer WASM inside its sandbox.
         client.flush().await;
         assert_eq!(
             std::fs::read_to_string(client_sandbox.join("flushed")).unwrap(),
@@ -925,7 +936,7 @@ mod tests {
         );
 
         // Scoped ext_http -> daemon module via ModuleDispatchChannel.
-        let caller = ModuleAddress::new("custom-notes", "notes-daemon");
+        let caller = ModuleAddress::new("custom-notes", "notes-client");
         let daemon_target = ModuleAddress::new("custom-notes", "notes-daemon");
         let http_reply = client
             .ext_http(
@@ -945,10 +956,10 @@ mod tests {
         let body_json: Value = serde_json::from_slice(&http_reply.body).unwrap();
         assert_eq!(body_json["identity"], "daemon-notes-id");
         assert_eq!(body_json["caller_bundle"], "custom-notes");
-        assert_eq!(body_json["caller_module"], "notes-daemon");
+        assert_eq!(body_json["caller_module"], "notes-client");
         assert_eq!(body_json["request"]["path"], "/items");
 
-        // Scoped ext_http -> local client WASM module runs locally inside its sandbox.
+        // Scoped ext_http -> local peer WASM module runs locally inside its sandbox.
         let client_target = ModuleAddress::new("custom-notes", "notes-client");
         let local_reply = client
             .ext_http(
@@ -963,12 +974,12 @@ mod tests {
                 },
             )
             .await
-            .expect("scoped ext_http succeeds on client module");
+            .expect("scoped ext_http succeeds on peer module");
         let local_json: Value = serde_json::from_slice(&local_reply.body).unwrap();
         assert_eq!(local_json["identity"], "client-notes-id");
         assert_eq!(local_json["caller_bundle"], "host");
 
-        // Capability denial when UI module calls undeclared target.
+        // Capability denial when module calls undeclared target.
         let denied = client
             .ext_http(
                 &caller,
@@ -1012,74 +1023,6 @@ mod tests {
         assert_eq!(event.channel, "updates");
         assert_eq!(event.payload["identity"], "daemon-notes-id");
         sub.unsubscribe().await;
-
-        drop(client);
-        drop(env);
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn thin_client_syncs_tui_wasm_from_daemon_into_blob_cache() {
-        let tui_wasm = b"\x00asm\x01\x00\x00\x00tui-view-blob";
-        let expected_sha = ride_kernel::bundle::sha256_hex(tui_wasm);
-        let env = seed_and_serve_bundle(
-            "tui-sync",
-            serde_json::json!({
-                "name": "tui-only-bundle",
-                "version": "0.1.0",
-                "protocol": "0.1.0",
-                "modules": [{
-                    "name": "tui-view-mod",
-                    "version": "0.1.0",
-                    "target": "kernel",
-                    "phase": "extension",
-                    "tui": {
-                        "wasm": "tui/view.wasm",
-                        "routes": [{
-                            "path": "/view",
-                            "label": "View",
-                            "is_default": true
-                        }],
-                        "commands": [{
-                            "id": "view.open",
-                            "label": "Open View",
-                            "route_path": "/view"
-                        }],
-                        "shared_context_topics": ["demo.topic"],
-                        "capabilities": ["storage:self"]
-                    }
-                }]
-            }),
-            &[("tui/view.wasm", tui_wasm)],
-            &[],
-        )
-        .await;
-
-        let client = Client::with_files(
-            env.client_paths.clone(),
-            format!("http://127.0.0.1:{}", env.hosted.port),
-        );
-        let mut rx = client.tui_modules();
-        let sync_state = client.sync_bundles().await.expect("sync returns ok");
-        assert_eq!(
-            sync_state,
-            BundleSyncState::Ready {
-                module_count: 1,
-                client_module_count: 0,
-                ui_module_count: 0,
-            }
-        );
-
-        let tuis = rx.borrow_and_update().clone();
-        assert_eq!(tuis.len(), 1);
-        assert_eq!(tuis[0].bundle, "tui-only-bundle");
-        assert_eq!(tuis[0].module, "tui-view-mod");
-        assert_eq!(tuis[0].tui_sha256.as_deref(), Some(expected_sha.as_str()));
-        let expected_blob = env
-            .client_paths
-            .client_blob_cache()
-            .join(format!("{expected_sha}.wasm"));
-        assert_eq!(tuis[0].wasm_path.as_ref(), Some(&expected_blob));
-        assert_eq!(std::fs::read(&expected_blob).unwrap(), tui_wasm);
 
         drop(client);
         drop(env);

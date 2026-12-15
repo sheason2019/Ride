@@ -1,7 +1,7 @@
 //! The extension host: channels optional bundles subscribe to (`config-validate`,
 //! `http`) and the controlled config API (`ride-std::core::ext-config`).
 
-use crate::ride::kernel::ride_network_host::Context;
+use crate::ride::kernel::bus::Context;
 use crate::ride::std_provider::types::ContentBlock;
 use crate::ride::std_workspace::ext::{
     ConfigValidateRequest, ConfigValidateResponse, ExtConfigRequest, ExtConfigResponse,
@@ -22,7 +22,7 @@ where
     let ctx = Context::new();
     ctx.set_value("request", &request);
     ctx.set_value("optional", b"1".as_slice());
-    crate::ride::kernel::ride_network_host::emit(channel.to_string(), &ctx).await?;
+    crate::ride::kernel::bus::emit(channel.to_string(), &ctx).await?;
     match ctx.get_value("response") {
         Some(raw) => serde_json::from_slice(&raw)
             .map(Some)

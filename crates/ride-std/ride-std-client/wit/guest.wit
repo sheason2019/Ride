@@ -8,10 +8,8 @@ world client-guest {
     import ride:std-persist/types@0.1.0;
     import ride:std-workspace/ext@0.1.0;
     import ride:std-workspace/rpc@0.1.0;
-    import ride:kernel/ride-network-host@0.1.0;
     import wasi:clocks/monotonic-clock@0.3.0;
-    export ride:kernel/ride-network-guest@0.1.0;
-    export ride:kernel/ride-module-guest@0.1.0;
+    include ride:kernel/ride-module@0.2.0;
     export view;
     export session;
     export api;

@@ -38,8 +38,7 @@ export type ConnectionState =
   | {
       phase: 'connected';
       module_count: number;
-      client_module_count: number;
-      ui_module_count: number;
+      ui_module_count?: number;
     }
   | { phase: 'error'; message: string };
 
@@ -76,7 +75,6 @@ export type BundleSyncState =
   | {
       phase: 'ready';
       module_count: number;
-      client_module_count?: number;
       ui_module_count?: number;
     }
   | {
@@ -88,7 +86,6 @@ export type ModuleApprovalMap = Record<string, string[]>;
 
 export interface BundleModuleView {
   name: string;
-  target: 'kernel' | 'client';
   /** Whether the module is currently running (not disabled and no pending approvals). */
   enabled: boolean;
   /** Whether the user switched this module off. */
@@ -97,8 +94,7 @@ export interface BundleModuleView {
   approved?: string[];
   pending?: string[];
   has_wasm: boolean;
-  has_ui: boolean;
-  has_tui: boolean;
+  has_assets: boolean;
 }
 
 export interface BundleView {

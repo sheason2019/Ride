@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ride_kernel::KernelError;
 use ride_kernel::host::RidePaths;
 
-use crate::sync::{SyncedTuiModule, SyncedUiModule};
+use crate::sync::SyncedModule;
 
 /// Maximum serialized JSON payload size (5 MiB) for one `(bundle, module)` KV store.
 pub const MAX_MODULE_STORAGE_BYTES: usize = 5 * 1024 * 1024;
@@ -45,14 +45,13 @@ fn forbidden(message: impl Into<String>) -> KernelError {
 
 fn ensure_caps(
     capabilities: Option<&[String]>,
-    kind: &str,
     bundle: &str,
     module: &str,
 ) -> Result<(), KernelError> {
     validate_scope(bundle, module)?;
     let Some(caps) = capabilities else {
         return Err(forbidden(format!(
-            "{kind} module `{bundle}::{module}` is not active"
+            "module `{bundle}::{module}` is not active"
         )));
     };
     let allowed = caps
@@ -60,34 +59,22 @@ fn ensure_caps(
         .any(|cap| cap == "storage:self" || cap == "storage:*");
     if !allowed {
         return Err(forbidden(format!(
-            "{kind} module `{bundle}::{module}` lacks `storage:self` capability"
+            "module `{bundle}::{module}` lacks `storage:self` capability"
         )));
     }
     Ok(())
 }
 
-pub fn ensure_ui_storage_capability(
-    modules: &[SyncedUiModule],
+pub fn ensure_module_storage_capability(
+    modules: &[SyncedModule],
     bundle: &str,
     module: &str,
 ) -> Result<(), KernelError> {
     let caps = modules
         .iter()
         .find(|entry| entry.bundle == bundle && entry.module == module)
-        .map(|entry| entry.ui.capabilities.as_slice());
-    ensure_caps(caps, "ui", bundle, module)
-}
-
-pub fn ensure_tui_storage_capability(
-    modules: &[SyncedTuiModule],
-    bundle: &str,
-    module: &str,
-) -> Result<(), KernelError> {
-    let caps = modules
-        .iter()
-        .find(|entry| entry.bundle == bundle && entry.module == module)
-        .map(|entry| entry.tui.capabilities.as_slice());
-    ensure_caps(caps, "tui", bundle, module)
+        .map(|entry| entry.capabilities.as_slice());
+    ensure_caps(caps, bundle, module)
 }
 
 fn read_store(path: &Path) -> Result<BTreeMap<String, String>, KernelError> {
@@ -191,68 +178,42 @@ pub fn storage_keys(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
-    use ride_kernel::wasm::{ModuleTuiManifest, ModuleUiManifest, ModuleUiMode, ModuleUiTrust};
 
-    fn ui_mod(bundle: &str, module: &str, capabilities: Vec<&str>) -> SyncedUiModule {
-        SyncedUiModule {
+    fn test_mod(bundle: &str, module: &str, capabilities: Vec<&str>) -> SyncedModule {
+        SyncedModule {
             bundle: bundle.to_string(),
-            version: "0.1.0".to_string(),
+            version: "0.2.0".to_string(),
             module: module.to_string(),
-            ui: ModuleUiManifest {
-                trust: ModuleUiTrust::Sandboxed,
-                mode: ModuleUiMode::Iframe,
-                assets: "ui".to_string(),
-                entry: "ui/index.html".to_string(),
-                routes: Vec::new(),
-                slots: Vec::new(),
-                shared_context_topics: Vec::new(),
-                capabilities: capabilities.into_iter().map(str::to_string).collect(),
-            },
-            ui_sha256: None,
-            cache_dir: None,
-        }
-    }
-
-    fn tui_mod(bundle: &str, module: &str, capabilities: Vec<&str>) -> SyncedTuiModule {
-        SyncedTuiModule {
-            bundle: bundle.to_string(),
-            version: "0.1.0".to_string(),
-            module: module.to_string(),
-            tui: ModuleTuiManifest {
-                wasm: "tui/view.wasm".to_string(),
-                routes: Vec::new(),
-                commands: Vec::new(),
-                shared_context_topics: Vec::new(),
-                capabilities: capabilities.into_iter().map(str::to_string).collect(),
-            },
-            tui_sha256: None,
-            wasm_path: None,
+            wasm_sha256: "0".repeat(64),
+            assets_sha256: None,
+            assets_dir: None,
+            capabilities: capabilities.into_iter().map(str::to_string).collect(),
+            sandbox_dir: PathBuf::new(),
         }
     }
 
     #[test]
-    fn capability_check_enforces_403_for_ui_and_tui_modules() {
-        let ui_modules = vec![
-            ui_mod("b1", "with-cap", vec!["storage:self"]),
-            ui_mod("b1", "without-cap", vec!["agent.read"]),
+    fn capability_check_enforces_403_for_modules() {
+        let modules = vec![
+            test_mod("b1", "with-cap", vec!["storage:self"]),
+            test_mod("b1", "without-cap", vec!["agent.read"]),
+            test_mod("b1", "wildcard-cap", vec!["storage:*"]),
+            test_mod("b1", "rpc-only", vec!["module_rpc:self"]),
         ];
-        assert!(ensure_ui_storage_capability(&ui_modules, "b1", "with-cap").is_ok());
+        assert!(ensure_module_storage_capability(&modules, "b1", "with-cap").is_ok());
+        assert!(ensure_module_storage_capability(&modules, "b1", "wildcard-cap").is_ok());
 
-        let denied = ensure_ui_storage_capability(&ui_modules, "b1", "without-cap").unwrap_err();
+        let denied = ensure_module_storage_capability(&modules, "b1", "without-cap").unwrap_err();
         assert_eq!(denied.status(), Some(403));
 
-        let unknown = ensure_ui_storage_capability(&ui_modules, "b1", "other").unwrap_err();
-        assert_eq!(unknown.status(), Some(403));
+        let denied2 = ensure_module_storage_capability(&modules, "b1", "rpc-only").unwrap_err();
+        assert_eq!(denied2.status(), Some(403));
 
-        let tui_modules = vec![
-            tui_mod("b1", "tui-cap", vec!["storage:*"]),
-            tui_mod("b1", "tui-nocap", vec!["module_rpc:self"]),
-        ];
-        assert!(ensure_tui_storage_capability(&tui_modules, "b1", "tui-cap").is_ok());
-        let tui_denied =
-            ensure_tui_storage_capability(&tui_modules, "b1", "tui-nocap").unwrap_err();
-        assert_eq!(tui_denied.status(), Some(403));
+        let unknown = ensure_module_storage_capability(&modules, "b1", "other").unwrap_err();
+        assert_eq!(unknown.status(), Some(403));
     }
 
     #[test]

@@ -40,17 +40,10 @@ fn encode_base64(input: &[u8]) -> String {
 
 pub(crate) fn find_media_provider(client: &Client) -> Result<ModuleAddress, Failure> {
     if let Some(found) = client
-        .current_client_modules()
+        .current_modules()
         .into_iter()
         .find(|m| m.capabilities.iter().any(|c| c == MEDIA_SERVE_CAPABILITY))
     {
-        return Ok(ModuleAddress::new(found.bundle, found.module));
-    }
-    if let Some(found) = client.current_ui_modules().into_iter().find(|m| {
-        m.ui.capabilities
-            .iter()
-            .any(|c| c == MEDIA_SERVE_CAPABILITY)
-    }) {
         return Ok(ModuleAddress::new(found.bundle, found.module));
     }
     Err(Failure {

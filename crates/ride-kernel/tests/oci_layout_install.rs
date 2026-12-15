@@ -8,7 +8,7 @@ use std::sync::Arc;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use ride_kernel::bundle::{BundleSource, ModuleLoader, sha256_hex};
-use ride_kernel::{DangerousPermission, ModuleTarget, Orchestrator, RidePaths, WasmRuntime};
+use ride_kernel::{DangerousPermission, NodeRole, Orchestrator, RidePaths, WasmRuntime};
 use serde_json::json;
 
 fn fixture_wasm() -> Vec<u8> {
@@ -30,7 +30,7 @@ fn fixture_wasm() -> Vec<u8> {
     std::fs::read(&artifact).expect("read hello_bundle.wasm")
 }
 
-fn build_ui_tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
+fn build_assets_tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut gz_buf = Vec::new();
     {
         let gz = GzEncoder::new(&mut gz_buf, Compression::default());
@@ -53,25 +53,21 @@ fn write_oci_layout(
     include_extra_layer: bool,
 ) -> String {
     let wasm = fixture_wasm();
-    let ui_gz = build_ui_tar_gz(&[("entry.js", b"export function mount() { return () => {}; }")]);
+    let assets_gz =
+        build_assets_tar_gz(&[("entry.js", b"export function mount() { return () => {}; }")]);
     let config_json = json!({
         "name": "hello-oci",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "protocol": protocol,
         "modules": [{
             "name": "hello-oci-mod",
-            "version": "0.1.0",
-            "target": "kernel",
+            "version": "0.2.0",
             "phase": "extension",
             "permissions": { "dangerous": ["host_fs"] },
             "wasm": "hello.wasm",
-            "ui": {
-                "trust": "sandboxed",
-                "mode": "esm",
-                "assets": "ui/hello",
-                "entry": "ui/hello/entry.js",
-                "routes": [{ "path": "/hello", "title": "Hello" }]
-            }
+            "assets": "ui/hello",
+            "emits": ["proof"],
+            "listens": ["hello", "proof"]
         }]
     });
     let config_bytes = serde_json::to_vec_pretty(&config_json).unwrap();
@@ -81,10 +77,10 @@ fn write_oci_layout(
 
     let cfg_sha = sha256_hex(&config_bytes);
     let wasm_sha = sha256_hex(&wasm);
-    let ui_sha = sha256_hex(&ui_gz);
+    let assets_sha = sha256_hex(&assets_gz);
     std::fs::write(blobs_dir.join(&cfg_sha), &config_bytes).unwrap();
     std::fs::write(blobs_dir.join(&wasm_sha), &wasm).unwrap();
-    std::fs::write(blobs_dir.join(&ui_sha), &ui_gz).unwrap();
+    std::fs::write(blobs_dir.join(&assets_sha), &assets_gz).unwrap();
 
     let mut layers = vec![
         json!({
@@ -94,20 +90,18 @@ fn write_oci_layout(
             "annotations": {
                 "org.opencontainers.image.title": "hello.wasm",
                 "dev.ride.role": "module-wasm",
-                "dev.ride.targets": "kernel",
                 "dev.ride.modules": "hello-oci-mod"
             }
         }),
         json!({
-            "mediaType": "application/vnd.ride.ui.v1.tar+gzip",
-            "digest": format!("sha256:{ui_sha}"),
-            "size": ui_gz.len(),
+            "mediaType": "application/vnd.ride.assets.v1.tar+gzip",
+            "digest": format!("sha256:{assets_sha}"),
+            "size": assets_gz.len(),
             "annotations": {
                 "org.opencontainers.image.title": "ui/hello.tar.gz",
-                "dev.ride.role": "module-ui",
-                "dev.ride.targets": "ui",
+                "dev.ride.role": "module-assets",
                 "dev.ride.modules": "hello-oci-mod",
-                "dev.ride.ui.prefix": "ui/hello"
+                "dev.ride.assets.prefix": "ui/hello"
             }
         }),
     ];
@@ -122,7 +116,6 @@ fn write_oci_layout(
             "annotations": {
                 "org.opencontainers.image.title": "extra.wasm",
                 "dev.ride.role": "module-wasm",
-                "dev.ride.targets": "kernel",
                 "dev.ride.modules": "sneaky-mod"
             }
         }));
@@ -140,7 +133,7 @@ fn write_oci_layout(
         "layers": layers,
         "annotations": {
             "org.opencontainers.image.title": "hello-oci",
-            "org.opencontainers.image.version": "0.1.0",
+            "org.opencontainers.image.version": "0.2.0",
             "dev.ride.bundle.name": "hello-oci",
             "dev.ride.protocol": protocol
         }
@@ -189,7 +182,7 @@ async fn installs_from_oci_layout_dir_and_oci_tar() {
     let loader1 = Arc::new(ModuleLoader::new(ride_kernel::bundle::LoaderContext::new(
         runtime.clone(),
         paths1.clone(),
-        ModuleTarget::Kernel,
+        NodeRole::Center,
     )));
     let orch1 = Orchestrator::new();
     let approve = std::collections::BTreeMap::from([(
@@ -219,7 +212,7 @@ async fn installs_from_oci_layout_dir_and_oci_tar() {
     let loader2 = Arc::new(ModuleLoader::new(ride_kernel::bundle::LoaderContext::new(
         runtime,
         RidePaths::new(&home2),
-        ModuleTarget::Kernel,
+        NodeRole::Center,
     )));
     let orch2 = Orchestrator::new();
     let approve2 = std::collections::BTreeMap::from([(
@@ -246,7 +239,7 @@ async fn rejects_incompatible_protocol_unreferenced_layers_and_corrupt_blobs() {
     let loader = Arc::new(ModuleLoader::new(ride_kernel::bundle::LoaderContext::new(
         runtime,
         RidePaths::new(tmp.path().join("home")),
-        ModuleTarget::Kernel,
+        NodeRole::Center,
     )));
 
     let bad_proto = tmp.path().join("bad-proto.oci");
@@ -309,7 +302,7 @@ async fn installs_from_oci_tar_and_tar_gz_bytes() {
         let loader = Arc::new(ModuleLoader::new(ride_kernel::bundle::LoaderContext::new(
             WasmRuntime::new().unwrap(),
             RidePaths::new(&home),
-            ModuleTarget::Kernel,
+            NodeRole::Center,
         )));
         let orch = Orchestrator::new();
         let approve = std::collections::BTreeMap::from([(
@@ -334,7 +327,7 @@ async fn rejects_zip_and_garbage_install_payloads() {
     let loader = Arc::new(ModuleLoader::new(ride_kernel::bundle::LoaderContext::new(
         WasmRuntime::new().unwrap(),
         RidePaths::new(tmp.path().join("home")),
-        ModuleTarget::Kernel,
+        NodeRole::Center,
     )));
     let orch = Orchestrator::new();
 

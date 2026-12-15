@@ -10,7 +10,7 @@ use ride_client::Client;
 use ride_kernel::bundle::{BundleReport, BundleView};
 use ride_tui_sdk::types::{Size, TuiEvent};
 
-use crate::runtime::{HostServices, SandboxLimits};
+use crate::runtime::{HostServices, SandboxLimits, TuiRouteRegistry, create_tui_extension};
 use crate::screens::{DaemonAction, DaemonProbeStatus, SurfaceTheme};
 use crate::terminal::{HostInput, PasteBurst, ShutdownSignal, TerminalSession, crossterm_inputs};
 
@@ -31,7 +31,7 @@ pub(crate) enum DaemonJobResult {
     Connected {
         url: String,
         is_local: bool,
-        result: Result<Option<Client>, String>,
+        result: Result<Option<(Client, Arc<TuiRouteRegistry>)>, String>,
         need_secret: bool,
     },
 }
@@ -249,11 +249,11 @@ impl TuiAppHost {
             DaemonJobResult::Connected {
                 url,
                 is_local,
-                result: Ok(Some(new_client)),
+                result: Ok(Some((new_client, new_registry))),
                 ..
             } => {
                 self.active_is_local = is_local;
-                self.replace_client(new_client);
+                self.replace_client(new_client, new_registry);
                 self.daemon_screen
                     .set_saved_daemons(ride_kernel::auth::list_daemons(self.paths.root()));
                 self.daemon_screen.finish_ok(format!("已连接到 {url}"));
@@ -291,11 +291,12 @@ impl TuiAppHost {
         }
     }
 
-    fn replace_client(&mut self, new_client: Client) {
+    fn replace_client(&mut self, new_client: Client, new_registry: Arc<TuiRouteRegistry>) {
         self.client = new_client.clone();
         self.conn_rx = new_client.connection_state();
         self.sync_rx = new_client.sync_state();
-        self.tui_rx = new_client.tui_modules();
+        self.modules_rx = new_client.modules();
+        self.routes_rx = new_registry.watch();
         self.bundles_rx = new_client.bundles_stream();
         self.modules_updated_rx = new_client.modules_updated();
         self.services = Arc::new(HostServices::new(
@@ -303,8 +304,10 @@ impl TuiAppHost {
             Arc::clone(&self.services.clipboard),
             self.stream_tx.clone(),
         ));
-        let tuis = self.client.current_tui_modules();
-        self.sync_tui_modules(tuis);
+        new_registry.set_call_timeout(self.limits.call_timeout);
+        new_registry.attach_services(Arc::clone(&self.services));
+        self.registry = new_registry;
+        self.sync_tui_routes();
     }
 }
 
@@ -372,12 +375,13 @@ async fn connect_daemon_job(
         return match Client::login(&url, &sec).await {
             Ok(token) => {
                 let _ = ride_kernel::auth::remember_token(paths.root(), &url, &token);
-                let client = Client::with_token(url.clone(), token);
+                let (registry, ext) = create_tui_extension();
+                let client = Client::with_token_and_extensions(url.clone(), token, vec![ext]);
                 let _ = client.sync_bundles().await;
                 DaemonJobResult::Connected {
                     url,
                     is_local,
-                    result: Ok(Some(client)),
+                    result: Ok(Some((client, registry))),
                     need_secret: false,
                 }
             }
@@ -395,12 +399,13 @@ async fn connect_daemon_job(
             if let Some(tok) = ride_kernel::auth::stored_token(paths.root(), &url)
                 && Client::probe(&url, Some(&tok)).await.is_ok()
             {
-                let client = Client::with_token(url.clone(), tok);
+                let (registry, ext) = create_tui_extension();
+                let client = Client::with_token_and_extensions(url.clone(), tok, vec![ext]);
                 let _ = client.sync_bundles().await;
                 return DaemonJobResult::Connected {
                     url,
                     is_local,
-                    result: Ok(Some(client)),
+                    result: Ok(Some((client, registry))),
                     need_secret: false,
                 };
             }
@@ -415,12 +420,13 @@ async fn connect_daemon_job(
             if remember_on_success {
                 let _ = ride_kernel::auth::remember_daemon(paths.root(), &url, None);
             }
-            let client = Client::with_files(paths, url.clone());
+            let (registry, ext) = create_tui_extension();
+            let client = Client::with_files_and_extensions(paths, url.clone(), vec![ext]);
             let _ = client.sync_bundles().await;
             DaemonJobResult::Connected {
                 url,
                 is_local,
-                result: Ok(Some(client)),
+                result: Ok(Some((client, registry))),
                 need_secret: false,
             }
         }
@@ -442,16 +448,20 @@ pub async fn run_connect(
     let detected_theme = SurfaceTheme::detect();
     let mut session = TerminalSession::enter()?;
 
+    let (registry, ext) = create_tui_extension();
     let client = match (url, token) {
-        (Some(u), Some(t)) => Client::with_token(u, t),
-        (None, Some(t)) => Client::with_token(ride_kernel::local_url(ride_kernel::DEFAULT_PORT), t),
-        (u, None) => Client::connect(u),
+        (Some(u), Some(t)) => Client::with_token_and_extensions(u, t, vec![ext]),
+        (None, Some(t)) => Client::with_token_and_extensions(
+            ride_kernel::local_url(ride_kernel::DEFAULT_PORT),
+            t,
+            vec![ext],
+        ),
+        (u, None) => Client::connect_with_extensions(u, vec![ext]),
     };
-    let cache_dir = client.paths().client_blob_cache().join("cwasm");
     let mut host = TuiAppHost::new(
         client,
+        registry,
         Arc::new(crate::platform::SystemClipboard),
-        cache_dir,
         SandboxLimits::default(),
     )
     .map_err(std::io::Error::other)?;
@@ -481,7 +491,8 @@ pub async fn run_connect(
             _ = shutdown.wait() => true,
             Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) =
                 host.modules_updated_rx.recv() => false,
-            Ok(()) = host.tui_rx.changed() => false,
+            Ok(()) = host.modules_rx.changed() => false,
+            Ok(()) = host.routes_rx.changed() => false,
             Ok(()) = host.conn_rx.changed() => false,
             Ok(()) = host.bundles_rx.changed() => false,
             Some(wake) = host.stream_rx.recv() => {
@@ -496,7 +507,7 @@ pub async fn run_connect(
                         height: rects.content.height.max(1),
                     };
                     host.router.dispatch_focused_event(
-                        &host.engine,
+                        &host.registry,
                         &host.services,
                         TuiEvent::Tick(started.elapsed().as_millis() as u64),
                         content_size,

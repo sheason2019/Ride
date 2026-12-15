@@ -579,10 +579,14 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     const match = findActiveModuleRoute(shell.activeNav, allNavRoutes);
     if (match) {
       const override = moduleRouteParams[`${match.bundle}/${match.module}`];
+      const matchesRoute =
+        override &&
+        (override.path === match.path ||
+          override.path.startsWith(match.path === '/' ? '/' : `${match.path}/`));
       return {
         mod: match.mod,
-        subPath: override?.path ?? match.path,
-        routeParams: override?.params ?? {},
+        subPath: matchesRoute ? override.path : match.path,
+        routeParams: matchesRoute ? override.params : {},
       };
     }
     const parsed = parseModuleNavKey(shell.activeNav);

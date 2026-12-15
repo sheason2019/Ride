@@ -1,0 +1,141 @@
+package ride:kernel@0.2.0;
+
+/// Host identity and working environment (gated by `host_env`).
+interface sys {
+    enum node-role {
+        center,
+        peer,
+    }
+
+    record node-info {
+        role: node-role,
+        home-dir: string,
+        /// Guest path (`/assets`) when this module declares `assets` and they
+        /// are present on disk; `none` otherwise.
+        assets-dir: option<string>,
+    }
+
+    record sys-env {
+        cwd: string,
+        os: string,
+        arch: string,
+        machine-code: string,
+        connect-id: string,
+    }
+
+    env: func() -> sys-env;
+    host-fs-path: func(path: string) -> string;
+    unmap-host-path: func(path: string) -> string;
+}
+
+/// Host child-process execution (`host_exec` permission required; WASI 0.3 has
+/// no process-spawning standard).
+///
+/// `stdin` carries complete lines without trailing newlines; the host appends
+/// `\n` and closes the pipe when the stream ends. The command is run directly
+/// as argv — a caller that wants a shell invokes one explicitly. Output arrives
+/// as UTF-8 text chunks — framing them into lines and bounding the volume are
+/// the caller's policy. The caller owns the process's lifetime: dropping the
+/// event stream kills the process group.
+interface process {
+    variant spawn-error {
+        forbidden(string),
+        failed(string),
+    }
+
+    record spawn-request {
+        command: string,
+        args: list<string>,
+        env: list<tuple<string, string>>,
+        cwd: option<string>,
+    }
+
+    variant process-event {
+        stdout(string),
+        stderr(string),
+        exit(s32),
+    }
+
+    spawn: async func(req: spawn-request, stdin: option<stream<string>>) -> result<stream<process-event>, spawn-error>;
+}
+
+/// Host-implemented onion bus and isomorphic module execution context.
+interface bus {
+    use sys.{node-info};
+
+    /// Keyed bytes traveling across a named channel.
+    ///
+    /// Outbound callers construct a `context` and pass a borrow to `emit`.
+    /// Listeners pull owned `context` leases from `subscribe` streams; dropping
+    /// a delivered lease without calling `finish` or `fail` resolves that hop
+    /// with `ok(())`.
+    resource context {
+        constructor();
+        next: async func() -> result<_, string>;
+        get-value: func(key: string) -> option<list<u8>>;
+        set-value: func(key: string, value: list<u8>);
+        finish: func();
+        fail: func(reason: string);
+    }
+
+    emit: async func(channel: string, ctx: borrow<context>) -> result<_, string>;
+
+    /// Module-scoped execution context passed to `module-guest::start`.
+    resource module-context {
+        node-info: func() -> node-info;
+        has-extension: func(iface: string) -> bool;
+        extensions: func() -> list<string>;
+        subscribe: async func(channel: string) -> result<stream<context>, string>;
+        ready: func();
+        wait-teardown: async func();
+    }
+}
+
+/// Single isomorphic module entry point.
+interface module-guest {
+    use bus.{module-context};
+
+    start: async func(ctx: module-context) -> result<_, string>;
+}
+
+/// Sandboxed host-backed SQLite connections scoped strictly to the calling
+/// module's `/bundle` data directory. Requires no dangerous permissions.
+interface sqlite {
+    variant sql-value {
+        null,
+        integer(s64),
+        real(f64),
+        text(string),
+        blob(list<u8>),
+    }
+
+    record sql-row {
+        values: list<sql-value>,
+    }
+
+    record sql-result {
+        rows: list<sql-row>,
+        rows-affected: u64,
+    }
+
+    record sql-stmt {
+        sql: string,
+        params: list<sql-value>,
+    }
+
+    resource connection {
+        open: static func(path: string) -> result<connection, string>;
+        execute: func(sql: string, params: list<sql-value>) -> result<sql-result, string>;
+        execute-batch: func(sql: string) -> result<_, string>;
+        transaction: func(stmts: list<sql-stmt>) -> result<list<sql-result>, string>;
+        backup-to: func(dest-path: string) -> result<_, string>;
+    }
+}
+
+world ride-module {
+    import sys;
+    import process;
+    import bus;
+    import sqlite;
+    export module-guest;
+}

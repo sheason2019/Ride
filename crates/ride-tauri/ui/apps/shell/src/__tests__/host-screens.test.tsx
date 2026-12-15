@@ -415,13 +415,11 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         modules: fourteenModules,
         module_views: fourteenModules.map((name) => ({
           name,
-          target: 'kernel' as const,
           enabled: true,
           approved: name === 'ride-std-workspace' ? ['host_fs', 'host_exec'] : [],
           pending: [],
           has_wasm: true,
-          has_ui: false,
-          has_tui: false,
+          has_assets: false,
         })),
         essential: true,
         order: 0,
@@ -1094,7 +1092,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         data: {
           phase: 'connected',
           module_count: 10,
-          client_module_count: 1,
           ui_module_count: 1,
         },
       });
@@ -1144,7 +1141,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         data: {
           phase: 'connected',
           module_count: 10,
-          client_module_count: 1,
           ui_module_count: 1,
         },
       });
@@ -1193,7 +1189,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         data: {
           phase: 'connected',
           module_count: 10,
-          client_module_count: 1,
           ui_module_count: 0,
         },
       });
@@ -1261,7 +1256,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         data: {
           phase: 'connected',
           module_count: 1,
-          client_module_count: 1,
           ui_module_count: 1,
         },
       });

@@ -6,13 +6,14 @@ pub mod media;
 pub mod storage;
 
 use std::collections::HashMap;
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use ride_client::{BundleSyncState, Client};
 use serde::Serialize;
 use tokio::sync::watch;
 
 use crate::error::Failure;
+use crate::ext_host::TauriRouteRegistry;
 use crate::protocol::media_proxy::{MediaProxyInfo, MediaProxyServer};
 
 #[derive(Debug, Clone, Serialize)]
@@ -27,6 +28,7 @@ pub struct BootStatus {
 #[derive(Default)]
 pub struct HostState {
     client: RwLock<Option<Client>>,
+    tauri_registry: RwLock<Option<Arc<TauriRouteRegistry>>>,
     stream_stop: Mutex<Option<watch::Sender<bool>>>,
     stream_handles: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
     module_streams: Mutex<HashMap<String, watch::Sender<bool>>>,
@@ -56,10 +58,21 @@ impl HostState {
             .clone()
     }
 
-    pub fn replace_client(&self, next: Client) {
+    pub fn replace_client(&self, next: Client, registry: Arc<TauriRouteRegistry>) {
         self.stop_event_stream();
         self.stop_all_module_streams();
+        *self
+            .tauri_registry
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(registry);
         *self.client.write().unwrap_or_else(|e| e.into_inner()) = Some(next);
+    }
+
+    pub fn tauri_registry(&self) -> Option<Arc<TauriRouteRegistry>> {
+        self.tauri_registry
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn boot_status_snapshot(&self) -> BootStatus {
@@ -73,12 +86,10 @@ impl HostState {
             };
         };
         let bundle_sync = client.sync_state().borrow().clone();
-        let ui_module_count = match &bundle_sync {
-            BundleSyncState::Ready {
-                ui_module_count, ..
-            } => *ui_module_count,
-            _ => client.current_ui_modules().len(),
-        };
+        let ui_module_count = self
+            .tauri_registry()
+            .map(|r| r.collect_ui_modules(&client.current_modules()).len())
+            .unwrap_or(0);
         BootStatus {
             ready: true,
             connection_ready: client.connection_ready(),

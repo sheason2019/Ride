@@ -459,8 +459,8 @@ export function attachSandboxChannel(opts: {
   const channel = new MessageChannel();
   // sharedContextTopics is the manifest's declaration of which topics are
   // shared with this module, so reading them needs no separate duplicate
-  // topic:read declaration (ride-std-workspace-ui declares the shared
-  // active-agent topic without one and subscribes to it at boot).
+  // topic:read declaration (ride-std-workspace declares the shared
+  // active-agent topic and subscribes to it at boot).
   const capabilities = [
     ...new Set([
       ...opts.capabilities,

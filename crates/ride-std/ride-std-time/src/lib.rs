@@ -5,12 +5,14 @@
 //! - Tool results on `ride-std::ext::tool-execute` (onion `intercept`, before
 //!   `ToolFinished` persists them)
 
-use crate::ride::kernel::ride_network_host::Context;
+use crate::ride::kernel::bus::{Context, ModuleContext};
+use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_provider::types::ContentBlock;
 use crate::ride::std_workspace::ext::{
     PromptIngestRequest, PromptIngestResponse, ToolExecuteResponse,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
+use wit_bindgen::rt::async_support::spawn_local;
 
 wit_bindgen::generate!({
     path: "wit",
@@ -112,25 +114,35 @@ async fn handle_tool_execute(ctx: &Context) -> Result<(), String> {
     Ok(())
 }
 
-impl exports::ride::kernel::ride_network_guest::Guest for TimeComponent {
-    async fn handle(
-        channel: String,
-        ctx: &crate::ride::kernel::ride_network_host::Context,
-    ) -> Result<(), String> {
-        match channel.as_str() {
-            PROMPT_INGEST => handle_ingest(ctx).await,
-            TOOL_EXECUTE => handle_tool_execute(ctx).await,
-            other => Err(format!("unexpected channel `{other}` for ride-std-time")),
+impl exports::ride::kernel::module_guest::Guest for TimeComponent {
+    async fn start(ctx: ModuleContext) -> Result<(), String> {
+        if ctx.node_info().role != NodeRole::Center {
+            return Ok(());
         }
-    }
-}
-
-impl exports::ride::kernel::ride_module_guest::Guest for TimeComponent {
-    async fn init() -> Result<(), String> {
-        Ok(())
-    }
-
-    async fn teardown() -> Result<(), String> {
+        let mut ingest_sub = ctx.subscribe(PROMPT_INGEST.to_string()).await?;
+        let mut tool_sub = ctx.subscribe(TOOL_EXECUTE.to_string()).await?;
+        spawn_local(async move {
+            while let Some(c) = ingest_sub.next().await {
+                spawn_local(async move {
+                    match handle_ingest(&c).await {
+                        Ok(()) => c.finish(),
+                        Err(err) => c.fail(&err),
+                    }
+                });
+            }
+        });
+        spawn_local(async move {
+            while let Some(c) = tool_sub.next().await {
+                spawn_local(async move {
+                    match handle_tool_execute(&c).await {
+                        Ok(()) => c.finish(),
+                        Err(err) => c.fail(&err),
+                    }
+                });
+            }
+        });
+        ctx.ready();
+        ctx.wait_teardown().await;
         Ok(())
     }
 }

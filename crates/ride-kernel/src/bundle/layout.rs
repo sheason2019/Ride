@@ -12,13 +12,14 @@ use tar::{Archive, EntryType};
 use super::archive::{self, MAX_BUNDLE_ARTIFACT_BYTES};
 use super::cas::{BlobCas, OciAssetIndex, OciBlobRef};
 use super::oci_contract::{
-    MAX_OCI_MANIFEST_BYTES, MAX_UI_ARCHIVE_ENTRIES, OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE,
-    OciLayerRole, RIDE_BUNDLE_ARTIFACT_TYPE, ValidatedOciManifest, parse_and_validate_manifest,
-    parse_sha256_digest, unpack_ui_tar_gz, validate_config_and_layers,
+    MAX_ASSETS_ARCHIVE_ENTRIES, MAX_OCI_MANIFEST_BYTES, OCI_INDEX_MEDIA_TYPE,
+    OCI_MANIFEST_MEDIA_TYPE, OciLayerRole, RIDE_BUNDLE_ARTIFACT_TYPE, ValidatedOciManifest,
+    parse_and_validate_manifest, parse_sha256_digest, unpack_assets_tar_gz,
+    validate_config_and_layers,
 };
 use super::{BundleDirs, sha256_hex};
 use crate::host::RidePaths;
-use crate::wasm::{BundleManifest, ModuleTarget};
+use crate::wasm::BundleManifest;
 
 #[derive(Debug)]
 pub struct VerifiedOciPackage {
@@ -248,7 +249,7 @@ fn collect_dir_blobs(
             collect_dir_blobs(canon_root, &canon, out, total_bytes, count)?;
         } else if meta.is_file() {
             *count += 1;
-            if *count > MAX_UI_ARCHIVE_ENTRIES {
+            if *count > MAX_ASSETS_ARCHIVE_ENTRIES {
                 return Err("OCI layout has too many files".into());
             }
             let rel = canon
@@ -301,7 +302,7 @@ fn read_tar_entries<R: Read>(reader: R) -> Result<BTreeMap<String, Vec<u8>>, Str
     let mut count = 0usize;
     for entry_res in entries {
         count += 1;
-        if count > MAX_UI_ARCHIVE_ENTRIES {
+        if count > MAX_ASSETS_ARCHIVE_ENTRIES {
             return Err("OCI tar holds too many entries".into());
         }
         let mut entry = entry_res.map_err(|err| format!("corrupt OCI tar entry: {err}"))?;
@@ -341,23 +342,18 @@ fn read_tar_entries<R: Read>(reader: R) -> Result<BTreeMap<String, Vec<u8>>, Str
 }
 
 /// Persist verified blobs from `pkg` into host CAS and stage into `bundles/.staging/<name>/`.
-pub fn stage_oci_package(
-    paths: &RidePaths,
-    target: ModuleTarget,
-    pkg: &VerifiedOciPackage,
-) -> Result<PathBuf, String> {
+pub fn stage_oci_package(paths: &RidePaths, pkg: &VerifiedOciPackage) -> Result<PathBuf, String> {
     let cas = BlobCas::new(paths.blob_cache());
     for (hex, bytes) in &pkg.blobs {
         cas.write_verified(hex, bytes)?;
     }
-    stage_from_cas(paths, target, &cas, &pkg.validated, &pkg.bundle_manifest)
+    stage_from_cas(paths, &cas, &pkg.validated, &pkg.bundle_manifest)
 }
 
 /// Stage a validated OCI bundle directly from host CAS into `bundles/.staging/<name>/`
-/// and emit `.oci-assets.json` for zero-recompression client distribution.
+/// and emit `.oci-assets.json` for zero-recompression peer distribution.
 pub fn stage_from_cas(
     paths: &RidePaths,
-    target: ModuleTarget,
     cas: &BlobCas,
     validated: &ValidatedOciManifest,
     manifest: &BundleManifest,
@@ -385,7 +381,7 @@ pub fn stage_from_cas(
                 size: layer.size,
             };
             match layer.role {
-                OciLayerRole::ModuleWasm | OciLayerRole::TuiWasm => {
+                OciLayerRole::ModuleWasm => {
                     let rel = archive::safe_relative(&layer.title)?;
                     let dst = staging.join(&rel);
                     cas.link_or_copy_to(&layer.digest_hex, &dst)?;
@@ -393,33 +389,25 @@ pub fn stage_from_cas(
                         .wasm_blobs
                         .insert(rel.to_string_lossy().into_owned(), blob_ref);
                 }
-                OciLayerRole::ModuleUi => {
+                OciLayerRole::ModuleAssets => {
                     let prefix = layer
-                        .ui_prefix
+                        .assets_prefix
                         .as_deref()
-                        .ok_or_else(|| format!("missing ui prefix for `{}`", layer.title))?;
-                    let bytes = cas
-                        .read_verified(&layer.digest_hex)?
-                        .ok_or_else(|| format!("missing verified UI layer `{}`", layer.title))?;
-                    let ui_dir = staging.join(archive::safe_relative(prefix)?);
-                    let expected_entry = manifest
-                        .modules
-                        .iter()
-                        .filter_map(|m| m.ui.as_ref())
-                        .find(|ui| ui.normalized_assets() == prefix)
-                        .and_then(|ui| {
-                            ui.normalized_entry()
-                                .strip_prefix(&format!("{prefix}/"))
-                                .map(str::to_string)
-                        });
-                    unpack_ui_tar_gz(&bytes, &ui_dir, expected_entry.as_deref())?;
-                    asset_index.ui_layers.insert(prefix.to_string(), blob_ref);
+                        .ok_or_else(|| format!("missing assets prefix for `{}`", layer.title))?;
+                    let bytes = cas.read_verified(&layer.digest_hex)?.ok_or_else(|| {
+                        format!("missing verified assets layer `{}`", layer.title)
+                    })?;
+                    let assets_dir = staging.join(archive::safe_relative(prefix)?);
+                    unpack_assets_tar_gz(&bytes, &assets_dir)?;
+                    asset_index
+                        .asset_layers
+                        .insert(prefix.to_string(), blob_ref);
                 }
             }
         }
         asset_index.save(&staging)?;
 
-        for module in manifest.modules.iter().filter(|m| m.target == target) {
+        for module in &manifest.modules {
             let sandbox = paths.module_sandbox(&manifest.name, &module.name);
             std::fs::create_dir_all(&sandbox)
                 .map_err(|err| format!("{}: {err}", sandbox.display()))?;

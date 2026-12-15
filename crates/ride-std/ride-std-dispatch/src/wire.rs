@@ -5,7 +5,7 @@
 //! response completes. Who owes what — the server's table of calls out to a
 //! machine — is the server's; what travels is here.
 
-use crate::ride::kernel::ride_network_host::{self, Context};
+use crate::ride::kernel::bus::{self, Context};
 use crate::ride::std_workspace::ext::{ToolExecuteRequest, ToolExecuteResponse, ToolOutputEvent};
 
 /// The channel a dispatch travels on, in both directions.
@@ -41,9 +41,7 @@ pub async fn send(to: &str, message: &DispatchMessage) -> bool {
         "request",
         serde_json::to_vec(message).unwrap_or_default().as_slice(),
     );
-    ride_network_host::emit("egress".to_string(), &ctx)
-        .await
-        .is_ok()
+    bus::emit("egress".to_string(), &ctx).await.is_ok()
 }
 
 /// Emits one streamed `ToolOutputEvent` onto a local `tool-output` sink.
@@ -54,7 +52,7 @@ pub async fn emit_tool_output(sink: &str, event: &ToolOutputEvent) {
     let out = Context::new();
     out.set_value("request", &bytes);
     out.set_value("callback", b"1".as_slice());
-    let _ = ride_network_host::emit(sink.to_string(), &out).await;
+    let _ = bus::emit(sink.to_string(), &out).await;
 }
 
 /// A call that reached this machine: run it here, with the tools a local call

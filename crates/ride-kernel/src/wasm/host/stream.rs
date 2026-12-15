@@ -1,13 +1,10 @@
-//! The stream plumbing every typed `process`/network call rides: a guest's
-//! stream read out into an `UnboundedSender`, and a boxed Rust stream written
-//! back as the guest's own item type.
-//!
-//! Both are `wasmtime` traits rather than helpers, so they live beside
-//! `HostState` rather than in it: what they need from the store is nothing but
-//! the item type.
+//! Host-to-guest and guest-to-host WASIp3 stream plumbing.
 
 use super::*;
 use futures::StreamExt;
+use std::sync::atomic::AtomicUsize;
+use tokio::sync::mpsc::UnboundedReceiver;
+use wasmtime::component::Resource;
 
 pub(crate) struct TypedProducer<T> {
     pub(super) stream: BoxStream<'static, Result<T, KernelError>>,
@@ -45,9 +42,70 @@ impl<D, T: Send + Sync + Unpin + 'static> StreamProducer<D> for TypedProducer<T>
     }
 }
 
+pub struct PendingDelivery {
+    pub(super) chain_id: u64,
+    pub(super) frame_id: u64,
+    pub(super) next_index: usize,
+    pub(super) reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+}
+
+/// Pushes incoming channel deliveries into a guest's `stream<context>`,
+/// allocating each `HostContextEntry` in `HostState::table` only when the
+/// guest issues a non-zero-length read.
+pub(super) struct ContextStreamProducer {
+    pub(super) rx: UnboundedReceiver<PendingDelivery>,
+    pub(super) peeked: Option<PendingDelivery>,
+    pub(super) active: Arc<AtomicUsize>,
+    pub(super) retired: Arc<tokio::sync::Notify>,
+    pub(super) draining: Arc<AtomicBool>,
+}
+
+impl StreamProducer<HostState> for ContextStreamProducer {
+    type Item = Resource<HostContextEntry>;
+    type Buffer = Option<Resource<HostContextEntry>>;
+
+    fn poll_produce<'a>(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        mut store: StoreContextMut<'a, HostState>,
+        mut dst: Destination<'a, Self::Item, Self::Buffer>,
+        finish: bool,
+    ) -> Poll<wasmtime::Result<StreamResult>> {
+        let this = self.get_mut();
+        let remaining = dst.remaining(&mut store)?;
+        let delivery = if let Some(pending) = this.peeked.take() {
+            pending
+        } else {
+            match this.rx.poll_recv(cx) {
+                Poll::Ready(Some(item)) => item,
+                Poll::Ready(None) => return Poll::Ready(Ok(StreamResult::Dropped)),
+                Poll::Pending if finish => return Poll::Ready(Ok(StreamResult::Cancelled)),
+                Poll::Pending => return Poll::Pending,
+            }
+        };
+        // Zero-length readiness probe: hold without allocating a store resource.
+        if remaining == Some(0) {
+            this.peeked = Some(delivery);
+            return Poll::Ready(Ok(StreamResult::Completed));
+        }
+        let guard = ActiveDeliveryGuard::enter(&this.active, &this.retired, &this.draining);
+        let entry = HostContextEntry::Delivery {
+            chain_id: delivery.chain_id,
+            frame_id: delivery.frame_id,
+            next_index: delivery.next_index,
+            _active: Some(guard),
+            reply: Some(delivery.reply),
+        };
+        let resource = store.data_mut().table.push(entry)?;
+        dst.set_buffer(Some(resource));
+        Poll::Ready(Ok(StreamResult::Completed))
+    }
+}
+
 pub(crate) struct ChannelConsumer<T> {
     pub(crate) tx: UnboundedSender<T>,
 }
+
 impl<T: wasmtime::component::Lift + Send + Sync + 'static, S> StreamConsumer<S>
     for ChannelConsumer<T>
 {
@@ -72,10 +130,7 @@ impl<T: wasmtime::component::Lift + Send + Sync + 'static, S> StreamConsumer<S>
     }
 }
 
-/// Pumps a guest stream into an owned Rust stream. The kernel's own typed
-/// calls and the native bindings that read a client's watch events both need
-/// this, so it lives with the stream plumbing rather than with either world's
-/// bindings.
+/// Pumps a guest stream into an owned Rust stream.
 pub fn pipe_stream<
     T: wasmtime::component::Lift + Send + Sync + 'static,
     S: 'static,

@@ -13,10 +13,7 @@ members = [
     "crates/ride-std/ride-std-persona",
     "crates/ride-std/ride-std-sources",
     "crates/ride-std/ride-std-time",
-    "crates/ride-std/ride-std-chat-tui",
-    "crates/ride-std/ride-std-workspace-tui",
-    "crates/ride-std/ride-std-models-tui",
-    "crates/ride-std/ride-std-persona-tui",
+    "crates/ride-std/ride-std-chat",
     "crates/ride-tui-widgets",
     "crates/ride-tui-sdk",
     "crates/ride-tui",
@@ -50,6 +47,18 @@ rusqlite = { version = "0.43", default-features = false, features = ["bundled", 
 opt-level = 2
 
 [profile.test.package.cranelift-codegen]
+opt-level = 2
+
+[profile.test.package.flate2]
+opt-level = 2
+
+[profile.test.package.miniz_oxide]
+opt-level = 2
+
+[profile.test.package.crc32fast]
+opt-level = 2
+
+[profile.test.package.sha2]
 opt-level = 2
 
 [workspace.lints.rust]

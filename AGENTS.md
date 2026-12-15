@@ -26,7 +26,7 @@
 2. **追通道（How does it travel?）**：它走的是 `Conversation` 文档、`agent-events` WebSocket 还是内存 Channel？
 3. **追消费（Who reads/subscribes?）**：谁订阅了这个变化？
    - **警惕自激/重放风暴**：不要把状态回写动作再触发成新的 `AgentEvent` 广播，否则订阅端会无限循环。
-4. **追上下游展示（How is it viewed?）**：`crates/ride-std/ride-std-client/src/view/row.rs` 的 `row` 是如何把记录转换成 `PromptView` / `ChatPart` 的？TUI（`ride-tui` + `ride-std-chat-tui`）和 GUI（`ride-tauri`）是否都只经各自引擎通道读这些类型？
+4. **追上下游展示（How is it viewed?）**：`crates/ride-std/ride-std-client/src/view/row.rs` 的 `row` 是如何把记录转换成 `PromptView` / `ChatPart` 的？TUI（`ride-tui` + `ride-std-chat`）和 GUI（`ride-tauri`）是否都只经各自引擎通道读这些类型？
 
 ### Step 3：减法优先编码（Subtraction Over Addition）
 写代码前先问自己：**“能不能通过删除冗余代码、合并状态、复用现有函数解决这个问题？”**
@@ -35,7 +35,8 @@
 - 替换旧逻辑时，**必须在同一个 commit 里把旧函数、旧枚举变体、旧参数彻底删干净**。
 
 ### Step 4：格式化、编译检查与测试验证（Format, Check, Build & Test）
-- **验证要求**：使用 `cargo fmt`、`cargo check --tests`、`cargo clippy --tests` 检查编译与 lint，并按需运行 `cargo build` 与 `cargo test` 验证改动无回归（涉及 wasm 引擎/集成测试时，先按 `BUILD.md` §1 / §4.1 构建 15 个 `ride-std` wasm 并运行 `node scripts/package-ride-std.mjs --stage-only`）。
+- **验证要求**：使用 `cargo fmt`、`cargo check --tests`、`cargo clippy --tests` 检查编译与 lint，并按需运行 `cargo build`、`cargo test`（原生业务逻辑单元测试与宿主轻量夹具测试）以及前端 Vitest 验证改动无回归；涉及 `ride-std` wasm crate 改动时，同步按 `BUILD.md` §1 构建 wasm 目标并通过各 wasm crate 的 `cargo clippy` 校验。
+- **WASM 不做端到端（E2E）测试**：鉴于当前 WASIp3 运行时与工具链支持尚不完善，**严禁为 `ride-std` 等真实 WASM bundle 编写、保留或默认补写全链路端到端（E2E）测试**（例如在测试里启动 daemon/client 并向临时测试 `home` seed 全量 `ride-std` WASM 与 UI 资源）。WASM 相关改动统一通过**基于业务逻辑的单元测试**（Rust 单元测试、前端 Vitest）以及使用极小夹具 WASM 的轻量宿主契约测试（如 `ride-kernel/tests/`、`hot_swap_sync`、`runtime_bundle_hotload`、`e2e_headless`）进行验证。
 - **零警告要求**：`cargo check --tests` 必须 **0 error、0 warning**。出现 unused 警告时，**直接删掉未使用的代码/参数/字段**，严禁加 `#[allow(dead_code)]` 或给参数加 `_` 前缀糊弄编译器！
 
 ### Step 5：在 Worktree 分支提交并等待用户 Review（Commit & Wait for User Review）
@@ -43,8 +44,8 @@
 - **Commit Message 规范**：使用**全小写、英文祈使句**，一句话说明用户可见的变化或代码简化的事实（例如：`fold waiting state into conversation doc`、`lazily decode and render chat rows by viewport index`）。
 - **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，它跑的不是「能不能编译」，而是「这份代码配不配 commit」：
   1. `cargo clippy --tests -- -D warnings`（native crates，含 `ride-tauri`）
-  2. 十一个 wasm crate 各 `cargo clippy -p <crate> --target wasm32-wasip2 --tests -- -D warnings`
-     （`ride-std-agent` / `ride-std-instructions` / `ride-std-provider` / `ride-std-workspace` / `ride-std-client` / `ride-std-dispatch` / `ride-std-persist` / `ride-std-subagents` / `ride-std-persona` / `ride-std-sources` / `ride-std-time`）
+  2. 十四个 wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip2 --tests -- -D warnings`（合并依赖 features 并行检查）
+     （`ride-std-agent` / `ride-std-instructions` / `ride-std-provider` / `ride-std-workspace` / `ride-std-client` / `ride-std-dispatch` / `ride-std-persist` / `ride-std-subagents` / `ride-std-persona` / `ride-std-sources` / `ride-std-time` / `ride-std-chat` + `ride-tui-widgets` / `ride-tui-sdk`）
   3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust 与 `crates/ride-tauri/ui` TypeScript/TSX）
   4. 文件生产行数 ≤ 1000（超标存量文件冻结，只准缩）
   5. 每个 `wit/deps/*.wit` 与其唯一源逐字节相同（各模块只 vendor 自己需要的契约，拷贝不许漂移）
@@ -53,8 +54,8 @@
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
   只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。门禁在本仓库实测过**零误拦**（干净树 exit 0，热缓存约 5 秒），所以「它挡了我」不是跳过它的理由，是修代码的理由。
 - **内核不含引擎，bundle 全走磁盘**：仓库里没有 `build.rs`，`ride-kernel` 零内嵌 wasm；它启动时只从
-  `<home>/bundles/<name>/code/` 扫描并挂载已安装且启用的 bundle（没有任何环境变量覆盖路径）。构建 15 个 `ride-std` wasm 后运行 `node scripts/package-ride-std.mjs` 生成 OCI bundle（`dist/ride-std.oci` 与供 GUI「选择本地包…」直接导入的 `dist/ride-std-<version>.oci.tar.gz`），再通过 `ride bundle install` 或 GUI 扩展管理页热安装到运行中的 Daemon 并同步到客户端；
-  集成测试直接读取 `target/wasm32-wasip2/release/`（由 `node scripts/package-ride-std.mjs --stage-only` 暂存 `bundle.json` 与 `ui/`）并将其 seed 进临时测试 `home`。
+  `<home>/bundles/<name>/code/` 扫描并挂载已安装且启用的 bundle（没有任何环境变量覆盖路径）。构建 12 个 `ride-std` wasm 后运行 `node scripts/package-ride-std.mjs` 生成 OCI bundle（`dist/ride-std.oci` 与供 GUI「选择本地包…」直接导入的 `dist/ride-std-<version>.oci.tar.gz`），再通过 `ride bundle install` 或 GUI 扩展管理页热安装到运行中的 Daemon 并同步到客户端；
+  本仓库**不做**挂载全量 `ride-std` 的 WASM 端到端集成测试；宿主契约测试只使用极小测试夹具 WASM（如 `hello-bundle`、`lifecycle-module`），严禁在测试中默认补写或恢复 seed 完整 `ride-std` 的重型 E2E 测试。
   发布时先把 OCI bundle 安装到目标 home 的 `bundles/ride-std/`，再分发原生程序。
 - **铁律：严禁擅自合入 `main`！**
   - 完成编码与编译检查后，**只允许把 commit 留在 `.worktrees/<task>` 的 `<task>` 分支上**，然后向用户汇报分支名、commit 哈希和修改摘要，**停下来等待用户 Review**。
@@ -104,7 +105,7 @@
   - WebSocket 底层已内置 10 秒心跳（`PING_EVERY`）与 30 秒超时断连（`QUIET_AFTER`）以及自动重连退避。
   - **严禁**添加 HTTP `/ping` 路由、手动 `last_seen` 定时清扫协程（sweeper）或 SSE（`eventsource-stream`）流。
 - **视图语义统一在 wasm 侧 `crates/ride-std/ride-std-client/src/view/row.rs` 计算**：
-  - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_client::view::row::row` 决定，结果以 WIT/RPC 记录交给两端。TUI（`ride-tui` / `ride-std-chat-tui`）和 GUI（`ride-tauri`）只负责把 `PromptView` 画出来，**严禁在客户端各自解析工具 JSON 参数去猜视图状态**。
+  - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_client::view::row::row` 决定，结果以 WIT/RPC 记录交给两端。TUI（`ride-tui` / `ride-std-chat`）和 GUI（`ride-tauri`）只负责把 `PromptView` 画出来，**严禁在客户端各自解析工具 JSON 参数去猜视图状态**。
 
 ---
 
@@ -119,6 +120,7 @@
 | **编译器报 unused 警告** | 加 `#[allow(dead_code)]` 或给字段加 `_` 前缀掩盖警告 | 顺着调用链把未使用的函数、结构体字段、枚举变体彻底删除 |
 | **事件广播 (`broadcast::channel`)** | 把每个流式 token（`PromptDelta`）或无人监听的内部事件无节制克隆给所有无关模块 | 通道只发给需要消费的活跃订阅者；`server::stream` 按 `PUSH_WINDOW` 合并高频流式事件后下发给客户端 `Conversation` |
 | **测试代码与生产代码** | 在业务代码里写 `#[cfg(test)]` / `#[cfg(not(test))]` 分支，或者在测试里手写一套旁路数据结构拼装持久化文件 | 生产与测试走完全相同的代码路径；停机或测试断言前统一调 `persisted().await`；测试夹具统一用 `Conversation::new` / `AgentEvent` 投影 |
+| **WASM 模块测试策略** | 为 `ride-std` 等真实 WASM bundle 编写或补回全链路端到端（E2E）测试、在测试中 seed 全量 WASM 与 UI 资源 | **WASM 不做 E2E**：只写基于业务逻辑的单元测试（Rust unit tests / Vitest）与宿主层极小夹具 WASM 契约测试；严禁其他 Agent 默认补回重型 WASM E2E 测试 |
 | **长会话列表渲染与读取** | 每帧或每个流式 token 遍历 `0..row_len()` 全量读取、全量跑 `serde_json::to_value`、全量克隆 `Vec<Line>` | **按视口 `index` 按需加载（Lazy Viewport Indexing）**：只解码和渲染当前屏幕可见的 `index` 范围及末尾活跃行；没被引擎点名的行有状态保存在槽位中直接复用 |
 | **判断 UI 行是否需要重绘** | 发明 `answer_version` / `clock_bucket` 每帧对所有块算 Hash 去比对缓存 | 按需重建：没变的行直接保存在 `PlaceSlot` 中；哪行变了由引擎在 move 里点名（`rows-move.changed`，或 `whole`），只重读被点名的行和最后一行；窗口缩放或点击折叠时显式将对应槽位的 `rendered = None` |
 | **旧版本数据格式变更** | 保留几百行 `migrate_sequence`、`old_shape`、`backup_before_xxx` 或多字段回退读取 | 除非用户明确要求兼容迁移，否则直接删除旧 Schema 迁移代码与废弃常量 |

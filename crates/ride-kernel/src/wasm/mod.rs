@@ -1,34 +1,14 @@
-//! Declarative WASIp3 protocol `ride:kernel@0.1.0`: WIT-generated typed
+//! Declarative WASIp3 protocol `ride:kernel@0.2.0`: WIT-generated typed
 //! records, together with the host-side `bundle.json` model ([`BundleManifest`],
-//! [`ModuleManifest`], [`ModuleTarget`], [`ModulePhase`],
-//! [`DangerousPermission`]), [`Bus`], [`BusModule`], [`Orchestrator`], and the
-//! Wasmtime 50 Component Model runtime ([`WasmRuntime`]). The kernel knows
-//! no module's contract and hosts no copy of WASI: each wasm crate carries
-//! its own `wit/` with, under `deps/`, exactly the contracts it needs.
-//!
-//! The pieces live beside this file and are re-exported here, so every path
-//! that reads `crate::wasm::X` keeps working:
-//!
-//! * `manifest` — the `bundle.json` model and the semver rule for interface
-//!   names;
-//! * `network` — the chain a guest's `emit` opens and the keys it carries;
-//! * `bus` — the module table, the orchestrator, and the install surface's
-//!   view of both;
-//! * `routing` — which listeners a chain walks, draining instances included;
-//! * `lifecycle` — mount, swap, and unmount without stopping the bus;
-//! * `host` — the Wasmtime runtime and the host capabilities it exposes.
-//!
-//! What stays here is the protocol's own vocabulary: the version, the raw WIT,
-//! the error record's constructors, the [`BusModule`] trait every module
-//! implements, and the two interface names a module is looked up by.
+//! [`ModuleManifest`], [`NodeRole`], [`ModulePhase`], [`DangerousPermission`]),
+//! [`Bus`], [`BusModule`], [`Orchestrator`], [`HostExtension`], and the
+//! Wasmtime 51 Component Model runtime ([`WasmRuntime`]).
 
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
 use tokio::sync::mpsc::UnboundedSender;
-use wasmtime::component::{ComponentExportIndex, Resource};
 
 pub use bindings::ride::kernel::{process, sys};
 pub use host::HostState;
@@ -48,24 +28,37 @@ pub type InstanceTask = Box<
         + Send,
 >;
 
-/// The WIT protocol version of `ride:kernel`.
-pub const PROTOCOL_VERSION: &str = "0.1.0";
+/// Host extension injected into [`WasmRuntime`] outside `ride-kernel`
+/// (e.g. `ride:tauri@0.2.0` or `ride:ratatui@0.2.0`).
+pub trait HostExtension: Send + Sync + 'static {
+    /// Human-readable extension identifier (used for diagnostics).
+    fn name(&self) -> &str;
 
-/// The raw WIT source defining `ride:kernel@0.1.0` (WASIp3). One `../` more
-/// than the old `wasm.rs` had: this file sits a directory deeper.
+    /// Registers WIT interfaces onto the component `Linker`.
+    fn add_to_linker(
+        &self,
+        linker: &mut wasmtime::component::Linker<HostState>,
+    ) -> wasmtime::Result<()>;
+
+    /// Initializes any per-store state inside `HostState` before instantiation.
+    fn on_store_init(&self, _state: &mut HostState) {}
+}
+
+/// The WIT protocol version of `ride:kernel`.
+pub const PROTOCOL_VERSION: &str = "0.2.0";
+
+/// The raw WIT source defining `ride:kernel@0.2.0` (WASIp3).
 pub const WIT_DEFINITION: &str = include_str!("../../wit/kernel.wit");
 
 fn default_protocol() -> String {
     PROTOCOL_VERSION.to_string()
 }
 
-/// The WIT interface a module implements to hear a channel.
-pub const NETWORK_LISTENER_IFACE: &str = "ride:kernel/ride-network-guest@0.1.0";
+/// The WIT interface every isomorphic module implements as its entry point.
+pub const MODULE_GUEST_IFACE: &str = "ride:kernel/module-guest@0.2.0";
 
-/// The WIT interface carrying a module's optional lifecycle hooks.
-pub const MODULE_LIFECYCLE_IFACE: &str = "ride:kernel/ride-module-guest@0.1.0";
-
-/// The unified declarative module interface for strongly-typed WIT exports.
+/// Unified declarative module interface for strongly-typed WIT components
+/// and kernel-native modules.
 pub trait BusModule: Send + Sync + 'static {
     fn manifest(&self) -> ModuleManifest;
 
@@ -74,19 +67,39 @@ pub trait BusModule: Send + Sync + 'static {
         None
     }
 
-    /// Which engine this instance is, when the module is the daemon's own
     fn permissions(&self) -> BundlePermissions {
         BundlePermissions::default()
     }
 
-    /// The host path a guest's `/bundle` mount maps to, when this module came
-    /// from a bundle. Native modules have no sandbox of their own.
+    /// The host path a guest's `/bundle` mount maps to, when mounted from a bundle.
     fn sandbox_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
 
-    /// Call this module's `handle(channel, ctx)` listener entry point.
-    fn invoke_listener(
+    /// The host path a guest's `/assets` mount maps to, when `assets` are present.
+    fn assets_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    /// Whether this module exports a given WIT interface (`ride:pkg/iface@ver`).
+    fn exports_interface(&self, _iface: &str) -> bool {
+        false
+    }
+
+    /// Whether this module currently holds an active runtime subscription on `channel`.
+    /// Native modules statically follow `manifest().listens`.
+    fn is_subscribed(&self, channel: &str) -> bool {
+        self.manifest().allows_listen_channel(channel)
+    }
+
+    /// Start the module instance and await its readiness barrier (`ready()` or
+    /// clean dormant `Ok(())` return). Native modules start immediately.
+    fn start(&self, _bus: &Bus) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Deliver one chain invocation to this module.
+    fn deliver(
         &self,
         bus: &Bus,
         invocation: ListenerInvocation,
@@ -94,7 +107,7 @@ pub trait BusModule: Send + Sync + 'static {
         let _ = (bus, invocation);
         Box::pin(async {
             Err(format!(
-                "module `{}` does not export a network listener",
+                "module `{}` cannot receive channel deliveries",
                 self.manifest().name
             ))
         })
@@ -109,25 +122,15 @@ pub trait BusModule: Send + Sync + 'static {
         Box::pin(async { Err(KernelError::not_found("instance")) })
     }
 
-    /// The guest's `init(m)` hook, when it exports one: run on a replacement
-    /// instance before the table swaps, and doubling as the swap's health
-    /// probe — an error here keeps the mounted instance serving. `None` for a
-    /// module with no hook, which mounts and swaps exactly as before.
-    fn init(&self, bus: &Bus) -> BoxFuture<'_, Option<Result<(), String>>> {
-        let _ = bus;
-        Box::pin(async { None })
-    }
-
-    /// The guest's `teardown()` hook, when it exports one: run on a retiring
-    /// instance after it drained, before its store is aborted.
-    fn teardown(&self) -> BoxFuture<'_, Option<Result<(), String>>> {
-        Box::pin(async { None })
-    }
-
-    /// Refuse new calls and wait (bounded by [`DRAIN_TIMEOUT`]) for the calls
-    /// already running to finish. A no-op for modules without an instance.
+    /// Close business routing and wait (bounded by [`DRAIN_TIMEOUT`]) for this
+    /// module instance to finish active work and exit cleanly.
     fn drain(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
+    }
+
+    /// Finalize shutdown if still running and report `start` failure if any.
+    fn teardown(&self) -> BoxFuture<'_, Option<Result<(), String>>> {
+        Box::pin(async { None })
     }
 }
 
@@ -144,9 +147,7 @@ pub use bus::{Bus, Orchestrator, Placement};
 pub(crate) use manifest::validate_module_patterns;
 pub use manifest::{
     BundleContext, BundleManifest, BundlePermissions, DangerousPermission, ModuleManifest,
-    ModulePhase, ModuleTarget, ModuleTuiCommand, ModuleTuiManifest, ModuleTuiPresentation,
-    ModuleTuiRoute, ModuleUiManifest, ModuleUiMode, ModuleUiPlacement, ModuleUiRoute, ModuleUiSlot,
-    ModuleUiTrust, wit_interface_matches,
+    ModulePhase, NodeRole, wit_interface_matches,
 };
 pub(crate) use network::NetworkHub;
 pub use network::{

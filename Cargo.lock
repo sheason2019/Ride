@@ -4691,21 +4691,15 @@ dependencies = [
 name = "ride-client"
 version = "0.1.1"
 dependencies = [
- "async-stream",
- "axum",
  "base64 0.23.1",
  "flate2",
  "futures",
  "ride-kernel",
- "rusqlite",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "tar",
  "tempfile",
  "tokio",
- "tokio-tungstenite 0.30.0",
- "uuid",
 ]
 
 [[package]]
@@ -4761,7 +4755,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ride-std-chat-tui"
+name = "ride-std-chat"
 version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
@@ -4772,6 +4766,7 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-width",
+ "wit-bindgen 0.64.0",
 ]
 
 [[package]]
@@ -4820,17 +4815,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ride-std-models-tui"
-version = "0.1.1"
-dependencies = [
- "ratatui",
- "ride-tui-sdk",
- "ride-tui-widgets",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "ride-std-persist"
 version = "0.1.1"
 dependencies = [
@@ -4849,22 +4833,14 @@ name = "ride-std-persona"
 version = "0.1.1"
 dependencies = [
  "chrono",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "wit-bindgen 0.64.0",
-]
-
-[[package]]
-name = "ride-std-persona-tui"
-version = "0.1.1"
-dependencies = [
  "ratatui",
  "ride-tui-sdk",
  "ride-tui-widgets",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "unicode-width",
+ "wit-bindgen 0.64.0",
 ]
 
 [[package]]
@@ -4921,26 +4897,18 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "futures",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "thiserror 2.0.18",
- "tokio",
- "uuid",
- "wit-bindgen 0.64.0",
- "zip",
-]
-
-[[package]]
-name = "ride-std-workspace-tui"
-version = "0.1.1"
-dependencies = [
  "ratatui",
  "ride-tui-sdk",
  "ride-tui-widgets",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.18",
+ "tokio",
  "unicode-width",
+ "uuid",
+ "wit-bindgen 0.64.0",
+ "zip",
 ]
 
 [[package]]
@@ -4960,6 +4928,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "wasmtime",
 ]
 
 [[package]]
@@ -4985,7 +4954,6 @@ dependencies = [
  "tokio",
  "unicode-width",
  "wasmtime",
- "wasmtime-wasi",
 ]
 
 [[package]]

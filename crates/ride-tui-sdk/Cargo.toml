@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "WASM guest SDK for Ride TUI modules: WIT ride:tui-view@0.1.0, VirtualBackend cell diffing, host_api wrappers, and TuiView."
+description = "WASM guest SDK for Ride TUI modules: WIT ride:ratatui@0.2.0, VirtualBackend cell diffing, host_api wrappers, and TuiView."
 
 [dependencies]
 ratatui = { version = "0.30", default-features = false, features = ["std", "layout-cache"] }

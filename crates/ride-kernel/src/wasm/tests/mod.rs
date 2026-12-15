@@ -12,10 +12,11 @@ use std::path::Path;
 use std::sync::Mutex;
 
 #[test]
-fn wit_protocol_is_purely_typed_without_bus_frames() {
-    assert_eq!(PROTOCOL_VERSION, "0.1.0");
-    assert!(WIT_DEFINITION.contains("package ride:kernel@0.1.0;"));
-    assert!(!WIT_DEFINITION.contains("interface bus"));
+fn wit_protocol_is_purely_typed_without_shell_bloat() {
+    assert_eq!(PROTOCOL_VERSION, "0.2.0");
+    assert!(WIT_DEFINITION.contains("package ride:kernel@0.2.0;"));
+    assert!(WIT_DEFINITION.contains("resource module-context"));
+    assert!(WIT_DEFINITION.contains("interface module-guest"));
     assert!(!WIT_DEFINITION.contains("record frame"));
     assert!(!WIT_DEFINITION.contains("call-context"));
     assert!(!WIT_DEFINITION.contains("export manifest"));
@@ -95,7 +96,7 @@ impl BusModule for TestListenerModule {
         self.bundle
     }
 
-    fn invoke_listener(
+    fn deliver(
         &self,
         bus: &Bus,
         invocation: ListenerInvocation,
@@ -108,12 +109,13 @@ impl BusModule for TestListenerModule {
         let bus = bus.clone();
         Box::pin(async move {
             let chain = invocation.chain_id;
+            let next_step = invocation.step_index + 1;
             match behavior {
                 NetworkBehavior::WriteThenNext(key, value) => {
                     bus.network
                         .set(chain, key.to_string(), value.as_bytes().to_vec());
-                    let step = bus.network.cursor(chain).map_err(|err| err.reason())?;
-                    bus.run_network(chain, step).await?;
+                    bus.run_network_frame(chain, invocation.frame_id, next_step)
+                        .await?;
                     Ok(())
                 }
                 NetworkBehavior::WriteOnly(key, value) => {
@@ -123,8 +125,10 @@ impl BusModule for TestListenerModule {
                 }
                 NetworkBehavior::Fail(message) => Err(message.to_string()),
                 NetworkBehavior::CatchThenNext(key) => {
-                    let step = bus.network.cursor(chain).map_err(|err| err.reason())?;
-                    let caught = bus.run_network(chain, step).await.err();
+                    let caught = bus
+                        .run_network_frame(chain, invocation.frame_id, next_step)
+                        .await
+                        .err();
                     bus.network.set(
                         chain,
                         key.to_string(),
@@ -135,8 +139,8 @@ impl BusModule for TestListenerModule {
                 NetworkBehavior::WrapWrite(key, before, after) => {
                     bus.network
                         .set(chain, key.to_string(), before.as_bytes().to_vec());
-                    let step = bus.network.cursor(chain).map_err(|err| err.reason())?;
-                    bus.run_network(chain, step).await?;
+                    bus.run_network_frame(chain, invocation.frame_id, next_step)
+                        .await?;
                     bus.network
                         .set(chain, key.to_string(), after.as_bytes().to_vec());
                     Ok(())
@@ -156,25 +160,23 @@ impl BusModule for TestListenerModule {
                 }
                 NetworkBehavior::EmitThenNext(key) => {
                     let inner = bus.network.open();
-                    bus.open_network(inner, "inner")?;
-                    let wrote = bus.run_network(inner, 0).await;
+                    let inner_frame = bus.open_network(inner, "inner")?;
+                    let wrote = bus.run_network_frame(inner, inner_frame, 0).await;
                     bus.network.retire(inner);
                     bus.network.close(inner);
                     bus.network
                         .set(chain, key.to_string(), format!("{wrote:?}").into_bytes());
-                    let step = bus.network.cursor(chain).map_err(|err| err.reason())?;
-                    bus.run_network(chain, step).await
+                    bus.run_network_frame(chain, invocation.frame_id, next_step)
+                        .await
                 }
                 NetworkBehavior::NestedThenContinue => {
                     let inner = bus.network.open();
-                    bus.open_network(inner, "inner")?;
-                    bus.run_network(inner, 0).await?;
+                    let inner_frame = bus.open_network(inner, "inner")?;
+                    bus.run_network_frame(inner, inner_frame, 0).await?;
                     bus.network.retire(inner);
                     bus.network.close(inner);
-                    // Back on the outer chain: this must still advance the
-                    // outer cursor, not whatever the inner chain left behind.
-                    let step = bus.network.cursor(chain).map_err(|err| err.reason())?;
-                    bus.run_network(chain, step).await
+                    bus.run_network_frame(chain, invocation.frame_id, next_step)
+                        .await
                 }
             }
         })
@@ -254,8 +256,8 @@ async fn a_listener_chain_runs_in_phase_then_mount_order() {
         ),
     ]);
     let chain = network.open();
-    bus.open_network(chain, "dispatch").unwrap();
-    bus.run_network(chain, 0).await.unwrap();
+    let frame = bus.open_network(chain, "dispatch").unwrap();
+    bus.run_network_frame(chain, frame, 0).await.unwrap();
     assert_eq!(
         visits.lock().unwrap().as_slice(),
         &[
@@ -334,7 +336,7 @@ async fn an_optional_channel_with_no_listener_is_a_no_op() {
             .expect("the optional check itself succeeds")
     );
     assert!(
-        bus.open_network_steps(chain, "no-such-hook", false)
+        bus.open_network_frame(chain, "no-such-hook", false)
             .is_err()
     );
     bus.network.retire(chain);
@@ -361,8 +363,8 @@ async fn a_listener_keeps_working_after_next_returns() {
         ),
     ]);
     let chain = network.open();
-    bus.open_network(chain, "rpc").unwrap();
-    bus.run_network(chain, 0).await.unwrap();
+    let frame = bus.open_network(chain, "rpc").unwrap();
+    bus.run_network_frame(chain, frame, 0).await.unwrap();
     assert_eq!(network.get(chain, "inner").as_deref(), Some(&b"seen"[..]));
     assert_eq!(network.get(chain, "after").as_deref(), Some(&b""[..]));
 }
@@ -387,8 +389,8 @@ async fn a_listener_that_does_not_call_next_ends_the_chain() {
         ),
     ]);
     let chain = network.open();
-    bus.open_network(chain, "agents").unwrap();
-    bus.run_network(chain, 0).await.unwrap();
+    let frame = bus.open_network(chain, "agents").unwrap();
+    bus.run_network_frame(chain, frame, 0).await.unwrap();
     assert_eq!(visits.lock().unwrap().len(), 1);
     assert!(network.get(chain, "unreachable").is_none());
 }
@@ -413,8 +415,8 @@ async fn a_failing_listener_fails_the_chain_and_an_outer_one_can_catch_it() {
         ),
     ]);
     let chain = network.open();
-    bus.open_network(chain, "models").unwrap();
-    bus.run_network(chain, 0).await.unwrap();
+    let frame = bus.open_network(chain, "models").unwrap();
+    bus.run_network_frame(chain, frame, 0).await.unwrap();
     assert_eq!(network.get(chain, "caught").as_deref(), Some(&b"nope"[..]));
 }
 
@@ -428,9 +430,9 @@ async fn an_uncaught_failure_reaches_the_emitter() {
         Arc::new(Mutex::new(Vec::new())),
     )]);
     let chain = network.open();
-    bus.open_network(chain, "models").unwrap();
+    let frame = bus.open_network(chain, "models").unwrap();
     assert_eq!(
-        bus.run_network(chain, 0).await.unwrap_err(),
+        bus.run_network_frame(chain, frame, 0).await.unwrap_err(),
         "kaboom".to_string()
     );
 }
@@ -454,8 +456,8 @@ async fn a_listener_can_emit_a_chain_of_its_own() {
         ),
     ]);
     let chain = network.open();
-    bus.open_network(chain, "agent-events").unwrap();
-    bus.run_network(chain, 0).await.unwrap();
+    let frame = bus.open_network(chain, "agent-events").unwrap();
+    bus.run_network_frame(chain, frame, 0).await.unwrap();
     assert_eq!(
         network.get(chain, "inner-outcome").as_deref(),
         Some(&b"Ok(())"[..])
@@ -474,10 +476,13 @@ async fn two_chains_never_share_bytes() {
     )]);
     let first = network.open();
     let second = network.open();
-    bus.open_network(first, "rpc").unwrap();
-    bus.open_network(second, "rpc").unwrap();
-    let (left, right) =
-        futures::future::join(bus.run_network(first, 0), bus.run_network(second, 0)).await;
+    let frame_a = bus.open_network(first, "rpc").unwrap();
+    let frame_b = bus.open_network(second, "rpc").unwrap();
+    let (left, right) = futures::future::join(
+        bus.run_network_frame(first, frame_a, 0),
+        bus.run_network_frame(second, frame_b, 0),
+    )
+    .await;
     left.unwrap();
     right.unwrap();
     assert_eq!(network.get(first, "k").as_deref(), Some(&b"v"[..]));
@@ -500,7 +505,7 @@ async fn a_channel_nobody_declares_is_refused() {
     let chain = network.open();
     assert_eq!(
         bus.open_network(chain, "nobody").unwrap_err(),
-        "no listener declares channel `nobody`".to_string()
+        "no listener subscribes to channel `nobody`".to_string()
     );
 }
 
@@ -514,39 +519,50 @@ async fn a_retired_chain_keeps_its_bytes_for_the_emitter() {
         Arc::new(Mutex::new(Vec::new())),
     )]);
     let chain = network.open();
-    bus.open_network(chain, "models").unwrap();
-    bus.run_network(chain, 0).await.unwrap();
+    let frame = bus.open_network(chain, "models").unwrap();
+    bus.run_network_frame(chain, frame, 0).await.unwrap();
     network.retire(chain);
     assert_eq!(network.get(chain, "kept").as_deref(), Some(&b"value"[..]));
 }
 
-#[tokio::test]
-async fn a_borrow_outliving_its_chain_is_told_so() {
+async fn open_writer_frame(
+    key: &'static str,
+    val: &'static str,
+) -> (Bus, Arc<NetworkHub>, u64, u64) {
     let (bus, network) = network_bus(vec![listener(
         "writer",
         ModulePhase::Core,
         &["models"],
-        NetworkBehavior::WriteOnly("k", "v"),
+        NetworkBehavior::WriteOnly(key, val),
         Arc::new(Mutex::new(Vec::new())),
     )]);
     let chain = network.open();
-    bus.open_network(chain, "models").unwrap();
-    bus.run_network(chain, 0).await.unwrap();
+    let frame = bus.open_network(chain, "models").unwrap();
+    bus.run_network_frame(chain, frame, 0).await.unwrap();
+    (bus, network, chain, frame)
+}
+
+#[tokio::test]
+async fn a_borrow_outliving_its_chain_is_told_so() {
+    let (bus, network, chain, frame) = open_writer_frame("k", "v").await;
     network.retire(chain);
-    // The emitter still owns the handle and reads its bytes.
     assert_eq!(network.get(chain, "k").as_deref(), Some(&b"v"[..]));
-    // A listener's borrow is gone with the chain, and says so.
-    assert_eq!(bus.run_network(chain, 0).await.unwrap_err(), CHAIN_FINISHED);
     assert_eq!(
-        network.cursor(chain).unwrap_err().reason(),
+        bus.run_network_frame(chain, frame, 0).await.unwrap_err(),
+        CHAIN_FINISHED
+    );
+    assert_eq!(
+        network
+            .step(chain, frame, 0)
+            .err()
+            .expect("retired chain error")
+            .reason(),
         CHAIN_FINISHED.to_string()
     );
 }
 
 #[tokio::test]
 async fn a_nested_emit_walks_its_own_chain_and_returns_to_the_outer_one() {
-    // `outer` emits a chain of its own mid-flight, then keeps going: the
-    // inner chain's next must move the inner cursor, never the outer one.
     let (bus, network) = network_bus(vec![
         listener(
             "outer",
@@ -578,8 +594,8 @@ async fn a_nested_emit_walks_its_own_chain_and_returns_to_the_outer_one() {
         ),
     ]);
     let chain = network.open();
-    bus.open_network(chain, "rpc").unwrap();
-    bus.run_network(chain, 0).await.unwrap();
+    let frame = bus.open_network(chain, "rpc").unwrap();
+    bus.run_network_frame(chain, frame, 0).await.unwrap();
     assert_eq!(
         network.get(chain, "outer-tail").as_deref(),
         Some(&b"ran"[..])
@@ -600,14 +616,13 @@ async fn a_wrapped_listener_writes_before_and_after_next() {
             "middle",
             ModulePhase::Core,
             &["agent-events"],
-            // Sees the pre value, and does not call next.
             NetworkBehavior::WriteOnly("middle-saw", "ran"),
             Arc::new(Mutex::new(Vec::new())),
         ),
     ]);
     let chain = network.open();
-    bus.open_network(chain, "agent-events").unwrap();
-    bus.run_network(chain, 0).await.unwrap();
+    let frame = bus.open_network(chain, "agent-events").unwrap();
+    bus.run_network_frame(chain, frame, 0).await.unwrap();
     assert_eq!(network.get(chain, "key").as_deref(), Some(&b"after"[..]));
     assert_eq!(
         network.get(chain, "middle-saw").as_deref(),
@@ -626,10 +641,13 @@ async fn concurrent_chains_on_one_channel_keep_their_own_bytes() {
     )]);
     let first = network.open();
     let second = network.open();
-    bus.open_network(first, "dispatch").unwrap();
-    bus.open_network(second, "dispatch").unwrap();
-    let (left, right) =
-        futures::future::join(bus.run_network(first, 0), bus.run_network(second, 0)).await;
+    let frame_a = bus.open_network(first, "dispatch").unwrap();
+    let frame_b = bus.open_network(second, "dispatch").unwrap();
+    let (left, right) = futures::future::join(
+        bus.run_network_frame(first, frame_a, 0),
+        bus.run_network_frame(second, frame_b, 0),
+    )
+    .await;
     left.unwrap();
     right.unwrap();
     assert_eq!(
@@ -644,21 +662,16 @@ async fn concurrent_chains_on_one_channel_keep_their_own_bytes() {
 
 #[tokio::test]
 async fn dropping_a_context_closes_its_chain() {
-    let (bus, network) = network_bus(vec![listener(
-        "writer",
-        ModulePhase::Core,
-        &["models"],
-        NetworkBehavior::WriteOnly("k", "v"),
-        Arc::new(Mutex::new(Vec::new())),
-    )]);
-    let chain = network.open();
-    bus.open_network(chain, "models").unwrap();
-    bus.run_network(chain, 0).await.unwrap();
+    let (_, network, chain, frame) = open_writer_frame("k", "v").await;
     assert!(network.get(chain, "k").is_some());
     network.close(chain);
     assert!(network.get(chain, "k").is_none());
     assert_eq!(
-        network.cursor(chain).unwrap_err().reason(),
+        network
+            .step(chain, frame, 0)
+            .err()
+            .expect("retired chain error")
+            .reason(),
         "network context is no longer live".to_string()
     );
 }
@@ -673,10 +686,10 @@ async fn a_closed_chain_reports_rather_than_panics() {
         Arc::new(Mutex::new(Vec::new())),
     )]);
     let chain = network.open();
-    bus.open_network(chain, "models").unwrap();
+    let frame = bus.open_network(chain, "models").unwrap();
     network.close(chain);
     assert_eq!(
-        bus.run_network(chain, 0).await.unwrap_err(),
+        bus.run_network_frame(chain, frame, 0).await.unwrap_err(),
         "network context is no longer live".to_string()
     );
 }
@@ -789,7 +802,7 @@ fn listener_module(
         .prepare_module(
             ModuleManifest::new(name)
                 .with_phase(phase)
-                .with_emit("ride:kernel/ride-network-host@0.1.0")
+                .with_emit("ride:kernel/bus@0.2.0")
                 .with_emit("selfemit")
                 .with_listen(channel),
             crate::wasm::BundleContext::new(
@@ -806,18 +819,20 @@ fn listener_module(
 async fn a_real_component_listener_reads_and_writes_the_chain() {
     let Some(_) = listener_wasm() else { return };
     let runtime = WasmRuntime::new().unwrap();
-    let bus = Orchestrator::new()
-        .with_module(listener_module(
-            &runtime,
-            "listener",
-            ModulePhase::Core,
-            "probe",
-        ))
-        .bus();
+    let orch = Orchestrator::new();
+    orch.mount_and_start(Arc::new(listener_module(
+        &runtime,
+        "listener",
+        ModulePhase::Core,
+        "probe",
+    )))
+    .await
+    .unwrap();
+    let bus = orch.bus();
     let chain = bus.network.open();
     bus.network.set(chain, "seed".into(), b"from-host".to_vec());
-    bus.open_network(chain, "probe").unwrap();
-    bus.run_network(chain, 0)
+    let frame = bus.open_network(chain, "probe").unwrap();
+    bus.run_network_frame(chain, frame, 0)
         .await
         .expect("the real guest listener ran");
     assert_eq!(
@@ -834,22 +849,21 @@ async fn a_real_component_listener_reads_and_writes_the_chain() {
 async fn a_listener_can_reenter_itself_on_one_chain() {
     let Some(_) = listener_wasm() else { return };
     let runtime = WasmRuntime::new().unwrap();
-    let bus = Orchestrator::new()
-        .with_module(listener_module(
-            &runtime,
-            "solo",
-            ModulePhase::Core,
-            "selfemit",
-        ))
-        .bus();
+    let orch = Orchestrator::new();
+    orch.mount_and_start(Arc::new(listener_module(
+        &runtime,
+        "solo",
+        ModulePhase::Core,
+        "selfemit",
+    )))
+    .await
+    .unwrap();
+    let bus = orch.bus();
     let chain = bus.network.open();
-    bus.open_network(chain, "selfemit").unwrap();
-    // A listener that emits its own channel re-enters this same instance
-    // while it is suspended: the two passes must both complete, and the
-    // nested one must see what the outer one wrote before entering.
+    let frame = bus.open_network(chain, "selfemit").unwrap();
     let out = tokio::time::timeout(
         std::time::Duration::from_secs(20),
-        bus.run_network(chain, 0),
+        bus.run_network_frame(chain, frame, 0),
     )
     .await
     .expect("the reentrant emit completes instead of hanging");
@@ -868,37 +882,110 @@ async fn a_listener_can_reenter_itself_on_one_chain() {
 async fn a_real_component_listener_continues_the_chain_and_writes_after_next() {
     let Some(_) = listener_wasm() else { return };
     let runtime = WasmRuntime::new().unwrap();
-    // Two instances on one channel: the first calls `next`, which must
-    // reach the second, and then writes its post phase.
-    let bus = Orchestrator::new()
-        .with_module(listener_module(
-            &runtime,
-            "outer",
-            ModulePhase::Intercept,
-            "onion",
-        ))
-        .with_module(listener_module(
-            &runtime,
-            "inner",
-            ModulePhase::Core,
-            "onion",
-        ))
-        .bus();
+    let orch = Orchestrator::new();
+    orch.mount_and_start(Arc::new(listener_module(
+        &runtime,
+        "outer",
+        ModulePhase::Intercept,
+        "onion",
+    )))
+    .await
+    .unwrap();
+    orch.mount_and_start(Arc::new(listener_module(
+        &runtime,
+        "inner",
+        ModulePhase::Core,
+        "onion",
+    )))
+    .await
+    .unwrap();
+    let bus = orch.bus();
     let chain = bus.network.open();
     bus.network.set(chain, "seed".into(), b"from-host".to_vec());
-    bus.open_network(chain, "onion").unwrap();
-    bus.run_network(chain, 0)
+    let frame = bus.open_network(chain, "onion").unwrap();
+    bus.run_network_frame(chain, frame, 0)
         .await
         .expect("both real guest listeners ran");
-    // Both instances read the same chain bytes across their own stores.
     assert_eq!(
         bus.network.get(chain, "seen").as_deref(),
         Some(&b"from-host"[..])
     );
-    // The outer one kept going after its `next` returned.
     assert_eq!(
         bus.network.get(chain, "post").as_deref(),
         Some(&b"after-next"[..])
+    );
+}
+
+#[tokio::test]
+async fn runtime_subscription_routing_ignores_declared_but_unsubscribed_channels() {
+    let Some(_) = listener_wasm() else { return };
+    let runtime = WasmRuntime::new().unwrap();
+    let orch = Orchestrator::new();
+    let module = runtime
+        .prepare_module(
+            ModuleManifest::new("partial-sub")
+                .with_phase(ModulePhase::Core)
+                .with_listen("probe")
+                .with_listen("never-subscribed"),
+            crate::wasm::BundleContext::new(
+                "network-listener",
+                std::env::temp_dir(),
+                BundlePermissions::default(),
+            ),
+            listener_wasm().unwrap(),
+        )
+        .unwrap();
+    orch.mount_and_start(Arc::new(module)).await.unwrap();
+    let bus = orch.bus();
+    let chain = bus.network.open();
+    assert!(bus.open_network(chain, "probe").is_ok());
+    assert!(bus.open_network(chain, "never-subscribed").is_err());
+}
+
+struct DummyExtension(&'static str);
+
+impl HostExtension for DummyExtension {
+    fn name(&self) -> &str {
+        self.0
+    }
+
+    fn add_to_linker(
+        &self,
+        _linker: &mut wasmtime::component::Linker<HostState>,
+    ) -> wasmtime::Result<()> {
+        Ok(())
+    }
+
+    fn on_store_init(&self, state: &mut HostState) {
+        state.insert_extension_state::<String>(format!("init:{}", self.0));
+    }
+}
+
+#[tokio::test]
+async fn runtime_tracks_registered_host_extensions() {
+    let Some(_) = listener_wasm() else { return };
+    let runtime = WasmRuntime::new()
+        .unwrap()
+        .with_extension(Arc::new(DummyExtension("ride:test/ext@0.2.0")));
+    assert_eq!(runtime.extensions().len(), 1);
+    assert_eq!(runtime.extensions()[0].name(), "ride:test/ext@0.2.0");
+
+    let orch = Orchestrator::new();
+    let module = runtime
+        .prepare_module(
+            ModuleManifest::new("ext-mod").with_listen("probe"),
+            crate::wasm::BundleContext::new(
+                "ext-bundle",
+                std::env::temp_dir(),
+                BundlePermissions::default(),
+            ),
+            listener_wasm().unwrap(),
+        )
+        .unwrap();
+    orch.mount_and_start(Arc::new(module)).await.unwrap();
+    assert!(
+        orch.bus()
+            .has_module_listener("ext-bundle", "ext-mod", "probe")
     );
 }
 

@@ -8,63 +8,60 @@ mod oci_tar;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use oci_tar::{oci_tar_bytes, ui_layer, wasm_layer};
+use oci_tar::{assets_layer, oci_tar_bytes, wasm_layer};
 
 use futures::future::BoxFuture;
 use ride_kernel::auth::ClientCredential;
 use ride_kernel::bundle::channel::BundleChangeNotice;
-use ride_kernel::host::{RidePaths, boot_thin_client_orchestrator, serve_wasm_daemon};
+use ride_kernel::host::{RidePaths, boot_peer_orchestrator, serve_wasm_daemon};
 use ride_kernel::module_channel::{MODULE_STREAM_CHANNEL, ModuleAddress};
 use ride_kernel::wasm::{
-    Bus, BusModule, KernelError, ListenerInvocation, ModuleManifest, ModulePhase, ModuleTarget,
+    Bus, BusModule, KernelError, ListenerInvocation, ModuleManifest, ModulePhase,
 };
 use serde_json::json;
 use tempfile::TempDir;
 
-fn minimal_wasm_bytes(tag: &[u8]) -> Vec<u8> {
-    // Valid WebAssembly core module header (8 bytes) + custom section (id=0, name="tag", data=tag)
-    let mut bytes = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-    let name = b"ride-tag";
-    let payload_len = 1 + name.len() + tag.len();
-    bytes.push(0x00);
-    bytes.push(payload_len as u8);
-    bytes.push(name.len() as u8);
-    bytes.extend_from_slice(name);
-    bytes.extend_from_slice(tag);
-    bytes
+fn fixture_wasm_bytes() -> Vec<u8> {
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/network-listener");
+    let artifact = dir.join("target/wasm32-wasip2/release/network_listener.wasm");
+    if !artifact.is_file() {
+        let output = std::process::Command::new(env!("CARGO"))
+            .current_dir(&dir)
+            .env("CARGO_TARGET_DIR", dir.join("target"))
+            .args(["build", "--release", "--target", "wasm32-wasip2"])
+            .output()
+            .expect("cargo runs for network-listener");
+        assert!(
+            output.status.success(),
+            "network-listener failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    std::fs::read(&artifact).expect("network_listener.wasm")
 }
 
-fn build_client_ui_bundle_tar(
+fn build_peer_bundle_tar(
     name: &str,
     version: &str,
-    wasm_tag: &[u8],
     permissions: &[&str],
-    ui_body: &str,
+    assets_body: &str,
 ) -> Vec<u8> {
     let manifest = json!({
         "name": name,
         "version": version,
-        "protocol": "0.1.0",
+        "protocol": "0.2.0",
         "modules": [
             {
                 "name": format!("{name}-ui"),
                 "version": version,
-                "target": "client",
                 "phase": "extension",
                 "permissions": {
                     "dangerous": permissions
                 },
                 "wasm": "mod.wasm",
-                "ui": {
-                    "trust": "sandboxed",
-                    "mode": "esm",
-                    "assets": "ui",
-                    "entry": "ui/entry.js",
-                    "capabilities": ["context.read"],
-                    "routes": [
-                        { "path": "/main", "title": "Main", "placement": "sidebar", "is_default": true }
-                    ]
-                }
+                "assets": "ui",
+                "capabilities": ["context.read"]
             }
         ]
     })
@@ -72,15 +69,10 @@ fn build_client_ui_bundle_tar(
     oci_tar_bytes(
         &manifest,
         &[
-            wasm_layer(
-                "mod.wasm",
-                &minimal_wasm_bytes(wasm_tag),
-                "client",
-                &format!("{name}-ui"),
-            ),
-            ui_layer(
+            wasm_layer("mod.wasm", &fixture_wasm_bytes(), &format!("{name}-ui")),
+            assets_layer(
                 "ui",
-                &[("entry.js", ui_body.as_bytes())],
+                &[("entry.js", assets_body.as_bytes())],
                 &format!("{name}-ui"),
             ),
         ],
@@ -95,7 +87,6 @@ struct StreamProducer {
 impl BusModule for StreamProducer {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new(&self.module)
-            .with_target(ModuleTarget::Kernel)
             .with_phase(ModulePhase::Extension)
             .with_listen("custom::stream")
             .with_emit(MODULE_STREAM_CHANNEL)
@@ -105,7 +96,7 @@ impl BusModule for StreamProducer {
         Some(&self.bundle)
     }
 
-    fn invoke_listener(
+    fn deliver(
         &self,
         bus: &Bus,
         invocation: ListenerInvocation,
@@ -123,7 +114,7 @@ impl BusModule for StreamProducer {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn generation_only_bumps_on_success_and_caches_client_manifest() {
+async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
     let home = TempDir::new().unwrap();
     let cfg = json!({ "home": home.path(), "config": {} }).to_string();
     let server = serve_wasm_daemon(Some(&cfg), "127.0.0.1:0".parse().unwrap())
@@ -132,10 +123,10 @@ async fn generation_only_bumps_on_success_and_caches_client_manifest() {
     let url = format!("http://127.0.0.1:{}", server.port);
     let paths = RidePaths::new(home.path());
     let cred = ClientCredential::key(&paths).unwrap();
-    let client_orch = boot_thin_client_orchestrator(&paths, cred, true, Some(url))
+    let peer_orch = boot_peer_orchestrator(&paths, cred, true, Some(url), vec![])
         .await
-        .expect("client orchestrator");
-    let channel = client_orch.bundle_channel().expect("bundle channel");
+        .expect("peer orchestrator");
+    let channel = peer_orch.bundle_channel().expect("bundle channel");
     let mut linked = channel.linked_watch();
     while !*linked.borrow() {
         linked.changed().await.unwrap();
@@ -160,10 +151,9 @@ async fn generation_only_bumps_on_success_and_caches_client_manifest() {
     );
 
     // 2. Install bundle requiring host_fs without approval -> pending (generation bumps to 2, Changed fires).
-    let archive_v1 = build_client_ui_bundle_tar(
+    let archive_v1 = build_peer_bundle_tar(
         "hot-test",
-        "0.1.0",
-        b"v1",
+        "0.2.0",
         &["host_fs"],
         "export function mount() { return () => {}; }",
     );
@@ -212,12 +202,12 @@ async fn generation_only_bumps_on_success_and_caches_client_manifest() {
     assert_eq!(notice.generation, 3);
     assert_eq!(notice.changed_bundles, vec!["hot-test".to_string()]);
 
-    let manifest_a = channel.client_manifest().await.unwrap();
-    let manifest_b = channel.client_manifest().await.unwrap();
+    let manifest_a = channel.peer_manifest().await.unwrap();
+    let manifest_b = channel.peer_manifest().await.unwrap();
     assert_eq!(manifest_a.generation, 3);
     assert_eq!(manifest_a, manifest_b);
-    let ui_sha = manifest_a.modules[0].ui_sha256.clone().unwrap();
-    assert!(loader.client_blob(&ui_sha).unwrap().is_some());
+    let assets_sha = manifest_a.modules[0].assets_sha256.clone().unwrap();
+    assert!(loader.peer_blob(&assets_sha).unwrap().is_some());
 
     // 5. Disable & remove each bump generation cleanly and broadcast Changed.
     channel
@@ -230,7 +220,7 @@ async fn generation_only_bumps_on_success_and_caches_client_manifest() {
         .unwrap()
         .unwrap();
     assert_eq!(notice.generation, 4);
-    assert!(channel.client_manifest().await.unwrap().modules.is_empty());
+    assert!(channel.peer_manifest().await.unwrap().modules.is_empty());
 
     channel.remove("hot-test", true).await.unwrap();
     assert_eq!(loader.generation(), 5);
@@ -250,23 +240,25 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
         .expect("daemon boots");
     server
         .orchestrator
-        .mount_module(std::sync::Arc::new(StreamProducer {
+        .mount_and_start(std::sync::Arc::new(StreamProducer {
             bundle: "hot-stream".to_string(),
             module: "producer".to_string(),
-        }));
+        }))
+        .await
+        .expect("mount producer");
 
     let url = format!("http://127.0.0.1:{}", server.port);
     let paths = RidePaths::new(home.path());
     let cred = ClientCredential::key(&paths).unwrap();
-    let client_orch = boot_thin_client_orchestrator(&paths, cred, true, Some(url))
+    let peer_orch = boot_peer_orchestrator(&paths, cred, true, Some(url), vec![])
         .await
-        .expect("client orchestrator");
-    let bundles = client_orch.bundle_channel().unwrap();
+        .expect("peer orchestrator");
+    let bundles = peer_orch.bundle_channel().unwrap();
     let mut linked = bundles.linked_watch();
     while !*linked.borrow() {
         linked.changed().await.unwrap();
     }
-    let dispatch = client_orch.module_dispatch_channel().unwrap();
+    let dispatch = peer_orch.module_dispatch_channel().unwrap();
     let caller = ModuleAddress::host();
     let target = ModuleAddress::new("hot-stream", "producer");
 

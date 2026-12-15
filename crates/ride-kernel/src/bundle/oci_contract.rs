@@ -18,19 +18,18 @@ pub const OCI_INDEX_MEDIA_TYPE: &str = "application/vnd.oci.image.index.v1+json"
 pub const RIDE_BUNDLE_ARTIFACT_TYPE: &str = "application/vnd.ride.bundle.v1";
 pub const RIDE_BUNDLE_CONFIG_MEDIA_TYPE: &str = "application/vnd.ride.bundle.config.v1+json";
 pub const RIDE_WASM_MEDIA_TYPE: &str = "application/wasm";
-pub const RIDE_UI_LAYER_MEDIA_TYPE: &str = "application/vnd.ride.ui.v1.tar+gzip";
+pub const RIDE_ASSETS_LAYER_MEDIA_TYPE: &str = "application/vnd.ride.assets.v1.tar+gzip";
 pub const RIDE_SIGNATURE_MEDIA_TYPE: &str = "application/vnd.ride.signature.v1+json";
 
 pub const MAX_OCI_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 pub const MAX_OCI_LAYERS: usize = 256;
-pub const MAX_UI_ARCHIVE_ENTRIES: usize = 2048;
+pub const MAX_ASSETS_ARCHIVE_ENTRIES: usize = 2048;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OciLayerRole {
     ModuleWasm,
-    TuiWasm,
-    ModuleUi,
+    ModuleAssets,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,9 +39,8 @@ pub struct OciLayerPlan {
     pub media_type: String,
     pub title: String,
     pub role: OciLayerRole,
-    pub targets: Vec<String>,
     pub modules: Vec<String>,
-    pub ui_prefix: Option<String>,
+    pub assets_prefix: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -147,10 +145,10 @@ pub fn parse_and_validate_manifest(
         if !seen_titles.insert(plan.title.clone()) {
             return Err(format!("OCI manifest repeats layer title `{}`", plan.title));
         }
-        if let Some(prefix) = &plan.ui_prefix
+        if let Some(prefix) = &plan.assets_prefix
             && !seen_ui_prefixes.insert(prefix.clone())
         {
-            return Err(format!("OCI manifest repeats UI prefix `{prefix}`"));
+            return Err(format!("OCI manifest repeats assets prefix `{prefix}`"));
         }
         layers.push(plan);
     }
@@ -175,8 +173,7 @@ fn parse_layer_descriptor(desc: &Descriptor) -> Result<OciLayerPlan, String> {
     let role_raw = req_annotation(annotations, "dev.ride.role", &digest_hex)?;
     let role = match role_raw.as_str() {
         "module-wasm" => OciLayerRole::ModuleWasm,
-        "tui-wasm" => OciLayerRole::TuiWasm,
-        "module-ui" => OciLayerRole::ModuleUi,
+        "module-assets" => OciLayerRole::ModuleAssets,
         other => {
             return Err(format!(
                 "layer `{title}` has unsupported dev.ride.role `{other}`"
@@ -184,36 +181,29 @@ fn parse_layer_descriptor(desc: &Descriptor) -> Result<OciLayerPlan, String> {
         }
     };
     let expected_mt = match role {
-        OciLayerRole::ModuleWasm | OciLayerRole::TuiWasm => RIDE_WASM_MEDIA_TYPE,
-        OciLayerRole::ModuleUi => RIDE_UI_LAYER_MEDIA_TYPE,
+        OciLayerRole::ModuleWasm => RIDE_WASM_MEDIA_TYPE,
+        OciLayerRole::ModuleAssets => RIDE_ASSETS_LAYER_MEDIA_TYPE,
     };
     if media_type != expected_mt {
         return Err(format!(
             "layer `{title}` has mediaType `{media_type}`, expected `{expected_mt}`"
         ));
     }
-    let targets = split_csv(req_annotation(
-        annotations,
-        "dev.ride.targets",
-        &digest_hex,
-    )?);
     let modules = split_csv(req_annotation(
         annotations,
         "dev.ride.modules",
         &digest_hex,
     )?);
-    if targets.is_empty() || modules.is_empty() {
-        return Err(format!(
-            "layer `{title}` must declare non-empty targets and modules"
-        ));
+    if modules.is_empty() {
+        return Err(format!("layer `{title}` must declare non-empty modules"));
     }
-    let ui_prefix = match role {
-        OciLayerRole::ModuleUi => {
-            let prefix = req_annotation(annotations, "dev.ride.ui.prefix", &digest_hex)?;
+    let assets_prefix = match role {
+        OciLayerRole::ModuleAssets => {
+            let prefix = req_annotation(annotations, "dev.ride.assets.prefix", &digest_hex)?;
             archive::safe_relative(&prefix)?;
             Some(prefix)
         }
-        OciLayerRole::ModuleWasm | OciLayerRole::TuiWasm => None,
+        OciLayerRole::ModuleWasm => None,
     };
     Ok(OciLayerPlan {
         digest_hex,
@@ -221,9 +211,8 @@ fn parse_layer_descriptor(desc: &Descriptor) -> Result<OciLayerPlan, String> {
         media_type,
         title,
         role,
-        targets,
         modules,
-        ui_prefix,
+        assets_prefix,
     })
 }
 
@@ -307,19 +296,15 @@ fn check_manifest_layer_alignment(
     layers: &[OciLayerPlan],
 ) -> Result<(), String> {
     let mut wasm_by_title: BTreeMap<&str, &OciLayerPlan> = BTreeMap::new();
-    let mut tui_by_title: BTreeMap<&str, &OciLayerPlan> = BTreeMap::new();
-    let mut ui_by_prefix: BTreeMap<&str, &OciLayerPlan> = BTreeMap::new();
+    let mut assets_by_prefix: BTreeMap<&str, &OciLayerPlan> = BTreeMap::new();
     for layer in layers {
         match layer.role {
             OciLayerRole::ModuleWasm => {
                 wasm_by_title.insert(&layer.title, layer);
             }
-            OciLayerRole::TuiWasm => {
-                tui_by_title.insert(&layer.title, layer);
-            }
-            OciLayerRole::ModuleUi => {
-                if let Some(prefix) = layer.ui_prefix.as_deref() {
-                    ui_by_prefix.insert(prefix, layer);
+            OciLayerRole::ModuleAssets => {
+                if let Some(prefix) = layer.assets_prefix.as_deref() {
+                    assets_by_prefix.insert(prefix, layer);
                 }
             }
         }
@@ -336,24 +321,11 @@ fn check_manifest_layer_alignment(
             })?;
             referenced.insert(layer.title.as_str());
         }
-        if let Some(tui) = module.tui.as_ref() {
-            let wasm = tui.normalized_wasm();
-            archive::safe_relative(&wasm)?;
-            let layer = tui_by_title.get(wasm.as_str()).ok_or_else(|| {
-                format!(
-                    "bundle `{}` names tui.wasm `{wasm}` for module `{}`, missing matching OCI tui layer",
-                    bundle_manifest.name, module.name
-                )
-            })?;
-            referenced.insert(layer.title.as_str());
-        }
-        if let Some(ui) = module.ui.as_ref() {
-            let prefix = ui.normalized_assets();
+        if let Some(prefix) = module.normalized_assets() {
             archive::safe_relative(&prefix)?;
-            archive::safe_relative(&ui.normalized_entry())?;
-            let layer = ui_by_prefix.get(prefix.as_str()).ok_or_else(|| {
+            let layer = assets_by_prefix.get(prefix.as_str()).ok_or_else(|| {
                 format!(
-                    "bundle `{}` names ui.assets `{prefix}` for module `{}`, missing matching OCI ui layer",
+                    "bundle `{}` names assets `{prefix}` for module `{}`, missing matching OCI assets layer",
                     bundle_manifest.name, module.name
                 )
             })?;
@@ -371,13 +343,9 @@ fn check_manifest_layer_alignment(
     Ok(())
 }
 
-/// Safely unpack a `.tar.gz` UI module layer into `dst_dir` with strict size,
-/// entry count, path traversal, and symlink protections.
-pub fn unpack_ui_tar_gz(
-    gz_bytes: &[u8],
-    dst_dir: &Path,
-    expected_entry_rel: Option<&str>,
-) -> Result<(), String> {
+/// Safely unpack a `.tar.gz` module assets layer into `dst_dir` with strict
+/// size, entry count, path traversal, and symlink protections.
+pub fn unpack_assets_tar_gz(gz_bytes: &[u8], dst_dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dst_dir).map_err(|err| format!("{}: {err}", dst_dir.display()))?;
     let canon_root = dst_dir
         .canonicalize()
@@ -387,31 +355,31 @@ pub fn unpack_ui_tar_gz(
     let mut archive = Archive::new(limited);
     let entries = archive
         .entries()
-        .map_err(|err| format!("unreadable ui tar.gz archive: {err}"))?;
+        .map_err(|err| format!("unreadable assets tar.gz archive: {err}"))?;
     let mut count = 0usize;
     let mut total_bytes = 0u64;
     let mut seen = HashSet::new();
     for entry_res in entries {
         count += 1;
-        if count > MAX_UI_ARCHIVE_ENTRIES {
+        if count > MAX_ASSETS_ARCHIVE_ENTRIES {
             return Err(format!(
-                "ui tar.gz holds more than {MAX_UI_ARCHIVE_ENTRIES} entries"
+                "assets tar.gz holds more than {MAX_ASSETS_ARCHIVE_ENTRIES} entries"
             ));
         }
-        let mut entry = entry_res.map_err(|err| format!("corrupt ui tar.gz entry: {err}"))?;
+        let mut entry = entry_res.map_err(|err| format!("corrupt assets tar.gz entry: {err}"))?;
         let kind = entry.header().entry_type();
         if !matches!(kind, EntryType::Regular | EntryType::Directory) {
             return Err(format!(
-                "unsupported non-regular entry `{:?}` in ui tar.gz",
+                "unsupported non-regular entry `{:?}` in assets tar.gz",
                 kind
             ));
         }
         let raw_path = entry
             .path()
-            .map_err(|err| format!("invalid path in ui tar.gz: {err}"))?;
+            .map_err(|err| format!("invalid path in assets tar.gz: {err}"))?;
         let rel_str = raw_path
             .to_str()
-            .ok_or_else(|| "non-utf8 path in ui tar.gz".to_string())?
+            .ok_or_else(|| "non-utf8 path in assets tar.gz".to_string())?
             .trim_end_matches('/')
             .to_string();
         if rel_str.is_empty() || rel_str == "." {
@@ -425,15 +393,15 @@ pub fn unpack_ui_tar_gz(
             continue;
         }
         if !seen.insert(rel.clone()) {
-            return Err(format!("ui tar.gz repeats `{rel_str}`"));
+            return Err(format!("assets tar.gz repeats `{rel_str}`"));
         }
         let size = entry.size();
         total_bytes = total_bytes
             .checked_add(size)
-            .ok_or_else(|| "ui tar.gz unpacked size overflow".to_string())?;
+            .ok_or_else(|| "assets tar.gz unpacked size overflow".to_string())?;
         if total_bytes > MAX_BUNDLE_ARTIFACT_BYTES as u64 {
             return Err(format!(
-                "ui tar.gz unpacks beyond {MAX_BUNDLE_ARTIFACT_BYTES} byte cap"
+                "assets tar.gz unpacks beyond {MAX_BUNDLE_ARTIFACT_BYTES} byte cap"
             ));
         }
         let target = dst_dir.join(&rel);
@@ -444,19 +412,13 @@ pub fn unpack_ui_tar_gz(
         let mut buf = Vec::with_capacity(size.min(1024 * 1024) as usize);
         entry
             .read_to_end(&mut buf)
-            .map_err(|err| format!("reading ui `{rel_str}` failed: {err}"))?;
+            .map_err(|err| format!("reading asset `{rel_str}` failed: {err}"))?;
         std::fs::write(&target, &buf).map_err(|err| format!("{}: {err}", target.display()))?;
         let canon_target = target
             .canonicalize()
             .map_err(|err| format!("{}: {err}", target.display()))?;
         if !canon_target.starts_with(&canon_root) {
-            return Err(format!("ui entry `{rel_str}` escaped destination root"));
-        }
-    }
-    if let Some(entry_rel) = expected_entry_rel {
-        let rel = archive::safe_relative(entry_rel)?;
-        if !dst_dir.join(&rel).is_file() {
-            return Err(format!("ui archive missing declared entry `{entry_rel}`"));
+            return Err(format!("asset entry `{rel_str}` escaped destination root"));
         }
     }
     Ok(())
@@ -470,7 +432,7 @@ mod tests {
     use tar::Builder;
 
     #[test]
-    fn unpack_ui_tar_gz_rejects_symlinks_and_traversal() {
+    fn unpack_assets_tar_gz_rejects_symlinks_and_traversal() {
         let mut tar_buf = Vec::new();
         {
             let gz = GzEncoder::new(&mut tar_buf, Compression::default());
@@ -485,7 +447,7 @@ mod tests {
             builder.into_inner().unwrap().finish().unwrap();
         }
         let tmp = tempfile::tempdir().unwrap();
-        let err = unpack_ui_tar_gz(&tar_buf, tmp.path(), None).unwrap_err();
+        let err = unpack_assets_tar_gz(&tar_buf, tmp.path()).unwrap_err();
         assert!(err.contains("unsupported non-regular entry"), "{err}");
 
         let mut tar_buf2 = Vec::new();
@@ -496,14 +458,13 @@ mod tests {
             let mut hdr = tar::Header::new_ustar();
             hdr.set_size(data.len() as u64);
             hdr.set_mode(0o644);
-            // Force raw traversal path via GNU header bytes
             let path_bytes = b"../escape.js";
             hdr.as_mut_bytes()[..path_bytes.len()].copy_from_slice(path_bytes);
             hdr.set_cksum();
             builder.append(&hdr, &data[..]).unwrap();
             builder.into_inner().unwrap().finish().unwrap();
         }
-        let err2 = unpack_ui_tar_gz(&tar_buf2, tmp.path(), None).unwrap_err();
+        let err2 = unpack_assets_tar_gz(&tar_buf2, tmp.path()).unwrap_err();
         assert!(err2.contains("stay inside the bundle"), "{err2}");
     }
 }

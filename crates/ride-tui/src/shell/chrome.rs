@@ -236,11 +236,7 @@ mod tests {
 
     #[test]
     fn bottom_bar_keeps_cjk_left_and_right_hints_visible() {
-        let conn = ConnectionState::Connected {
-            module_count: 11,
-            client_module_count: 2,
-            ui_module_count: 1,
-        };
+        let conn = ConnectionState::Connected { module_count: 11 };
         let theme = SurfaceTheme::dark(None);
         let backend = TestBackend::new(100, 1);
         let mut term = Terminal::new(backend).unwrap();

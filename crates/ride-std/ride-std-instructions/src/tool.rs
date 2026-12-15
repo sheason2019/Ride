@@ -1,7 +1,7 @@
 //! The `instructions` tool: the same host paragraphs the system prompt
 //! carries, read on demand for a directory the caller names.
 
-use crate::ride::kernel::ride_network_host::Context;
+use crate::ride::kernel::bus::Context;
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use crate::ride::std_workspace::ext::{
     ToolCatalogRequest, ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,

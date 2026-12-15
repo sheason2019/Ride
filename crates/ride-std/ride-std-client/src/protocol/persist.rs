@@ -79,9 +79,9 @@ async fn ready() -> Result<(), ApiError> {
 /// `ClientResponse` read back from `response`, and a refusal decoded into `ApiError`.
 async fn ask(request: &ClientRequest) -> Result<ClientReply, ApiError> {
     let frame = serde_json::to_vec(request)?;
-    let ctx = crate::ride::kernel::ride_network_host::Context::new();
+    let ctx = crate::ride::kernel::bus::Context::new();
     ctx.set_value("request", &frame);
-    crate::ride::kernel::ride_network_host::emit(CLIENT_CHANNEL.to_string(), &ctx)
+    crate::ride::kernel::bus::emit(CLIENT_CHANNEL.to_string(), &ctx)
         .await
         .map_err(ApiError::Other)?;
     let raw = ctx

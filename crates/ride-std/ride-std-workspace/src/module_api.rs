@@ -3,7 +3,7 @@
 //! without going through legacy `ride-std`-specific host commands.
 
 use crate::config::{ModelEntry, RideConfig, RideConfigPatch};
-use crate::ride::kernel::ride_network_host::Context;
+use crate::ride::kernel::bus::Context;
 use crate::ride::std_workspace::ext::{ExtHttpRequest, ExtHttpResponse};
 use crate::server::{apply_config, workspace};
 use serde::Deserialize;

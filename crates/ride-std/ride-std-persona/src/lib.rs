@@ -3,7 +3,10 @@
 //! in `ride-std-workspace` (`ride-std::agent::api`) and `ride-std-persist`
 //! (`CORE_EXT_STATE` / `PERSIST_SERVER`), keeping this module zero-permission.
 
-use crate::ride::kernel::ride_network_host::{self, Context};
+mod tui;
+
+use crate::ride::kernel::bus::{self, Context, ModuleContext};
+use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_agent::api::{
     AgentView, ApiReply, ApiRequest, ApiResponse, FieldPatch, GetRequest, PutRequest,
 };
@@ -18,8 +21,13 @@ use crate::ride::std_workspace::ext::{
     ExtHttpRequest, ExtHttpResponse, InstructionRequest, InstructionResponse, InstructionSection,
     ToolCatalogRequest, ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
 };
+use crate::ride::tauri::host as tauri_host;
+use crate::ride::tauri::types::{
+    I18nEntry, RenderMode, RoutePlacement, RouteSpec, SlotSpec, TrustLevel,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, de::DeserializeOwned};
+use wit_bindgen::rt::async_support::spawn_local;
 
 wit_bindgen::generate!({
     path: "wit",
@@ -50,29 +58,88 @@ pub struct AgentSelf {
     pub persona: Option<PersonaState>,
 }
 
-impl exports::ride::kernel::ride_network_guest::Guest for PersonaComponent {
-    async fn handle(
-        channel: String,
-        ctx: &crate::ride::kernel::ride_network_host::Context,
-    ) -> Result<(), String> {
-        match channel.as_str() {
-            "ride-std::ext::instruction" => instruction(ctx).await,
-            "ride-std::ext::tool-catalog" => catalog(ctx).await,
-            "ride-std::ext::tool-execute" => execute(ctx).await,
-            "ride-std::ext::http" => http(ctx, false).await,
-            "kernel::ext_http" => http(ctx, true).await,
-            "kernel::module_rpc" => rpc(ctx).await,
-            other => Err(format!("ride-std-persona does not listen on `{other}`")),
-        }
-    }
-}
+const PERSONA_CHANNELS: [&str; 6] = [
+    "ride-std::ext::instruction",
+    "ride-std::ext::tool-catalog",
+    "ride-std::ext::tool-execute",
+    "ride-std::ext::http",
+    "kernel::ext_http",
+    "kernel::module_rpc",
+];
 
-impl exports::ride::kernel::ride_module_guest::Guest for PersonaComponent {
-    async fn init() -> Result<(), String> {
-        Ok(())
-    }
-    async fn teardown() -> Result<(), String> {
-        Ok(())
+impl exports::ride::kernel::module_guest::Guest for PersonaComponent {
+    async fn start(ctx: ModuleContext) -> Result<(), String> {
+        match ctx.node_info().role {
+            NodeRole::Center => {
+                for ch in PERSONA_CHANNELS {
+                    let mut sub = ctx.subscribe(ch.to_string()).await?;
+                    spawn_local(async move {
+                        while let Some(c) = sub.next().await {
+                            spawn_local(async move {
+                                let res = match ch {
+                                    "ride-std::ext::instruction" => instruction(&c).await,
+                                    "ride-std::ext::tool-catalog" => catalog(&c).await,
+                                    "ride-std::ext::tool-execute" => execute(&c).await,
+                                    "ride-std::ext::http" => http(&c, false).await,
+                                    "kernel::ext_http" => http(&c, true).await,
+                                    "kernel::module_rpc" => rpc(&c).await,
+                                    other => Err(format!(
+                                        "ride-std-persona does not listen on `{other}`"
+                                    )),
+                                };
+                                match res {
+                                    Ok(()) => c.finish(),
+                                    Err(err) => c.fail(&err),
+                                }
+                            });
+                        }
+                    });
+                }
+                ctx.ready();
+                ctx.wait_teardown().await;
+                Ok(())
+            }
+            NodeRole::Peer => {
+                let has_tauri = ctx.has_extension("ride:tauri@0.2.0");
+                let has_ratatui = ctx.has_extension("ride:ratatui@0.2.0");
+                if !has_tauri && !has_ratatui {
+                    return Ok(());
+                }
+                if has_tauri {
+                    let zh = vec![I18nEntry {
+                        lang: "zh".into(),
+                        text: "人设".into(),
+                    }];
+                    tauri_host::register_route(&RouteSpec {
+                        path: "/persona".into(),
+                        title: "Persona".into(),
+                        title_i18n: zh.clone(),
+                        placement: RoutePlacement::Hidden,
+                        icon: Some("user".into()),
+                        order: 0,
+                        is_default: false,
+                        entry: "entry.js".into(),
+                        mode: RenderMode::Esm,
+                        trust: TrustLevel::Trusted,
+                    })?;
+                    tauri_host::register_slot(&SlotSpec {
+                        slot_id: "ride-std.chat.action".into(),
+                        title: "Persona".into(),
+                        title_i18n: zh,
+                        icon: Some("user".into()),
+                        route: "/persona".into(),
+                        order: 10,
+                    })?;
+                    tauri_host::register_topics(&["ride-std.active-agent".into()])?;
+                }
+                if has_ratatui {
+                    tui::mount_ratatui().await?;
+                }
+                ctx.ready();
+                ctx.wait_teardown().await;
+                Ok(())
+            }
+        }
     }
 }
 
@@ -120,7 +187,7 @@ async fn call_raw<Req: serde::Serialize, Resp: DeserializeOwned>(
     let ctx = Context::new();
     let frame = serde_json::to_vec(request).map_err(|err| err.to_string())?;
     ctx.set_value("request", frame.as_slice());
-    ride_network_host::emit(channel.to_string(), &ctx).await?;
+    bus::emit(channel.to_string(), &ctx).await?;
     let answer = ctx
         .get_value("response")
         .ok_or_else(|| format!("nothing answered on `{channel}`"))?;
@@ -315,7 +382,7 @@ fn persona_spec() -> ToolSpec {
     }
 }
 
-async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+async fn instruction(ctx: &Context) -> Result<(), String> {
     let raw = ctx.get_value("request").unwrap_or_default();
     let request: InstructionRequest =
         serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
@@ -342,7 +409,7 @@ async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> R
     Ok(())
 }
 
-async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+async fn catalog(ctx: &Context) -> Result<(), String> {
     let raw = ctx.get_value("request").unwrap_or_default();
     let request: ToolCatalogRequest =
         serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
@@ -357,10 +424,7 @@ async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
 
 /// Add `spec` to the catalog the listeners after this one left, and write it
 /// back: a tool already in it is not added twice.
-async fn contribute(
-    ctx: &crate::ride::kernel::ride_network_host::Context,
-    spec: ToolSpec,
-) -> Result<(), String> {
+async fn contribute(ctx: &Context, spec: ToolSpec) -> Result<(), String> {
     let mut response: ToolCatalogResponse = match ctx.get_value("response") {
         Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
         None => ToolCatalogResponse { specs: Vec::new() },
@@ -373,7 +437,7 @@ async fn contribute(
     Ok(())
 }
 
-async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+async fn execute(ctx: &Context) -> Result<(), String> {
     let raw = ctx.get_value("request").unwrap_or_default();
     let request: ToolExecuteRequest =
         serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
@@ -492,10 +556,7 @@ async fn update_agent_self(agent_id: &str, body: UpdateSelfBody) -> Result<Agent
     Ok(agent_self_from(view, persona))
 }
 
-async fn http(
-    ctx: &crate::ride::kernel::ride_network_host::Context,
-    point_to_point: bool,
-) -> Result<(), String> {
+async fn http(ctx: &Context, point_to_point: bool) -> Result<(), String> {
     let raw = ctx.get_value("request").unwrap_or_default();
     let request: ExtHttpRequest = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     let is_get = request.method.eq_ignore_ascii_case("GET");
@@ -542,7 +603,7 @@ async fn http(
 }
 
 fn write_json_http<T: serde::Serialize>(
-    ctx: &crate::ride::kernel::ride_network_host::Context,
+    ctx: &Context,
     status: u16,
     value: &T,
 ) -> Result<(), String> {
@@ -570,7 +631,7 @@ enum PersonaRpc {
     },
 }
 
-async fn rpc(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+async fn rpc(ctx: &Context) -> Result<(), String> {
     let raw = ctx.get_value("request").unwrap_or_default();
     let req: PersonaRpc = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     let out = match req {

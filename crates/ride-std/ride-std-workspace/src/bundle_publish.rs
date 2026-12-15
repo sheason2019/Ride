@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ride::kernel::ride_network_host::{self, Context};
+use crate::ride::kernel::bus::{self, Context};
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use crate::ride::std_workspace::ext::{
     ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
@@ -229,7 +229,7 @@ async fn publish(arguments_json: &str) -> Result<String, String> {
     let frame = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
     let ctx = Context::new();
     ctx.set_value("request", frame.as_slice());
-    ride_network_host::emit(PUBLISH_CHANNEL.to_string(), &ctx)
+    bus::emit(PUBLISH_CHANNEL.to_string(), &ctx)
         .await
         .map_err(|err| format!("the kernel refused the publish: {err}"))?;
     let raw = ctx

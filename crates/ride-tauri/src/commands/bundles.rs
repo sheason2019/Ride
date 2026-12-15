@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use ride_client::{BundleSyncState, Client, SyncedUiModule};
+use ride_client::BundleSyncState;
 use ride_kernel::bundle::{
     BundleCatalogConfig, BundleReport, BundleView, GcReport, RemoteBundlePreview, load_catalog,
 };
@@ -9,6 +9,7 @@ use tauri::State;
 use tauri::ipc::Channel;
 
 use crate::error::Failure;
+use crate::ext_host::{TauriRouteRegistry, TauriUiModuleDto};
 
 use super::HostState;
 
@@ -202,16 +203,25 @@ pub async fn bundle_version(state: State<'_, HostState>) -> Result<Value, Failur
     }))
 }
 
-pub(crate) fn collect_ui_modules(client: &Client) -> Vec<SyncedUiModule> {
-    client.current_ui_modules()
+pub(crate) fn collect_ui_modules(
+    client: &ride_client::Client,
+    registry: Option<&TauriRouteRegistry>,
+) -> Vec<TauriUiModuleDto> {
+    let Some(reg) = registry else {
+        return Vec::new();
+    };
+    reg.collect_ui_modules(&client.current_modules())
 }
 
 #[tauri::command]
-pub async fn ui_modules_list(state: State<'_, HostState>) -> Result<Vec<SyncedUiModule>, Failure> {
+pub async fn ui_modules_list(
+    state: State<'_, HostState>,
+) -> Result<Vec<TauriUiModuleDto>, Failure> {
     let Some(client) = state.optional_client() else {
         return Ok(Vec::new());
     };
-    Ok(collect_ui_modules(&client))
+    let registry = state.tauri_registry();
+    Ok(collect_ui_modules(&client, registry.as_deref()))
 }
 
 #[cfg(test)]
@@ -242,8 +252,9 @@ mod tests {
         std::fs::create_dir_all(&disk_ui).unwrap();
         std::fs::write(disk_ui.join("entry.js"), "export function mount() {}").unwrap();
 
-        let client = Client::with_files(paths, "http://127.0.0.1:1".to_string());
-        assert!(collect_ui_modules(&client).is_empty());
+        let client = ride_client::Client::with_files(paths, "http://127.0.0.1:1".to_string());
+        let reg = TauriRouteRegistry::new();
+        assert!(collect_ui_modules(&client, Some(&reg)).is_empty());
         let _ = std::fs::remove_dir_all(&home);
     }
 }

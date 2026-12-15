@@ -26,13 +26,13 @@ async fn optional_server(request: &ServerRequest) -> Result<Option<ServerReply>,
 
 async fn call_server_with_ctx(
     request: &ServerRequest,
-    configure: impl FnOnce(&crate::ride::kernel::ride_network_host::Context),
-) -> Result<(ServerReply, crate::ride::kernel::ride_network_host::Context), RideError> {
+    configure: impl FnOnce(&crate::ride::kernel::bus::Context),
+) -> Result<(ServerReply, crate::ride::kernel::bus::Context), RideError> {
     let frame = serde_json::to_vec(request)?;
-    let ctx = crate::ride::kernel::ride_network_host::Context::new();
+    let ctx = crate::ride::kernel::bus::Context::new();
     ctx.set_value("request", &frame);
     configure(&ctx);
-    crate::ride::kernel::ride_network_host::emit(SERVER.to_string(), &ctx)
+    crate::ride::kernel::bus::emit(SERVER.to_string(), &ctx)
         .await
         .map_err(RideError::Bus)?;
     let answer = ctx

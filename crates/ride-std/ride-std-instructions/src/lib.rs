@@ -28,11 +28,13 @@ wit_bindgen::generate!({
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
 
-use crate::ride::kernel::ride_network_host::{self, Context};
+use crate::ride::kernel::bus::{self, Context, ModuleContext};
+use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_agent::agent::{MakeInstructionRequest, MakeInstructionResponse};
 use crate::ride::std_workspace::ext::{
     InstructionRequest, InstructionResponse, InstructionSection,
 };
+use wit_bindgen::rt::async_support::spawn_local;
 
 const MAKE_INSTRUCTION: &str = "ride-std::agent::make-instruction";
 const TOOL_CATALOG: &str = "ride-std::ext::tool-catalog";
@@ -40,23 +42,49 @@ const TOOL_EXECUTE: &str = "ride-std::ext::tool-execute";
 
 pub struct InstructionsComponent;
 
-impl exports::ride::kernel::ride_network_guest::Guest for InstructionsComponent {
-    async fn handle(channel: String, ctx: &Context) -> Result<(), String> {
-        match channel.as_str() {
-            MAKE_INSTRUCTION => make_instruction(ctx).await,
-            TOOL_CATALOG => tool::catalog(ctx).await,
-            TOOL_EXECUTE => tool::execute(ctx).await,
-            other => Err(format!("no instructions channel `{other}`")),
+impl exports::ride::kernel::module_guest::Guest for InstructionsComponent {
+    async fn start(ctx: ModuleContext) -> Result<(), String> {
+        if ctx.node_info().role != NodeRole::Center {
+            return Ok(());
         }
-    }
-}
-
-impl exports::ride::kernel::ride_module_guest::Guest for InstructionsComponent {
-    async fn init() -> Result<(), String> {
-        Ok(())
-    }
-
-    async fn teardown() -> Result<(), String> {
+        let mut sub_make = ctx.subscribe(MAKE_INSTRUCTION.to_string()).await?;
+        let mut sub_cat = ctx.subscribe(TOOL_CATALOG.to_string()).await?;
+        let mut sub_exec = ctx.subscribe(TOOL_EXECUTE.to_string()).await?;
+        spawn_local(async move {
+            while let Some(c) = sub_make.next().await {
+                spawn_local(async move {
+                    if let Err(err) = make_instruction(&c).await {
+                        c.fail(&err);
+                    } else {
+                        c.finish();
+                    }
+                });
+            }
+        });
+        spawn_local(async move {
+            while let Some(c) = sub_cat.next().await {
+                spawn_local(async move {
+                    if let Err(err) = tool::catalog(&c).await {
+                        c.fail(&err);
+                    } else {
+                        c.finish();
+                    }
+                });
+            }
+        });
+        spawn_local(async move {
+            while let Some(c) = sub_exec.next().await {
+                spawn_local(async move {
+                    if let Err(err) = tool::execute(&c).await {
+                        c.fail(&err);
+                    } else {
+                        c.finish();
+                    }
+                });
+            }
+        });
+        ctx.ready();
+        ctx.wait_teardown().await;
         Ok(())
     }
 }
@@ -105,7 +133,7 @@ async fn contributed(agent_id: &str, subagent: bool) -> Result<Vec<InstructionSe
             .as_slice(),
     );
     ctx.set_value("optional", b"1".as_slice());
-    ride_network_host::emit("ride-std::ext::instruction".to_string(), &ctx).await?;
+    bus::emit("ride-std::ext::instruction".to_string(), &ctx).await?;
     let Some(raw) = ctx.get_value("response") else {
         return Ok(Vec::new());
     };

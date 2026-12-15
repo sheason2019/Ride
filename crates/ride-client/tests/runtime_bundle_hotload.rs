@@ -12,6 +12,26 @@ use ride_kernel::DangerousPermission;
 use ride_kernel::RidePaths;
 use ride_kernel::bundle::pack_bundle_dir_to_oci_tar;
 
+fn listener_fixture_wasm() -> Vec<u8> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ride-kernel/tests/fixtures/network-listener");
+    let artifact = dir.join("target/wasm32-wasip2/release/network_listener.wasm");
+    if !artifact.is_file() {
+        let output = std::process::Command::new(env!("CARGO"))
+            .current_dir(&dir)
+            .env("CARGO_TARGET_DIR", dir.join("target"))
+            .args(["build", "--release", "--target", "wasm32-wasip2"])
+            .output()
+            .expect("cargo runs for network-listener");
+        assert!(
+            output.status.success(),
+            "network-listener failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    std::fs::read(&artifact).expect("read network_listener.wasm")
+}
+
 fn write_plain_bundle(
     dir: &Path,
     bundle: &str,
@@ -24,23 +44,19 @@ fn write_plain_bundle(
         dangerous.iter().map(|d| serde_json::json!(d)).collect();
     let manifest = serde_json::json!({
         "name": bundle,
-        "version": "0.1.0",
-        "protocol": "0.1.0",
+        "version": "0.2.0",
+        "protocol": "0.2.0",
         "modules": [{
             "name": module,
-            "version": "0.1.0",
-            "target": "kernel",
+            "version": "0.2.0",
             "phase": "extension",
+            "wasm": "mod.wasm",
+            "assets": "ui",
             "permissions": { "dangerous": dangerous },
-            "ui": {
-                "mode": "esm",
-                "entry": "ui/entry.js",
-                "assets": "ui",
-                "routes": [{ "path": "/hello", "title": "Hello", "placement": "sidebar" }],
-            },
         }],
     });
     std::fs::write(dir.join("bundle.json"), manifest.to_string()).unwrap();
+    std::fs::write(dir.join("mod.wasm"), listener_fixture_wasm()).unwrap();
     std::fs::write(dir.join("ui/entry.js"), entry_content).unwrap();
 }
 
@@ -95,14 +111,14 @@ async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_app
     assert!(report.pending.is_empty(), "{report:?}");
 
     client.sync_bundles().await.expect("sync after install");
-    let ui = client.current_ui_modules();
-    let hello = ui
+    let mods = client.current_modules();
+    let hello = mods
         .iter()
         .find(|m| m.bundle == "hello-bundle" && m.module == "hello")
-        .expect("hello UI module synced from runtime install");
-    let first_sha = hello.ui_sha256.clone().expect("hello has ui sha");
-    let cache_dir = hello.cache_dir.clone().expect("hello unpacked to cache");
-    assert!(cache_dir.join(".ui-ready").is_file());
+        .expect("hello module synced from runtime install");
+    let first_sha = hello.assets_sha256.clone().expect("hello has assets sha");
+    let cache_dir = hello.assets_dir.clone().expect("hello unpacked to cache");
+    assert!(cache_dir.join(".assets-ready").is_file());
     assert_eq!(
         std::fs::read(cache_dir.join("entry.js")).unwrap(),
         b"export function mount() { return 'v1'; }"
@@ -123,17 +139,17 @@ async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_app
         .expect("reinstall");
     assert!(report.enabled, "{report:?}");
     client.sync_bundles().await.expect("sync after reinstall");
-    let ui = client.current_ui_modules();
-    let hello = ui
+    let mods = client.current_modules();
+    let hello = mods
         .iter()
         .find(|m| m.bundle == "hello-bundle" && m.module == "hello")
         .expect("hello still synced");
     assert_ne!(
-        hello.ui_sha256.as_deref(),
+        hello.assets_sha256.as_deref(),
         Some(first_sha.as_str()),
-        "ui content change must move the cache key"
+        "assets content change must move the cache key"
     );
-    let cache_dir = hello.cache_dir.clone().expect("hello cache dir");
+    let cache_dir = hello.assets_dir.clone().expect("hello cache dir");
     assert_eq!(
         std::fs::read(cache_dir.join("entry.js")).unwrap(),
         b"export function mount() { return 'v2'; }"
@@ -170,10 +186,10 @@ async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_app
         .expect("sync after risky install");
     assert!(
         !client
-            .current_ui_modules()
+            .current_modules()
             .iter()
             .any(|m| m.bundle == "risky-bundle"),
-        "pending bundle must not sync to the client"
+        "pending bundle must not sync to the peer"
     );
 
     drop(client);
@@ -241,10 +257,7 @@ async fn external_install_reaches_online_client_via_hot_reload_event() {
         loop {
             let notice = updates.recv().await.expect("modules_updated stays open");
             if notice.reason == SyncReason::HotReload
-                && notice
-                    .ui_modules
-                    .iter()
-                    .any(|m| m.bundle == "pushed-bundle")
+                && notice.modules.iter().any(|m| m.bundle == "pushed-bundle")
             {
                 return notice;
             }
@@ -253,18 +266,18 @@ async fn external_install_reaches_online_client_via_hot_reload_event() {
     .await
     .expect("online client receives passive HotReload without manual sync");
     let pushed = event
-        .ui_modules
+        .modules
         .iter()
         .find(|m| m.bundle == "pushed-bundle")
         .expect("event carries pushed bundle");
-    let cache_dir = pushed.cache_dir.clone().expect("pushed ui unpacked");
-    assert!(cache_dir.join(".ui-ready").is_file());
+    let cache_dir = pushed.assets_dir.clone().expect("pushed assets unpacked");
+    assert!(cache_dir.join(".assets-ready").is_file());
     assert!(
         client
-            .current_ui_modules()
+            .current_modules()
             .iter()
             .any(|m| m.bundle == "pushed-bundle"),
-        "client inventory updated passively"
+        "peer inventory updated passively"
     );
 
     drop(client);
@@ -280,35 +293,42 @@ fn publish_files_request(
     entry: &str,
     dangerous: &[&str],
 ) -> ride_kernel::bundle::BundlePublishRequest {
+    use base64::Engine as _;
     let dangerous: Vec<serde_json::Value> =
         dangerous.iter().map(|d| serde_json::json!(d)).collect();
     let manifest = serde_json::json!({
         "name": name,
-        "version": "0.1.0",
-        "protocol": "0.1.0",
+        "version": "0.2.0",
+        "protocol": "0.2.0",
         "modules": [{
             "name": module,
-            "version": "0.1.0",
-            "target": "kernel",
+            "version": "0.2.0",
             "phase": "extension",
+            "wasm": "mod.wasm",
+            "assets": "ui",
             "permissions": { "dangerous": dangerous },
-            "ui": {
-                "mode": "esm",
-                "entry": "ui/entry.js",
-                "assets": "ui",
-                "routes": [{ "path": "/hello", "title": "Hello", "placement": "sidebar" }],
-            },
         }],
     });
     ride_kernel::bundle::BundlePublishRequest::files(
         manifest.to_string(),
-        BTreeMap::from([(
-            "ui/entry.js".to_string(),
-            ride_kernel::bundle::BundlePublishFile {
-                text: Some(entry.to_string()),
-                base64: None,
-            },
-        )]),
+        BTreeMap::from([
+            (
+                "ui/entry.js".to_string(),
+                ride_kernel::bundle::BundlePublishFile {
+                    text: Some(entry.to_string()),
+                    base64: None,
+                },
+            ),
+            (
+                "mod.wasm".to_string(),
+                ride_kernel::bundle::BundlePublishFile {
+                    text: None,
+                    base64: Some(
+                        base64::engine::general_purpose::STANDARD.encode(listener_fixture_wasm()),
+                    ),
+                },
+            ),
+        ]),
     )
 }
 
@@ -320,20 +340,21 @@ fn seed_essential_ride_std(daemon_home: &Path) {
     std::fs::create_dir_all(dirs.code()).expect("essential code dir");
     let manifest = serde_json::json!({
         "name": "ride-std",
-        "version": "0.1.0",
-        "protocol": "0.1.0",
+        "version": "0.2.0",
+        "protocol": "0.2.0",
         "essential": true,
         "modules": [{
             "name": "ride-std-workspace",
-            "version": "0.1.0",
-            "target": "kernel",
+            "version": "0.2.0",
             "phase": "core",
+            "wasm": "ws.wasm",
             "permissions": { "dangerous": ["host_fs", "host_exec", "host_env", "host_net"] },
         }],
     });
     std::fs::write(dirs.code().join("bundle.json"), manifest.to_string())
         .expect("essential manifest");
-    let mut state = ride_kernel::bundle::BundleState::new("ride-std", "0.1.0");
+    std::fs::write(dirs.code().join("ws.wasm"), listener_fixture_wasm()).expect("essential wasm");
+    let mut state = ride_kernel::bundle::BundleState::new("ride-std", "0.2.0");
     state.module_approvals.insert(
         "ride-std-workspace".to_string(),
         vec![
@@ -354,7 +375,7 @@ async fn wait_for_hot_reload(
         loop {
             let notice = updates.recv().await.expect("modules_updated stays open");
             if notice.reason == SyncReason::HotReload
-                && notice.ui_modules.iter().any(|m| m.bundle == bundle)
+                && notice.modules.iter().any(|m| m.bundle == bundle)
             {
                 return notice;
             }
@@ -421,12 +442,12 @@ async fn agent_publish_reaches_online_client_and_waits_for_user_approval() {
     assert!(report.pending.is_empty(), "{report:?}");
     let notice = wait_for_hot_reload(&mut updates, "agent-ui").await;
     let pushed = notice
-        .ui_modules
+        .modules
         .iter()
         .find(|m| m.bundle == "agent-ui")
         .expect("hot reload carries the published bundle");
-    let cache_dir = pushed.cache_dir.clone().expect("ui unpacked to cache");
-    assert!(cache_dir.join(".ui-ready").is_file());
+    let cache_dir = pushed.assets_dir.clone().expect("assets unpacked to cache");
+    assert!(cache_dir.join(".assets-ready").is_file());
     assert_eq!(
         std::fs::read(cache_dir.join("entry.js")).unwrap(),
         b"export function mount() { return 'agent'; }"
@@ -482,10 +503,10 @@ async fn agent_publish_reaches_online_client_and_waits_for_user_approval() {
     .expect("bundles stream announces the pending bundle");
     assert!(
         !client
-            .current_ui_modules()
+            .current_modules()
             .iter()
             .any(|m| m.bundle == "agent-risky"),
-        "a pending bundle never reaches the client UI inventory"
+        "a pending bundle never reaches the peer inventory"
     );
 
     // The user approves through the ordinary shell door; the online client
@@ -504,10 +525,10 @@ async fn agent_publish_reaches_online_client_and_waits_for_user_approval() {
     let notice = wait_for_hot_reload(&mut updates, "agent-risky").await;
     assert!(
         notice
-            .ui_modules
+            .modules
             .iter()
-            .any(|m| m.bundle == "agent-risky" && m.cache_dir.is_some()),
-        "approved bundle syncs to the online client"
+            .any(|m| m.bundle == "agent-risky" && m.assets_dir.is_some()),
+        "approved bundle syncs to the online peer"
     );
 
     drop(client);
@@ -517,25 +538,23 @@ async fn agent_publish_reaches_online_client_and_waits_for_user_approval() {
 }
 
 fn write_two_module_bundle(dir: &Path, bundle: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("mod.wasm"), listener_fixture_wasm()).unwrap();
     let module = |name: &str, part: &str, body: &str| {
         std::fs::create_dir_all(dir.join(format!("ui/{part}"))).unwrap();
         std::fs::write(dir.join(format!("ui/{part}/entry.js")), body).unwrap();
         serde_json::json!({
             "name": name,
-            "version": "0.1.0",
-            "target": "kernel",
+            "version": "0.2.0",
             "phase": "extension",
-            "ui": {
-                "mode": "esm",
-                "entry": format!("ui/{part}/entry.js"),
-                "assets": format!("ui/{part}"),
-                "routes": [{ "path": "/hello", "title": "Hello", "placement": "sidebar" }],
-            },
+            "wasm": "mod.wasm",
+            "assets": format!("ui/{part}"),
         })
     };
     let manifest = serde_json::json!({
         "name": bundle,
-        "version": "0.1.0",
+        "version": "0.2.0",
+        "protocol": "0.2.0",
         "modules": [
             module("mod-a", "a", "export function mount() { return 'a'; }"),
             module("mod-b", "b", "export function mount() { return 'b'; }"),
@@ -584,10 +603,10 @@ async fn wait_for_module_presence(
         loop {
             let notice = updates.recv().await.expect("modules_updated stays open");
             let has_module = notice
-                .ui_modules
+                .modules
                 .iter()
                 .any(|m| m.bundle == bundle && m.module == module);
-            let bundle_present = notice.ui_modules.iter().any(|m| m.bundle == bundle);
+            let bundle_present = notice.modules.iter().any(|m| m.bundle == bundle);
             if notice.reason == SyncReason::HotReload && bundle_present && has_module == present {
                 return notice;
             }
@@ -629,15 +648,18 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
 
     let notice = wait_for_module_presence(&mut updates, "toggle-bundle", "mod-a", true).await;
     let mod_a = notice
-        .ui_modules
+        .modules
         .iter()
         .find(|m| m.bundle == "toggle-bundle" && m.module == "mod-a")
         .expect("mod-a synced");
-    let sha_before = mod_a.ui_sha256.clone().expect("mod-a has a ui sha");
-    let cache_before = mod_a.cache_dir.clone().expect("mod-a unpacked");
+    let sha_before = mod_a
+        .assets_sha256
+        .clone()
+        .expect("mod-a has an assets sha");
+    let cache_before = mod_a.assets_dir.clone().expect("mod-a unpacked");
     assert!(
         notice
-            .ui_modules
+            .modules
             .iter()
             .any(|m| m.bundle == "toggle-bundle" && m.module == "mod-b"),
         "both modules arrive in the same sync"
@@ -652,17 +674,17 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
     let notice = wait_for_module_presence(&mut updates, "toggle-bundle", "mod-a", false).await;
     assert!(
         notice
-            .ui_modules
+            .modules
             .iter()
             .any(|m| m.bundle == "toggle-bundle" && m.module == "mod-b"),
         "the sibling module survives the hot sync"
     );
     assert!(
         client
-            .current_ui_modules()
+            .current_modules()
             .iter()
             .all(|m| !(m.bundle == "toggle-bundle" && m.module == "mod-a")),
-        "mod-a is gone from the client inventory"
+        "mod-a is gone from the peer inventory"
     );
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
@@ -705,23 +727,23 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
         wait_for_module_presence(&mut updates, "toggle-bundle", "mod-a", true).await;
     assert!(
         restored_notice
-            .ui_modules
+            .modules
             .iter()
             .all(|m| !(m.bundle == "toggle-bundle" && m.module == "mod-b")),
         "mod-b remains off until re-enabled"
     );
     let restored = restored_notice
-        .ui_modules
+        .modules
         .iter()
         .find(|m| m.bundle == "toggle-bundle" && m.module == "mod-a")
         .expect("mod-a is back");
     assert_eq!(
-        restored.ui_sha256.as_deref(),
+        restored.assets_sha256.as_deref(),
         Some(sha_before.as_str()),
         "the restored module is the same CAS entry"
     );
     assert_eq!(
-        restored.cache_dir.as_deref(),
+        restored.assets_dir.as_deref(),
         Some(cache_before.as_path()),
         "and therefore the same unpacked cache"
     );
@@ -766,35 +788,26 @@ async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() 
         "export function mount() { return 'risky'; }",
     )
     .unwrap();
+    std::fs::write(split_dir.join("mod.wasm"), listener_fixture_wasm()).unwrap();
     let split_manifest = serde_json::json!({
         "name": "split-bundle",
-        "version": "0.1.0",
-        "protocol": "0.1.0",
+        "version": "0.2.0",
+        "protocol": "0.2.0",
         "modules": [
             {
                 "name": "safe-mod",
-                "version": "0.1.0",
-                "target": "kernel",
+                "version": "0.2.0",
                 "phase": "extension",
-                "ui": {
-                    "mode": "esm",
-                    "entry": "ui/safe/entry.js",
-                    "assets": "ui/safe",
-                    "routes": [{ "path": "/safe", "title": "Safe", "placement": "sidebar" }],
-                },
+                "wasm": "mod.wasm",
+                "assets": "ui/safe",
             },
             {
                 "name": "risky-mod",
-                "version": "0.1.0",
-                "target": "kernel",
+                "version": "0.2.0",
                 "phase": "extension",
                 "permissions": { "dangerous": ["host_fs"] },
-                "ui": {
-                    "mode": "esm",
-                    "entry": "ui/risky/entry.js",
-                    "assets": "ui/risky",
-                    "routes": [{ "path": "/risky", "title": "Risky", "placement": "sidebar" }],
-                },
+                "wasm": "mod.wasm",
+                "assets": "ui/risky",
             },
         ],
     });
@@ -814,7 +827,7 @@ async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() 
     wait_for_module_presence(&mut updates, "split-bundle", "safe-mod", true).await;
     assert!(
         client
-            .current_ui_modules()
+            .current_modules()
             .iter()
             .all(|m| !(m.bundle == "split-bundle" && m.module == "risky-mod")),
         "risky-mod stays pending and unsynced"

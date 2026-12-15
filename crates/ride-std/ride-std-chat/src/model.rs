@@ -1,0 +1,311 @@
+//! Serde DTOs for `ride-std-client` / `ride-std-workspace` RPC & stream payloads consumed by `/chat`.
+
+use serde::Deserialize;
+
+pub const CLIENT_BUNDLE: &str = "ride-std";
+pub const CLIENT_MODULE: &str = "ride-std-client";
+pub const CLIENT_STREAM: &str = "ride-std::client::stream";
+pub const WORKSPACE_BUNDLE: &str = "ride-std";
+pub const WORKSPACE_MODULE: &str = "ride-std-workspace";
+
+pub const TOPIC_ACTIVE_AGENT: &str = "ride-std.active-agent";
+pub const TOPIC_PENDING_MODEL: &str = "ride-std.pending-model";
+
+pub const ROUTE_WORKSPACE: &str = "/m/ride-std/ride-std-workspace/workspace";
+pub const ROUTE_MODELS: &str = "/m/ride-std/ride-std-workspace/models";
+pub const ROUTE_PERSONA: &str = "/m/ride-std/ride-std-persona/persona";
+
+const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+pub fn spinner_frame(tick_ms: u64) -> &'static str {
+    let idx = ((tick_ms / 100) as usize) % SPINNER_FRAMES.len();
+    SPINNER_FRAMES[idx]
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct AgentInfo {
+    pub id: String,
+    pub name: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub description: Option<String>,
+    pub parent_id: Option<String>,
+    pub seen_at: Option<String>,
+    pub busy: bool,
+    pub interrupted: bool,
+    pub failed: Option<String>,
+    pub state_label: String,
+    pub time_label: Option<String>,
+    pub status_label: Option<String>,
+    pub context_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum CommandScope {
+    #[default]
+    Local,
+    Agent,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum CommandAction {
+    Help,
+    Reload,
+    Exit,
+    Bundles,
+    NewAgent,
+    Models,
+    #[default]
+    Agent,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SlashCommandItem {
+    pub name: String,
+    pub usage: String,
+    pub description: String,
+    pub scope: CommandScope,
+    pub action: CommandAction,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SlashAnswer {
+    pub name: String,
+    pub args: String,
+    pub line: String,
+    pub scope: Option<CommandScope>,
+    pub action: CommandAction,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceMeta {
+    pub workspace_dir: Option<String>,
+    pub git_branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct InboxItem {
+    pub text: String,
+    pub media: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct LiveState {
+    pub inbox: Vec<InboxItem>,
+    pub busy: bool,
+    pub state_label: Option<String>,
+    pub started: bool,
+    pub row_count: usize,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ClientSnapshot {
+    pub agents: Vec<AgentInfo>,
+    pub commands: Vec<SlashCommandItem>,
+    pub selected: Option<String>,
+    pub live_state: LiveState,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StepMove {
+    Whole,
+    Moved { data: MovedData },
+    Live,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct MovedData {
+    pub listing: Option<usize>,
+    pub changed: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientStreamEvent {
+    Agents {
+        data: Vec<AgentInfo>,
+    },
+    Models,
+    Commands {
+        data: Vec<SlashCommandItem>,
+    },
+    ConversationStep {
+        selected: Option<String>,
+        step: StepMove,
+        live: LiveState,
+    },
+    Error {
+        error: StreamErrorDetail,
+    },
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct StreamErrorDetail {
+    pub code: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum PromptRole {
+    User,
+    Assistant,
+    Report,
+    Compaction,
+    Notice,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum PromptStatus {
+    Streaming,
+    Complete,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SenderView {
+    pub label: String,
+    pub sent_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ContentPart {
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ThinkingPart {
+    pub text: String,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub ended_at: Option<String>,
+    pub ended: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum ToolStatus {
+    Running,
+    Succeeded,
+    Failed,
+    TimedOut,
+    Unfinished,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum ToolDisplayStyle {
+    #[default]
+    Code,
+    Path,
+    Prose,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ToolPart {
+    #[serde(default)]
+    pub call_id: String,
+    pub name: String,
+    pub verb: Option<String>,
+    pub summary: Option<String>,
+    pub location: Option<String>,
+    #[serde(default)]
+    pub display_style: ToolDisplayStyle,
+    #[serde(default)]
+    pub tail_preview: bool,
+    pub arguments: Option<String>,
+    #[serde(default)]
+    pub media: Vec<String>,
+    pub output: Option<String>,
+    pub stderr: Option<String>,
+    pub exit_code: Option<i32>,
+    pub status: ToolStatus,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    pub elapsed_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct VideoPart {
+    pub url: String,
+    pub alt: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct FilePart {
+    pub url: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub enum NoticePart {
+    Interrupted,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub enum ChatPart {
+    Content(ContentPart),
+    Thinking(ThinkingPart),
+    Tool(ToolPart),
+    Video(VideoPart),
+    File(FilePart),
+    Notice(NoticePart),
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PromptView {
+    pub id: String,
+    pub role: PromptRole,
+    pub status: PromptStatus,
+    pub sender: Option<SenderView>,
+    #[serde(default)]
+    pub images: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub parts: Vec<ChatPart>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct WithdrawReply {
+    pub text: String,
+    pub media: Vec<String>,
+}
+
+pub fn translate_agent_status(raw: &str) -> &str {
+    match raw {
+        "idle" => "空闲",
+        "answering" => "回复中",
+        "compacting" => "压缩中",
+        "interrupted" => "已中断",
+        "failed" => "失败",
+        other => other,
+    }
+}
+
+pub fn now_utc_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+pub fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|dt| dt.timestamp_millis())
+}
+
+pub fn format_local_time(raw: &str) -> Option<String> {
+    chrono::DateTime::parse_from_rfc3339(raw).ok().map(|dt| {
+        dt.with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string()
+    })
+}

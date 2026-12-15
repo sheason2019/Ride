@@ -50,6 +50,8 @@ pub(super) fn host_fs_path_of(path: &str) -> String {
         || path.starts_with("/host/")
         || path == "/bundle"
         || path.starts_with("/bundle/")
+        || path == "/assets"
+        || path.starts_with("/assets/")
     {
         return path.to_string();
     }

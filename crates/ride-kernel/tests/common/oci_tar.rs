@@ -1,6 +1,4 @@
-//! Minimal OCI Image Layout packaging for installation tests: a `bundle.json`
-//! config, one layer per file the manifest names, and the layout index,
-//! packed as a plain `.oci.tar` or gzipped `.oci.tar.gz`.
+//! Minimal OCI Image Layout packaging for installation tests.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -18,42 +16,33 @@ pub struct OciLayerSpec {
     pub bytes: Vec<u8>,
     pub media_type: String,
     pub role: String,
-    pub targets: String,
     pub modules: String,
-    pub ui_prefix: Option<String>,
+    pub assets_prefix: Option<String>,
 }
 
-pub fn wasm_layer(title: &str, bytes: &[u8], target: &str, module: &str) -> OciLayerSpec {
+pub fn wasm_layer(title: &str, bytes: &[u8], module: &str) -> OciLayerSpec {
     OciLayerSpec {
         title: title.to_string(),
         bytes: bytes.to_vec(),
         media_type: "application/wasm".to_string(),
         role: "module-wasm".to_string(),
-        targets: target.to_string(),
         modules: module.to_string(),
-        ui_prefix: None,
+        assets_prefix: None,
     }
 }
 
-pub fn tui_layer(title: &str, bytes: &[u8], target: &str, module: &str) -> OciLayerSpec {
-    let mut layer = wasm_layer(title, bytes, target, module);
-    layer.role = "tui-wasm".to_string();
-    layer
-}
-
-pub fn ui_layer(prefix: &str, files: &[(&str, &[u8])], module: &str) -> OciLayerSpec {
+pub fn assets_layer(prefix: &str, files: &[(&str, &[u8])], module: &str) -> OciLayerSpec {
     OciLayerSpec {
         title: format!("{}.tar.gz", prefix.trim_end_matches('/')),
-        bytes: ui_tar_gz(files),
-        media_type: "application/vnd.ride.ui.v1.tar+gzip".to_string(),
-        role: "module-ui".to_string(),
-        targets: "ui".to_string(),
+        bytes: assets_tar_gz(files),
+        media_type: "application/vnd.ride.assets.v1.tar+gzip".to_string(),
+        role: "module-assets".to_string(),
         modules: module.to_string(),
-        ui_prefix: Some(prefix.to_string()),
+        assets_prefix: Some(prefix.to_string()),
     }
 }
 
-pub fn ui_tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
+pub fn assets_tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut sorted: Vec<(&str, &[u8])> = files.to_vec();
     sorted.sort_by_key(|(name, _)| *name);
     let mut gz = Vec::new();
@@ -126,11 +115,10 @@ fn layout_entries(config: &str, layers: &[OciLayerSpec]) -> BTreeMap<String, Vec
         let mut annotations = serde_json::json!({
             "org.opencontainers.image.title": layer.title,
             "dev.ride.role": layer.role,
-            "dev.ride.targets": layer.targets,
             "dev.ride.modules": layer.modules,
         });
-        if let Some(prefix) = &layer.ui_prefix {
-            annotations["dev.ride.ui.prefix"] = json!(prefix);
+        if let Some(prefix) = &layer.assets_prefix {
+            annotations["dev.ride.assets.prefix"] = json!(prefix);
         }
         layer_json.push(json!({
             "mediaType": layer.media_type,
@@ -202,9 +190,6 @@ pub fn oci_tar_gz_bytes(config: &str, layers: &[OciLayerSpec]) -> Vec<u8> {
     gzip(&oci_tar_bytes(config, layers))
 }
 
-/// Pack a plain bundle directory (`bundle.json` plus the files its manifest
-/// names) as an OCI tar via the kernel's production packer — fixtures and
-/// the CLI share one implementation, so tests pack exactly what installs.
 pub fn bundle_dir_oci_tar(dir: &Path) -> Vec<u8> {
     ride_kernel::bundle::pack_bundle_dir_to_oci_tar(dir)
         .unwrap_or_else(|err| panic!("pack bundle dir {}: {err}", dir.display()))

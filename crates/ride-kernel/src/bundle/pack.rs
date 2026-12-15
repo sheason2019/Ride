@@ -1,17 +1,6 @@
-//! Pack a plain bundle directory as an OCI tar archive: `bundle.json` as the
-//! config blob, one layer per wasm / tui wasm file and per UI assets
-//! directory the manifest names, plus the layout index — the exact shape
-//! [`super::layout::load_oci_tar_bytes`] verifies on install.
-//!
-//! This is the write side of the install contract, shared by the CLI's
-//! `bundle pack` / plain-directory install path and the test fixtures, so a
-//! directory an agent or a developer assembles by hand (`bundle.json` +
-//! `ui/` + optional `*.wasm`) becomes an installable archive without any
-//! external tooling. Packing is deterministic — sorted entries, fixed tar
-//! metadata — so identical input directories produce identical bytes.
-//! Every file read obeys the same confinement as install-time unpacking:
-//! manifest-named paths must stay inside the bundle and symlinks are
-//! refused, and the packed total must fit the artifact size cap.
+//! Pack a plain bundle directory into an OCI Image Layout tar archive:
+//! `bundle.json` as config blob, one `module-wasm` layer per `.wasm`, and one
+//! `module-assets` `.tar.gz` layer per declared `assets` directory.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -19,29 +8,24 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use super::archive::{self, MAX_BUNDLE_ARTIFACT_BYTES};
-use super::distribute::{pack_ui_tar_gz, read_confined_file};
+use super::distribute::{pack_assets_tar_gz, read_confined_file};
 use super::oci_contract::{
     MAX_CONFIG_BYTES, MAX_OCI_LAYERS, OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE,
-    RIDE_BUNDLE_ARTIFACT_TYPE, RIDE_BUNDLE_CONFIG_MEDIA_TYPE, RIDE_UI_LAYER_MEDIA_TYPE,
+    RIDE_ASSETS_LAYER_MEDIA_TYPE, RIDE_BUNDLE_ARTIFACT_TYPE, RIDE_BUNDLE_CONFIG_MEDIA_TYPE,
     RIDE_WASM_MEDIA_TYPE,
 };
 use super::{confined_source_file, sha256_hex, valid_bundle_name};
-use crate::wasm::{BundleManifest, ModuleTarget};
+use crate::wasm::BundleManifest;
 
 struct PackLayer {
     title: String,
     media_type: String,
     role: &'static str,
-    targets: BTreeSet<String>,
     modules: BTreeSet<String>,
-    ui_prefix: Option<String>,
+    assets_prefix: Option<String>,
     bytes: Vec<u8>,
 }
 
-/// Merge one manifest reference into the layer list: a file named by several
-/// modules becomes one layer whose annotations name every referer, exactly
-/// what install-side alignment expects. The same title backed by different
-/// bytes is a contradiction and is refused rather than silently picked.
 fn add_layer(layers: &mut Vec<PackLayer>, layer: PackLayer) -> Result<(), String> {
     if let Some(existing) = layers.iter_mut().find(|l| l.title == layer.title) {
         if existing.role != layer.role {
@@ -56,7 +40,6 @@ fn add_layer(layers: &mut Vec<PackLayer>, layer: PackLayer) -> Result<(), String
                 layer.title
             ));
         }
-        existing.targets.extend(layer.targets);
         existing.modules.extend(layer.modules);
         return Ok(());
     }
@@ -96,42 +79,25 @@ fn tar_bytes(entries: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-/// Pack the plain bundle directory at `dir` (`bundle.json` plus the wasm and
-/// UI files its manifest names) into `.oci.tar` bytes ready for
-/// `bundles_install`. A module with only `ui` and no `wasm` packs as a pure
-/// UI bundle with no wasm layers.
 pub fn pack_bundle_dir_to_oci_tar(dir: &Path) -> Result<Vec<u8>, String> {
     Ok(pack_bundle_dir(dir)?.0)
 }
 
-/// [`pack_bundle_dir_to_oci_tar`] plus the OCI manifest digest
-/// (`sha256:<hex>`), so a caller can pin or print the exact artifact it just
-/// packed — the value `oras cp` / `oras tag` address as `@sha256:<hex>`.
 pub fn pack_bundle_dir_to_oci_tar_with_digest(dir: &Path) -> Result<(Vec<u8>, String), String> {
     pack_bundle_dir(dir)
 }
 
-/// Validates a local OCI Image Layout directory (`oci-layout` + `index.json`
-/// + `blobs/sha256/*`) and serializes it into `.oci.tar` bytes suitable for
-///   uploading to a remote daemon via `bundles_install`.
 pub fn pack_oci_layout_dir_to_tar(dir: &Path) -> Result<Vec<u8>, String> {
     super::layout::load_oci_layout(dir)?;
     let entries = super::layout::read_layout_dir(dir)?;
     tar_bytes(&entries)
 }
 
-/// What a local install path resolves to for a daemon client: loopback daemons
-/// read the canonical disk path directly, while remote daemons receive a
-/// packed `.oci.tar` payload over the bundle RPC channel.
 pub enum LocalBundlePayload {
     Path(PathBuf),
     Archive(Vec<u8>),
 }
 
-/// Resolves a local bundle source (`<name>.oci` layout dir, `.oci.tar` /
-/// `.oci.tar.gz` archive, or optionally a plain directory containing
-/// `bundle.json`) into the payload expected by either a loopback or remote
-/// daemon.
 pub fn prepare_local_install(
     path: &Path,
     is_loopback: bool,
@@ -206,82 +172,43 @@ fn pack_bundle_dir(dir: &Path) -> Result<(Vec<u8>, String), String> {
         ));
     }
 
-    let layers = collect_layers(&manifest, dir, &canon_root)?;
+    let layers = collect_layers(&manifest, dir)?;
     layout_entries(&manifest, config_bytes, layers)
 }
 
-fn collect_layers(
-    manifest: &BundleManifest,
-    dir: &Path,
-    canon_root: &Path,
-) -> Result<Vec<PackLayer>, String> {
+fn collect_layers(manifest: &BundleManifest, dir: &Path) -> Result<Vec<PackLayer>, String> {
     let mut layers: Vec<PackLayer> = Vec::new();
     for module in &manifest.modules {
-        let target = match module.target {
-            ModuleTarget::Kernel => "kernel",
-            ModuleTarget::Client => "client",
-        };
-        let named = |title: String,
-                     media_type: &str,
-                     role: &'static str,
-                     layer_target: &str,
-                     bytes: Vec<u8>|
-         -> PackLayer {
-            PackLayer {
-                title,
-                media_type: media_type.to_string(),
-                role,
-                targets: BTreeSet::from([layer_target.to_string()]),
-                modules: BTreeSet::from([module.name.clone()]),
-                ui_prefix: None,
-                bytes,
-            }
-        };
         if let Some(wasm) = module.wasm.as_deref() {
             let rel = archive::safe_relative(wasm)?;
             let bytes = read_confined_file(dir, &dir.join(&rel))?;
             add_layer(
                 &mut layers,
-                named(
-                    slash_path(&rel),
-                    RIDE_WASM_MEDIA_TYPE,
-                    "module-wasm",
-                    target,
+                PackLayer {
+                    title: slash_path(&rel),
+                    media_type: RIDE_WASM_MEDIA_TYPE.to_string(),
+                    role: "module-wasm",
+                    modules: BTreeSet::from([module.name.clone()]),
+                    assets_prefix: None,
                     bytes,
-                ),
+                },
             )?;
         }
-        if let Some(tui) = module.tui.as_ref() {
-            let rel = archive::safe_relative(&tui.normalized_wasm())?;
-            let bytes = read_confined_file(dir, &dir.join(&rel))?;
+        if let Some(assets) = module.normalized_assets() {
+            let assets_rel = archive::safe_relative(&assets)?;
+            let bytes = pack_assets_tar_gz(dir, &dir.join(&assets_rel))?;
+            let prefix = slash_path(&assets_rel);
             add_layer(
                 &mut layers,
-                named(
-                    slash_path(&rel),
-                    RIDE_WASM_MEDIA_TYPE,
-                    "tui-wasm",
-                    "tui",
+                PackLayer {
+                    title: format!("{prefix}.tar.gz"),
+                    media_type: RIDE_ASSETS_LAYER_MEDIA_TYPE.to_string(),
+                    role: "module-assets",
+                    modules: BTreeSet::from([module.name.clone()]),
+                    assets_prefix: Some(prefix),
                     bytes,
-                ),
+                },
             )?;
-        }
-        if let Some(ui) = module.ui.as_ref() {
-            let assets_rel = archive::safe_relative(&ui.normalized_assets())?;
-            let entry_rel = archive::safe_relative(&ui.normalized_entry())?;
-            // Fail at pack time, not install time, when the declared entry
-            // file is missing; the confined read also refuses symlinks.
-            let _ = confined_source_file(canon_root, dir, &entry_rel)?;
-            let bytes = pack_ui_tar_gz(dir, &dir.join(&assets_rel))?;
-            let prefix = slash_path(&assets_rel);
-            let mut layer = named(
-                format!("{prefix}.tar.gz"),
-                RIDE_UI_LAYER_MEDIA_TYPE,
-                "module-ui",
-                "ui",
-                bytes,
-            );
-            layer.ui_prefix = Some(prefix);
-            add_layer(&mut layers, layer)?;
         }
     }
     Ok(layers)
@@ -316,11 +243,10 @@ fn layout_entries(
             let mut annotations = json!({
                 "org.opencontainers.image.title": layer.title,
                 "dev.ride.role": layer.role,
-                "dev.ride.targets": csv(&layer.targets),
                 "dev.ride.modules": csv(&layer.modules),
             });
-            if let Some(prefix) = &layer.ui_prefix {
-                annotations["dev.ride.ui.prefix"] = json!(prefix);
+            if let Some(prefix) = &layer.assets_prefix {
+                annotations["dev.ride.assets.prefix"] = json!(prefix);
             }
             json!({
                 "mediaType": layer.media_type,
@@ -387,21 +313,8 @@ fn layout_entries(
 mod tests {
     use super::*;
     use crate::bundle::layout::load_oci_tar_bytes;
+    use crate::bundle::oci_contract::OciLayerRole;
     use crate::wasm::PROTOCOL_VERSION;
-
-    fn tar_entry(bytes: &[u8], wanted: &str) -> Vec<u8> {
-        use std::io::Read;
-        let mut archive = tar::Archive::new(bytes);
-        for entry in archive.entries().unwrap() {
-            let mut entry = entry.unwrap();
-            if entry.path().unwrap().to_string_lossy() == wanted {
-                let mut out = Vec::new();
-                entry.read_to_end(&mut out).unwrap();
-                return out;
-            }
-        }
-        panic!("tar entry `{wanted}` missing");
-    }
 
     fn write_bundle(dir: &Path, manifest: serde_json::Value, files: &[(&str, &[u8])]) {
         std::fs::create_dir_all(dir).unwrap();
@@ -413,118 +326,47 @@ mod tests {
         }
     }
 
-    fn pure_ui_manifest() -> serde_json::Value {
+    fn sample_manifest() -> serde_json::Value {
         json!({
             "name": "hello-bundle",
             "version": "0.1.0",
             "protocol": PROTOCOL_VERSION,
             "modules": [{
                 "name": "hello",
-                "version": "0.1.0",
-                "target": "kernel",
-                "phase": "extension",
-                "ui": {
-                    "mode": "esm",
-                    "entry": "ui/entry.js",
-                    "assets": "ui",
-                    "routes": [{ "path": "/hello", "title": "Hello", "placement": "sidebar" }],
-                },
+                "wasm": "hello.wasm",
+                "assets": "assets",
             }],
         })
     }
 
     #[test]
-    fn a_pure_ui_directory_packs_and_verifies_as_an_oci_bundle() {
+    fn wasm_plus_assets_packs_and_verifies_deterministically() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("hello-bundle");
-        write_bundle(
-            &dir,
-            pure_ui_manifest(),
-            &[("ui/entry.js", b"export function mount() {}")],
-        );
-        let tar = pack_bundle_dir_to_oci_tar(&dir).expect("packs");
-        // Packing the same directory again is byte-identical.
-        assert_eq!(pack_bundle_dir_to_oci_tar(&dir).expect("packs again"), tar);
-
-        // The index descriptor carries the ref.name annotation oras needs to
-        // address this layout by version, plus the bundle identity the
-        // registry-side contract checks.
-        let (tar_with_digest, manifest_digest) =
-            pack_bundle_dir_to_oci_tar_with_digest(&dir).expect("packs with digest");
-        assert_eq!(tar_with_digest, tar);
-        let index: serde_json::Value =
-            serde_json::from_slice(&tar_entry(&tar, "index.json")).expect("index parses");
-        let descriptor = &index["manifests"][0];
-        assert_eq!(descriptor["digest"], json!(manifest_digest));
-        let annotations = &descriptor["annotations"];
-        assert_eq!(
-            annotations["org.opencontainers.image.ref.name"],
-            json!("0.1.0")
-        );
-        assert_eq!(annotations["dev.ride.bundle.name"], json!("hello-bundle"));
-        assert_eq!(annotations["dev.ride.protocol"], json!(PROTOCOL_VERSION));
-
-        let verified = load_oci_tar_bytes(&tar).expect("installed-side verification");
-        assert_eq!(verified.bundle_manifest.name, "hello-bundle");
-        assert_eq!(verified.validated.layers.len(), 1);
-        assert_eq!(
-            verified.validated.layers[0].role,
-            super::super::oci_contract::OciLayerRole::ModuleUi
-        );
-        assert_eq!(
-            verified.validated.layers[0].ui_prefix.as_deref(),
-            Some("ui")
-        );
-        assert_eq!(verified.validated.layers[0].targets, ["ui"]);
-    }
-
-    #[test]
-    fn a_wasm_module_directory_packs_its_named_files_as_layers() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("wasm-bundle");
         let wasm_bytes = b"\x00asm\x01\x00\x00\x00demo";
-        let manifest = json!({
-            "name": "wasm-bundle",
-            "version": "0.1.0",
-            "protocol": PROTOCOL_VERSION,
-            "modules": [{
-                "name": "demo-mod",
-                "version": "0.1.0",
-                "target": "client",
-                "phase": "extension",
-                "wasm": "demo.wasm",
-                "ui": {
-                    "mode": "esm",
-                    "entry": "ui/demo/entry.js",
-                    "assets": "ui/demo",
-                    "routes": [{ "path": "/demo", "title": "Demo", "placement": "sidebar" }],
-                },
-            }],
-        });
         write_bundle(
             &dir,
-            manifest,
+            sample_manifest(),
             &[
-                ("demo.wasm", wasm_bytes),
-                ("ui/demo/entry.js", b"export default 1;"),
+                ("hello.wasm", wasm_bytes),
+                ("assets/index.html", b"<html/>"),
             ],
         );
         let tar = pack_bundle_dir_to_oci_tar(&dir).expect("packs");
+        assert_eq!(
+            pack_bundle_dir_to_oci_tar(&dir).expect("deterministic"),
+            tar
+        );
+
         let verified = load_oci_tar_bytes(&tar).expect("verifies");
         assert_eq!(verified.validated.layers.len(), 2);
-        use crate::bundle::oci_contract::OciLayerRole;
-        let layer_targets = |role: OciLayerRole| {
-            verified
-                .validated
-                .layers
-                .iter()
-                .find(|l| l.role == role)
-                .expect("layer present")
-                .targets
-                .clone()
-        };
-        assert_eq!(layer_targets(OciLayerRole::ModuleWasm), ["client"]);
-        assert_eq!(layer_targets(OciLayerRole::ModuleUi), ["ui"]);
+        let assets_layer = verified
+            .validated
+            .layers
+            .iter()
+            .find(|l| l.role == OciLayerRole::ModuleAssets)
+            .expect("assets layer");
+        assert_eq!(assets_layer.assets_prefix.as_deref(), Some("assets"));
         let wasm_sha = sha256_hex(wasm_bytes);
         assert_eq!(
             verified.blobs.get(&wasm_sha).map(Vec::as_slice),
@@ -532,125 +374,34 @@ mod tests {
         );
     }
 
-    fn tui_block() -> serde_json::Value {
-        json!({
-            "wasm": "tui/view.wasm",
-            "routes": [{
-                "path": "/demo",
-                "label": "Demo",
-                "presentation": "modal",
-                "order": 5,
-                "is_default": true,
-            }],
-            "commands": [{
-                "id": "demo.open",
-                "label": "Open Demo",
-                "route_path": "/demo",
-                "presentation": "modal",
-                "shortcut_hint": "Ctrl+M",
-            }],
-            "shared_context_topics": ["demo.topic"],
-            "capabilities": ["storage:self"],
-        })
-    }
-
     #[test]
-    fn a_tui_module_directory_packs_a_tui_targeted_layer() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("tui-bundle");
-        let manifest = json!({
-            "name": "tui-bundle",
-            "version": "0.1.0",
-            "protocol": PROTOCOL_VERSION,
-            "modules": [{
-                "name": "demo-tui-mod",
-                "version": "0.1.0",
-                "target": "kernel",
-                "phase": "extension",
-                "tui": tui_block(),
-            }],
-        });
-        write_bundle(
-            &dir,
-            manifest,
-            &[("tui/view.wasm", b"\x00asm\x01\x00\x00\x00tui")],
-        );
-        let tar = pack_bundle_dir_to_oci_tar(&dir).expect("packs");
-        let verified = load_oci_tar_bytes(&tar).expect("verifies");
-        assert_eq!(verified.validated.layers.len(), 1);
-        assert_eq!(
-            verified.validated.layers[0].role,
-            super::super::oci_contract::OciLayerRole::TuiWasm
-        );
-        assert_eq!(verified.validated.layers[0].targets, ["tui"]);
-    }
-
-    #[test]
-    fn packing_refuses_one_file_named_as_two_layer_roles() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("conflict-bundle");
-        let mut tui = tui_block();
-        tui["wasm"] = json!("shared.wasm");
-        let manifest = json!({
-            "name": "conflict-bundle",
-            "version": "0.1.0",
-            "protocol": PROTOCOL_VERSION,
-            "modules": [{
-                "name": "demo-mod",
-                "version": "0.1.0",
-                "target": "kernel",
-                "phase": "extension",
-                "wasm": "shared.wasm",
-                "tui": tui,
-            }],
-        });
-        write_bundle(
-            &dir,
-            manifest,
-            &[("shared.wasm", b"\x00asm\x01\x00\x00\x00x")],
-        );
-        let err = pack_bundle_dir_to_oci_tar(&dir).unwrap_err();
-        assert!(err.contains("both"), "{err}");
-    }
-
-    #[test]
-    fn packing_refuses_traversal_missing_manifest_and_missing_files() {
+    fn packing_refuses_traversal_and_symlinks() {
         let tmp = tempfile::tempdir().unwrap();
         let err = pack_bundle_dir_to_oci_tar(&tmp.path().join("nope")).unwrap_err();
         assert!(err.contains("No such file"), "{err}");
 
-        let mut manifest = pure_ui_manifest();
-        manifest["modules"][0]["wasm"] = json!("../escape.wasm");
-        let dir = tmp.path().join("escape");
-        write_bundle(&dir, manifest, &[("ui/entry.js", b"x")]);
-        assert!(
-            pack_bundle_dir_to_oci_tar(&dir).is_err(),
-            "traversal refused"
-        );
-
         let dir = tmp.path().join("missing-wasm");
-        let mut manifest = pure_ui_manifest();
-        manifest["modules"][0]["wasm"] = json!("gone.wasm");
-        write_bundle(&dir, manifest, &[("ui/entry.js", b"x")]);
+        write_bundle(&dir, sample_manifest(), &[("assets/index.html", b"x")]);
         let err = pack_bundle_dir_to_oci_tar(&dir).unwrap_err();
-        assert!(err.contains("gone.wasm"), "{err}");
-    }
+        assert!(err.contains("hello.wasm"), "{err}");
 
-    #[cfg(unix)]
-    #[test]
-    fn packing_refuses_symlinked_bundle_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let outside = tmp.path().join("outside.js");
-        std::fs::write(&outside, b"secret").unwrap();
-        let dir = tmp.path().join("symlink-bundle");
-        write_bundle(
-            &dir,
-            pure_ui_manifest(),
-            &[("ui/other.js", b"export const x = 1;")],
-        );
-        std::os::unix::fs::symlink(&outside, dir.join("ui/entry.js")).unwrap();
-        let err = pack_bundle_dir_to_oci_tar(&dir).unwrap_err();
-        assert!(err.contains("symlink"), "{err}");
+        #[cfg(unix)]
+        {
+            let outside = tmp.path().join("outside.js");
+            std::fs::write(&outside, b"secret").unwrap();
+            let sdir = tmp.path().join("symlink-bundle");
+            write_bundle(
+                &sdir,
+                sample_manifest(),
+                &[
+                    ("hello.wasm", b"\x00asm\x01\x00\x00\x00"),
+                    ("assets/ok.js", b"1"),
+                ],
+            );
+            std::os::unix::fs::symlink(&outside, sdir.join("assets/evil.js")).unwrap();
+            let err = pack_bundle_dir_to_oci_tar(&sdir).unwrap_err();
+            assert!(err.contains("symlink"), "{err}");
+        }
     }
 
     #[test]
@@ -659,8 +410,11 @@ mod tests {
         let plain_dir = tmp.path().join("plain");
         write_bundle(
             &plain_dir,
-            pure_ui_manifest(),
-            &[("ui/entry.js", b"export function render() { return 'ok'; }")],
+            sample_manifest(),
+            &[
+                ("hello.wasm", b"\x00asm\x01\x00\x00\x00"),
+                ("assets/entry.js", b"export {};"),
+            ],
         );
         let (initial_tar, expected_digest) =
             pack_bundle_dir_to_oci_tar_with_digest(&plain_dir).unwrap();

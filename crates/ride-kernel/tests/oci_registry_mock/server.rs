@@ -14,7 +14,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use ride_kernel::bundle::oci_verify::RideBundleSignature;
 use ride_kernel::bundle::{LoaderContext, ModuleLoader, sha256_hex};
-use ride_kernel::{ModuleTarget, Orchestrator, RidePaths, WasmRuntime};
+use ride_kernel::{NodeRole, Orchestrator, RidePaths, WasmRuntime};
 use serde_json::json;
 
 #[derive(Clone)]
@@ -40,7 +40,7 @@ pub struct MockState {
 pub struct BundleRevision {
     pub manifest_digest: String,
     pub wasm_digest: String,
-    pub ui_digest: String,
+    pub assets_digest: String,
 }
 
 fn fixture_wasm() -> Vec<u8> {
@@ -58,7 +58,7 @@ fn fixture_wasm() -> Vec<u8> {
     std::fs::read(&artifact).expect("read hello_bundle.wasm")
 }
 
-fn build_ui_tar_gz(js: &[u8]) -> Vec<u8> {
+fn build_assets_tar_gz(js: &[u8]) -> Vec<u8> {
     let mut gz_buf = Vec::new();
     {
         let gz = GzEncoder::new(&mut gz_buf, Compression::default());
@@ -82,7 +82,7 @@ pub fn publish_bundle(
     ui_js: &[u8],
 ) -> BundleRevision {
     let wasm = fixture_wasm();
-    let ui_gz = build_ui_tar_gz(ui_js);
+    let assets_gz = build_assets_tar_gz(ui_js);
     let config = json!({
         "name": "hello-oci",
         "version": version,
@@ -90,23 +90,18 @@ pub fn publish_bundle(
         "modules": [{
             "name": "hello-oci-mod",
             "version": version,
-            "target": "kernel",
             "phase": "extension",
             "permissions": { "dangerous": ["host_fs"] },
             "wasm": "hello.wasm",
-            "ui": {
-                "trust": "sandboxed",
-                "mode": "esm",
-                "assets": "ui/hello",
-                "entry": "ui/hello/entry.js",
-                "routes": [{ "path": "/hello", "title": "Hello" }]
-            }
+            "assets": "ui/hello",
+            "emits": ["proof"],
+            "listens": ["hello", "proof"]
         }]
     });
     let cfg_bytes = serde_json::to_vec(&config).unwrap();
     let cfg_hex = sha256_hex(&cfg_bytes);
     let wasm_hex = sha256_hex(&wasm);
-    let ui_hex = sha256_hex(&ui_gz);
+    let assets_hex = sha256_hex(&assets_gz);
 
     let manifest = json!({
         "schemaVersion": 2,
@@ -125,20 +120,18 @@ pub fn publish_bundle(
                 "annotations": {
                     "org.opencontainers.image.title": "hello.wasm",
                     "dev.ride.role": "module-wasm",
-                    "dev.ride.targets": "kernel",
                     "dev.ride.modules": "hello-oci-mod"
                 }
             },
             {
-                "mediaType": "application/vnd.ride.ui.v1.tar+gzip",
-                "digest": format!("sha256:{ui_hex}"),
-                "size": ui_gz.len(),
+                "mediaType": "application/vnd.ride.assets.v1.tar+gzip",
+                "digest": format!("sha256:{assets_hex}"),
+                "size": assets_gz.len(),
                 "annotations": {
                     "org.opencontainers.image.title": "ui/hello.tar.gz",
-                    "dev.ride.role": "module-ui",
-                    "dev.ride.targets": "ui",
+                    "dev.ride.role": "module-assets",
                     "dev.ride.modules": "hello-oci-mod",
-                    "dev.ride.ui.prefix": "ui/hello"
+                    "dev.ride.assets.prefix": "ui/hello"
                 }
             }
         ]
@@ -149,7 +142,7 @@ pub fn publish_bundle(
     let mut blobs = state.blobs.lock().unwrap();
     blobs.insert(format!("sha256:{cfg_hex}"), cfg_bytes);
     blobs.insert(format!("sha256:{wasm_hex}"), wasm);
-    blobs.insert(format!("sha256:{ui_hex}"), ui_gz);
+    blobs.insert(format!("sha256:{assets_hex}"), assets_gz);
 
     let entry = ManifestEntry {
         media_type: "application/vnd.oci.image.manifest.v1+json".into(),
@@ -162,7 +155,7 @@ pub fn publish_bundle(
     BundleRevision {
         manifest_digest: format!("sha256:{manifest_hex}"),
         wasm_digest: format!("sha256:{wasm_hex}"),
-        ui_digest: format!("sha256:{ui_hex}"),
+        assets_digest: format!("sha256:{assets_hex}"),
     }
 }
 
@@ -445,7 +438,7 @@ pub fn new_harness(home: &std::path::Path) -> (Orchestrator, Arc<ModuleLoader>) 
     let loader = Arc::new(ModuleLoader::new(LoaderContext::new(
         runtime,
         paths,
-        ModuleTarget::Kernel,
+        NodeRole::Center,
     )));
     (Orchestrator::new(), loader)
 }

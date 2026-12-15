@@ -4,7 +4,7 @@
 //! reader — a takeover replaces the link under a client, not the requests it
 //! has asked.
 
-use crate::ride::kernel::ride_network_host::Context;
+use crate::ride::kernel::bus::{self, Context};
 use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -24,14 +24,16 @@ pub(crate) fn link_up() -> Arc<Notify> {
 /// client that learns a link is gone asks again on the next one.
 pub(crate) async fn emit(channel: &str, to: Option<&str>, frame: String) -> bool {
     let ctx = Context::new();
-    ctx.set_value("channel", channel.as_bytes());
-    ctx.set_value("request", frame.as_bytes());
-    if let Some(to) = to {
-        ctx.set_value("to", to.as_bytes());
+    for (key, bytes) in [
+        ("channel", channel.as_bytes()),
+        ("request", frame.as_bytes()),
+    ] {
+        ctx.set_value(key, bytes);
     }
-    crate::ride::kernel::ride_network_host::emit("egress".to_string(), &ctx)
-        .await
-        .is_ok()
+    if let Some(target) = to {
+        ctx.set_value("to", target.as_bytes());
+    }
+    bus::emit("egress".to_string(), &ctx).await.is_ok()
 }
 
 /// The frames a session holds a reader for, oldest subscriptions first.

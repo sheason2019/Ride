@@ -1,44 +1,37 @@
-//! Capability proxy binding `(caller_bundle, caller_module)` immutably for
-//! `ride:tui-view/host-api@0.1.0` imports.
+//! Host capabilities, IPC proxy authorization, and router command types for `ride:ratatui@0.2.0`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use ride_client::storage::{
-    ensure_tui_storage_capability, is_safe_segment, storage_get, storage_remove, storage_set,
-};
+use ride_client::storage::{storage_get, storage_remove, storage_set};
 use ride_client::{
-    Client, MODULE_RPC_CHANNEL, ModuleAddress, ScopedHttpRequest, SyncedTuiModule,
-    authorize_module_call_with_tui, capability_matches,
+    Client, MODULE_RPC_CHANNEL, ModuleAddress, ScopedHttpRequest, SyncedModule,
+    authorize_module_call,
 };
-use ride_tui_sdk::types::{HostAction, LogLevel};
-use serde_json::Value;
-use tokio::sync::mpsc;
-use tokio::task::AbortHandle;
-use wasmtime::StoreLimits;
-use wasmtime::component::ResourceTable;
-use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
+use ride_kernel::wasm::{BundleContext, ModuleManifest};
+use ride_tui_sdk::types::LogLevel;
+use tokio::sync::{mpsc, oneshot};
 
-use crate::platform::{ClipboardProvider, check_clipboard_cap};
+use crate::platform::ClipboardProvider;
 
-use super::topics::{TopicBus, check_topic_cap};
+use super::topics::TopicBus;
 
-pub mod bindings {
-    wasmtime::component::bindgen!({
-        path: "../ride-tui-sdk/wit",
-        world: "ride:tui-view/tui-module@0.1.0",
-        imports: { default: async },
-        exports: { default: async },
-    });
+#[derive(Debug, Clone, Copy)]
+pub struct SandboxLimits {
+    pub call_timeout: Duration,
 }
 
-use bindings::ride::tui_view::host_api::{
-    self, HostAction as WitHostAction, LogLevel as WitLogLevel,
-};
+impl Default for SandboxLimits {
+    fn default() -> Self {
+        Self {
+            call_timeout: Duration::from_secs(10),
+        }
+    }
+}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum RouterCommand {
     Navigate {
         caller_bundle: String,
@@ -62,12 +55,12 @@ pub enum RouterCommand {
         topic: String,
         payload_json: String,
     },
-    HostAction(HostAction),
+    HostAction(ride_tui_sdk::types::HostAction),
 }
 
 #[derive(Debug, Clone)]
 pub struct StreamWake {
-    pub instance_id: u64,
+    pub view_id: u64,
     pub sub_id: u64,
     pub payload_json: String,
 }
@@ -77,8 +70,8 @@ pub struct HostServices {
     pub clipboard: Arc<dyn ClipboardProvider>,
     pub topics: Mutex<TopicBus>,
     pub stream_tx: mpsc::UnboundedSender<StreamWake>,
-    pub tui_modules: RwLock<Vec<SyncedTuiModule>>,
-    pub logs: Mutex<VecDeque<(LogLevel, String)>>,
+    next_sub_id: AtomicU64,
+    active_streams: Mutex<HashMap<u64, oneshot::Sender<()>>>,
 }
 
 impl HostServices {
@@ -87,436 +80,259 @@ impl HostServices {
         clipboard: Arc<dyn ClipboardProvider>,
         stream_tx: mpsc::UnboundedSender<StreamWake>,
     ) -> Self {
-        let initial = client.current_tui_modules();
         Self {
             client,
             clipboard,
             topics: Mutex::new(TopicBus::default()),
             stream_tx,
-            tui_modules: RwLock::new(initial),
-            logs: Mutex::new(VecDeque::with_capacity(256)),
-        }
-    }
-
-    pub fn set_tui_modules(&self, modules: Vec<SyncedTuiModule>) {
-        *self.tui_modules.write().unwrap_or_else(|e| e.into_inner()) = modules;
-    }
-
-    pub fn snapshot_tui_modules(&self) -> Vec<SyncedTuiModule> {
-        self.tui_modules
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
-    fn push_log(&self, level: LogLevel, msg: String) {
-        let mut logs = self.logs.lock().unwrap_or_else(|e| e.into_inner());
-        if logs.len() >= 256 {
-            logs.pop_front();
-        }
-        logs.push_back((level, msg));
-    }
-}
-
-pub struct GuestHostState {
-    pub wasi: WasiCtx,
-    pub table: ResourceTable,
-    pub limits: StoreLimits,
-    pub instance_id: u64,
-    pub caller_bundle: String,
-    pub caller_module: String,
-    pub capabilities: Vec<String>,
-    pub shared_context_topics: Vec<String>,
-    pub services: Arc<HostServices>,
-    pub pending_commands: Vec<RouterCommand>,
-    pub host_grace_ticks: u64,
-    next_sub_id: AtomicU64,
-    active_streams: Mutex<HashMap<u64, AbortHandle>>,
-}
-
-impl GuestHostState {
-    pub fn new(
-        instance_id: u64,
-        module: &SyncedTuiModule,
-        limits: StoreLimits,
-        services: Arc<HostServices>,
-        wasi: WasiCtx,
-    ) -> Self {
-        Self {
-            wasi,
-            table: ResourceTable::new(),
-            limits,
-            instance_id,
-            caller_bundle: module.bundle.clone(),
-            caller_module: module.module.clone(),
-            capabilities: module.tui.capabilities.clone(),
-            shared_context_topics: module.tui.shared_context_topics.clone(),
-            services,
-            pending_commands: Vec::new(),
-            host_grace_ticks: 0,
             next_sub_id: AtomicU64::new(1),
             active_streams: Mutex::new(HashMap::new()),
         }
     }
 
-    fn record_host_wait(&mut self, started: Instant) {
-        let ticks = (started.elapsed().as_millis() as u64) / super::engine::EPOCH_TICK_MS + 1;
-        self.host_grace_ticks = self.host_grace_ticks.saturating_add(ticks);
+    pub fn caller_modules(&self) -> Vec<SyncedModule> {
+        self.client.current_modules()
     }
 
-    fn caller_address(&self) -> Result<ModuleAddress, String> {
-        if self.caller_bundle == "host" || self.caller_bundle == "shell" {
-            return Err("403 forbidden: reserved caller identity".to_string());
-        }
-        if !is_safe_segment(&self.caller_bundle) || !is_safe_segment(&self.caller_module) {
-            return Err("invalid caller module scope".to_string());
-        }
-        Ok(ModuleAddress::new(&self.caller_bundle, &self.caller_module))
-    }
-
-    fn target_address(bundle: &str, module: &str) -> Result<ModuleAddress, String> {
-        if !is_safe_segment(bundle) || !is_safe_segment(module) {
-            return Err("invalid target module scope".to_string());
-        }
-        Ok(ModuleAddress::new(bundle, module))
-    }
-
-    fn authorize(&self, target: &ModuleAddress, kind: &str) -> Result<ModuleAddress, String> {
-        let caller = self.caller_address()?;
-        if !capability_matches(&self.capabilities, &caller, target, kind) {
-            return Err(format!(
-                "403 capability denied ({kind}) for TUI module `{}::{}` -> `{}::{}`",
-                caller.bundle, caller.module, target.bundle, target.module
-            ));
-        }
-        let tuis = self.services.snapshot_tui_modules();
-        let uis = self.services.client.current_ui_modules();
-        let clients = self.services.client.current_client_modules();
-        authorize_module_call_with_tui(&caller, target, kind, &uis, &tuis, &clients)
-            .map_err(|err| err.to_string())?;
-        Ok(caller)
-    }
-
-    fn check_storage(&self) -> Result<(), String> {
-        let tuis = self.services.snapshot_tui_modules();
-        ensure_tui_storage_capability(&tuis, &self.caller_bundle, &self.caller_module)
-            .map_err(|err| err.to_string())
-    }
-}
-
-impl Drop for GuestHostState {
-    fn drop(&mut self) {
-        let handles: Vec<AbortHandle> = self
-            .active_streams
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .drain()
-            .map(|(_, h)| h)
-            .collect();
-        for handle in handles {
-            handle.abort();
-        }
-    }
-}
-
-impl WasiView for GuestHostState {
-    fn ctx(&mut self) -> WasiCtxView<'_> {
-        WasiCtxView {
-            ctx: &mut self.wasi,
-            table: &mut self.table,
-        }
-    }
-}
-
-fn map_log_level(level: WitLogLevel) -> LogLevel {
-    match level {
-        WitLogLevel::Debug => LogLevel::Debug,
-        WitLogLevel::Info => LogLevel::Info,
-        WitLogLevel::Warn => LogLevel::Warn,
-        WitLogLevel::Error => LogLevel::Error,
-    }
-}
-
-impl bindings::ride::tui_view::types::Host for GuestHostState {}
-
-impl host_api::Host for GuestHostState {
-    async fn log(&mut self, level: WitLogLevel, msg: String) {
-        let mapped = map_log_level(level);
-        self.services.push_log(
-            mapped,
-            format!("[{}::{}] {msg}", self.caller_bundle, self.caller_module),
-        );
-    }
-
-    async fn rpc_call(
-        &mut self,
-        target_bundle: String,
-        target_module: String,
-        channel: String,
-        payload_json: String,
+    pub fn rpc_call(
+        &self,
+        bundle_ctx: &BundleContext,
+        manifest: &ModuleManifest,
+        target_bundle: &str,
+        target_module: &str,
+        channel: &str,
+        payload_json: &str,
     ) -> Result<String, String> {
-        let target = Self::target_address(&target_bundle, &target_module)?;
-        let caller = self.authorize(&target, "module_rpc")?;
+        let caller = ModuleAddress::new(&bundle_ctx.bundle_name, &manifest.name);
+        let target = ModuleAddress::new(target_bundle, target_module);
+        let mods = self.caller_modules();
+        authorize_module_call(&caller, &target, "module_rpc", &mods)
+            .map_err(|err| err.to_string())?;
+        let req_val: serde_json::Value =
+            serde_json::from_str(payload_json).map_err(|err| err.to_string())?;
         let ch = if channel.trim().is_empty() {
             MODULE_RPC_CHANNEL
         } else {
-            channel.trim()
+            channel
         };
-        let req: Value = if payload_json.trim().is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_str(&payload_json).map_err(|err| err.to_string())?
-        };
-        let started = Instant::now();
-        let reply = self
-            .services
-            .client
-            .module_rpc(&caller, &target, ch, req)
-            .await;
-        self.record_host_wait(started);
-        let reply = reply.map_err(|err| err.to_string())?;
+        let client = self.client.clone();
+        let target_owned = target.clone();
+        let caller_owned = caller.clone();
+        let ch_owned = ch.to_string();
+        let reply = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(client.module_rpc(
+                &caller_owned,
+                &target_owned,
+                &ch_owned,
+                req_val,
+            ))
+        })
+        .map_err(|err| err.to_string())?;
         serde_json::to_string(&reply).map_err(|err| err.to_string())
     }
 
-    async fn ext_http(
-        &mut self,
-        target_bundle: String,
-        target_module: String,
-        method: String,
-        path: String,
-        query: Vec<(String, String)>,
-        body: Vec<u8>,
+    pub fn ext_http(
+        &self,
+        caller: &ModuleAddress,
+        target: &ModuleAddress,
+        req: ScopedHttpRequest,
     ) -> Result<(u16, Vec<u8>), String> {
-        let target = Self::target_address(&target_bundle, &target_module)?;
-        let caller = self.authorize(&target, "ext_http")?;
-        let started = Instant::now();
-        let reply = self
-            .services
-            .client
-            .ext_http(
-                &caller,
-                &target,
-                ScopedHttpRequest {
-                    method,
-                    path,
-                    query,
-                    headers: Vec::new(),
-                    body,
-                },
-            )
-            .await;
-        self.record_host_wait(started);
-        let reply = reply.map_err(|err| err.to_string())?;
+        let mods = self.caller_modules();
+        authorize_module_call(caller, target, "ext_http", &mods).map_err(|err| err.to_string())?;
+        let client = self.client.clone();
+        let reply = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(client.ext_http(caller, target, req))
+        })
+        .map_err(|err| err.to_string())?;
         Ok((reply.status, reply.body))
     }
 
-    async fn stream_open(
-        &mut self,
-        target_bundle: String,
-        target_module: String,
-        channel: String,
-        filter_json: Option<String>,
+    pub fn stream_open(
+        &self,
+        view_id: u64,
+        caller: &ModuleAddress,
+        target: &ModuleAddress,
+        channel: &str,
+        filter_json: Option<&str>,
     ) -> Result<u64, String> {
-        let target = Self::target_address(&target_bundle, &target_module)?;
-        let caller = self.authorize(&target, "module_stream")?;
-        let clean_ch = channel.trim();
-        if clean_ch.is_empty() {
-            return Err("stream channel must not be empty".to_string());
-        }
-        let filter = match filter_json {
-            Some(raw) if !raw.trim().is_empty() => {
-                Some(serde_json::from_str::<Value>(&raw).map_err(|err| err.to_string())?)
-            }
-            _ => None,
-        };
-        let started = Instant::now();
-        let sub = self
-            .services
-            .client
-            .subscribe_module_stream(&caller, &target, clean_ch, filter)
-            .await;
-        self.record_host_wait(started);
-        let mut sub = sub.map_err(|err| err.to_string())?;
+        let mods = self.caller_modules();
+        authorize_module_call(caller, target, "module_stream", &mods)
+            .map_err(|err| err.to_string())?;
+        let filter = filter_json
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|err| err.to_string())?;
+        let client = self.client.clone();
         let sub_id = self.next_sub_id.fetch_add(1, Ordering::Relaxed);
-        let instance_id = self.instance_id;
-        let tx = self.services.stream_tx.clone();
-        let abort = tokio::spawn(async move {
-            while let Some(ev) = sub.recv().await {
-                if let Ok(payload_json) = serde_json::to_string(&ev.payload)
-                    && tx
-                        .send(StreamWake {
-                            instance_id,
-                            sub_id,
-                            payload_json,
-                        })
-                        .is_err()
-                {
-                    break;
-                }
-            }
-            sub.unsubscribe().await;
+        let mut sub = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(client.subscribe_module_stream(
+                caller,
+                target,
+                if channel.trim().is_empty() {
+                    MODULE_RPC_CHANNEL
+                } else {
+                    channel
+                },
+                filter,
+            ))
         })
-        .abort_handle();
+        .map_err(|err| err.to_string())?;
+        let (cancel_tx, mut cancel_rx) = oneshot::channel();
         self.active_streams
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(sub_id, abort);
+            .insert(sub_id, cancel_tx);
+        let stream_tx = self.stream_tx.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = &mut cancel_rx => {
+                        sub.unsubscribe().await;
+                        break;
+                    }
+                    maybe = sub.recv() => {
+                        let Some(ev) = maybe else { break; };
+                        let payload_json = serde_json::to_string(&ev.payload)
+                            .unwrap_or_else(|_| "null".to_string());
+                        if stream_tx.send(StreamWake { view_id, sub_id, payload_json }).is_err() {
+                            sub.unsubscribe().await;
+                            break;
+                        }
+                    }
+                }
+            }
+        });
         Ok(sub_id)
     }
 
-    async fn stream_close(&mut self, sub_id: u64) {
-        if let Some(handle) = self
+    pub fn stream_close(&self, sub_id: u64) {
+        if let Some(cancel) = self
             .active_streams
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&sub_id)
         {
-            handle.abort();
+            let _ = cancel.send(());
         }
     }
 
-    async fn storage_get(&mut self, key: String) -> Result<Option<String>, String> {
-        self.check_storage()?;
+    pub fn storage_get(
+        &self,
+        bundle_ctx: &BundleContext,
+        manifest: &ModuleManifest,
+        key: &str,
+    ) -> Result<Option<String>, String> {
+        check_simple_cap(&manifest.capabilities, "storage.read", "storage:read")?;
         storage_get(
-            self.services.client.paths(),
-            &self.caller_bundle,
-            &self.caller_module,
-            &key,
+            self.client.paths(),
+            &bundle_ctx.bundle_name,
+            &manifest.name,
+            key,
         )
-        .map_err(|err| err.to_string())
+        .map_err(|e| e.to_string())
     }
 
-    async fn storage_set(&mut self, key: String, value: String) -> Result<(), String> {
-        self.check_storage()?;
+    pub fn storage_set(
+        &self,
+        bundle_ctx: &BundleContext,
+        manifest: &ModuleManifest,
+        key: &str,
+        value: &str,
+    ) -> Result<(), String> {
+        check_simple_cap(&manifest.capabilities, "storage.write", "storage:write")?;
         storage_set(
-            self.services.client.paths(),
-            &self.caller_bundle,
-            &self.caller_module,
-            &key,
-            &value,
+            self.client.paths(),
+            &bundle_ctx.bundle_name,
+            &manifest.name,
+            key,
+            value,
         )
-        .map_err(|err| err.to_string())
+        .map_err(|e| e.to_string())
     }
 
-    async fn storage_remove(&mut self, key: String) -> Result<(), String> {
-        self.check_storage()?;
+    pub fn storage_remove(
+        &self,
+        bundle_ctx: &BundleContext,
+        manifest: &ModuleManifest,
+        key: &str,
+    ) -> Result<(), String> {
+        check_simple_cap(&manifest.capabilities, "storage.write", "storage:write")?;
         storage_remove(
-            self.services.client.paths(),
-            &self.caller_bundle,
-            &self.caller_module,
-            &key,
+            self.client.paths(),
+            &bundle_ctx.bundle_name,
+            &manifest.name,
+            key,
         )
-        .map_err(|err| err.to_string())
+        .map_err(|e| e.to_string())
     }
 
-    async fn topic_get(&mut self, topic: String) -> Result<Option<String>, String> {
-        check_topic_cap(
-            &self.capabilities,
-            &self.shared_context_topics,
-            &topic,
-            false,
-        )?;
-        Ok(self
-            .services
-            .topics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&topic))
+    pub fn clipboard_write(&self, manifest: &ModuleManifest, text: &str) -> Result<(), String> {
+        check_clipboard_cap(&manifest.capabilities, "clipboard.write", "clipboard:write")?;
+        self.clipboard.write_text(text)
     }
 
-    async fn topic_set(&mut self, topic: String, payload_json: String) -> Result<(), String> {
-        check_topic_cap(
-            &self.capabilities,
-            &self.shared_context_topics,
-            &topic,
-            true,
-        )?;
-        let clean = topic.trim().to_string();
-        self.services
-            .topics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .set(clean.clone(), payload_json.clone());
-        self.pending_commands.push(RouterCommand::TopicUpdated {
-            topic: clean,
-            payload_json,
-        });
-        Ok(())
+    pub fn clipboard_read_text(&self, manifest: &ModuleManifest) -> Result<Option<String>, String> {
+        check_clipboard_cap(&manifest.capabilities, "clipboard.read", "clipboard:read")?;
+        self.clipboard.read_text()
     }
 
-    async fn navigate(
-        &mut self,
-        route_path: String,
-        params_json: Option<String>,
-    ) -> Result<(), String> {
-        if route_path.trim().is_empty() {
-            return Err("route_path must not be empty".to_string());
-        }
-        self.pending_commands.push(RouterCommand::Navigate {
-            caller_bundle: self.caller_bundle.clone(),
-            caller_module: self.caller_module.clone(),
-            route_path,
-            params_json,
-        });
-        Ok(())
+    pub fn clipboard_read_image(
+        &self,
+        manifest: &ModuleManifest,
+    ) -> Result<Option<Vec<u8>>, String> {
+        check_clipboard_cap(&manifest.capabilities, "clipboard.read", "clipboard:read")?;
+        self.clipboard.read_image()
     }
+}
 
-    async fn open_modal(
-        &mut self,
-        route_path: String,
-        params_json: Option<String>,
-    ) -> Result<(), String> {
-        if route_path.trim().is_empty() {
-            return Err("route_path must not be empty".to_string());
-        }
-        self.pending_commands.push(RouterCommand::OpenModal {
-            caller_bundle: self.caller_bundle.clone(),
-            caller_module: self.caller_module.clone(),
-            route_path,
-            params_json,
-        });
-        Ok(())
+fn check_clipboard_cap(caps: &[String], dot: &str, colon: &str) -> Result<(), String> {
+    if caps.iter().any(|c| c == "ui.clipboard") {
+        return Ok(());
     }
+    check_simple_cap(caps, dot, colon)
+}
 
-    async fn close_modal(&mut self) -> Result<(), String> {
-        self.pending_commands.push(RouterCommand::CloseModal);
-        Ok(())
+fn check_simple_cap(caps: &[String], dot: &str, colon: &str) -> Result<(), String> {
+    if caps
+        .iter()
+        .any(|c| c == "*" || c == dot || c == colon || c == "storage:*" || c == "clipboard:*")
+    {
+        return Ok(());
     }
+    Err(format!("403 forbidden: missing `{dot}` capability"))
+}
 
-    async fn go_back(&mut self) -> Result<(), String> {
-        self.pending_commands.push(RouterCommand::GoBack);
-        Ok(())
+pub fn check_topic_cap(
+    caps: &[String],
+    declared_topics: &[String],
+    topic: &str,
+    write: bool,
+) -> Result<(), String> {
+    let prefix = if write { "topic:write:" } else { "topic:read:" };
+    let cap_ok = caps.iter().any(|c| {
+        c == "*"
+            || c == "topic:*"
+            || c.strip_prefix(prefix)
+                .is_some_and(|pat| topic_matches(pat, topic))
+    });
+    if cap_ok {
+        return Ok(());
     }
+    if !write && declared_topics.iter().any(|pat| topic_matches(pat, topic)) {
+        return Ok(());
+    }
+    Err(format!(
+        "403 forbidden: missing topic {} capability for `{topic}`",
+        if write { "write" } else { "read" }
+    ))
+}
 
-    async fn toast(&mut self, level: WitLogLevel, msg: String) {
-        self.pending_commands.push(RouterCommand::Toast {
-            level: map_log_level(level),
-            msg,
-        });
+fn topic_matches(pattern: &str, topic: &str) -> bool {
+    if pattern == "*" || pattern == topic {
+        return true;
     }
-
-    async fn clipboard_write(&mut self, text: String) -> Result<(), String> {
-        check_clipboard_cap(&self.capabilities, true)?;
-        self.services.clipboard.write_text(&text)
+    if let Some(prefix) = pattern.strip_suffix(".*") {
+        return topic == prefix || topic.starts_with(&format!("{prefix}."));
     }
-
-    async fn clipboard_read_text(&mut self) -> Result<Option<String>, String> {
-        check_clipboard_cap(&self.capabilities, false)?;
-        self.services.clipboard.read_text()
-    }
-
-    async fn clipboard_read_image(&mut self) -> Result<Option<Vec<u8>>, String> {
-        check_clipboard_cap(&self.capabilities, false)?;
-        self.services.clipboard.read_image()
-    }
-
-    async fn request_host_action(&mut self, action: WitHostAction) -> Result<(), String> {
-        let mapped = match action {
-            WitHostAction::OpenManager => HostAction::OpenManager,
-            WitHostAction::Quit => HostAction::Quit,
-        };
-        self.pending_commands
-            .push(RouterCommand::HostAction(mapped));
-        Ok(())
-    }
+    false
 }

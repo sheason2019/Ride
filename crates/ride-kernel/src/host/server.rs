@@ -13,7 +13,7 @@ use std::sync::Arc;
 use super::RidePaths;
 use super::http::serve_orchestrator_http;
 use crate::auth::{AuthGate, ClientCredential};
-use crate::wasm::{ModuleTarget, Orchestrator, WasmRuntime};
+use crate::wasm::{HostExtension, NodeRole, Orchestrator, WasmRuntime};
 use serde_json::Value;
 
 /// A running Wasm-backed daemon instance hosted by [`Orchestrator`] and Axum.
@@ -125,7 +125,7 @@ pub(crate) fn global_wasm_runtime() -> Result<&'static WasmRuntime, String> {
 pub fn boot_wasm_orchestrator(paths: &RidePaths) -> Result<Orchestrator, String> {
     let wasm = global_wasm_runtime()?;
     let loader = Arc::new(crate::bundle::ModuleLoader::new(
-        crate::bundle::LoaderContext::new(wasm.clone(), paths.clone(), ModuleTarget::Kernel),
+        crate::bundle::LoaderContext::new(wasm.clone(), paths.clone(), NodeRole::Center),
     ));
     let orchestrator = Orchestrator::new().with_loader(loader.clone());
     // The hub exists before any module does: a daemon booted on an empty home
@@ -161,9 +161,9 @@ async fn init_boot_modules(
         {
             continue;
         }
-        if let Some(Err(err)) = module.init(&bus).await {
+        if let Err(err) = module.start(&bus).await {
             let name = module.manifest().name;
-            let msg = format!("module `{name}` init failed: {err}");
+            let msg = format!("module `{name}` start failed: {err}");
             let Some(b) = bundle else {
                 return Err(msg);
             };
@@ -199,27 +199,24 @@ async fn init_boot_modules(
     Ok(())
 }
 
-/// Boots a thin `ModuleTarget::Client` [`Orchestrator`] with only the native
-/// kernel bridge and connection hub, ready to pull and mount bundles from its
-/// daemon after linking.
-pub async fn boot_thin_client_orchestrator(
+/// Boots a `NodeRole::Peer` [`Orchestrator`] with only the native kernel
+/// bridge, connection hub, and caller-supplied [`HostExtension`]s, ready to
+/// pull and mount bundles from its center daemon after linking.
+pub async fn boot_peer_orchestrator(
     paths: &RidePaths,
     credential: ClientCredential,
     allow_takeover: bool,
     remote_url: Option<String>,
+    extensions: Vec<Arc<dyn HostExtension>>,
 ) -> Result<Orchestrator, String> {
-    let wasm = global_wasm_runtime()?;
+    let wasm = global_wasm_runtime()?.clone().with_extensions(extensions);
     let loader = Arc::new(crate::bundle::ModuleLoader::new(
-        crate::bundle::LoaderContext::new(wasm.clone(), paths.clone(), ModuleTarget::Client)
+        crate::bundle::LoaderContext::new(wasm, paths.clone(), NodeRole::Peer)
             .with_client(credential.clone(), allow_takeover),
     ));
-    let orchestrator = Orchestrator::for_client().with_loader(loader.clone());
-    // The hub exists before any module does: a fresh client with no bundle yet
-    // still has to dial its daemon to ask for one.
+    let orchestrator = Orchestrator::for_role(NodeRole::Peer).with_loader(loader.clone());
     let connections =
         orchestrator.init_connections(Some(credential), allow_takeover.then(|| paths.clone()));
-    // A cold boot runs every module's `init` here, before anyone calls into a
-    // slice. The one remote dial belongs here too — not in each instantiation.
     init_boot_modules(&orchestrator, false).await?;
     if let Some(url) = remote_url {
         connections.spawn_remote(orchestrator.bus(), url);
@@ -247,11 +244,12 @@ mod tests {
             server.orchestrator.connections().is_some(),
             "daemon connection hub must be open even with zero bundles installed"
         );
-        let client = boot_thin_client_orchestrator(
+        let client = boot_peer_orchestrator(
             &paths,
             ClientCredential::key(&paths).expect("key"),
             true,
             Some(format!("http://127.0.0.1:{}", server.port)),
+            Vec::new(),
         )
         .await
         .expect("client boots");
@@ -318,10 +316,15 @@ mod tests {
             .expect("daemon starts");
         let base_url = format!("http://127.0.0.1:{}", server.port);
         let cred = ClientCredential::key(&paths).expect("key");
-        let client =
-            boot_thin_client_orchestrator(&paths, cred.clone(), true, Some(base_url.clone()))
-                .await
-                .expect("thin client boots");
+        let client = boot_peer_orchestrator(
+            &paths,
+            cred.clone(),
+            true,
+            Some(base_url.clone()),
+            Vec::new(),
+        )
+        .await
+        .expect("peer boots");
         BundleDistHarness {
             dir,
             base_url,
@@ -332,40 +335,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn daemon_serves_client_manifest_and_authenticated_blobs() {
-        let wasm_bytes = b"\x00asm\x01\x00\x00\x00demo-client-blob".to_vec();
+    async fn daemon_serves_peer_manifest_and_authenticated_blobs() {
+        let wasm_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "tests/fixtures/network-listener/target/wasm32-wasip2/release/network_listener.wasm",
+        );
+        let wasm_bytes = std::fs::read(&wasm_path).expect("network_listener.wasm exists");
         let expected_sha = crate::bundle::sha256_hex(&wasm_bytes);
         let manifest = serde_json::json!({
             "name": "demo-ui",
-            "version": "0.1.0",
-            "protocol": "0.1.0",
+            "version": "0.2.0",
+            "protocol": "0.2.0",
             "modules": [{
-                "name": "demo-ui-client",
-                "version": "0.1.0",
-                "target": "client",
+                "name": "demo-ui-peer",
+                "version": "0.2.0",
                 "phase": "extension",
                 "wasm": "demo_ui.wasm",
                 "emits": [],
-                "accepts": [],
                 "listens": [],
             }]
         });
         let h =
             start_bundle_dist_harness("demo-ui", manifest, &[("demo_ui.wasm", &wasm_bytes)]).await;
 
-        let client_manifest = h
+        let peer_manifest = h
             .client
             .bundle_channel()
             .expect("bundle channel")
-            .client_manifest()
+            .peer_manifest()
             .await
-            .expect("client manifest over daemon link");
-        assert_eq!(client_manifest.modules.len(), 1);
-        let entry = &client_manifest.modules[0];
+            .expect("peer manifest over daemon link");
+        assert_eq!(peer_manifest.modules.len(), 1);
+        let entry = &peer_manifest.modules[0];
         assert_eq!(entry.bundle, "demo-ui");
-        assert_eq!(entry.manifest.name, "demo-ui-client");
-        assert_eq!(entry.sha256, expected_sha);
-        assert_eq!(entry.size, wasm_bytes.len() as u64);
+        assert_eq!(entry.manifest.name, "demo-ui-peer");
+        assert_eq!(entry.wasm_sha256, expected_sha);
+        assert_eq!(entry.wasm_size, wasm_bytes.len() as u64);
 
         let fetched = crate::http_client::fetch_bundle_blob(&h.base_url, &h.cred, &expected_sha)
             .await
@@ -400,47 +404,52 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn daemon_serves_tui_wasm_blobs_over_http_endpoint() {
-        let tui_bytes = b"\x00asm\x01\x00\x00\x00demo-tui-http".to_vec();
-        let expected_sha = crate::bundle::sha256_hex(&tui_bytes);
+    async fn daemon_serves_assets_and_wasm_blobs_over_http_endpoint() {
+        let wasm_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "tests/fixtures/network-listener/target/wasm32-wasip2/release/network_listener.wasm",
+        );
+        let wasm_bytes = std::fs::read(&wasm_path).expect("network_listener.wasm exists");
+        let expected_sha = crate::bundle::sha256_hex(&wasm_bytes);
         let manifest = serde_json::json!({
-            "name": "demo-tui-http",
-            "version": "0.1.0",
-            "protocol": "0.1.0",
+            "name": "demo-assets-http",
+            "version": "0.2.0",
+            "protocol": "0.2.0",
             "modules": [{
-                "name": "tui-view-mod",
-                "version": "0.1.0",
-                "target": "kernel",
+                "name": "assets-view-mod",
+                "version": "0.2.0",
                 "phase": "extension",
-                "tui": {
-                    "wasm": "tui/view.wasm",
-                    "routes": [{ "path": "/main", "label": "Main", "is_default": true }],
-                    "commands": [{ "id": "main.open", "label": "Main", "route_path": "/main" }],
-                    "shared_context_topics": ["topic.a"],
-                    "capabilities": ["storage:self"]
-                }
+                "wasm": "view.wasm",
+                "assets": "assets",
+                "capabilities": ["storage:self"]
             }]
         });
-        let h =
-            start_bundle_dist_harness("demo-tui-http", manifest, &[("tui/view.wasm", &tui_bytes)])
-                .await;
+        let h = start_bundle_dist_harness(
+            "demo-assets-http",
+            manifest,
+            &[
+                ("view.wasm", &wasm_bytes),
+                ("assets/index.html", b"<html/>"),
+            ],
+        )
+        .await;
 
-        let client_manifest = h
+        let peer_manifest = h
             .client
             .bundle_channel()
             .expect("bundle channel")
-            .client_manifest()
+            .peer_manifest()
             .await
-            .expect("client manifest");
-        assert_eq!(client_manifest.modules.len(), 1);
-        let entry = &client_manifest.modules[0];
-        assert_eq!(entry.tui_sha256.as_deref(), Some(expected_sha.as_str()));
-        assert_eq!(entry.tui_size, Some(tui_bytes.len() as u64));
+            .expect("peer manifest");
+        assert_eq!(peer_manifest.modules.len(), 1);
+        let entry = &peer_manifest.modules[0];
+        assert_eq!(entry.wasm_sha256, expected_sha);
+        assert_eq!(entry.wasm_size, wasm_bytes.len() as u64);
+        assert!(entry.assets_sha256.is_some());
 
         let fetched = crate::http_client::fetch_bundle_blob(&h.base_url, &h.cred, &expected_sha)
             .await
-            .expect("tui blob fetch over /api/bundles/blobs/{sha256}");
-        assert_eq!(fetched, tui_bytes);
+            .expect("wasm blob fetch over /api/bundles/blobs/{sha256}");
+        assert_eq!(fetched, wasm_bytes);
     }
 
     struct MockInitModule {
@@ -458,12 +467,12 @@ mod tests {
             self.bundle
         }
 
-        fn init(
+        fn start(
             &self,
             _bus: &crate::wasm::Bus,
-        ) -> futures::future::BoxFuture<'_, Option<Result<(), String>>> {
+        ) -> futures::future::BoxFuture<'_, Result<(), String>> {
             let fail = self.fail;
-            Box::pin(async move { Some(fail.map_or(Ok(()), |err| Err(err.to_string()))) })
+            Box::pin(async move { fail.map_or(Ok(()), |err| Err(err.to_string())) })
         }
     }
 
@@ -486,14 +495,15 @@ mod tests {
             .await
             .expect("daemon still starts when an installed bundle is corrupt");
         let cred = ClientCredential::key(&paths).expect("key");
-        let client = boot_thin_client_orchestrator(
+        let client = boot_peer_orchestrator(
             &paths,
             cred,
             true,
             Some(format!("http://127.0.0.1:{}", server.port)),
+            Vec::new(),
         )
         .await
-        .expect("thin client connects even when an installed bundle is corrupt");
+        .expect("peer connects even when an installed bundle is corrupt");
         let channel = client.bundle_channel().expect("bundle channel");
         let listed = channel.list().await.expect("bundle list");
         let broken = listed
@@ -502,11 +512,11 @@ mod tests {
             .expect("broken bundle remains visible for repair");
         assert!(broken.last_error.is_some(), "{broken:?}");
 
-        let client_manifest = channel
-            .client_manifest()
+        let peer_manifest = channel
+            .peer_manifest()
             .await
-            .expect("client_manifest skips corrupt bundle cleanly");
-        assert!(client_manifest.modules.is_empty());
+            .expect("peer_manifest skips corrupt bundle cleanly");
+        assert!(peer_manifest.modules.is_empty());
 
         if let Some(connections) = client.connections() {
             connections.shutdown();
@@ -541,7 +551,7 @@ mod tests {
 
         let wasm = global_wasm_runtime().expect("wasm runtime").clone();
         let loader = Arc::new(crate::bundle::ModuleLoader::new(
-            crate::bundle::LoaderContext::new(wasm, paths.clone(), ModuleTarget::Kernel),
+            crate::bundle::LoaderContext::new(wasm, paths.clone(), NodeRole::Center),
         ));
         let orchestrator = Orchestrator::new().with_loader(loader);
         let bus = orchestrator.bus();

@@ -20,11 +20,13 @@ wit_bindgen::generate!({
     ],
 });
 
-use crate::ride::kernel::ride_network_host::Context;
+use crate::ride::kernel::bus::ModuleContext;
+use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_provider::types::{ContentBlock, Prompt, PromptDelta, Role, Usage};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use wit_bindgen::rt::async_support::spawn_local;
 
 const CMD_CHANNEL: &str = "ride-std::agent::cmd";
 const PROVIDER_DELTA_CHANNEL: &str = "ride-std::agent::provider-delta";
@@ -113,30 +115,39 @@ impl PromptDelta {
 
 pub struct AgentComponent;
 
-impl exports::ride::kernel::ride_network_guest::Guest for AgentComponent {
-    async fn handle(channel: String, ctx: &Context) -> Result<(), String> {
-        let request = ctx.get_value(REQUEST).unwrap_or_default();
-        match channel.as_str() {
-            CMD_CHANNEL => {
-                let answer = runtime::handle_cmd(&request).await?;
-                ctx.set_value(RESPONSE, answer.as_slice());
-                Ok(())
-            }
-            PROVIDER_DELTA_CHANNEL => {
-                bus::provider_delta(&request);
-                Ok(())
-            }
-            other => Err(format!("no agent channel `{other}`")),
+impl exports::ride::kernel::module_guest::Guest for AgentComponent {
+    async fn start(ctx: ModuleContext) -> Result<(), String> {
+        if ctx.node_info().role != NodeRole::Center {
+            return Ok(());
         }
-    }
-}
+        let mut cmd_sub = ctx.subscribe(CMD_CHANNEL.to_string()).await?;
+        let mut delta_sub = ctx.subscribe(PROVIDER_DELTA_CHANNEL.to_string()).await?;
 
-impl exports::ride::kernel::ride_module_guest::Guest for AgentComponent {
-    async fn init() -> Result<(), String> {
-        Ok(())
-    }
+        spawn_local(async move {
+            while let Some(c) = cmd_sub.next().await {
+                spawn_local(async move {
+                    let request = c.get_value(REQUEST).unwrap_or_default();
+                    match runtime::handle_cmd(&request).await {
+                        Ok(answer) => {
+                            c.set_value(RESPONSE, answer.as_slice());
+                            c.finish();
+                        }
+                        Err(err) => c.fail(&err),
+                    }
+                });
+            }
+        });
 
-    async fn teardown() -> Result<(), String> {
+        spawn_local(async move {
+            while let Some(c) = delta_sub.next().await {
+                let request = c.get_value(REQUEST).unwrap_or_default();
+                bus::provider_delta(&request);
+                c.finish();
+            }
+        });
+
+        ctx.ready();
+        ctx.wait_teardown().await;
         RETIRING.store(true, Ordering::Release);
         runtime::teardown().await;
         Ok(())

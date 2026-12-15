@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use ride_client::Client;
 use serde::Serialize;
 use tauri::ipc::{Channel, Response};
@@ -6,6 +8,7 @@ use tokio::sync::watch;
 
 use crate::error::Failure;
 use crate::events::spawn_host_event_stream;
+use crate::ext_host::{TauriHostExtension, TauriRouteRegistry};
 use crate::prefs::{self, PrefsSnapshot};
 
 use super::{BootStatus, HostState};
@@ -33,14 +36,18 @@ pub async fn connect_client(
         Some(url) if !url.trim().is_empty() => url.trim().to_string(),
         _ => ride_kernel::Daemon::embedded().await?,
     };
+    let registry = Arc::new(TauriRouteRegistry::new());
+    let ext = Arc::new(TauriHostExtension::new(Arc::clone(&registry)));
     let client = tokio::task::spawn_blocking(move || match token {
-        Some(token) if !token.trim().is_empty() => Client::with_token(base, token),
-        _ => Client::new(base),
+        Some(token) if !token.trim().is_empty() => {
+            Client::with_token_and_extensions(base, token, vec![ext])
+        }
+        _ => Client::connect_with_extensions(Some(base), vec![ext]),
     })
     .await
     .map_err(|err| Failure::internal(err.to_string()))?;
 
-    state.replace_client(client);
+    state.replace_client(client, registry);
     Ok(state.boot_status_snapshot())
 }
 
@@ -59,8 +66,11 @@ pub async fn subscribe_host_events(
     on_event: Channel<Response>,
 ) -> Result<(), Failure> {
     let client = state.client()?;
+    let registry = state
+        .tauri_registry()
+        .unwrap_or_else(|| Arc::new(TauriRouteRegistry::new()));
     let (stop_tx, stop_rx) = watch::channel(false);
-    let handles = spawn_host_event_stream(client, on_event, stop_rx);
+    let handles = spawn_host_event_stream(client, registry, on_event, stop_rx);
     state.set_event_stream(stop_tx, handles);
     Ok(())
 }

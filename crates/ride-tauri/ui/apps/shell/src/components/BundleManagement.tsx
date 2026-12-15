@@ -57,9 +57,8 @@ export function BundleModuleSwitchList({
           approved: m.approved ?? [],
           pending: m.pending ?? bundle.pending_modules?.[m.name] ?? [],
           badges: [
-            m.target === 'kernel' ? 'Kernel' : 'Client',
-            ...(m.has_ui ? ['UI'] : []),
-            ...(m.has_tui ? ['TUI'] : []),
+            ...(m.has_wasm ? ['WASM'] : []),
+            ...(m.has_assets ? ['Assets'] : []),
           ],
         }))
       : bundle.modules.map((name) => {

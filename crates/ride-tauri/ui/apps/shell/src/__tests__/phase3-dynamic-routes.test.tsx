@@ -496,4 +496,109 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       expect(bridge.bundleUpgrade).toHaveBeenCalledWith('custom-notes', {});
     });
   });
+
+  it('scopes navigateModule route overrides so switching to another route on the same module keeps its own subPath', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    const connectIframe = async (iframe: HTMLIFrameElement): Promise<RideModuleSdk> => {
+      const sdkPromise = createSandboxClientSdk();
+      Object.defineProperty(iframe, 'contentWindow', {
+        configurable: true,
+        value: {
+          postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
+            window.dispatchEvent(
+              new MessageEvent('message', {
+                data,
+                ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
+              }),
+            );
+          },
+        },
+      });
+      fireEvent.load(iframe);
+      return sdkPromise;
+    };
+
+    const multiRouteMod: SyncedUiModule = {
+      bundle: 'ride-std',
+      version: '0.2.0',
+      module: 'ride-std-workspace',
+      ui_sha256: 'sha-ws',
+      ui: {
+        trust: 'sandboxed',
+        mode: 'iframe',
+        assets: 'ui/workspace',
+        entry: 'ui/workspace/index.html',
+        capabilities: ['navigation'],
+        routes: [
+          {
+            path: '/workspace',
+            title: 'Workspace',
+            title_i18n: { zh: '工作区' },
+            placement: 'sidebar',
+            icon: 'workspace',
+            order: 20,
+            is_default: true,
+          },
+          {
+            path: '/models',
+            title: 'Models',
+            title_i18n: { zh: '模型' },
+            placement: 'settings_tab',
+            icon: 'bot',
+            order: 10,
+          },
+        ],
+      },
+    };
+
+    const bridge = makeBridge({
+      prefsLoad: vi.fn().mockResolvedValue({
+        theme: 'light',
+        locale: 'zh',
+        daemons: [],
+        current: '',
+        token: '',
+      }),
+      uiModulesList: vi.fn().mockResolvedValue([multiRouteMod]),
+    });
+
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+    });
+    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+
+    const iframe = await waitFor(() => {
+      const el = screen.getByTestId('l2-sandbox-iframe-ride-std-workspace') as HTMLIFrameElement;
+      expect(el.getAttribute('src')).toBe(
+        'ride-mod://ride-std/ride-std-workspace/index.html?v=sha-ws',
+      );
+      return el;
+    });
+
+    const sdk = await connectIframe(iframe);
+    expect(sdk.navigation.getSubPath()).toBe('/workspace');
+
+    await act(async () => {
+      await sdk.navigation.navigateModule('ride-std', 'ride-std-workspace', '/models', {
+        tab: 'providers',
+      });
+    });
+    await waitFor(() => {
+      expect(sdk.navigation.getSubPath()).toBe('/models');
+    });
+
+    await user.click(screen.getByTestId('top-fab-drawer-trigger'));
+    const drawerPanel = await screen.findByTestId('nav-drawer-panel');
+    await user.click(within(drawerPanel).getByRole('button', { name: '工作区' }));
+    await waitFor(() => {
+      expect(sdk.navigation.getSubPath()).toBe('/workspace');
+    });
+  });
 });

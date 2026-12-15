@@ -1,20 +1,17 @@
-//! The Wasmtime 51 WASIp3 Component Model runtime: the engine, the component
-//! cache that keeps a 12 MB component from being compiled twice, and the one
-//! real `instantiate` a module's first request reaches.
-//!
-//! A [`WasmRuntime`] is compiled from bytes and remembers the manifest and
-//! bundle context it will be instantiated with; nothing runs here. The
-//! per-instance actor loop is [`super::actor`].
+//! The Wasmtime 51 WASIp3 Component Model runtime: engine, `.cwasm` cache,
+//! host extensions, unknown-import trap stubs, and single `start` export resolution.
 
 use super::*;
+use std::sync::RwLock;
 
 /// The Wasmtime 51 WASIp3 Component Model runtime that loads declarative
-/// `ride:kernel/module@0.1.0` components.
+/// `ride:kernel/ride-module@0.2.0` components.
 #[derive(Clone)]
 pub struct WasmRuntime {
     engine: Engine,
     cache_dir: std::path::PathBuf,
-    component_cache: Arc<std::sync::Mutex<std::collections::HashMap<u64, Component>>>,
+    component_cache: Arc<std::sync::Mutex<HashMap<u64, Component>>>,
+    extensions: Vec<Arc<dyn HostExtension>>,
 }
 
 impl Default for WasmRuntime {
@@ -61,6 +58,7 @@ impl WasmRuntime {
         let mut config = Config::new();
         config.wasm_component_model(true);
         config.wasm_component_model_async(true);
+        config.epoch_interruption(true);
         #[cfg(any(target_os = "ios", target_os = "android"))]
         {
             config
@@ -73,12 +71,33 @@ impl WasmRuntime {
             engine,
             cache_dir,
             component_cache: Arc::default(),
+            extensions: Vec::new(),
         })
     }
 
-    /// Compiles (or reuses) a component and remembers the manifest and
-    /// bundle context it will be instantiated with. No Wasm is run here:
-    /// the single real instantiation happens on the first request.
+    pub fn with_extension(mut self, extension: Arc<dyn HostExtension>) -> Self {
+        self.extensions.push(extension);
+        self
+    }
+
+    pub fn with_extensions(
+        mut self,
+        extensions: impl IntoIterator<Item = Arc<dyn HostExtension>>,
+    ) -> Self {
+        self.extensions.extend(extensions);
+        self
+    }
+
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
+    pub fn extensions(&self) -> &[Arc<dyn HostExtension>] {
+        &self.extensions
+    }
+
+    /// Compiles (or reuses) a component and extracts its `module-guest::start`
+    /// export plus exported interface names. No Wasm executes here.
     pub fn prepare_module(
         &self,
         manifest: ModuleManifest,
@@ -106,29 +125,36 @@ impl WasmRuntime {
                 }
             }
         };
-        let listener_index = component
-            .get_export_index(None, NETWORK_LISTENER_IFACE)
-            .and_then(|iface| component.get_export_index(Some(&iface), "handle"));
-        let hooks = component.get_export_index(None, MODULE_LIFECYCLE_IFACE);
-        let hook_index = |name: &str| {
-            hooks
-                .as_ref()
-                .and_then(|iface| component.get_export_index(Some(iface), name))
-        };
-        let init_index = hook_index("init");
-        let teardown_index = hook_index("teardown");
+        let start_index = component
+            .get_export_index(None, MODULE_GUEST_IFACE)
+            .and_then(|iface| component.get_export_index(Some(&iface), "start"))
+            .ok_or_else(|| {
+                format!(
+                    "module `{}` does not export `{MODULE_GUEST_IFACE}#start`",
+                    manifest.name
+                )
+            })?;
+        let exported_ifaces = component
+            .component_type()
+            .exports(&self.engine)
+            .map(|(name, _)| name.to_string())
+            .collect();
         Ok(WasmModule {
             runtime: self.clone(),
             component,
             manifest,
             bundle_ctx,
-            listener_index,
-            init_index,
-            teardown_index,
+            start_index,
+            exported_ifaces,
+            active_subs: Arc::new(RwLock::new(HashMap::new())),
             draining: Arc::new(AtomicBool::new(false)),
-            active: Arc::new(AtomicUsize::new(0)),
+            active_deliveries: Arc::new(AtomicUsize::new(0)),
             retired: Arc::new(tokio::sync::Notify::new()),
+            teardown_flag: Arc::new(AtomicBool::new(false)),
+            teardown_notify: Arc::new(tokio::sync::Notify::new()),
             finished: Arc::new(AtomicBool::new(false)),
+            finished_notify: Arc::new(tokio::sync::Notify::new()),
+            start_result: Arc::new(std::sync::Mutex::new(None)),
             actor: std::sync::Mutex::new(None),
         })
     }
@@ -140,16 +166,11 @@ impl WasmRuntime {
         ))
     }
 
-    /// Compiles `raw`, reusing the on-disk cwasm cache for anything big
-    /// enough that compiling it again would be felt (and always on mobile
-    /// Pulley targets). A cache file that no longer loads is removed and
-    /// ignored: `deserialize_file` fails on a cwasm this engine cannot run.
     fn compile_component(&self, raw: &[u8], hash: u64) -> Result<Component, String> {
         let should_cache =
             cfg!(any(target_os = "ios", target_os = "android")) || raw.len() > 256 * 1024;
         let cwasm_path = self.cwasm_path(hash);
-        // SAFETY: the file is this crate's own compile cache, named by the
-        // hash of the bytes it was made from.
+        // SAFETY: cache file lives inside our dedicated cache dir and is keyed by content hash.
         let cached = (should_cache && cwasm_path.is_file())
             .then(|| unsafe { Component::deserialize_file(&self.engine, &cwasm_path) });
         if let Some(Ok(comp)) = cached {
@@ -164,8 +185,7 @@ impl WasmRuntime {
             if std::fs::write(&tmp, &precompiled).is_ok()
                 && std::fs::rename(&tmp, &cwasm_path).is_ok()
             {
-                // SAFETY: `precompiled` was just produced by `self.engine.precompile_component`
-                // on the same engine configuration and atomically moved to `cwasm_path`.
+                // SAFETY: `precompiled` was just compiled by this engine on identical config.
                 if let Ok(comp) = unsafe { Component::deserialize_file(&self.engine, &cwasm_path) }
                 {
                     return Ok(comp);
@@ -183,31 +203,33 @@ impl WasmRuntime {
         bus: Bus,
         bundle_ctx: &BundleContext,
         module_manifest: ModuleManifest,
-        listener_index: Option<ComponentExportIndex>,
     ) -> Result<(Store<HostState>, Instance), String> {
         let mut linker = Linker::<HostState>::new(&self.engine);
         wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|err| err.to_string())?;
         wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
         wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
-        bindings::KernelModule::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
+        bindings::RideModule::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
             .map_err(|err| err.to_string())?;
-        let tracker = Arc::new(std::sync::Mutex::new(None));
-        let onion_hops = Arc::new(std::sync::Mutex::new(HashMap::new()));
-        let mut store = Store::new(
-            &self.engine,
-            HostState::new(
-                bus,
-                bundle_ctx.clone(),
-                module_manifest,
-                listener_index,
-                tracker.clone(),
-                onion_hops.clone(),
-            ),
-        );
-        store.task_group_hook(TaskGroupTracker {
-            current: tracker,
-            onion_hops,
-        });
+        for ext in &self.extensions {
+            ext.add_to_linker(&mut linker)
+                .map_err(|err| format!("host extension `{}` failed: {err}", ext.name()))?;
+        }
+        linker
+            .define_unknown_imports_as_traps(component)
+            .map_err(|err| err.to_string())?;
+        let ext_names = self
+            .extensions
+            .iter()
+            .map(|ext| ext.name().to_string())
+            .collect();
+        let mut state = HostState::new(bus, bundle_ctx.clone(), module_manifest, ext_names);
+        for ext in &self.extensions {
+            ext.on_store_init(&mut state);
+        }
+        let mut store = Store::new(&self.engine, state);
+        store.limiter(|s| &mut s.limits);
+        store.set_epoch_deadline(1);
+        store.epoch_deadline_async_yield_and_update(1);
         let instance = linker
             .instantiate_async(&mut store, component)
             .await
@@ -234,13 +256,11 @@ mod tests {
         let cwasm_path = runtime.cwasm_path(hash);
         assert!(cwasm_path.is_file(), "expected cwasm cache file on disk");
 
-        // Second call hits deserialize_file.
         let second = runtime
             .compile_component(padded.as_bytes(), hash)
             .expect("cached deserialize succeeds");
         drop(second);
 
-        // Corrupt cache is removed and recompiled cleanly.
         std::fs::write(&cwasm_path, b"corrupt-cwasm").expect("corrupt write");
         let third = runtime
             .compile_component(padded.as_bytes(), hash)

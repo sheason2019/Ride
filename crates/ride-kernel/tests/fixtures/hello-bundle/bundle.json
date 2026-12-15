@@ -1,15 +1,14 @@
 {
   "name": "hello-bundle",
-  "version": "0.1.0",
-  "protocol": "0.1.0",
+  "version": "0.2.0",
+  "protocol": "0.2.0",
   "modules": [
     {
       "name": "hello-bundle",
-      "version": "0.1.0",
-      "target": "kernel",
+      "version": "0.2.0",
       "phase": "extension",
       "wasm": "hello_bundle.wasm",
-      "emits": ["ride:kernel/ride-network-host@0.1.0", "proof"],
+      "emits": ["proof"],
       "listens": ["hello", "proof"]
     }
   ]

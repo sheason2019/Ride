@@ -8,42 +8,40 @@ use std::time::Duration;
 
 use crossterm::event::KeyCode;
 use ratatui::layout::{Position, Rect};
-use ride_kernel::wasm::ModuleTuiPresentation;
 use ride_tui::{HostInput, SandboxLimits};
-use tempfile::TempDir;
 use unicode_width::UnicodeWidthStr;
 
 use common::{
-    alt, boot_isolated_daemon, char_key, ctrl, fixture_wasm_path, key, make_host,
-    make_host_with_limits, render_buffer, render_frame_text, render_wide_text, synced_module,
-    wait_until,
+    TestModuleSpec, alt, boot_isolated_daemon, build_tui_bundle_tar, char_key, ctrl,
+    fixture_wasm_path, install_and_sync_routes, key, make_host, make_host_with_limits, modal_route,
+    page_route, render_buffer, render_frame_text, render_wide_text, wait_until,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn input_ime_capture_cjk_clipping_cursor_offset_and_overlay_clear() {
     let wasm_path = fixture_wasm_path();
-    let (_server, client, _home) = boot_isolated_daemon().await;
+    let wasm_bytes = std::fs::read(&wasm_path).unwrap();
+    let (_server, client, registry, _home) = boot_isolated_daemon().await;
     wait_until(Duration::from_secs(10), || client.connection_ready()).await;
-    let _ = client.sync_bundles().await;
 
-    let cache = TempDir::new().unwrap();
-    let mut host = make_host(client, cache.path());
-    host.sync_from_client();
-
-    let module = synced_module(
+    let mut host = make_host(client.clone(), registry);
+    let archive = build_tui_bundle_tar(
         "cjk-bundle",
-        "cjk",
-        &wasm_path,
-        vec![
-            ("/cjk", "CJK", ModuleTuiPresentation::Page, true),
-            ("/ime", "IME", ModuleTuiPresentation::Page, false),
-            ("/modal", "Modal", ModuleTuiPresentation::Modal, false),
-        ],
-        vec![],
-        vec![],
-        vec![],
+        "0.1.0",
+        &wasm_bytes,
+        &[TestModuleSpec {
+            name: "cjk",
+            routes: vec![
+                page_route("/cjk", "CJK", 1, true),
+                page_route("/ime", "IME", 2, false),
+                modal_route("/modal", "Modal", 3),
+            ],
+            commands: vec![],
+            topics: vec![],
+            capabilities: vec![],
+        }],
     );
-    host.sync_tui_modules(vec![module]);
+    install_and_sync_routes(&client, &mut host, archive).await;
     host.enter_workspace();
 
     // 1. Odd viewport width (25): content row y=1 has CJK wide chars; right-edge cell x=24 must not bleed.
@@ -109,7 +107,7 @@ async fn input_ime_capture_cjk_clipping_cursor_offset_and_overlay_clear() {
     let _ = render_frame_text(&mut host, 60, 14).await;
     host.router
         .open_modal(
-            &host.engine,
+            &host.registry,
             &host.services,
             ride_tui::shell::RouteId {
                 bundle: "cjk-bundle".to_string(),
@@ -143,36 +141,52 @@ async fn input_ime_capture_cjk_clipping_cursor_offset_and_overlay_clear() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sandbox_fault_isolation_and_hot_reload_recovery() {
     let wasm_path = fixture_wasm_path();
-    let (_server, client, _home) = boot_isolated_daemon().await;
+    let wasm_bytes = std::fs::read(&wasm_path).unwrap();
+    let (_server, client, registry, _home) = boot_isolated_daemon().await;
     wait_until(Duration::from_secs(10), || client.connection_ready()).await;
-    let _ = client.sync_bundles().await;
 
-    let cache = TempDir::new().unwrap();
-    // Use tighter fuel & epoch limits so infinite loops trap rapidly in tests.
     let limits = SandboxLimits {
-        fuel_per_call: 20_000_000,
-        epoch_deadline_ticks: 4,
-        ..SandboxLimits::default()
+        call_timeout: Duration::from_millis(250),
     };
-    let mut host = make_host_with_limits(client, cache.path(), limits);
-    host.sync_from_client();
+    let mut host = make_host_with_limits(client.clone(), registry, limits);
     let area = Rect::new(0, 0, 90, 24);
 
-    let module = synced_module(
+    let archive = build_tui_bundle_tar(
         "fault-bundle",
-        "faults",
-        &wasm_path,
-        vec![
-            ("/page-a", "Healthy", ModuleTuiPresentation::Page, true),
-            ("/loop", "Loop", ModuleTuiPresentation::Page, false),
-            ("/oom", "OOM", ModuleTuiPresentation::Page, false),
-            ("/forbid", "Forbid", ModuleTuiPresentation::Page, false),
+        "0.1.0",
+        &wasm_bytes,
+        &[
+            TestModuleSpec {
+                name: "healthy",
+                routes: vec![page_route("/page-a", "Healthy", 1, true)],
+                commands: vec![],
+                topics: vec![],
+                capabilities: vec![],
+            },
+            TestModuleSpec {
+                name: "looper",
+                routes: vec![page_route("/loop", "Loop", 2, false)],
+                commands: vec![],
+                topics: vec![],
+                capabilities: vec![],
+            },
+            TestModuleSpec {
+                name: "oomer",
+                routes: vec![page_route("/oom", "OOM", 3, false)],
+                commands: vec![],
+                topics: vec![],
+                capabilities: vec![],
+            },
+            TestModuleSpec {
+                name: "forbidder",
+                routes: vec![page_route("/forbid", "Forbid", 4, false)],
+                commands: vec![],
+                topics: vec![],
+                capabilities: vec![],
+            },
         ],
-        vec![],
-        vec![],
-        vec![],
     );
-    host.sync_tui_modules(vec![module]);
+    install_and_sync_routes(&client, &mut host, archive).await;
     host.enter_workspace();
 
     // 1. Mount healthy route and increment counter, then trigger guest panic ('P').

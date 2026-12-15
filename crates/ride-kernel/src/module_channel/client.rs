@@ -9,7 +9,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::wasm::{
     Bus, BusModule, CHAIN_REQUEST, KernelError, LINK_GONE_CHANNEL, LINK_UP_CHANNEL,
-    ListenerInvocation, ModuleManifest, ModulePhase, ModuleTarget, wasm_executor,
+    ListenerInvocation, ModuleManifest, ModulePhase, wasm_executor,
 };
 
 use super::{
@@ -86,7 +86,6 @@ impl ClientModuleDispatch {
 impl BusModule for ClientModuleDispatch {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new("client-modules")
-            .with_target(ModuleTarget::Client)
             .with_phase(ModulePhase::Core)
             .with_listen(MODULE_DISPATCH_CHANNEL)
             .with_listen(MODULE_STREAM_CHANNEL)
@@ -94,7 +93,7 @@ impl BusModule for ClientModuleDispatch {
             .with_listen(LINK_GONE_CHANNEL)
     }
 
-    fn invoke_listener(
+    fn deliver(
         &self,
         bus: &Bus,
         invocation: ListenerInvocation,

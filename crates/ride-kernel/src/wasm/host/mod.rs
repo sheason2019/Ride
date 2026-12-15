@@ -1,43 +1,39 @@
-//! The Wasmtime 50 Component Model host: the bindgen world, the per-store
-//! `HostState` a module's capabilities read from, and the runtime that
-//! compiles and instantiates a component.
-//!
-//! Everything a guest can reach — `sys`, `process`, the network host, WASI
-//! http — is implemented here against the one `HostState` each store owns, so
-//! a capability's permission check and the data it reads are the same bundle
-//! context. The per-instance actor loop lives in [`actor`].
+//! The Wasmtime 51 WASIp3 Component Model host: the `ride-module` bindgen
+//! world, the per-store `HostState` with typed host extension slots, and the
+//! WASIp3 stream bus implementation (`context`, `emit`, `module-context`).
 
 use super::*;
+use std::any::{Any, TypeId};
+use std::pin::Pin;
+use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::task::{Context, Poll};
+use tokio::sync::mpsc;
+use wasmtime::component::{
+    Accessor, Component, Destination, HasSelf, Instance, Linker, Resource, ResourceTable, Source,
+    StreamConsumer, StreamProducer, StreamReader, StreamResult,
+};
+use wasmtime::{Config, Engine, Store, StoreContextMut};
+use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 mod actor;
 mod runtime;
 mod sqlite;
 mod stream;
-/// The `sys` interface's host side: what the guest learns about the machine
-/// and its connection. (`sys_env`, not `sys`: the bindgen module of that name
-/// is what this file is implementing.)
 mod sys_env;
 
 pub use actor::WasmModule;
 pub use actor::wasm_executor;
 use bindings::ride::kernel::{process, sys};
 pub use runtime::WasmRuntime;
-use std::pin::Pin;
-use std::sync::atomic::AtomicBool;
-use std::task::{Context, Poll};
 pub(crate) use stream::TypedProducer;
 pub use stream::pipe_stream;
-use wasmtime::component::{
-    Accessor, Component, Destination, HasSelf, Instance, Linker, ResourceTable, Source,
-    StreamConsumer, StreamProducer, StreamReader, StreamResult, TaskGroupHook, TaskGroupId,
-};
-use wasmtime::{Config, Engine, Store, StoreContextMut};
-use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
+use stream::{ContextStreamProducer, PendingDelivery};
 
 pub mod bindings {
     wasmtime::component::bindgen!({
         path: "wit",
-        world: "kernel-module",
+        world: "ride-module",
         exports: { default: async },
         additional_derives: [
             PartialEq,
@@ -45,10 +41,93 @@ pub mod bindings {
             serde::Deserialize,
         ],
         with: {
-            "ride:kernel/ride-network-host.context": crate::wasm::NetworkContext,
+            "ride:kernel/bus.context": crate::wasm::host::HostContextEntry,
+            "ride:kernel/bus.module-context": crate::wasm::host::HostModuleContext,
             "ride:kernel/sqlite.connection": crate::wasm::host::sqlite::HostSqliteConn,
         },
     });
+}
+
+/// Counts one active delivery resource so drains observe in-flight calls.
+pub struct ActiveDeliveryGuard {
+    active: Arc<AtomicUsize>,
+    retired: Arc<tokio::sync::Notify>,
+    draining: Arc<AtomicBool>,
+}
+
+impl ActiveDeliveryGuard {
+    pub(super) fn enter(
+        active: &Arc<AtomicUsize>,
+        retired: &Arc<tokio::sync::Notify>,
+        draining: &Arc<AtomicBool>,
+    ) -> Self {
+        active.fetch_add(1, Ordering::AcqRel);
+        Self {
+            active: Arc::clone(active),
+            retired: Arc::clone(retired),
+            draining: Arc::clone(draining),
+        }
+    }
+}
+
+impl Drop for ActiveDeliveryGuard {
+    fn drop(&mut self) {
+        if self.active.fetch_sub(1, Ordering::AcqRel) == 1 && self.draining.load(Ordering::Acquire)
+        {
+            self.retired.notify_waiters();
+        }
+    }
+}
+
+/// Backing host resource for `ride:kernel/bus.context`.
+pub enum HostContextEntry {
+    Outbound {
+        chain_id: u64,
+    },
+    Delivery {
+        chain_id: u64,
+        frame_id: u64,
+        next_index: usize,
+        _active: Option<ActiveDeliveryGuard>,
+        reply: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+    },
+}
+
+impl HostContextEntry {
+    fn chain_id(&self) -> u64 {
+        match self {
+            Self::Outbound { chain_id } | Self::Delivery { chain_id, .. } => *chain_id,
+        }
+    }
+
+    fn resolve(&mut self, res: Result<(), String>) {
+        if let Self::Delivery { reply, _active, .. } = self {
+            if let Some(tx) = reply.take() {
+                let _ = tx.send(res);
+            }
+            *_active = None;
+        }
+    }
+}
+
+/// Shared lifecycle state wired between `WasmModule` and the store's `module-context`.
+pub struct ActorChannels {
+    pub(super) staged_subs:
+        std::sync::Mutex<HashMap<String, mpsc::UnboundedSender<PendingDelivery>>>,
+    pub(super) active_subs: Arc<RwLock<HashMap<String, mpsc::UnboundedSender<PendingDelivery>>>>,
+    pub(super) ready_done: Arc<AtomicBool>,
+    pub(super) startup_tx:
+        std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Result<(), String>>>>,
+    pub(super) teardown_flag: Arc<AtomicBool>,
+    pub(super) teardown_notify: Arc<tokio::sync::Notify>,
+    pub(super) active_deliveries: Arc<AtomicUsize>,
+    pub(super) retired: Arc<tokio::sync::Notify>,
+    pub(super) draining: Arc<AtomicBool>,
+}
+
+/// Backing host resource for `ride:kernel/bus.module-context`.
+pub struct HostModuleContext {
+    channels: Arc<ActorChannels>,
 }
 
 pub struct HostState {
@@ -56,52 +135,50 @@ pub struct HostState {
     wasi: WasiCtx,
     http_ctx: wasmtime_wasi_http::WasiHttpCtx,
     http_hooks: RideHttpHooks,
-    group_tracker: Arc<std::sync::Mutex<Option<TaskGroupId>>>,
-    onion_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveOnionHop>>>,
     bundle_ctx: BundleContext,
     module_manifest: ModuleManifest,
     connections: crate::hub::ConnectionHub,
-    listener_index: Arc<std::sync::Mutex<Option<ComponentExportIndex>>>,
+    extension_names: Vec<String>,
+    ext_state: HashMap<TypeId, Box<dyn Any + Send>>,
+    limits: wasmtime::StoreLimits,
     table: ResourceTable,
 }
 
-/// The live network chain a task group is inside, so `ctx.next()` can
-/// resume it. Only the chain id is needed now that typed onion is gone.
-#[derive(Clone)]
-struct ActiveOnionHop {
-    chain_id: u64,
-}
-
-struct TaskGroupTracker {
-    current: Arc<std::sync::Mutex<Option<TaskGroupId>>>,
-    onion_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveOnionHop>>>,
-}
-
-impl TaskGroupHook for TaskGroupTracker {
-    fn handle_start(&mut self, id: TaskGroupId) -> wasmtime::Result<()> {
-        let _ = id;
-        Ok(())
+impl HostState {
+    pub fn bus(&self) -> &Bus {
+        &self.bus
     }
 
-    fn handle_enter(&mut self, id: TaskGroupId) -> wasmtime::Result<()> {
-        *self.current.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
-        Ok(())
+    pub fn bundle_context(&self) -> &BundleContext {
+        &self.bundle_ctx
     }
 
-    fn handle_exit(&mut self, id: TaskGroupId) -> wasmtime::Result<()> {
-        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
-        if *current == Some(id) {
-            *current = None;
-        }
-        Ok(())
+    pub fn module_manifest(&self) -> &ModuleManifest {
+        &self.module_manifest
     }
 
-    fn handle_finish(&mut self, id: TaskGroupId) -> wasmtime::Result<()> {
-        self.onion_hops
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&id);
-        Ok(())
+    pub fn table(&self) -> &ResourceTable {
+        &self.table
+    }
+
+    pub fn table_mut(&mut self) -> &mut ResourceTable {
+        &mut self.table
+    }
+
+    pub fn insert_extension_state<T: Send + 'static>(&mut self, value: T) {
+        self.ext_state.insert(TypeId::of::<T>(), Box::new(value));
+    }
+
+    pub fn extension_state<T: 'static>(&self) -> Option<&T> {
+        self.ext_state
+            .get(&TypeId::of::<T>())
+            .and_then(|v| v.downcast_ref::<T>())
+    }
+
+    pub fn extension_state_mut<T: 'static>(&mut self) -> Option<&mut T> {
+        self.ext_state
+            .get_mut(&TypeId::of::<T>())
+            .and_then(|v| v.downcast_mut::<T>())
     }
 }
 
@@ -178,16 +255,8 @@ impl wasmtime_wasi_http::WasiHttpHooks for RideHttpHooks {
                 }
             }
         }
-        // `wasmtime-wasi-http`'s p3 client handler polls this future once
-        // and spawns it when pending, so the hyper connection is driven
-        // even when the guest only reads the response body.
         Box::new(async move {
             use http_body_util::BodyExt;
-            // Its client bounds a send only through the request options,
-            // and its TLS handshake reads none of them: a connect that
-            // hangs would hold the store forever. A send is over once the
-            // first body byte lands, so connect and first byte bound it
-            // together.
             let sent = options.unwrap_or_default();
             let outer = sent
                 .connect_timeout
@@ -224,9 +293,7 @@ impl HostState {
         bus: Bus,
         bundle_ctx: BundleContext,
         module_manifest: ModuleManifest,
-        listener_index: Option<ComponentExportIndex>,
-        group_tracker: Arc<std::sync::Mutex<Option<TaskGroupId>>>,
-        onion_hops: Arc<std::sync::Mutex<HashMap<TaskGroupId, ActiveOnionHop>>>,
+        extension_names: Vec<String>,
     ) -> Self {
         let http_hooks = RideHttpHooks {
             allow_net: bundle_ctx.allows(DangerousPermission::HostNet),
@@ -235,12 +302,6 @@ impl HostState {
         let takeover_paths = bundle_ctx
             .allow_embedded_takeover
             .then(|| bundle_ctx.paths.clone());
-        // The hub belongs to the host, not to one guest instance: a
-        // replacement instantiation must keep the links already
-        // registered on it (a swap replaces the module under live
-        // sockets), so the first hub made is the one every instance
-        // shares. Its uid is the identity the sockets were admitted
-        // under; a fresh hub would strand every registered peer.
         let connections = bus
             .connections
             .lock()
@@ -249,188 +310,347 @@ impl HostState {
                 crate::hub::ConnectionHub::new(bundle_ctx.client_auth.clone(), takeover_paths)
             })
             .clone();
-        let mut builder = WasiCtxBuilder::new();
-        builder
-            .allow_blocking_current_thread(true)
-            .stdout(std::io::stderr())
-            .inherit_stderr();
-        if bundle_ctx.allows(DangerousPermission::HostEnv) {
-            // `PWD` must not reach the guest: wasi-libc aliases the
-            // preopen prefix to it, and a path exactly equal to `$PWD`
-            // strips to an empty relative path, which `wasmtime-wasi`
-            // refuses with ENOENT.
-            for (k, v) in std::env::vars() {
-                if k != "PWD" {
-                    builder.env(&k, &v);
-                }
-            }
-        }
-        if let Err(err) = std::fs::create_dir_all(&bundle_ctx.sandbox_dir) {
-            eprintln!(
-                "warning: cannot create sandbox dir `{}`: {err}",
-                bundle_ctx.sandbox_dir.display()
-            );
-        }
-        // Canonical spelling: a sandbox reached through a symlink (Android's
-        // `/data/user/0/<pkg>` -> `/data/data/<pkg>`) otherwise makes the
-        // guest cross an absolute symlink inside its preopen, which the WASI
-        // sandbox answers with PERM.
-        let sandbox_dir = sys_env::canonical_dir(&bundle_ctx.sandbox_dir);
-        if let Err(err) = builder.preopened_dir(&sandbox_dir, "/bundle", FsPerms::ReadWrite) {
-            eprintln!(
-                "warning: cannot preopen sandbox dir `{}` as `/bundle`: {err}",
-                sandbox_dir.display()
-            );
-        }
-        // The guest sees only its own sandbox directory here.
-        builder.env("RIDE_SANDBOX_DIR", "/bundle");
-        if bundle_ctx.allows(DangerousPermission::HostFs) {
-            // The ride home in canonical spelling: `RIDE_HOME` reaches the
-            // guest as a host path it maps through `/host`, and a spelling
-            // that crosses a symlink (Android `/data/user/0/<pkg>`) makes
-            // that traversal fail with PERM inside the sandbox.
-            let ride_root = sys_env::canonical_dir(bundle_ctx.paths.root());
-            #[cfg(unix)]
-            let plan = match builder.preopened_dir("/", "/host", FsPerms::ReadWrite) {
-                Ok(_) => sys_env::HostMountPlan::SystemRoot,
-                Err(err) => {
-                    // The Android app sandbox may refuse to open `/` at
-                    // all. Shrink the mount to the ride home — the one tree
-                    // a host_fs guest must reach — and re-root its paths
-                    // there instead of mounting nothing.
-                    eprintln!(
-                        "warning: cannot preopen `/` as `/host` ({err}); \
-                         mounting the ride home `{}` as `/host` instead",
-                        ride_root.display()
-                    );
-                    let _ = std::fs::create_dir_all(ride_root.join("tmp"));
-                    if let Err(err) = builder.preopened_dir(&ride_root, "/host", FsPerms::ReadWrite)
-                    {
-                        eprintln!(
-                            "warning: cannot preopen the ride home `{}` as `/host`: {err}",
-                            ride_root.display()
-                        );
-                    }
-                    sys_env::HostMountPlan::RideHome
-                }
-            };
-            #[cfg(windows)]
-            let plan = {
-                for letter in b'A'..=b'Z' {
-                    let drive = char::from(letter);
-                    let root = format!("{drive}:\\");
-                    if std::path::Path::new(&root).is_dir()
-                        && let Err(err) = builder.preopened_dir(
-                            &root,
-                            format!("/host/{drive}"),
-                            FsPerms::ReadWrite,
-                        )
-                    {
-                        eprintln!(
-                            "warning: cannot preopen drive `{root}` as `/host/{drive}`: {err}"
-                        );
-                    }
-                }
-                sys_env::HostMountPlan::SystemRoot
-            };
-            #[cfg(not(any(unix, windows)))]
-            let plan = sys_env::HostMountPlan::SystemRoot;
-            // A bundle with the host filesystem may run the workspace: tell
-            // it where its home is, so an unparameterised `init()` can open
-            // the workspace from disk without a workspace-open channel
-            // carrying the path in. It is a host path; the guest maps it
-            // through its `/host` mount itself.
-            builder.env("RIDE_HOME", sys_env::guest_ride_home(&plan, &ride_root));
-            // Temp files land under /host when host_fs is granted so host tool
-            // runs can share them, while restricted bundles keep TMPDIR inside
-            // /bundle/tmp without leaking host paths. On Android the temp
-            // dir is canonicalised for the same symlink reason as the ride
-            // home; elsewhere the spelling the host already uses is kept.
-            let host_tmp = if cfg!(target_os = "android") {
-                sys_env::canonical_dir(&std::env::temp_dir())
-            } else {
-                std::env::temp_dir()
-            };
-            builder.env("TMPDIR", sys_env::guest_tmp_dir(&plan, &host_tmp));
-        } else {
-            let _ = std::fs::create_dir_all(bundle_ctx.sandbox_dir.join("tmp"));
-            builder.env("TMPDIR", "/bundle/tmp");
-        }
-        let table = ResourceTable::new();
+        let limits = match bundle_ctx.role {
+            NodeRole::Peer => wasmtime::StoreLimitsBuilder::new()
+                .memory_size(48 * 1024 * 1024)
+                .table_elements(20_000)
+                .build(),
+            NodeRole::Center => wasmtime::StoreLimits::default(),
+        };
+        let mut builder = build_wasi_ctx(&bundle_ctx);
         Self {
             bus,
             wasi: builder.build(),
             http_ctx: wasmtime_wasi_http::WasiHttpCtx::new(),
             http_hooks,
-            group_tracker,
-            onion_hops,
             bundle_ctx,
             module_manifest,
             connections,
-            listener_index: Arc::new(std::sync::Mutex::new(listener_index)),
-            table,
+            extension_names,
+            ext_state: HashMap::new(),
+            limits,
+            table: ResourceTable::new(),
         }
+    }
+}
+
+fn build_wasi_ctx(bundle_ctx: &BundleContext) -> WasiCtxBuilder {
+    let mut builder = WasiCtxBuilder::new();
+    builder
+        .allow_blocking_current_thread(true)
+        .stdout(std::io::stderr())
+        .inherit_stderr();
+    if bundle_ctx.allows(DangerousPermission::HostEnv) {
+        for (k, v) in std::env::vars() {
+            if k != "PWD" {
+                builder.env(&k, &v);
+            }
+        }
+    }
+    if let Err(err) = std::fs::create_dir_all(&bundle_ctx.sandbox_dir) {
+        eprintln!(
+            "warning: cannot create sandbox dir `{}`: {err}",
+            bundle_ctx.sandbox_dir.display()
+        );
+    }
+    let sandbox_dir = sys_env::canonical_dir(&bundle_ctx.sandbox_dir);
+    if let Err(err) = builder.preopened_dir(&sandbox_dir, "/bundle", FsPerms::ReadWrite) {
+        eprintln!(
+            "warning: cannot preopen sandbox dir `{}` as `/bundle`: {err}",
+            sandbox_dir.display()
+        );
+    }
+    builder.env("RIDE_SANDBOX_DIR", "/bundle");
+    if let Some(assets_dir) = &bundle_ctx.assets_dir
+        && assets_dir.is_dir()
+    {
+        let canon_assets = sys_env::canonical_dir(assets_dir);
+        if let Err(err) = builder.preopened_dir(&canon_assets, "/assets", FsPerms::ReadOnly) {
+            eprintln!(
+                "warning: cannot preopen assets dir `{}` as `/assets`: {err}",
+                canon_assets.display()
+            );
+        } else {
+            builder.env("RIDE_ASSETS_DIR", "/assets");
+        }
+    }
+    if bundle_ctx.allows(DangerousPermission::HostFs) {
+        let ride_root = sys_env::canonical_dir(bundle_ctx.paths.root());
+        let plan = mount_host_preopen(&mut builder, &ride_root);
+        builder.env("RIDE_HOME", sys_env::guest_ride_home(&plan, &ride_root));
+        let host_tmp = if cfg!(target_os = "android") {
+            sys_env::canonical_dir(&std::env::temp_dir())
+        } else {
+            std::env::temp_dir()
+        };
+        builder.env("TMPDIR", sys_env::guest_tmp_dir(&plan, &host_tmp));
+    } else {
+        let _ = std::fs::create_dir_all(bundle_ctx.sandbox_dir.join("tmp"));
+        builder.env("TMPDIR", "/bundle/tmp");
+    }
+    builder
+}
+
+fn mount_host_preopen(
+    builder: &mut WasiCtxBuilder,
+    ride_root: &std::path::Path,
+) -> sys_env::HostMountPlan {
+    #[cfg(unix)]
+    match builder.preopened_dir("/", "/host", FsPerms::ReadWrite) {
+        Ok(_) => sys_env::HostMountPlan::SystemRoot,
+        Err(err) => {
+            eprintln!(
+                "warning: cannot preopen `/` as `/host` ({err}); mounting `{}` as `/host`",
+                ride_root.display()
+            );
+            let _ = std::fs::create_dir_all(ride_root.join("tmp"));
+            if let Err(err) = builder.preopened_dir(ride_root, "/host", FsPerms::ReadWrite) {
+                eprintln!(
+                    "warning: cannot preopen `{}` as `/host`: {err}",
+                    ride_root.display()
+                );
+            }
+            sys_env::HostMountPlan::RideHome
+        }
+    }
+    #[cfg(windows)]
+    {
+        for letter in b'A'..=b'Z' {
+            let drive = char::from(letter);
+            let root = format!("{drive}:\\");
+            if std::path::Path::new(&root).is_dir() {
+                let _ = builder.preopened_dir(&root, format!("/host/{drive}"), FsPerms::ReadWrite);
+            }
+        }
+        sys_env::HostMountPlan::SystemRoot
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = ride_root;
+        sys_env::HostMountPlan::SystemRoot
     }
 }
 
 impl bindings::ride::kernel::process::Host for HostState {}
-impl bindings::ride::kernel::ride_network_host::Host for HostState {}
+impl bindings::ride::kernel::bus::Host for HostState {}
 
-impl bindings::ride::kernel::ride_network_host::HostContext for HostState {
-    fn new(&mut self) -> Resource<NetworkContext> {
-        Resource::new_own(self.bus.network.open() as u32)
+impl bindings::ride::kernel::bus::HostContext for HostState {
+    fn new(&mut self) -> Resource<HostContextEntry> {
+        let chain_id = self.bus.network.open();
+        self.table
+            .push(HostContextEntry::Outbound { chain_id })
+            .expect("push outbound context")
     }
 
-    fn get_value(&mut self, self_: Resource<NetworkContext>, key: String) -> Option<Vec<u8>> {
-        self.bus.network.get(u64::from(self_.rep()), &key)
+    fn get_value(&mut self, self_: Resource<HostContextEntry>, key: String) -> Option<Vec<u8>> {
+        let chain_id = self.table.get(&self_).ok()?.chain_id();
+        self.bus.network.get(chain_id, &key)
     }
 
-    fn set_value(&mut self, self_: Resource<NetworkContext>, key: String, value: Vec<u8>) {
+    fn set_value(&mut self, self_: Resource<HostContextEntry>, key: String, value: Vec<u8>) {
         if crate::wasm::network::is_reserved_chain_key(&key) {
             return;
         }
-        self.bus.network.set(u64::from(self_.rep()), key, value);
+        if let Ok(entry) = self.table.get(&self_) {
+            self.bus.network.set(entry.chain_id(), key, value);
+        }
     }
 
-    fn drop(&mut self, rep: Resource<NetworkContext>) -> wasmtime::Result<()> {
-        self.bus.network.close(u64::from(rep.rep()));
+    fn finish(&mut self, self_: Resource<HostContextEntry>) {
+        if let Ok(entry) = self.table.get_mut(&self_) {
+            entry.resolve(Ok(()));
+        }
+    }
+
+    fn fail(&mut self, self_: Resource<HostContextEntry>, reason: String) {
+        if let Ok(entry) = self.table.get_mut(&self_) {
+            entry.resolve(Err(reason));
+        }
+    }
+
+    fn drop(&mut self, rep: Resource<HostContextEntry>) -> wasmtime::Result<()> {
+        if let Ok(mut entry) = self.table.delete(rep) {
+            match entry {
+                HostContextEntry::Outbound { chain_id } => self.bus.network.close(chain_id),
+                HostContextEntry::Delivery { .. } => entry.resolve(Ok(())),
+            }
+        }
         Ok(())
     }
 }
 
-/// `next` resumes the chain where the listener running under this task
-/// group left it. Called outside a listening chain there is no hop and no
-/// channel, which is the guest's mistake, so it answers with an error.
-impl<T: 'static> bindings::ride::kernel::ride_network_host::HostContextWithStore<T>
-    for HasSelf<HostState>
-{
+impl bindings::ride::kernel::bus::HostContextWithStore<HostState> for HasSelf<HostState> {
     async fn next(
-        accessor: &Accessor<T, Self>,
-        self_: Resource<NetworkContext>,
+        accessor: &Accessor<HostState, Self>,
+        self_: Resource<HostContextEntry>,
     ) -> Result<(), String> {
         let (hop, bus) = accessor.with(|mut access| {
             let state = access.get();
-            let hop = state
-                .group_tracker
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .and_then(|group| {
-                    state
-                        .onion_hops
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get(&group)
-                        .cloned()
-                });
+            let hop = match state.table.get(&self_) {
+                Ok(HostContextEntry::Delivery {
+                    chain_id,
+                    frame_id,
+                    next_index,
+                    ..
+                }) => Some((*chain_id, *frame_id, *next_index)),
+                _ => None,
+            };
             (hop, state.bus.clone())
         });
-        let hop = hop.ok_or_else(|| "`next` was called outside a listening chain".to_string())?;
-        let _ = self_;
-        let step = bus
-            .network
-            .cursor(hop.chain_id)
-            .map_err(|err| err.reason())?;
-        bus.run_network(hop.chain_id, step).await
+        let (chain_id, frame_id, next_index) =
+            hop.ok_or_else(|| "`next` was called outside a listening chain".to_string())?;
+        bus.run_network_frame(chain_id, frame_id, next_index).await
+    }
+}
+
+impl bindings::ride::kernel::bus::HostModuleContext for HostState {
+    fn node_info(&mut self, _ctx: Resource<HostModuleContext>) -> sys::NodeInfo {
+        let assets_dir = self
+            .bundle_ctx
+            .assets_dir
+            .as_ref()
+            .filter(|dir| dir.is_dir())
+            .map(|_| "/assets".to_string());
+        let role = match self.bundle_ctx.role {
+            NodeRole::Center => sys::NodeRole::Center,
+            NodeRole::Peer => sys::NodeRole::Peer,
+        };
+        sys::NodeInfo {
+            role,
+            home_dir: self.bundle_ctx.paths.root().display().to_string(),
+            assets_dir,
+        }
+    }
+
+    fn has_extension(&mut self, _ctx: Resource<HostModuleContext>, iface: String) -> bool {
+        self.extension_names
+            .iter()
+            .any(|name| crate::wasm::wit_interface_matches(name, &iface))
+    }
+
+    fn extensions(&mut self, _ctx: Resource<HostModuleContext>) -> Vec<String> {
+        self.extension_names.clone()
+    }
+
+    fn ready(&mut self, self_: Resource<HostModuleContext>) {
+        let Ok(ctx) = self.table.get(&self_) else {
+            return;
+        };
+        let mut staged = ctx
+            .channels
+            .staged_subs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut active = ctx
+            .channels
+            .active_subs
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        for (ch, tx) in staged.drain() {
+            active.insert(ch, tx);
+        }
+        ctx.channels.ready_done.store(true, Ordering::Release);
+        if let Some(tx) = ctx
+            .channels
+            .startup_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = tx.send(Ok(()));
+        }
+    }
+
+    fn drop(&mut self, rep: Resource<HostModuleContext>) -> wasmtime::Result<()> {
+        let _ = self.table.delete(rep);
+        Ok(())
+    }
+}
+
+impl bindings::ride::kernel::bus::HostModuleContextWithStore<HostState> for HasSelf<HostState> {
+    async fn subscribe(
+        accessor: &Accessor<HostState, Self>,
+        self_: Resource<HostModuleContext>,
+        channel: String,
+    ) -> Result<StreamReader<Resource<HostContextEntry>>, String> {
+        let (channels, allowed) = accessor.with(|mut access| {
+            let state = access.get();
+            let allowed = state.module_manifest.allows_listen_channel(&channel);
+            let channels = state
+                .table
+                .get(&self_)
+                .map(|ctx| Arc::clone(&ctx.channels))
+                .map_err(|_| "module-context is no longer valid".to_string());
+            (channels, allowed)
+        });
+        let channels = channels?;
+        if !allowed {
+            return Err(format!(
+                "module is not declared to listen on channel `{channel}`"
+            ));
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        if channels.ready_done.load(Ordering::Acquire) {
+            let mut active = channels
+                .active_subs
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            if active
+                .get(&channel)
+                .is_some_and(|existing| !existing.is_closed())
+            {
+                return Err(format!("channel `{channel}` is already subscribed"));
+            }
+            active.insert(channel, tx);
+        } else {
+            let mut staged = channels
+                .staged_subs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if staged.contains_key(&channel) {
+                return Err(format!("channel `{channel}` is already subscribed"));
+            }
+            staged.insert(channel, tx);
+        }
+        let producer = ContextStreamProducer {
+            rx,
+            peeked: None,
+            active: Arc::clone(&channels.active_deliveries),
+            retired: Arc::clone(&channels.retired),
+            draining: Arc::clone(&channels.draining),
+        };
+        accessor
+            .with(|mut access| StreamReader::new(&mut access, producer))
+            .map_err(|err| err.to_string())
+    }
+
+    async fn wait_teardown(
+        accessor: &Accessor<HostState, Self>,
+        self_: Resource<HostModuleContext>,
+    ) -> () {
+        let (flag, notify) = match accessor.with(|mut access| {
+            access
+                .get()
+                .table
+                .get(&self_)
+                .map(|ctx| {
+                    (
+                        Arc::clone(&ctx.channels.teardown_flag),
+                        Arc::clone(&ctx.channels.teardown_notify),
+                    )
+                })
+                .ok()
+        }) {
+            Some(pair) => pair,
+            None => return,
+        };
+        loop {
+            let wait = notify.notified();
+            if flag.load(Ordering::Acquire) {
+                return;
+            }
+            wait.await;
+        }
     }
 }
 
@@ -474,15 +694,13 @@ impl<T: 'static> bindings::ride::kernel::process::HostWithStore<T> for HasSelf<H
     }
 }
 
-impl<T: 'static + Send> bindings::ride::kernel::ride_network_host::HostWithStore<T>
-    for HasSelf<HostState>
-{
+impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState> {
     async fn emit(
-        accessor: &Accessor<T, Self>,
+        accessor: &Accessor<HostState, Self>,
         channel: String,
-        ctx: Resource<NetworkContext>,
+        ctx: Resource<HostContextEntry>,
     ) -> Result<(), String> {
-        let (bus, caller_bundle, caller_module, allowed) = accessor.with(|mut access| {
+        let (bus, chain_id, caller_bundle, caller_module, allowed) = accessor.with(|mut access| {
             let state = access.get();
             let caller_bundle = state.bundle_ctx.bundle_name.clone();
             let caller_module = if state.bundle_ctx.module_name.is_empty() {
@@ -491,16 +709,21 @@ impl<T: 'static + Send> bindings::ride::kernel::ride_network_host::HostWithStore
                 state.bundle_ctx.module_name.clone()
             };
             let allowed = state.module_manifest.allows_emit_channel(&channel);
-            (state.bus.clone(), caller_bundle, caller_module, allowed)
+            let chain_id = state.table.get(&ctx).ok().map(HostContextEntry::chain_id);
+            (
+                state.bus.clone(),
+                chain_id,
+                caller_bundle,
+                caller_module,
+                allowed,
+            )
         });
+        let chain_id = chain_id.ok_or_else(|| "invalid network context".to_string())?;
         if !allowed {
             return Err(format!(
                 "module `{caller_bundle}::{caller_module}` is not permitted to emit on channel `{channel}`"
             ));
         }
-        let chain_id = u64::from(ctx.rep());
-        // Unforgeable caller identity stamped by the host; `set_value` drops
-        // guest writes to these keys.
         bus.network.set(
             chain_id,
             crate::wasm::network::CHAIN_CALLER_BUNDLE.to_string(),
@@ -511,53 +734,42 @@ impl<T: 'static + Send> bindings::ride::kernel::ride_network_host::HostWithStore
             crate::wasm::network::CHAIN_CALLER_MODULE.to_string(),
             caller_module.into_bytes(),
         );
-        // The context is the chain, so a marker the emitter wrote is a
-        // value on it. One rule reads them, and both this and a test go
-        // through it.
-        let route = bus.route_of(chain_id);
-        match route {
-            Route::Callback => {
-                // An event, not a request: every listener that declared
-                // the channel sees it — the mounted ones and the ones still
-                // draining, each of which may own streams the event
-                // belongs to. Nobody owns the chain, so there is no `next`
-                // to walk; the delivery is done when the last listener has
-                // seen it.
-                let target = bus.target_of(chain_id);
-                let target_ref = target
-                    .as_ref()
-                    .map(|(bundle, module)| (bundle.as_str(), module.as_str()));
-                let steps = match bus.network_steps_for(&channel, true, target_ref) {
-                    Ok(steps) => steps,
-                    Err(err) => return Err(err.reason()),
-                };
-                for module in steps {
-                    let invocation = ListenerInvocation {
-                        channel: channel.clone(),
-                        chain_id,
-                    };
-                    let _ = module.invoke_listener(&bus, invocation).await;
-                }
-                bus.network.retire(chain_id);
-                Ok(())
-            }
-            Route::Continue | Route::Request => {
-                // A request walks the chain. `continue` only decides
-                // whether the instances still draining are among the
-                // steps, so the answer can come back from the one that
-                // still holds the conversation. An optional hook with no
-                // listener is a no-op: an extension point nobody subscribed
-                // to must not break its caller.
-                let reaches_draining = route.reaches_draining();
-                if bus.optional_has_no_listener(chain_id, &channel, reaches_draining)? {
-                    bus.network.retire(chain_id);
-                    return Ok(());
-                }
-                bus.open_network_steps(chain_id, &channel, reaches_draining)?;
-                let out = bus.run_network(chain_id, 0).await;
-                bus.network.retire(chain_id);
-                out
-            }
-        }
+        emit_chain(&bus, &channel, chain_id).await
     }
+}
+
+async fn emit_chain(bus: &Bus, channel: &str, chain_id: u64) -> Result<(), String> {
+    let route = bus.route_of(chain_id);
+    if route == Route::Callback {
+        let target = bus.target_of(chain_id);
+        let target_ref = target
+            .as_ref()
+            .map(|(bundle, module)| (bundle.as_str(), module.as_str()));
+        let steps = bus
+            .network_steps_for(channel, true, target_ref)
+            .map_err(|err| err.reason())?;
+        let frame_id = bus
+            .network
+            .begin(chain_id, channel, Vec::new())
+            .map_err(|err| err.reason())?;
+        for module in steps {
+            let invocation = ListenerInvocation {
+                channel: channel.to_string(),
+                chain_id,
+                frame_id,
+                step_index: 0,
+            };
+            let _ = module.deliver(bus, invocation).await;
+        }
+        bus.network.retire_frame(chain_id, frame_id);
+        return Ok(());
+    }
+    let reaches_draining = route.reaches_draining();
+    if bus.optional_has_no_listener(chain_id, channel, reaches_draining)? {
+        return Ok(());
+    }
+    let frame_id = bus.open_network_frame(chain_id, channel, reaches_draining)?;
+    let out = bus.run_network_frame(chain_id, frame_id, 0).await;
+    bus.network.retire_frame(chain_id, frame_id);
+    out
 }

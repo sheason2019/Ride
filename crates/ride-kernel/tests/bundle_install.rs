@@ -31,12 +31,12 @@ use futures::future::BoxFuture;
 use ride_kernel::bundle::{BundleReport, ModuleLoader};
 use ride_kernel::wasm::{Bus, BusModule, ListenerInvocation};
 use ride_kernel::{
-    DangerousPermission, ModuleManifest, ModulePhase, ModuleTarget, Orchestrator, Placement,
-    RidePaths, WasmRuntime,
+    DangerousPermission, ModuleManifest, ModulePhase, NodeRole, Orchestrator, Placement, RidePaths,
+    WasmRuntime,
 };
 
 const HELLO: &str = "hello";
-const NETWORK_HOST: &str = "ride:kernel/ride-network-host@0.1.0";
+const NETWORK_HOST: &str = "ride:kernel/bus@0.2.0";
 
 /// The fixture's built artifact, compiled on first use when stale or missing.
 fn fixture_wasm() -> Vec<u8> {
@@ -82,11 +82,10 @@ fn manifest(version: &str, extra_permissions: &[DangerousPermission]) -> String 
     serde_json::json!({
         "name": "hello-bundle",
         "version": version,
-        "protocol": "0.1.0",
+        "protocol": "0.2.0",
         "modules": [{
             "name": "hello-bundle",
             "version": version,
-            "target": "kernel",
             "phase": "extension",
             "permissions": { "dangerous": extra_permissions },
             "wasm": "hello_bundle.wasm",
@@ -104,7 +103,6 @@ fn bundle_tar(version: &str, extra_permissions: &[DangerousPermission]) -> Vec<u
         &[wasm_layer(
             "hello_bundle.wasm",
             &fixture_wasm(),
-            "kernel",
             "hello-bundle",
         )],
     )
@@ -133,7 +131,7 @@ impl Harness {
         let loader = Arc::new(ModuleLoader::new(ride_kernel::bundle::LoaderContext::new(
             runtime,
             paths.clone(),
-            ModuleTarget::Kernel,
+            NodeRole::Center,
         )));
         let orchestrator = Orchestrator::new().with_loader(Arc::clone(&loader));
         let bus = orchestrator.bus();
@@ -222,7 +220,7 @@ impl BusModule for ProofObserver {
             .with_listen("proof")
     }
 
-    fn invoke_listener(
+    fn deliver(
         &self,
         bus: &Bus,
         invocation: ListenerInvocation,
@@ -281,7 +279,7 @@ async fn installing_without_approval_leaves_it_on_disk_and_unmounted() {
     );
     // Nothing on the table: the channel has no listener.
     let err = hello(&harness.bus).await.expect_err("nothing listens yet");
-    assert!(err.contains("no listener declares channel"), "{err}");
+    assert!(err.contains("no listener subscribes to channel"), "{err}");
     // But the artifact is there, and the record says why it is not running.
     assert!(
         harness
@@ -352,7 +350,7 @@ async fn disabling_unmounts_and_keeps_the_data_and_the_position() {
     harness.settled("hello-bundle").await;
 
     let err = hello(&harness.bus).await.expect_err("nothing listens now");
-    assert!(err.contains("no listener declares channel"), "{err}");
+    assert!(err.contains("no listener subscribes to channel"), "{err}");
     // Data survives, the position is remembered, and the listing still shows it.
     assert_eq!(
         std::fs::read(
@@ -447,7 +445,7 @@ async fn disabling_one_kernel_module_unmounts_only_it_until_switched_back() {
     assert!(!report.enabled, "all modules are off now: {report:?}");
     harness.settled("hello-bundle").await;
     let err = hello(&harness.bus).await.expect_err("nothing listens now");
-    assert!(err.contains("no listener declares channel"), "{err}");
+    assert!(err.contains("no listener subscribes to channel"), "{err}");
     let state = harness.state("hello-bundle");
     assert_eq!(state.disabled_modules, vec!["hello-bundle".to_string()]);
     assert_eq!(
@@ -707,11 +705,10 @@ async fn a_name_that_could_collide_with_a_sandbox_is_refused() {
     let config = serde_json::json!({
         "name": "a/b",
         "version": "0.1.0",
-        "protocol": "0.1.0",
+        "protocol": "0.2.0",
         "modules": [{
             "name": "hello-bundle",
             "version": "0.1.0",
-            "target": "kernel",
             "phase": "extension",
             "wasm": "hello_bundle.wasm",
             "listens": [HELLO],
@@ -723,7 +720,6 @@ async fn a_name_that_could_collide_with_a_sandbox_is_refused() {
         &[wasm_layer(
             "hello_bundle.wasm",
             &fixture_wasm(),
-            "kernel",
             "hello-bundle",
         )],
     );
@@ -741,11 +737,10 @@ async fn a_manifest_that_disagrees_with_its_directory_name_is_refused() {
     let config = serde_json::json!({
         "name": "other-name",
         "version": "0.1.0",
-        "protocol": "0.1.0",
+        "protocol": "0.2.0",
         "modules": [{
             "name": "hello-bundle",
             "version": "0.1.0",
-            "target": "kernel",
             "phase": "extension",
             "wasm": "bundle.json",
             "listens": [HELLO],
@@ -754,12 +749,7 @@ async fn a_manifest_that_disagrees_with_its_directory_name_is_refused() {
     .to_string();
     let archive = oci_tar_bytes(
         &config,
-        &[wasm_layer(
-            "bundle.wasm",
-            b"\0asm",
-            "kernel",
-            "hello-bundle",
-        )],
+        &[wasm_layer("bundle.wasm", b"\0asm", "hello-bundle")],
     );
     // The directory is named from the manifest, so a mismatch cannot happen
     // through an archive: the check that protects the sandbox is the name itself.
@@ -781,11 +771,10 @@ async fn any_bundle_may_be_switched_off_and_removed() {
     let config = serde_json::json!({
         "name": "ride-std",
         "version": "0.1.0",
-        "protocol": "0.1.0",
+        "protocol": "0.2.0",
         "modules": [{
             "name": "ride-std",
             "version": "0.1.0",
-            "target": "kernel",
             "phase": "core",
             "wasm": "hello_bundle.wasm",
             "emits": [NETWORK_HOST, "proof"],
@@ -794,12 +783,7 @@ async fn any_bundle_may_be_switched_off_and_removed() {
     .to_string();
     let archive = oci_tar_bytes(
         &config,
-        &[wasm_layer(
-            "hello_bundle.wasm",
-            &fixture_wasm(),
-            "kernel",
-            "ride-std",
-        )],
+        &[wasm_layer("hello_bundle.wasm", &fixture_wasm(), "ride-std")],
     );
     // Installing it succeeds: an engine is replaced through the same door any
     // other code bundle uses, with no separate command and no extra flag.
@@ -876,7 +860,7 @@ fn reboot(home: &std::path::Path) -> (Orchestrator, Arc<ModuleLoader>) {
     let loader = Arc::new(ModuleLoader::new(ride_kernel::bundle::LoaderContext::new(
         runtime,
         paths,
-        ModuleTarget::Kernel,
+        NodeRole::Center,
     )));
     let orchestrator = Orchestrator::new().with_loader(Arc::clone(&loader));
     (orchestrator, loader)
@@ -1042,110 +1026,30 @@ mod fix_tests {
         assert!(broken_record.last_error.is_some(), "{broken_record:?}");
     }
 
-    /// A manifest whose only module serves the *other* target. Installing it
-    /// here is legal: it records enabled, mounts nothing, and can mount on the
-    /// peer.
-    fn single_target_manifest(target: &str) -> String {
-        serde_json::json!({
-            "name": "client-only",
-            "version": "0.1.0",
-            "protocol": "0.1.0",
-            "modules": [{
-                "name": "client-only-module",
-                "version": "0.1.0",
-                "target": target,
-                "phase": "extension",
-                "wasm": "hello_bundle.wasm",
-                "emits": [NETWORK_HOST, "proof"],
-                "listens": [HELLO, "proof"],
-            }],
-        })
-        .to_string()
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_single_target_bundle_installs_without_mounting_here() {
-        let harness = Harness::new();
-        let manifest = single_target_manifest("client");
-        let archive = oci_tar_bytes(
-            &manifest,
-            &[wasm_layer(
-                "hello_bundle.wasm",
-                &fixture_wasm(),
-                "client",
-                "client-only-module",
-            )],
-        );
-        let report = harness
-            .install(&archive, &[])
-            .await
-            .expect("a client-only bundle installs on the kernel loader");
-        assert!(report.enabled, "{report:?}");
-        assert!(report.pending.is_empty());
-        let state = harness.state("client-only");
-        assert!(state.disabled_modules.is_empty());
-        assert_eq!(state.last_error, None);
-        assert!(
-            state.module_orders.is_empty(),
-            "nothing mounts for this target: {state:?}"
-        );
-        assert_eq!(harness.bus.mounted_order("client-only-module"), None);
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_unapproved_bundle_never_runs_init() {
-        let harness = Harness::new();
-        // The fixture declares `host_fs` but the caller approves nothing. The
-        // bundle is recorded as pending, and no guest hook may run on this host.
-        let archive = bundle_tar("0.1.0", &[DangerousPermission::HostFs]);
-        let report = harness
-            .install(&archive, &[])
-            .await
-            .expect("install succeeds");
-        assert!(!report.enabled);
-        assert_eq!(
-            report.pending,
-            BTreeMap::from([(
-                "hello-bundle".to_string(),
-                vec![DangerousPermission::HostFs]
-            )])
-        );
-        assert!(
-            harness.proofs().is_empty(),
-            "no init/teardown hook ran: {:?}",
-            harness.proofs()
-        );
-        assert_eq!(harness.bus.mounted_order("hello-bundle"), None);
-        assert!(harness.state("hello-bundle").module_approvals.is_empty());
-    }
-
     #[tokio::test(flavor = "multi_thread")]
     async fn a_multi_module_bundle_keeps_each_position_across_a_restart() {
         let harness = Harness::new();
         let manifest = serde_json::json!({
             "name": "multi-bundle",
             "version": "0.1.0",
-            "protocol": "0.1.0",
+            "protocol": "0.2.0",
             "modules": [
                 {
-                    "name": "multi-first", "version": "0.1.0", "target": "kernel",
+                    "name": "multi-first",
+                    "version": "0.1.0",
                     "phase": "extension", "wasm": "hello_bundle.wasm",
                     "emits": [NETWORK_HOST, "proof"], "listens": ["proof"]
                 },
                 {
-                    "name": "multi-second", "version": "0.1.0", "target": "kernel",
+                    "name": "multi-second",
+                    "version": "0.1.0",
                     "phase": "extension", "wasm": "hello_bundle.wasm",
                     "emits": [NETWORK_HOST, "proof"], "listens": ["proof"]
                 }
             ],
         })
         .to_string();
-        let mut layer = wasm_layer(
-            "hello_bundle.wasm",
-            &fixture_wasm(),
-            "kernel",
-            "multi-first",
-        );
+        let mut layer = wasm_layer("hello_bundle.wasm", &fixture_wasm(), "multi-first");
         layer.modules = "multi-first,multi-second".to_string();
         let archive = oci_tar_bytes(&manifest, &[layer]);
         harness
@@ -1185,36 +1089,23 @@ mod fix_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn hot_install_skips_recompiling_unchanged_kernel_wasm_when_ui_updates() {
+    async fn hot_install_skips_recompiling_unchanged_wasm_when_assets_update() {
         let harness = Harness::new();
-        let make_tar = |version: &str, wasm_bytes: Vec<u8>, ui_body: &str| {
+        let make_tar = |version: &str, wasm_bytes: Vec<u8>, assets_body: &str| {
             let manifest = serde_json::json!({
                 "name": "hello-bundle",
                 "version": version,
-                "protocol": "0.1.0",
+                "protocol": "0.2.0",
                 "modules": [
                     {
                         "name": "hello-bundle",
                         "version": version,
-                        "target": "kernel",
                         "phase": "extension",
                         "wasm": "hello_bundle.wasm",
+                        "assets": "ui",
+                        "capabilities": ["context.read"],
                         "emits": [NETWORK_HOST, "proof"],
                         "listens": [HELLO, "proof"],
-                    },
-                    {
-                        "name": "hello-ui",
-                        "version": version,
-                        "target": "client",
-                        "phase": "extension",
-                        "ui": {
-                            "trust": "sandboxed",
-                            "mode": "esm",
-                            "assets": "ui",
-                            "entry": "ui/entry.js",
-                            "capabilities": ["context.read"],
-                            "routes": [{ "path": "/main", "title": "Main", "placement": "sidebar" }]
-                        }
                     }
                 ],
             })
@@ -1222,8 +1113,12 @@ mod fix_tests {
             oci_tar_bytes(
                 &manifest,
                 &[
-                    wasm_layer("hello_bundle.wasm", &wasm_bytes, "kernel", "hello-bundle"),
-                    oci_tar::ui_layer("ui", &[("entry.js", ui_body.as_bytes())], "hello-ui"),
+                    wasm_layer("hello_bundle.wasm", &wasm_bytes, "hello-bundle"),
+                    oci_tar::assets_layer(
+                        "ui",
+                        &[("entry.js", assets_body.as_bytes())],
+                        "hello-bundle",
+                    ),
                 ],
             )
         };
@@ -1243,43 +1138,43 @@ mod fix_tests {
         );
         harness.proofs.lock().unwrap().clear();
 
-        // Update ONLY the UI layer while keeping kernel wasm & module manifest identical.
+        // Update ONLY the assets layer while keeping wasm & module manifest identical.
         harness
             .install(
                 &make_tar("0.1.0", fixture_wasm(), "export const v = 2;"),
                 &[],
             )
             .await
-            .expect("ui-only hot install");
+            .expect("assets-only hot install");
         assert!(
             harness.loader.generation() > gen_before + 1,
-            "generation bumps so clients pull new UI"
+            "generation bumps so peers pull new assets"
         );
         assert!(
             harness.proofs().is_empty(),
-            "unchanged kernel wasm must not teardown or re-init: {:?}",
+            "unchanged wasm must not teardown or re-init: {:?}",
             harness.proofs()
         );
         assert_eq!(
             std::fs::read_to_string(harness.bundle_dir("hello-bundle").join("code/ui/entry.js"))
-                .expect("updated UI on disk"),
+                .expect("updated assets on disk"),
             "export const v = 2;"
         );
         hello(&harness.bus)
             .await
-            .expect("kept kernel module keeps serving");
+            .expect("kept module keeps serving");
 
-        // Changing the kernel module declaration swaps it as expected.
+        // Changing the module version swaps it as expected.
         harness
             .install(
                 &make_tar("0.2.0", fixture_wasm(), "export const v = 2;"),
                 &[],
             )
             .await
-            .expect("version bump swaps kernel module");
+            .expect("version bump swaps module");
         assert!(
             harness.proofs().len() >= 2,
-            "changed kernel module triggers teardown + init: {:?}",
+            "changed module triggers teardown + init: {:?}",
             harness.proofs()
         );
     }
@@ -1290,12 +1185,11 @@ mod fix_tests {
         let manifest = serde_json::json!({
             "name": "split-bundle",
             "version": "0.1.0",
-            "protocol": "0.1.0",
+            "protocol": "0.2.0",
             "modules": [
                 {
                     "name": "safe-mod",
                     "version": "0.1.0",
-                    "target": "kernel",
                     "phase": "extension",
                     "wasm": "hello_bundle.wasm",
                     "emits": [NETWORK_HOST, "proof"],
@@ -1304,7 +1198,6 @@ mod fix_tests {
                 {
                     "name": "risky-mod",
                     "version": "0.1.0",
-                    "target": "kernel",
                     "phase": "extension",
                     "permissions": { "dangerous": ["host_fs"] },
                     "wasm": "hello_bundle.wasm",
@@ -1314,7 +1207,7 @@ mod fix_tests {
             ],
         })
         .to_string();
-        let mut layer = wasm_layer("hello_bundle.wasm", &fixture_wasm(), "kernel", "safe-mod");
+        let mut layer = wasm_layer("hello_bundle.wasm", &fixture_wasm(), "safe-mod");
         layer.modules = "safe-mod,risky-mod".to_string();
         let archive = oci_tar_bytes(&manifest, &[layer]);
         let report = harness

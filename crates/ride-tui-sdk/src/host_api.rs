@@ -1,35 +1,35 @@
-//! Ergonomic Rust wrappers around the `ride:tui-view/host-api` WIT imports.
+//! Guest helpers for host-supplied capabilities, routing, storage, and clipboard.
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::types::{HostAction, LogLevel};
+
 #[cfg(target_arch = "wasm32")]
 mod imp {
-    use crate::types::{HostAction, LogLevel};
-    use crate::wit_guest::ride::tui_view::host_api as wit;
+    use super::*;
+    use crate::wit_guest::active_view_id;
+    use crate::wit_guest::wit_host_bindings::host as wit;
+    use crate::wit_guest::wit_host_bindings::types as wit_types;
 
-    impl From<LogLevel> for wit::LogLevel {
-        fn from(value: LogLevel) -> Self {
-            match value {
-                LogLevel::Debug => Self::Debug,
-                LogLevel::Info => Self::Info,
-                LogLevel::Warn => Self::Warn,
-                LogLevel::Error => Self::Error,
-            }
+    fn to_wit_level(level: LogLevel) -> wit_types::LogLevel {
+        match level {
+            LogLevel::Debug => wit_types::LogLevel::Debug,
+            LogLevel::Info => wit_types::LogLevel::Info,
+            LogLevel::Warn => wit_types::LogLevel::Warn,
+            LogLevel::Error => wit_types::LogLevel::Error,
         }
     }
 
-    impl From<HostAction> for wit::HostAction {
-        fn from(value: HostAction) -> Self {
-            match value {
-                HostAction::OpenManager => Self::OpenManager,
-                HostAction::Quit => Self::Quit,
-            }
+    fn to_wit_action(action: HostAction) -> wit_types::HostAction {
+        match action {
+            HostAction::OpenManager => wit_types::HostAction::OpenManager,
+            HostAction::Quit => wit_types::HostAction::Quit,
         }
     }
 
     pub fn log(level: LogLevel, msg: &str) {
-        wit::log(level.into(), msg);
+        wit::log(to_wit_level(level), msg);
     }
 
     pub fn rpc_call(
@@ -58,11 +58,17 @@ mod imp {
         channel: &str,
         filter_json: Option<&str>,
     ) -> Result<u64, String> {
-        wit::stream_open(target_bundle, target_module, channel, filter_json)
+        wit::stream_open(
+            active_view_id(),
+            target_bundle,
+            target_module,
+            channel,
+            filter_json,
+        )
     }
 
     pub fn stream_close(sub_id: u64) {
-        wit::stream_close(sub_id);
+        wit::stream_close(active_view_id(), sub_id);
     }
 
     pub fn storage_get(key: &str) -> Result<Option<String>, String> {
@@ -82,27 +88,27 @@ mod imp {
     }
 
     pub fn topic_set(topic: &str, payload_json: &str) -> Result<(), String> {
-        wit::topic_set(topic, payload_json)
+        wit::topic_set(active_view_id(), topic, payload_json)
     }
 
     pub fn navigate(route_path: &str, params_json: Option<&str>) -> Result<(), String> {
-        wit::navigate(route_path, params_json)
+        wit::navigate(active_view_id(), route_path, params_json)
     }
 
     pub fn open_modal(route_path: &str, params_json: Option<&str>) -> Result<(), String> {
-        wit::open_modal(route_path, params_json)
+        wit::open_modal(active_view_id(), route_path, params_json)
     }
 
     pub fn close_modal() -> Result<(), String> {
-        wit::close_modal()
+        wit::close_modal(active_view_id())
     }
 
     pub fn go_back() -> Result<(), String> {
-        wit::go_back()
+        wit::go_back(active_view_id())
     }
 
     pub fn toast(level: LogLevel, msg: &str) {
-        wit::toast(level.into(), msg);
+        wit::toast(active_view_id(), to_wit_level(level), msg);
     }
 
     pub fn clipboard_write(text: &str) -> Result<(), String> {
@@ -118,16 +124,16 @@ mod imp {
     }
 
     pub fn request_host_action(action: HostAction) -> Result<(), String> {
-        wit::request_host_action(action.into())
+        wit::request_host_action(active_view_id(), to_wit_action(action))
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
-    use crate::types::{HostAction, LogLevel};
+    use super::*;
 
     fn unavailable() -> String {
-        "host-api is only available inside a wasm32-wasip2 TUI guest".to_string()
+        "host-api is only available inside WASM guest modules".to_string()
     }
 
     pub fn log(_level: LogLevel, _msg: &str) {}

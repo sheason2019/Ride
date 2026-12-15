@@ -173,7 +173,7 @@ function resolveSharedDepsPlugin() {
   };
 }
 
-const ALL_TARGETS = ['chat', 'workspace', 'models'];
+const ALL_TARGETS = ['chat', 'workspace'];
 
 function parseOnlyTargets(argv) {
   const idx = argv.indexOf('--only');
@@ -184,7 +184,7 @@ function parseOnlyTargets(argv) {
     .map((s) => s.trim())
     .filter(Boolean);
   if (selected.length === 0) {
-    throw new Error('--only requires at least one target: chat, workspace, or models');
+    throw new Error('--only requires at least one target: chat or workspace');
   }
   for (const name of selected) {
     if (!ALL_TARGETS.includes(name)) {

@@ -30,30 +30,27 @@ pub struct SourcesComponent;
 
 const SOURCES_TOOL: &str = "sources";
 
-impl exports::ride::kernel::ride_network_guest::Guest for SourcesComponent {
-    async fn handle(
-        channel: String,
-        ctx: &crate::ride::kernel::ride_network_host::Context,
-    ) -> Result<(), String> {
-        match channel.as_str() {
-            "ride-std::ext::tool-catalog" => catalog(ctx).await,
-            "ride-std::ext::tool-execute" => execute(ctx).await,
-            "ride-std::ext::config-validate" => validate(ctx).await,
-            "ride-std::ext::config-reloaded" => {
-                reconcile_reloaded(&ctx.get_value("request").unwrap_or_default());
-                Ok(())
-            }
-            "ride-std::ext::instruction" => instruction(ctx).await,
-            "ride-std::agent::event" => {
-                supervisor::on_agent_event(&ctx.get_value("request").unwrap_or_default()).await
-            }
-            other => Err(format!("ride-std-sources does not listen on `{other}`")),
-        }
-    }
-}
+use crate::ride::kernel::bus::{self, Context, ModuleContext};
+use crate::ride::kernel::sys::NodeRole;
+use wit_bindgen::rt::async_support::spawn_local;
 
-impl exports::ride::kernel::ride_module_guest::Guest for SourcesComponent {
-    async fn init() -> Result<(), String> {
+impl exports::ride::kernel::module_guest::Guest for SourcesComponent {
+    async fn start(ctx: ModuleContext) -> Result<(), String> {
+        if ctx.node_info().role != NodeRole::Center {
+            return Ok(());
+        }
+        let channels = [
+            "ride-std::ext::tool-catalog",
+            "ride-std::ext::tool-execute",
+            "ride-std::ext::config-validate",
+            "ride-std::ext::config-reloaded",
+            "ride-std::ext::instruction",
+            "ride-std::agent::event",
+        ];
+        let mut subs = Vec::with_capacity(channels.len());
+        for ch in channels {
+            subs.push((ch, ctx.subscribe(ch.to_string()).await?));
+        }
         match config::try_load().await {
             Ok(Some(sources)) => supervisor::reconcile(sources),
             Ok(None) => supervisor::defer_reconcile(),
@@ -62,9 +59,37 @@ impl exports::ride::kernel::ride_module_guest::Guest for SourcesComponent {
                 supervisor::defer_reconcile();
             }
         }
-        Ok(())
-    }
-    async fn teardown() -> Result<(), String> {
+        for (ch, mut sub) in subs {
+            spawn_local(async move {
+                while let Some(c) = sub.next().await {
+                    spawn_local(async move {
+                        let res = match ch {
+                            "ride-std::ext::tool-catalog" => catalog(&c).await,
+                            "ride-std::ext::tool-execute" => execute(&c).await,
+                            "ride-std::ext::config-validate" => validate(&c).await,
+                            "ride-std::ext::config-reloaded" => {
+                                reconcile_reloaded(&c.get_value("request").unwrap_or_default());
+                                Ok(())
+                            }
+                            "ride-std::ext::instruction" => instruction(&c).await,
+                            "ride-std::agent::event" => {
+                                supervisor::on_agent_event(
+                                    &c.get_value("request").unwrap_or_default(),
+                                )
+                                .await
+                            }
+                            other => Err(format!("ride-std-sources does not listen on `{other}`")),
+                        };
+                        match res {
+                            Ok(()) => c.finish(),
+                            Err(err) => c.fail(&err),
+                        }
+                    });
+                }
+            });
+        }
+        ctx.ready();
+        ctx.wait_teardown().await;
         supervisor::stop_all();
         Ok(())
     }
@@ -76,9 +101,9 @@ export!(SourcesComponent);
 pub(crate) async fn post_to_agent(request: PostRequest) -> Result<String, String> {
     let channel = "ride-std::agent::api";
     let frame = serde_json::to_vec(&ApiRequest::Post(request)).map_err(|err| err.to_string())?;
-    let ctx = crate::ride::kernel::ride_network_host::Context::new();
+    let ctx = Context::new();
     ctx.set_value("request", &frame);
-    crate::ride::kernel::ride_network_host::emit(channel.to_string(), &ctx).await?;
+    bus::emit(channel.to_string(), &ctx).await?;
     let raw_frame = ctx
         .get_value("response")
         .ok_or_else(|| format!("channel `{channel}` wrote no response"))?;
@@ -92,11 +117,9 @@ pub(crate) async fn post_to_agent(request: PostRequest) -> Result<String, String
 pub(crate) async fn history_last_answer(agent_id: &str) -> Option<String> {
     let channel = "ride-std::persist::server";
     let frame = serde_json::to_vec(&ServerRequest::LastAnswer(agent_id.to_string())).ok()?;
-    let ctx = crate::ride::kernel::ride_network_host::Context::new();
+    let ctx = Context::new();
     ctx.set_value("request", &frame);
-    crate::ride::kernel::ride_network_host::emit(channel.to_string(), &ctx)
-        .await
-        .ok()?;
+    bus::emit(channel.to_string(), &ctx).await.ok()?;
     let raw_frame = ctx.get_value("response")?;
     match serde_json::from_slice::<ServerResponse>(&raw_frame).ok()? {
         ServerResponse::Ok(ServerReply::Text(text)) => text,
@@ -158,7 +181,7 @@ fn sources_spec() -> ToolSpec {
     }
 }
 
-async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+async fn catalog(ctx: &Context) -> Result<(), String> {
     let raw = ctx.get_value("request").unwrap_or_default();
     let request: ToolCatalogRequest =
         serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
@@ -179,7 +202,7 @@ async fn catalog(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resul
     Ok(())
 }
 
-async fn execute(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+async fn execute(ctx: &Context) -> Result<(), String> {
     let raw = ctx.get_value("request").unwrap_or_default();
     let request: ToolExecuteRequest =
         serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
@@ -286,7 +309,7 @@ fn reconcile_reloaded(frame: &[u8]) {
     supervisor::reconcile(sources);
 }
 
-async fn validate(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+async fn validate(ctx: &Context) -> Result<(), String> {
     let raw = ctx.get_value("request").unwrap_or_default();
     let request: ConfigValidateRequest =
         serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
@@ -326,7 +349,7 @@ async fn validate(ctx: &crate::ride::kernel::ride_network_host::Context) -> Resu
     Ok(())
 }
 
-async fn instruction(ctx: &crate::ride::kernel::ride_network_host::Context) -> Result<(), String> {
+async fn instruction(ctx: &Context) -> Result<(), String> {
     ctx.next().await?;
     let mut response: InstructionResponse = match ctx.get_value("response") {
         Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,

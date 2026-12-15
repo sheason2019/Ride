@@ -23,7 +23,7 @@ use crate::exports::ride::std_client::view::{
 };
 use crate::protocol::config::{RideConfig, RideConfigPatch};
 use crate::protocol::wire::decode_bytes;
-use crate::ride::kernel::ride_network_host::{self, Context};
+use crate::ride::kernel::bus::{self, Context};
 use crate::ride::std_provider::types::{ApiType, Effort};
 use crate::view::ModelEntry;
 use crate::view::slash::catalog;
@@ -730,7 +730,7 @@ async fn emit_stream_event(subscription_id: &str, payload: Value) {
     if let Ok(bytes) = serde_json::to_vec(&body) {
         ctx.set_value("request", bytes.as_slice());
         ctx.set_value("callback", b"1".as_slice());
-        let _ = ride_network_host::emit(KERNEL_STREAM_CHANNEL.to_string(), &ctx).await;
+        let _ = bus::emit(KERNEL_STREAM_CHANNEL.to_string(), &ctx).await;
     }
 }
 

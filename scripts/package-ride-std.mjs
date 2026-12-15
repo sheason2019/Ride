@@ -15,8 +15,7 @@ import { gzipSync } from "node:zlib";
 const MODULE_UI_SOURCES = {
   "ride-std-persona": "crates/ride-std/ride-std-persona/ui",
   "ride-std-chat": "crates/ride-std/ui/dist/chat",
-  "ride-std-workspace-ui": "crates/ride-std/ui/dist/workspace",
-  "ride-std-workspace": "crates/ride-std/ui/dist/models",
+  "ride-std-workspace": "crates/ride-std/ui/dist/workspace",
 };
 
 const OCI_MANIFEST_MEDIA_TYPE = "application/vnd.oci.image.manifest.v1+json";
@@ -24,7 +23,7 @@ const OCI_INDEX_MEDIA_TYPE = "application/vnd.oci.image.index.v1+json";
 const RIDE_BUNDLE_ARTIFACT_TYPE = "application/vnd.ride.bundle.v1";
 const RIDE_BUNDLE_CONFIG_MEDIA_TYPE = "application/vnd.ride.bundle.config.v1+json";
 const RIDE_WASM_MEDIA_TYPE = "application/wasm";
-const RIDE_UI_LAYER_MEDIA_TYPE = "application/vnd.ride.ui.v1.tar+gzip";
+const RIDE_ASSETS_LAYER_MEDIA_TYPE = "application/vnd.ride.assets.v1.tar+gzip";
 
 function buildModuleUis(root, onlyUi = "") {
   const buildScript = path.join(root, "crates/ride-std/ui/build.mjs");
@@ -65,8 +64,7 @@ function collectModuleUiPackages(root, manifest) {
   const packages = [];
   const allFiles = [];
   for (const mod of manifest.modules ?? []) {
-    const ui = mod.ui;
-    if (!ui) continue;
+    if (!mod.assets) continue;
     const modName = mod.name;
     const relSource =
       MODULE_UI_SOURCES[modName] ?? path.join("crates/ride-std", modName, "ui");
@@ -78,25 +76,15 @@ function collectModuleUiPackages(root, manifest) {
       stat = null;
     }
     if (!stat || !stat.isDirectory()) {
-      throw new Error(`missing ui directory for ${modName}: ${srcDir}`);
+      throw new Error(`missing assets directory for ${modName}: ${srcDir}`);
     }
-    const assetsRel = String(ui.assets).replace(/^\/+|\/+$/g, "");
-    const entryRel = String(ui.entry).replace(/^\/+/, "");
-    let foundEntry = false;
+    const assetsRel = String(mod.assets).replace(/^\/+|\/+$/g, "");
     const modFiles = [];
     for (const filePath of walkFilesSorted(srcDir)) {
       const rel = path.relative(srcDir, filePath).split(path.sep).join("/");
       const arcname = `${assetsRel}/${rel}`;
-      if (arcname === entryRel) {
-        foundEntry = true;
-      }
       modFiles.push({ rel, src: filePath, data: fs.readFileSync(filePath) });
       allFiles.push({ src: filePath, arcname });
-    }
-    if (!foundEntry) {
-      throw new Error(
-        `ui.entry \`${entryRel}\` for ${modName} not found under ${srcDir}`,
-      );
     }
     modFiles.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
     packages.push({
@@ -196,34 +184,17 @@ function resolveWasmSource(wasmDir, wasmRel) {
 function collectWasmMetadata(wasmDir, manifest) {
   const byArcname = new Map();
   for (const mod of manifest.modules ?? []) {
-    if (mod.wasm) {
-      const arcname = mod.wasm;
-      const src = resolveWasmSource(wasmDir, arcname);
-      const entry = byArcname.get(arcname) ?? {
-        arcname,
-        src,
-        role: "module-wasm",
-        targets: new Set(),
-        modules: [],
-      };
-      entry.targets.add(mod.target ?? "kernel");
-      if (!entry.modules.includes(mod.name)) entry.modules.push(mod.name);
-      byArcname.set(arcname, entry);
-    }
-    if (mod.tui?.wasm) {
-      const arcname = String(mod.tui.wasm).replace(/^\/+/, "");
-      const src = resolveWasmSource(wasmDir, arcname);
-      const entry = byArcname.get(arcname) ?? {
-        arcname,
-        src,
-        role: "tui-wasm",
-        targets: new Set(),
-        modules: [],
-      };
-      entry.targets.add("tui");
-      if (!entry.modules.includes(mod.name)) entry.modules.push(mod.name);
-      byArcname.set(arcname, entry);
-    }
+    if (!mod.wasm) continue;
+    const arcname = mod.wasm;
+    const src = resolveWasmSource(wasmDir, arcname);
+    const entry = byArcname.get(arcname) ?? {
+      arcname,
+      src,
+      role: "module-wasm",
+      modules: [],
+    };
+    if (!entry.modules.includes(mod.name)) entry.modules.push(mod.name);
+    byArcname.set(arcname, entry);
   }
   return [...byArcname.values()];
 }
@@ -272,7 +243,11 @@ function packageOciRelease(
   const version = manifest.version;
   const refName = normalizeTag(rawTag, version);
   const protocol = manifest.protocol;
-  const dangerous = [...(manifest.permissions?.dangerous ?? [])].sort();
+  const dangerous = [
+    ...new Set(
+      (manifest.modules ?? []).flatMap((m) => m.permissions?.dangerous ?? []),
+    ),
+  ].sort();
 
   const layoutDir = path.join(distDir, `${name}.oci`);
   fs.rmSync(layoutDir, { recursive: true, force: true });
@@ -305,7 +280,6 @@ function packageOciRelease(
       annotations: {
         "org.opencontainers.image.title": wasm.arcname,
         "dev.ride.role": wasm.role,
-        "dev.ride.targets": [...wasm.targets].sort().join(","),
         "dev.ride.modules": wasm.modules.join(","),
       },
     });
@@ -316,15 +290,14 @@ function packageOciRelease(
     const gzBytes = buildDeterministicTarGz(pkg.files);
     const desc = writeBlob(gzBytes);
     layers.push({
-      mediaType: RIDE_UI_LAYER_MEDIA_TYPE,
+      mediaType: RIDE_ASSETS_LAYER_MEDIA_TYPE,
       digest: desc.digest,
       size: desc.size,
       annotations: {
         "org.opencontainers.image.title": `${pkg.assetsPrefix}.tar.gz`,
-        "dev.ride.role": "module-ui",
-        "dev.ride.targets": "ui",
+        "dev.ride.role": "module-assets",
         "dev.ride.modules": pkg.moduleName,
-        "dev.ride.ui.prefix": pkg.assetsPrefix,
+        "dev.ride.assets.prefix": pkg.assetsPrefix,
       },
     });
   }

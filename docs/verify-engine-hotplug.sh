@@ -6,7 +6,7 @@
 #
 #   sh docs/verify-engine-hotplug.sh
 #
-# Prerequisites: build `ride-cli` (`cargo build -p ride-cli`) and the 15
+# Prerequisites: build `ride-cli` (`cargo build -p ride-cli`) and the 12
 # `ride-std` wasm modules, then stage with `node scripts/package-ride-std.mjs --stage-only`.
 set -eu
 
@@ -28,7 +28,7 @@ build_engine() {
     printf 'cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \\\n'
     printf '    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \\\n'
     printf '    -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time \\\n'
-    printf '    -p ride-std-chat-tui -p ride-std-workspace-tui -p ride-std-models-tui -p ride-std-persona-tui --target wasm32-wasip2\n'
+    printf '    -p ride-std-chat --target wasm32-wasip2\n'
     printf 'node scripts/package-ride-std.mjs --stage-only\n'
 }
 

@@ -490,7 +490,7 @@ async fn chat(
 }
 
 /// Offers the outgoing client turn to `ride-std::ext::prompt-ingest` so client
-/// extensions (such as `ride-std-dispatch-client`) can attach `info` blocks before sending.
+/// extensions (such as `ride-std-dispatch`) can attach `info` blocks before sending.
 async fn ingested(agent_id: &str, content: Vec<ContentBlock>) -> Vec<ContentBlock> {
     let request = crate::ride::std_workspace::ext::PromptIngestRequest {
         agent_id: agent_id.to_string(),
@@ -500,15 +500,12 @@ async fn ingested(agent_id: &str, content: Vec<ContentBlock>) -> Vec<ContentBloc
     let Ok(request_bytes) = serde_json::to_vec(&request) else {
         return content;
     };
-    let ctx = crate::ride::kernel::ride_network_host::Context::new();
+    let ctx = crate::ride::kernel::bus::Context::new();
     ctx.set_value("request", &request_bytes);
     ctx.set_value("optional", b"1".as_slice());
-    if crate::ride::kernel::ride_network_host::emit(
-        "ride-std::ext::prompt-ingest".to_string(),
-        &ctx,
-    )
-    .await
-    .is_err()
+    if crate::ride::kernel::bus::emit("ride-std::ext::prompt-ingest".to_string(), &ctx)
+        .await
+        .is_err()
     {
         return content;
     }

@@ -1,6 +1,6 @@
 //! `ride-network` ingress/egress and internal slice channel dispatch.
 
-use crate::ride::kernel::ride_network_host::{self, Context};
+use crate::ride::kernel::bus::{self, Context};
 
 pub(crate) const LINK_GONE: &str = "link-gone";
 pub(crate) const LINK_ERROR: &str = "link-error";
@@ -56,9 +56,7 @@ pub(crate) async fn emit(channel: &str, to: Option<&str>, frame: String) -> bool
     if let Some(to) = to {
         ctx.set_value("to", to.as_bytes());
     }
-    ride_network_host::emit("egress".to_string(), &ctx)
-        .await
-        .is_ok()
+    bus::emit("egress".to_string(), &ctx).await.is_ok()
 }
 
 pub(crate) async fn optional_call<Req: serde::Serialize>(
@@ -69,7 +67,7 @@ pub(crate) async fn optional_call<Req: serde::Serialize>(
     let ctx = Context::new();
     ctx.set_value("request", &bytes);
     ctx.set_value("optional", b"1".as_slice());
-    ride_network_host::emit(channel.to_string(), &ctx).await?;
+    bus::emit(channel.to_string(), &ctx).await?;
     Ok(ctx.get_value("response"))
 }
 
@@ -77,7 +75,7 @@ pub(crate) async fn callback(channel: &str, bytes: &[u8]) -> Result<(), String> 
     let ctx = Context::new();
     ctx.set_value("request", bytes);
     ctx.set_value("callback", b"1".as_slice());
-    ride_network_host::emit(channel.to_string(), &ctx).await
+    bus::emit(channel.to_string(), &ctx).await
 }
 
 pub(crate) async fn sleep(dur: std::time::Duration) {

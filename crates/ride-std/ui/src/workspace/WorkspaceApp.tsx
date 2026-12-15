@@ -54,7 +54,7 @@ export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
     try {
       const reply = await sdk.ext.http<{ machines?: MachineEntry[] }>({
         bundle: 'ride-std',
-        module: 'ride-std-dispatch-server',
+        module: 'ride-std-dispatch',
         method: 'GET',
         path: '/machines',
       });

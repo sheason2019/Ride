@@ -7,7 +7,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ride_tui_sdk::types::{LogLevel, RouteMode, Size, TuiEvent};
 
-use crate::runtime::{HostServices, RouterCommand, WasmTuiEngine};
+use crate::runtime::{HostServices, RouterCommand, TuiRouteRegistry};
 
 use super::chrome::ShellRects;
 use super::router::{RegisteredRoute, RouteId, RouteSlot, Router, SlotState};
@@ -15,7 +15,7 @@ use super::router_cmds::{render_slot_for_rect, send_event_to_slot};
 
 impl Router {
     pub async fn mount_slot(
-        engine: &WasmTuiEngine,
+        registry: &Arc<TuiRouteRegistry>,
         services: &Arc<HostServices>,
         route: RegisteredRoute,
         mode: RouteMode,
@@ -27,26 +27,7 @@ impl Router {
             width: size.width.max(1),
             height: size.height.max(1),
         };
-        let wasm = match engine
-            .instantiate(&route.module, &route.wasm_path, Arc::clone(services))
-            .await
-        {
-            Ok(inst) => inst,
-            Err(err) => {
-                return (
-                    RouteSlot {
-                        route,
-                        mode,
-                        last_size: size,
-                        state: SlotState::Faulted { message: err },
-                        params_json,
-                        needs_remount: false,
-                    },
-                    Vec::new(),
-                );
-            }
-        };
-
+        let wasm = registry.mount_view(&route.entry);
         let mut slot = RouteSlot {
             route: route.clone(),
             mode,
@@ -68,13 +49,14 @@ impl Router {
             size,
             theme,
         };
-        let (_, cmds) = send_event_to_slot(&mut slot, mount_ev).await;
+        let (_, cmds) = send_event_to_slot(&mut slot, mount_ev, false).await;
+        let _ = services;
         (slot, cmds)
     }
 
     pub async fn navigate(
         &mut self,
-        engine: &WasmTuiEngine,
+        registry: &Arc<TuiRouteRegistry>,
         services: &Arc<HostServices>,
         target: RouteId,
         params_json: Option<String>,
@@ -91,9 +73,11 @@ impl Router {
         if let Some(prev) = self.active_page.clone()
             && prev != target
         {
+            let prev_deferred = self.deferred_upgrades.contains_key(&prev);
             if let Some(prev_slot) = self.keep_alive.get_mut(&prev) {
-                let (_, cmds) = send_event_to_slot(prev_slot, TuiEvent::Deactivate).await;
-                self.apply_commands(engine, services, cmds, content_size, 0)
+                let (_, cmds) =
+                    send_event_to_slot(prev_slot, TuiEvent::Deactivate, prev_deferred).await;
+                self.apply_commands(registry, services, cmds, content_size, 0)
                     .await;
             }
             self.history.push(prev);
@@ -102,16 +86,17 @@ impl Router {
             }
         }
         self.active_page = Some(target.clone());
+        let target_deferred = self.deferred_upgrades.contains_key(&target);
         let cmds = if let Some(existing) = self.keep_alive.get_mut(&target) {
             if let SlotState::Running { dirty, .. } = &mut existing.state {
                 *dirty = true;
             }
-            send_event_to_slot(existing, TuiEvent::Activate(params_json))
+            send_event_to_slot(existing, TuiEvent::Activate(params_json), target_deferred)
                 .await
                 .1
         } else {
             let (slot, cmds) = Self::mount_slot(
-                engine,
+                registry,
                 services,
                 route,
                 RouteMode::Page,
@@ -123,13 +108,13 @@ impl Router {
             self.keep_alive.insert(target, slot);
             cmds
         };
-        self.apply_commands(engine, services, cmds, content_size, 0)
+        self.apply_commands(registry, services, cmds, content_size, 0)
             .await;
     }
 
     pub async fn open_modal(
         &mut self,
-        engine: &WasmTuiEngine,
+        registry: &Arc<TuiRouteRegistry>,
         services: &Arc<HostServices>,
         target: RouteId,
         params_json: Option<String>,
@@ -144,7 +129,7 @@ impl Router {
             return;
         };
         let (slot, cmds) = Self::mount_slot(
-            engine,
+            registry,
             services,
             route,
             RouteMode::Modal,
@@ -154,7 +139,7 @@ impl Router {
         )
         .await;
         self.modal_stack.push(slot);
-        self.apply_commands(engine, services, cmds, content_size, 0)
+        self.apply_commands(registry, services, cmds, content_size, 0)
             .await;
     }
 
@@ -164,7 +149,7 @@ impl Router {
 
     pub async fn go_back(
         &mut self,
-        engine: &WasmTuiEngine,
+        registry: &Arc<TuiRouteRegistry>,
         services: &Arc<HostServices>,
         content_size: Size,
     ) {
@@ -174,20 +159,26 @@ impl Router {
         while let Some(prev) = self.history.pop() {
             if self.find_route(&prev).is_some() {
                 let current = self.active_page.take();
-                if let Some(curr_id) = current
-                    && let Some(curr_slot) = self.keep_alive.get_mut(&curr_id)
-                {
-                    let (_, cmds) = send_event_to_slot(curr_slot, TuiEvent::Deactivate).await;
-                    self.apply_commands(engine, services, cmds, content_size, 0)
-                        .await;
+                if let Some(curr_id) = current {
+                    let curr_deferred = self.deferred_upgrades.contains_key(&curr_id);
+                    if let Some(curr_slot) = self.keep_alive.get_mut(&curr_id) {
+                        let (_, cmds) =
+                            send_event_to_slot(curr_slot, TuiEvent::Deactivate, curr_deferred)
+                                .await;
+                        self.apply_commands(registry, services, cmds, content_size, 0)
+                            .await;
+                    }
                 }
                 self.active_page = Some(prev.clone());
+                let prev_deferred = self.deferred_upgrades.contains_key(&prev);
                 if let Some(prev_slot) = self.keep_alive.get_mut(&prev) {
                     if let SlotState::Running { dirty, .. } = &mut prev_slot.state {
                         *dirty = true;
                     }
-                    let (_, cmds) = send_event_to_slot(prev_slot, TuiEvent::Activate(None)).await;
-                    self.apply_commands(engine, services, cmds, content_size, 0)
+                    let (_, cmds) =
+                        send_event_to_slot(prev_slot, TuiEvent::Activate(None), prev_deferred)
+                            .await;
+                    self.apply_commands(registry, services, cmds, content_size, 0)
                         .await;
                 }
                 return;
@@ -197,7 +188,7 @@ impl Router {
 
     pub async fn cycle_page(
         &mut self,
-        engine: &WasmTuiEngine,
+        registry: &Arc<TuiRouteRegistry>,
         services: &Arc<HostServices>,
         forward: bool,
         content_size: Size,
@@ -220,14 +211,14 @@ impl Router {
             None => pages[0].clone(),
         };
         if self.active_page.as_ref() != Some(&next) {
-            self.navigate(engine, services, next, None, content_size)
+            self.navigate(registry, services, next, None, content_size)
                 .await;
         }
     }
 
     pub async fn select_page_index(
         &mut self,
-        engine: &WasmTuiEngine,
+        registry: &Arc<TuiRouteRegistry>,
         services: &Arc<HostServices>,
         idx: usize,
         content_size: Size,
@@ -240,25 +231,78 @@ impl Router {
         if let Some(target) = pages.get(idx).cloned()
             && self.active_page.as_ref() != Some(&target)
         {
-            self.navigate(engine, services, target, None, content_size)
+            self.navigate(registry, services, target, None, content_size)
                 .await;
+        }
+    }
+
+    async fn resolve_route_after_restart(
+        &mut self,
+        registry: &Arc<TuiRouteRegistry>,
+        services: &Arc<HostServices>,
+        route: RegisteredRoute,
+    ) -> RegisteredRoute {
+        let old_instance = route.entry.instance_id;
+        let mut rx = registry.watch();
+        if let Err(err) = services
+            .client
+            .restart_module(&route.id.bundle, &route.id.module)
+            .await
+        {
+            self.pending_toasts
+                .push((LogLevel::Error, format!("重启模块失败：{err}")));
+            return route;
+        }
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            if let Some(updated) = registry.snapshot_routes().into_iter().find(|r| {
+                r.bundle == route.id.bundle
+                    && r.module == route.id.module
+                    && r.spec.path == route.id.path
+                    && r.instance_id != old_instance
+            }) {
+                self.sync_routes(registry, &services.caller_modules());
+                return self
+                    .find_route(&route.id)
+                    .cloned()
+                    .unwrap_or_else(|| RegisteredRoute {
+                        entry: updated,
+                        ..route
+                    });
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return route;
+            }
+            if tokio::time::timeout(deadline - now, rx.changed())
+                .await
+                .is_err()
+            {
+                return route;
+            }
         }
     }
 
     pub async fn reload_focused(
         &mut self,
-        engine: &WasmTuiEngine,
+        registry: &Arc<TuiRouteRegistry>,
         services: &Arc<HostServices>,
         rects: ShellRects,
     ) {
-        if let Some(top) = self.modal_stack.last_mut() {
-            let route = top.route.clone();
+        if let Some(top) = self.modal_stack.last() {
+            let need_restart = top.is_faulted() || top.route.entry.tx.is_closed();
+            let mut route = top.route.clone();
+            if need_restart {
+                route = self
+                    .resolve_route_after_restart(registry, services, route)
+                    .await;
+            }
             let size = Size {
                 width: rects.modal_inner.width.max(1),
                 height: rects.modal_inner.height.max(1),
             };
             let (fresh, cmds) = Self::mount_slot(
-                engine,
+                registry,
                 services,
                 route,
                 RouteMode::Modal,
@@ -267,9 +311,11 @@ impl Router {
                 self.theme,
             )
             .await;
-            *top = fresh;
+            if let Some(top) = self.modal_stack.last_mut() {
+                *top = fresh;
+            }
             self.apply_commands(
-                engine,
+                registry,
                 services,
                 cmds,
                 Size {
@@ -284,9 +330,19 @@ impl Router {
         let Some(target) = self.focused_route_id().cloned() else {
             return;
         };
-        let Some(route) = self.find_route(&target).cloned() else {
+        let Some(mut route) = self.find_route(&target).cloned() else {
             return;
         };
+        let need_restart = self
+            .keep_alive
+            .get(&target)
+            .is_some_and(RouteSlot::is_faulted)
+            || route.entry.tx.is_closed();
+        if need_restart {
+            route = self
+                .resolve_route_after_restart(registry, services, route)
+                .await;
+        }
         let (mode, size) = if let Some(split) = &self.split {
             let (left, _, right) = ShellRects::split_panes(rects.content, split.left_pct);
             let r = if split.focus_right { right } else { left };
@@ -307,10 +363,10 @@ impl Router {
             )
         };
         let (fresh, cmds) =
-            Self::mount_slot(engine, services, route, mode, size, None, self.theme).await;
+            Self::mount_slot(registry, services, route, mode, size, None, self.theme).await;
         self.keep_alive.insert(target, fresh);
         self.apply_commands(
-            engine,
+            registry,
             services,
             cmds,
             Size {
@@ -324,32 +380,34 @@ impl Router {
 
     pub async fn dispatch_focused_event(
         &mut self,
-        engine: &WasmTuiEngine,
+        registry: &Arc<TuiRouteRegistry>,
         services: &Arc<HostServices>,
         ev: TuiEvent,
         content_size: Size,
     ) -> bool {
         let (handled, cmds) = if let Some(top) = self.modal_stack.last_mut() {
-            send_event_to_slot(top, ev).await
+            let deferred = self.deferred_upgrades.contains_key(&top.route.id);
+            send_event_to_slot(top, ev, deferred).await
         } else if let Some(target) = self.focused_route_id().cloned() {
+            let deferred = self.deferred_upgrades.contains_key(&target);
             if let Some(slot) = self.keep_alive.get_mut(&target) {
-                send_event_to_slot(slot, ev).await
+                send_event_to_slot(slot, ev, deferred).await
             } else {
                 (false, Vec::new())
             }
         } else {
             (false, Vec::new())
         };
-        self.apply_commands(engine, services, cmds, content_size, 0)
+        self.apply_commands(registry, services, cmds, content_size, 0)
             .await;
         handled
     }
 
     pub async fn deliver_stream_event(
         &mut self,
-        engine: &WasmTuiEngine,
+        registry: &Arc<TuiRouteRegistry>,
         services: &Arc<HostServices>,
-        instance_id: u64,
+        view_id: u64,
         sub_id: u64,
         payload_json: String,
         content_size: Size,
@@ -366,20 +424,21 @@ impl Router {
         {
             let matches = matches!(
                 &slot.state,
-                SlotState::Running { wasm, .. } if wasm.instance_id == instance_id
+                SlotState::Running { wasm, .. } if wasm.view_id == view_id
             );
             if matches {
-                cmds = send_event_to_slot(slot, ev).await.1;
+                let deferred = self.deferred_upgrades.contains_key(&slot.route.id);
+                cmds = send_event_to_slot(slot, ev, deferred).await.1;
                 break;
             }
         }
-        self.apply_commands(engine, services, cmds, content_size, 0)
+        self.apply_commands(registry, services, cmds, content_size, 0)
             .await;
     }
 
     pub async fn prepare_frame(
         &mut self,
-        engine: &WasmTuiEngine,
+        registry: &Arc<TuiRouteRegistry>,
         services: &Arc<HostServices>,
         rects: ShellRects,
     ) {
@@ -388,8 +447,8 @@ impl Router {
             width: rects.content.width.max(1),
             height: rects.content.height.max(1),
         };
-        let mut cmds = Vec::new();
-        self.remount_flagged_modals(engine, services, rects, &mut cmds)
+        let mut cmds = registry.take_global_commands();
+        self.remount_flagged_modals(registry, services, rects, &mut cmds)
             .await;
         if std::mem::take(&mut self.theme_dirty) {
             let theme = self.theme;
@@ -398,29 +457,31 @@ impl Router {
                 .values_mut()
                 .chain(self.modal_stack.iter_mut())
             {
-                let (_, slot_cmds) = send_event_to_slot(slot, TuiEvent::ThemeChanged(theme)).await;
+                let deferred = self.deferred_upgrades.contains_key(&slot.route.id);
+                let (_, slot_cmds) =
+                    send_event_to_slot(slot, TuiEvent::ThemeChanged(theme), deferred).await;
                 cmds.extend(slot_cmds);
             }
         }
-        self.render_visible_slots(engine, services, rects, &mut cmds)
+        self.render_visible_slots(registry, services, rects, &mut cmds)
             .await;
         if !self.deferred_upgrades.is_empty() {
             let before = self.deferred_upgrades.len();
             self.flush_deferred_upgrades();
             if self.deferred_upgrades.len() < before {
-                self.remount_flagged_modals(engine, services, rects, &mut cmds)
+                self.remount_flagged_modals(registry, services, rects, &mut cmds)
                     .await;
-                self.render_visible_slots(engine, services, rects, &mut cmds)
+                self.render_visible_slots(registry, services, rects, &mut cmds)
                     .await;
             }
         }
-        self.apply_commands(engine, services, cmds, content_size, 0)
+        self.apply_commands(registry, services, cmds, content_size, 0)
             .await;
     }
 
     async fn remount_flagged_modals(
         &mut self,
-        engine: &WasmTuiEngine,
+        registry: &Arc<TuiRouteRegistry>,
         services: &Arc<HostServices>,
         rects: ShellRects,
         cmds: &mut Vec<RouterCommand>,
@@ -432,7 +493,7 @@ impl Router {
                     height: rects.modal_inner.height.max(1),
                 };
                 let (fresh, mount_cmds) = Self::mount_slot(
-                    engine,
+                    registry,
                     services,
                     slot.route.clone(),
                     RouteMode::Modal,
@@ -449,7 +510,7 @@ impl Router {
 
     async fn render_visible_slots(
         &mut self,
-        engine: &WasmTuiEngine,
+        registry: &Arc<TuiRouteRegistry>,
         services: &Arc<HostServices>,
         rects: ShellRects,
         cmds: &mut Vec<RouterCommand>,
@@ -458,7 +519,7 @@ impl Router {
             let (left_r, _, right_r) = ShellRects::split_panes(rects.content, split.left_pct);
             cmds.extend(
                 self.ensure_and_render_keep_alive(
-                    engine,
+                    registry,
                     services,
                     &split.left,
                     RouteMode::SplitPane,
@@ -468,7 +529,7 @@ impl Router {
             );
             cmds.extend(
                 self.ensure_and_render_keep_alive(
-                    engine,
+                    registry,
                     services,
                     &split.right,
                     RouteMode::SplitPane,
@@ -479,7 +540,7 @@ impl Router {
         } else if let Some(page_id) = self.active_page.clone() {
             cmds.extend(
                 self.ensure_and_render_keep_alive(
-                    engine,
+                    registry,
                     services,
                     &page_id,
                     RouteMode::Page,
@@ -490,13 +551,14 @@ impl Router {
         }
 
         if let Some(top) = self.modal_stack.last_mut() {
-            cmds.extend(render_slot_for_rect(top, rects.modal_inner).await);
+            let deferred = self.deferred_upgrades.contains_key(&top.route.id);
+            cmds.extend(render_slot_for_rect(top, rects.modal_inner, deferred).await);
         }
     }
 
     async fn ensure_and_render_keep_alive(
         &mut self,
-        engine: &WasmTuiEngine,
+        registry: &Arc<TuiRouteRegistry>,
         services: &Arc<HostServices>,
         id: &RouteId,
         mode: RouteMode,
@@ -511,12 +573,13 @@ impl Router {
             && let Some(route) = self.find_route(id).cloned()
         {
             let (slot, mount_cmds) =
-                Self::mount_slot(engine, services, route, mode, size, None, self.theme).await;
+                Self::mount_slot(registry, services, route, mode, size, None, self.theme).await;
             cmds.extend(mount_cmds);
             self.keep_alive.insert(id.clone(), slot);
         }
+        let deferred = self.deferred_upgrades.contains_key(id);
         if let Some(slot) = self.keep_alive.get_mut(id) {
-            cmds.extend(render_slot_for_rect(slot, rect).await);
+            cmds.extend(render_slot_for_rect(slot, rect, deferred).await);
         }
         cmds
     }

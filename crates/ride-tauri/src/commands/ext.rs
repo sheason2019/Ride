@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use ride_client::{
-    MODULE_RPC_CHANNEL, ModuleAddress, ScopedHttpRequest, SyncedUiModule, authorize_module_call,
+    MODULE_RPC_CHANNEL, ModuleAddress, ScopedHttpRequest, SyncedModule, authorize_module_call,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -14,7 +14,6 @@ use crate::events::encode_frame;
 use crate::protocol::is_safe_segment;
 
 use super::HostState;
-use super::bundles::collect_ui_modules;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ExtHttpReplyDto {
@@ -49,7 +48,7 @@ fn validate_module_address(bundle: &str, module: &str) -> Result<ModuleAddress, 
 }
 
 pub fn authorize_ui_call(
-    ui_modules: &[SyncedUiModule],
+    modules: &[SyncedModule],
     caller: &ModuleAddress,
     target: &ModuleAddress,
     kind: &str,
@@ -65,17 +64,17 @@ pub fn authorize_ui_call(
             detail: None,
         });
     }
-    authorize_module_call(caller, target, kind, ui_modules, &[]).map_err(Failure::from)
+    authorize_module_call(caller, target, kind, modules).map_err(Failure::from)
 }
 
 pub async fn dispatch_module_ext_http(
     client: &ride_client::Client,
-    ui_modules: &[SyncedUiModule],
+    modules: &[SyncedModule],
     caller: &ModuleAddress,
     target: &ModuleAddress,
     request: ScopedHttpRequest,
 ) -> Result<ExtHttpReplyDto, Failure> {
-    authorize_ui_call(ui_modules, caller, target, "ext_http")?;
+    authorize_ui_call(modules, caller, target, "ext_http")?;
     let reply = client.ext_http(caller, target, request).await?;
     let mut headers: HashMap<String, String> = reply.headers.into_iter().collect();
     if !reply.content_type.is_empty() {
@@ -92,13 +91,13 @@ pub async fn dispatch_module_ext_http(
 
 pub async fn dispatch_module_rpc(
     client: &ride_client::Client,
-    ui_modules: &[SyncedUiModule],
+    modules: &[SyncedModule],
     caller: &ModuleAddress,
     target: &ModuleAddress,
     channel: Option<&str>,
     request: Value,
 ) -> Result<Value, Failure> {
-    authorize_ui_call(ui_modules, caller, target, "module_rpc")?;
+    authorize_ui_call(modules, caller, target, "module_rpc")?;
     let target_channel = channel
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -128,7 +127,7 @@ pub async fn module_ext_http(
     let client = state.client()?;
     let caller = validate_module_address(&caller_bundle, &caller_module)?;
     let target = validate_module_address(&target_bundle, &target_module)?;
-    let ui_modules = collect_ui_modules(&client);
+    let modules = client.current_modules();
     let request = ScopedHttpRequest {
         method,
         path,
@@ -136,7 +135,7 @@ pub async fn module_ext_http(
         headers: Vec::new(),
         body: encode_body(body)?,
     };
-    dispatch_module_ext_http(&client, &ui_modules, &caller, &target, request).await
+    dispatch_module_ext_http(&client, &modules, &caller, &target, request).await
 }
 
 #[tauri::command]
@@ -152,10 +151,10 @@ pub async fn module_rpc(
     let client = state.client()?;
     let caller = validate_module_address(&caller_bundle, &caller_module)?;
     let target = validate_module_address(&target_bundle, &target_module)?;
-    let ui_modules = collect_ui_modules(&client);
+    let modules = client.current_modules();
     dispatch_module_rpc(
         &client,
-        &ui_modules,
+        &modules,
         &caller,
         &target,
         channel.as_deref(),
@@ -186,8 +185,8 @@ pub async fn module_stream_subscribe(
     if clean_channel.is_empty() {
         return Err(Failure::invalid("stream channel cannot be empty"));
     }
-    let ui_modules = collect_ui_modules(&client);
-    authorize_ui_call(&ui_modules, &caller, &target, "module_stream")?;
+    let modules = client.current_modules();
+    authorize_ui_call(&modules, &caller, &target, "module_stream")?;
 
     let mut sub = client
         .subscribe_module_stream(&caller, &target, clean_channel, filter)
@@ -231,38 +230,32 @@ pub async fn module_stream_unsubscribe(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use ride_kernel::wasm::{ModuleUiManifest, ModuleUiMode, ModuleUiTrust};
+    use std::path::PathBuf;
 
-    fn ui_mod(bundle: &str, module: &str, capabilities: &[&str]) -> SyncedUiModule {
-        SyncedUiModule {
+    use super::*;
+
+    fn test_mod(bundle: &str, module: &str, capabilities: &[&str]) -> SyncedModule {
+        SyncedModule {
             bundle: bundle.to_string(),
-            version: "0.1.0".to_string(),
+            version: "0.2.0".to_string(),
             module: module.to_string(),
-            ui: ModuleUiManifest {
-                trust: ModuleUiTrust::Sandboxed,
-                mode: ModuleUiMode::Iframe,
-                assets: "ui".to_string(),
-                entry: "ui/index.html".to_string(),
-                routes: Vec::new(),
-                slots: Vec::new(),
-                shared_context_topics: Vec::new(),
-                capabilities: capabilities.iter().map(|s| (*s).to_string()).collect(),
-            },
-            ui_sha256: None,
-            cache_dir: None,
+            wasm_sha256: "0".repeat(64),
+            assets_sha256: None,
+            assets_dir: None,
+            capabilities: capabilities.iter().map(|s| (*s).to_string()).collect(),
+            sandbox_dir: PathBuf::new(),
         }
     }
 
     #[test]
     fn scoped_ipc_capability_checks_enforce_self_and_cross_module_rules() {
         let modules = vec![
-            ui_mod(
+            test_mod(
                 "notes",
                 "notes-ui",
                 &["ext_http:self", "rpc:self", "module_stream:self"],
             ),
-            ui_mod(
+            test_mod(
                 "suite",
                 "panel-ui",
                 &[

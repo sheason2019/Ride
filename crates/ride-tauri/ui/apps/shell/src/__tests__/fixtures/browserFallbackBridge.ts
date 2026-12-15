@@ -41,7 +41,6 @@ export function createBrowserFallbackBridge(): HostBridge {
         bundle_sync: {
           phase: 'ready',
           module_count: 0,
-          client_module_count: 0,
           ui_module_count: 0,
         },
       };
@@ -68,7 +67,6 @@ export function createBrowserFallbackBridge(): HostBridge {
         bundle_sync: {
           phase: 'ready',
           module_count: 1,
-          client_module_count: 0,
           ui_module_count: 0,
         },
       };
@@ -109,7 +107,6 @@ export function createBrowserFallbackBridge(): HostBridge {
       return {
         phase: 'ready',
         module_count: 0,
-        client_module_count: 0,
         ui_module_count: 0,
       };
     },
