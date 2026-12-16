@@ -13,7 +13,6 @@ pub const TOPIC_PENDING_MODEL: &str = "ride-std.pending-model";
 
 pub const ROUTE_WORKSPACE: &str = "/m/ride-std/ride-std-workspace/workspace";
 pub const ROUTE_MODELS: &str = "/m/ride-std/ride-std-workspace/models";
-pub const ROUTE_PERSONA: &str = "/m/ride-std/ride-std-persona/persona";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]

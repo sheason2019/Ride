@@ -1,9 +1,9 @@
-//! DTOs and presets for `ride-std-persona` (`/persona`).
+//! DTOs and presets for `ride-std-ext-persona` (`/persona`).
 
 use serde::{Deserialize, Serialize};
 
-pub const PERSONA_BUNDLE: &str = "ride-std";
-pub const PERSONA_MODULE: &str = "ride-std-persona";
+pub const PERSONA_BUNDLE: &str = "ride-std-ext";
+pub const PERSONA_MODULE: &str = "ride-std-ext-persona";
 pub const TOPIC_ACTIVE_AGENT: &str = "ride-std.active-agent";
 
 #[derive(Debug, Clone, Default, Deserialize)]

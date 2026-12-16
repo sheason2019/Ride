@@ -8,9 +8,9 @@ use crate::help_card::HelpCard;
 use crate::history::HistoryState;
 use crate::model::{
     AgentInfo, CLIENT_BUNDLE, CLIENT_MODULE, CLIENT_STREAM, ClientSnapshot, ClientStreamEvent,
-    LiveState, ROUTE_MODELS, ROUTE_PERSONA, ROUTE_WORKSPACE, SlashAnswer, SlashCommandItem,
-    SlashRouteDecision, StepMove, TOPIC_ACTIVE_AGENT, TOPIC_PENDING_MODEL, WORKSPACE_BUNDLE,
-    WORKSPACE_MODULE, WithdrawReply, WorkspaceMeta, route_slash_answer,
+    LiveState, ROUTE_MODELS, ROUTE_WORKSPACE, SlashAnswer, SlashCommandItem, SlashRouteDecision,
+    StepMove, TOPIC_ACTIVE_AGENT, TOPIC_PENDING_MODEL, WORKSPACE_BUNDLE, WORKSPACE_MODULE,
+    WithdrawReply, WorkspaceMeta, route_slash_answer,
 };
 use crate::ride::ratatui::dom::Surface;
 use crate::ride::ratatui::host;
@@ -459,10 +459,6 @@ impl ChatView {
             }
             "F3" => {
                 let _ = surface.open_modal(ROUTE_MODELS, None);
-                return true;
-            }
-            "F4" => {
-                let _ = surface.open_modal(ROUTE_PERSONA, None);
                 return true;
             }
             "F6" => {

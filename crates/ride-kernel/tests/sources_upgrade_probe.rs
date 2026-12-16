@@ -1,4 +1,4 @@
-//! Regression test: upgrading `ride-std-sources` while an older
+//! Regression test: upgrading `ride-std-ext-sources` while an older
 //! `ride-std-workspace` is still mounted on the bus must not fail `init()`
 //! when `ride-std::core::ext-config` returns an error (such as the
 //! pre-`f0a08aa5` EOF decode error), and `defer_reconcile` must retry once the
@@ -57,19 +57,20 @@ impl BusModule for MockWorkspaceExtConfig {
 #[tokio::test(flavor = "multi_thread")]
 async fn sources_init_defers_and_recovers_when_ext_config_probe_errors() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let wasm_path = manifest_dir.join("../../target/wasm32-wasip2/release/ride_std_sources.wasm");
+    let wasm_path =
+        manifest_dir.join("../../target/wasm32-wasip2/release/ride_std_ext_sources.wasm");
     if !wasm_path.is_file() {
         return;
     }
-    let bundle_raw =
-        std::fs::read_to_string(manifest_dir.join("../ride-std/bundle.json")).expect("bundle.json");
-    let bundle = BundleManifest::parse(&bundle_raw).expect("parse ride-std bundle.json");
+    let bundle_raw = std::fs::read_to_string(manifest_dir.join("../ride-std-ext/bundle.json"))
+        .expect("bundle.json");
+    let bundle = BundleManifest::parse(&bundle_raw).expect("parse ride-std-ext bundle.json");
     let sources_manifest = bundle
         .modules
         .into_iter()
-        .find(|m| m.name == "ride-std-sources")
-        .expect("ride-std-sources manifest entry");
-    let wasm_bytes = std::fs::read(&wasm_path).expect("read ride_std_sources.wasm");
+        .find(|m| m.name == "ride-std-ext-sources")
+        .expect("ride-std-ext-sources manifest entry");
+    let wasm_bytes = std::fs::read(&wasm_path).expect("read ride_std_ext_sources.wasm");
 
     let upgraded = Arc::new(AtomicBool::new(false));
     let upgraded_hits = Arc::new(AtomicUsize::new(0));
@@ -89,7 +90,7 @@ async fn sources_init_defers_and_recovers_when_ext_config_probe_errors() {
         .prepare_module(
             sources_manifest,
             BundleContext::new(
-                "ride-std",
+                "ride-std-ext",
                 sandbox.path().to_path_buf(),
                 BundlePermissions {
                     dangerous: vec![DangerousPermission::HostExec],
@@ -97,10 +98,10 @@ async fn sources_init_defers_and_recovers_when_ext_config_probe_errors() {
             ),
             &wasm_bytes,
         )
-        .expect("prepare ride-std-sources module");
+        .expect("prepare ride-std-ext-sources module");
 
     orch.mount_and_start(Arc::new(module)).await.expect(
-        "ride-std-sources start must succeed when old workspace errors on ext-config probe",
+        "ride-std-ext-sources start must succeed when old workspace errors on ext-config probe",
     );
 
     // Simulate the new `ride-std-workspace` taking over after `probe_batch`.
@@ -115,6 +116,6 @@ async fn sources_init_defers_and_recovers_when_ext_config_probe_errors() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
-    let _ = bus.unmount("ride-std-sources").await;
+    let _ = bus.unmount("ride-std-ext-sources").await;
     let _ = bus.unmount("mock-workspace").await;
 }

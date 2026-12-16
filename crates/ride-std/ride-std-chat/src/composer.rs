@@ -295,7 +295,6 @@ impl ComposerState {
             "Ctrl+n".into(),
             "F2".into(),
             "F3".into(),
-            "F4".into(),
             "F6".into(),
             "PageUp".into(),
             "PageDown".into(),

@@ -1,13 +1,21 @@
 {
   "aliases": {
-    "ride-std": "ghcr.io/sheason2019/ride-std"
+    "ride-std": "ghcr.io/sheason2019/ride-std",
+    "ride-std-ext": "ghcr.io/sheason2019/ride-std-ext"
   },
   "catalog": [
     {
       "id": "ride-std",
       "title": "Ride 标准工作区套件",
-      "description": "包含对话、工作区、模型管理、人设记忆、子代理与工具派发等核心模块",
+      "description": "核心精简 Agent 运行时：包含对话、工作区、模型管理、会话持久化与本地/远端工具派发",
       "reference": "ghcr.io/sheason2019/ride-std",
+      "official": true
+    },
+    {
+      "id": "ride-std-ext",
+      "title": "Ride 官方扩展套件",
+      "description": "可选增强模块：人设记忆、外部输入源、时间戳注解与多子代理编排（支持按模块单独启停）",
+      "reference": "ghcr.io/sheason2019/ride-std-ext",
       "official": true
     }
   ]

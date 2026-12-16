@@ -22,10 +22,10 @@
 | 5 | 漂移的 `wit/deps/*.wit` 拷贝 | pre-commit 内对每个拷贝 `cmp` 它的唯一源 | 列出漂移的拷贝与源，拒 commit |
 | 6 | 前端 TypeScript 类型与单测 | `pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck && test` | 打印错误，拒 commit |
 
-第 2 道覆盖**十二个**目标 `wasm32-wasip2` 的 crate：十二个同构 `ride-std` 模块（`ride-std-agent`、
+第 2 道覆盖**十二个**目标 `wasm32-wasip2` 的 crate：8 个 `ride-std` 核心模块（`ride-std-agent`、
 `ride-std-instructions`、`ride-std-provider`、`ride-std-workspace`、`ride-std-client`、
-`ride-std-dispatch`、`ride-std-persist`、`ride-std-subagents`、`ride-std-persona`、`ride-std-sources`、`ride-std-time`、`ride-std-chat`）。
-全部十二个 `ride-std` wasm crate 均由 `crates/ride-std/bundle.json` 声明为十二个同构模块（TUI 与 GUI 视图已收敛到对应同构模块自身的 Peer 入口中，不再拆分独立 `*-tui` 模块）。
+`ride-std-dispatch`、`ride-std-persist`、`ride-std-chat`）与 4 个 `ride-std-ext` 可选扩展模块（`ride-std-ext-subagents`、`ride-std-ext-persona`、`ride-std-ext-sources`、`ride-std-ext-time`）。
+核心 8 个 wasm crate 由 `crates/ride-std/bundle.json` 声明，扩展 4 个 wasm crate 由 `crates/ride-std-ext/bundle.json` 声明（TUI 与 GUI 视图已收敛到对应同构模块自身的 Peer 入口中，不再拆分独立 `*-tui` 模块）。
 `ride-std-*` 被 `default-members` 排除（只对 `wasm32-wasip2` 编译）；`ride-ratatui` 则回归纯原生 Host（`default-members` 之一），TUI Guest 侧不再有 Rust SDK Cargo 依赖，而是直接 vendor `wit/deps/ratatui.wit` 调用 WIT `ride:ratatui@0.3.0`。
 
 只读文档、脚本的提交可以 `git commit --no-verify`。代码改动不许跳过。
@@ -223,8 +223,9 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
   crates/ride-std/ride-std-instructions/src crates/ride-std/ride-std-dispatch/src \
   crates/ride-std/ride-std-workspace/src \
   crates/ride-std/ride-std-client/src crates/ride-std/ride-std-persist/src \
-  crates/ride-std/ride-std-subagents/src crates/ride-std/ride-std-persona/src \
-  crates/ride-std/ride-std-sources/src crates/ride-std/ride-std-time/src \
+  crates/ride-std/ride-std-chat/src \
+  crates/ride-std-ext/ride-std-ext-subagents/src crates/ride-std-ext/ride-std-ext-persona/src \
+  crates/ride-std-ext/ride-std-ext-sources/src crates/ride-std-ext/ride-std-ext-time/src \
   crates/ride-ratatui/src \
   crates/ride-cli/src crates/ride-tauri/src \
   crates/ride-tauri/ui/apps/shell/src \
@@ -397,12 +398,12 @@ sh .githooks/pre-commit
 # 单独跑某一道
 cargo clippy --tests -- -D warnings
 for c in ride-std-agent ride-std-instructions ride-std-provider ride-std-workspace \
-         ride-std-dispatch ride-std-client ride-std-persist ride-std-subagents \
-         ride-std-persona ride-std-sources ride-std-time ride-std-chat; do
+         ride-std-dispatch ride-std-client ride-std-persist ride-std-chat \
+         ride-std-ext-subagents ride-std-ext-persona ride-std-ext-sources ride-std-ext-time; do
   cargo clippy -p "$c" --target wasm32-wasip2 --tests -- -D warnings
 done
 jscpd --min-tokens 100 --format rust,typescript,tsx --baseline .jscpd-baseline.json \
-      --fail-on-new-clones 0 crates/ride-kernel/src crates/ride-std/ride-std-*/src crates/ride-ratatui/src crates/ride-cli/src crates/ride-tauri/src crates/ride-tauri/ui/apps/shell/src crates/ride-tauri/ui/packages/sdk/src crates/ride-tauri/ui/packages/ui/src
+      --fail-on-new-clones 0 crates/ride-kernel/src crates/ride-std/ride-std-*/src crates/ride-std-ext/ride-std-ext-*/src crates/ride-ratatui/src crates/ride-cli/src crates/ride-tauri/src crates/ride-tauri/ui/apps/shell/src crates/ride-tauri/ui/packages/sdk/src crates/ride-tauri/ui/packages/ui/src
 pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck
 pnpm --dir crates/ride-tauri/ui --filter @ride/shell test
 
@@ -420,9 +421,10 @@ cargo fmt
 ```sh
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time \
-    -p ride-std-chat --target wasm32-wasip2
-node scripts/package-ride-std.mjs --stage-only
+    -p ride-std-chat \
+    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time \
+    --target wasm32-wasip2
+node scripts/package-ride-std.mjs --bundle all --stage-only
 ```
 
 生产与本地开发均通过 OCI bundle 安装到目标 home 后从磁盘加载；端到端测试从上述暂存目录 seed 进各测试临时 home。

@@ -1,4 +1,4 @@
-//! Zero-permission `ride-std-time` extension module.
+//! Zero-permission `ride-std-ext-time` extension module.
 //!
 //! Attaches write-time `[time: ...]` `ContentBlock::Info` annotations to:
 //! - Incoming messages on `ride-std::ext::prompt-ingest` (before persistence)
@@ -16,7 +16,7 @@ use wit_bindgen::rt::async_support::spawn_local;
 
 wit_bindgen::generate!({
     path: "wit",
-    world: "ride:std-time/time-guest@0.1.0",
+    world: "ride:std-ext-time/time-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],

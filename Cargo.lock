@@ -4809,6 +4809,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "ride-std-ext-persona"
+version = "0.1.1"
+dependencies = [
+ "chrono",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "wit-bindgen 0.64.0",
+]
+
+[[package]]
+name = "ride-std-ext-sources"
+version = "0.1.1"
+dependencies = [
+ "async-stream",
+ "futures",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wit-bindgen 0.64.0",
+]
+
+[[package]]
+name = "ride-std-ext-subagents"
+version = "0.1.1"
+dependencies = [
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "uuid",
+ "wit-bindgen 0.64.0",
+]
+
+[[package]]
+name = "ride-std-ext-time"
+version = "0.1.1"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "wit-bindgen 0.64.0",
+]
+
+[[package]]
 name = "ride-std-instructions"
 version = "0.1.1"
 dependencies = [
@@ -4834,17 +4879,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ride-std-persona"
-version = "0.1.1"
-dependencies = [
- "chrono",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "wit-bindgen 0.64.0",
-]
-
-[[package]]
 name = "ride-std-provider"
 version = "0.1.1"
 dependencies = [
@@ -4853,40 +4887,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.18",
- "wit-bindgen 0.64.0",
-]
-
-[[package]]
-name = "ride-std-sources"
-version = "0.1.1"
-dependencies = [
- "async-stream",
- "futures",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "tokio",
- "wit-bindgen 0.64.0",
-]
-
-[[package]]
-name = "ride-std-subagents"
-version = "0.1.1"
-dependencies = [
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "uuid",
- "wit-bindgen 0.64.0",
-]
-
-[[package]]
-name = "ride-std-time"
-version = "0.1.1"
-dependencies = [
- "chrono",
- "serde",
- "serde_json",
  "wit-bindgen 0.64.0",
 ]
 

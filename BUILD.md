@@ -6,7 +6,7 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 
 标「**实测**」的在构建机上真跑过并附耗时/字节数；标「**未实测**」的只经代码审查。
 
-**引擎现在是 12 个同构模块、12 个 wasm，不是一个。** `crates/ride-std/bundle.json` 声明全部 12 个同构模块（按运行时 `NodeRole::Center / Peer` 与 `ride:tauri@0.2.0` / `ride:ratatui@0.3.0` 宿主扩展动态决定挂载行为）；下面所有命令都按那个声明来。
+**引擎已拆分为两个独立同构包：`ride-std`（8 个纯核心模块，极简 Coding Agent）与 `ride-std-ext`（4 个可选扩展模块：`persona` / `sources` / `time` / `subagents`）。** `crates/ride-std/bundle.json` 与 `crates/ride-std-ext/bundle.json` 分别声明它们（按运行时 `NodeRole::Center / Peer` 与 `ride:tauri@0.2.0` / `ride:ratatui@0.3.0` 宿主扩展动态决定挂载行为）；下面所有命令都按这两个声明来。
 
 ---
 
@@ -15,11 +15,12 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 ```
 ① cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
        -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-       -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time \
-       -p ride-std-chat --target wasm32-wasip2
-        →  target/wasm32-wasip2/release/ride_std_*.wasm（12 个 wasm + bundle.json + ui/）
-           开发/测试热安装：运行 node scripts/package-ride-std.mjs 产出 dist/ride-std.oci 与 dist/ride-std-<version>.oci.tar.gz（跑集成测试另可加 --stage-only）
-        ↓   通过 OCI 热安装把 bundle 写入目标 home 的 bundles/ride-std/
+       -p ride-std-chat \
+       -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time \
+       --target wasm32-wasip2
+        →  target/wasm32-wasip2/release/ride_std_*.wasm（8 个核心 + 4 个扩展 wasm + bundle.json + ui/）
+           开发/测试热安装：运行 node scripts/package-ride-std.mjs --bundle all 产出 dist/ride-std.oci、dist/ride-std-ext.oci 与 .oci.tar.gz（跑集成测试另可加 --stage-only）
+        ↓   通过 OCI 热安装把 bundle 写入目标 home 的 bundles/ride-std/（及按需安装的 bundles/ride-std-ext/）
 ② cargo build -p ride-cli          →  target/<profile>/ride      TUI / CLI
    (cd crates/ride-tauri && ./ui/node_modules/.bin/tauri build)             桌面端 GUI（dmg/AppImage/deb/msi）
    (cd crates/ride-tauri && ./ui/node_modules/.bin/tauri android build)     Android APK
@@ -42,9 +43,10 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 ```sh
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time \
-    -p ride-std-chat --target wasm32-wasip2
-node scripts/package-ride-std.mjs --format oci --tag dev
+    -p ride-std-chat \
+    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time \
+    --target wasm32-wasip2
+node scripts/package-ride-std.mjs --bundle all --format oci --tag dev
 ```
 
 ---
@@ -70,12 +72,13 @@ node scripts/package-ride-std.mjs --format oci --tag dev
 ### 3.1 Linux（服务器，主构建机）
 
 ```bash
-# ① 十三个模块、十五个 wasm + bundle.json + ui/
+# ① 8 个核心 + 4 个扩展模块 + bundle.json + ui/
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time \
-    -p ride-std-chat --target wasm32-wasip2
-node scripts/package-ride-std.mjs --stage-only
+    -p ride-std-chat \
+    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time \
+    --target wasm32-wasip2
+node scripts/package-ride-std.mjs --bundle all --stage-only
 
 # ② TUI（运行时从 home 的已安装 bundle 或远端 daemon 加载）
 cargo build --release -p ride-cli
@@ -100,9 +103,10 @@ export ANDROID_NDK_HOME=$NDK_HOME
 ```bash
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time \
-    -p ride-std-chat --target wasm32-wasip2
-node scripts/package-ride-std.mjs --stage-only
+    -p ride-std-chat \
+    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time \
+    --target wasm32-wasip2
+node scripts/package-ride-std.mjs --bundle all --stage-only
 cargo build --release -p ride-cli
 
 # Tauri 桌面端（开发热更新 / 打包；也可从仓库根目录运行 `pnpm --dir crates/ride-tauri/ui tauri dev|build`）
@@ -163,12 +167,13 @@ adb reverse --list               # 完整性检查：以上两行都在才继续
 标准行为。
 
 ```powershell
-# ① 十二个同构模块、十二个 wasm + bundle.json + ui/
+# ① 8 个核心 + 4 个扩展模块 + bundle.json + ui/
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider `
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist `
-    -p ride-std-subagents -p ride-std-persona -p ride-std-sources -p ride-std-time `
-    -p ride-std-chat --target wasm32-wasip2
-node scripts/package-ride-std.mjs --stage-only
+    -p ride-std-chat `
+    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time `
+    --target wasm32-wasip2
+node scripts/package-ride-std.mjs --bundle all --stage-only
 
 # ② TUI（产物名是 ride.exe）
 cargo build --release -p ride-cli
@@ -217,14 +222,16 @@ Copy-Item target\release\ride.exe "$env:USERPROFILE\.cargo\bin\ride.exe" -Force
 ```sh
 root=$(git rev-parse --show-toplevel)
 home=<目标 home>
-# 构建 12 个 wasm 并打包确定性 OCI Layout，再通过 ride bundle install 安装到目标 home：
-node scripts/package-ride-std.mjs --format oci --verify-determinism --tag 0.2.0
+# 构建 wasm 并打包确定性 OCI Layout，再通过 ride bundle install 安装到目标 home：
+node scripts/package-ride-std.mjs --bundle all --format oci --verify-determinism --tag 0.2.0
 ride bundle install ./dist/ride-std.oci --home "$home" \
     --approve ride-std-instructions:host_fs,host_env \
     --approve ride-std-workspace:host_fs,host_env \
     --approve ride-std-provider:host_net \
-    --approve ride-std-dispatch:host_fs,host_exec,host_env \
-    --approve ride-std-sources:host_exec
+    --approve ride-std-dispatch:host_fs,host_exec,host_env
+# 如需可选扩展能力（人设记忆、外部输入源、时间戳、多子代理），按需安装 ride-std-ext：
+ride bundle install ./dist/ride-std-ext.oci --home "$home" \
+    --approve ride-std-ext-sources:host_exec
 ```
 
 验证：`ride doctor --url <url> --home <home>` 的 `mounted` 列出模块、`bundles` 列出
@@ -236,8 +243,7 @@ ride bundle install ./dist/ride-std.oci --home "$home" \
 `wasmtime run` 跑测试会因为宿主接口未提供而链接失败。它们的宿主集成行为由
 `crates/ride-kernel/tests` 与 `crates/ride-ratatui/tests` 下的轻量夹具测试验证，由同构内核作为宿主。
 
-`instructions`、`persona`、`sources`、子 agent 的四个工具、以及 `bash` 与文件工具（同构的 `ride-std-dispatch`
-模块，连 `machines` 列表）全部属于 `ride-std` bundle 自己，都在第 ① 步的 12 个 wasm 里：
+`instructions`、`bash` 与文件工具（同构的 `ride-std-dispatch` 模块）属于 `ride-std` 核心 bundle；`persona`、`sources`、`time` 与多子代理工具属于可选的 `ride-std-ext` 扩展 bundle：
 
 `--target` 必须写出来：这条配置只对 `wasm32-wasip2` 生效，不带 `--target` 的 `cargo test`
 照旧在宿主机上跑。

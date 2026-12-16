@@ -1,4 +1,4 @@
-package ride:std-sources@0.1.0;
+package ride:std-ext-sources@0.1.0;
 
 /// External stdio JSON-RPC sources. Requires host_exec.
 world sources-guest {

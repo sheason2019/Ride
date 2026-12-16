@@ -35,12 +35,12 @@ if ! out=$(cargo clippy --tests --message-format short -- -D warnings 2>&1); the
     exit 1
 fi
 
-# ---- Rust: 12 ride-std wasm crates -------------------------------------------
+# ---- Rust: 8 ride-std + 4 ride-std-ext wasm crates --------------------------
 # Single invocation unifies dependency features once and checks all 12 crates in parallel.
 if ! out=$(cargo clippy \
     -p ride-std-agent -p ride-std-instructions -p ride-std-provider -p ride-std-workspace \
-    -p ride-std-client -p ride-std-dispatch -p ride-std-persist -p ride-std-subagents \
-    -p ride-std-persona -p ride-std-sources -p ride-std-time -p ride-std-chat \
+    -p ride-std-client -p ride-std-dispatch -p ride-std-persist -p ride-std-chat \
+    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time \
     --target wasm32-wasip2 --tests --message-format short -- -D warnings 2>&1); then
     printf '%s\n' "$out" | grep -E ': (error|warning)' | head -25 >&2
     echo "" >&2
@@ -59,9 +59,9 @@ if command -v jscpd >/dev/null 2>&1; then
             crates/ride-std/ride-std-instructions/src crates/ride-std/ride-std-dispatch/src \
             crates/ride-std/ride-std-workspace/src \
             crates/ride-std/ride-std-client/src crates/ride-std/ride-std-persist/src \
-            crates/ride-std/ride-std-subagents/src crates/ride-std/ride-std-persona/src \
-            crates/ride-std/ride-std-sources/src crates/ride-std/ride-std-time/src \
             crates/ride-std/ride-std-chat/src \
+            crates/ride-std-ext/ride-std-ext-subagents/src crates/ride-std-ext/ride-std-ext-persona/src \
+            crates/ride-std-ext/ride-std-ext-sources/src crates/ride-std-ext/ride-std-ext-time/src \
             crates/ride-ratatui/src \
             crates/ride-cli/src crates/ride-tauri/src \
             crates/ride-tauri/ui/apps/shell/src \

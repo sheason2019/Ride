@@ -1,4 +1,4 @@
-//! End-to-end lifecycle & `ext_http` test for the real `ride-std-persona`
+//! End-to-end lifecycle & `ext_http` test for the real `ride-std-ext-persona`
 //! WASM + UI OCI tar bundle: compile/pack -> install -> `client_manifest` /
 //! `client_blob` -> `GET` & `PUT /agents/:id/self` over `ride-std::ext::http` ->
 //! upgrade -> disable/enable -> uninstall.
@@ -26,12 +26,13 @@ fn persona_wasm() -> Vec<u8> {
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("target"));
-    let artifact = target_dir.join("wasm32-wasip2/release/ride_std_persona.wasm");
-    let src_dir = root.join("crates/ride-std/ride-std-persona");
+    let artifact = target_dir.join("wasm32-wasip2/release/ride_std_ext_persona.wasm");
+    let src_dir = root.join("crates/ride-std-ext/ride-std-ext-persona");
     let sources = [
         src_dir.join("src/lib.rs"),
         src_dir.join("Cargo.toml"),
-        src_dir.join("wit/persona.wit"),
+        src_dir.join("wit/guest.wit"),
+        src_dir.join("wit/deps/ratatui.wit"),
     ];
     let stale = match std::fs::metadata(&artifact) {
         Ok(meta) => {
@@ -51,19 +52,19 @@ fn persona_wasm() -> Vec<u8> {
                 "build",
                 "--release",
                 "-p",
-                "ride-std-persona",
+                "ride-std-ext-persona",
                 "--target",
                 "wasm32-wasip2",
             ])
             .output()
-            .expect("cargo build ride-std-persona");
+            .expect("cargo build ride-std-ext-persona");
         assert!(
             output.status.success(),
-            "ride-std-persona build failed:\n{}",
+            "ride-std-ext-persona build failed:\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    std::fs::read(&artifact).expect("ride_std_persona.wasm")
+    std::fs::read(&artifact).expect("ride_std_ext_persona.wasm")
 }
 
 #[path = "common/oci_tar.rs"]
@@ -76,28 +77,35 @@ mod oci_tar;
 use oci_tar::{assets_layer, oci_tar_bytes, read_tar_gz_entries, wasm_layer};
 
 fn persona_bundle_tar(version_override: Option<&str>) -> Vec<u8> {
-    let pkg_dir = workspace_root().join("crates/ride-std/ride-std-persona");
+    let root = workspace_root();
+    let ext_dir = root.join("crates/ride-std-ext");
+    let pkg_dir = ext_dir.join("ride-std-ext-persona");
     let raw_manifest =
-        std::fs::read_to_string(pkg_dir.join("bundle.json")).expect("persona bundle.json");
-    let manifest_str = if let Some(version) = version_override {
-        let mut json: serde_json::Value = serde_json::from_str(&raw_manifest).unwrap();
+        std::fs::read_to_string(ext_dir.join("bundle.json")).expect("ride-std-ext bundle.json");
+    let mut json: serde_json::Value = serde_json::from_str(&raw_manifest).unwrap();
+    let persona_mod = json["modules"]
+        .as_array()
+        .expect("modules array")
+        .iter()
+        .find(|m| m["name"] == "ride-std-ext-persona")
+        .cloned()
+        .expect("ride-std-ext-persona entry in ride-std-ext/bundle.json");
+    json["modules"] = serde_json::Value::Array(vec![persona_mod]);
+    if let Some(version) = version_override {
         json["version"] = serde_json::Value::String(version.to_string());
-        json["modules"][0]["version"] = serde_json::Value::String(version.to_string());
-        serde_json::to_string_pretty(&json).unwrap()
-    } else {
-        raw_manifest
-    };
+    }
+    let manifest_str = serde_json::to_string_pretty(&json).unwrap();
     let entry_js = std::fs::read(pkg_dir.join("ui/entry.js")).expect("persona ui/entry.js");
     let wasm = persona_wasm();
 
     oci_tar_bytes(
         &manifest_str,
         &[
-            wasm_layer("ride_std_persona.wasm", &wasm, "ride-std-persona"),
+            wasm_layer("ride_std_ext_persona.wasm", &wasm, "ride-std-ext-persona"),
             assets_layer(
-                "ui",
+                "ui/persona",
                 &[("entry.js", entry_js.as_slice())],
-                "ride-std-persona",
+                "ride-std-ext-persona",
             ),
         ],
     )
@@ -422,8 +430,8 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
     let entry = manifest
         .modules
         .iter()
-        .find(|m| m.manifest.name == "ride-std-persona")
-        .expect("ride-std-persona in peer_manifest");
+        .find(|m| m.manifest.name == "ride-std-ext-persona")
+        .expect("ride-std-ext-persona in peer_manifest");
     let assets_sha = entry
         .assets_sha256
         .as_deref()
@@ -444,7 +452,7 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
     )
     .unwrap();
     let source_entry = std::fs::read_to_string(
-        workspace_root().join("crates/ride-std/ride-std-persona/ui/entry.js"),
+        workspace_root().join("crates/ride-std-ext/ride-std-ext-persona/ui/entry.js"),
     )
     .unwrap();
     assert_eq!(unpacked_entry, source_entry);
@@ -504,17 +512,17 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
 
     // 5. Disable -> re-enable -> uninstall lifecycle.
     let disabled = loader
-        .set_enabled(&bus, "ride-std-persona", false, &Default::default())
+        .set_enabled(&bus, "ride-std-ext", false, &Default::default())
         .await
-        .expect("disable persona");
+        .expect("disable ride-std-ext");
     assert!(!disabled.enabled);
-    settled(&bus, "ride-std-persona").await;
+    settled(&bus, "ride-std-ext-persona").await;
     assert!(loader.peer_manifest().unwrap().modules.is_empty());
 
     let reenabled = loader
-        .set_enabled(&bus, "ride-std-persona", true, &Default::default())
+        .set_enabled(&bus, "ride-std-ext", true, &Default::default())
         .await
-        .expect("re-enable persona");
+        .expect("re-enable ride-std-ext");
     assert!(reenabled.enabled);
     let (status, after_reenable) =
         call_persona_http(&bus, "GET", "/agents/agent-e2e/self", vec![]).await;
@@ -522,13 +530,13 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
     assert_eq!(after_reenable["name"], "Iris");
 
     loader
-        .remove(&bus, "ride-std-persona", true)
+        .remove(&bus, "ride-std-ext", true)
         .await
-        .expect("uninstall persona");
-    settled(&bus, "ride-std-persona").await;
+        .expect("uninstall ride-std-ext");
+    settled(&bus, "ride-std-ext-persona").await;
     assert!(loader.list().unwrap().is_empty());
     assert!(loader.peer_manifest().unwrap().modules.is_empty());
-    let bundle_dir = paths.root().join("bundles/ride-std-persona");
+    let bundle_dir = paths.root().join("bundles/ride-std-ext");
     assert!(!bundle_dir.join("code").exists());
     assert!(!bundle_dir.join("state.json").exists());
     assert!(!bundle_dir.join("data").exists());

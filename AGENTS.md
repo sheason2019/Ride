@@ -44,8 +44,8 @@
 - **Commit Message 规范**：使用**全小写、英文祈使句**，一句话说明用户可见的变化或代码简化的事实（例如：`fold waiting state into conversation doc`、`lazily decode and render chat rows by viewport index`）。
 - **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，它跑的不是「能不能编译」，而是「这份代码配不配 commit」：
   1. `cargo clippy --tests -- -D warnings`（native crates，含 `ride-tauri`）
-  2. 十二个 `ride-std` wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip2 --tests -- -D warnings`（合并依赖 features 并行检查）
-     （`ride-std-agent` / `ride-std-instructions` / `ride-std-provider` / `ride-std-workspace` / `ride-std-client` / `ride-std-dispatch` / `ride-std-persist` / `ride-std-subagents` / `ride-std-persona` / `ride-std-sources` / `ride-std-time` / `ride-std-chat`；TUI guest 仅通过 `wit/deps/ratatui.wit` 与纯原生 Host `ride-ratatui` 解耦，不依赖 `ride-ratatui` Cargo 包）
+  2. 八个 `ride-std` + 四个 `ride-std-ext` wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip2 --tests -- -D warnings`（合并依赖 features 并行检查）
+     （核心 `ride-std`：`ride-std-agent` / `ride-std-instructions` / `ride-std-provider` / `ride-std-workspace` / `ride-std-client` / `ride-std-dispatch` / `ride-std-persist` / `ride-std-chat`；可选扩展 `ride-std-ext`：`ride-std-ext-subagents` / `ride-std-ext-persona` / `ride-std-ext-sources` / `ride-std-ext-time`；TUI guest 仅通过 `wit/deps/ratatui.wit` 与纯原生 Host `ride-ratatui` 解耦，不依赖 `ride-ratatui` Cargo 包）
   3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust 与 `crates/ride-tauri/ui` TypeScript/TSX）
   4. 文件生产行数 ≤ 1000（超标存量文件冻结，只准缩）
   5. 每个 `wit/deps/*.wit` 与其唯一源逐字节相同（各模块只 vendor 自己需要的契约，拷贝不许漂移）
@@ -54,7 +54,7 @@
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
   只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。门禁在本仓库实测过**零误拦**（干净树 exit 0，热缓存约 5 秒），所以「它挡了我」不是跳过它的理由，是修代码的理由。
 - **内核不含引擎，bundle 全走磁盘**：仓库里没有 `build.rs`，`ride-kernel` 零内嵌 wasm；它启动时只从
-  `<home>/bundles/<name>/code/` 扫描并挂载已安装且启用的 bundle（没有任何环境变量覆盖路径）。构建 12 个 `ride-std` wasm 后运行 `node scripts/package-ride-std.mjs` 生成 OCI bundle（`dist/ride-std.oci` 与供 GUI「选择本地包…」直接导入的 `dist/ride-std-<version>.oci.tar.gz`），再通过 `ride bundle install` 或 GUI 扩展管理页热安装到运行中的 Daemon 并同步到客户端；
+  `<home>/bundles/<name>/code/` 扫描并挂载已安装且启用的 bundle（没有任何环境变量覆盖路径）。构建 `ride-std` / `ride-std-ext` wasm 后运行 `node scripts/package-ride-std.mjs --bundle all` 生成 OCI bundle（`dist/ride-std.oci`、`dist/ride-std-ext.oci` 与供 GUI「选择本地包…」直接导入的 `dist/<bundle>-<version>.oci.tar.gz`），再通过 `ride bundle install` 或 GUI 扩展管理页热安装到运行中的 Daemon 并同步到客户端；
   本仓库**不做**挂载全量 `ride-std` 的 WASM 端到端集成测试；宿主契约测试只使用极小测试夹具 WASM（如 `hello-bundle`、`lifecycle-module`），严禁在测试中默认补写或恢复 seed 完整 `ride-std` 的重型 E2E 测试。
   发布时先把 OCI bundle 安装到目标 home 的 `bundles/ride-std/`，再分发原生程序。
 - **铁律：严禁擅自合入 `main`！**

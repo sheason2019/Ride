@@ -1,22 +1,20 @@
 [package]
-name = "ride-std-sources"
+name = "ride-std-ext-subagents"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Standard ride-std extension module: external stdio JSON-RPC sources."
+description = "Pluggable multi-agent orchestration tools: sub_agent, sub_agents, report, and audit."
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
 wit-bindgen = { version = "0.64", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
-async-stream = "0.3"
-futures = "0.3"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", default-features = false, features = ["sync", "macros"] }
+uuid = { version = "1", features = ["v4"] }
 
 [lints]
 workspace = true

@@ -25,9 +25,24 @@ function findRideBin(root, explicit) {
   return exe;
 }
 
-export function classifyChange(relPath) {
+export function classifyChange(relPath, bundleName = "ride-std") {
   const rel = String(relPath ?? "").replaceAll("\\", "/");
   if (!rel || rel.includes("/dist/") || rel.includes("/target/") || rel.includes("/node_modules/")) {
+    return null;
+  }
+  if (bundleName === "ride-std-ext") {
+    if (
+      rel.startsWith("crates/ride-std-ext/ride-std-ext-persona/ui/") ||
+      rel === "crates/ride-std-ext/bundle.json"
+    ) {
+      return { uiTargets: [], metaOnly: true, wasmCrates: [] };
+    }
+    const extMatch = rel.match(
+      /^crates\/ride-std-ext\/(ride-std-ext-[a-z0-9-]+)\/(src\/|wit\/|Cargo\.toml$)/,
+    );
+    if (extMatch) {
+      return { uiTargets: [], metaOnly: false, wasmCrates: [extMatch[1]] };
+    }
     return null;
   }
   if (
@@ -50,7 +65,7 @@ export function classifyChange(relPath) {
   ) {
     return { uiTargets: ALL_UI_TARGETS, metaOnly: false, wasmCrates: [] };
   }
-  if (rel.startsWith("crates/ride-std/ride-std-persona/ui/") || rel === "crates/ride-std/bundle.json") {
+  if (rel === "crates/ride-std/bundle.json") {
     return { uiTargets: [], metaOnly: true, wasmCrates: [] };
   }
   const wasmMatch = rel.match(/^crates\/ride-std\/(ride-std-[a-z0-9-]+)\/(src\/|wit\/|Cargo\.toml$)/);
@@ -75,19 +90,21 @@ function pushToDaemon({ rideBin, layoutDir, url, home, yes, interactive }) {
   }
 }
 
-function runPackage({ root, wasmDir, distDir, onlyUi, skipUiBuild }) {
+function runPackage({ root, bundle, wasmDir, distDir, onlyUi, skipUiBuild }) {
   const script = path.join(root, "scripts/package-ride-std.mjs");
   const args = [
     script,
     "--root",
     root,
+    "--bundle",
+    bundle,
     "--wasm-dir",
     wasmDir,
     "--dist-dir",
     distDir,
     "--no-oci-tar",
   ];
-  if (skipUiBuild) {
+  if (skipUiBuild || bundle === "ride-std-ext") {
     args.push("--skip-ui-build");
   } else if (onlyUi.length > 0 && onlyUi.length < ALL_UI_TARGETS.length) {
     args.push("--only-ui", onlyUi.join(","));
@@ -109,6 +126,7 @@ function main() {
   const { values } = parseArgs({
     options: {
       root: { type: "string", default: "." },
+      bundle: { type: "string", default: "ride-std" },
       url: { type: "string", default: "" },
       home: { type: "string", default: "" },
       "ride-bin": { type: "string", default: "" },
@@ -125,9 +143,14 @@ function main() {
 
   if (values.help) {
     process.stdout.write(
-      "Usage: node scripts/dev-ride-std.mjs [--root PATH] [--url URL] [--home PATH] [--ride-bin PATH] [--wasm-dir PATH] [--dist-dir PATH] [--watch-wasm] [--yes] [--skip-initial]\n",
+      "Usage: node scripts/dev-ride-std.mjs [--root PATH] [--bundle ride-std|ride-std-ext] [--url URL] [--home PATH] [--ride-bin PATH] [--wasm-dir PATH] [--dist-dir PATH] [--watch-wasm] [--yes] [--skip-initial]\n",
     );
     return;
+  }
+
+  const bundle = values.bundle;
+  if (bundle !== "ride-std" && bundle !== "ride-std-ext") {
+    throw new Error(`unsupported --bundle: ${bundle} (expected ride-std or ride-std-ext)`);
   }
 
   const root = path.resolve(values.root);
@@ -141,11 +164,18 @@ function main() {
     ? path.resolve(root, values["dist-dir"])
     : path.join(targetBase, "ride-std-oci");
   const rideBin = findRideBin(root, values["ride-bin"]);
-  const layoutDir = path.join(distDir, "ride-std.oci");
+  const layoutDir = path.join(distDir, `${bundle}.oci`);
 
   if (!values["skip-initial"]) {
     const t0 = Date.now();
-    runPackage({ root, wasmDir, distDir, onlyUi: ALL_UI_TARGETS, skipUiBuild: false });
+    runPackage({
+      root,
+      bundle,
+      wasmDir,
+      distDir,
+      onlyUi: bundle === "ride-std" ? ALL_UI_TARGETS : [],
+      skipUiBuild: bundle !== "ride-std",
+    });
     pushToDaemon({
       rideBin,
       layoutDir,
@@ -184,6 +214,7 @@ function main() {
       }
       runPackage({
         root,
+        bundle,
         wasmDir,
         distDir,
         onlyUi: uiTargets,
@@ -209,16 +240,18 @@ function main() {
     }
   };
 
-  const watchRoots = [
-    "crates/ride-std/ui/src",
-    "crates/ride-std/ui/entries",
-    "crates/ride-std/ride-std-persona/ui",
-    "crates/ride-std/bundle.json",
-    "crates/ride-tauri/ui/packages/ui/src",
-    "crates/ride-tauri/ui/packages/tokens/src",
-  ];
+  const watchRoots =
+    bundle === "ride-std-ext"
+      ? ["crates/ride-std-ext/ride-std-ext-persona/ui", "crates/ride-std-ext/bundle.json"]
+      : [
+          "crates/ride-std/ui/src",
+          "crates/ride-std/ui/entries",
+          "crates/ride-std/bundle.json",
+          "crates/ride-tauri/ui/packages/ui/src",
+          "crates/ride-tauri/ui/packages/tokens/src",
+        ];
   if (values["watch-wasm"]) {
-    watchRoots.push("crates/ride-std");
+    watchRoots.push(bundle === "ride-std-ext" ? "crates/ride-std-ext" : "crates/ride-std");
   }
 
   const watchers = [];
@@ -232,7 +265,7 @@ function main() {
           ? path.posix.join(relRoot, String(filename).replaceAll("\\", "/"))
           : relRoot
         : relRoot;
-      const hit = classifyChange(changed);
+      const hit = classifyChange(changed, bundle);
       if (!hit) return;
       if (hit.wasmCrates.length > 0 && !values["watch-wasm"]) return;
       for (const u of hit.uiTargets) pendingUi.add(u);

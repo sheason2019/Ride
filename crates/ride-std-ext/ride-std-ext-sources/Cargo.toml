@@ -1,20 +1,22 @@
 [package]
-name = "ride-std-persona"
+name = "ride-std-ext-sources"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Standard ride-std extension module: an agent's self-design and public profile."
+description = "Standard ride-std-ext extension module: external stdio JSON-RPC sources."
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-chrono = { workspace = true }
 wit-bindgen = { version = "0.64", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
+async-stream = "0.3"
+futures = "0.3"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", default-features = false, features = ["sync", "macros"] }
 
 [lints]
 workspace = true

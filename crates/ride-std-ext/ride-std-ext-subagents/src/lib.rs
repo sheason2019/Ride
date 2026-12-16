@@ -30,7 +30,7 @@ static WATCHERS: LazyLock<Mutex<Vec<FinishWatch>>> = LazyLock::new(|| Mutex::new
 
 wit_bindgen::generate!({
     path: "wit",
-    world: "ride:std-subagents/subagents-guest@0.1.0",
+    world: "ride:std-ext-subagents/subagents-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
@@ -66,9 +66,9 @@ impl exports::ride::kernel::module_guest::Guest for SubagentsComponent {
                                 on_agent_event(&frame).await;
                                 Ok(())
                             }
-                            other => {
-                                Err(format!("ride-std-subagents does not listen on `{other}`"))
-                            }
+                            other => Err(format!(
+                                "ride-std-ext-subagents does not listen on `{other}`"
+                            )),
                         };
                         match out {
                             Ok(()) => c.finish(),

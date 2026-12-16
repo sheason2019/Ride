@@ -16,7 +16,7 @@ import { ToastProvider } from '@ride/ui';
 import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore JS microfrontend entry verified directly in Vitest
-import * as personaEntry from '../../../../../../ride-std/ride-std-persona/ui/entry.js';
+import * as personaEntry from '../../../../../../ride-std-ext/ride-std-ext-persona/ui/entry.js';
 
 function makeTheme(mode: 'light' | 'dark' = 'light', nativeVibrancy = false): RideThemeSnapshot {
   return {

@@ -1,10 +1,10 @@
 [package]
-name = "ride-std-time"
+name = "ride-std-ext-time"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Zero-permission ride-std extension module: stamps write-time timestamps onto incoming prompts and tool results."
+description = "Zero-permission ride-std-ext extension module: stamps write-time timestamps onto incoming prompts and tool results."
 
 [lib]
 crate-type = ["cdylib"]

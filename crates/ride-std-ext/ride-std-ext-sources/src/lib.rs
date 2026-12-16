@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 
 wit_bindgen::generate!({
     path: "wit",
-    world: "ride:std-sources/sources-guest@0.1.0",
+    world: "ride:std-ext-sources/sources-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
@@ -78,7 +78,9 @@ impl exports::ride::kernel::module_guest::Guest for SourcesComponent {
                                 )
                                 .await
                             }
-                            other => Err(format!("ride-std-sources does not listen on `{other}`")),
+                            other => {
+                                Err(format!("ride-std-ext-sources does not listen on `{other}`"))
+                            }
                         };
                         match res {
                             Ok(()) => c.finish(),

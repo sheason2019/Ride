@@ -31,7 +31,7 @@ use wit_bindgen::rt::async_support::spawn_local;
 
 wit_bindgen::generate!({
     path: "wit",
-    world: "ride:std-persona/persona-guest@0.1.0",
+    world: "ride:std-ext-persona/persona-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
@@ -84,7 +84,7 @@ impl exports::ride::kernel::module_guest::Guest for PersonaComponent {
                                     "kernel::ext_http" => http(&c, true).await,
                                     "kernel::module_rpc" => rpc(&c).await,
                                     other => Err(format!(
-                                        "ride-std-persona does not listen on `{other}`"
+                                        "ride-std-ext-persona does not listen on `{other}`"
                                     )),
                                 };
                                 match res {
@@ -562,7 +562,7 @@ async fn http(ctx: &Context, point_to_point: bool) -> Result<(), String> {
     let is_get = request.method.eq_ignore_ascii_case("GET");
     let is_put = request.method.eq_ignore_ascii_case("PUT");
     let module_ok = if point_to_point {
-        request.module == "ride-std-persona" || request.module == "persona"
+        request.module == "ride-std-ext-persona" || request.module == "persona"
     } else {
         request.module == "persona"
     };

@@ -1,4 +1,4 @@
-package ride:std-time@0.1.0;
+package ride:std-ext-time@0.1.0;
 
 /// Time annotation extension: stamps write-time `[time: ...]` `info` blocks
 /// onto incoming prompts (`ride-std::ext::prompt-ingest`) and tool results
