@@ -16,17 +16,17 @@ import {
 import { SandboxPoolManager, type SandboxSlot } from '../microfrontends/SandboxPoolManager';
 
 function makeMod(
-  bundle: string,
-  module: string,
+  id: string,
   version: string,
   uiSha: string,
   title: string,
   extra: Partial<SyncedUiModule['ui']> = {},
+  storageKey?: string,
 ): SyncedUiModule {
   return {
-    bundle,
+    id,
+    storage_key: storageKey ?? (id.includes('/') ? id.split('/').pop()! : id),
     version,
-    module,
     ui_sha256: uiSha,
     ui: {
       trust: 'sandboxed',
@@ -40,7 +40,7 @@ function makeMod(
           path: '/main',
           title,
           placement: 'sidebar',
-          is_default: bundle === 'alpha-bundle',
+          is_default: id === 'alpha-bundle/alpha',
         },
       ],
       slots: [],
@@ -82,10 +82,10 @@ function makeBridge(
       bundle_sync: { phase: 'ready', module_count: initialMods.length, ui_module_count: initialMods.length },
     }),
     daemonForget: vi.fn().mockResolvedValue([]),
-    bundleInstallUrl: vi.fn().mockResolvedValue({ name: 'alpha-bundle', version: '0.1.0', enabled: true, pending: {} }),
-    bundleInstallBytes: vi.fn().mockResolvedValue({ name: 'alpha-bundle', version: '0.1.0', enabled: true, pending: {} }),
-    bundleUpgrade: vi.fn().mockResolvedValue({ name: 'alpha-bundle', version: '0.2.0', enabled: true, pending: {} }),
-    bundleSetEnabled: vi.fn().mockResolvedValue({ name: 'alpha-bundle', version: '0.1.0', enabled: true, pending: {} }),
+    bundleInstallUrl: vi.fn().mockResolvedValue({ id: 'alpha-bundle/alpha', version: '0.1.0', enabled: true, pending: [] }),
+    bundleInstallBytes: vi.fn().mockResolvedValue({ id: 'alpha-bundle/alpha', version: '0.1.0', enabled: true, pending: [] }),
+    bundleUpgrade: vi.fn().mockResolvedValue({ id: 'alpha-bundle/alpha', version: '0.2.0', enabled: true, pending: [] }),
+    bundleSetEnabled: vi.fn().mockResolvedValue({ id: 'alpha-bundle/alpha', version: '0.1.0', enabled: true, pending: [] }),
     bundleRemove: vi.fn().mockResolvedValue({}),
     bundlesList: vi.fn().mockResolvedValue([]),
     uiModulesList: vi.fn().mockResolvedValue(initialMods),
@@ -105,28 +105,28 @@ function makeBridge(
 
 describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
   it('appends ?v=<ui_sha256> to both iframeSrc and entryUrl for cache isolation', () => {
-    const modV1 = makeMod('ride-std', 'ride-std-persona', '0.1.0', 'sha256-v1', 'Persona');
+    const modV1 = makeMod('ghcr.io/sheason2019/ride-std-ext-persona', '0.1.0', 'sha256-v1', 'Persona', {}, 'ride-std-ext-persona--abc123');
     const resolvedMac = resolveL2ModuleEntry(modV1, 'macos');
     expect(resolvedMac.iframeSrc).toBe(
-      'ride-mod://ride-std/ride-std-persona/__ride_l2_esm__.html?v=sha256-v1',
+      'ride-mod://ride-std-ext-persona--abc123/__ride_l2_esm__.html?v=sha256-v1',
     );
     expect(resolvedMac.entryUrl).toBe(
-      'ride-mod://ride-std/ride-std-persona/entry.js?v=sha256-v1',
+      'ride-mod://ride-std-ext-persona--abc123/entry.js?v=sha256-v1',
     );
     const resolvedWin = resolveL2ModuleEntry(modV1, 'windows');
     expect(resolvedWin.iframeSrc).toBe(
-      'https://ride-mod.localhost/ride-std/ride-std-persona/__ride_l2_esm__.html?v=sha256-v1',
+      'https://ride-mod.localhost/ride-std-ext-persona--abc123/__ride_l2_esm__.html?v=sha256-v1',
     );
     expect(resolvedWin.entryUrl).toBe(
-      'https://ride-mod.localhost/ride-std/ride-std-persona/entry.js?v=sha256-v1',
+      'https://ride-mod.localhost/ride-std-ext-persona--abc123/entry.js?v=sha256-v1',
     );
 
     const resolvedAndroidDev = resolveL2ModuleEntry(modV1, 'android', 'http://tauri.localhost');
     expect(resolvedAndroidDev.iframeSrc).toBe(
-      'http://ride-mod.localhost/ride-std/ride-std-persona/__ride_l2_esm__.html?v=sha256-v1',
+      'http://ride-mod.localhost/ride-std-ext-persona--abc123/__ride_l2_esm__.html?v=sha256-v1',
     );
     expect(resolvedAndroidDev.entryUrl).toBe(
-      'http://ride-mod.localhost/ride-std/ride-std-persona/entry.js?v=sha256-v1',
+      'http://ride-mod.localhost/ride-std-ext-persona--abc123/entry.js?v=sha256-v1',
     );
 
     const resolvedAndroidRelease = resolveL2ModuleEntry(
@@ -135,10 +135,10 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       'https://tauri.localhost',
     );
     expect(resolvedAndroidRelease.iframeSrc).toBe(
-      'https://ride-mod.localhost/ride-std/ride-std-persona/__ride_l2_esm__.html?v=sha256-v1',
+      'https://ride-mod.localhost/ride-std-ext-persona--abc123/__ride_l2_esm__.html?v=sha256-v1',
     );
     expect(resolvedAndroidRelease.entryUrl).toBe(
-      'https://ride-mod.localhost/ride-std/ride-std-persona/entry.js?v=sha256-v1',
+      'https://ride-mod.localhost/ride-std-ext-persona--abc123/entry.js?v=sha256-v1',
     );
   });
 
@@ -150,7 +150,7 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       baseContext: {
         daemonUrl: 'http://127.0.0.1:17433',
         daemonConnected: true,
-        moduleIdentity: { bundle: 'shell', module: 'host' },
+        moduleIdentity: { id: 'shell/host', storageKey: 'shell-host' },
         routePath: '/main',
         routeParams: {},
         theme: 'light',
@@ -159,17 +159,17 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       },
     });
 
-    const alphaV1 = makeMod('alpha-bundle', 'alpha', '0.1.0', 'sha-a-1', 'Alpha');
-    const betaV1 = makeMod('beta-bundle', 'beta', '0.1.0', 'sha-b-1', 'Beta');
+    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha');
+    const betaV1 = makeMod('beta-bundle/beta', '0.1.0', 'sha-b-1', 'Beta');
 
     const slotA1 = manager.activate({
-      key: 'route:alpha-bundle:alpha',
+      key: 'route:alpha-bundle/alpha',
       scope: 'route',
       mod: alphaV1,
       subPath: '/main',
     });
     const slotB1 = manager.activate({
-      key: 'route:beta-bundle:beta',
+      key: 'route:beta-bundle/beta',
       scope: 'route',
       mod: betaV1,
       subPath: '/main',
@@ -199,8 +199,8 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     manager.topicBroker.publish('ride-std.active-agent', { agentId: 'agent-42' });
 
     // Upgrade alpha to v2 while beta only updates route title (same version & ui_sha256)
-    const alphaV2 = makeMod('alpha-bundle', 'alpha', '0.2.0', 'sha-a-2', 'Alpha v2');
-    const betaMeta = makeMod('beta-bundle', 'beta', '0.1.0', 'sha-b-1', 'Beta Renamed');
+    const alphaV2 = makeMod('alpha-bundle/alpha', '0.2.0', 'sha-a-2', 'Alpha v2');
+    const betaMeta = makeMod('beta-bundle/beta', '0.1.0', 'sha-b-1', 'Beta Renamed');
     manager.reconcileModules([alphaV2, betaMeta]);
 
     expect(disposeA).toHaveBeenCalledTimes(1);
@@ -213,7 +213,7 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     expect(manager.topicBroker.get('ride-std.active-agent')).toEqual({ agentId: 'agent-42' });
 
     const slotA2 = manager.activate({
-      key: 'route:alpha-bundle:alpha',
+      key: 'route:alpha-bundle/alpha',
       scope: 'route',
       mod: alphaV2,
       subPath: '/main',
@@ -233,7 +233,7 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       baseContext: {
         daemonUrl: 'http://127.0.0.1:17433',
         daemonConnected: true,
-        moduleIdentity: { bundle: 'shell', module: 'host' },
+        moduleIdentity: { id: 'shell/host', storageKey: 'shell-host' },
         routePath: '/',
         routeParams: {},
         theme: 'light',
@@ -244,15 +244,15 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     const disposed: SandboxSlot[] = [];
     const unsubscribe = manager.onSlotDisposed((slot) => disposed.push(slot));
 
-    const v1 = makeMod('demo', 'notes', '0.1.0', 'sha-1', 'Notes');
+    const v1 = makeMod('demo/notes', '0.1.0', 'sha-1', 'Notes');
     const slotV1 = manager.activate({ key: 'main:demo/notes', scope: 'main', mod: v1, subPath: '/' });
-    const v2 = makeMod('demo', 'notes', '0.2.0', 'sha-2', 'Notes');
+    const v2 = makeMod('demo/notes', '0.2.0', 'sha-2', 'Notes');
     manager.reconcileModules([v2]);
     expect(disposed).toEqual([slotV1]);
     expect(manager.getSlots('main')).toHaveLength(0);
 
     const slotV2 = manager.activate({ key: 'main:demo/notes', scope: 'main', mod: v2, subPath: '/' });
-    const v3 = makeMod('demo', 'notes', '0.3.0', 'sha-3', 'Notes');
+    const v3 = makeMod('demo/notes', '0.3.0', 'sha-3', 'Notes');
     manager.activate({ key: 'main:demo/notes', scope: 'main', mod: v3, subPath: '/' });
     expect(disposed).toEqual([slotV1, slotV2]);
 
@@ -267,8 +267,8 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
 
-    const alphaV1 = makeMod('alpha-bundle', 'alpha', '0.1.0', 'sha-a-1', 'Alpha V1');
-    const betaV1 = makeMod('beta-bundle', 'beta', '0.1.0', 'sha-b-1', 'Beta V1');
+    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha V1');
+    const betaV1 = makeMod('beta-bundle/beta', '0.1.0', 'sha-b-1', 'Beta V1');
     const bridge = makeBridge([alphaV1, betaV1], (cb) => {
       eventCb = cb;
     });
@@ -310,7 +310,7 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
         data: {
           generation: 2,
           reason: 'hot_reload',
-          changed_bundles: ['alpha-bundle'],
+          changed_bundles: ['alpha-bundle/alpha'],
           ui_modules: [betaV1],
           warning: 'partial fault',
         },
@@ -328,7 +328,7 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const alphaV1 = makeMod('alpha-bundle', 'alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
+    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
       capabilities: ['context.read', 'layout.topbar'],
     });
     const bridge = makeBridge([alphaV1], (cb) => {
@@ -375,7 +375,7 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     });
     expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'alpha:new');
 
-    const alphaV2 = makeMod('alpha-bundle', 'alpha', '0.2.0', 'sha-a-2', 'Alpha V1', {
+    const alphaV2 = makeMod('alpha-bundle/alpha', '0.2.0', 'sha-a-2', 'Alpha V1', {
       capabilities: ['context.read', 'layout.topbar'],
     });
     act(() => {
@@ -391,10 +391,10 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
   it('restores the warm slot top-bar declaration on nav round-trip without re-declaring', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
-    const alpha = makeMod('alpha-bundle', 'alpha', '0.1.0', 'sha-a-1', 'Alpha', {
+    const alpha = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha', {
       capabilities: ['context.read', 'layout.topbar'],
     });
-    const beta = makeMod('beta-bundle', 'beta', '0.1.0', 'sha-b-1', 'Beta', {
+    const beta = makeMod('beta-bundle/beta', '0.1.0', 'sha-b-1', 'Beta', {
       capabilities: ['context.read', 'layout.topbar'],
     });
     const bridge = makeBridge([alpha, beta], () => {});
@@ -477,16 +477,16 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const alphaV1 = makeMod('alpha-bundle', 'alpha', '0.1.0', 'sha-a-1', 'Alpha V1');
+    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha V1');
     const bridge = makeBridge([alphaV1], (cb) => {
       eventCb = cb;
     });
-    const view = (name: string, extra: Partial<BundleView> = {}): BundleView => ({
-      name,
+    const view = (id: string, extra: Partial<BundleView> = {}): BundleView => ({
+      id,
+      storage_key: id,
       version: '0.1.0',
       enabled: false,
-      pending_modules: { [`${name}-mod`]: ['host_fs'] },
-      modules: [`${name}-mod`],
+      pending_permissions: ['host_fs'],
       essential: false,
       order: 0,
       source: null,
@@ -494,7 +494,7 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       last_error: null,
       ...extra,
     });
-    const calm = view('calm-bundle', { enabled: true, pending_modules: {} });
+    const calm = view('calm-bundle', { enabled: true, pending_permissions: [] });
     const oldRisky = view('old-risky');
     const agentRisky = view('agent-risky');
     // The boot/refresh syncs re-read this list; keeping it in step with the
@@ -547,15 +547,13 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     await user.click(within(riskyCard).getByRole('button', { name: '审批' }));
     await user.click(screen.getByTestId('bundle-approve-confirm-btn'));
     await waitFor(() => {
-      expect(bridge.bundleSetEnabled).toHaveBeenCalledWith('agent-risky', true, {
-        'agent-risky-mod': ['host_fs'],
-      });
+      expect(bridge.bundleSetEnabled).toHaveBeenCalledWith('agent-risky', true, ['host_fs']);
     });
 
     // Approval lands: enter workspace again and every pending badge clears.
-    const agentMod = makeMod('agent-risky', 'agent-risky-mod', '0.1.0', 'sha-risky', 'Agent Risky');
-    const approvedView = (name: string) =>
-      view(name, { enabled: true, pending_modules: {} });
+    const agentMod = makeMod('agent-risky', '0.1.0', 'sha-risky', 'Agent Risky');
+    const approvedView = (id: string) =>
+      view(id, { enabled: true, pending_permissions: [] });
     bundlesNow = [calm, approvedView('old-risky'), approvedView('agent-risky')];
     act(() => {
       eventCb?.({
@@ -603,16 +601,16 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const alphaV1 = makeMod('alpha-bundle', 'alpha', '0.1.0', 'sha-a-1', 'Alpha V1');
+    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha V1');
     const bridge = makeBridge([alphaV1], (cb) => {
       eventCb = cb;
     });
     const firstRisky: BundleView = {
-      name: 'first-risky',
+      id: 'first-risky',
+      storage_key: 'first-risky',
       version: '0.1.0',
       enabled: false,
-      pending_modules: { 'first-risky-mod': ['host_fs'] },
-      modules: ['first-risky-mod'],
+      pending_permissions: ['host_fs'],
       essential: false,
       order: 0,
       source: null,
@@ -653,19 +651,19 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const alphaV1 = makeMod('alpha-bundle', 'alpha', '0.1.0', 'sha-a-1', 'Alpha V1');
+    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha V1');
     const bridge = makeBridge([alphaV1], (cb) => {
       eventCb = cb;
     });
     // No listing has loaded yet: the sync reads come back empty-handed,
     // so only event frames can establish (or not) the baseline.
     vi.mocked(bridge.bundlesList).mockResolvedValue(null as never);
-    const view = (name: string): BundleView => ({
-      name,
+    const view = (id: string): BundleView => ({
+      id,
+      storage_key: id,
       version: '0.1.0',
       enabled: false,
-      pending_modules: { [`${name}-mod`]: ['host_fs'] },
-      modules: [`${name}-mod`],
+      pending_permissions: ['host_fs'],
       essential: false,
       order: 0,
       source: null,

@@ -85,12 +85,11 @@ pub fn span_bold(text: &str, fg: Tone) -> TextSpan {
 }
 
 pub fn rpc_json<Req: Serialize, Resp: DeserializeOwned>(
-    bundle: &str,
-    module: &str,
+    target: &str,
     req: &Req,
 ) -> Result<Resp, String> {
     let raw = serde_json::to_string(req).map_err(|e| e.to_string())?;
-    let out = host::rpc_call(bundle, module, "kernel::module_rpc", &raw)?;
+    let out = host::rpc_call(target, "kernel::module_rpc", &raw)?;
     serde_json::from_str(&out).map_err(|e| e.to_string())
 }
 

@@ -14,7 +14,6 @@ import type {
   BundleView,
   DaemonEntry,
   HostFailure,
-  SyncedUiModule,
 } from '@ride/sdk';
 import type { ThemePreference } from '@ride/tokens';
 import {
@@ -59,7 +58,6 @@ export interface DaemonScreenProps {
   daemons: DaemonEntry[];
   bundles: BundleView[];
   bundleAliases?: Record<string, string>;
-  uiModules: SyncedUiModule[];
   bundleSync: BundleSyncState;
   error: HostFailure | null;
   theme: ThemePreference;
@@ -118,7 +116,6 @@ export function DaemonScreen({
   daemons,
   bundles,
   bundleAliases,
-  uiModules,
   bundleSync,
   error,
   theme,
@@ -139,7 +136,6 @@ export function DaemonScreen({
   const isMobile = platform === 'ios' || platform === 'android';
   const mgr = useBundleManager({
     bridge,
-    uiModules,
     aliases: bundleAliases,
     onRefreshBundles,
     versionKey: remoteUrl || url,

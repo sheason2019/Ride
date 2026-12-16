@@ -299,14 +299,13 @@ export function L2SandboxHost({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isCompact, mod, effectiveChromeTop]);
 
-  const activeKey = mod ? `${scope}:${mod.bundle}/${mod.module}` : null;
+  const activeKey = mod ? `${scope}:${mod.id}` : null;
   if (mod && activeKey) {
     const resolvedSdk =
       sdk ??
       poolRuntime?.createSdkForModule(
-        mod.module,
+        mod.id,
         mod.ui.capabilities,
-        mod.bundle,
         mod.ui.shared_context_topics,
         subPath,
         resolvedRouteParams,
@@ -346,9 +345,8 @@ export function L2SandboxHost({
   const resolveSlotSdk = (slot: SandboxSlot): RideModuleSdk =>
     slotSdksRef.current.get(slot.key) ??
     poolRuntime?.createSdkForModule(
-      slot.mod.module,
+      slot.mod.id,
       slot.mod.ui.capabilities,
-      slot.mod.bundle,
       slot.mod.ui.shared_context_topics,
       slot.subPath,
       slot.routeParams,
@@ -356,8 +354,7 @@ export function L2SandboxHost({
     ) ??
     sdkRef.current ??
     createHostModuleSdk({
-      bundleId: slot.mod.bundle,
-      moduleId: slot.mod.module,
+      moduleId: slot.mod.id,
       scope: slot.scope,
       capabilities: slot.mod.ui.capabilities,
       sharedContextTopics: slot.mod.ui.shared_context_topics,
@@ -381,24 +378,24 @@ export function L2SandboxHost({
     switch (req.kind) {
       case 'ext:http': {
         const rawPayload = req.payload as Parameters<RideModuleSdk['ext']['http']>[0];
-        const resolvedModule =
-          !rawPayload.module || rawPayload.module === 'self'
-            ? slot.mod.module
-            : rawPayload.module;
+        const resolvedTarget =
+          !rawPayload.target || rawPayload.target === 'self'
+            ? slot.mod.id
+            : rawPayload.target;
         return await currentSdk.ext.http({
           ...rawPayload,
-          module: resolvedModule,
+          target: resolvedTarget,
         });
       }
       case 'module:rpc': {
         const rawPayload = req.payload as Parameters<RideModuleSdk['rpc']['call']>[0];
-        const resolvedModule =
-          !rawPayload.module || rawPayload.module === 'self'
-            ? slot.mod.module
-            : rawPayload.module;
+        const resolvedTarget =
+          !rawPayload.target || rawPayload.target === 'self'
+            ? slot.mod.id
+            : rawPayload.target;
         return await currentSdk.rpc.call({
           ...rawPayload,
-          module: resolvedModule,
+          target: resolvedTarget,
         });
       }
       case 'slots:list': {
@@ -416,23 +413,15 @@ export function L2SandboxHost({
         return null;
       }
       case 'media:uploadPath': {
-        const p = req.payload as { scope: string; path: string; bundle?: string; module?: string };
+        const p = req.payload as { scope: string; path: string; target?: string };
         if (!currentSdk.media?.uploadPath) {
           throw new Error('media.uploadPath unavailable');
         }
-        return await currentSdk.media.uploadPath(p.scope, p.path, {
-          bundle: p.bundle,
-          module: p.module,
-        });
+        return await currentSdk.media.uploadPath(p.scope, p.path, p.target);
       }
       case 'media:size': {
-        const p = req.payload as { scope: string; path: string; bundle?: string; module?: string };
-        return (
-          (await currentSdk.media?.size(p.scope, p.path, {
-            bundle: p.bundle,
-            module: p.module,
-          })) ?? null
-        );
+        const p = req.payload as { scope: string; path: string; target?: string };
+        return (await currentSdk.media?.size(p.scope, p.path, p.target)) ?? null;
       }
       case 'media:streamInfo':
         return (await currentSdk.media?.streamInfo()) ?? null;
@@ -465,7 +454,7 @@ export function L2SandboxHost({
         const base = await currentSdk.context.get();
         return {
           ...base,
-          moduleIdentity: { bundle: slot.mod.bundle, module: slot.mod.module },
+          moduleIdentity: { id: slot.mod.id, storageKey: slot.mod.storage_key },
           routePath: slot.subPath,
           routeParams: slot.routeParams,
           scope: slot.scope,
@@ -509,12 +498,11 @@ export function L2SandboxHost({
       }
       case 'navigation:navigateModule': {
         const p = req.payload as {
-          bundle: string;
-          module: string;
+          target: string;
           path?: string;
           params?: Record<string, unknown>;
         };
-        await currentSdk.navigation.navigateModule(p.bundle, p.module, p.path, p.params);
+        await currentSdk.navigation.navigateModule(p.target, p.path, p.params);
         return null;
       }
       case 'navigation:goBack':
@@ -557,7 +545,7 @@ export function L2SandboxHost({
             key={slot.key}
             active={visible}
             shown={visible && loaded}
-            testId={`l2-sandbox-slot-${slot.mod.module}`}
+            testId={`l2-sandbox-slot-${slot.mod.storage_key}`}
             className={scope !== 'main' ? 'rounded-2xl' : undefined}
           >
             <iframe
@@ -571,8 +559,8 @@ export function L2SandboxHost({
                 iframeRefs.current.delete(slot.key);
               }
             }}
-            data-testid={`l2-sandbox-iframe-${slot.mod.module}`}
-            title={slot.mod.module}
+            data-testid={`l2-sandbox-iframe-${slot.mod.storage_key}`}
+            title={slot.mod.id}
             src={slot.src}
             sandbox="allow-scripts"
             onLoad={(event) => {
@@ -591,8 +579,8 @@ export function L2SandboxHost({
               const initialRemaining = computeSlotRemaining(slot.key);
               slot.channel = attachSandboxChannel({
                 iframe: event.currentTarget,
-                bundle: slot.mod.bundle,
-                module: slot.mod.module,
+                id: slot.mod.id,
+                storageKey: slot.mod.storage_key,
                 capabilities: slot.mod.ui.capabilities,
                 sharedContextTopics: slot.mod.ui.shared_context_topics,
                 entryRelPath: slot.entryRelPath,
@@ -620,9 +608,8 @@ export function L2SandboxHost({
                   if (slotSdk.stream) {
                     return slotSdk.stream.subscribe(req, onEvent);
                   }
-                  const targetBundle = req.bundle || slot.mod.bundle;
-                  const targetModule =
-                    !req.module || req.module === 'self' ? slot.mod.module : req.module;
+                  const target =
+                    !req.target || req.target === 'self' ? slot.mod.id : req.target;
                   const subFn =
                     poolRuntime?.moduleStreamSubscribe ??
                     (isTauriEnvironment() ? hostApi.moduleStreamSubscribe : undefined);
@@ -633,10 +620,8 @@ export function L2SandboxHost({
                     return () => {};
                   }
                   const streamId = await subFn(
-                    slot.mod.bundle,
-                    slot.mod.module,
-                    targetBundle,
-                    targetModule,
+                    slot.mod.id,
+                    target,
                     req.channel,
                     onEvent,
                     req.filter,

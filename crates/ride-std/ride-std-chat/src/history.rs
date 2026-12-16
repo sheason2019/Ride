@@ -4,9 +4,7 @@ use std::collections::HashMap;
 
 use serde_json::json;
 
-use crate::model::{
-    CLIENT_BUNDLE, CLIENT_MODULE, ChatPart, PromptRole, PromptStatus, PromptView, StepMove,
-};
+use crate::model::{CLIENT_TARGET, ChatPart, PromptRole, PromptStatus, PromptView, StepMove};
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::row_render::{build_prompt_row, part_key};
 use crate::ui;
@@ -386,7 +384,7 @@ pub(crate) fn fetch_prompt_at(agent_id: &str, index: usize) -> Option<PromptView
         "agent_id": agent_id,
         "index": index,
     });
-    ui::rpc_json::<_, Option<PromptView>>(CLIENT_BUNDLE, CLIENT_MODULE, &payload)
+    ui::rpc_json::<_, Option<PromptView>>(CLIENT_TARGET, &payload)
         .ok()
         .flatten()
 }

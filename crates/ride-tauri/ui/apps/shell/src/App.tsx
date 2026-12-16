@@ -41,21 +41,18 @@ import {
   normalizeRoutePath,
   parseModuleNavKey,
   resolveAppRouteTarget,
+  resolveModuleByTarget,
 } from './state/moduleRoutes';
 import { installRideBackHandler, useBackHandler } from './state/backStack';
 import { useBreakpoint } from './state/useBreakpoint';
 import { useHostShell } from './state/useHostShell';
-import {
-  bundlePendingEntries,
-  hasPendingModules,
-} from './modules/settings/useBundleManager';
+import { hasPendingApprovals } from './modules/settings/useBundleManager';
 import { useTheme } from './state/useTheme';
 import { useViewportInsets } from './state/useViewportInsets';
 
 interface ActiveSlotDrawer {
   slotId: string;
-  bundle?: string;
-  module?: string;
+  target?: string;
   route?: string;
   params: Record<string, unknown>;
   title?: string;
@@ -119,14 +116,14 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     !shell.connectionReady || shell.daemonPageOpen || !shell.hasAvailableRoutes;
 
   const pendingBundleCount = useMemo(
-    () => shell.bundles.filter((b) => hasPendingModules(b.pending_modules)).length,
+    () => shell.bundles.filter((b) => hasPendingApprovals(b)).length,
     [shell.bundles],
   );
 
-  // A bundle an agent published with dangerous permissions lands pending:
+  // A module package an agent published with dangerous permissions lands pending:
   // toast once when it first appears (or its pending set changes), with a
   // button straight to the approval list. The first loaded listing is the
-  // baseline — bundles pending since before this shell loaded must not
+  // baseline — modules pending since before this shell loaded must not
   // announce themselves as news, while a listing that loads empty still
   // baselines (so the first runtime publish on an empty daemon toasts).
   // A daemon switch re-baselines on its first loaded listing.
@@ -138,29 +135,29 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       seenPendingBundlesRef.current = null;
     }
     if (!shell.bundlesLoaded) return;
-    const pending = shell.bundles.filter((b) => hasPendingModules(b.pending_modules));
+    const pending = shell.bundles.filter((b) => hasPendingApprovals(b));
     const signature = (b: (typeof pending)[number]) =>
-      `${b.version}:${bundlePendingEntries(b.pending_modules)
-        .map(([modName, perms]) => `${modName}:${perms.join(',')}`)
-        .join(';')}`;
+      `${b.version}:${(b.pending_permissions ?? []).join(',')}:${(b.pending_channel_approvals ?? [])
+        .map((c) => `${c.role}:${c.channel}`)
+        .join(',')}`;
     let seen = seenPendingBundlesRef.current;
     if (seen === null) {
-      seen = new Map(pending.map((b) => [b.name, signature(b)]));
+      seen = new Map(pending.map((b) => [b.id, signature(b)]));
       seenPendingBundlesRef.current = seen;
       return;
     }
     for (const bundle of pending) {
       const sig = signature(bundle);
-      if (seen.get(bundle.name) !== sig) {
-        seen.set(bundle.name, sig);
-        showToast(t('bundlePendingApprovalNotice', { name: bundle.name }), 'warning', {
+      if (seen.get(bundle.id) !== sig) {
+        seen.set(bundle.id, sig);
+        showToast(t('bundlePendingApprovalNotice', { name: bundle.id }), 'warning', {
           label: t('bundleReviewAction'),
           onClick: () => shell.openDaemonPage(true),
         });
       }
     }
-    for (const name of [...seen.keys()]) {
-      if (!pending.some((b) => b.name === name)) seen.delete(name);
+    for (const id of [...seen.keys()]) {
+      if (!pending.some((b) => b.id === id)) seen.delete(id);
     }
   }, [shell, shell.bundles, shell.bundlesLoaded, shell.url, showToast, t]);
 
@@ -241,7 +238,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     () => ({
       daemonUrl: shell.url,
       daemonConnected: shell.connectionReady,
-      moduleIdentity: { bundle: '', module: '' },
+      moduleIdentity: { id: '' },
       routePath: '/',
       routeParams: {},
       theme: themeState.resolved,
@@ -294,10 +291,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   useEffect(() => {
     poolManager.reconcileModules(shell.uiModules);
     setActiveSlotDrawer((prev) => {
-      if (!prev || !prev.bundle || !prev.module) return prev;
-      const stillPresent = shell.uiModules.some(
-        (m) => m.bundle === prev.bundle && m.module === prev.module,
-      );
+      if (!prev?.target) return prev;
+      const stillPresent = Boolean(resolveModuleByTarget(prev.target, shell.uiModules));
       return stillPresent ? prev : null;
     });
   }, [poolManager, shell.uiModules]);
@@ -312,15 +307,15 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       showToast(t('bundleHotReloadWarning', { message: update.warning }), 'warning');
       return;
     }
-    for (const bundleName of update.changed_bundles) {
-      const mod = update.ui_modules.find((m) => m.bundle === bundleName);
+    for (const modId of update.changed_bundles) {
+      const mod = update.ui_modules.find((m) => m.id === modId);
       if (mod) {
         showToast(
-          t('bundleHotReloadedNotice', { name: bundleName, version: mod.version }),
+          t('bundleHotReloadedNotice', { name: modId, version: mod.version }),
           'info',
         );
       } else {
-        showToast(t('bundleDisabledNotice', { name: bundleName }), 'info');
+        showToast(t('bundleDisabledNotice', { name: modId }), 'info');
       }
     }
   }, [shell.lastModulesUpdate, showToast, t]);
@@ -358,7 +353,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   useEffect(
     () =>
       poolManager.onSlotDisposed((slot) => {
-        const identity = `${slot.mod.bundle}/${slot.mod.module}/${slot.scope}`;
+        const identity = `${slot.mod.id}::${slot.scope}`;
         setTopBarDecls((prev) => {
           if (!(identity in prev)) return prev;
           const next = { ...prev };
@@ -388,8 +383,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     () => ({
       list: async (slotId: string): Promise<SlotEntry[]> =>
         collectSortedSlotEntries(shell.uiModules, slotId).map(({ mod, slot, order }) => ({
-          bundle: mod.bundle,
-          module: mod.module,
+          id: mod.id,
           slot_id: slot.slot_id,
           title: slot.title,
           title_i18n: slot.title_i18n,
@@ -400,8 +394,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       open: async (opts) => {
         setActiveSlotDrawer({
           slotId: opts.slotId,
-          bundle: opts.bundle,
-          module: opts.module,
+          target: opts.target,
           route: opts.route,
           params: opts.params ?? {},
           title: opts.title,
@@ -416,17 +409,18 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
   const navigateModule = useCallback(
     async (
-      bundle: string,
-      mod: string,
+      target: string,
       path = '/',
       params: Record<string, unknown> = {},
     ) => {
       const cleanPath = normalizeRoutePath(path);
+      const resolvedMod = resolveModuleByTarget(target, shell.uiModules);
+      const canonicalId = resolvedMod?.id ?? target;
       setModuleRouteParams((prev) => ({
         ...prev,
-        [`${bundle}/${mod}`]: { path: cleanPath, params },
+        [canonicalId]: { path: cleanPath, params },
       }));
-      const targetAppPath = `/m/${encodeURIComponent(bundle)}/${encodeURIComponent(mod)}${cleanPath === '/' ? '' : cleanPath}`;
+      const targetAppPath = `/m/${encodeURIComponent(canonicalId)}${cleanPath === '/' ? '' : cleanPath}`;
       const resolved = resolveAppRouteTarget(
         targetAppPath,
         shell.sidebarRoutes,
@@ -442,9 +436,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         shell.openDaemonPage(Boolean(resolved.openDetail));
         return;
       }
-      const modExists = shell.uiModules.some((m) => m.bundle === bundle && m.module === mod);
-      if (modExists) {
-        shell.setActiveNav(makeModuleRouteKey(bundle, mod, cleanPath));
+      if (resolvedMod) {
+        shell.setActiveNav(makeModuleRouteKey(resolvedMod.id, cleanPath));
       }
     },
     [shell],
@@ -454,7 +447,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     (
       moduleId: string,
       capabilities?: string[],
-      bundleId = '',
       sharedContextTopics?: string[],
       routePath = '/',
       routeParams: Record<string, unknown> = {},
@@ -462,7 +454,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     ): RideModuleSdk =>
       createHostModuleSdk({
         moduleId,
-        bundleId,
         scope,
         capabilities,
         sharedContextTopics,
@@ -491,7 +482,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         topicBroker: poolManager.topicBroker,
         getContext: async () => ({
           ...latestContextRef.current,
-          moduleIdentity: { bundle: bundleId, module: moduleId },
+          moduleIdentity: { id: moduleId },
           routePath,
           routeParams,
         }),
@@ -499,7 +490,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           const wrapped = (ctx: RideModuleContext) =>
             cb({
               ...ctx,
-              moduleIdentity: { bundle: bundleId, module: moduleId },
+              moduleIdentity: { id: moduleId },
               routePath,
               routeParams,
             });
@@ -551,10 +542,10 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         }),
         getKeyboardHeight: () => insetsRef.current.ime,
         setTopBar: (decl) => {
-          setTopBarDecls((prev) => ({ ...prev, [`${bundleId}/${moduleId}/${scope}`]: decl }));
+          setTopBarDecls((prev) => ({ ...prev, [`${moduleId}::${scope}`]: decl }));
         },
         registerTopActionHandler: (cb) => {
-          const identity = `${bundleId}/${moduleId}/${scope}`;
+          const identity = `${moduleId}::${scope}`;
           let listeners = topActionListenersRef.current.get(identity);
           if (!listeners) {
             listeners = new Set();
@@ -578,7 +569,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     const allNavRoutes = [...shell.sidebarRoutes, ...shell.settingsRoutes];
     const match = findActiveModuleRoute(shell.activeNav, allNavRoutes);
     if (match) {
-      const override = moduleRouteParams[`${match.bundle}/${match.module}`];
+      const override = moduleRouteParams[match.id];
       const matchesRoute =
         override &&
         (override.path === match.path ||
@@ -591,11 +582,9 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     }
     const parsed = parseModuleNavKey(shell.activeNav);
     if (!parsed) return null;
-    const mod = shell.uiModules.find(
-      (m) => m.bundle === parsed.bundle && m.module === parsed.module,
-    );
+    const mod = shell.uiModules.find((m) => m.id === parsed.id);
     if (!mod) return null;
-    const override = moduleRouteParams[`${mod.bundle}/${mod.module}`];
+    const override = moduleRouteParams[mod.id];
     return {
       mod,
       subPath: override?.path ?? parsed.path ?? '/',
@@ -604,7 +593,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   }, [shell.activeNav, shell.sidebarRoutes, shell.settingsRoutes, shell.uiModules, moduleRouteParams]);
 
   const activeTopBarIdentity = activeModuleView
-    ? `${activeModuleView.mod.bundle}/${activeModuleView.mod.module}/main`
+    ? `${activeModuleView.mod.id}::main`
     : '';
   useEffect(() => {
     activeTopBarIdentityRef.current = activeTopBarIdentity;
@@ -614,10 +603,11 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     (actionId: string) => {
       const identity = activeTopBarIdentityRef.current;
       if (!identity) return;
-      const [bundle, moduleName] = identity.split('/');
+      const sepIdx = identity.lastIndexOf('::');
+      const modId = sepIdx >= 0 ? identity.slice(0, sepIdx) : identity;
       const slots = poolManager
         .getSlots()
-        .filter((s) => s.mod.bundle === bundle && s.mod.module === moduleName);
+        .filter((s) => s.mod.id === modId);
       const slot = slots.find((s) => s.scope === 'main');
       const listeners = topActionListenersRef.current.get(identity);
       if (!slot && !listeners?.size) {
@@ -642,10 +632,10 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const activeSlotTarget = useMemo(() => {
     if (!activeSlotDrawer) return null;
     const entries = collectSortedSlotEntries(shell.uiModules, activeSlotDrawer.slotId);
-    if (activeSlotDrawer.bundle && activeSlotDrawer.module) {
-      const match = entries.find(
-        (e) => e.mod.bundle === activeSlotDrawer.bundle && e.mod.module === activeSlotDrawer.module,
-      );
+    if (activeSlotDrawer.target) {
+      const resolved = resolveModuleByTarget(activeSlotDrawer.target, shell.uiModules);
+      const targetId = resolved?.id ?? activeSlotDrawer.target;
+      const match = entries.find((e) => e.mod.id === targetId);
       if (match) return match;
     }
     return entries[0] ?? null;
@@ -691,7 +681,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 daemons={shell.daemons}
                 bundles={shell.bundles}
                 bundleAliases={shell.bundleCatalog.aliases}
-                uiModules={shell.uiModules}
                 bundleSync={shell.bundleSync}
                 error={shell.error}
                 theme={shell.theme}
@@ -745,9 +734,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                       sdk={
                         activeModuleView
                           ? createSdkForModule(
-                              activeModuleView.mod.module,
+                              activeModuleView.mod.id,
                               activeModuleView.mod.ui.capabilities,
-                              activeModuleView.mod.bundle,
                               activeModuleView.mod.ui.shared_context_topics,
                               activeModuleView.subPath,
                               activeModuleView.routeParams,
@@ -808,9 +796,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                       scope={`slot-drawer:${activeSlotDrawer.slotId}`}
                       mod={activeSlotTarget.mod}
                       sdk={createSdkForModule(
-                        activeSlotTarget.mod.module,
+                        activeSlotTarget.mod.id,
                         activeSlotTarget.mod.ui.capabilities,
-                        activeSlotTarget.mod.bundle,
                         activeSlotTarget.mod.ui.shared_context_topics,
                         activeSlotDrawer.route ?? activeSlotTarget.slot.route,
                         activeSlotDrawer.params,

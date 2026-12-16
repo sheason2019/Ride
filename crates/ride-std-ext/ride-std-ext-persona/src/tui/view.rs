@@ -1,4 +1,4 @@
-//! Pure WIT `ride:ratatui@0.3.0` view controller for `ride-std-persona` (`/persona`).
+//! Pure WIT `ride:ratatui@0.4.0` view controller for `ride-std-persona` (`/persona`).
 
 use serde_json::{Value, json};
 
@@ -11,9 +11,7 @@ use crate::ride::ratatui::types::{
 
 const MOD_CTRL: u8 = 1 << 1;
 
-use super::model::{
-    AgentSelf, PERSONA_BUNDLE, PERSONA_MODULE, PRESETS, PersonaDraft, TOPIC_ACTIVE_AGENT,
-};
+use super::model::{AgentSelf, PERSONA_TARGET, PRESETS, PersonaDraft, TOPIC_ACTIVE_AGENT};
 use super::{rounded_border, ui_style};
 
 pub struct PersonaState {
@@ -584,8 +582,7 @@ impl PersonaState {
             return;
         };
         let path = format!("/agents/{id}/self");
-        if let Ok((status, body)) =
-            host::ext_http(PERSONA_BUNDLE, PERSONA_MODULE, "GET", &path, &[], &[])
+        if let Ok((status, body)) = host::ext_http(PERSONA_TARGET, "GET", &path, &[], &[])
             && (200..300).contains(&status)
             && let Ok(profile) = serde_json::from_slice::<AgentSelf>(&body)
         {
@@ -709,7 +706,7 @@ impl PersonaState {
         });
         let path = format!("/agents/{id}/self");
         let raw_body = serde_json::to_vec(&body).unwrap_or_default();
-        match host::ext_http(PERSONA_BUNDLE, PERSONA_MODULE, "PUT", &path, &[], &raw_body) {
+        match host::ext_http(PERSONA_TARGET, "PUT", &path, &[], &raw_body) {
             Ok((status, resp)) if (200..300).contains(&status) => {
                 if let Ok(updated) = serde_json::from_slice::<AgentSelf>(&resp) {
                     self.body_draft = updated

@@ -112,10 +112,9 @@ async fn handle(channel: &str, ctx: &Context) -> Result<(), String> {
             let meta = ctx.meta();
             let req = String::from_utf8(ctx.request()).unwrap_or_default();
             let body = format!(
-                r#"{{"identity":"{}","caller_bundle":"{}","caller_module":"{}","request":{}}}"#,
+                r#"{{"identity":"{}","caller":"{}","request":{}}}"#,
                 esc(&id),
-                esc(&meta.caller.bundle),
-                esc(&meta.caller.module),
+                esc(&meta.caller),
                 if req.is_empty() { "null" } else { &req }
             );
             ctx.set_response(
@@ -128,10 +127,9 @@ async fn handle(channel: &str, ctx: &Context) -> Result<(), String> {
             let meta = ctx.meta();
             let req = String::from_utf8(ctx.request()).unwrap_or_default();
             let resp = format!(
-                r#"{{"identity":"{}","caller_bundle":"{}","caller_module":"{}","request":{}}}"#,
+                r#"{{"identity":"{}","caller":"{}","request":{}}}"#,
                 esc(&id),
-                esc(&meta.caller.bundle),
-                esc(&meta.caller.module),
+                esc(&meta.caller),
                 if req.is_empty() { "null" } else { &req }
             );
             ctx.set_response(resp.as_bytes());

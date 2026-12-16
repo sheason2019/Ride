@@ -326,8 +326,16 @@ impl Bus {
         caller: ModuleKey,
         peer: Option<String>,
         channel: &str,
-        opts: CallOptions,
+        mut opts: CallOptions,
     ) -> Result<(), String> {
+        if let Some(ref target) = opts.target
+            && let Some(iface) = crate::bundle::parse_interface_target(target.as_str())
+        {
+            opts.target = Some(
+                self.resolve_interface_provider(iface)
+                    .map_err(|err| err.reason())?,
+            );
+        }
         let steps = self.call_steps(channel, opts.allow_draining, opts.target.as_ref())?;
         if steps.is_empty() {
             if opts.optional {
@@ -507,8 +515,7 @@ impl Bus {
 
     pub async fn deliver_to_module(
         &self,
-        bundle: &str,
-        module: &str,
+        id: &str,
         channel: &str,
         peer: &str,
         value: String,
@@ -520,7 +527,7 @@ impl Bus {
             None,
             None,
             CallOptions {
-                target: Some(ModuleKey::new(bundle, module)),
+                target: Some(ModuleKey::new(id)),
                 ..CallOptions::default()
             },
         )
@@ -533,10 +540,8 @@ impl Bus {
     )]
     pub async fn deliver_scoped(
         &self,
-        caller_bundle: &str,
-        caller_module: &str,
-        target_bundle: &str,
-        target_module: &str,
+        caller_id: &str,
+        target_id: &str,
         channel: &str,
         peer: &str,
         value: String,
@@ -547,9 +552,9 @@ impl Bus {
             Some(peer),
             value.into_bytes(),
             bytes,
-            Some(ModuleKey::new(caller_bundle, caller_module)),
+            Some(ModuleKey::new(caller_id)),
             CallOptions {
-                target: Some(ModuleKey::new(target_bundle, target_module)),
+                target: Some(ModuleKey::new(target_id)),
                 ..CallOptions::default()
             },
         )

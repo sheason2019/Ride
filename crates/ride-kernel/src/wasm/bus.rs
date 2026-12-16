@@ -44,8 +44,7 @@ pub(crate) struct RoutingTable {
 }
 
 pub(crate) fn module_key_of(module: &dyn BusModule) -> ModuleKey {
-    let manifest = module.manifest();
-    ModuleKey::new(module.bundle_name().unwrap_or("host"), manifest.name)
+    ModuleKey::new(module.manifest().id)
 }
 
 pub(crate) fn recompute_table_routes(
@@ -64,7 +63,7 @@ pub(crate) fn place(
     module: Arc<dyn BusModule>,
     manifest: ModuleManifest,
 ) -> Result<ModuleKey, String> {
-    let key = ModuleKey::new(module.bundle_name().unwrap_or("host"), &manifest.name);
+    let key = ModuleKey::new(&manifest.id);
     if table.modules.iter().any(|entry| entry.key == key) {
         return Err(format!("module `{key}` is already mounted"));
     }
@@ -147,7 +146,9 @@ impl Bus {
         modules: Vec<String>,
     ) -> Result<BusTopology, String> {
         for raw in &modules {
-            ModuleKey::parse_qualified(raw)?;
+            if raw.trim().is_empty() || raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(format!("invalid module id `{raw}` in channel order"));
+            }
         }
         {
             let mut table = self.table.write().expect("orchestrator lock");
@@ -184,8 +185,7 @@ impl Bus {
                             .find(|e| e.key == sub.key)
                             .is_some_and(|e| e.module.is_subscribed(channel));
                         TopologyEntry {
-                            bundle: sub.key.bundle.clone(),
-                            module: sub.key.module.clone(),
+                            id: sub.key.0.clone(),
                             role: sub.spec.role,
                             priority: sub.spec.priority,
                             active,
@@ -207,8 +207,7 @@ impl Bus {
             .waiting
             .iter()
             .map(|(key, entry)| WaitingModule {
-                bundle: key.bundle.clone(),
-                module: key.module.clone(),
+                id: key.0.clone(),
                 missing_requires: entry.missing_requires.clone(),
             })
             .collect();
@@ -217,7 +216,7 @@ impl Bus {
 
     pub(crate) fn fits(&self, module: &Arc<dyn BusModule>) -> Result<(), String> {
         let manifest = module.manifest();
-        let key = ModuleKey::new(module.bundle_name().unwrap_or("host"), &manifest.name);
+        let key = ModuleKey::new(&manifest.id);
         let table = self.table.read().expect("orchestrator lock");
         if table.modules.iter().any(|entry| entry.key == key) {
             return Err(format!("module `{key}` is already mounted"));
@@ -231,17 +230,17 @@ impl Bus {
         validate_table_routes(&pairs, &table.bus_orders).map(drop)
     }
 
-    pub fn lifecycle_busy(&self, name: &str) -> bool {
+    pub fn lifecycle_busy(&self, id: &str) -> bool {
         self.table
             .read()
             .expect("orchestrator lock")
             .lifecycle
             .keys()
-            .any(|k| k.module == name)
+            .any(|k| k.0 == id)
     }
 
-    pub fn is_mounted(&self, bundle: &str, module: &str) -> bool {
-        let key = ModuleKey::new(bundle, module);
+    pub fn is_mounted(&self, id: &str) -> bool {
+        let key = ModuleKey::new(id);
         self.table
             .read()
             .expect("orchestrator lock")
@@ -256,7 +255,7 @@ impl Bus {
             .expect("orchestrator lock")
             .modules
             .iter()
-            .map(|entry| entry.manifest.name.clone())
+            .map(|entry| entry.manifest.id.clone())
             .collect()
     }
 
@@ -360,21 +359,19 @@ impl Bus {
         );
     }
 
-    pub(crate) fn clear_bundle_waiting(&self, bundle_name: &str) {
+    pub(crate) fn clear_module_waiting(&self, id: &str) {
         self.table
             .write()
             .expect("orchestrator lock")
             .waiting
-            .retain(|key, _| key.bundle != bundle_name);
+            .retain(|key, _| key.0 != id);
     }
 
-    pub(crate) fn remove_bundle_local(&self, bundle_name: &str) {
+    pub(crate) fn remove_module_local(&self, id: &str) {
         let mut table = self.table.write().expect("orchestrator lock");
-        table
-            .modules
-            .retain(|entry| entry.key.bundle != bundle_name);
-        table.started.retain(|key| key.bundle != bundle_name);
-        table.waiting.retain(|key, _| key.bundle != bundle_name);
+        table.modules.retain(|entry| entry.key.0 != id);
+        table.started.retain(|key| key.0 != id);
+        table.waiting.retain(|key, _| key.0 != id);
         if let Ok(resolved) = recompute_table_routes(&table) {
             table.resolved = resolved;
         }
@@ -419,36 +416,22 @@ impl Bus {
         lifecycle::mount_probed(self, module).await
     }
 
-    pub async fn swap(&self, name: &str, module: Arc<dyn BusModule>) -> Result<(), String> {
-        let key = ModuleKey::new(module.bundle_name().unwrap_or("host"), name);
+    pub async fn swap(&self, id: &str, module: Arc<dyn BusModule>) -> Result<(), String> {
+        let key = ModuleKey::new(id);
         lifecycle::swap(self, &key, module).await
     }
 
     pub(crate) async fn swap_probed(
         &self,
-        bundle: &str,
-        name: &str,
+        id: &str,
         module: Arc<dyn BusModule>,
     ) -> Result<(), String> {
-        let key = ModuleKey::new(bundle, name);
+        let key = ModuleKey::new(id);
         lifecycle::swap_probed(self, &key, module).await
     }
 
-    pub async fn unmount(&self, name: &str) -> Result<(), String> {
-        let key = self
-            .table
-            .read()
-            .expect("orchestrator lock")
-            .modules
-            .iter()
-            .find(|e| e.key.module == name)
-            .map(|e| e.key.clone())
-            .ok_or_else(|| format!("module `{name}` is not mounted"))?;
-        lifecycle::unmount(self, &key).await
-    }
-
-    pub async fn unmount_key(&self, bundle: &str, module: &str) -> Result<(), String> {
-        let key = ModuleKey::new(bundle, module);
+    pub async fn unmount(&self, id: &str) -> Result<(), String> {
+        let key = ModuleKey::new(id);
         lifecycle::unmount(self, &key).await
     }
 
@@ -582,12 +565,8 @@ impl Orchestrator {
         }
     }
 
-    pub fn bundle_sandbox_for(&self, module_name: &str) -> Option<std::path::PathBuf> {
-        self.bus().bundle_sandbox_for(module_name)
-    }
-
-    pub fn module_sandbox_for(&self, bundle: &str, module: &str) -> Option<std::path::PathBuf> {
-        self.bus().module_sandbox_for(bundle, module)
+    pub fn module_sandbox_for(&self, id: &str) -> Option<std::path::PathBuf> {
+        self.bus().module_sandbox_for(id)
     }
 
     pub(crate) fn init_connections(
@@ -611,18 +590,8 @@ impl Orchestrator {
 }
 
 impl Bus {
-    pub fn bundle_sandbox_for(&self, module_name: &str) -> Option<std::path::PathBuf> {
-        self.table
-            .read()
-            .expect("orchestrator lock")
-            .modules
-            .iter()
-            .find(|entry| entry.manifest.name == module_name)
-            .and_then(|entry| entry.module.sandbox_dir())
-    }
-
-    pub fn module_sandbox_for(&self, bundle: &str, module: &str) -> Option<std::path::PathBuf> {
-        let key = ModuleKey::new(bundle, module);
+    pub fn module_sandbox_for(&self, id: &str) -> Option<std::path::PathBuf> {
+        let key = ModuleKey::new(id);
         self.table
             .read()
             .expect("orchestrator lock")
@@ -632,20 +601,41 @@ impl Bus {
             .and_then(|entry| entry.module.sandbox_dir())
     }
 
-    pub fn has_module(&self, bundle: &str, module: &str) -> bool {
-        self.is_mounted(bundle, module)
+    pub fn has_module(&self, id: &str) -> bool {
+        self.is_mounted(id)
     }
 
-    /// Whether a specific `(bundle, module)` currently holds a live runtime
-    /// subscription for `channel`.
-    pub fn has_module_listener(&self, bundle: &str, module: &str, channel: &str) -> bool {
-        let key = ModuleKey::new(bundle, module);
+    /// Whether `id` currently holds a live runtime subscription for `channel`.
+    pub fn has_module_listener(&self, id: &str, channel: &str) -> bool {
+        let key = ModuleKey::new(id);
         self.table
             .read()
             .expect("orchestrator lock")
             .modules
             .iter()
             .any(|entry| entry.key == key && entry.module.is_subscribed(channel))
+    }
+
+    /// Resolves an `interface:<url>` address to the single currently mounted active module providing it.
+    pub fn resolve_interface_provider(&self, interface_id: &str) -> Result<ModuleKey, KernelError> {
+        let table = self.table.read().expect("orchestrator lock");
+        let matches: Vec<ModuleKey> = table
+            .modules
+            .iter()
+            .filter(|entry| entry.manifest.provides_interface(interface_id))
+            .map(|entry| entry.key.clone())
+            .collect();
+        match matches.as_slice() {
+            [] => Err(KernelError::not_found(format!("interface:{interface_id}"))),
+            [single] => Ok(single.clone()),
+            many => {
+                let ids: Vec<&str> = many.iter().map(ModuleKey::as_str).collect();
+                Err(KernelError::invalid(format!(
+                    "multiple active modules provide interface `{interface_id}`: {}",
+                    ids.join(", ")
+                )))
+            }
+        }
     }
 
     pub(crate) fn connections(&self) -> Option<crate::hub::ConnectionHub> {
@@ -675,28 +665,21 @@ impl Bus {
 
     pub async fn run_module_instance<T: Send + 'static>(
         &self,
-        bundle: &str,
-        module: &str,
+        id: &str,
         iface: &str,
         task: InstanceTask,
     ) -> Result<T, KernelError> {
-        self.run_selected_instance(Some((bundle, module)), iface, task)
-            .await
+        self.run_selected_instance(Some(id), iface, task).await
     }
 
     async fn run_selected_instance<T: Send + 'static>(
         &self,
-        scope: Option<(&str, &str)>,
+        scope: Option<&str>,
         iface: &str,
         task: InstanceTask,
     ) -> Result<T, KernelError> {
         let module = self.modules().into_iter().find(|entry| {
-            let scope_ok = match scope {
-                Some((bundle, module_name)) => {
-                    entry.bundle_name() == Some(bundle) && entry.manifest().name == module_name
-                }
-                None => true,
-            };
+            let scope_ok = scope.is_none_or(|id| entry.manifest().id == id);
             scope_ok && entry.exports_interface(iface)
         });
         let Some(module) = module else {

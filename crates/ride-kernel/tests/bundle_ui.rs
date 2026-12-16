@@ -8,8 +8,8 @@ mod oci_tar;
 use std::sync::Arc;
 
 use oci_tar::{assets_layer, oci_tar_bytes, read_tar_gz_entries, wasm_layer};
-use ride_kernel::bundle::{ModuleLoader, seed_bundle_from_dir};
-use ride_kernel::wasm::BundleManifest;
+use ride_kernel::bundle::{ModuleLoader, seed_bundle_from_dir, storage_key};
+use ride_kernel::wasm::{ModuleManifest, PROTOCOL_VERSION};
 use ride_kernel::{NodeRole, Orchestrator, RidePaths, WasmRuntime};
 
 fn fixture_wasm() -> Vec<u8> {
@@ -34,65 +34,49 @@ fn fixture_wasm() -> Vec<u8> {
 #[test]
 fn assets_manifest_validation_enforces_relative_confinement() {
     let valid = serde_json::json!({
-        "name": "persona-bundle",
+        "id": "local/persona",
         "version": "0.2.0",
-        "protocol": "0.3.0",
-        "modules": [{
-            "name": "persona",
-            "version": "0.2.0",
-            "wasm": "persona.wasm",
-            "assets": "assets/persona",
-            "capabilities": ["agent.read", "ext.http:persona"]
-        }]
+        "protocol": PROTOCOL_VERSION,
+        "wasm": "persona.wasm",
+        "assets": "assets/persona",
+        "capabilities": ["agent.read", "ext.http:local/persona"]
     })
     .to_string();
-    let parsed = BundleManifest::parse(&valid).expect("valid assets manifest");
-    assert_eq!(parsed.modules[0].assets.as_deref(), Some("assets/persona"));
+    let parsed = ModuleManifest::parse(&valid).expect("valid assets manifest");
+    assert_eq!(parsed.assets.as_deref(), Some("assets/persona"));
     assert_eq!(
-        parsed.modules[0].capabilities,
-        vec!["agent.read", "ext.http:persona"]
+        parsed.capabilities,
+        vec!["agent.read", "ext.http:local/persona"]
     );
 
     for bad in [
         // parent traversal
         serde_json::json!({
-            "name": "bad",
+            "id": "local/bad",
             "version": "0.2.0",
-            "protocol": "0.3.0",
-            "modules": [{
-                "name": "m",
-                "version": "0.2.0",
-                "wasm": "m.wasm",
-                "assets": "../ui"
-            }]
+            "protocol": PROTOCOL_VERSION,
+            "wasm": "m.wasm",
+            "assets": "../ui"
         }),
         // absolute path
         serde_json::json!({
-            "name": "bad",
+            "id": "local/bad",
             "version": "0.2.0",
-            "protocol": "0.3.0",
-            "modules": [{
-                "name": "m",
-                "version": "0.2.0",
-                "wasm": "m.wasm",
-                "assets": "/etc/passwd"
-            }]
+            "protocol": PROTOCOL_VERSION,
+            "wasm": "m.wasm",
+            "assets": "/etc/passwd"
         }),
         // empty assets
         serde_json::json!({
-            "name": "bad",
+            "id": "local/bad",
             "version": "0.2.0",
-            "protocol": "0.3.0",
-            "modules": [{
-                "name": "m",
-                "version": "0.2.0",
-                "wasm": "m.wasm",
-                "assets": ""
-            }]
+            "protocol": PROTOCOL_VERSION,
+            "wasm": "m.wasm",
+            "assets": ""
         }),
     ] {
         assert!(
-            BundleManifest::parse(&bad.to_string()).is_err(),
+            ModuleManifest::parse(&bad.to_string()).is_err(),
             "expected err for {bad}"
         );
     }
@@ -112,52 +96,38 @@ async fn install_checks_assets_and_distributes_deterministic_peer_blobs() {
     let bus = orch.bus();
 
     let missing_assets_manifest = serde_json::json!({
-        "name": "assets-bundle",
+        "id": "local/ui-mod",
         "version": "0.2.0",
-        "protocol": "0.3.0",
-        "modules": [{
-            "name": "ui-mod",
-            "version": "0.2.0",
-            "wasm": "hello_bundle.wasm",
-            "assets": "ui"
-        }]
+        "protocol": PROTOCOL_VERSION,
+        "wasm": "hello_bundle.wasm",
+        "assets": "ui"
     })
     .to_string();
 
     let missing_assets_archive = oci_tar_bytes(
         &missing_assets_manifest,
-        &[wasm_layer("hello_bundle.wasm", &fixture_wasm(), "ui-mod")],
+        &[wasm_layer("hello_bundle.wasm", &fixture_wasm())],
     );
     let err = loader
-        .install(&bus, &missing_assets_archive, &Default::default())
+        .install(&bus, &missing_assets_archive, &[])
         .await
         .expect_err("missing declared assets dir must fail");
     assert!(err.contains("assets") || err.contains("ui"), "{err}");
 
-    let good_manifest = serde_json::json!({
-        "name": "assets-bundle",
+    let wasm = fixture_wasm();
+    let ui_manifest = serde_json::json!({
+        "id": "local/ui-mod",
         "version": "0.2.0",
-        "protocol": "0.3.0",
-        "modules": [{
-            "name": "ui-mod",
-            "version": "0.2.0",
-            "wasm": "hello_bundle.wasm",
-            "assets": "ui",
-            "capabilities": ["agent.read"]
-        }, {
-            "name": "headless-mod",
-            "version": "0.2.0",
-            "wasm": "headless.wasm"
-        }]
+        "protocol": PROTOCOL_VERSION,
+        "wasm": "hello_bundle.wasm",
+        "assets": "ui",
+        "capabilities": ["agent.read"]
     })
     .to_string();
-
-    let wasm = fixture_wasm();
-    let good_archive = oci_tar_bytes(
-        &good_manifest,
+    let ui_archive = oci_tar_bytes(
+        &ui_manifest,
         &[
-            wasm_layer("hello_bundle.wasm", &wasm, "ui-mod"),
-            wasm_layer("headless.wasm", &wasm, "headless-mod"),
+            wasm_layer("hello_bundle.wasm", &wasm),
             assets_layer(
                 "ui",
                 &[
@@ -167,23 +137,35 @@ async fn install_checks_assets_and_distributes_deterministic_peer_blobs() {
                     ),
                     ("assets/app.js", b"console.log('ok');".as_slice()),
                 ],
-                "ui-mod",
             ),
         ],
     );
     let report = loader
-        .install(&bus, &good_archive, &Default::default())
+        .install(&bus, &ui_archive, &[])
         .await
-        .expect("install succeeds");
+        .expect("ui install succeeds");
     assert!(report.enabled);
+
+    let headless_manifest = serde_json::json!({
+        "id": "local/headless-mod",
+        "version": "0.2.0",
+        "protocol": PROTOCOL_VERSION,
+        "wasm": "headless.wasm"
+    })
+    .to_string();
+    let headless_archive = oci_tar_bytes(&headless_manifest, &[wasm_layer("headless.wasm", &wasm)]);
+    loader
+        .install(&bus, &headless_archive, &[])
+        .await
+        .expect("headless install succeeds");
 
     let peer_manifest = loader.peer_manifest().expect("peer manifest");
     assert_eq!(peer_manifest.modules.len(), 2);
     let ui_entry = peer_manifest
         .modules
         .iter()
-        .find(|m| m.manifest.name == "ui-mod")
-        .expect("ui-mod distributed");
+        .find(|m| m.id == "local/ui-mod")
+        .expect("local/ui-mod distributed");
     assert!(!ui_entry.wasm_sha256.is_empty());
     assert!(ui_entry.wasm_size > 0);
     let assets_sha = ui_entry
@@ -204,8 +186,8 @@ async fn install_checks_assets_and_distributes_deterministic_peer_blobs() {
     let headless_entry = peer_manifest
         .modules
         .iter()
-        .find(|m| m.manifest.name == "headless-mod")
-        .expect("headless-mod distributed");
+        .find(|m| m.id == "local/headless-mod")
+        .expect("local/headless-mod distributed");
     assert!(headless_entry.assets_sha256.is_none());
 }
 
@@ -218,17 +200,13 @@ fn seed_bundle_from_dir_copies_assets_and_rejects_symlinks() {
     std::fs::write(src.join("mod.wasm"), b"fake-wasm").unwrap();
     std::fs::write(tmp.path().join("secret.txt"), b"secret").unwrap();
     std::fs::write(
-        src.join("bundle.json"),
+        src.join("module.json"),
         serde_json::json!({
-            "name": "seeded-ui",
+            "id": "local/seeded-mod",
             "version": "0.2.0",
-            "protocol": "0.3.0",
-            "modules": [{
-                "name": "seeded-mod",
-                "version": "0.2.0",
-                "wasm": "mod.wasm",
-                "assets": "ui"
-            }]
+            "protocol": PROTOCOL_VERSION,
+            "wasm": "mod.wasm",
+            "assets": "ui"
         })
         .to_string(),
     )
@@ -239,16 +217,17 @@ fn seed_bundle_from_dir_copies_assets_and_rejects_symlinks() {
     let home = tmp.path().join("home");
     let paths = RidePaths::new(&home);
     seed_bundle_from_dir(&paths, &src).expect("seed succeeds");
+    let sk = storage_key("local/seeded-mod");
     assert!(
         paths
             .root()
-            .join("bundles/seeded-ui/code/ui/entry.js")
+            .join(format!("modules/{sk}/code/ui/entry.js"))
             .is_file()
     );
     assert!(
         paths
             .root()
-            .join("bundles/seeded-ui/code/ui/assets/style.css")
+            .join(format!("modules/{sk}/code/ui/assets/style.css"))
             .is_file()
     );
 
@@ -257,17 +236,13 @@ fn seed_bundle_from_dir_copies_assets_and_rejects_symlinks() {
     std::fs::create_dir_all(bad_src.join("ui")).unwrap();
     std::fs::write(bad_src.join("mod.wasm"), b"fake-wasm").unwrap();
     std::fs::write(
-        bad_src.join("bundle.json"),
+        bad_src.join("module.json"),
         serde_json::json!({
-            "name": "bad-ui",
+            "id": "local/bad-mod",
             "version": "0.2.0",
-            "protocol": "0.3.0",
-            "modules": [{
-                "name": "bad-mod",
-                "version": "0.2.0",
-                "wasm": "mod.wasm",
-                "assets": "ui"
-            }]
+            "protocol": PROTOCOL_VERSION,
+            "wasm": "mod.wasm",
+            "assets": "ui"
         })
         .to_string(),
     )

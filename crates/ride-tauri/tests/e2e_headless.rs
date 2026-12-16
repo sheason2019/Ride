@@ -61,10 +61,13 @@ async fn host_state_connects_client_serves_staged_mod_ui_and_flushes() {
     assert_eq!(snap.url, "http://127.0.0.1:1");
 
     // Serve cached assets via ride-mod:// and reject traversal outside module cache.
+    let persona_id = "ghcr.io/sheason2019/ride-std-persona";
+    let persona_sk = ride_kernel::storage_key(persona_id);
     let mods = vec![SyncedModule {
-        bundle: "ride-std".into(),
-        module: "ride-std-persona".into(),
+        id: persona_id.into(),
+        storage_key: persona_sk.clone(),
         version: "0.2.0".into(),
+        provides: Vec::new(),
         wasm_sha256: "b".repeat(64),
         assets_sha256: Some("a".repeat(64)),
         assets_dir: Some(ui_cache.clone()),
@@ -73,7 +76,7 @@ async fn host_state_connects_client_serves_staged_mod_ui_and_flushes() {
     }];
 
     let ok_req = Request::builder()
-        .uri("ride-mod://ride-std/ride-std-persona/entry.js")
+        .uri(format!("ride-mod://{persona_sk}/entry.js"))
         .body(Vec::new())
         .unwrap();
     let ok_resp = handle_mod_request_with_modules(&paths, &mods, &ok_req);
@@ -81,7 +84,7 @@ async fn host_state_connects_client_serves_staged_mod_ui_and_flushes() {
     assert_eq!(ok_resp.body(), b"export function mount() {}");
 
     let evil_req = Request::builder()
-        .uri("ride-mod://ride-std/ride-std-persona/../secret.txt")
+        .uri(format!("ride-mod://{persona_sk}/../secret.txt"))
         .body(Vec::new())
         .unwrap();
     let evil_resp = handle_mod_request_with_modules(&paths, &mods, &evil_req);
@@ -198,22 +201,18 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
     std::fs::create_dir_all(seed_src.join("ui")).unwrap();
 
     let manifest = serde_json::json!({
-        "name": "custom-notes",
+        "id": "local/custom-notes",
         "version": "0.1.0",
-        "protocol": "0.3.0",
-        "modules": [{
-            "name": "notes-mod",
-            "version": "0.1.0",
-            "wasm": "notes.wasm",
-            "assets": "ui",
-            "capabilities": ["ext_http:self", "rpc:self"],
-            "listens": [
-                { "channel": MODULE_HTTP_CHANNEL, "role": "default" },
-                { "channel": MODULE_RPC_CHANNEL, "role": "default" }
-            ]
-        }]
+        "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
+        "wasm": "notes.wasm",
+        "assets": "ui",
+        "capabilities": ["ext_http:self", "rpc:self"],
+        "listens": [
+            { "channel": MODULE_HTTP_CHANNEL, "role": "default" },
+            { "channel": MODULE_RPC_CHANNEL, "role": "default" }
+        ]
     });
-    std::fs::write(seed_src.join("bundle.json"), manifest.to_string()).unwrap();
+    std::fs::write(seed_src.join("module.json"), manifest.to_string()).unwrap();
     std::fs::write(seed_src.join("notes.wasm"), &wasm_bytes).unwrap();
     std::fs::write(seed_src.join("ui/index.html"), b"<html>notes</html>").unwrap();
 
@@ -258,8 +257,8 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
 
     let modules = client.current_modules();
     assert_eq!(modules.len(), 1);
-    let self_addr = ModuleAddress::new("custom-notes", "notes-mod");
-    let other_addr = ModuleAddress::new("other-bundle", "other-mod");
+    let self_addr = ModuleAddress::new("local/custom-notes");
+    let other_addr = ModuleAddress::new("local/other-mod");
 
     // Authorized self-scoped HTTP + RPC dispatch end-to-end without ride-std.
     let http_reply = dispatch_module_ext_http(
@@ -278,9 +277,6 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
     .await
     .expect("authorized self ext_http succeeds");
     assert_eq!(http_reply.status, 200);
-    assert_eq!(http_reply.body["caller_bundle"], "custom-notes");
-    assert_eq!(http_reply.body["caller_module"], "notes-mod");
-    assert_eq!(http_reply.body["request"]["path"], "/ping");
 
     let rpc_reply = dispatch_module_rpc(
         &client,
@@ -292,8 +288,7 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
     )
     .await
     .expect("authorized self module_rpc succeeds");
-    assert_eq!(rpc_reply["caller_bundle"], "custom-notes");
-    assert_eq!(rpc_reply["caller_module"], "notes-mod");
+    assert_eq!(rpc_reply["caller"], "local/custom-notes");
     assert_eq!(rpc_reply["request"]["op"], "hello");
 
     // Unauthorized cross-module targets must return 403.

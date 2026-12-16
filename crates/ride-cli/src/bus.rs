@@ -32,7 +32,7 @@ enum BusCommand {
         channel: String,
         /// Listen role (`aspect`, `override`, `default`, `contributor`, `projector`, `observer`)
         role: String,
-        /// Ordered qualified module names (`<bundle>/<module>`)
+        /// Ordered canonical module IDs (e.g. `ghcr.io/org/mod` or `local/mod`)
         modules: Vec<String>,
         /// Clear any saved override order for `(channel, role)`
         #[arg(long)]
@@ -64,9 +64,7 @@ impl BusArgs {
                     Vec::new()
                 } else {
                     if modules.is_empty() {
-                        return Err(
-                            "pass one or more `<bundle>/<module>` names, or `--clear`".into()
-                        );
+                        return Err("pass one or more canonical module IDs, or `--clear`".into());
                     }
                     modules
                 };
@@ -98,9 +96,8 @@ fn print_topology(topo: &BusTopology) {
         for step in &ch.steps {
             let state = if step.active { "active" } else { "inactive" };
             println!(
-                "  - {}/{} (role={}, prio={}, {state})",
-                step.bundle,
-                step.module,
+                "  - {} (role={}, prio={}, {state})",
+                step.id,
                 step.role.as_str(),
                 step.priority
             );
@@ -112,12 +109,7 @@ fn print_topology(topo: &BusTopology) {
     if !topo.waiting.is_empty() {
         println!("waiting for required channels:");
         for w in &topo.waiting {
-            println!(
-                "  - {}/{} (missing: {})",
-                w.bundle,
-                w.module,
-                w.missing_requires.join(", ")
-            );
+            println!("  - {} (missing: {})", w.id, w.missing_requires.join(", "));
         }
     }
 }

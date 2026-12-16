@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Stage or package the ride-std bundle (bundle.json, *.wasm, and module ui/ assets)
- * as a deterministic OCI Image Layout v1.1 and .oci.tar.gz archive.
+ * Stage or package standalone ride-std / ride-std-ext modules (module.json,
+ * *.wasm, and optional ui/ assets) as deterministic CNCF Wasm OCI Image Layout
+ * v1.1 directories and .oci.tar.gz archives.
  * Pure Node.js ESM using built-in modules only.
  */
 
@@ -9,42 +10,119 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { gzipSync } from "node:zlib";
 
-const BUNDLE_CONFIGS = {
-  "ride-std": {
-    manifestPath: "crates/ride-std/bundle.json",
-    description: "Ride standard pure agent, workspace, chat, and dispatch bundle",
-    buildUi: true,
-    uiSources: {
-      "ride-std-chat": "crates/ride-std/ui/dist/chat",
-      "ride-std-workspace": "crates/ride-std/ui/dist/workspace",
-    },
+export const MODULE_CONFIGS = {
+  "ride-std-persist": {
+    group: "ride-std",
+    manifestPath: "crates/ride-std/ride-std-persist/module.json",
+    description: "Ride persistent conversation store over SQLite",
   },
-  "ride-std-ext": {
-    manifestPath: "crates/ride-std-ext/bundle.json",
-    description: "Ride optional extension bundle: persona, sources, time, and subagents",
-    buildUi: false,
-    uiSources: {
-      "ride-std-ext-persona": "crates/ride-std-ext/ride-std-ext-persona/ui",
-    },
+  "ride-std-instructions": {
+    group: "ride-std",
+    manifestPath: "crates/ride-std/ride-std-instructions/module.json",
+    description: "Ride AGENTS.md and skill instruction assembler",
   },
+  "ride-std-provider": {
+    group: "ride-std",
+    manifestPath: "crates/ride-std/ride-std-provider/module.json",
+    description: "Ride streaming LLM provider adapter",
+  },
+  "ride-std-dispatch": {
+    group: "ride-std",
+    manifestPath: "crates/ride-std/ride-std-dispatch/module.json",
+    description: "Ride local and remote filesystem/bash tool dispatcher",
+  },
+  "ride-std-agent": {
+    group: "ride-std",
+    manifestPath: "crates/ride-std/ride-std-agent/module.json",
+    description: "Ride core agent conversation turn loop",
+  },
+  "ride-std-client": {
+    group: "ride-std",
+    manifestPath: "crates/ride-std/ride-std-client/module.json",
+    description: "Ride client session projection and RPC facade",
+  },
+  "ride-std-workspace": {
+    group: "ride-std",
+    manifestPath: "crates/ride-std/ride-std-workspace/module.json",
+    description: "Ride workspace, models, and settings controller + UI",
+    uiTarget: "workspace",
+    uiSource: "crates/ride-std/ui/dist/workspace",
+  },
+  "ride-std-chat": {
+    group: "ride-std",
+    manifestPath: "crates/ride-std/ride-std-chat/module.json",
+    description: "Ride interactive chat UI and TUI controller",
+    uiTarget: "chat",
+    uiSource: "crates/ride-std/ui/dist/chat",
+  },
+  "ride-std-ext-subagents": {
+    group: "ride-std-ext",
+    manifestPath: "crates/ride-std-ext/ride-std-ext-subagents/module.json",
+    description: "Ride optional subagent delegation module",
+  },
+  "ride-std-ext-persona": {
+    group: "ride-std-ext",
+    manifestPath: "crates/ride-std-ext/ride-std-ext-persona/module.json",
+    description: "Ride optional persona & memory tree module",
+    uiSource: "crates/ride-std-ext/ride-std-ext-persona/ui",
+  },
+  "ride-std-ext-sources": {
+    group: "ride-std-ext",
+    manifestPath: "crates/ride-std-ext/ride-std-ext-sources/module.json",
+    description: "Ride optional external context sources module",
+  },
+  "ride-std-ext-time": {
+    group: "ride-std-ext",
+    manifestPath: "crates/ride-std-ext/ride-std-ext-time/module.json",
+    description: "Ride optional timestamp annotation aspect module",
+  },
+};
+
+export const GROUP_MODULES = {
+  "ride-std": Object.keys(MODULE_CONFIGS).filter((k) => MODULE_CONFIGS[k].group === "ride-std"),
+  "ride-std-ext": Object.keys(MODULE_CONFIGS).filter((k) => MODULE_CONFIGS[k].group === "ride-std-ext"),
+  all: Object.keys(MODULE_CONFIGS),
 };
 
 const OCI_MANIFEST_MEDIA_TYPE = "application/vnd.oci.image.manifest.v1+json";
 const OCI_INDEX_MEDIA_TYPE = "application/vnd.oci.image.index.v1+json";
-const RIDE_BUNDLE_ARTIFACT_TYPE = "application/vnd.ride.bundle.v1";
-const RIDE_BUNDLE_CONFIG_MEDIA_TYPE = "application/vnd.ride.bundle.config.v1+json";
+const WASM_CONFIG_MEDIA_TYPE = "application/vnd.wasm.config.v0+json";
 const RIDE_WASM_MEDIA_TYPE = "application/wasm";
+const RIDE_MODULE_METADATA_MEDIA_TYPE = "application/vnd.ride.module.v1+json";
 const RIDE_ASSETS_LAYER_MEDIA_TYPE = "application/vnd.ride.assets.v1.tar+gzip";
 
-function buildModuleUis(root, onlyUi = "") {
+export function resolveModuleTargets(spec) {
+  const parts = String(spec ?? "ride-std")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const resolved = [];
+  for (const part of parts) {
+    if (GROUP_MODULES[part]) {
+      for (const name of GROUP_MODULES[part]) {
+        if (!resolved.includes(name)) resolved.push(name);
+      }
+    } else if (MODULE_CONFIGS[part]) {
+      if (!resolved.includes(part)) resolved.push(part);
+    } else {
+      throw new Error(
+        `unsupported --bundle target: ${part} (expected all, ride-std, ride-std-ext, or a module crate name)`,
+      );
+    }
+  }
+  return resolved;
+}
+
+function buildModuleUis(root, targets) {
   const buildScript = path.join(root, "crates/ride-std/ui/build.mjs");
-  if (!fs.existsSync(buildScript)) return;
+  if (!fs.existsSync(buildScript) || targets.length === 0) return;
   const args = [buildScript];
-  if (onlyUi) {
-    args.push("--only", onlyUi);
+  if (targets.length === 1) {
+    args.push("--only", targets[0]);
   }
   execFileSync(process.execPath, args, {
     cwd: root,
@@ -74,40 +152,27 @@ function walkFilesSorted(dir) {
   return results;
 }
 
-function collectModuleUiPackages(root, manifest, bundleCfg) {
-  const packages = [];
-  const allFiles = [];
-  for (const mod of manifest.modules ?? []) {
-    if (!mod.assets) continue;
-    const modName = mod.name;
-    const relSource =
-      bundleCfg.uiSources[modName] ?? path.join(path.dirname(bundleCfg.manifestPath), modName, "ui");
-    const srcDir = path.resolve(root, relSource);
-    let stat;
-    try {
-      stat = fs.statSync(srcDir);
-    } catch {
-      stat = null;
-    }
-    if (!stat || !stat.isDirectory()) {
-      throw new Error(`missing assets directory for ${modName}: ${srcDir}`);
-    }
-    const assetsRel = String(mod.assets).replace(/^\/+|\/+$/g, "");
-    const modFiles = [];
-    for (const filePath of walkFilesSorted(srcDir)) {
-      const rel = path.relative(srcDir, filePath).split(path.sep).join("/");
-      const arcname = `${assetsRel}/${rel}`;
-      modFiles.push({ rel, src: filePath, data: fs.readFileSync(filePath) });
-      allFiles.push({ src: filePath, arcname });
-    }
-    modFiles.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
-    packages.push({
-      moduleName: modName,
-      assetsPrefix: assetsRel,
-      files: modFiles,
-    });
+function collectAssets(root, modName, manifest, modCfg) {
+  if (!manifest.assets) return null;
+  const relSource = modCfg.uiSource ?? path.join(path.dirname(modCfg.manifestPath), "ui");
+  const srcDir = path.resolve(root, relSource);
+  let stat;
+  try {
+    stat = fs.statSync(srcDir);
+  } catch {
+    stat = null;
   }
-  return { packages, allFiles };
+  if (!stat || !stat.isDirectory()) {
+    throw new Error(`missing assets directory for ${modName}: ${srcDir}`);
+  }
+  const assetsPrefix = String(manifest.assets).replace(/^\/+|\/+$/g, "");
+  const files = [];
+  for (const filePath of walkFilesSorted(srcDir)) {
+    const rel = path.relative(srcDir, filePath).split(path.sep).join("/");
+    files.push({ rel, src: filePath, arcname: `${assetsPrefix}/${rel}`, data: fs.readFileSync(filePath) });
+  }
+  files.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  return { assetsPrefix, files };
 }
 
 function splitUstarPath(relPath) {
@@ -129,9 +194,7 @@ function splitUstarPath(relPath) {
 }
 
 function buildDeterministicTar(entries) {
-  const sorted = [...entries].sort((a, b) =>
-    a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0,
-  );
+  const sorted = [...entries].sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
   const chunks = [];
   for (const { rel, data } of sorted) {
     const header = Buffer.alloc(512, 0);
@@ -166,14 +229,13 @@ function buildDeterministicTar(entries) {
 function buildDeterministicTarGz(entries) {
   const tarBuf = buildDeterministicTar(entries);
   const gz = gzipSync(tarBuf, { level: 9 });
-  // Zero gzip MTIME[4..8] and fix OS byte[9] = 0x03 (Unix) for cross-host reproducibility.
   gz.writeUInt32LE(0, 4);
   gz[9] = 0x03;
   return gz;
 }
 
-function readManifest(root, bundleCfg) {
-  const manifestPath = path.join(root, bundleCfg.manifestPath);
+function readManifest(root, modCfg) {
+  const manifestPath = path.join(root, modCfg.manifestPath);
   const raw = fs.readFileSync(manifestPath);
   const manifest = JSON.parse(raw.toString("utf8"));
   return { manifestPath, raw, manifest };
@@ -195,48 +257,32 @@ function resolveWasmSource(wasmDir, wasmRel) {
   return src;
 }
 
-function collectWasmMetadata(wasmDir, manifest) {
-  const byArcname = new Map();
-  for (const mod of manifest.modules ?? []) {
-    if (!mod.wasm) continue;
-    const arcname = mod.wasm;
-    const src = resolveWasmSource(wasmDir, arcname);
-    const entry = byArcname.get(arcname) ?? {
-      arcname,
-      src,
-      role: "module-wasm",
-      modules: [],
-    };
-    if (!entry.modules.includes(mod.name)) entry.modules.push(mod.name);
-    byArcname.set(arcname, entry);
-  }
-  return [...byArcname.values()];
-}
-
-function stageDir(root, targetDir, bundleCfg) {
-  const { manifestPath, manifest } = readManifest(root, bundleCfg);
+function stageModule(root, wasmDir, modName, modCfg) {
+  const { manifestPath, manifest } = readManifest(root, modCfg);
+  const targetDir = path.join(wasmDir, "staged", modName);
+  fs.rmSync(targetDir, { recursive: true, force: true });
   fs.mkdirSync(targetDir, { recursive: true });
-  for (const { arcname, src } of collectWasmMetadata(targetDir, manifest)) {
-    const dest = path.join(targetDir, arcname);
-    if (path.resolve(src) !== path.resolve(dest)) {
+  if (manifest.wasm) {
+    const src = resolveWasmSource(wasmDir, manifest.wasm);
+    const dest = path.join(targetDir, manifest.wasm);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(src, dest);
+  }
+  fs.copyFileSync(manifestPath, path.join(targetDir, "module.json"));
+  const assets = collectAssets(root, modName, manifest, modCfg);
+  if (assets) {
+    for (const { src, arcname } of assets.files) {
+      const dest = path.join(targetDir, arcname);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.copyFileSync(src, dest);
     }
   }
-  fs.rmSync(path.join(targetDir, "ui"), { recursive: true, force: true });
-  fs.copyFileSync(manifestPath, path.join(targetDir, "bundle.json"));
-  const { allFiles } = collectModuleUiPackages(root, manifest, bundleCfg);
-  for (const { src, arcname } of allFiles) {
-    const dest = path.join(targetDir, arcname);
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.copyFileSync(src, dest);
-  }
 }
 
-function normalizeTag(rawTag, fallbackVersion, bundleName) {
+function normalizeTag(rawTag, fallbackVersion, modName) {
   const trimmed = String(rawTag ?? "").trim();
   if (!trimmed || trimmed === "dev") return fallbackVersion;
-  const prefix = `${bundleName}-v`;
+  const prefix = `${modName}-v`;
   return trimmed.startsWith(prefix) ? trimmed.slice(prefix.length) : trimmed;
 }
 
@@ -249,21 +295,18 @@ function packageOciRelease(
   repoUrl,
   emitOciTar,
   rawTag,
-  bundleCfg,
+  modName,
+  modCfg,
   writeMetadata = true,
 ) {
-  const { raw: configBytes, manifest } = readManifest(root, bundleCfg);
-  const name = manifest.name;
+  const { raw: moduleMetadataBytes, manifest } = readManifest(root, modCfg);
+  const id = manifest.id;
   const version = manifest.version;
-  const refName = normalizeTag(rawTag, version, name);
+  const refName = normalizeTag(rawTag, version, modName);
   const protocol = manifest.protocol;
-  const dangerous = [
-    ...new Set(
-      (manifest.modules ?? []).flatMap((m) => m.permissions?.dangerous ?? []),
-    ),
-  ].sort();
+  const dangerous = [...new Set(manifest.permissions?.dangerous ?? [])].sort();
 
-  const layoutDir = path.join(distDir, `${name}.oci`);
+  const layoutDir = path.join(distDir, `${modName}.oci`);
   fs.rmSync(layoutDir, { recursive: true, force: true });
   const blobsDir = path.join(layoutDir, "blobs", "sha256");
   fs.mkdirSync(blobsDir, { recursive: true });
@@ -281,53 +324,67 @@ function packageOciRelease(
     return { digest: `sha256:${hex}`, size: bytes.length };
   };
 
-  const configDesc = writeBlob(configBytes);
   const layers = [];
+  const wasmLayerDigests = [];
 
-  for (const wasm of collectWasmMetadata(wasmDir, manifest)) {
-    const bytes = fs.readFileSync(wasm.src);
-    const desc = writeBlob(bytes);
+  if (manifest.wasm) {
+    const wasmSrc = resolveWasmSource(wasmDir, manifest.wasm);
+    const wasmDesc = writeBlob(fs.readFileSync(wasmSrc));
+    wasmLayerDigests.push(wasmDesc.digest);
     layers.push({
       mediaType: RIDE_WASM_MEDIA_TYPE,
-      digest: desc.digest,
-      size: desc.size,
+      digest: wasmDesc.digest,
+      size: wasmDesc.size,
       annotations: {
-        "org.opencontainers.image.title": wasm.arcname,
-        "dev.ride.role": wasm.role,
-        "dev.ride.modules": wasm.modules.join(","),
+        "org.opencontainers.image.title": manifest.wasm,
       },
     });
   }
 
-  const { packages } = collectModuleUiPackages(root, manifest, bundleCfg);
-  for (const pkg of packages) {
-    const gzBytes = buildDeterministicTarGz(pkg.files);
-    const desc = writeBlob(gzBytes);
+  const metaDesc = writeBlob(moduleMetadataBytes);
+  layers.push({
+    mediaType: RIDE_MODULE_METADATA_MEDIA_TYPE,
+    digest: metaDesc.digest,
+    size: metaDesc.size,
+    annotations: {
+      "org.opencontainers.image.title": "module.json",
+    },
+  });
+
+  const assets = collectAssets(root, modName, manifest, modCfg);
+  if (assets) {
+    const gzBytes = buildDeterministicTarGz(assets.files);
+    const assetsDesc = writeBlob(gzBytes);
     layers.push({
       mediaType: RIDE_ASSETS_LAYER_MEDIA_TYPE,
-      digest: desc.digest,
-      size: desc.size,
+      digest: assetsDesc.digest,
+      size: assetsDesc.size,
       annotations: {
-        "org.opencontainers.image.title": `${pkg.assetsPrefix}.tar.gz`,
-        "dev.ride.role": "module-assets",
-        "dev.ride.modules": pkg.moduleName,
-        "dev.ride.assets.prefix": pkg.assetsPrefix,
+        "org.opencontainers.image.title": "assets.tar.gz",
+        "dev.ride.assets.prefix": assets.assetsPrefix,
       },
     });
   }
 
+  const wasmConfig = {
+    created: builtAt,
+    architecture: "wasm",
+    os: "wasip2",
+    layerDigests: wasmLayerDigests,
+  };
+  const configDesc = writeBlob(Buffer.from(`${JSON.stringify(wasmConfig, null, 2)}\n`, "utf8"));
+
   const manifestAnnotations = {
-    "org.opencontainers.image.title": name,
-    "org.opencontainers.image.description": bundleCfg.description,
+    "org.opencontainers.image.title": id,
+    "org.opencontainers.image.description": modCfg.description,
     "org.opencontainers.image.version": version,
     "org.opencontainers.image.created": builtAt,
     "org.opencontainers.image.revision": gitSha,
     "org.opencontainers.image.licenses": "MIT OR Apache-2.0",
-    "dev.ride.bundle.name": name,
-    "dev.ride.bundle.essential": String(Boolean(manifest.essential)),
+    "dev.ride.module.id": id,
+    "dev.ride.module.essential": String(Boolean(manifest.essential)),
     "dev.ride.protocol": protocol,
     "dev.ride.permissions.dangerous": dangerous.join(","),
-    "dev.ride.modules.count": String((manifest.modules ?? []).length),
   };
   if (repoUrl) {
     manifestAnnotations["org.opencontainers.image.source"] = repoUrl;
@@ -336,29 +393,20 @@ function packageOciRelease(
   const ociManifest = {
     schemaVersion: 2,
     mediaType: OCI_MANIFEST_MEDIA_TYPE,
-    artifactType: RIDE_BUNDLE_ARTIFACT_TYPE,
+    artifactType: WASM_CONFIG_MEDIA_TYPE,
     config: {
-      mediaType: RIDE_BUNDLE_CONFIG_MEDIA_TYPE,
+      mediaType: WASM_CONFIG_MEDIA_TYPE,
       digest: configDesc.digest,
       size: configDesc.size,
-      annotations: {
-        "org.opencontainers.image.title": "bundle.json",
-      },
     },
     layers,
     annotations: manifestAnnotations,
   };
 
-  const manifestBytes = Buffer.from(
-    `${JSON.stringify(ociManifest, null, 2)}\n`,
-    "utf8",
-  );
+  const manifestBytes = Buffer.from(`${JSON.stringify(ociManifest, null, 2)}\n`, "utf8");
   const manifestDesc = writeBlob(manifestBytes);
 
-  const ociLayoutBytes = Buffer.from(
-    `${JSON.stringify({ imageLayoutVersion: "1.0.0" })}\n`,
-    "utf8",
-  );
+  const ociLayoutBytes = Buffer.from(`${JSON.stringify({ imageLayoutVersion: "1.0.0" })}\n`, "utf8");
   fs.writeFileSync(path.join(layoutDir, "oci-layout"), ociLayoutBytes);
   tarEntries.push({ rel: "oci-layout", data: ociLayoutBytes });
 
@@ -370,9 +418,13 @@ function packageOciRelease(
         mediaType: OCI_MANIFEST_MEDIA_TYPE,
         digest: manifestDesc.digest,
         size: manifestDesc.size,
+        platform: {
+          architecture: "wasm",
+          os: "wasip2",
+        },
         annotations: {
           "org.opencontainers.image.ref.name": refName,
-          "dev.ride.bundle.name": name,
+          "dev.ride.module.id": id,
           "dev.ride.protocol": protocol,
         },
       },
@@ -384,11 +436,12 @@ function packageOciRelease(
 
   let tarPath = null;
   if (emitOciTar) {
-    tarPath = path.join(distDir, `${name}-${refName}.oci.tar.gz`);
+    tarPath = path.join(distDir, `${modName}-${refName}.oci.tar.gz`);
     fs.writeFileSync(tarPath, buildDeterministicTarGz(tarEntries));
   }
   const metadata = {
-    name,
+    name: modName,
+    id,
     version,
     protocol,
     refName,
@@ -398,7 +451,7 @@ function packageOciRelease(
   };
   if (writeMetadata) {
     fs.writeFileSync(
-      path.join(distDir, `${name}-metadata.json`),
+      path.join(distDir, `${modName}-metadata.json`),
       `${JSON.stringify(metadata, null, 2)}\n`,
       "utf8",
     );
@@ -412,17 +465,13 @@ function assertDeterministicOutputs(firstDir, secondDir) {
   const relFirst = firstFiles.map((f) => path.relative(firstDir, f));
   const relSecond = secondFiles.map((f) => path.relative(secondDir, f));
   if (JSON.stringify(relFirst) !== JSON.stringify(relSecond)) {
-    throw new Error(
-      `determinism check failed: file lists differ (${relFirst.length} vs ${relSecond.length})`,
-    );
+    throw new Error(`determinism check failed: file lists differ (${relFirst.length} vs ${relSecond.length})`);
   }
   for (let i = 0; i < firstFiles.length; i += 1) {
     const h1 = sha256Hex(fs.readFileSync(firstFiles[i]));
     const h2 = sha256Hex(fs.readFileSync(secondFiles[i]));
     if (h1 !== h2) {
-      throw new Error(
-        `determinism check failed for ${relFirst[i]}: ${h1} !== ${h2}`,
-      );
+      throw new Error(`determinism check failed for ${relFirst[i]}: ${h1} !== ${h2}`);
     }
   }
 }
@@ -454,7 +503,7 @@ function main() {
 
   if (values.help) {
     process.stdout.write(
-      "Usage: node scripts/package-ride-std.mjs [--root PATH] [--bundle ride-std|ride-std-ext|all] [--wasm-dir PATH] [--stage-only] [--skip-ui-build] [--only-ui TARGETS] [--dist-dir PATH] [--format oci] [--oci-tar] [--no-oci-tar] [--verify-determinism] [--repo-url URL] [--tag TAG] [--git-sha SHA] [--built-at ISO]\n",
+      "Usage: node scripts/package-ride-std.mjs [--root PATH] [--bundle <crate|ride-std|ride-std-ext|all>] [--wasm-dir PATH] [--stage-only] [--skip-ui-build] [--only-ui TARGETS] [--dist-dir PATH] [--format oci] [--oci-tar] [--no-oci-tar] [--verify-determinism] [--repo-url URL] [--tag TAG] [--git-sha SHA] [--built-at ISO]\n",
     );
     return;
   }
@@ -463,22 +512,25 @@ function main() {
     throw new Error(`unsupported --format: ${values.format} (only \`oci\` is supported)`);
   }
 
-  const bundleNames =
-    values.bundle === "all" ? Object.keys(BUNDLE_CONFIGS) : [values.bundle];
-  for (const name of bundleNames) {
-    if (!BUNDLE_CONFIGS[name]) {
-      throw new Error(`unsupported --bundle: ${name} (expected ride-std, ride-std-ext, or all)`);
-    }
+  const moduleNames = resolveModuleTargets(values.bundle);
+  const root = path.resolve(values.root);
+
+  if (!values["skip-ui-build"]) {
+    const explicitUi = String(values["only-ui"] ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const uiTargets =
+      explicitUi.length > 0
+        ? explicitUi
+        : moduleNames.map((n) => MODULE_CONFIGS[n].uiTarget).filter(Boolean);
+    buildModuleUis(root, uiTargets);
   }
 
-  const root = path.resolve(values.root);
-  if (!values["skip-ui-build"] && bundleNames.some((n) => BUNDLE_CONFIGS[n].buildUi)) {
-    buildModuleUis(root, values["only-ui"]);
-  }
   const wasmDir = path.resolve(root, values["wasm-dir"]);
   if (values["stage-only"]) {
-    for (const name of bundleNames) {
-      stageDir(root, wasmDir, BUNDLE_CONFIGS[name]);
+    for (const modName of moduleNames) {
+      stageModule(root, wasmDir, modName, MODULE_CONFIGS[modName]);
     }
     return;
   }
@@ -486,8 +538,8 @@ function main() {
   const distDir = path.resolve(root, values["dist-dir"]);
   const gitSha = String(values["git-sha"]).slice(0, 8);
   const emitOciTar = values["oci-tar"] && !values["no-oci-tar"];
-  for (const name of bundleNames) {
-    const bundleCfg = BUNDLE_CONFIGS[name];
+  for (const modName of moduleNames) {
+    const modCfg = MODULE_CONFIGS[modName];
     const first = packageOciRelease(
       root,
       wasmDir,
@@ -497,7 +549,8 @@ function main() {
       values["repo-url"],
       emitOciTar,
       values.tag,
-      bundleCfg,
+      modName,
+      modCfg,
       true,
     );
     if (values["verify-determinism"]) {
@@ -513,7 +566,8 @@ function main() {
           values["repo-url"],
           emitOciTar,
           values.tag,
-          bundleCfg,
+          modName,
+          modCfg,
           true,
         );
         assertDeterministicOutputs(first.layoutDir, second.layoutDir);
@@ -524,9 +578,7 @@ function main() {
             throw new Error(`determinism check failed for oci.tar.gz: ${h1} !== ${h2}`);
           }
         }
-        process.stdout.write(
-          `determinism verified (${name}): ${first.refName} (${first.manifestDigest})\n`,
-        );
+        process.stdout.write(`determinism verified (${modName}): ${first.refName} (${first.manifestDigest})\n`);
       } finally {
         fs.rmSync(verifyDir, { recursive: true, force: true });
       }
@@ -534,4 +586,6 @@ function main() {
   }
 }
 
-main();
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  main();
+}

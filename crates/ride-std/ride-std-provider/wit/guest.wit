@@ -2,7 +2,7 @@ package ride:std-provider@0.1.0;
 
 /// The provider module: wire-protocol translation and the WASI HTTP SSE client.
 world provider-guest {
-    include ride:kernel/ride-module@0.3.0;
+    include ride:kernel/ride-module@0.4.0;
     import types;
     import provider;
     import wasi:http/types@0.3.0;

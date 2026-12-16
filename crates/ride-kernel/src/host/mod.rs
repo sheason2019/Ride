@@ -235,52 +235,22 @@ impl RidePaths {
         self.root.join("logs").join("tui.log")
     }
 
-    /// Encode a bundle or module name into a collision-free single directory
-    /// segment (`a.b` -> `a_2eb`, `a_b` -> `a_5fb`, `ModA` -> `_4dod_41`).
-    pub fn encode_sandbox_segment(raw: &str) -> String {
-        if raw.is_empty() {
-            return "_empty".to_string();
-        }
-        let mut out = String::with_capacity(raw.len());
-        for byte in raw.bytes() {
-            if byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' {
-                out.push(byte as char);
-            } else {
-                use std::fmt::Write as _;
-                let _ = write!(&mut out, "_{byte:02x}");
-            }
-        }
-        out
+    pub fn modules_dir(&self) -> PathBuf {
+        self.root.join("modules")
     }
 
-    /// The legacy bundle-level data directory.
-    pub fn bundle_sandbox(&self, bundle_name: &str) -> PathBuf {
+    /// Private data directory isolated to one module (`CanonicalId` -> `/bundle`).
+    pub fn module_sandbox(&self, module_id: &str) -> PathBuf {
         self.root
-            .join("bundles")
-            .join(Self::encode_sandbox_segment(bundle_name))
-            .join("data")
+            .join("sandboxes")
+            .join(crate::bundle::storage_key(module_id))
     }
 
-    /// The private data directory isolated to one `(bundle, module)` (`/bundle`).
-    pub fn module_sandbox(&self, bundle_name: &str, module_name: &str) -> PathBuf {
+    /// Per-module client UI key-value storage file (`<home>/storage/<storage_key>.json`).
+    pub fn module_storage_file(&self, module_id: &str) -> PathBuf {
         self.root
-            .join("bundles")
-            .join(Self::encode_sandbox_segment(bundle_name))
-            .join("modules")
-            .join(Self::encode_sandbox_segment(module_name))
-            .join("data")
-    }
-
-    /// Per-`(bundle, module)` client UI key-value storage file.
-    pub fn client_ui_storage(&self, bundle_name: &str, module_name: &str) -> PathBuf {
-        self.root
-            .join("client-cache")
-            .join("ui-storage")
-            .join(Self::encode_sandbox_segment(bundle_name))
-            .join(format!(
-                "{}.json",
-                Self::encode_sandbox_segment(module_name)
-            ))
+            .join("storage")
+            .join(format!("{}.json", crate::bundle::storage_key(module_id)))
     }
 }
 
@@ -290,23 +260,21 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn sandbox_segments_are_collision_free() {
+    fn module_sandbox_and_storage_paths_are_collision_free() {
         let dir = tempfile::tempdir().unwrap();
         let paths = RidePaths::new(dir.path());
-        let pairs = [
-            ("a.b", "m.1"),
-            ("a_b", "m_1"),
-            ("a_2eb", "m_2e1"),
-            ("a-b", "m-1"),
-            ("A.b", "M.1"),
-            ("ab", "m1"),
-            ("", ""),
+        let ids = [
+            "ghcr.io/alice/provider",
+            "registry.corp.internal:5000/bob/provider",
+            "local/a.b",
+            "local/a_b",
+            "local/mod-1",
         ];
         let mut sandboxes = HashSet::new();
         let mut storages = HashSet::new();
-        for (bundle, module) in pairs {
-            assert!(sandboxes.insert(paths.module_sandbox(bundle, module)));
-            assert!(storages.insert(paths.client_ui_storage(bundle, module)));
+        for id in ids {
+            assert!(sandboxes.insert(paths.module_sandbox(id)));
+            assert!(storages.insert(paths.module_storage_file(id)));
         }
     }
 }

@@ -48,7 +48,7 @@ function guestContext(scope?: string): RideModuleContext {
   return {
     daemonUrl: 'http://127.0.0.1:17433',
     daemonConnected: true,
-    moduleIdentity: { bundle: 'ride-std', module: 'ride-std-chat' },
+    moduleIdentity: { id: 'ghcr.io/sheason2019/ride-std-chat' },
     routePath: '/',
     routeParams: {},
     theme: 'light',
@@ -300,7 +300,10 @@ describe('guest topBar declarations (stage 2 P3)', () => {
 
     act(() => harness.dispatch('workspace:new'));
     await waitFor(() => {
-      expect(navigateModule).toHaveBeenCalledWith('ride-std', 'ride-std-chat', '/chat');
+      expect(navigateModule).toHaveBeenCalledWith(
+        'interface:ghcr.io/sheason2019/ride-api/chat',
+        '/chat',
+      );
     });
     expect(requests).toContainEqual(expect.objectContaining({ op: 'unselect' }));
 
@@ -448,14 +451,20 @@ describe('guest topBar declarations (stage 2 P3)', () => {
       platform: 'android',
     });
     const ctx = manager.buildSlotContext({
-      mod: { bundle: 'ride-std', module: 'ride-std-workspace' } as unknown as SyncedUiModule,
+      mod: {
+        id: 'ride-std/ride-std-workspace',
+        storage_key: 'ride-std-workspace',
+      } as unknown as SyncedUiModule,
       subPath: '/models',
       routeParams: {},
       scope: 'settings',
     });
     expect(ctx.scope).toBe('settings');
     expect(ctx.routePath).toBe('/models');
-    expect(ctx.moduleIdentity).toEqual({ bundle: 'ride-std', module: 'ride-std-workspace' });
+    expect(ctx.moduleIdentity).toEqual({
+      id: 'ride-std/ride-std-workspace',
+      storageKey: 'ride-std-workspace',
+    });
     manager.dispose();
   });
 });

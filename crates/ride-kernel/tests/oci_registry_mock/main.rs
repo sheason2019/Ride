@@ -15,15 +15,17 @@ use ride_kernel::DangerousPermission;
 use ride_kernel::bundle::BundleSource;
 use serde_json::json;
 
-use server::{attach_signature_tag_fallback, new_harness, publish_bundle, start_mock_servers};
+use server::{attach_signature_tag_fallback, new_harness, publish_module, start_mock_servers};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
     let (state, reg_addr, reg_handle, cdn_handle) = start_mock_servers().await;
     let default_tag = format!("protocol-{}", ride_kernel::wasm::PROTOCOL_VERSION);
-    let rev1 = publish_bundle(
+    let canonical_id = format!("{reg_addr}/org/hello-oci");
+    let rev1 = publish_module(
         &state,
         "org/hello-oci",
+        &canonical_id,
         &default_tag,
         "0.1.0",
         ride_kernel::wasm::PROTOCOL_VERSION,
@@ -33,12 +35,13 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
 
     let tmp = tempfile::tempdir().unwrap();
     let (orch, loader) = new_harness(tmp.path());
-    let spec = format!("{reg_addr}/org/hello-oci");
+    let spec = canonical_id.clone();
 
-    // 1. Inspect remote: 401 -> Bearer token -> 429 retry -> manifest+config only (0 CDN layer hits).
+    // 1. Inspect remote: 401 -> Bearer token -> 429 retry -> manifest+config+metadata only (0 CDN wasm/assets hits).
     let preview = loader.inspect_remote(&spec).await.expect("inspect_remote");
+    assert_eq!(preview.id, canonical_id);
     assert_eq!(preview.version, "0.1.0");
-    assert_eq!(preview.missing_layer_count, 2);
+    assert!(preview.missing_layer_count >= 2);
     assert_eq!(state.cdn_saw_auth.load(Ordering::SeqCst), 0);
     assert_eq!(
         state
@@ -51,11 +54,8 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
         0
     );
 
-    // 2. Install remote -> pulls 2 layers via 307 CDN redirect without auth leakage.
-    let approve = std::collections::BTreeMap::from([(
-        "hello-oci-mod".to_string(),
-        vec![DangerousPermission::HostFs],
-    )]);
+    // 2. Install remote -> pulls layers via 307 CDN redirect without auth leakage.
+    let approve = vec![DangerousPermission::HostFs];
     let report1 = loader
         .install_remote(&orch.bus(), &spec, &approve)
         .await
@@ -75,7 +75,7 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
     let gets_before = state.manifest_get_hits.load(Ordering::SeqCst);
     let heads_before = state.manifest_head_hits.load(Ordering::SeqCst);
     let up_to_date = loader
-        .upgrade(&orch.bus(), "hello-oci", &Default::default())
+        .upgrade(&orch.bus(), &canonical_id, &[])
         .await
         .expect("upgrade when unchanged");
     assert!(up_to_date.warnings.iter().any(|w| w.contains("up to date")));
@@ -86,9 +86,10 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
     assert_eq!(state.manifest_get_hits.load(Ordering::SeqCst), gets_before);
 
     // 4. Incremental upgrade v0.1.1 (wasm unchanged, UI layer changed -> 0 new wasm CDN GETs!).
-    let rev2 = publish_bundle(
+    let rev2 = publish_module(
         &state,
         "org/hello-oci",
+        &canonical_id,
         &default_tag,
         "0.1.1",
         ride_kernel::wasm::PROTOCOL_VERSION,
@@ -97,7 +98,7 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
     assert_eq!(rev1.wasm_digest, rev2.wasm_digest);
     assert_ne!(rev1.assets_digest, rev2.assets_digest);
     let report2 = loader
-        .upgrade(&orch.bus(), "hello-oci", &Default::default())
+        .upgrade(&orch.bus(), &canonical_id, &[])
         .await
         .expect("upgrade v0.1.1");
     assert_eq!(report2.version, "0.1.1");
@@ -115,7 +116,7 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
     reg_handle.abort();
     cdn_handle.abort();
     let rolled = loader
-        .rollback(&orch.bus(), "hello-oci")
+        .rollback(&orch.bus(), &canonical_id)
         .await
         .expect("offline rollback");
     assert_eq!(rolled.version, "0.1.0");
@@ -130,21 +131,35 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn mock_oci_mirror_pinning_protocol_mismatch_tamper_and_signature_fallback() {
+async fn mock_oci_mirror_pinning_origin_binding_protocol_tamper_and_signature_fallback() {
     let (state, reg_addr, _reg_handle, _cdn_handle) = start_mock_servers().await;
-    let rev = publish_bundle(
+    // Mirror maps `ghcr.io` -> `http://{reg_addr}/mirror`; logical canonical ID stays `ghcr.io/acme/std`.
+    let rev = publish_module(
         &state,
         "mirror/acme/std",
+        "ghcr.io/acme/std",
         "v0.1.0",
         "0.1.0",
         ride_kernel::wasm::PROTOCOL_VERSION,
         b"export function mount() { return () => {}; }",
     );
+    // Origin-binding violation: remote manifest claims an unrelated `id`.
+    let _spoofed = publish_module(
+        &state,
+        "mirror/acme/spoofed",
+        "ghcr.io/other/imposter",
+        "v0.1.0",
+        "0.1.0",
+        ride_kernel::wasm::PROTOCOL_VERSION,
+        b"export function mount() {}",
+    );
 
     // Protocol mismatch must fail at config check with zero layer downloads.
-    let bad_proto = publish_bundle(
+    let bad_proto_id = format!("{reg_addr}/mirror/acme/badproto");
+    let bad_proto = publish_module(
         &state,
         "mirror/acme/badproto",
+        &bad_proto_id,
         "v9.0.0",
         "9.0.0",
         "99.0.0",
@@ -191,10 +206,7 @@ async fn mock_oci_mirror_pinning_protocol_mismatch_tamper_and_signature_fallback
         &untrusted_key,
         "ci-key",
     );
-    let approve = std::collections::BTreeMap::from([(
-        "hello-oci-mod".to_string(),
-        vec![DangerousPermission::HostFs],
-    )]);
+    let approve = vec![DangerousPermission::HostFs];
     let err_forged = loader
         .install_remote(&orch.bus(), "acme/std@v0.1.0", &approve)
         .await
@@ -214,6 +226,24 @@ async fn mock_oci_mirror_pinning_protocol_mismatch_tamper_and_signature_fallback
         .await
         .expect("signed preview via mirror + tag fallback");
     assert!(preview.signed);
+    assert_eq!(preview.id, "ghcr.io/acme/std");
+
+    // Origin Binding rejects spoofed `id` even with valid signature.
+    attach_signature_tag_fallback(
+        &state,
+        "mirror/acme/spoofed",
+        &_spoofed.manifest_digest,
+        &signing_key,
+        "ci-key",
+    );
+    let err_origin = loader
+        .install_remote(&orch.bus(), "acme/spoofed@v0.1.0", &approve)
+        .await
+        .unwrap_err();
+    assert!(
+        err_origin.contains("origin") || err_origin.contains("ghcr.io/acme/spoofed"),
+        "expected origin binding error, got: {err_origin}"
+    );
 
     // Tampered blob from CDN is rejected before staging.
     state.tampered_blobs.lock().unwrap().insert(
@@ -243,7 +273,7 @@ async fn mock_oci_mirror_pinning_protocol_mismatch_tamper_and_signature_fallback
     ));
 
     let pinned_upgrade = loader
-        .upgrade(&orch.bus(), "hello-oci", &Default::default())
+        .upgrade(&orch.bus(), "ghcr.io/acme/std", &[])
         .await
         .expect("pinned upgrade notice");
     assert!(

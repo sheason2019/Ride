@@ -1,13 +1,12 @@
 import type { ModuleUiPlacement, SyncedUiModule } from '@ride/sdk';
 
-export type ModuleRouteKey = `mod:${string}/${string}:${string}`;
+export type ModuleRouteKey = `mod:${string}:${string}`;
 export type NavDestination = ModuleRouteKey | `mod:${string}`;
 
 export interface ResolvedModuleRoute {
   key: ModuleRouteKey;
   appPath: string;
-  bundle: string;
-  module: string;
+  id: string;
   path: string;
   title: string;
   titleI18n?: Record<string, string> | null;
@@ -24,19 +23,29 @@ export function normalizeRoutePath(raw: string): string {
   return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
 }
 
-export function makeModuleRouteKey(
-  bundle: string,
-  module: string,
-  routePath: string,
-): ModuleRouteKey {
-  return `mod:${bundle}/${module}:${normalizeRoutePath(routePath)}`;
+export function makeModuleRouteKey(id: string, routePath: string): ModuleRouteKey {
+  return `mod:${id}:${normalizeRoutePath(routePath)}`;
 }
 
-export function makeModuleAppPath(bundle: string, module: string, routePath: string): string {
+export function makeModuleAppPath(id: string, routePath: string): string {
   const cleanPath = normalizeRoutePath(routePath);
-  const b = encodeURIComponent(bundle);
-  const m = encodeURIComponent(module);
-  return cleanPath === '/' ? `/m/${b}/${m}` : `/m/${b}/${m}${cleanPath}`;
+  const encodedId = encodeURIComponent(id);
+  return cleanPath === '/' ? `/m/${encodedId}` : `/m/${encodedId}${cleanPath}`;
+}
+
+export function resolveModuleByTarget(
+  target: string,
+  uiModules: SyncedUiModule[],
+): SyncedUiModule | null {
+  const trimmed = target.trim();
+  if (trimmed.startsWith('interface:')) {
+    const iface = trimmed.slice('interface:'.length);
+    const matches = uiModules.filter((m) =>
+      (m.provides ?? []).some((p) => p === iface || p.startsWith(`${iface}@`)),
+    );
+    return matches.length === 1 ? matches[0] : null;
+  }
+  return uiModules.find((m) => m.id === trimmed) ?? null;
 }
 
 export function resolveLocalizedTitle(
@@ -58,8 +67,7 @@ export function resolveLocalizedTitle(
 
 export function compareResolvedRoutes(a: ResolvedModuleRoute, b: ResolvedModuleRoute): number {
   if (a.order !== b.order) return a.order - b.order;
-  if (a.bundle !== b.bundle) return a.bundle < b.bundle ? -1 : 1;
-  if (a.module !== b.module) return a.module < b.module ? -1 : 1;
+  if (a.id !== b.id) return a.id < b.id ? -1 : 1;
   if (a.path !== b.path) return a.path < b.path ? -1 : 1;
   return 0;
 }
@@ -74,10 +82,9 @@ export function collectSortedModuleRoutes(
       if (placement && r.placement !== placement) continue;
       const path = normalizeRoutePath(r.path);
       routes.push({
-        key: makeModuleRouteKey(mod.bundle, mod.module, path),
-        appPath: makeModuleAppPath(mod.bundle, mod.module, path),
-        bundle: mod.bundle,
-        module: mod.module,
+        key: makeModuleRouteKey(mod.id, path),
+        appPath: makeModuleAppPath(mod.id, path),
+        id: mod.id,
         path,
         title: r.title,
         titleI18n: r.title_i18n,
@@ -93,24 +100,18 @@ export function collectSortedModuleRoutes(
 }
 
 export function parseModuleNavKey(nav: NavDestination): {
-  bundle: string;
-  module: string;
+  id: string;
   path?: string;
 } | null {
   if (!nav.startsWith('mod:')) return null;
   const rest = nav.slice(4);
-  const slashIdx = rest.indexOf('/');
-  if (slashIdx <= 0) return null;
-  const bundle = rest.slice(0, slashIdx);
-  const afterSlash = rest.slice(slashIdx + 1);
-  const colonIdx = afterSlash.indexOf(':');
-  if (colonIdx < 0) {
-    return { bundle, module: afterSlash };
+  const sepIdx = rest.indexOf(':/');
+  if (sepIdx < 0) {
+    return { id: rest };
   }
   return {
-    bundle,
-    module: afterSlash.slice(0, colonIdx),
-    path: normalizeRoutePath(afterSlash.slice(colonIdx + 1)),
+    id: rest.slice(0, sepIdx),
+    path: normalizeRoutePath(rest.slice(sepIdx + 1)),
   };
 }
 
@@ -121,18 +122,9 @@ export function findActiveModuleRoute(
   const parsed = parseModuleNavKey(activeNav);
   if (!parsed) return null;
   if (parsed.path !== undefined) {
-    return (
-      sidebarRoutes.find(
-        (r) =>
-          r.bundle === parsed.bundle &&
-          r.module === parsed.module &&
-          r.path === parsed.path,
-      ) ?? null
-    );
+    return sidebarRoutes.find((r) => r.id === parsed.id && r.path === parsed.path) ?? null;
   }
-  return (
-    sidebarRoutes.find((r) => r.bundle === parsed.bundle && r.module === parsed.module) ?? null
-  );
+  return sidebarRoutes.find((r) => r.id === parsed.id) ?? null;
 }
 
 export function electDefaultRoute(opts: {
@@ -148,9 +140,7 @@ export function electDefaultRoute(opts: {
     if (exact) return exact.key;
     const parsed = parseModuleNavKey(rememberedRoute);
     if (parsed) {
-      const sameMod = allRoutes.find(
-        (r) => r.bundle === parsed.bundle && r.module === parsed.module,
-      );
+      const sameMod = allRoutes.find((r) => r.id === parsed.id);
       if (sameMod) return sameMod.key;
     }
   }
@@ -191,32 +181,23 @@ export function resolveAppRouteTarget(
   }
   if (raw.startsWith('/m/')) {
     const rest = raw.slice(3);
-    const parts = rest.split('/');
-    if (parts.length >= 2 && parts[0] && parts[1]) {
-      const bundle = decodeURIComponent(parts[0]);
-      const mod = decodeURIComponent(parts[1]);
-      const subPath = normalizeRoutePath(
-        parts.length > 2 ? `/${parts.slice(2).join('/')}` : '/',
-      );
-      const sidebarMatch =
-        sidebarRoutes.find(
-          (r) => r.bundle === bundle && r.module === mod && r.path === subPath,
-        ) ??
-        (subPath === '/'
-          ? sidebarRoutes.find((r) => r.bundle === bundle && r.module === mod)
-          : undefined);
-      if (sidebarMatch) {
-        return { kind: 'nav', nav: sidebarMatch.key };
-      }
-      const settingsMatch =
-        settingsRoutes.find(
-          (r) => r.bundle === bundle && r.module === mod && r.path === subPath,
-        ) ??
-        (subPath === '/'
-          ? settingsRoutes.find((r) => r.bundle === bundle && r.module === mod)
-          : undefined);
-      if (settingsMatch) {
-        return { kind: 'nav', nav: settingsMatch.key };
+    const slashIdx = rest.indexOf('/');
+    const rawTarget = slashIdx < 0 ? rest : rest.slice(0, slashIdx);
+    const rawSubPath = slashIdx < 0 ? '/' : `/${rest.slice(slashIdx + 1)}`;
+    if (rawTarget) {
+      const target = decodeURIComponent(rawTarget);
+      const subPath = normalizeRoutePath(rawSubPath);
+      const iface = target.startsWith('interface:') ? target.slice('interface:'.length) : null;
+      const matchesMod = (r: ResolvedModuleRoute) =>
+        iface
+          ? (r.mod.provides ?? []).some((p) => p === iface || p.startsWith(`${iface}@`))
+          : r.id === target;
+      const matchIn = (routes: ResolvedModuleRoute[]) =>
+        routes.find((r) => matchesMod(r) && r.path === subPath) ??
+        (subPath === '/' ? routes.find((r) => matchesMod(r)) : undefined);
+      const matched = matchIn(sidebarRoutes) ?? matchIn(settingsRoutes);
+      if (matched) {
+        return { kind: 'nav', nav: matched.key };
       }
     }
   }

@@ -1,13 +1,13 @@
-//! Pure helpers for bundle installation/upgrade: boot-layer partitioning,
-//! inherited disabled modules, and permission / channel approval merging.
+//! Pure helpers for module installation/upgrade: boot-layer partitioning and
+//! permission / channel approval merging.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::permission_name;
 use super::state::{BundleSource, BundleState};
-use super::{ChannelApprovalMap, ModuleApprovalMap};
 use crate::wasm::topology::{ModuleKey, resolve_boot_layers};
-use crate::wasm::{BundleManifest, DangerousPermission};
+use crate::wasm::{ChannelApproval, DangerousPermission, ModuleManifest};
 
 pub(super) type WaitingEntry = (ModuleKey, Arc<dyn crate::wasm::BusModule>, Vec<String>);
 pub(super) type PartitionedModules = (Vec<Arc<dyn crate::wasm::BusModule>>, Vec<WaitingEntry>);
@@ -19,8 +19,8 @@ pub(super) fn partition_runnable_and_waiting(
     let mut all_candidates = Vec::new();
     let mut staged_map: HashMap<ModuleKey, Arc<dyn crate::wasm::BusModule>> = HashMap::new();
     for m in staged {
-        let key = ModuleKey::new(m.bundle_name().unwrap_or("host"), m.manifest().name);
-        staged_map.insert(key.clone(), Arc::clone(m));
+        let key = ModuleKey::new(m.manifest().id);
+        staged_map.insert(key, Arc::clone(m));
     }
     for (key, m) in bus.running_module_keys() {
         if !staged_map.contains_key(&key) {
@@ -43,7 +43,7 @@ pub(super) fn partition_runnable_and_waiting(
             }
             let mut waiting = Vec::new();
             for w in plan.waiting {
-                let key = ModuleKey::new(&w.bundle, &w.module);
+                let key = ModuleKey::new(&w.id);
                 if let Some(m) = staged_map.remove(&key) {
                     waiting.push((key, m, w.missing_requires));
                 }
@@ -61,112 +61,62 @@ pub(super) fn existing_oci_digest(existing: Option<&BundleState>) -> Option<Stri
     }
 }
 
-pub(super) fn inherited_disabled_modules(
-    manifest: &BundleManifest,
+pub(super) fn approved_permissions_for(
+    manifest: &ModuleManifest,
     existing: Option<&BundleState>,
-) -> Vec<String> {
-    let Some(existing) = existing else {
-        return Vec::new();
+    approve: &[DangerousPermission],
+    inherit: bool,
+) -> Vec<DangerousPermission> {
+    let mut approved = if inherit {
+        existing
+            .map(|state| {
+                manifest
+                    .effective_permissions(&state.approved_permissions)
+                    .dangerous
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
     };
-    let mut disabled: Vec<String> = existing
-        .disabled_modules
-        .iter()
-        .filter(|name| manifest.modules.iter().any(|module| &module.name == *name))
-        .cloned()
-        .collect();
-    disabled.sort();
-    disabled.dedup();
-    disabled
-}
-
-pub(super) fn validate_approval_targets<T>(
-    manifest: &BundleManifest,
-    approve: &BTreeMap<String, Vec<T>>,
-) -> Result<(), String> {
-    for module_name in approve.keys() {
-        if !manifest.modules.iter().any(|m| &m.name == module_name) {
-            return Err(format!(
-                "bundle `{}` has no module `{module_name}` to approve",
-                manifest.name
-            ));
+    for permission in approve {
+        if manifest.permissions.dangerous.contains(permission) && !approved.contains(permission) {
+            approved.push(*permission);
         }
     }
-    Ok(())
+    approved
 }
 
-pub(super) fn approved_for(
-    manifest: &BundleManifest,
+pub(super) fn approved_channels_for(
+    manifest: &ModuleManifest,
     existing: Option<&BundleState>,
-    approve: &ModuleApprovalMap,
+    approve_channels: &[ChannelApproval],
     inherit: bool,
-) -> ModuleApprovalMap {
-    let mut out = BTreeMap::new();
-    for module in &manifest.modules {
-        let mut approved = if inherit {
-            existing
-                .and_then(|state| state.module_approvals.get(&module.name))
-                .cloned()
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        if let Some(extra) = approve.get(&module.name) {
-            for permission in extra {
-                if module.permissions.dangerous.contains(permission)
-                    && !approved.contains(permission)
-                {
-                    approved.push(*permission);
-                }
-            }
-        }
-        approved.retain(|permission| module.permissions.dangerous.contains(permission));
-        if !approved.is_empty() {
-            out.insert(module.name.clone(), approved);
+) -> Vec<ChannelApproval> {
+    let required = manifest.required_channel_approvals();
+    let mut approved: Vec<ChannelApproval> = if inherit {
+        existing
+            .map(|state| {
+                required
+                    .iter()
+                    .filter(|item| state.approved_channels.contains(item))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    for item in approve_channels {
+        if required.contains(item) && !approved.contains(item) {
+            approved.push(item.clone());
         }
     }
-    out
-}
-
-pub(super) fn channel_approvals_for(
-    manifest: &BundleManifest,
-    existing: Option<&BundleState>,
-    approve: &ChannelApprovalMap,
-    inherit: bool,
-) -> ChannelApprovalMap {
-    let mut out = BTreeMap::new();
-    for module in &manifest.modules {
-        let required = module.required_channel_approvals(&manifest.name);
-        let mut approved = if inherit {
-            existing
-                .and_then(|state| state.channel_approvals.get(&module.name))
-                .cloned()
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        if let Some(extra) = approve.get(&module.name) {
-            for item in extra {
-                if required.contains(item) && !approved.contains(item) {
-                    approved.push(item.clone());
-                }
-            }
-        }
-        approved.retain(|item| required.contains(item));
-        if !approved.is_empty() {
-            out.insert(module.name.clone(), approved);
-        }
-    }
-    out
+    approved
 }
 
 pub(super) fn names(permissions: &[DangerousPermission]) -> Vec<String> {
     permissions
         .iter()
-        .map(|permission| {
-            serde_json::to_value(permission)
-                .ok()
-                .and_then(|value| value.as_str().map(str::to_string))
-                .unwrap_or_default()
-        })
+        .map(|permission| permission_name(*permission).to_string())
         .collect()
 }

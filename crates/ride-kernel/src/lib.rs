@@ -26,6 +26,11 @@ pub use build_info::{BUILD_INFO, BUILD_VERSION_LONG, BuildInfo};
 
 pub use host::{DEFAULT_PORT, RidePaths, daemon_url, declare_machine, is_loopback, local_url};
 
+pub use bundle::{
+    BundleReport, BundleView, CanonicalId, InterfaceId, PackageDependency, ProvidedInterface,
+    RemoteBundlePreview, SemVer, parse_interface_target, storage_key, valid_host_module_id,
+};
+
 pub use module_channel::{
     MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL, MODULE_STREAM_CHANNEL, ModuleAddress,
     ModuleDispatchChannel, ModuleStreamSubscription, ScopedHttpReply, ScopedHttpRequest,
@@ -38,8 +43,8 @@ pub use runtime::{
 };
 
 pub use wasm::{
-    BundleContext, BundleManifest, BundlePermissions, Bus, BusModule, BusOrderConfig, BusTopology,
-    CallOptions, ChainOutcome, ChannelApproval, ChannelMode, ChannelTopology, DangerousPermission,
+    BundleContext, BundlePermissions, Bus, BusModule, BusOrderConfig, BusTopology, CallOptions,
+    ChainOutcome, ChannelApproval, ChannelMode, ChannelTopology, DangerousPermission,
     GatherOptions, HostExtension, KernelError, ListenRole, ListenSpec, ModuleKey, ModuleManifest,
     NodeRole, Orchestrator, PROTOCOL_VERSION, SERVICE_CHANGED_CHANNEL, TopologyEntry,
     WIT_DEFINITION, WaitingModule, WasmModule, WasmRuntime, bindings, wit_interface_matches,

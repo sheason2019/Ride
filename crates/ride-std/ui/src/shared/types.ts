@@ -1,6 +1,5 @@
 export const CLIENT_RPC_TARGET = {
-  bundle: 'ride-std',
-  module: 'ride-std-client',
+  target: 'interface:ghcr.io/sheason2019/ride-api/client',
 } as const;
 
 export const CLIENT_STREAM_CHANNEL = 'ride-std::client::stream';

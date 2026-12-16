@@ -34,7 +34,7 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// A compiled WASIp3 isomorphic component implementing `ride:kernel/module-guest@0.2.0`.
+/// A compiled WASIp3 isomorphic component implementing `ride:kernel/module-guest@0.4.0`.
 pub struct WasmModule {
     pub(super) runtime: WasmRuntime,
     pub(super) component: Component,
@@ -100,7 +100,7 @@ impl WasmModule {
         let component = self.component.clone();
         let init_bus = bus.clone();
         let module_manifest = self.manifest.clone();
-        let module_name = module_manifest.name.clone();
+        let module_id = module_manifest.id.clone();
         let bundle_ctx = self.bundle_ctx.clone();
         let start_index = self.start_index;
         let finished = Arc::clone(&self.finished);
@@ -134,7 +134,7 @@ impl WasmModule {
                     Ok(value) => value,
                     Err(err) => {
                         fail_startup(&channels, err.clone());
-                        drain_errored_commands(&mut rx, &module_name, &err).await;
+                        drain_errored_commands(&mut rx, &module_id, &err).await;
                         finish_actor(&active_subs, &finished, &finished_notify);
                         return;
                     }
@@ -158,7 +158,7 @@ impl WasmModule {
                 let _ = store
                     .run_concurrent(async move |accessor| {
                         let start_inst = Arc::clone(&instance);
-                        let start_name = module_name.clone();
+                        let start_name = module_id.clone();
                         let start_channels = Arc::clone(&channels);
                         let start_res_slot = Arc::clone(&start_result);
                         let shutdown_tx = loop_tx.clone();
@@ -279,10 +279,6 @@ impl BusModule for WasmModule {
         self.manifest.clone()
     }
 
-    fn bundle_name(&self) -> Option<&str> {
-        Some(&self.bundle_ctx.bundle_name)
-    }
-
     fn permissions(&self) -> BundlePermissions {
         self.bundle_ctx.permissions.clone()
     }
@@ -317,10 +313,7 @@ impl BusModule for WasmModule {
                 return Ok(());
             };
             startup_rx.await.map_err(|_| {
-                format!(
-                    "module `{}` actor aborted during startup",
-                    self.manifest.name
-                )
+                format!("module `{}` actor aborted during startup", self.manifest.id)
             })?
         })
     }
@@ -331,7 +324,7 @@ impl BusModule for WasmModule {
         invocation: ListenerInvocation,
     ) -> BoxFuture<'_, Result<(), String>> {
         let draining = self.draining.load(Ordering::Acquire);
-        let module_name = self.manifest.name.clone();
+        let module_name = self.manifest.id.clone();
         let sub_tx = self
             .active_subs
             .read()

@@ -7,7 +7,11 @@ use std::path::Path;
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
-use ride_kernel::bundle::sha256_hex;
+use ride_kernel::bundle::{
+    OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE, RIDE_ASSETS_LAYER_MEDIA_TYPE,
+    RIDE_MODULE_METADATA_MEDIA_TYPE, RIDE_WASM_MEDIA_TYPE, WASM_CONFIG_MEDIA_TYPE, WasmOciConfig,
+    inspect_wasm_component_meta, sha256_hex,
+};
 use serde_json::json;
 
 #[derive(Debug, Clone)]
@@ -15,29 +19,23 @@ pub struct OciLayerSpec {
     pub title: String,
     pub bytes: Vec<u8>,
     pub media_type: String,
-    pub role: String,
-    pub modules: String,
     pub assets_prefix: Option<String>,
 }
 
-pub fn wasm_layer(title: &str, bytes: &[u8], module: &str) -> OciLayerSpec {
+pub fn wasm_layer(title: &str, bytes: &[u8]) -> OciLayerSpec {
     OciLayerSpec {
         title: title.to_string(),
         bytes: bytes.to_vec(),
-        media_type: "application/wasm".to_string(),
-        role: "module-wasm".to_string(),
-        modules: module.to_string(),
+        media_type: RIDE_WASM_MEDIA_TYPE.to_string(),
         assets_prefix: None,
     }
 }
 
-pub fn assets_layer(prefix: &str, files: &[(&str, &[u8])], module: &str) -> OciLayerSpec {
+pub fn assets_layer(prefix: &str, files: &[(&str, &[u8])]) -> OciLayerSpec {
     OciLayerSpec {
         title: format!("{}.tar.gz", prefix.trim_end_matches('/')),
         bytes: assets_tar_gz(files),
-        media_type: "application/vnd.ride.assets.v1.tar+gzip".to_string(),
-        role: "module-assets".to_string(),
-        modules: module.to_string(),
+        media_type: RIDE_ASSETS_LAYER_MEDIA_TYPE.to_string(),
         assets_prefix: Some(prefix.to_string()),
     }
 }
@@ -105,17 +103,29 @@ fn gzip(bytes: &[u8]) -> Vec<u8> {
     gz
 }
 
-fn layout_entries(config: &str, layers: &[OciLayerSpec]) -> BTreeMap<String, Vec<u8>> {
-    let config_bytes = config.as_bytes();
-    let config_sha = sha256_hex(config_bytes);
-    let mut layer_json = Vec::with_capacity(layers.len());
-    let mut blobs: Vec<(String, Vec<u8>)> = Vec::with_capacity(layers.len());
-    for layer in layers {
+fn layout_entries(module_json: &str, layers: &[OciLayerSpec]) -> BTreeMap<String, Vec<u8>> {
+    let mut all_layers = layers.to_vec();
+    all_layers.push(OciLayerSpec {
+        title: "module.json".to_string(),
+        bytes: module_json.as_bytes().to_vec(),
+        media_type: RIDE_MODULE_METADATA_MEDIA_TYPE.to_string(),
+        assets_prefix: None,
+    });
+
+    let mut layer_digests = Vec::new();
+    let mut component = None;
+    let mut layer_json = Vec::with_capacity(all_layers.len());
+    let mut blobs: Vec<(String, Vec<u8>)> = Vec::with_capacity(all_layers.len());
+    for layer in &all_layers {
         let sha = sha256_hex(&layer.bytes);
+        if layer.media_type == RIDE_WASM_MEDIA_TYPE {
+            layer_digests.push(format!("sha256:{sha}"));
+            if component.is_none() {
+                component = inspect_wasm_component_meta(&layer.bytes).unwrap_or(None);
+            }
+        }
         let mut annotations = serde_json::json!({
             "org.opencontainers.image.title": layer.title,
-            "dev.ride.role": layer.role,
-            "dev.ride.modules": layer.modules,
         });
         if let Some(prefix) = &layer.assets_prefix {
             annotations["dev.ride.assets.prefix"] = json!(prefix);
@@ -129,11 +139,20 @@ fn layout_entries(config: &str, layers: &[OciLayerSpec]) -> BTreeMap<String, Vec
         blobs.push((sha, layer.bytes.clone()));
     }
 
-    let parsed: serde_json::Value = serde_json::from_str(config).unwrap_or(json!({}));
+    let wasm_cfg = WasmOciConfig {
+        created: None,
+        architecture: "wasm".to_string(),
+        os: "wasip2".to_string(),
+        layer_digests,
+        component,
+    };
+    let config_bytes = serde_json::to_vec_pretty(&wasm_cfg).unwrap();
+    let config_sha = sha256_hex(&config_bytes);
+
+    let parsed: serde_json::Value = serde_json::from_str(module_json).unwrap_or(json!({}));
     let mut manifest_annotations = serde_json::json!({});
-    if let Some(name) = parsed["name"].as_str() {
-        manifest_annotations["dev.ride.bundle.name"] = json!(name);
-        manifest_annotations["org.opencontainers.image.title"] = json!(name);
+    if let Some(id) = parsed["id"].as_str() {
+        manifest_annotations["org.opencontainers.image.title"] = json!(id);
     }
     if let Some(version) = parsed["version"].as_str() {
         manifest_annotations["org.opencontainers.image.version"] = json!(version);
@@ -143,10 +162,9 @@ fn layout_entries(config: &str, layers: &[OciLayerSpec]) -> BTreeMap<String, Vec
     }
     let manifest = json!({
         "schemaVersion": 2,
-        "mediaType": "application/vnd.oci.image.manifest.v1+json",
-        "artifactType": "application/vnd.ride.bundle.v1",
+        "mediaType": OCI_MANIFEST_MEDIA_TYPE,
         "config": {
-            "mediaType": "application/vnd.ride.bundle.config.v1+json",
+            "mediaType": WASM_CONFIG_MEDIA_TYPE,
             "digest": format!("sha256:{config_sha}"),
             "size": config_bytes.len()
         },
@@ -157,9 +175,9 @@ fn layout_entries(config: &str, layers: &[OciLayerSpec]) -> BTreeMap<String, Vec
     let manifest_sha = sha256_hex(&manifest_bytes);
     let index = json!({
         "schemaVersion": 2,
-        "mediaType": "application/vnd.oci.image.index.v1+json",
+        "mediaType": OCI_INDEX_MEDIA_TYPE,
         "manifests": [{
-            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "mediaType": OCI_MANIFEST_MEDIA_TYPE,
             "digest": format!("sha256:{manifest_sha}"),
             "size": manifest_bytes.len()
         }]
@@ -174,7 +192,7 @@ fn layout_entries(config: &str, layers: &[OciLayerSpec]) -> BTreeMap<String, Vec
         "index.json".to_string(),
         serde_json::to_vec_pretty(&index).unwrap(),
     );
-    entries.insert(format!("blobs/sha256/{config_sha}"), config_bytes.to_vec());
+    entries.insert(format!("blobs/sha256/{config_sha}"), config_bytes);
     entries.insert(format!("blobs/sha256/{manifest_sha}"), manifest_bytes);
     for (sha, bytes) in blobs {
         entries.insert(format!("blobs/sha256/{sha}"), bytes);
@@ -182,15 +200,15 @@ fn layout_entries(config: &str, layers: &[OciLayerSpec]) -> BTreeMap<String, Vec
     entries
 }
 
-pub fn oci_tar_bytes(config: &str, layers: &[OciLayerSpec]) -> Vec<u8> {
-    tar_bytes(&layout_entries(config, layers))
+pub fn oci_tar_bytes(module_json: &str, layers: &[OciLayerSpec]) -> Vec<u8> {
+    tar_bytes(&layout_entries(module_json, layers))
 }
 
-pub fn oci_tar_gz_bytes(config: &str, layers: &[OciLayerSpec]) -> Vec<u8> {
-    gzip(&oci_tar_bytes(config, layers))
+pub fn oci_tar_gz_bytes(module_json: &str, layers: &[OciLayerSpec]) -> Vec<u8> {
+    gzip(&oci_tar_bytes(module_json, layers))
 }
 
 pub fn bundle_dir_oci_tar(dir: &Path) -> Vec<u8> {
-    ride_kernel::bundle::pack_bundle_dir_to_oci_tar(dir)
-        .unwrap_or_else(|err| panic!("pack bundle dir {}: {err}", dir.display()))
+    ride_kernel::bundle::pack_module_dir_to_oci_tar(dir)
+        .unwrap_or_else(|err| panic!("pack module dir {}: {err}", dir.display()))
 }

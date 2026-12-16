@@ -7,12 +7,12 @@ use std::time::Duration;
 use crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 use ride_ratatui::HostInput;
-use ride_ratatui::shell::RouteId;
 use ride_ratatui::types::{CommandSpec, Presentation};
 
 use common::{
-    TestModuleSpec, boot_isolated_daemon, build_tui_bundle_tar, char_key, ctrl, fixture_wasm_path,
-    key, make_host, modal_route, page_route, render_frame_text, render_wide_text, wait_until,
+    TestModuleSpec, boot_isolated_daemon, build_tui_package_tar, char_key, ctrl, fixture_wasm_path,
+    key, make_host, modal_route, page_route, render_frame_text, render_wide_text, route_id,
+    wait_until,
 };
 
 fn with_wasm_custom_section(wasm: &[u8], tag: &[u8]) -> Vec<u8> {
@@ -40,47 +40,56 @@ fn with_wasm_custom_section(wasm: &[u8], tag: &[u8]) -> Vec<u8> {
     out
 }
 
-fn build_hot_tui_tar(
+fn build_alpha_tar(
     version: &str,
     wasm_bytes: &[u8],
     page_a_label: &str,
     cmd_label: &str,
-    include_beta: bool,
 ) -> Vec<u8> {
-    let mut specs = vec![TestModuleSpec {
-        name: "alpha",
-        routes: vec![
-            page_route("/page-a", page_a_label, 1, true),
-            page_route("/page-b", "Page B", 2, false),
-            modal_route("/modal", "Modal Box", 3),
-        ],
-        commands: vec![
-            CommandSpec {
-                id: "open-b".into(),
-                label: cmd_label.into(),
-                route_path: "/page-b".into(),
-                presentation: Presentation::Page,
-            },
-            CommandSpec {
-                id: "open-m".into(),
-                label: "Alpha: Open Modal".into(),
-                route_path: "/modal".into(),
-                presentation: Presentation::Modal,
-            },
-        ],
-        topics: vec!["shared.*"],
-        capabilities: vec!["topic:read:shared.*", "topic:write:shared.*"],
-    }];
-    if include_beta {
-        specs.push(TestModuleSpec {
+    build_tui_package_tar(
+        "local/test-alpha",
+        version,
+        wasm_bytes,
+        &TestModuleSpec {
+            name: "alpha",
+            routes: vec![
+                page_route("/page-a", page_a_label, 1, true),
+                page_route("/page-b", "Page B", 2, false),
+                modal_route("/modal", "Modal Box", 3),
+            ],
+            commands: vec![
+                CommandSpec {
+                    id: "open-b".into(),
+                    label: cmd_label.into(),
+                    route_path: "/page-b".into(),
+                    presentation: Presentation::Page,
+                },
+                CommandSpec {
+                    id: "open-m".into(),
+                    label: "Alpha: Open Modal".into(),
+                    route_path: "/modal".into(),
+                    presentation: Presentation::Modal,
+                },
+            ],
+            topics: vec!["shared.*"],
+            capabilities: vec!["topic:read:shared.*", "topic:write:shared.*"],
+        },
+    )
+}
+
+fn build_beta_tar(version: &str, wasm_bytes: &[u8]) -> Vec<u8> {
+    build_tui_package_tar(
+        "local/test-beta",
+        version,
+        wasm_bytes,
+        &TestModuleSpec {
             name: "beta",
             routes: vec![page_route("/listener", "Beta Listener", 4, false)],
             commands: vec![],
             topics: vec!["shared.*"],
             capabilities: vec!["topic:read:shared.*"],
-        });
-    }
-    build_tui_bundle_tar("test-bundle", version, wasm_bytes, &specs)
+        },
+    )
 }
 
 async fn install_and_wait_label(
@@ -89,10 +98,7 @@ async fn install_and_wait_label(
     archive: Vec<u8>,
     expected_label: &str,
 ) {
-    client
-        .bundles_install(archive, &Default::default())
-        .await
-        .unwrap();
+    client.bundles_install(archive, &[]).await.unwrap();
     wait_until(Duration::from_secs(30), || {
         host.sync_from_client();
         host.router.routes.iter().any(|r| r.label == expected_label)
@@ -111,14 +117,16 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     wait_until(Duration::from_secs(30), || client.connection_ready()).await;
 
     let mut host = make_host(client.clone(), registry);
-    let archive_v1 = build_hot_tui_tar("0.1.0", &wasm_v1, "Page A", "Alpha: Open Page B", true);
+    let archive_v1 = build_alpha_tar("0.1.0", &wasm_v1, "Page A", "Alpha: Open Page B");
+    let beta_v1 = build_beta_tar("0.1.0", &wasm_v1);
     client
-        .bundles_install(archive_v1.clone(), &Default::default())
+        .bundles_install(archive_v1.clone(), &[])
         .await
         .unwrap();
+    client.bundles_install(beta_v1, &[]).await.unwrap();
     wait_until(Duration::from_secs(30), || {
         host.sync_from_client();
-        host.router.has_modules()
+        client.current_modules().len() >= 2 && host.router.has_modules()
     })
     .await;
 
@@ -140,13 +148,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     );
 
     // 1. Metadata/assets update keeps shared topics alive and updates route label & command!
-    let archive_meta = build_hot_tui_tar(
-        "0.1.1",
-        &wasm_v1,
-        "Page A Meta",
-        "Alpha: Renamed Page B",
-        true,
-    );
+    let archive_meta = build_alpha_tar("0.1.1", &wasm_v1, "Page A Meta", "Alpha: Renamed Page B");
     install_and_wait_label(&client, &mut host, archive_meta, "Page A Meta").await;
     let (meta_screen, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
@@ -167,7 +169,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     // 2. Open modal ('m') and upgrade WASM to v2 -> modal hot-remounts in place + shared topic survives!
     host.handle_input(HostInput::Key(char_key('m')), area).await;
     assert_eq!(host.router.modal_stack.len(), 1);
-    let archive_v2 = build_hot_tui_tar("0.2.0", &wasm_v2, "Page A v2", "Alpha: Open Page B", true);
+    let archive_v2 = build_alpha_tar("0.2.0", &wasm_v2, "Page A v2", "Alpha: Open Page B");
     install_and_wait_label(&client, &mut host, archive_v2, "Page A v2").await;
     let (modal_v2, _) = render_wide_text(&mut host, 100, 26).await;
     assert_eq!(host.router.modal_stack.len(), 1);
@@ -207,25 +209,20 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
         "shared topic must survive hot-swap:\n{after_remount}"
     );
 
-    // 4. Split view: open split with beta::/listener, then upgrade removing beta -> split exits cleanly!
-    let left_route = RouteId {
-        bundle: "test-bundle".to_string(),
-        module: "alpha".to_string(),
-        path: "/page-a".to_string(),
-    };
-    let beta_route = RouteId {
-        bundle: "test-bundle".to_string(),
-        module: "beta".to_string(),
-        path: "/listener".to_string(),
-    };
+    // 4. Split view: open split with beta::/listener, then remove beta -> split exits cleanly!
+    let left_route = route_id("local/test-alpha", "/page-a");
+    let beta_route = route_id("local/test-beta", "/listener");
     host.router.open_split(left_route, beta_route, 50).unwrap();
     let (split_screen, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
         split_screen.contains("ROUTE=/page-a") && split_screen.contains("ROUTE=/listener"),
         "{split_screen}"
     );
-    let archive_no_beta =
-        build_hot_tui_tar("0.3.0", &wasm_v2, "Page A NoBeta", "Alpha: Open B", false);
+    client
+        .bundles_remove("local/test-beta", true)
+        .await
+        .unwrap();
+    let archive_no_beta = build_alpha_tar("0.3.0", &wasm_v2, "Page A NoBeta", "Alpha: Open B");
     install_and_wait_label(&client, &mut host, archive_no_beta, "Page A NoBeta").await;
     let (after_split_drop, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(host.router.split.is_none());
@@ -237,16 +234,16 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     // 5. Failed install during active session must not break active view.
     assert!(
         client
-            .bundles_install(b"corrupt-archive".to_vec(), &Default::default())
+            .bundles_install(b"corrupt-archive".to_vec(), &[])
             .await
             .is_err()
     );
     let (still_ok, _) = render_frame_text(&mut host, 100, 26).await;
     assert!(still_ok.contains("ROUTE=/page-a"));
 
-    // 6. Disable bundle -> EmptyWorkspaceScreen; re-enable -> auto-mounts /page-a!
+    // 6. Disable module -> EmptyWorkspaceScreen; re-enable -> auto-mounts /page-a!
     client
-        .bundles_set_enabled("test-bundle", false, &Default::default())
+        .bundles_set_enabled("local/test-alpha", false, &[])
         .await
         .unwrap();
     wait_until(Duration::from_secs(30), || {
@@ -258,7 +255,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     assert!(host.router.active_page.is_none(), "{empty_screen}");
 
     client
-        .bundles_set_enabled("test-bundle", true, &Default::default())
+        .bundles_set_enabled("local/test-alpha", true, &[])
         .await
         .unwrap();
     wait_until(Duration::from_secs(30), || {

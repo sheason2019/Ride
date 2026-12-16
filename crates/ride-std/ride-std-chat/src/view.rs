@@ -1,4 +1,4 @@
-//! Pure WIT `ride:ratatui@0.3.0` view controller for `ride-std-chat` (`/chat`).
+//! Pure WIT `ride:ratatui@0.4.0` view controller for `ride-std-chat` (`/chat`).
 
 use serde_json::{Value, json};
 
@@ -7,10 +7,10 @@ use crate::dom::ChatDom;
 use crate::help_card::HelpCard;
 use crate::history::HistoryState;
 use crate::model::{
-    AgentInfo, CLIENT_BUNDLE, CLIENT_MODULE, CLIENT_STREAM, ClientSnapshot, ClientStreamEvent,
-    LiveState, ROUTE_MODELS, ROUTE_WORKSPACE, SlashAnswer, SlashCommandItem, SlashRouteDecision,
-    StepMove, TOPIC_ACTIVE_AGENT, TOPIC_PENDING_MODEL, WORKSPACE_BUNDLE, WORKSPACE_MODULE,
-    WithdrawReply, WorkspaceMeta, route_slash_answer,
+    AgentInfo, CLIENT_STREAM, CLIENT_TARGET, ClientSnapshot, ClientStreamEvent, LiveState,
+    ROUTE_MODELS, ROUTE_WORKSPACE, SlashAnswer, SlashCommandItem, SlashRouteDecision, StepMove,
+    TOPIC_ACTIVE_AGENT, TOPIC_PENDING_MODEL, WORKSPACE_TARGET, WithdrawReply, WorkspaceMeta,
+    route_slash_answer,
 };
 use crate::ride::ratatui::dom::Surface;
 use crate::ride::ratatui::host;
@@ -191,16 +191,13 @@ impl ChatView {
 
     fn init_session(&mut self, surface: &Surface, dom: &mut ChatDom) {
         if self.stream_sub.is_none()
-            && let Ok(sub_id) =
-                surface.stream_open(CLIENT_BUNDLE, CLIENT_MODULE, CLIENT_STREAM, None)
+            && let Ok(sub_id) = surface.stream_open(CLIENT_TARGET, CLIENT_STREAM, None)
         {
             self.stream_sub = Some(sub_id);
         }
-        if let Ok(snap) = ui::rpc_json::<_, ClientSnapshot>(
-            CLIENT_BUNDLE,
-            CLIENT_MODULE,
-            &json!({ "op": "snapshot" }),
-        ) {
+        if let Ok(snap) =
+            ui::rpc_json::<_, ClientSnapshot>(CLIENT_TARGET, &json!({ "op": "snapshot" }))
+        {
             self.agents = snap.agents;
             self.commands = snap.commands;
             self.active_agent_id = snap.selected;
@@ -230,8 +227,7 @@ impl ChatView {
     }
 
     fn fetch_workspace_meta(&mut self) {
-        if let Ok((200, body)) =
-            host::ext_http(WORKSPACE_BUNDLE, WORKSPACE_MODULE, "GET", "/meta", &[], &[])
+        if let Ok((200, body)) = host::ext_http(WORKSPACE_TARGET, "GET", "/meta", &[], &[])
             && let Ok(meta) = serde_json::from_slice::<WorkspaceMeta>(&body)
         {
             self.workspace_meta = meta;
@@ -305,17 +301,12 @@ impl ChatView {
         match next {
             Some(id) => {
                 let _ = ui::rpc_json::<_, Value>(
-                    CLIENT_BUNDLE,
-                    CLIENT_MODULE,
+                    CLIENT_TARGET,
                     &json!({ "op": "select", "agent_id": id }),
                 );
             }
             None => {
-                let _ = ui::rpc_json::<_, Value>(
-                    CLIENT_BUNDLE,
-                    CLIENT_MODULE,
-                    &json!({ "op": "unselect" }),
-                );
+                let _ = ui::rpc_json::<_, Value>(CLIENT_TARGET, &json!({ "op": "unselect" }));
             }
         }
         self.refresh_live_state();
@@ -324,11 +315,9 @@ impl ChatView {
     }
 
     fn refresh_live_state(&mut self) {
-        if let Ok(live) = ui::rpc_json::<_, LiveState>(
-            CLIENT_BUNDLE,
-            CLIENT_MODULE,
-            &json!({ "op": "live_state" }),
-        ) {
+        if let Ok(live) =
+            ui::rpc_json::<_, LiveState>(CLIENT_TARGET, &json!({ "op": "live_state" }))
+        {
             self.live_state = live;
         }
     }
@@ -420,8 +409,7 @@ impl ChatView {
         self.esc_armed = false;
         if let Some(path) = detect_image_path(text)
             && let Ok((200, body)) = host::ext_http(
-                WORKSPACE_BUNDLE,
-                WORKSPACE_MODULE,
+                WORKSPACE_TARGET,
                 "POST",
                 "/read_image",
                 &[],
@@ -643,11 +631,9 @@ impl ChatView {
     }
 
     fn interrupt_agent(&mut self, surface: &Surface, id: &str) {
-        if let Err(err) = ui::rpc_json::<_, Value>(
-            CLIENT_BUNDLE,
-            CLIENT_MODULE,
-            &json!({ "op": "interrupt", "agent_id": id }),
-        ) {
+        if let Err(err) =
+            ui::rpc_json::<_, Value>(CLIENT_TARGET, &json!({ "op": "interrupt", "agent_id": id }))
+        {
             self.last_error = Some(err.clone());
             surface.toast(LogLevel::Error, &err);
         } else {
@@ -695,8 +681,7 @@ impl ChatView {
         self.optimistic_busy = true;
         if let Some(id) = self.active_agent_id.clone() {
             if let Err(err) = ui::rpc_json::<_, Value>(
-                CLIENT_BUNDLE,
-                CLIENT_MODULE,
+                CLIENT_TARGET,
                 &json!({ "op": "send_chat", "agent_id": id, "text": text, "media": media }),
             ) {
                 self.optimistic_busy = false;
@@ -718,8 +703,7 @@ impl ChatView {
         }
 
         match ui::rpc_json::<_, AgentInfo>(
-            CLIENT_BUNDLE,
-            CLIENT_MODULE,
+            CLIENT_TARGET,
             &json!({
                 "op": "start_agent",
                 "name": "",
@@ -754,8 +738,7 @@ impl ChatView {
                 out.push(url.clone());
             } else if let Some(b64) = &item.bytes_base64 {
                 let reply = ui::rpc_json::<_, Value>(
-                    CLIENT_BUNDLE,
-                    CLIENT_MODULE,
+                    CLIENT_TARGET,
                     &json!({
                         "op": "upload_media_bytes",
                         "scope": scope,
@@ -778,8 +761,7 @@ impl ChatView {
         selected: u32,
     ) {
         let ans = ui::rpc_json::<_, Option<SlashAnswer>>(
-            CLIENT_BUNDLE,
-            CLIENT_MODULE,
+            CLIENT_TARGET,
             &json!({ "op": "resolve_slash", "line": raw_line, "selected": selected }),
         )
         .ok()
@@ -798,23 +780,20 @@ impl ChatView {
             SlashRouteDecision::Exit => {
                 let _ = surface.request_host_action(HostAction::Quit);
             }
-            SlashRouteDecision::Reload => match ui::rpc_json::<_, Value>(
-                CLIENT_BUNDLE,
-                CLIENT_MODULE,
-                &json!({ "op": "reload_config" }),
-            ) {
-                Ok(v) => {
-                    let summary = v["summary"].as_str().unwrap_or("配置已重载");
-                    surface.toast(LogLevel::Info, summary);
+            SlashRouteDecision::Reload => {
+                match ui::rpc_json::<_, Value>(CLIENT_TARGET, &json!({ "op": "reload_config" })) {
+                    Ok(v) => {
+                        let summary = v["summary"].as_str().unwrap_or("配置已重载");
+                        surface.toast(LogLevel::Info, summary);
+                    }
+                    Err(err) => self.last_error = Some(err),
                 }
-                Err(err) => self.last_error = Some(err),
-            },
+            }
             SlashRouteDecision::NewAgent { name } if name.is_empty() => {
                 self.start_fresh_view(surface, dom);
             }
             SlashRouteDecision::NewAgent { name } => match ui::rpc_json::<_, AgentInfo>(
-                CLIENT_BUNDLE,
-                CLIENT_MODULE,
+                CLIENT_TARGET,
                 &json!({
                     "op": "create_agent",
                     "name": name,
@@ -835,8 +814,7 @@ impl ChatView {
             SlashRouteDecision::SetModel { model } => {
                 if let Some(id) = self.active_agent_id.clone() {
                     if let Err(err) = ui::rpc_json::<_, Value>(
-                        CLIENT_BUNDLE,
-                        CLIENT_MODULE,
+                        CLIENT_TARGET,
                         &json!({ "op": "set_model", "agent_id": id, "model": model }),
                     ) {
                         self.last_error = Some(err);
@@ -851,8 +829,7 @@ impl ChatView {
             }
             SlashRouteDecision::RunOnAgent(line) => {
                 if let Err(err) = ui::rpc_json::<_, Value>(
-                    CLIENT_BUNDLE,
-                    CLIENT_MODULE,
+                    CLIENT_TARGET,
                     &json!({
                         "op": "run_slash",
                         "agent_id": self.active_agent_id,
@@ -870,8 +847,7 @@ impl ChatView {
             return;
         };
         if let Ok(Some(reply)) = ui::rpc_json::<_, Option<WithdrawReply>>(
-            CLIENT_BUNDLE,
-            CLIENT_MODULE,
+            CLIENT_TARGET,
             &json!({ "op": "withdraw", "agent_id": id }),
         ) {
             self.composer.clear();

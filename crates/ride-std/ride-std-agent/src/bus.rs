@@ -385,15 +385,15 @@ async fn gather_typed<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
             Ok(raw) => serde_json::from_slice::<Resp>(&raw)
                 .map_err(|err| {
                     eprintln!(
-                        "warning: failed to parse `{channel}` from `{}/{}`: {err}",
-                        c.source.bundle, c.source.module
+                        "warning: failed to parse `{channel}` from `{}`: {err}",
+                        c.source
                     );
                 })
                 .ok(),
             Err(err) => {
                 eprintln!(
-                    "warning: `{channel}` contributor `{}/{}` failed: {err}",
-                    c.source.bundle, c.source.module
+                    "warning: `{channel}` contributor `{}` failed: {err}",
+                    c.source
                 );
                 None
             }

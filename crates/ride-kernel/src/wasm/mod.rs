@@ -1,9 +1,8 @@
-//! Declarative WASIp3 protocol `ride:kernel@0.3.0`: WIT-generated typed
-//! records, together with the host-side `bundle.json` model ([`BundleManifest`],
-//! [`ModuleManifest`], [`NodeRole`], [`ListenRole`], [`ListenSpec`],
-//! [`ChannelApproval`], [`DangerousPermission`]), [`Bus`], [`Orchestrator`],
-//! [`BusModule`], [`HostExtension`], and the Wasmtime 51 Component Model
-//! runtime ([`WasmRuntime`]).
+//! Declarative WASIp3 protocol `ride:kernel@0.4.0`: WIT-generated typed
+//! records, together with the host-side `module.json` model ([`ModuleManifest`],
+//! [`NodeRole`], [`ListenRole`], [`ListenSpec`], [`ChannelApproval`],
+//! [`DangerousPermission`]), [`Bus`], [`Orchestrator`], [`BusModule`],
+//! [`HostExtension`], and the Wasmtime 51 Component Model runtime ([`WasmRuntime`]).
 
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
@@ -46,9 +45,9 @@ pub trait HostExtension: Send + Sync + 'static {
 }
 
 /// The WIT protocol version of `ride:kernel`.
-pub const PROTOCOL_VERSION: &str = "0.3.0";
+pub const PROTOCOL_VERSION: &str = "0.4.0";
 
-/// The raw WIT source defining `ride:kernel@0.3.0` (WASIp3).
+/// The raw WIT source defining `ride:kernel@0.4.0` (WASIp3).
 pub const WIT_DEFINITION: &str = include_str!("../../wit/kernel.wit");
 
 fn default_protocol() -> String {
@@ -56,17 +55,12 @@ fn default_protocol() -> String {
 }
 
 /// The WIT interface every isomorphic module implements as its entry point.
-pub const MODULE_GUEST_IFACE: &str = "ride:kernel/module-guest@0.3.0";
+pub const MODULE_GUEST_IFACE: &str = "ride:kernel/module-guest@0.4.0";
 
 /// Unified declarative module interface for strongly-typed WIT components
 /// and kernel-native modules.
 pub trait BusModule: Send + Sync + 'static {
     fn manifest(&self) -> ModuleManifest;
-
-    /// Bundle name owning this module, when mounted from a bundle.
-    fn bundle_name(&self) -> Option<&str> {
-        None
-    }
 
     fn permissions(&self) -> BundlePermissions {
         BundlePermissions::default()
@@ -109,7 +103,7 @@ pub trait BusModule: Send + Sync + 'static {
         Box::pin(async {
             Err(format!(
                 "module `{}` cannot receive channel deliveries",
-                self.manifest().name
+                self.manifest().id
             ))
         })
     }
@@ -150,8 +144,8 @@ pub use bus::{Bus, Orchestrator};
 pub use dispatch::{CallOptions, ChainOutcome, GatherOptions};
 pub(crate) use manifest::validate_module_patterns;
 pub use manifest::{
-    BundleContext, BundleManifest, BundlePermissions, ChannelApproval, DangerousPermission,
-    ListenRole, ListenSpec, ModuleManifest, NodeRole, wit_interface_matches,
+    BundleContext, BundlePermissions, ChannelApproval, DangerousPermission, ListenRole, ListenSpec,
+    ModuleManifest, NodeRole, wit_interface_matches,
 };
 pub(crate) use network::NetworkHub;
 pub use network::{

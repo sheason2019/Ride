@@ -1,4 +1,4 @@
-//! Input normalization between Crossterm events and `ride:ratatui@0.3.0` protocol events.
+//! Input normalization between Crossterm events and `ride:ratatui@0.4.0` protocol events.
 
 use crate::types::{
     KeyEvent as SdkKeyEvent, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER, MouseEvent as SdkMouseEvent,
@@ -33,8 +33,8 @@ pub fn encode_modifiers(mods: KeyModifiers) -> u8 {
     out
 }
 
-pub fn to_sdk_key(key: &CtKeyEvent) -> Option<SdkKeyEvent> {
-    let code = match key.code {
+pub(crate) fn key_code_name(code: KeyCode) -> Option<String> {
+    Some(match code {
         KeyCode::Char(c) => c.to_string(),
         KeyCode::Enter => "Enter".to_string(),
         KeyCode::Esc => "Esc".to_string(),
@@ -53,14 +53,10 @@ pub fn to_sdk_key(key: &CtKeyEvent) -> Option<SdkKeyEvent> {
         KeyCode::Insert => "Insert".to_string(),
         KeyCode::F(n) => format!("F{n}"),
         _ => return None,
-    };
-    Some(SdkKeyEvent {
-        code,
-        modifiers: encode_modifiers(key.modifiers),
     })
 }
 
-pub fn to_sdk_mouse(mouse: &CtMouseEvent, rel_x: u16, rel_y: u16) -> Option<SdkMouseEvent> {
+pub(crate) fn mouse_names(mouse: &CtMouseEvent) -> (&'static str, &'static str) {
     let (kind, btn) = match mouse.kind {
         MouseEventKind::Down(b) => ("down", Some(b)),
         MouseEventKind::Up(b) => ("up", Some(b)),
@@ -68,7 +64,8 @@ pub fn to_sdk_mouse(mouse: &CtMouseEvent, rel_x: u16, rel_y: u16) -> Option<SdkM
         MouseEventKind::Moved => ("move", None),
         MouseEventKind::ScrollUp => ("scroll-up", None),
         MouseEventKind::ScrollDown => ("scroll-down", None),
-        MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => return None,
+        MouseEventKind::ScrollLeft => ("scroll-left", None),
+        MouseEventKind::ScrollRight => ("scroll-right", None),
     };
     let button = match btn {
         Some(MouseButton::Left) => "left",
@@ -76,6 +73,24 @@ pub fn to_sdk_mouse(mouse: &CtMouseEvent, rel_x: u16, rel_y: u16) -> Option<SdkM
         Some(MouseButton::Middle) => "middle",
         None => "none",
     };
+    (kind, button)
+}
+
+pub fn to_sdk_key(key: &CtKeyEvent) -> Option<SdkKeyEvent> {
+    Some(SdkKeyEvent {
+        code: key_code_name(key.code)?,
+        modifiers: encode_modifiers(key.modifiers),
+    })
+}
+
+pub fn to_sdk_mouse(mouse: &CtMouseEvent, rel_x: u16, rel_y: u16) -> Option<SdkMouseEvent> {
+    if matches!(
+        mouse.kind,
+        MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight
+    ) {
+        return None;
+    }
+    let (kind, button) = mouse_names(mouse);
     Some(SdkMouseEvent {
         kind: kind.to_string(),
         button: button.to_string(),

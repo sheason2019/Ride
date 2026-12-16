@@ -190,12 +190,11 @@ impl HostState {
     }
 
     fn caller_key(&self) -> ModuleKey {
-        let module = if self.bundle_ctx.module_name.is_empty() {
-            self.module_manifest.name.clone()
+        if !self.bundle_ctx.module_id.is_empty() {
+            ModuleKey::new(&self.bundle_ctx.module_id)
         } else {
-            self.bundle_ctx.module_name.clone()
-        };
-        ModuleKey::new(self.bundle_ctx.bundle_name.clone(), module)
+            ModuleKey::new(&self.module_manifest.id)
+        }
     }
 }
 
@@ -449,20 +448,13 @@ fn mount_host_preopen(
     }
 }
 
-fn to_wit_module_id(key: &ModuleKey) -> bindings::ride::kernel::bus::ModuleId {
-    bindings::ride::kernel::bus::ModuleId {
-        bundle: key.bundle.clone(),
-        module: key.module.clone(),
-    }
-}
-
 fn to_wit_contributions(
     items: Vec<super::network::ContributionData>,
 ) -> Vec<bindings::ride::kernel::bus::Contribution> {
     items
         .into_iter()
         .map(|c| bindings::ride::kernel::bus::Contribution {
-            source: to_wit_module_id(&c.source),
+            source: c.source.0,
             outcome: c.outcome,
         })
         .collect()
@@ -474,7 +466,7 @@ fn from_wit_contributions(
     items
         .into_iter()
         .map(|c| super::network::ContributionData {
-            source: ModuleKey::new(c.source.bundle, c.source.module),
+            source: ModuleKey::new(c.source),
             outcome: c.outcome,
         })
         .collect()
@@ -499,7 +491,7 @@ impl bindings::ride::kernel::bus::HostContext for HostState {
         let Ok(entry) = self.table.get(&self_) else {
             return bindings::ride::kernel::bus::DeliveryMeta {
                 channel: String::new(),
-                caller: to_wit_module_id(&default_caller),
+                caller: default_caller.0,
                 peer: None,
                 ordering_key: None,
                 trace_id: 0,
@@ -511,7 +503,7 @@ impl bindings::ride::kernel::bus::HostContext for HostState {
         {
             return bindings::ride::kernel::bus::DeliveryMeta {
                 channel: meta.channel,
-                caller: to_wit_module_id(&meta.caller),
+                caller: meta.caller.0,
                 peer: meta.peer,
                 ordering_key: meta.ordering_key,
                 trace_id: meta.trace_id,
@@ -519,7 +511,7 @@ impl bindings::ride::kernel::bus::HostContext for HostState {
         }
         bindings::ride::kernel::bus::DeliveryMeta {
             channel: String::new(),
-            caller: to_wit_module_id(&default_caller),
+            caller: default_caller.0,
             peer: None,
             ordering_key: None,
             trace_id: chain_id,
@@ -869,7 +861,7 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
             CallOptions {
                 allow_draining: opts.allow_draining,
                 optional: opts.optional,
-                target: opts.target.map(|t| ModuleKey::new(t.bundle, t.module)),
+                target: opts.target.map(ModuleKey::new),
                 timeout_ms: opts.timeout_ms,
             },
         )

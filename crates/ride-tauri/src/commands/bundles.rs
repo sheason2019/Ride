@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use ride_kernel::BundleSyncState;
 use ride_kernel::bundle::{
     BundleCatalogConfig, BundleReport, BundleView, GcReport, RemoteBundlePreview, load_catalog,
@@ -59,7 +57,7 @@ pub async fn bundles_list(state: State<'_, HostState>) -> Result<Vec<BundleView>
 pub async fn bundle_install_bytes(
     state: State<'_, HostState>,
     bytes: Vec<u8>,
-    approve: Option<BTreeMap<String, Vec<String>>>,
+    approve: Option<Vec<String>>,
 ) -> Result<BundleReport, Failure> {
     let approve = approve.unwrap_or_default();
     state
@@ -73,7 +71,7 @@ pub async fn bundle_install_bytes(
 pub async fn bundle_install_path(
     state: State<'_, HostState>,
     path: String,
-    approve: Option<BTreeMap<String, Vec<String>>>,
+    approve: Option<Vec<String>>,
 ) -> Result<BundleReport, Failure> {
     let approve = approve.unwrap_or_default();
     let client = state.client()?;
@@ -112,7 +110,7 @@ pub async fn bundle_inspect_remote(
 pub async fn bundle_install_url(
     state: State<'_, HostState>,
     spec: String,
-    approve: Option<BTreeMap<String, Vec<String>>>,
+    approve: Option<Vec<String>>,
 ) -> Result<BundleReport, Failure> {
     let approve = approve.unwrap_or_default();
     state
@@ -125,13 +123,13 @@ pub async fn bundle_install_url(
 #[tauri::command]
 pub async fn bundle_upgrade(
     state: State<'_, HostState>,
-    name: String,
-    approve: Option<BTreeMap<String, Vec<String>>>,
+    id: String,
+    approve: Option<Vec<String>>,
 ) -> Result<BundleReport, Failure> {
     let approve = approve.unwrap_or_default();
     state
         .client()?
-        .bundles_upgrade(&name, &approve)
+        .bundles_upgrade(&id, &approve)
         .await
         .map_err(Failure::from)
 }
@@ -139,11 +137,11 @@ pub async fn bundle_upgrade(
 #[tauri::command]
 pub async fn bundle_rollback(
     state: State<'_, HostState>,
-    name: String,
+    id: String,
 ) -> Result<BundleReport, Failure> {
     state
         .client()?
-        .bundles_rollback(&name)
+        .bundles_rollback(&id)
         .await
         .map_err(Failure::from)
 }
@@ -161,30 +159,14 @@ pub async fn bundle_gc(state: State<'_, HostState>) -> Result<GcReport, Failure>
 #[tauri::command]
 pub async fn bundle_set_enabled(
     state: State<'_, HostState>,
-    name: String,
-    enabled: bool,
-    approve: Option<BTreeMap<String, Vec<String>>>,
-) -> Result<BundleReport, Failure> {
-    let approve = approve.unwrap_or_default();
-    state
-        .client()?
-        .bundles_set_enabled(&name, enabled, &approve)
-        .await
-        .map_err(Failure::from)
-}
-
-#[tauri::command]
-pub async fn bundle_set_module_enabled(
-    state: State<'_, HostState>,
-    name: String,
-    module: String,
+    id: String,
     enabled: bool,
     approve: Option<Vec<String>>,
 ) -> Result<BundleReport, Failure> {
     let approve = approve.unwrap_or_default();
     state
         .client()?
-        .bundles_set_module_enabled(&name, &module, enabled, &approve)
+        .bundles_set_enabled(&id, enabled, &approve)
         .await
         .map_err(Failure::from)
 }
@@ -192,12 +174,12 @@ pub async fn bundle_set_module_enabled(
 #[tauri::command]
 pub async fn bundle_remove(
     state: State<'_, HostState>,
-    name: String,
+    id: String,
     purge: bool,
 ) -> Result<Value, Failure> {
     state
         .client()?
-        .bundles_remove(&name, purge)
+        .bundles_remove(&id, purge)
         .await
         .map_err(Failure::from)
 }
@@ -261,8 +243,8 @@ mod tests {
             std::env::temp_dir().join(format!("ride-tauri-collect-ui-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let paths = ride_kernel::RidePaths::new(&home);
-        // Plant an unmanaged UI folder under <home>/bundles to confirm collect_ui_modules ignores it.
-        let disk_ui = home.join("bundles/stale-bundle/code/ui");
+        // Plant an unmanaged UI folder under <home>/modules to confirm collect_ui_modules ignores it.
+        let disk_ui = home.join("modules/stale-mod--000000000000/code/ui");
         std::fs::create_dir_all(&disk_ui).unwrap();
         std::fs::write(disk_ui.join("entry.js"), "export function mount() {}").unwrap();
 

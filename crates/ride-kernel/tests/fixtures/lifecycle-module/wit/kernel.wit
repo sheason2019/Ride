@@ -1,4 +1,4 @@
-package ride:kernel@0.3.0;
+package ride:kernel@0.4.0;
 
 /// Host identity and working environment (gated by `host_env`).
 interface sys {
@@ -63,11 +63,8 @@ interface process {
 interface bus {
     use sys.{node-info};
 
-    /// Unforgeable host-stamped module identity.
-    record module-id {
-        bundle: string,
-        module: string,
-    }
+    /// Unforgeable host-stamped module identity (`CanonicalId` or `host/<name>`).
+    type module-id = string;
 
     /// Read-only delivery metadata stamped by the host.
     record delivery-meta {

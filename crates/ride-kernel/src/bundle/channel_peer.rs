@@ -1,7 +1,7 @@
 //! Peer-side handle (`BundleChannel`) and module (`PeerBundleModule`) for
 //! `kernel::bundles` RPCs and pushed listing updates.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,8 +20,6 @@ use crate::wasm::{
 const RPC_TIMEOUT: Duration = Duration::from_secs(180);
 const LINK_WAIT: Duration = Duration::from_secs(15);
 
-/// What both ends keep: the requests waiting for an answer, the latest listing,
-/// and whether the daemon link is open.
 pub(crate) struct BundleChannelState {
     pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, KernelError>>>>,
     bundles: watch::Sender<Option<Vec<BundleView>>>,
@@ -46,9 +44,6 @@ impl BundleChannelState {
     }
 }
 
-/// The client's end: turns replies into the answers pending calls wait on,
-/// folds `Changed` into the watch a screen draws, and seeds that watch with one
-/// `List` whenever the link opens.
 pub struct PeerBundleModule {
     state: Arc<BundleChannelState>,
 }
@@ -61,7 +56,7 @@ impl PeerBundleModule {
 
 impl BusModule for PeerBundleModule {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("peer-bundles")
+        ModuleManifest::host("peer-bundles")
             .with_listen(BUNDLES_CHANNEL, ListenRole::Default)
             .with_listen(LINK_UP_CHANNEL, ListenRole::Projector)
             .with_listen(LINK_GONE_CHANNEL, ListenRole::Projector)
@@ -170,8 +165,6 @@ impl BusModule for PeerBundleModule {
     }
 }
 
-/// The handle a client keeps: one type for every shell, so the TUI, the GUI,
-/// and the CLI-shaped client cannot drift apart.
 #[derive(Clone)]
 pub struct BundleChannel {
     bus: Bus,
@@ -183,7 +176,6 @@ impl BundleChannel {
         Self { bus, state }
     }
 
-    /// The latest listing, pushed whenever the daemon broadcasts a change.
     pub fn watch(&self) -> watch::Receiver<Option<Vec<BundleView>>> {
         self.state.bundles.subscribe()
     }
@@ -241,14 +233,14 @@ impl BundleChannel {
     pub async fn install(
         &self,
         archive: Vec<u8>,
-        approve: &BTreeMap<String, Vec<String>>,
+        approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         let archive_base64 = base64::engine::general_purpose::STANDARD.encode(archive);
         let value = self
             .rpc(BundleOp::Install {
                 archive_base64,
-                approve: approve.clone(),
-                approve_channels: BTreeMap::new(),
+                approve: approve.to_vec(),
+                approve_channels: Vec::new(),
             })
             .await?;
         report_of(value)
@@ -269,13 +261,13 @@ impl BundleChannel {
     pub async fn install_url(
         &self,
         spec: &str,
-        approve: &BTreeMap<String, Vec<String>>,
+        approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         let value = self
             .rpc(BundleOp::InstallUrl {
                 spec: spec.to_string(),
-                approve: approve.clone(),
-                approve_channels: BTreeMap::new(),
+                approve: approve.to_vec(),
+                approve_channels: Vec::new(),
             })
             .await?;
         report_of(value)
@@ -284,37 +276,33 @@ impl BundleChannel {
     pub async fn install_path(
         &self,
         path: &str,
-        approve: &BTreeMap<String, Vec<String>>,
+        approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         let value = self
             .rpc(BundleOp::InstallPath {
                 path: path.to_string(),
-                approve: approve.clone(),
-                approve_channels: BTreeMap::new(),
+                approve: approve.to_vec(),
+                approve_channels: Vec::new(),
             })
             .await?;
         report_of(value)
     }
 
-    pub async fn upgrade(
-        &self,
-        name: &str,
-        approve: &BTreeMap<String, Vec<String>>,
-    ) -> Result<BundleReport, KernelError> {
+    pub async fn upgrade(&self, id: &str, approve: &[String]) -> Result<BundleReport, KernelError> {
         let value = self
             .rpc(BundleOp::Upgrade {
-                name: name.to_string(),
-                approve: approve.clone(),
-                approve_channels: BTreeMap::new(),
+                package_id: id.to_string(),
+                approve: approve.to_vec(),
+                approve_channels: Vec::new(),
             })
             .await?;
         report_of(value)
     }
 
-    pub async fn rollback(&self, name: &str) -> Result<BundleReport, KernelError> {
+    pub async fn rollback(&self, id: &str) -> Result<BundleReport, KernelError> {
         let value = self
             .rpc(BundleOp::Rollback {
-                name: name.to_string(),
+                package_id: id.to_string(),
             })
             .await?;
         report_of(value)
@@ -327,46 +315,27 @@ impl BundleChannel {
 
     pub async fn set_enabled(
         &self,
-        name: &str,
+        id: &str,
         enabled: bool,
-        approve: &BTreeMap<String, Vec<String>>,
+        approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         let op = if enabled {
             BundleOp::Enable {
-                name: name.to_string(),
-                approve: approve.clone(),
-                approve_channels: BTreeMap::new(),
+                package_id: id.to_string(),
+                approve: approve.to_vec(),
+                approve_channels: Vec::new(),
             }
         } else {
             BundleOp::Disable {
-                name: name.to_string(),
+                package_id: id.to_string(),
             }
         };
         report_of(self.rpc(op).await?)
     }
 
-    pub async fn set_module_enabled(
-        &self,
-        name: &str,
-        module: &str,
-        enabled: bool,
-        approve: &[String],
-    ) -> Result<BundleReport, KernelError> {
-        report_of(
-            self.rpc(BundleOp::SetModuleEnabled {
-                name: name.to_string(),
-                module: module.to_string(),
-                enabled,
-                approve: approve.to_vec(),
-                approve_channels: Vec::new(),
-            })
-            .await?,
-        )
-    }
-
-    pub async fn remove(&self, name: &str, purge: bool) -> Result<Value, KernelError> {
+    pub async fn remove(&self, id: &str, purge: bool) -> Result<Value, KernelError> {
         self.rpc(BundleOp::Remove {
-            name: name.to_string(),
+            package_id: id.to_string(),
             purge,
         })
         .await

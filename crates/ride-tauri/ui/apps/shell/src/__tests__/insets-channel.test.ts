@@ -19,7 +19,7 @@ function makeContext(): RideModuleContext {
   return {
     daemonUrl: 'http://127.0.0.1:17433',
     daemonConnected: true,
-    moduleIdentity: { bundle: 'demo', module: 'notes' },
+    moduleIdentity: { id: 'local/notes' },
     routePath: '/',
     routeParams: {},
     theme: 'light',
@@ -153,8 +153,8 @@ describe('ride:insets sandbox channel', () => {
     const sdkPromise = createSandboxClientSdk();
     const channel = attachSandboxChannel({
       iframe: fakeIframe,
-      bundle: 'demo',
-      module: 'notes',
+      id: 'local/notes',
+      storageKey: 'local_notes--000000000000',
       capabilities: [],
       themeSnapshot: makeTheme(),
       context: makeContext(),
@@ -242,8 +242,8 @@ describe('ride:insets sandbox channel', () => {
     const sdkPromise = createSandboxClientSdk();
     const channel = attachSandboxChannel({
       iframe: fakeIframe,
-      bundle: 'demo',
-      module: 'notes',
+      id: 'local/notes',
+      storageKey: 'local_notes--000000000000',
       capabilities: [],
       themeSnapshot: makeTheme(),
       context: makeContext(),
@@ -323,8 +323,8 @@ describe('ride:insets sandbox channel', () => {
     const sdkPromise = createSandboxClientSdk();
     const channel = attachSandboxChannel({
       iframe: fakeIframe,
-      bundle: 'demo',
-      module: 'notes',
+      id: 'local/notes',
+      storageKey: 'local_notes--000000000000',
       capabilities: [],
       themeSnapshot: makeTheme(),
       context: makeContext(),
@@ -366,8 +366,8 @@ describe('ride:insets sandbox channel', () => {
     const sdkPromise = createSandboxClientSdk();
     const channel = attachSandboxChannel({
       iframe: fakeIframe,
-      bundle: 'demo',
-      module: 'notes',
+      id: 'local/notes',
+      storageKey: 'local_notes--000000000000',
       capabilities: [],
       themeSnapshot: makeTheme(),
       context: makeContext(),

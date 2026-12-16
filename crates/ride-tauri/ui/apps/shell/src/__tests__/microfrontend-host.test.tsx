@@ -33,7 +33,7 @@ function makeContext(overrides: Partial<RideModuleContext> = {}): RideModuleCont
   return {
     daemonUrl: 'http://127.0.0.1:17433',
     daemonConnected: true,
-    moduleIdentity: { bundle: 'demo', module: 'notes' },
+    moduleIdentity: { id: 'local/notes', storageKey: 'local_notes' },
     routePath: '/',
     routeParams: { agentId: 'agent-1' },
     theme: 'light',
@@ -100,8 +100,8 @@ function makeMockSdk(overrides: Partial<RideModuleSdk> = {}): RideModuleSdk {
 
 function makeSandboxMod(module: string, capabilities: string[]): SyncedUiModule {
   return {
-    bundle: 'third-party',
-    module,
+    id: `local/${module}`,
+    storage_key: module,
     version: '0.1.0',
     ui: {
       trust: 'sandboxed',
@@ -138,9 +138,9 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
 
     const channel = attachSandboxChannel({
       iframe: fakeIframe,
-      bundle: 'demo',
-      module: 'notes',
-      capabilities: ['context.read', 'ext_http:notes'],
+      id: 'local/notes',
+      storageKey: 'local_notes',
+      capabilities: ['context.read', 'ext_http:local/notes'],
       themeSnapshot: makeTheme('light', true),
       context: makeContext({ nativeVibrancy: true }),
       platform: 'macos',
@@ -155,7 +155,7 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     expect(document.documentElement.style.getPropertyValue('--md-sys-color-primary')).toBe('#6750a4');
 
     const allowedReply = await clientSdk.ext.http({
-      module: 'notes',
+      target: 'local/notes',
       method: 'GET',
       path: '/list',
     });
@@ -163,8 +163,8 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     expect(onRequest).toHaveBeenCalledTimes(1);
 
     await expect(
-      clientSdk.ext.http({ module: 'machines', method: 'GET', path: '/machines' }),
-    ).rejects.toThrow(/capability denied \(ext_http:machines\)/);
+      clientSdk.ext.http({ target: 'local/machines', method: 'GET', path: '/machines' }),
+    ).rejects.toThrow(/capability denied \(ext_http:local\/machines\)/);
 
     await expect(clientSdk.ui.copyText('secret')).rejects.toThrow(
       /capability denied \(ui\.clipboard\)/,
@@ -290,9 +290,10 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     });
 
     const personaMod: SyncedUiModule = {
-      bundle: 'ride-std',
-      module: 'ride-std-persona',
+      id: 'ghcr.io/sheason2019/ride-std-ext-persona',
+      storage_key: 'ride-std-ext-persona',
       version: '0.1.0',
+      provides: ['ghcr.io/sheason2019/ride-api/persona@0.1.0'],
       ui: {
         trust: 'trusted',
         mode: 'esm',
@@ -311,7 +312,10 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
           mod={personaMod}
           sdk={hostSdk}
           context={makeContext({
-            moduleIdentity: { bundle: 'ride-std', module: 'ride-std-persona' },
+            moduleIdentity: {
+              id: 'ghcr.io/sheason2019/ride-std-ext-persona',
+              storageKey: 'ride-std-ext-persona',
+            },
             routeParams: { agentId: 'agent-1' },
           })}
           themeSnapshot={makeTheme('light')}
@@ -322,10 +326,10 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
 
     // Must mount inside L2 sandboxed iframe via __ride_l2_esm__.html (ZERO L1 DOM root)
     expect(screen.queryByTestId('l1-module-root-ride-std-persona')).not.toBeInTheDocument();
-    const iframe = screen.getByTestId('l2-sandbox-iframe-ride-std-persona') as HTMLIFrameElement;
+    const iframe = screen.getByTestId('l2-sandbox-iframe-ride-std-ext-persona') as HTMLIFrameElement;
     expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
     expect(iframe.getAttribute('src')).toBe(
-      'ride-mod://ride-std/ride-std-persona/__ride_l2_esm__.html?v=abc',
+      'ride-mod://ride-std-ext-persona/__ride_l2_esm__.html?v=abc',
     );
 
     const guestSdkPromise = createSandboxClientSdk();
@@ -369,7 +373,7 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     expect(toast).toHaveBeenCalledWith('Persona updated', 'success');
     expect(http).toHaveBeenCalledWith(
       expect.objectContaining({
-        module: 'ride-std-persona',
+        target: 'ghcr.io/sheason2019/ride-std-ext-persona',
         method: 'PUT',
         path: '/agents/agent-1/self',
       }),
@@ -381,27 +385,23 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
 
   it('prevents ext_http:self privilege escalation across modules in both sandbox and host SDKs', async () => {
     const selfOnly = new Set(['ext_http:self']);
-    const caller = { bundle: 'demo', module: 'notes' };
+    const caller = { id: 'local/notes' };
 
-    expect(isCapabilityAllowed(selfOnly, 'ext:http', { module: 'self' }, caller)).toBe(true);
+    expect(isCapabilityAllowed(selfOnly, 'ext:http', { target: 'self' }, caller)).toBe(true);
     expect(isCapabilityAllowed(selfOnly, 'ext:http', {}, caller)).toBe(true);
-    expect(isCapabilityAllowed(selfOnly, 'ext:http', { module: 'notes' }, caller)).toBe(true);
-    expect(
-      isCapabilityAllowed(selfOnly, 'ext:http', { bundle: 'demo', module: 'notes' }, caller),
-    ).toBe(true);
+    expect(isCapabilityAllowed(selfOnly, 'ext:http', { target: 'local/notes' }, caller)).toBe(true);
 
     // context is already pushed to the guest in the init payload, so
     // context:get needs no context.read declaration.
     expect(isCapabilityAllowed(selfOnly, 'context:get', {}, caller)).toBe(true);
     expect(isCapabilityAllowed(new Set(), 'context:get', {}, caller)).toBe(true);
 
-    expect(isCapabilityAllowed(selfOnly, 'ext:http', { module: 'machines' }, caller)).toBe(false);
-    expect(isCapabilityAllowed(selfOnly, 'ext:http', { module: 'other/notes' }, caller)).toBe(
+    expect(isCapabilityAllowed(selfOnly, 'ext:http', { target: 'local/machines' }, caller)).toBe(
       false,
     );
-    expect(
-      isCapabilityAllowed(selfOnly, 'ext:http', { bundle: 'other', module: 'notes' }, caller),
-    ).toBe(false);
+    expect(isCapabilityAllowed(selfOnly, 'ext:http', { target: 'other/notes' }, caller)).toBe(
+      false,
+    );
 
     let transferredPort: MessagePort | null = null;
     const fakeIframe = {
@@ -422,8 +422,8 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     const sdkPromise = createSandboxClientSdk();
     const channel = attachSandboxChannel({
       iframe: fakeIframe,
-      bundle: 'demo',
-      module: 'notes',
+      id: 'local/notes',
+      storageKey: 'local_notes',
       capabilities: ['ext_http:self'],
       themeSnapshot: makeTheme('light'),
       context: makeContext(),
@@ -437,13 +437,13 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     expect(onRequest).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: 'ext:http',
-        payload: expect.objectContaining({ module: 'notes', path: '/items' }),
+        payload: expect.objectContaining({ target: 'local/notes', path: '/items' }),
       }),
     );
 
     await expect(
-      clientSdk.ext.http({ module: 'machines', method: 'GET', path: '/secret' }),
-    ).rejects.toThrow(/capability denied \(ext_http:machines\)/);
+      clientSdk.ext.http({ target: 'local/machines', method: 'GET', path: '/secret' }),
+    ).rejects.toThrow(/capability denied \(ext_http:local\/machines\)/);
     expect(onRequest).toHaveBeenCalledTimes(1);
     channel.dispose();
 
@@ -451,8 +451,7 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
       .fn()
       .mockResolvedValue({ status: 200, headers: {}, body: { ok: true } });
     const hostSdk = createHostModuleSdk({
-      bundleId: 'demo',
-      moduleId: 'notes',
+      moduleId: 'local/notes',
       capabilities: ['ext_http:self', 'context.read'],
       moduleExtHttp: moduleExtHttpSpy,
       getContext: async () => makeContext(),
@@ -465,12 +464,10 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
       locale: 'en',
     });
 
-    await hostSdk.ext.http({ module: 'self', method: 'GET', path: '/mine' });
+    await hostSdk.ext.http({ target: 'self', method: 'GET', path: '/mine' });
     expect(moduleExtHttpSpy).toHaveBeenCalledWith(
-      'demo',
-      'notes',
-      'demo',
-      'notes',
+      'local/notes',
+      'local/notes',
       'GET',
       '/mine',
       {},
@@ -478,8 +475,8 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     );
 
     await expect(
-      hostSdk.ext.http({ module: 'machines', method: 'GET', path: '/other' }),
-    ).rejects.toThrow(/capability denied \(ext_http:machines\)/);
+      hostSdk.ext.http({ target: 'local/machines', method: 'GET', path: '/other' }),
+    ).rejects.toThrow(/capability denied \(ext_http:local\/machines\)/);
     await expect(hostSdk.ui.copyText('nope')).rejects.toThrow(
       /capability denied \(ui\.clipboard\)/,
     );
@@ -501,7 +498,7 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
           mod={mod}
           sdk={sdk}
           context={makeContext({
-            moduleIdentity: { bundle: 'third-party', module: 'notes-topbar' },
+            moduleIdentity: { id: 'local/notes-topbar', storageKey: 'notes-topbar' },
           })}
           themeSnapshot={makeTheme('light')}
           isCompact={false}

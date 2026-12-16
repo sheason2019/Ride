@@ -232,7 +232,7 @@ impl TuiAppHost {
             let version = update
                 .modules
                 .iter()
-                .find(|m| &m.bundle == bundle)
+                .find(|m| &m.id == bundle)
                 .map(|m| m.version.as_str());
             let msg = match version {
                 Some(ver) => format!("已热更新 {bundle} v{ver}"),

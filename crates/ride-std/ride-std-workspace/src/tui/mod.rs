@@ -1,4 +1,4 @@
-//! Pure WIT `ride:ratatui@0.3.0` registration and shared helpers for
+//! Pure WIT `ride:ratatui@0.4.0` registration and shared helpers for
 //! `ride-std-workspace` (`/workspace` and `/models`).
 
 mod models;
@@ -7,11 +7,11 @@ mod workspace;
 use serde::{Serialize, de::DeserializeOwned};
 use wit_bindgen::rt::async_support::spawn_local;
 
-use crate::ride::ratatui::dom::Surface;
+use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::host;
 use crate::ride::ratatui::types::{
     Align, CommandSpec, Dimension, FlexDirection, Justify, Overflow, Presentation, RoutePlacement,
-    RouteSpec, Spacing, Style, SurfaceTone, Tone,
+    RouteSpec, Spacing, Style, SurfaceTone, TextAlign, TextWrap, Tone,
 };
 
 pub(crate) async fn mount_tui() -> Result<(), String> {
@@ -74,7 +74,7 @@ pub(super) fn parse_opt_string(payload_json: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-pub(super) fn box_style(direction: FlexDirection) -> Style {
+pub(super) fn box_style_bg(direction: FlexDirection, bg: SurfaceTone) -> Style {
     Style {
         direction,
         flex_grow: 0.0,
@@ -92,11 +92,77 @@ pub(super) fn box_style(direction: FlexDirection) -> Style {
         justify_content: Justify::Start,
         border: None,
         fg: Tone::Default,
-        bg: SurfaceTone::Transparent,
+        bg,
         bold: false,
         overflow: Overflow::Visible,
         id: None,
     }
+}
+
+pub(super) fn box_style(direction: FlexDirection) -> Style {
+    box_style_bg(direction, SurfaceTone::Transparent)
+}
+
+pub(super) fn mount_list_frame(
+    surface: &Surface,
+    bg: SurfaceTone,
+    title_text: &str,
+    list_id: &str,
+    empty_text: &str,
+) -> (Node, Node, Node, Node, Node) {
+    let mut root_s = box_style_bg(FlexDirection::Column, bg);
+    root_s.flex_grow = 1.0;
+    let root = surface.create_box(&root_s);
+
+    let mut hdr_s = box_style_bg(FlexDirection::Row, bg);
+    hdr_s.justify_content = Justify::SpaceBetween;
+    hdr_s.padding = pad_hv(1, 0);
+    let header = surface.create_box(&hdr_s);
+
+    let mut tl_s = box_style(FlexDirection::Column);
+    tl_s.fg = Tone::Accent;
+    tl_s.bold = true;
+    let title_left = surface.create_text(title_text, TextWrap::Truncate, TextAlign::Left, &tl_s);
+
+    let mut tr_s = box_style(FlexDirection::Column);
+    tr_s.fg = Tone::Muted;
+    let title_right = surface.create_text("", TextWrap::Wrap, TextAlign::Left, &tr_s);
+
+    header.append_child(&title_left);
+    header.append_child(&title_right);
+
+    let mut list_s = box_style_bg(FlexDirection::Column, bg);
+    list_s.flex_grow = 1.0;
+    list_s.padding = pad_hv(1, 0);
+    list_s.id = Some(list_id.into());
+    let list = surface.create_list(&[], None, Some(empty_text), &list_s);
+
+    root.append_child(&header);
+    root.append_child(&list);
+    (root, header, title_left, title_right, list)
+}
+
+pub(super) fn apply_list_frame_bg(
+    root: &Node,
+    header: &Node,
+    list: &Node,
+    list_id: &str,
+    bg: SurfaceTone,
+) {
+    let mut root_s = box_style_bg(FlexDirection::Column, bg);
+    root_s.flex_grow = 1.0;
+    root.set_style(&root_s);
+
+    let mut hdr_s = box_style_bg(FlexDirection::Row, bg);
+    hdr_s.justify_content = Justify::SpaceBetween;
+    hdr_s.padding = pad_hv(1, 0);
+    header.set_style(&hdr_s);
+
+    let mut list_s = box_style_bg(FlexDirection::Column, bg);
+    list_s.flex_grow = 1.0;
+    list_s.padding = pad_hv(1, 0);
+    list_s.id = Some(list_id.into());
+    list.set_style(&list_s);
 }
 
 pub(super) fn pad_hv(h: u16, v: u16) -> Spacing {
@@ -109,12 +175,11 @@ pub(super) fn pad_hv(h: u16, v: u16) -> Spacing {
 }
 
 pub(super) fn rpc_json<Req: Serialize, Resp: DeserializeOwned>(
-    bundle: &str,
-    module: &str,
+    target: &str,
     req: &Req,
 ) -> Result<Resp, String> {
     let raw = serde_json::to_string(req).map_err(|e| e.to_string())?;
-    let out = host::rpc_call(bundle, module, "kernel::module_rpc", &raw)?;
+    let out = host::rpc_call(target, "kernel::module_rpc", &raw)?;
     serde_json::from_str(&out).map_err(|e| e.to_string())
 }
 

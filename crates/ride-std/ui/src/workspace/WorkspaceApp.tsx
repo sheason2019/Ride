@@ -53,8 +53,7 @@ export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
     setMachinesError(null);
     try {
       const reply = await sdk.ext.http<{ machines?: MachineEntry[] }>({
-        bundle: 'ride-std',
-        module: 'ride-std-dispatch',
+        target: 'interface:ghcr.io/sheason2019/ride-api/dispatch',
         method: 'GET',
         path: '/machines',
       });
@@ -142,7 +141,7 @@ export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
       }
       setSelectedAgentId(agentId);
       await sdk.topics.publish(ACTIVE_AGENT_TOPIC, agentId).catch(() => {});
-      await sdk.navigation.navigateModule('ride-std', 'ride-std-chat', '/chat');
+      await sdk.navigation.navigateModule('interface:ghcr.io/sheason2019/ride-api/chat', '/chat');
     },
     [sdk],
   );
@@ -247,13 +246,13 @@ export function WorkspaceApp({ sdk }: { sdk: RideModuleSdk }) {
                 <IconButton
                   variant="ghost"
                   size="xs"
-                  key={`${slot.bundle}/${slot.module}:${slot.route}`}
+                  key={`${slot.id}:${slot.route}`}
                   label={slotTitle(slot)}
-                  data-testid={`open-slot-${slot.module}-${agent.id}`}
+                  data-testid={`open-slot-${slot.id}-${agent.id}`}
                   onClick={(e) => {
                     e.stopPropagation();
                     void sdk.topics.publish(ACTIVE_AGENT_TOPIC, agent.id).catch(() => {});
-                    void sdk.navigation.navigateModule(slot.bundle, slot.module, slot.route, {
+                    void sdk.navigation.navigateModule(slot.id, slot.route, {
                       agentId: agent.id,
                     });
                   }}

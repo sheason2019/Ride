@@ -32,8 +32,7 @@ export function collectSortedSlotEntries(
   }
   return entries.sort((a, b) => {
     if (a.order !== b.order) return a.order - b.order;
-    if (a.mod.bundle !== b.mod.bundle) return a.mod.bundle < b.mod.bundle ? -1 : 1;
-    if (a.mod.module !== b.mod.module) return a.mod.module < b.mod.module ? -1 : 1;
+    if (a.mod.id !== b.mod.id) return a.mod.id < b.mod.id ? -1 : 1;
     if (a.slot.route !== b.slot.route) return a.slot.route < b.slot.route ? -1 : 1;
     return 0;
   });
@@ -67,7 +66,7 @@ export function ModuleSlotHost({
     env?.baseContext ?? {
       daemonUrl: '',
       daemonConnected: false,
-      moduleIdentity: { bundle: '', module: '' },
+      moduleIdentity: { id: '' },
       routePath: '/',
       routeParams: {},
       theme: themeSnapshot.mode,
@@ -92,11 +91,11 @@ export function ModuleSlotHost({
     >
       {entries.map((entry) => {
         const subPath = normalizeRoutePath(entry.slot.route);
-        const scope = `slot:${slotId}:${entry.mod.bundle}/${entry.mod.module}:${subPath}`;
+        const scope = `slot:${slotId}:${entry.mod.id}:${subPath}`;
         return (
           <div
             key={scope}
-            data-testid={`module-slot-item-${entry.mod.bundle}-${entry.mod.module}`}
+            data-testid={`module-slot-item-${entry.mod.storage_key}`}
             className="flex flex-col"
           >
             <L2SandboxHost

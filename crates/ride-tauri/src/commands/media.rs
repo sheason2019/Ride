@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use ride_kernel::bundle::{CanonicalId, parse_interface_target};
 use ride_kernel::{KernelRuntime, MODULE_RPC_CHANNEL, ModuleAddress};
 use serde_json::{Value, json};
 use tauri::State;
@@ -7,7 +8,7 @@ use tauri::http::StatusCode;
 
 use crate::error::Failure;
 use crate::protocol::media_proxy::MediaProxyInfo;
-use crate::protocol::{is_safe_segment, resolve_confined_file};
+use crate::protocol::resolve_confined_file;
 
 use super::HostState;
 
@@ -44,7 +45,7 @@ pub(crate) fn find_media_provider(client: &KernelRuntime) -> Result<ModuleAddres
         .into_iter()
         .find(|m| m.capabilities.iter().any(|c| c == MEDIA_SERVE_CAPABILITY))
     {
-        return Ok(ModuleAddress::new(found.bundle, found.module));
+        return Ok(ModuleAddress::new(found.id));
     }
     Err(Failure {
         code: "not_found".into(),
@@ -56,23 +57,17 @@ pub(crate) fn find_media_provider(client: &KernelRuntime) -> Result<ModuleAddres
 
 fn resolve_media_provider(
     client: &KernelRuntime,
-    bundle: Option<&str>,
-    module: Option<&str>,
+    target: Option<&str>,
 ) -> Result<ModuleAddress, Failure> {
-    match (
-        bundle.map(str::trim).filter(|s| !s.is_empty()),
-        module.map(str::trim).filter(|s| !s.is_empty()),
-    ) {
-        (Some(b), Some(m)) => {
-            if !is_safe_segment(b) || !is_safe_segment(m) {
-                return Err(Failure::invalid("invalid bundle or module scope"));
+    match target.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            if parse_interface_target(raw).is_some() {
+                return Ok(ModuleAddress::new(raw));
             }
-            Ok(ModuleAddress::new(b, m))
+            let cid = CanonicalId::parse(raw).map_err(Failure::invalid)?;
+            Ok(ModuleAddress::new(cid.as_str()))
         }
-        (None, None) => find_media_provider(client),
-        _ => Err(Failure::invalid(
-            "bundle and module must both be provided or both omitted",
-        )),
+        None => find_media_provider(client),
     }
 }
 
@@ -107,7 +102,7 @@ async fn resolve_media_file_for_provider(
         .get("sandbox_rel")
         .and_then(Value::as_str)
         .ok_or_else(|| Failure::internal("media provider returned invalid path payload"))?;
-    let sandbox_root = client.module_sandbox_for(&provider.bundle, &provider.module);
+    let sandbox_root = client.module_sandbox_for(provider.as_str());
     resolve_confined_file(&sandbox_root, sandbox_rel).map_err(|status| Failure {
         code: if status == StatusCode::FORBIDDEN {
             "forbidden"
@@ -126,11 +121,10 @@ pub async fn upload_media_bytes(
     state: State<'_, HostState>,
     scope: String,
     bytes: Vec<u8>,
-    bundle: Option<String>,
-    module: Option<String>,
+    target: Option<String>,
 ) -> Result<String, Failure> {
     let client = state.client()?;
-    let provider = resolve_media_provider(&client, bundle.as_deref(), module.as_deref())?;
+    let provider = resolve_media_provider(&client, target.as_deref())?;
     let reply = client
         .module_rpc(
             &ModuleAddress::host(),
@@ -155,8 +149,7 @@ pub async fn upload_media_path(
     state: State<'_, HostState>,
     scope: String,
     path: String,
-    bundle: Option<String>,
-    module: Option<String>,
+    target: Option<String>,
 ) -> Result<String, Failure> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
@@ -176,7 +169,7 @@ pub async fn upload_media_path(
     let bytes = tokio::fs::read(trimmed)
         .await
         .map_err(|err| Failure::internal(format!("failed to read `{trimmed}`: {err}")))?;
-    upload_media_bytes(state, scope, bytes, bundle, module).await
+    upload_media_bytes(state, scope, bytes, target).await
 }
 
 #[tauri::command]
@@ -189,11 +182,10 @@ pub async fn media_size(
     state: State<'_, HostState>,
     scope: String,
     path: String,
-    bundle: Option<String>,
-    module: Option<String>,
+    target: Option<String>,
 ) -> Result<Option<(u32, u32)>, Failure> {
     let client = state.client()?;
-    let provider = resolve_media_provider(&client, bundle.as_deref(), module.as_deref())?;
+    let provider = resolve_media_provider(&client, target.as_deref())?;
     let reply = client
         .module_rpc(
             &ModuleAddress::host(),
@@ -214,11 +206,10 @@ pub async fn media_path(
     state: State<'_, HostState>,
     scope: String,
     path: String,
-    bundle: Option<String>,
-    module: Option<String>,
+    target: Option<String>,
 ) -> Result<String, Failure> {
     let client = state.client()?;
-    let provider = resolve_media_provider(&client, bundle.as_deref(), module.as_deref())?;
+    let provider = resolve_media_provider(&client, target.as_deref())?;
     let resolved = resolve_media_file_for_provider(&client, &provider, &scope, &path).await?;
     Ok(resolved.to_string_lossy().into_owned())
 }
@@ -227,11 +218,10 @@ pub async fn media_path(
 pub async fn media_ok(
     state: State<'_, HostState>,
     path: String,
-    bundle: Option<String>,
-    module: Option<String>,
+    target: Option<String>,
 ) -> Result<bool, Failure> {
     let client = state.client()?;
-    let provider = resolve_media_provider(&client, bundle.as_deref(), module.as_deref())?;
+    let provider = resolve_media_provider(&client, target.as_deref())?;
     let reply = client
         .module_rpc(
             &ModuleAddress::host(),

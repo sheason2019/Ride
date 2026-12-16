@@ -7,7 +7,6 @@ mod center;
 mod peer;
 mod sync;
 
-use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -408,21 +407,21 @@ impl KernelRuntime {
             .is_ok_and(|p| p.connection_state.borrow().is_ready())
     }
 
-    /// Returns the isolated host sandbox directory for `(bundle, module)`.
-    pub fn module_sandbox_for(&self, bundle: &str, module: &str) -> PathBuf {
+    /// Returns the isolated host sandbox directory for `id`.
+    pub fn module_sandbox_for(&self, id: &str) -> PathBuf {
         self.inner
             .bus
-            .module_sandbox_for(bundle, module)
-            .unwrap_or_else(|| self.inner.paths.module_sandbox(bundle, module))
+            .module_sandbox_for(id)
+            .unwrap_or_else(|| self.inner.paths.module_sandbox(id))
     }
 
     /// Re-instantiates a synchronized peer module from its partitioned `.wasm` cache.
-    pub async fn restart_module(&self, bundle: &str, module: &str) -> Result<(), KernelError> {
+    pub async fn restart_module(&self, id: &str) -> Result<(), KernelError> {
         let peer = self.peer_state()?;
-        let Some(mounted) = peer.mounted_entry(bundle, module) else {
+        let Some(mounted) = peer.mounted_entry(id) else {
             return Err(KernelError::Http {
                 status: 404,
-                message: format!("module `{bundle}::{module}` is not mounted"),
+                message: format!("module `{id}` is not mounted"),
             });
         };
         let Some(loader) = self.inner.bus.loader() else {
@@ -435,7 +434,7 @@ impl KernelRuntime {
             .map_err(KernelError::Transport)?
             .ok_or_else(|| {
                 KernelError::Transport(format!(
-                    "cached wasm blob `{}` missing for `{bundle}::{module}`",
+                    "cached wasm blob `{}` missing for `{id}`",
                     mounted.wasm_sha256
                 ))
             })?;
@@ -545,7 +544,7 @@ impl KernelRuntime {
     pub async fn bundles_install(
         &self,
         archive: Vec<u8>,
-        approve: &BTreeMap<String, Vec<String>>,
+        approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         let report = self.bundle_channel()?.install(archive, approve).await?;
         if report.enabled {
@@ -557,7 +556,7 @@ impl KernelRuntime {
     pub async fn bundles_install_url(
         &self,
         spec: &str,
-        approve: &BTreeMap<String, Vec<String>>,
+        approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         let report = self.bundle_channel()?.install_url(spec, approve).await?;
         if report.enabled {
@@ -569,7 +568,7 @@ impl KernelRuntime {
     pub async fn bundles_install_path(
         &self,
         path: &str,
-        approve: &BTreeMap<String, Vec<String>>,
+        approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         let report = self.bundle_channel()?.install_path(path, approve).await?;
         if report.enabled {
@@ -580,18 +579,18 @@ impl KernelRuntime {
 
     pub async fn bundles_upgrade(
         &self,
-        name: &str,
-        approve: &BTreeMap<String, Vec<String>>,
+        id: &str,
+        approve: &[String],
     ) -> Result<BundleReport, KernelError> {
-        let report = self.bundle_channel()?.upgrade(name, approve).await?;
+        let report = self.bundle_channel()?.upgrade(id, approve).await?;
         if report.enabled {
             let _ = self.sync_bundles().await;
         }
         Ok(report)
     }
 
-    pub async fn bundles_rollback(&self, name: &str) -> Result<BundleReport, KernelError> {
-        let report = self.bundle_channel()?.rollback(name).await?;
+    pub async fn bundles_rollback(&self, id: &str) -> Result<BundleReport, KernelError> {
+        let report = self.bundle_channel()?.rollback(id).await?;
         if report.enabled {
             let _ = self.sync_bundles().await;
         }
@@ -600,35 +599,20 @@ impl KernelRuntime {
 
     pub async fn bundles_set_enabled(
         &self,
-        name: &str,
-        enabled: bool,
-        approve: &BTreeMap<String, Vec<String>>,
-    ) -> Result<BundleReport, KernelError> {
-        let report = self
-            .bundle_channel()?
-            .set_enabled(name, enabled, approve)
-            .await?;
-        let _ = self.sync_bundles().await;
-        Ok(report)
-    }
-
-    pub async fn bundles_set_module_enabled(
-        &self,
-        name: &str,
-        module: &str,
+        id: &str,
         enabled: bool,
         approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         let report = self
             .bundle_channel()?
-            .set_module_enabled(name, module, enabled, approve)
+            .set_enabled(id, enabled, approve)
             .await?;
         let _ = self.sync_bundles().await;
         Ok(report)
     }
 
-    pub async fn bundles_remove(&self, name: &str, purge: bool) -> Result<Value, KernelError> {
-        let value = self.bundle_channel()?.remove(name, purge).await?;
+    pub async fn bundles_remove(&self, id: &str, purge: bool) -> Result<Value, KernelError> {
+        let value = self.bundle_channel()?.remove(id, purge).await?;
         let _ = self.sync_bundles().await;
         Ok(value)
     }
@@ -679,20 +663,19 @@ mod tests {
 
     fn prepare_center_notes_wasm(sandbox: &Path) -> Arc<WasmModule> {
         let runtime = WasmRuntime::new().expect("wasm runtime");
-        let manifest = ModuleManifest::new("notes-daemon")
+        let manifest = ModuleManifest::new("local/notes-daemon")
             .with_emit("proof")
-            .with_emit("ride:kernel/bus@0.3.0")
+            .with_emit("ride:kernel/bus@0.4.0")
             .with_emit(MODULE_STREAM_CHANNEL)
             .with_listen(MODULE_HTTP_CHANNEL, ListenRole::Default)
             .with_listen(MODULE_RPC_CHANNEL, ListenRole::Default)
             .with_listen("updates", ListenRole::Default)
             .with_listen("proof", ListenRole::Default);
         let ctx = BundleContext::new(
-            "custom-notes",
+            "local/notes-daemon",
             sandbox.to_path_buf(),
             BundlePermissions::default(),
-        )
-        .with_module_name("notes-daemon");
+        );
         Arc::new(
             runtime
                 .prepare_module(manifest, ctx, hello_fixture_wasm())
@@ -798,15 +781,15 @@ mod tests {
     }
 
     async fn seed_and_serve_bundle(
-        bundle_json: serde_json::Value,
+        module_json: serde_json::Value,
         files: &[(&str, &[u8])],
-        sandboxes: &[(&str, &str, &str, &[u8])],
+        sandboxes: &[(&str, &str, &[u8])],
     ) -> SeededTestEnv {
         let daemon_home = tempfile::tempdir().unwrap();
         let client_home = tempfile::tempdir().unwrap();
         let seed_src = tempfile::tempdir().unwrap();
 
-        std::fs::write(seed_src.path().join("bundle.json"), bundle_json.to_string()).unwrap();
+        std::fs::write(seed_src.path().join("module.json"), module_json.to_string()).unwrap();
         for (rel, content) in files {
             let dst = seed_src.path().join(rel);
             if let Some(parent) = dst.parent() {
@@ -819,13 +802,13 @@ mod tests {
         let client_paths = RidePaths::new(client_home.path());
         crate::bundle::seed_bundle_from_dir(&daemon_paths, seed_src.path()).expect("seed bundle");
 
-        for (target, bundle, module, content) in sandboxes {
+        for (target, id, content) in sandboxes {
             let root = if *target == "peer" {
                 &client_paths
             } else {
                 &daemon_paths
             };
-            let sandbox = root.module_sandbox(bundle, module);
+            let sandbox = root.module_sandbox(id);
             std::fs::create_dir_all(&sandbox).unwrap();
             std::fs::write(sandbox.join("identity"), content).unwrap();
         }
@@ -852,16 +835,12 @@ mod tests {
         let expected_sha = crate::bundle::sha256_hex(&wasm);
         let env = seed_and_serve_bundle(
             serde_json::json!({
-                "name": "assets-bundle",
-                "version": "0.3.0",
-                "protocol": "0.3.0",
-                "modules": [{
-                    "name": "assets-mod",
-                    "version": "0.3.0",
-                    "wasm": "mod.wasm",
-                    "assets": "ui",
-                    "capabilities": ["agent.read"]
-                }]
+                "id": "local/assets-mod",
+                "version": "0.4.0",
+                "protocol": "0.4.0",
+                "wasm": "mod.wasm",
+                "assets": "ui",
+                "capabilities": ["agent.read"]
             }),
             &[
                 ("mod.wasm", &wasm),
@@ -882,8 +861,7 @@ mod tests {
         assert_eq!(sync_state, BundleSyncState::Ready { module_count: 1 });
         let modules = peer.current_modules();
         assert_eq!(modules.len(), 1);
-        assert_eq!(modules[0].bundle, "assets-bundle");
-        assert_eq!(modules[0].module, "assets-mod");
+        assert_eq!(modules[0].id, "local/assets-mod");
         assert_eq!(modules[0].wasm_sha256, expected_sha);
         assert!(
             env.client_paths
@@ -905,46 +883,40 @@ mod tests {
         let wasm = hello_fixture_wasm();
         let env = seed_and_serve_bundle(
             serde_json::json!({
-                "name": "custom-notes",
-                "version": "0.3.0",
-                "protocol": "0.3.0",
-                "modules": [{
-                    "name": "notes-client",
-                    "version": "0.3.0",
-                    "wasm": "notes_client.wasm",
-                    "assets": "ui",
-                    "capabilities": [
-                        "ext_http:notes-daemon",
-                        "module_rpc:notes-daemon",
-                        "module_stream:notes-daemon"
-                    ],
-                    "listens": [
-                        { "channel": MODULE_HTTP_CHANNEL, "role": "default" },
-                        { "channel": KERNEL_FLUSH_CHANNEL, "role": "projector" }
-                    ]
-                }]
+                "id": "local/notes-client",
+                "version": "0.4.0",
+                "protocol": "0.4.0",
+                "wasm": "notes_client.wasm",
+                "assets": "ui",
+                "capabilities": [
+                    "ext_http:local/notes-daemon",
+                    "module_rpc:local/notes-daemon",
+                    "module_stream:local/notes-daemon"
+                ],
+                "listens": [
+                    { "channel": MODULE_HTTP_CHANNEL, "role": "default" },
+                    { "channel": KERNEL_FLUSH_CHANNEL, "role": "projector" }
+                ]
             }),
             &[
                 ("notes_client.wasm", &wasm),
                 ("ui/index.html", b"<html>notes</html>"),
             ],
             &[
-                ("daemon", "custom-notes", "notes-daemon", b"daemon-notes-id"),
-                ("peer", "custom-notes", "notes-client", b"client-notes-id"),
+                ("daemon", "local/notes-daemon", b"daemon-notes-id"),
+                ("peer", "local/notes-client", b"client-notes-id"),
             ],
         )
         .await;
         let daemon_sandbox =
-            RidePaths::new(env.daemon_home.path()).module_sandbox("custom-notes", "notes-daemon");
+            RidePaths::new(env.daemon_home.path()).module_sandbox("local/notes-daemon");
         env.server
             .orchestrator()
             .mount_and_start(prepare_center_notes_wasm(&daemon_sandbox))
             .await
             .expect("center notes wasm mounts");
 
-        let client_sandbox = env
-            .client_paths
-            .module_sandbox("custom-notes", "notes-client");
+        let client_sandbox = env.client_paths.module_sandbox("local/notes-client");
 
         let peer = KernelRuntime::start(
             KernelConfig::peer(format!("http://127.0.0.1:{}", env.server.port().unwrap()))
@@ -956,15 +928,14 @@ mod tests {
         assert_eq!(sync_state, BundleSyncState::Ready { module_count: 1 });
         assert!(peer.connection_ready());
 
-        // Isolated per-(bundle, module) sandbox on peer.
+        // Isolated per-module sandbox on peer.
         assert_eq!(
-            peer.module_sandbox_for("custom-notes", "notes-client"),
+            peer.module_sandbox_for("local/notes-client"),
             client_sandbox
         );
         let synced = peer.current_modules();
         assert_eq!(synced.len(), 1);
-        assert_eq!(synced[0].bundle, "custom-notes");
-        assert_eq!(synced[0].module, "notes-client");
+        assert_eq!(synced[0].id, "local/notes-client");
         assert_eq!(synced[0].sandbox_dir, client_sandbox);
         assert!(
             synced[0]
@@ -981,8 +952,8 @@ mod tests {
         );
 
         // Scoped ext_http -> daemon module via ModuleDispatchChannel.
-        let caller = ModuleAddress::new("custom-notes", "notes-client");
-        let daemon_target = ModuleAddress::new("custom-notes", "notes-daemon");
+        let caller = ModuleAddress::new("local/notes-client");
+        let daemon_target = ModuleAddress::new("local/notes-daemon");
         let http_reply = peer
             .ext_http(
                 &caller,
@@ -1000,12 +971,11 @@ mod tests {
         assert_eq!(http_reply.status, 200);
         let body_json: Value = serde_json::from_slice(&http_reply.body).unwrap();
         assert_eq!(body_json["identity"], "daemon-notes-id");
-        assert_eq!(body_json["caller_bundle"], "custom-notes");
-        assert_eq!(body_json["caller_module"], "notes-client");
+        assert_eq!(body_json["caller"], "local/notes-client");
         assert_eq!(body_json["request"]["path"], "/items");
 
         // Scoped ext_http -> local peer WASM module runs locally inside its sandbox.
-        let client_target = ModuleAddress::new("custom-notes", "notes-client");
+        let client_target = ModuleAddress::new("local/notes-client");
         let local_reply = peer
             .ext_http(
                 &ModuleAddress::host(),
@@ -1022,7 +992,7 @@ mod tests {
             .expect("scoped ext_http succeeds on peer module");
         let local_json: Value = serde_json::from_slice(&local_reply.body).unwrap();
         assert_eq!(local_json["identity"], "client-notes-id");
-        assert_eq!(local_json["caller_bundle"], "host");
+        assert_eq!(local_json["caller"], "host/host");
 
         // Capability denial when module calls undeclared target.
         let denied = peer
@@ -1063,8 +1033,7 @@ mod tests {
             .await
             .expect("stream event arrives")
             .expect("stream stays open");
-        assert_eq!(event.bundle, "custom-notes");
-        assert_eq!(event.module, "notes-daemon");
+        assert_eq!(event.id, "local/notes-daemon");
         assert_eq!(event.channel, "updates");
         assert_eq!(event.payload["identity"], "daemon-notes-id");
         sub.unsubscribe().await;

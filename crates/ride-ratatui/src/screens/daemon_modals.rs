@@ -8,20 +8,11 @@ use crate::engine::widgets::editor::Editor;
 use crate::engine::widgets::text::{fit_ellipsis, truncate_to_display_width};
 use crate::engine::{ModalProps, Style, SurfaceTone, TextSpan, Tone, vnode as h};
 
-use super::daemon_forms::Panel;
+use super::daemon_forms::{Panel, PendingApprovalItem, collect_pending_items};
 use super::meta_ui::{
     blank_row, card_dims, choice_vnode, error_vnodes, huh_input_vnodes, line_row,
     modal_buttons_vnode, warn_vnode,
 };
-
-fn describe_permission_zh(perm: DangerousPermission) -> &'static str {
-    match perm {
-        DangerousPermission::HostFs => "读写宿主机 (/host)",
-        DangerousPermission::HostExec => "执行宿主机命令",
-        DangerousPermission::HostEnv => "读取环境变量",
-        DangerousPermission::HostNet => "访问外部网络",
-    }
-}
 
 pub(super) fn build_modal_vnode(panel: &Panel, area: Rect) -> h::HostVNode {
     let max_w: u16 = match panel {
@@ -104,13 +95,9 @@ pub(super) fn build_modal_vnode(panel: &Panel, area: Rect) -> h::HostVNode {
             format!("卸载 · {bundle}"),
             remove_body(*essential, *choice, w),
         ),
-        Panel::BundleInspect {
-            view,
-            tui_count,
-            cursor,
-        } => (
-            format!("扩展包档案 · {}", view.name),
-            inspect_body(view, *tui_count, *cursor, w),
+        Panel::BundleInspect { view, tui_count } => (
+            format!("扩展包档案 · {}", view.id),
+            inspect_body(view, *tui_count, w),
         ),
         Panel::Settings {
             home,
@@ -246,7 +233,7 @@ fn remove_body(essential: bool, choice: usize, w: usize) -> Vec<h::HostVNode> {
 }
 
 fn approve_body(
-    pending: &[(String, DangerousPermission)],
+    pending: &[PendingApprovalItem],
     checked: &[bool],
     cursor: usize,
     download_info: Option<(u64, u64)>,
@@ -267,19 +254,18 @@ fn approve_body(
         ));
         rows.push(blank_row(w, SurfaceTone::Modal));
     }
-    for (i, (module, perm)) in pending.iter().enumerate() {
+    for (i, item) in pending.iter().enumerate() {
         let marker = if checked[i] { "[✓]" } else { "[ ]" };
         let tone = if checked[i] {
             Tone::Accent
         } else {
             Tone::Warning
         };
-        let label = format!("{module} · {}", permission_name(*perm));
         rows.push(choice_vnode(
             i == cursor,
             marker,
-            &label,
-            Some(describe_permission_zh(*perm)),
+            &item.label,
+            Some(item.hint),
             tone,
             w,
         ));
@@ -305,13 +291,18 @@ fn format_perm_list(perms: &[DangerousPermission]) -> String {
         .join(",")
 }
 
-fn inspect_body(view: &BundleView, tui_count: usize, cursor: usize, w: usize) -> Vec<h::HostVNode> {
-    let status = if !view.pending_modules.is_empty() && view.enabled {
-        "部分待审"
-    } else if !view.pending_modules.is_empty() {
+fn inspect_body(view: &BundleView, tui_count: usize, w: usize) -> Vec<h::HostVNode> {
+    let pending_items =
+        collect_pending_items(&view.pending_permissions, &view.pending_channel_approvals);
+    let has_pending = !pending_items.is_empty();
+    let status = if has_pending {
         "待审批"
     } else if view.enabled {
-        "已启用"
+        if view.is_meta {
+            "元包已启用"
+        } else {
+            "已启用"
+        }
     } else {
         "已停用"
     };
@@ -337,7 +328,7 @@ fn inspect_body(view: &BundleView, tui_count: usize, cursor: usize, w: usize) ->
         (
             "状态",
             status,
-            if !view.pending_modules.is_empty() || !view.enabled {
+            if has_pending || !view.enabled {
                 Tone::Warning
             } else {
                 Tone::Success
@@ -357,37 +348,25 @@ fn inspect_body(view: &BundleView, tui_count: usize, cursor: usize, w: usize) ->
     ] {
         rows.push(kv_row(k, v, tone, w));
     }
-    if !view.module_views.is_empty() {
-        rows.push(blank_row(w, SurfaceTone::Modal));
-        for (i, mod_view) in view.module_views.iter().enumerate() {
-            let (badge, tone) = if !mod_view.pending.is_empty() {
-                ("[待审]", Tone::Warning)
-            } else if mod_view.enabled {
-                ("[启用]", Tone::Success)
-            } else {
-                ("[停用]", Tone::Muted)
-            };
-            let mut note_parts = Vec::new();
-            if !mod_view.approved.is_empty() {
-                note_parts.push(format!("已批:{}", format_perm_list(&mod_view.approved)));
-            }
-            if !mod_view.pending.is_empty() {
-                note_parts.push(format!("待审:{}", format_perm_list(&mod_view.pending)));
-            }
-            let note = if note_parts.is_empty() {
-                None
-            } else {
-                Some(note_parts.join(" "))
-            };
-            rows.push(choice_vnode(
-                i == cursor,
-                badge,
-                &mod_view.name,
-                note.as_deref(),
-                tone,
-                w,
-            ));
-        }
+    if !view.provides.is_empty() {
+        rows.push(kv_row(
+            "提供",
+            &view.provides.join(", "),
+            Tone::Secondary,
+            w,
+        ));
+    }
+    if !view.approved_permissions.is_empty() {
+        rows.push(kv_row(
+            "已批",
+            &format_perm_list(&view.approved_permissions),
+            Tone::Success,
+            w,
+        ));
+    }
+    if has_pending {
+        let labels: Vec<&str> = pending_items.iter().map(|i| i.label.as_str()).collect();
+        rows.push(kv_row("待审", &labels.join(", "), Tone::Warning, w));
     }
     if let Some(err) = &view.last_error {
         rows.extend(error_vnodes(Some(err), w));

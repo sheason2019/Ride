@@ -356,8 +356,8 @@ mod tests {
     fn sibling_modules_in_same_bundle_have_isolated_sqlite_databases() {
         let dir = TempDir::new().unwrap();
         let paths = crate::RidePaths::new(dir.path());
-        let sandbox_a = paths.module_sandbox("demo-bundle", "mod-a");
-        let sandbox_b = paths.module_sandbox("demo-bundle", "mod-b");
+        let sandbox_a = paths.module_sandbox("local/mod-a");
+        let sandbox_b = paths.module_sandbox("local/mod-b");
         assert_ne!(sandbox_a, sandbox_b);
 
         let conn_a = open_conn(&sandbox_a, "/bundle/state.db").unwrap();

@@ -53,29 +53,26 @@ impl ClientModuleDispatch {
     }
 
     fn handle_local_stream(&self, bus: &Bus, chain_id: u64, frame_id: u64) {
-        let Some((bundle, module, channel, sub_id, payload)) =
-            parse_stream_emit(bus, chain_id, frame_id)
+        let Some((id, channel, sub_id, payload)) = parse_stream_emit(bus, chain_id, frame_id)
         else {
             return;
         };
         let mut guard = self.state.streams.lock().unwrap_or_else(|e| e.into_inner());
-        guard.retain(|id, entry| {
-            if !entry.local
-                || entry.target.bundle != bundle
-                || entry.target.module != module
-                || entry.channel != channel
-            {
+        guard.retain(|sub_key, entry| {
+            if !entry.local || entry.target.as_str() != id || entry.channel != channel {
                 return true;
             }
-            if sub_id.as_deref().is_some_and(|want| want != id.as_str()) {
+            if sub_id
+                .as_deref()
+                .is_some_and(|want| want != sub_key.as_str())
+            {
                 return true;
             }
             entry
                 .tx
                 .send(ScopedStreamEvent {
-                    subscription_id: id.clone(),
-                    bundle: bundle.clone(),
-                    module: module.clone(),
+                    subscription_id: sub_key.clone(),
+                    id: id.clone(),
                     channel: channel.clone(),
                     payload: payload.clone(),
                 })
@@ -86,7 +83,7 @@ impl ClientModuleDispatch {
 
 impl BusModule for ClientModuleDispatch {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("client-modules")
+        ModuleManifest::host("client-modules")
             .with_listen(MODULE_DISPATCH_CHANNEL, ListenRole::Default)
             .with_listen(MODULE_STREAM_CHANNEL, ListenRole::Default)
             .with_listen(LINK_UP_CHANNEL, ListenRole::Projector)
@@ -150,8 +147,7 @@ impl BusModule for ClientModuleDispatch {
                         }
                         ModuleDispatchMessage::StreamEvent {
                             subscription_id,
-                            bundle,
-                            module,
+                            id,
                             channel,
                             payload,
                         } => {
@@ -161,8 +157,7 @@ impl BusModule for ClientModuleDispatch {
                                     .tx
                                     .send(ScopedStreamEvent {
                                         subscription_id: subscription_id.clone(),
-                                        bundle,
-                                        module,
+                                        id,
                                         channel,
                                         payload,
                                     })
@@ -251,17 +246,34 @@ pub struct ModuleDispatchChannel {
     state: Arc<ModuleDispatchState>,
 }
 
+fn resolve_local_target(
+    bus: &Bus,
+    target: &ModuleAddress,
+) -> Result<Option<ModuleAddress>, KernelError> {
+    if let Some(iface) = crate::bundle::parse_interface_target(target.as_str()) {
+        match bus.resolve_interface_provider(iface) {
+            Ok(key) => Ok(Some(ModuleAddress::new(key.as_str()))),
+            Err(err) if err.status() == Some(404) => Ok(None),
+            Err(err) => Err(err),
+        }
+    } else if bus.has_module(target.as_str()) {
+        Ok(Some(target.clone()))
+    } else {
+        Ok(None)
+    }
+}
+
 impl ModuleDispatchChannel {
     pub(crate) fn new(bus: Bus, state: Arc<ModuleDispatchState>) -> Self {
         Self { bus, state }
     }
 
-    pub fn invalidate_target(&self, bundle: &str, module: &str) {
+    pub fn invalidate_target(&self, id: &str) {
         self.state
             .streams
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|_, entry| !(entry.target.bundle == bundle && entry.target.module == module));
+            .retain(|_, entry| entry.target.as_str() != id);
     }
 
     pub async fn ext_http(
@@ -270,11 +282,12 @@ impl ModuleDispatchChannel {
         target: &ModuleAddress,
         request: ScopedHttpRequest,
     ) -> Result<ScopedHttpReply, KernelError> {
-        if self
-            .bus
-            .has_module_listener(&target.bundle, &target.module, MODULE_HTTP_CHANNEL)
+        if let Some(local_target) = resolve_local_target(&self.bus, target)?
+            && self
+                .bus
+                .has_module_listener(local_target.as_str(), MODULE_HTTP_CHANNEL)
         {
-            return execute_scoped_http(&self.bus, caller, target, "local", request).await;
+            return execute_scoped_http(&self.bus, caller, &local_target, "local", request).await;
         }
         let val = self
             .rpc(caller, target, ModuleDispatchOp::ExtHttp { request })
@@ -289,11 +302,11 @@ impl ModuleDispatchChannel {
         channel: &str,
         request: Value,
     ) -> Result<Value, KernelError> {
-        if self
-            .bus
-            .has_module_listener(&target.bundle, &target.module, channel)
+        if let Some(local_target) = resolve_local_target(&self.bus, target)?
+            && self.bus.has_module_listener(local_target.as_str(), channel)
         {
-            return execute_scoped_rpc(&self.bus, caller, target, channel, "local", request).await;
+            return execute_scoped_rpc(&self.bus, caller, &local_target, channel, "local", request)
+                .await;
         }
         self.rpc(
             caller,
@@ -315,7 +328,9 @@ impl ModuleDispatchChannel {
     ) -> Result<ModuleStreamSubscription, KernelError> {
         let subscription_id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = mpsc::unbounded_channel();
-        let local = self.bus.has_module(&target.bundle, &target.module);
+        let local_target = resolve_local_target(&self.bus, target)?;
+        let local = local_target.is_some();
+        let recorded_target = local_target.unwrap_or_else(|| target.clone());
         {
             self.state
                 .streams
@@ -324,7 +339,7 @@ impl ModuleDispatchChannel {
                 .insert(
                     subscription_id.clone(),
                     ClientStreamEntry {
-                        target: target.clone(),
+                        target: recorded_target.clone(),
                         channel: channel.to_string(),
                         local,
                         tx,
@@ -334,12 +349,12 @@ impl ModuleDispatchChannel {
         let init_res = if local {
             if self
                 .bus
-                .has_module_listener(&target.bundle, &target.module, channel)
+                .has_module_listener(recorded_target.as_str(), channel)
             {
                 execute_scoped_rpc(
                     &self.bus,
                     caller,
-                    target,
+                    &recorded_target,
                     channel,
                     "local",
                     json!({
@@ -377,7 +392,7 @@ impl ModuleDispatchChannel {
         Ok(ModuleStreamSubscription {
             subscription_id,
             caller: caller.clone(),
-            target: target.clone(),
+            target: recorded_target,
             rx,
             channel: self.clone(),
             closed: false,
@@ -402,7 +417,7 @@ impl ModuleDispatchChannel {
         if entry.local {
             if self
                 .bus
-                .has_module_listener(&target.bundle, &target.module, &entry.channel)
+                .has_module_listener(target.as_str(), &entry.channel)
             {
                 let _ = execute_scoped_rpc(
                     &self.bus,

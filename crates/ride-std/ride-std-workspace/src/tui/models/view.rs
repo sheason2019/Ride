@@ -1,18 +1,21 @@
-//! Pure WIT `ride:ratatui@0.3.0` view controller for `ride-std-workspace` (`/models`).
+//! Pure WIT `ride:ratatui@0.4.0` view controller for `ride-std-workspace` (`/models`).
 
 use serde_json::{Value, json};
 
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::host;
 use crate::ride::ratatui::types::{
-    Dimension, FlexDirection, Justify, KeyEvent, ListItem, LogLevel, RouteMode, SurfaceTone,
-    TextAlign, TextSpan, TextWrap, Tone, UiEvent,
+    Dimension, FlexDirection, KeyEvent, ListItem, LogLevel, RouteMode, SurfaceTone, TextAlign,
+    TextSpan, TextWrap, Tone, UiEvent,
 };
 
-use super::super::{box_style, pad_hv, parse_opt_string, rpc_json, topic_set_json};
+use super::super::{
+    apply_list_frame_bg, box_style, mount_list_frame, pad_hv, parse_opt_string, rpc_json,
+    topic_set_json,
+};
 use super::model::{
-    ActiveAgentModel, CLIENT_MODULE, ConfigView, ModelRecord, TOPIC_ACTIVE_AGENT,
-    TOPIC_PENDING_MODEL, WORKSPACE_BUNDLE, WORKSPACE_MODULE, WorkspaceMeta,
+    ActiveAgentModel, CLIENT_TARGET, ConfigView, ModelRecord, TOPIC_ACTIVE_AGENT,
+    TOPIC_PENDING_MODEL, WORKSPACE_TARGET, WorkspaceMeta,
 };
 
 pub struct ModelsState {
@@ -62,35 +65,13 @@ struct MountedDom {
 
 impl MountedDom {
     fn mount(surface: &Surface, bg: SurfaceTone) -> Self {
-        let mut root_s = box_style(FlexDirection::Column);
-        root_s.flex_grow = 1.0;
-        root_s.bg = bg;
-        let root = surface.create_box(&root_s);
-
-        let mut hdr_s = box_style(FlexDirection::Row);
-        hdr_s.justify_content = Justify::SpaceBetween;
-        hdr_s.padding = pad_hv(1, 0);
-        hdr_s.bg = bg;
-        let header = surface.create_box(&hdr_s);
-
-        let mut title_s = box_style(FlexDirection::Column);
-        title_s.fg = Tone::Accent;
-        title_s.bold = true;
-        let title = surface.create_text("", TextWrap::Truncate, TextAlign::Left, &title_s);
-
-        let mut count_s = box_style(FlexDirection::Column);
-        count_s.fg = Tone::Muted;
-        let count = surface.create_text("", TextWrap::Wrap, TextAlign::Left, &count_s);
-
-        header.append_child(&title);
-        header.append_child(&count);
-
-        let mut list_s = box_style(FlexDirection::Column);
-        list_s.flex_grow = 1.0;
-        list_s.padding = pad_hv(1, 0);
-        list_s.bg = bg;
-        list_s.id = Some("models-list".into());
-        let list = surface.create_list(&[], None, Some("config.json 中尚未配置模型。"), &list_s);
+        let (root, header, title, count, list) = mount_list_frame(
+            surface,
+            bg,
+            "",
+            "models-list",
+            "config.json 中尚未配置模型。",
+        );
 
         let mut div_s = box_style(FlexDirection::Column);
         div_s.fg = Tone::Muted;
@@ -106,8 +87,6 @@ impl MountedDom {
         kb_s.fg = Tone::Muted;
         let keybar = surface.create_text("", TextWrap::Truncate, TextAlign::Left, &kb_s);
 
-        root.append_child(&header);
-        root.append_child(&list);
         root.append_child(&divider);
         root.append_child(&details);
         root.append_child(&keybar);
@@ -126,23 +105,7 @@ impl MountedDom {
     }
 
     fn apply_bg(&self, bg: SurfaceTone) {
-        let mut root_s = box_style(FlexDirection::Column);
-        root_s.flex_grow = 1.0;
-        root_s.bg = bg;
-        self.root.set_style(&root_s);
-
-        let mut hdr_s = box_style(FlexDirection::Row);
-        hdr_s.justify_content = Justify::SpaceBetween;
-        hdr_s.padding = pad_hv(1, 0);
-        hdr_s.bg = bg;
-        self.header.set_style(&hdr_s);
-
-        let mut list_s = box_style(FlexDirection::Column);
-        list_s.flex_grow = 1.0;
-        list_s.padding = pad_hv(1, 0);
-        list_s.bg = bg;
-        list_s.id = Some("models-list".into());
-        self.list.set_style(&list_s);
+        apply_list_frame_bg(&self.root, &self.header, &self.list, "models-list", bg);
 
         let mut det_s = box_style(FlexDirection::Column);
         det_s.height = Dimension::Cells(3);
@@ -392,32 +355,19 @@ impl ModelsState {
     }
 
     fn load_all(&mut self) {
-        if let Ok((status, body)) = host::ext_http(
-            WORKSPACE_BUNDLE,
-            WORKSPACE_MODULE,
-            "GET",
-            "/models",
-            &[],
-            &[],
-        ) && (200..300).contains(&status)
+        if let Ok((status, body)) = host::ext_http(WORKSPACE_TARGET, "GET", "/models", &[], &[])
+            && (200..300).contains(&status)
             && let Ok(models) = serde_json::from_slice::<Vec<ModelRecord>>(&body)
         {
             self.models = models;
         }
-        if let Ok((status, body)) = host::ext_http(
-            WORKSPACE_BUNDLE,
-            WORKSPACE_MODULE,
-            "GET",
-            "/config",
-            &[],
-            &[],
-        ) && (200..300).contains(&status)
+        if let Ok((status, body)) = host::ext_http(WORKSPACE_TARGET, "GET", "/config", &[], &[])
+            && (200..300).contains(&status)
             && let Ok(cfg) = serde_json::from_slice::<ConfigView>(&body)
         {
             self.config = cfg;
         }
-        if let Ok((status, body)) =
-            host::ext_http(WORKSPACE_BUNDLE, WORKSPACE_MODULE, "GET", "/meta", &[], &[])
+        if let Ok((status, body)) = host::ext_http(WORKSPACE_TARGET, "GET", "/meta", &[], &[])
             && (200..300).contains(&status)
             && let Ok(meta) = serde_json::from_slice::<WorkspaceMeta>(&body)
         {
@@ -440,11 +390,9 @@ impl ModelsState {
         let Some(id) = self.active_agent_id.as_deref() else {
             return;
         };
-        if let Ok(info) = rpc_json::<_, ActiveAgentModel>(
-            WORKSPACE_BUNDLE,
-            CLIENT_MODULE,
-            &json!({ "op": "get_agent", "id": id }),
-        ) {
+        if let Ok(info) =
+            rpc_json::<_, ActiveAgentModel>(CLIENT_TARGET, &json!({ "op": "get_agent", "id": id }))
+        {
             self.agent_info = Some(info);
         }
     }
@@ -455,8 +403,7 @@ impl ModelsState {
         };
         if let Some(id) = self.active_agent_id.clone() {
             match rpc_json::<_, Value>(
-                WORKSPACE_BUNDLE,
-                CLIENT_MODULE,
+                CLIENT_TARGET,
                 &json!({ "op": "set_model", "agent_id": id, "model": model.name }),
             ) {
                 Ok(_) => {
@@ -505,8 +452,7 @@ impl ModelsState {
             .unwrap_or(0);
         let next = efforts[idx].clone();
         match rpc_json::<_, Value>(
-            WORKSPACE_BUNDLE,
-            CLIENT_MODULE,
+            CLIENT_TARGET,
             &json!({ "op": "set_effort", "agent_id": id, "effort": next }),
         ) {
             Ok(_) => {
@@ -518,14 +464,7 @@ impl ModelsState {
     }
 
     fn reload_config(&mut self, surface: &Surface) {
-        match host::ext_http(
-            WORKSPACE_BUNDLE,
-            WORKSPACE_MODULE,
-            "POST",
-            "/config/reload",
-            &[],
-            &[],
-        ) {
+        match host::ext_http(WORKSPACE_TARGET, "POST", "/config/reload", &[], &[]) {
             Ok((status, _)) if (200..300).contains(&status) => {
                 self.load_all();
                 surface.toast(LogLevel::Info, "已重新加载 config.json");

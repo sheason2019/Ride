@@ -1,4 +1,4 @@
-//! Core protocol assertions for `ride:kernel@0.3.0`: WIT contract purity,
+//! Core protocol assertions for `ride:kernel@0.4.0`: WIT contract purity,
 //! semver matching, `call`/`publish` chain semantics, recursion, draining, and
 //! real WASIp3 guest component borrow<context> tests.
 
@@ -8,8 +8,8 @@ use std::sync::Mutex;
 
 #[test]
 fn wit_protocol_is_purely_typed_without_shell_bloat() {
-    assert_eq!(PROTOCOL_VERSION, "0.3.0");
-    assert!(WIT_DEFINITION.contains("package ride:kernel@0.3.0;"));
+    assert_eq!(PROTOCOL_VERSION, "0.4.0");
+    assert!(WIT_DEFINITION.contains("package ride:kernel@0.4.0;"));
     assert!(WIT_DEFINITION.contains("resource module-context"));
     assert!(WIT_DEFINITION.contains("interface module-guest"));
     assert!(WIT_DEFINITION.contains("call: async func"));
@@ -67,7 +67,6 @@ pub(super) enum NetworkBehavior {
 }
 
 pub(super) struct TestListenerModule {
-    bundle: Option<&'static str>,
     name: &'static str,
     role: ListenRole,
     listens: Vec<String>,
@@ -82,10 +81,6 @@ impl BusModule for TestListenerModule {
             manifest = manifest.with_listen(channel, self.role);
         }
         manifest
-    }
-
-    fn bundle_name(&self) -> Option<&str> {
-        self.bundle
     }
 
     fn deliver(
@@ -200,19 +195,11 @@ pub(super) fn listener(
     visits: Arc<Mutex<Vec<String>>>,
 ) -> TestListenerModule {
     TestListenerModule {
-        bundle: None,
         name,
         role,
         listens: listens.iter().map(|name| name.to_string()).collect(),
         behavior,
         visits,
-    }
-}
-
-impl TestListenerModule {
-    pub(super) fn with_bundle(mut self, bundle: &'static str) -> Self {
-        self.bundle = Some(bundle);
-        self
     }
 }
 

@@ -1,0 +1,33 @@
+{
+  "id": "ghcr.io/sheason2019/ride-std-ext-sources",
+  "version": "0.1.0",
+  "protocol": "0.4.0",
+  "wasm": "ride_std_ext_sources.wasm",
+  "provides": [
+    "ghcr.io/sheason2019/ride-api/sources@0.1.0"
+  ],
+  "permissions": {
+    "dangerous": [
+      "host_exec"
+    ]
+  },
+  "requires": [
+    "ride-std::core::ext-config"
+  ],
+  "emits": [
+    "ride:kernel/process@0.4.0",
+    "ride:kernel/bus@0.4.0",
+    "ride-std::agent::api",
+    "ride-std::core::ext-config",
+    "ride-std::persist::server"
+  ],
+  "listens": [
+    { "channel": "ride-std::ext::tool-catalog", "role": "contributor" },
+    { "channel": "ride-std::ext::tool-execute", "role": "default" },
+    { "channel": "ride-std::ext::config-validate", "role": "contributor" },
+    { "channel": "ride-std::ext::config-reloaded", "role": "observer" },
+    { "channel": "ride-std::ext::instruction", "role": "contributor" },
+    { "channel": "ride-std::agent::event", "role": "observer" },
+    { "channel": "kernel::service::changed", "role": "observer" }
+  ]
+}

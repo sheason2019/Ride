@@ -25,7 +25,7 @@ impl SocketTransport {
 
 impl BusModule for SocketTransport {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("socket-transport").with_listen(EGRESS_CHANNEL, ListenRole::Default)
+        ModuleManifest::host("socket-transport").with_listen(EGRESS_CHANNEL, ListenRole::Default)
     }
 
     fn deliver(

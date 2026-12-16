@@ -9,8 +9,8 @@ use std::path::PathBuf;
 /// and still refuses a compression bomb.
 pub const MAX_BUNDLE_ARTIFACT_BYTES: usize = 128 * 1024 * 1024;
 
-/// The manifest every code bundle carries, at its root.
-pub const MANIFEST: &str = "bundle.json";
+/// The manifest every OCI module package carries, at its root.
+pub const MANIFEST: &str = "module.json";
 
 /// Whether `relative` is a path a bundle may contain: relative, inside the
 /// bundle, no drive letter, no parent steps.

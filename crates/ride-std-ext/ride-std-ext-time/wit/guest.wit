@@ -4,7 +4,7 @@ package ride:std-ext-time@0.1.0;
 /// onto incoming prompts (`ride-std::ext::prompt-ingest`) and tool results
 /// (`ride-std::ext::tool-execute`). Zero dangerous permissions.
 world time-guest {
-    include ride:kernel/ride-module@0.3.0;
+    include ride:kernel/ride-module@0.4.0;
     import ride:std-provider/types@0.1.0;
     import ride:std-workspace/ext@0.1.0;
 }

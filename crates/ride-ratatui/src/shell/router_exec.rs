@@ -244,11 +244,7 @@ impl Router {
     ) -> RegisteredRoute {
         let old_instance = route.entry.instance_id;
         let mut rx = registry.watch();
-        if let Err(err) = services
-            .client
-            .restart_module(&route.id.bundle, &route.id.module)
-            .await
-        {
+        if let Err(err) = services.client.restart_module(&route.id.id).await {
             self.pending_toasts
                 .push((LogLevel::Error, format!("重启模块失败：{err}")));
             return route;
@@ -256,10 +252,7 @@ impl Router {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
         loop {
             if let Some(updated) = registry.snapshot_routes().into_iter().find(|r| {
-                r.bundle == route.id.bundle
-                    && r.module == route.id.module
-                    && r.spec.path == route.id.path
-                    && r.instance_id != old_instance
+                r.id == route.id.id && r.spec.path == route.id.path && r.instance_id != old_instance
             }) {
                 self.sync_routes(registry, &services.caller_modules());
                 return self

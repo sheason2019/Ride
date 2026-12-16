@@ -230,42 +230,26 @@ async fn route(role: NodeRole, channel: &str, ctx: &Context) -> Result<(), Strin
     }
 }
 
-fn scope_ext_namespace_parts(
-    bundle: Option<&str>,
-    module: Option<&str>,
-    namespace: &str,
-) -> Result<String, String> {
-    let bundle = bundle
+fn scope_ext_namespace(caller: Option<&str>, namespace: &str) -> Result<String, String> {
+    let caller = caller
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "ext_state requires host-stamped caller_bundle".to_string())?;
-    let module = module
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "ext_state requires host-stamped caller_module".to_string())?;
+        .ok_or_else(|| "ext_state requires host-stamped caller identity".to_string())?;
     let trimmed = namespace.trim();
     if trimmed.is_empty() {
         return Err("ext_state namespace must not be empty".to_string());
     }
-    Ok(format!("{bundle}/{module}::{trimmed}"))
+    Ok(format!("{caller}::{trimmed}"))
 }
 
 fn scope_ext_request(ctx: &Context, request: &mut channels::ExtStateRequest) -> Result<(), String> {
     let caller = ctx.meta().caller;
     match request {
         channels::ExtStateRequest::Get(key) => {
-            key.namespace = scope_ext_namespace_parts(
-                Some(&caller.bundle),
-                Some(&caller.module),
-                &key.namespace,
-            )?;
+            key.namespace = scope_ext_namespace(Some(&caller), &key.namespace)?;
         }
         channels::ExtStateRequest::Set(write) => {
-            write.namespace = scope_ext_namespace_parts(
-                Some(&caller.bundle),
-                Some(&caller.module),
-                &write.namespace,
-            )?;
+            write.namespace = scope_ext_namespace(Some(&caller), &write.namespace)?;
         }
     }
     Ok(())
@@ -307,18 +291,17 @@ export!(PersistComponent);
 
 #[cfg(test)]
 mod tests {
-    use super::scope_ext_namespace_parts;
+    use super::scope_ext_namespace;
 
     #[test]
     fn caller_identity_prefixes_and_isolates_ext_state_namespaces() {
-        let a = scope_ext_namespace_parts(Some("ride-std"), Some("ride-std-persona"), "persona")
+        let a = scope_ext_namespace(Some("ghcr.io/sheason2019/ride-std-ext-persona"), "persona")
             .unwrap();
-        let b =
-            scope_ext_namespace_parts(Some("third-party"), Some("evil-mod"), "persona").unwrap();
+        let b = scope_ext_namespace(Some("ghcr.io/third-party/evil-mod"), "persona").unwrap();
         assert_ne!(a, b);
-        assert!(a.starts_with("ride-std/ride-std-persona::"));
-        assert!(scope_ext_namespace_parts(None, Some("m"), "persona").is_err());
-        assert!(scope_ext_namespace_parts(Some("b"), Some(""), "persona").is_err());
-        assert!(scope_ext_namespace_parts(Some("b"), Some("m"), "  ").is_err());
+        assert!(a.starts_with("ghcr.io/sheason2019/ride-std-ext-persona::"));
+        assert!(scope_ext_namespace(None, "persona").is_err());
+        assert!(scope_ext_namespace(Some(""), "persona").is_err());
+        assert!(scope_ext_namespace(Some("local/mod"), "  ").is_err());
     }
 }

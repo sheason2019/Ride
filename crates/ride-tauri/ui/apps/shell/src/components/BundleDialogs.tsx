@@ -2,7 +2,6 @@ import { ShieldAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, Dialog, ProgressRing, Switch } from '@ride/ui';
 import {
-  bundlePendingEntries,
   describeBundlePermission,
   type BundleManagerState,
 } from '../modules/settings/useBundleManager';
@@ -12,8 +11,6 @@ export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
   const { t } = useTranslation();
   const {
     approvalBundle,
-    selectedApprovalModules,
-    toggleApprovalModule,
     approveError,
     busyName,
     setApprovalBundle,
@@ -28,9 +25,8 @@ export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
   const downloadSummary = approvalBundle?.downloadInfo
     ? `${Math.ceil(approvalBundle.downloadInfo.missingBytes / 1024)} KB / ${Math.ceil(approvalBundle.downloadInfo.totalBytes / 1024)} KB`
     : null;
-  const approving = approvalBundle !== null && busyName === approvalBundle.name;
-  const pendingEntries = bundlePendingEntries(approvalBundle?.pendingModules);
-  const showModuleSwitches = !approvalBundle?.singleModule && pendingEntries.length > 1;
+  const approving = approvalBundle !== null && busyName === approvalBundle.id;
+  const pendingPerms = approvalBundle?.pendingPermissions ?? [];
 
   // A non-dismissible busy approval consumes back without closing, so the
   // press cannot fall through and unwind the page underneath the dialog.
@@ -62,9 +58,9 @@ export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
         }}
         dismissible={!approving}
         icon={<ShieldAlert size={22} />}
-        title={t('bundleApprovalTitle', { name: approvalBundle?.name ?? '' })}
+        title={t('bundleApprovalTitle', { name: approvalBundle?.id ?? '' })}
         description={t('bundleApprovalBody', {
-          name: approvalBundle?.name ?? '',
+          name: approvalBundle?.id ?? '',
           version: approvalBundle?.version ?? '',
         })}
         actions={
@@ -95,32 +91,11 @@ export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
               {downloadSummary}
             </div>
           )}
-          <div className="flex flex-col gap-2">
-            {pendingEntries.map(([modName, perms]) => (
-              <div
-                key={modName}
-                data-testid={`approval-module-${modName}`}
-                className="flex flex-col gap-1.5 rounded-lg border border-glass-lead-line-subtle bg-glass-inset px-3 py-2"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-xs font-medium text-foreground">{modName}</span>
-                  {showModuleSwitches && (
-                    <Switch
-                      aria-label={t('bundleModuleToggleLabel', { module: modName })}
-                      checked={selectedApprovalModules[modName] !== false}
-                      disabled={approving}
-                      onCheckedChange={(checked) => toggleApprovalModule(modName, checked)}
-                    />
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {perms.map((perm) => (
-                    <Badge key={perm} variant="glass" className="rounded-md">
-                      {describeBundlePermission(t, perm)}
-                    </Badge>
-                  ))}
-                </div>
-              </div>
+          <div className="flex flex-wrap gap-1.5">
+            {pendingPerms.map((perm) => (
+              <Badge key={perm} variant="glass" className="rounded-md">
+                {describeBundlePermission(t, perm)}
+              </Badge>
             ))}
           </div>
           {approveError && (
@@ -143,7 +118,7 @@ export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
             setPurgeData(false);
           }
         }}
-        title={t('bundleRemoveTitle', { name: removeTarget?.name ?? '' })}
+        title={t('bundleRemoveTitle', { name: removeTarget?.id ?? '' })}
         description={t('bundleRemoveBody')}
         actions={
           <>

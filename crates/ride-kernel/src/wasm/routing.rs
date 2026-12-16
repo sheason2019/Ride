@@ -64,7 +64,7 @@ impl Bus {
                     continue;
                 }
                 let manifest = module.manifest();
-                let key = ModuleKey::new(module.bundle_name().unwrap_or("host"), &manifest.name);
+                let key = ModuleKey::new(&manifest.id);
                 if target.is_some_and(|t| t != &key) {
                     continue;
                 }
@@ -171,7 +171,7 @@ impl Bus {
                 continue;
             }
             let manifest = module.manifest();
-            let key = ModuleKey::new(module.bundle_name().unwrap_or("host"), &manifest.name);
+            let key = ModuleKey::new(&manifest.id);
             let Some(spec) = manifest.listen_spec(channel) else {
                 continue;
             };

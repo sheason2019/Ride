@@ -186,7 +186,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
       body?: unknown,
     ): Promise<Res> => {
       const reply = await sdk.ext.http<Res & { error?: string }>({
-        module: 'self',
+        target: 'self',
         method,
         path,
         body,

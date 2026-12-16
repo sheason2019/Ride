@@ -3,7 +3,7 @@ package ride:std-ext-subagents@0.1.0;
 /// Multi-agent orchestration extension: adds `sub_agent`, `sub_agents`,
 /// `report`, and `audit` tools and watches `ride-std::agent::event`.
 world subagents-guest {
-    include ride:kernel/ride-module@0.3.0;
+    include ride:kernel/ride-module@0.4.0;
     import ride:std-provider/types@0.1.0;
     import ride:std-agent/events@0.1.0;
     import ride:std-agent/api@0.1.0;

@@ -12,12 +12,11 @@ const DEFAULT_PREFS: PrefsSnapshot = {
 export function createBrowserFallbackBridge(): HostBridge {
   let prefs = { ...DEFAULT_PREFS };
   const moduleStores = new Map<string, Map<string, string>>();
-  const getStore = (bundle: string, mod: string) => {
-    const scope = `${bundle}/${mod}`;
-    let map = moduleStores.get(scope);
+  const getStore = (id: string) => {
+    let map = moduleStores.get(id);
     if (!map) {
       map = new Map<string, string>();
-      moduleStores.set(scope, map);
+      moduleStores.set(id, map);
     }
     return map;
   };
@@ -80,16 +79,16 @@ export function createBrowserFallbackBridge(): HostBridge {
     },
     async daemonReconnect() {},
     async bundleInstallUrl(spec) {
-      return { name: spec, version: '0.1.0', enabled: true, pending: {} };
+      return { id: spec, version: '0.1.0', enabled: true, pending: [] };
     },
     async bundleInstallBytes() {
-      return { name: 'local-bundle', version: '0.1.0', enabled: true, pending: {} };
+      return { id: 'local/bundle', version: '0.1.0', enabled: true, pending: [] };
     },
-    async bundleUpgrade(name) {
-      return { name, version: '0.1.0', enabled: true, pending: {} };
+    async bundleUpgrade(id) {
+      return { id, version: '0.1.0', enabled: true, pending: [] };
     },
-    async bundleSetEnabled(name, enabled) {
-      return { name, version: '0.1.0', enabled, pending: {} };
+    async bundleSetEnabled(id, enabled) {
+      return { id, version: '0.1.0', enabled, pending: [] };
     },
     async bundleRemove() {
       return {};
@@ -129,17 +128,17 @@ export function createBrowserFallbackBridge(): HostBridge {
     async moduleStreamUnsubscribe() {
       return false;
     },
-    async moduleStorageGet(bundle, mod, key) {
-      return getStore(bundle, mod).get(key) ?? null;
+    async moduleStorageGet(id, key) {
+      return getStore(id).get(key) ?? null;
     },
-    async moduleStorageSet(bundle, mod, key, value) {
-      getStore(bundle, mod).set(key, value);
+    async moduleStorageSet(id, key, value) {
+      getStore(id).set(key, value);
     },
-    async moduleStorageRemove(bundle, mod, key) {
-      getStore(bundle, mod).delete(key);
+    async moduleStorageRemove(id, key) {
+      getStore(id).delete(key);
     },
-    async moduleStorageKeys(bundle, mod) {
-      return Array.from(getStore(bundle, mod).keys());
+    async moduleStorageKeys(id) {
+      return Array.from(getStore(id).keys());
     },
     async uploadMediaPath() {
       return 'asset:uploads/sample.png';

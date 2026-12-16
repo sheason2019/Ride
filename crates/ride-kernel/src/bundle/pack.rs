@@ -1,8 +1,10 @@
-//! Pack a plain bundle directory into an OCI Image Layout tar archive:
-//! `bundle.json` as config blob, one `module-wasm` layer per `.wasm`, and one
-//! `module-assets` `.tar.gz` layer per declared `assets` directory.
+//! Pack a plain module directory (`module.json` + optional `.wasm` + optional
+//! `assets`) into a CNCF-standard Wasm OCI Image Layout tar archive:
+//! - Config: `application/vnd.wasm.config.v0+json`
+//! - Layers: optional `application/wasm`, `application/vnd.ride.module.v1+json`,
+//!   and optional `application/vnd.ride.assets.v1.tar+gzip`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
@@ -11,44 +13,17 @@ use super::archive::{self, MAX_BUNDLE_ARTIFACT_BYTES};
 use super::distribute::{pack_assets_tar_gz, read_confined_file};
 use super::oci_contract::{
     MAX_CONFIG_BYTES, MAX_OCI_LAYERS, OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE,
-    RIDE_ASSETS_LAYER_MEDIA_TYPE, RIDE_BUNDLE_ARTIFACT_TYPE, RIDE_BUNDLE_CONFIG_MEDIA_TYPE,
-    RIDE_WASM_MEDIA_TYPE,
+    RIDE_ASSETS_LAYER_MEDIA_TYPE, RIDE_MODULE_METADATA_MEDIA_TYPE, RIDE_WASM_MEDIA_TYPE,
+    WASM_CONFIG_MEDIA_TYPE, WasmOciConfig, inspect_wasm_component_meta,
 };
-use super::{confined_source_file, sha256_hex, valid_bundle_name};
-use crate::wasm::BundleManifest;
+use super::{confined_source_file, sha256_hex};
+use crate::wasm::ModuleManifest;
 
 struct PackLayer {
     title: String,
     media_type: String,
-    role: &'static str,
-    modules: BTreeSet<String>,
     assets_prefix: Option<String>,
     bytes: Vec<u8>,
-}
-
-fn add_layer(layers: &mut Vec<PackLayer>, layer: PackLayer) -> Result<(), String> {
-    if let Some(existing) = layers.iter_mut().find(|l| l.title == layer.title) {
-        if existing.role != layer.role {
-            return Err(format!(
-                "layer `{}` is named as both `{}` and `{}`",
-                layer.title, existing.role, layer.role
-            ));
-        }
-        if existing.bytes != layer.bytes {
-            return Err(format!(
-                "bundle files for layer `{}` disagree on content",
-                layer.title
-            ));
-        }
-        existing.modules.extend(layer.modules);
-        return Ok(());
-    }
-    layers.push(layer);
-    Ok(())
-}
-
-fn csv(values: &BTreeSet<String>) -> String {
-    values.iter().cloned().collect::<Vec<_>>().join(",")
 }
 
 pub(super) fn slash_path(path: &Path) -> String {
@@ -79,12 +54,12 @@ fn tar_bytes(entries: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-pub fn pack_bundle_dir_to_oci_tar(dir: &Path) -> Result<Vec<u8>, String> {
-    Ok(pack_bundle_dir(dir)?.0)
+pub fn pack_module_dir_to_oci_tar(dir: &Path) -> Result<Vec<u8>, String> {
+    Ok(pack_module_dir(dir)?.0)
 }
 
-pub fn pack_bundle_dir_to_oci_tar_with_digest(dir: &Path) -> Result<(Vec<u8>, String), String> {
-    pack_bundle_dir(dir)
+pub fn pack_module_dir_to_oci_tar_with_digest(dir: &Path) -> Result<(Vec<u8>, String), String> {
+    pack_module_dir(dir)
 }
 
 pub fn pack_oci_layout_dir_to_tar(dir: &Path) -> Result<Vec<u8>, String> {
@@ -105,7 +80,7 @@ pub fn prepare_local_install(
 ) -> Result<LocalBundlePayload, String> {
     if !path.exists() {
         return Err(format!(
-            "cannot read bundle `{}`: No such file or directory",
+            "cannot read module package `{}`: No such file or directory",
             path.display()
         ));
     }
@@ -122,7 +97,7 @@ pub fn prepare_local_install(
         };
     }
     if allow_plain_dir && abs.is_dir() && abs.join(archive::MANIFEST).is_file() {
-        return Ok(LocalBundlePayload::Archive(pack_bundle_dir_to_oci_tar(
+        return Ok(LocalBundlePayload::Archive(pack_module_dir_to_oci_tar(
             &abs,
         )?));
     }
@@ -135,17 +110,17 @@ pub fn prepare_local_install(
         };
     }
     let expected = if allow_plain_dir {
-        "an OCI layout directory, a plain bundle directory with bundle.json, or a .oci.tar / .oci.tar.gz file"
+        "an OCI layout directory, a plain module directory with module.json, or a .oci.tar / .oci.tar.gz file"
     } else {
         "an OCI layout directory or a .oci.tar / .oci.tar.gz file"
     };
     Err(format!(
-        "`{}` is not an OCI bundle: expected {expected}",
+        "`{}` is not an OCI module package: expected {expected}",
         path.display()
     ))
 }
 
-fn pack_bundle_dir(dir: &Path) -> Result<(Vec<u8>, String), String> {
+fn pack_module_dir(dir: &Path) -> Result<(Vec<u8>, String), String> {
     let canon_root = dir
         .canonicalize()
         .map_err(|err| format!("{}: {err}", dir.display()))?;
@@ -153,86 +128,83 @@ fn pack_bundle_dir(dir: &Path) -> Result<(Vec<u8>, String), String> {
         return Err(format!("`{}` is not a directory", dir.display()));
     }
     let manifest_path = confined_source_file(&canon_root, dir, Path::new(archive::MANIFEST))?;
-    let config_bytes = std::fs::read(&manifest_path)
+    let metadata_bytes = std::fs::read(&manifest_path)
         .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
-    if config_bytes.len() > MAX_CONFIG_BYTES {
+    if metadata_bytes.len() > MAX_CONFIG_BYTES {
         return Err(format!(
-            "bundle.json is {} bytes, exceeding {MAX_CONFIG_BYTES} byte limit",
-            config_bytes.len()
+            "module.json is {} bytes, exceeding {MAX_CONFIG_BYTES} byte limit",
+            metadata_bytes.len()
         ));
     }
-    let raw = String::from_utf8(config_bytes.clone())
-        .map_err(|err| format!("bundle.json is not utf-8: {err}"))?;
-    let manifest = BundleManifest::parse(&raw)?;
-    valid_bundle_name(&manifest.name)?;
-    if manifest.modules.is_empty() {
-        return Err(format!(
-            "bundle `{}` declares no modules, so there is nothing to pack",
-            manifest.name
-        ));
+    let raw = String::from_utf8(metadata_bytes.clone())
+        .map_err(|err| format!("module.json is not utf-8: {err}"))?;
+    let manifest = ModuleManifest::parse(&raw)?;
+
+    let mut layers: Vec<PackLayer> = Vec::new();
+    let mut layer_digests = Vec::new();
+    let mut component_meta = None;
+
+    if let Some(wasm) = manifest.wasm.as_deref() {
+        let rel = archive::safe_relative(wasm)?;
+        let bytes = read_confined_file(dir, &dir.join(&rel))?;
+        component_meta = inspect_wasm_component_meta(&bytes)?;
+        layer_digests.push(format!("sha256:{}", sha256_hex(&bytes)));
+        layers.push(PackLayer {
+            title: slash_path(&rel),
+            media_type: RIDE_WASM_MEDIA_TYPE.to_string(),
+            assets_prefix: None,
+            bytes,
+        });
     }
 
-    let layers = collect_layers(&manifest, dir)?;
+    layers.push(PackLayer {
+        title: archive::MANIFEST.to_string(),
+        media_type: RIDE_MODULE_METADATA_MEDIA_TYPE.to_string(),
+        assets_prefix: None,
+        bytes: metadata_bytes,
+    });
+
+    if let Some(assets) = manifest.normalized_assets() {
+        let assets_rel = archive::safe_relative(&assets)?;
+        let bytes = pack_assets_tar_gz(dir, &dir.join(&assets_rel))?;
+        let prefix = slash_path(&assets_rel);
+        layers.push(PackLayer {
+            title: format!("{prefix}.tar.gz"),
+            media_type: RIDE_ASSETS_LAYER_MEDIA_TYPE.to_string(),
+            assets_prefix: Some(prefix),
+            bytes,
+        });
+    }
+
+    let wasm_config = WasmOciConfig {
+        created: None,
+        architecture: "wasm".to_string(),
+        os: "wasip2".to_string(),
+        layer_digests,
+        component: component_meta,
+    };
+    let config_bytes = serde_json::to_vec_pretty(&wasm_config)
+        .map_err(|err| format!("wasm oci config write error: {err}"))?;
     layout_entries(&manifest, config_bytes, layers)
 }
 
-fn collect_layers(manifest: &BundleManifest, dir: &Path) -> Result<Vec<PackLayer>, String> {
-    let mut layers: Vec<PackLayer> = Vec::new();
-    for module in &manifest.modules {
-        if let Some(wasm) = module.wasm.as_deref() {
-            let rel = archive::safe_relative(wasm)?;
-            let bytes = read_confined_file(dir, &dir.join(&rel))?;
-            add_layer(
-                &mut layers,
-                PackLayer {
-                    title: slash_path(&rel),
-                    media_type: RIDE_WASM_MEDIA_TYPE.to_string(),
-                    role: "module-wasm",
-                    modules: BTreeSet::from([module.name.clone()]),
-                    assets_prefix: None,
-                    bytes,
-                },
-            )?;
-        }
-        if let Some(assets) = module.normalized_assets() {
-            let assets_rel = archive::safe_relative(&assets)?;
-            let bytes = pack_assets_tar_gz(dir, &dir.join(&assets_rel))?;
-            let prefix = slash_path(&assets_rel);
-            add_layer(
-                &mut layers,
-                PackLayer {
-                    title: format!("{prefix}.tar.gz"),
-                    media_type: RIDE_ASSETS_LAYER_MEDIA_TYPE.to_string(),
-                    role: "module-assets",
-                    modules: BTreeSet::from([module.name.clone()]),
-                    assets_prefix: Some(prefix),
-                    bytes,
-                },
-            )?;
-        }
-    }
-    Ok(layers)
-}
-
 fn layout_entries(
-    manifest: &BundleManifest,
+    manifest: &ModuleManifest,
     config_bytes: Vec<u8>,
-    mut layers: Vec<PackLayer>,
+    layers: Vec<PackLayer>,
 ) -> Result<(Vec<u8>, String), String> {
     if layers.len() > MAX_OCI_LAYERS {
         return Err(format!(
-            "bundle packs to {} layers, exceeding {MAX_OCI_LAYERS} limit",
+            "module package packs to {} layers, exceeding {MAX_OCI_LAYERS} limit",
             layers.len()
         ));
     }
-    let total: usize =
-        config_bytes.len() + layers.iter().map(|layer| layer.bytes.len()).sum::<usize>();
+    let total: usize = config_bytes.len() + layers.iter().map(|l| l.bytes.len()).sum::<usize>();
     if total > MAX_BUNDLE_ARTIFACT_BYTES {
         return Err(format!(
-            "bundle packs to {total} bytes, exceeding {MAX_BUNDLE_ARTIFACT_BYTES} byte limit"
+            "module package packs to {total} bytes, exceeding {MAX_BUNDLE_ARTIFACT_BYTES} byte limit"
         ));
     }
-    layers.sort_by(|a, b| a.title.cmp(&b.title));
 
     let config_sha = sha256_hex(&config_bytes);
     let digests: Vec<String> = layers.iter().map(|l| sha256_hex(&l.bytes)).collect();
@@ -242,8 +214,6 @@ fn layout_entries(
         .map(|(layer, digest)| {
             let mut annotations = json!({
                 "org.opencontainers.image.title": layer.title,
-                "dev.ride.role": layer.role,
-                "dev.ride.modules": csv(&layer.modules),
             });
             if let Some(prefix) = &layer.assets_prefix {
                 annotations["dev.ride.assets.prefix"] = json!(prefix);
@@ -259,17 +229,14 @@ fn layout_entries(
     let manifest_json = json!({
         "schemaVersion": 2,
         "mediaType": OCI_MANIFEST_MEDIA_TYPE,
-        "artifactType": RIDE_BUNDLE_ARTIFACT_TYPE,
         "config": {
-            "mediaType": RIDE_BUNDLE_CONFIG_MEDIA_TYPE,
+            "mediaType": WASM_CONFIG_MEDIA_TYPE,
             "digest": format!("sha256:{config_sha}"),
             "size": config_bytes.len(),
         },
         "layers": layer_json,
         "annotations": {
-            "dev.ride.bundle.name": manifest.name,
-            "dev.ride.protocol": manifest.protocol,
-            "org.opencontainers.image.title": manifest.name,
+            "org.opencontainers.image.title": manifest.id,
             "org.opencontainers.image.version": manifest.version,
         },
     });
@@ -285,8 +252,7 @@ fn layout_entries(
             "size": manifest_bytes.len(),
             "annotations": {
                 "org.opencontainers.image.ref.name": manifest.version,
-                "dev.ride.bundle.name": manifest.name,
-                "dev.ride.protocol": manifest.protocol,
+                "org.opencontainers.image.title": manifest.id,
             },
         }],
     });
@@ -316,9 +282,9 @@ mod tests {
     use crate::bundle::oci_contract::OciLayerRole;
     use crate::wasm::PROTOCOL_VERSION;
 
-    fn write_bundle(dir: &Path, manifest: serde_json::Value, files: &[(&str, &[u8])]) {
+    fn write_module_dir(dir: &Path, manifest: serde_json::Value, files: &[(&str, &[u8])]) {
         std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join("bundle.json"), manifest.to_string()).unwrap();
+        std::fs::write(dir.join("module.json"), manifest.to_string()).unwrap();
         for (rel, bytes) in files {
             let path = dir.join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -328,23 +294,20 @@ mod tests {
 
     fn sample_manifest() -> serde_json::Value {
         json!({
-            "name": "hello-bundle",
+            "id": "local/hello-bundle",
             "version": "0.1.0",
             "protocol": PROTOCOL_VERSION,
-            "modules": [{
-                "name": "hello",
-                "wasm": "hello.wasm",
-                "assets": "assets",
-            }],
+            "wasm": "hello.wasm",
+            "assets": "assets",
         })
     }
 
     #[test]
-    fn wasm_plus_assets_packs_and_verifies_deterministically() {
+    fn wasm_plus_assets_packs_into_cncf_wasm_oci_and_verifies_deterministically() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("hello-bundle");
-        let wasm_bytes = b"\x00asm\x01\x00\x00\x00demo";
-        write_bundle(
+        let wasm_bytes = b"\x00asm\x0d\x00\x01\x00";
+        write_module_dir(
             &dir,
             sample_manifest(),
             &[
@@ -352,22 +315,25 @@ mod tests {
                 ("assets/index.html", b"<html/>"),
             ],
         );
-        let tar = pack_bundle_dir_to_oci_tar(&dir).expect("packs");
+        let tar = pack_module_dir_to_oci_tar(&dir).expect("packs");
         assert_eq!(
-            pack_bundle_dir_to_oci_tar(&dir).expect("deterministic"),
+            pack_module_dir_to_oci_tar(&dir).expect("deterministic"),
             tar
         );
 
         let verified = load_oci_tar_bytes(&tar).expect("verifies");
-        assert_eq!(verified.validated.layers.len(), 2);
-        let assets_layer = verified
-            .validated
-            .layers
-            .iter()
-            .find(|l| l.role == OciLayerRole::ModuleAssets)
-            .expect("assets layer");
-        assert_eq!(assets_layer.assets_prefix.as_deref(), Some("assets"));
+        let wasm_config: crate::bundle::oci_contract::WasmOciConfig =
+            serde_json::from_slice(&verified.blobs[&verified.validated.config_digest]).unwrap();
+        assert_eq!(wasm_config.architecture, "wasm");
+        assert_eq!(wasm_config.os, "wasip2");
         let wasm_sha = sha256_hex(wasm_bytes);
+        assert_eq!(
+            wasm_config.layer_digests,
+            vec![format!("sha256:{wasm_sha}")]
+        );
+        assert_eq!(verified.validated.layers.len(), 3);
+        let assets_layer = verified.validated.assets_layer().expect("assets layer");
+        assert_eq!(assets_layer.assets_prefix.as_deref(), Some("assets"));
         assert_eq!(
             verified.blobs.get(&wasm_sha).map(Vec::as_slice),
             Some(wasm_bytes.as_slice())
@@ -375,22 +341,51 @@ mod tests {
     }
 
     #[test]
+    fn meta_package_packs_with_zero_wasm_layers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("preset");
+        write_module_dir(
+            &dir,
+            json!({
+                "id": "ghcr.io/sheason2019/ride-coding-agent",
+                "version": "0.4.0",
+                "protocol": PROTOCOL_VERSION,
+                "dependencies": [
+                    { "interface": "ghcr.io/sheason2019/ride-api/agent", "version": "^0.1" }
+                ]
+            }),
+            &[],
+        );
+        let tar = pack_module_dir_to_oci_tar(&dir).expect("meta package packs");
+        let verified = load_oci_tar_bytes(&tar).expect("meta package verifies");
+        let wasm_config: crate::bundle::oci_contract::WasmOciConfig =
+            serde_json::from_slice(&verified.blobs[&verified.validated.config_digest]).unwrap();
+        assert!(verified.manifest.is_meta_package());
+        assert!(wasm_config.layer_digests.is_empty());
+        assert_eq!(verified.validated.layers.len(), 1);
+        assert_eq!(
+            verified.validated.layers[0].role,
+            OciLayerRole::ModuleMetadata
+        );
+    }
+
+    #[test]
     fn packing_refuses_traversal_and_symlinks() {
         let tmp = tempfile::tempdir().unwrap();
-        let err = pack_bundle_dir_to_oci_tar(&tmp.path().join("nope")).unwrap_err();
+        let err = pack_module_dir_to_oci_tar(&tmp.path().join("nope")).unwrap_err();
         assert!(err.contains("No such file"), "{err}");
 
         let dir = tmp.path().join("missing-wasm");
-        write_bundle(&dir, sample_manifest(), &[("assets/index.html", b"x")]);
-        let err = pack_bundle_dir_to_oci_tar(&dir).unwrap_err();
+        write_module_dir(&dir, sample_manifest(), &[("assets/index.html", b"x")]);
+        let err = pack_module_dir_to_oci_tar(&dir).unwrap_err();
         assert!(err.contains("hello.wasm"), "{err}");
 
         #[cfg(unix)]
         {
             let outside = tmp.path().join("outside.js");
             std::fs::write(&outside, b"secret").unwrap();
-            let sdir = tmp.path().join("symlink-bundle");
-            write_bundle(
+            let sdir = tmp.path().join("symlink-module");
+            write_module_dir(
                 &sdir,
                 sample_manifest(),
                 &[
@@ -399,7 +394,7 @@ mod tests {
                 ],
             );
             std::os::unix::fs::symlink(&outside, sdir.join("assets/evil.js")).unwrap();
-            let err = pack_bundle_dir_to_oci_tar(&sdir).unwrap_err();
+            let err = pack_module_dir_to_oci_tar(&sdir).unwrap_err();
             assert!(err.contains("symlink"), "{err}");
         }
     }
@@ -408,7 +403,7 @@ mod tests {
     fn pack_oci_layout_dir_round_trips_into_installable_tar() {
         let tmp = tempfile::tempdir().unwrap();
         let plain_dir = tmp.path().join("plain");
-        write_bundle(
+        write_module_dir(
             &plain_dir,
             sample_manifest(),
             &[
@@ -417,7 +412,7 @@ mod tests {
             ],
         );
         let (initial_tar, expected_digest) =
-            pack_bundle_dir_to_oci_tar_with_digest(&plain_dir).unwrap();
+            pack_module_dir_to_oci_tar_with_digest(&plain_dir).unwrap();
         let layout_dir = tmp.path().join("demo.oci");
         std::fs::create_dir_all(&layout_dir).unwrap();
         tar::Archive::new(initial_tar.as_slice())
@@ -427,6 +422,6 @@ mod tests {
         let tar_bytes = pack_oci_layout_dir_to_tar(&layout_dir).unwrap();
         let verified = load_oci_tar_bytes(&tar_bytes).unwrap();
         assert_eq!(verified.manifest_digest, expected_digest);
-        assert_eq!(verified.bundle_manifest.name, "hello-bundle");
+        assert_eq!(verified.manifest.id, "local/hello-bundle");
     }
 }

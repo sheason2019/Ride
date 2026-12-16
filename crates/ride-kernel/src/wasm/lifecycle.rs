@@ -175,17 +175,14 @@ fn replace_entry(
     Ok((old, manifest))
 }
 
-fn spawn_module_retired(bus: &Bus, old: &Arc<dyn BusModule>, name: &str, reason: &str) {
-    if bus.connections().is_some()
-        && let Some(bundle) = old.bundle_name().map(str::to_string)
-    {
+fn spawn_module_retired(bus: &Bus, key: &ModuleKey, reason: &str) {
+    if bus.connections().is_some() && !key.is_host() {
         let bus = bus.clone();
-        let name = name.to_string();
+        let id = key.0.clone();
         let reason = reason.to_string();
         super::host::wasm_executor().spawn(async move {
             let payload = serde_json::json!({
-                "bundle": bundle,
-                "module": name,
+                "id": id,
                 "reason": reason,
             })
             .to_string()
@@ -214,8 +211,7 @@ pub(crate) async fn emit_service_changed(
         {
             let payload = serde_json::json!({
                 "channel": spec.channel,
-                "bundle": key.bundle,
-                "module": key.module,
+                "id": key.0,
                 "status": status,
             })
             .to_string()
@@ -272,9 +268,9 @@ pub(crate) async fn activate_waiting(bus: &Bus) {
         if let Err(err) = bus.fits(&module) {
             eprintln!("waiting module `{key}` route conflict: {err}");
             if let Some(loader) = bus.loader()
-                && key.bundle != "host"
+                && !key.is_host()
             {
-                loader.record_bundle_error(&key.bundle, Some(err));
+                loader.record_module_error(&key.0, Some(err));
             }
             continue;
         }
@@ -285,9 +281,9 @@ pub(crate) async fn activate_waiting(bus: &Bus) {
             let msg = format!("module `{key}` start failed: {err}");
             eprintln!("{msg}");
             if let Some(loader) = bus.loader()
-                && key.bundle != "host"
+                && !key.is_host()
             {
-                loader.record_bundle_error(&key.bundle, Some(msg));
+                loader.record_module_error(&key.0, Some(msg));
             }
             continue;
         }
@@ -313,7 +309,7 @@ async fn finish_swap(
 ) -> Result<(), String> {
     let (old, manifest) = replace_entry(bus, key, module, busy)?;
     bus.mark_started(key);
-    spawn_module_retired(bus, &old, &key.module, "module_reloaded");
+    spawn_module_retired(bus, key, "module_reloaded");
     emit_service_changed(bus, key, &manifest, "ready").await;
     let bus_retire = bus.clone();
     let module_name = key.to_string();
@@ -360,7 +356,7 @@ pub(super) async fn unmount(bus: &Bus, key: &ModuleKey) -> Result<(), String> {
         (entry.module, entry.manifest)
     };
     drop(busy);
-    spawn_module_retired(bus, &old, &key.module, "module_unmounted");
+    spawn_module_retired(bus, key, "module_unmounted");
     emit_service_changed(bus, key, &old_manifest, "retired").await;
     retire(bus.clone(), key.to_string(), old).await;
     Ok(())

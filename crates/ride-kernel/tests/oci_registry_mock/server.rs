@@ -13,7 +13,11 @@ use ed25519_dalek::{Signer as _, SigningKey};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use ride_kernel::bundle::oci_verify::RideBundleSignature;
-use ride_kernel::bundle::{LoaderContext, ModuleLoader, sha256_hex};
+use ride_kernel::bundle::{
+    LoaderContext, ModuleLoader, OCI_MANIFEST_MEDIA_TYPE, RIDE_ASSETS_LAYER_MEDIA_TYPE,
+    RIDE_MODULE_METADATA_MEDIA_TYPE, RIDE_WASM_MEDIA_TYPE, WASM_CONFIG_MEDIA_TYPE, WasmOciConfig,
+    inspect_wasm_component_meta, sha256_hex,
+};
 use ride_kernel::{NodeRole, Orchestrator, RidePaths, WasmRuntime};
 use serde_json::json;
 
@@ -73,9 +77,10 @@ fn build_assets_tar_gz(js: &[u8]) -> Vec<u8> {
     gz_buf
 }
 
-pub fn publish_bundle(
+pub fn publish_module(
     state: &MockState,
     repo: &str,
+    module_id: &str,
     tag: &str,
     version: &str,
     protocol: &str,
@@ -83,56 +88,65 @@ pub fn publish_bundle(
 ) -> BundleRevision {
     let wasm = fixture_wasm();
     let assets_gz = build_assets_tar_gz(ui_js);
-    let config = json!({
-        "name": "hello-oci",
+    let metadata = json!({
+        "id": module_id,
         "version": version,
         "protocol": protocol,
-        "modules": [{
-            "name": "hello-oci-mod",
-            "version": version,
-            "permissions": { "dangerous": ["host_fs"] },
-            "wasm": "hello.wasm",
-            "assets": "ui/hello",
-            "emits": ["proof"],
-            "listens": [
-                { "channel": "hello", "role": "default" },
-                { "channel": "proof", "role": "default" }
-            ]
-        }]
+        "permissions": { "dangerous": ["host_fs"] },
+        "wasm": "hello.wasm",
+        "assets": "ui/hello",
+        "emits": ["proof"],
+        "listens": [
+            { "channel": "hello", "role": "default" },
+            { "channel": "proof", "role": "default" }
+        ]
     });
-    let cfg_bytes = serde_json::to_vec(&config).unwrap();
-    let cfg_hex = sha256_hex(&cfg_bytes);
+    let metadata_bytes = serde_json::to_vec(&metadata).unwrap();
     let wasm_hex = sha256_hex(&wasm);
+    let meta_hex = sha256_hex(&metadata_bytes);
     let assets_hex = sha256_hex(&assets_gz);
+
+    let wasm_cfg = WasmOciConfig {
+        created: None,
+        architecture: "wasm".to_string(),
+        os: "wasip2".to_string(),
+        layer_digests: vec![format!("sha256:{wasm_hex}")],
+        component: inspect_wasm_component_meta(&wasm).unwrap_or(None),
+    };
+    let cfg_bytes = serde_json::to_vec(&wasm_cfg).unwrap();
+    let cfg_hex = sha256_hex(&cfg_bytes);
 
     let manifest = json!({
         "schemaVersion": 2,
-        "mediaType": "application/vnd.oci.image.manifest.v1+json",
-        "artifactType": "application/vnd.ride.bundle.v1",
+        "mediaType": OCI_MANIFEST_MEDIA_TYPE,
         "config": {
-            "mediaType": "application/vnd.ride.bundle.config.v1+json",
+            "mediaType": WASM_CONFIG_MEDIA_TYPE,
             "digest": format!("sha256:{cfg_hex}"),
             "size": cfg_bytes.len()
         },
         "layers": [
             {
-                "mediaType": "application/wasm",
+                "mediaType": RIDE_WASM_MEDIA_TYPE,
                 "digest": format!("sha256:{wasm_hex}"),
                 "size": wasm.len(),
                 "annotations": {
-                    "org.opencontainers.image.title": "hello.wasm",
-                    "dev.ride.role": "module-wasm",
-                    "dev.ride.modules": "hello-oci-mod"
+                    "org.opencontainers.image.title": "hello.wasm"
                 }
             },
             {
-                "mediaType": "application/vnd.ride.assets.v1.tar+gzip",
+                "mediaType": RIDE_MODULE_METADATA_MEDIA_TYPE,
+                "digest": format!("sha256:{meta_hex}"),
+                "size": metadata_bytes.len(),
+                "annotations": {
+                    "org.opencontainers.image.title": "module.json"
+                }
+            },
+            {
+                "mediaType": RIDE_ASSETS_LAYER_MEDIA_TYPE,
                 "digest": format!("sha256:{assets_hex}"),
                 "size": assets_gz.len(),
                 "annotations": {
                     "org.opencontainers.image.title": "ui/hello.tar.gz",
-                    "dev.ride.role": "module-assets",
-                    "dev.ride.modules": "hello-oci-mod",
                     "dev.ride.assets.prefix": "ui/hello"
                 }
             }
@@ -144,10 +158,11 @@ pub fn publish_bundle(
     let mut blobs = state.blobs.lock().unwrap();
     blobs.insert(format!("sha256:{cfg_hex}"), cfg_bytes);
     blobs.insert(format!("sha256:{wasm_hex}"), wasm);
+    blobs.insert(format!("sha256:{meta_hex}"), metadata_bytes);
     blobs.insert(format!("sha256:{assets_hex}"), assets_gz);
 
     let entry = ManifestEntry {
-        media_type: "application/vnd.oci.image.manifest.v1+json".into(),
+        media_type: OCI_MANIFEST_MEDIA_TYPE.into(),
         bytes: manifest_bytes,
     };
     let mut manifests = state.manifests.lock().unwrap();

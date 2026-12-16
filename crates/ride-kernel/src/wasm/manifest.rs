@@ -1,9 +1,14 @@
-//! The host-side `bundle.json` model (`protocol: "0.3.0"`): declarative
-//! shell-agnostic declaration of each isomorphic module's identity, assets,
-//! event allowlists, per-subscription role/order constraints, startup
-//! dependencies (`requires`), dangerous permissions, and capabilities.
+//! The host-side `module.json` model (`protocol: "0.4.0"`): unified
+//! `1 OCI Package = 1 Module` declaration of canonical identity, optional WASM/
+//! assets, provided WIT/bus interfaces, package dependencies, event allowlists,
+//! per-subscription role/order constraints, startup dependencies (`requires`),
+//! dangerous permissions, and capabilities.
 
 use serde::{Deserialize, Serialize};
+
+use crate::bundle::{
+    CanonicalId, PackageDependency, ProvidedInterface, parse_interface_target, valid_host_module_id,
+};
 
 use super::{PROTOCOL_VERSION, default_protocol};
 
@@ -86,7 +91,7 @@ impl ListenRole {
     }
 }
 
-/// Declarative per-channel subscription inside `bundle.json` `listens`.
+/// Declarative per-channel subscription inside `module.json` `listens`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ListenSpec {
     pub channel: String,
@@ -127,7 +132,7 @@ impl ListenSpec {
     }
 }
 
-/// Explicit user approval record for a cross-bundle `override` or core `aspect`
+/// Explicit user approval record for an `override` or non-`::ext::` `aspect`
 /// subscription.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ChannelApproval {
@@ -196,18 +201,30 @@ impl BundlePermissions {
     }
 }
 
-/// Declarative manifest of one isomorphic module, loaded from `bundle.json`.
+/// Unified declarative manifest of one OCI module package or kernel-native module,
+/// loaded from `module.json` (and embedded in OCI layer `application/vnd.ride.module.v1+json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModuleManifest {
-    pub name: String,
+    pub id: String,
     #[serde(default = "default_protocol")]
     pub version: String,
-    /// Relative `.wasm` / `.wat` path inside the bundle; `None` only for kernel-native modules.
+    #[serde(default = "default_protocol")]
+    pub protocol: String,
+    /// Essential platform packages stay enabled and shells refuse disable/remove.
     #[serde(default)]
+    pub essential: bool,
+    /// Relative `.wasm` / `.wat` path inside the package; `None` for kernel-native modules or meta-packages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wasm: Option<String>,
-    /// Optional relative directory inside the bundle unpacked to `/assets` in the sandbox.
+    /// Optional relative directory inside the package unpacked to `/assets` in the sandbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets: Option<String>,
+    /// Interface URIs with SemVer satisfied by this implementation (`<interface_url>@<semver>`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provides: Vec<String>,
+    /// Package or interface dependencies declared by this module or meta-package.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<PackageDependency>,
     /// Bus channels this module requires to be ready before its `start()` runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<String>,
@@ -226,18 +243,31 @@ pub struct ModuleManifest {
 }
 
 impl ModuleManifest {
-    pub fn new(name: impl Into<String>) -> Self {
+    pub fn new(id: impl Into<String>) -> Self {
         Self {
-            name: name.into(),
+            id: id.into(),
             version: PROTOCOL_VERSION.to_string(),
+            protocol: PROTOCOL_VERSION.to_string(),
+            essential: false,
             wasm: None,
             assets: None,
+            provides: Vec::new(),
+            dependencies: Vec::new(),
             requires: Vec::new(),
             emits: Vec::new(),
             listens: Vec::new(),
             permissions: BundlePermissions::default(),
             capabilities: Vec::new(),
         }
+    }
+
+    pub fn host(name: impl AsRef<str>) -> Self {
+        Self::new(format!("host/{}", name.as_ref()))
+    }
+
+    pub fn with_version(mut self, version: impl Into<String>) -> Self {
+        self.version = version.into();
+        self
     }
 
     pub fn with_wasm(mut self, wasm: impl Into<String>) -> Self {
@@ -247,6 +277,16 @@ impl ModuleManifest {
 
     pub fn with_assets(mut self, assets: impl Into<String>) -> Self {
         self.assets = Some(assets.into());
+        self
+    }
+
+    pub fn with_provides(mut self, iface: impl Into<String>) -> Self {
+        self.provides.push(iface.into());
+        self
+    }
+
+    pub fn with_dependency(mut self, dep: PackageDependency) -> Self {
+        self.dependencies.push(dep);
         self
     }
 
@@ -301,20 +341,38 @@ impl ModuleManifest {
         !channel.is_empty() && self.listen_spec(channel).is_some()
     }
 
-    /// Whether a cross-bundle subscription requires explicit user approval.
+    /// Whether this package is a zero-WASM meta-package (preset of dependencies).
+    pub fn is_meta_package(&self) -> bool {
+        self.wasm.is_none() && !self.dependencies.is_empty()
+    }
+
+    /// Parse all declared `provides` entries into structured `(interface, version)` pairs.
+    pub fn provided_interfaces(&self) -> Vec<ProvidedInterface> {
+        self.provides
+            .iter()
+            .filter_map(|raw| ProvidedInterface::parse(raw).ok())
+            .collect()
+    }
+
+    /// Whether this module declares that it provides `interface_id` (without version).
+    pub fn provides_interface(&self, interface_id: &str) -> bool {
+        self.provided_interfaces()
+            .iter()
+            .any(|p| p.interface == interface_id)
+    }
+
+    /// Subscriptions requiring explicit user approval before mounting:
     ///
-    /// - Any `override` targeting a foreign bundle channel requires approval.
-    /// - Any `aspect` targeting a non-`::ext::` foreign channel requires approval.
-    /// - `::ext::*` extension seam aspects, `contributor`, `observer`,
-    ///   `projector`, and `default` do not block installation.
-    pub fn required_channel_approvals(&self, bundle_name: &str) -> Vec<ChannelApproval> {
+    /// - Any `override` subscription requires approval (replacing another handler).
+    /// - Any `aspect` subscription outside `::ext::*` extension seams requires approval.
+    /// - `::ext::*` extension seam aspects, `contributor`, `observer`, `projector`,
+    ///   and `default` do not block installation.
+    pub fn required_channel_approvals(&self) -> Vec<ChannelApproval> {
         let mut out = Vec::new();
-        let own_prefix = format!("{bundle_name}::");
         for spec in &self.listens {
-            let owned = spec.channel.starts_with(&own_prefix);
             let needs = match spec.role {
-                ListenRole::Override => !owned,
-                ListenRole::Aspect => !owned && !spec.channel.contains("::ext::"),
+                ListenRole::Override => true,
+                ListenRole::Aspect => !spec.channel.contains("::ext::"),
                 ListenRole::Default
                 | ListenRole::Contributor
                 | ListenRole::Projector
@@ -328,7 +386,7 @@ impl ModuleManifest {
     }
 
     /// Whether `emits` permits emitting a bus message onto `channel`.
-    /// WIT interface entries (containing `/`, e.g. `ride:kernel/bus@0.3.0`)
+    /// WIT interface entries (containing `/`, e.g. `ride:kernel/bus@0.4.0`)
     /// govern component imports and never grant arbitrary bus channel emissions.
     pub fn allows_emit_channel(&self, channel: &str) -> bool {
         if channel.is_empty() {
@@ -349,117 +407,62 @@ impl ModuleManifest {
                 .to_string()
         })
     }
-}
 
-/// A distributable bundle manifest, loaded from `bundle.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BundleManifest {
-    pub name: String,
-    pub version: String,
-    #[serde(default = "default_protocol")]
-    pub protocol: String,
-    /// Essential bundles are part of the platform itself: shells keep them
-    /// running and refuse disable or remove.
-    #[serde(default)]
-    pub essential: bool,
-    #[serde(default)]
-    pub modules: Vec<ModuleManifest>,
-}
-
-impl BundleManifest {
-    pub fn new(name: impl Into<String>, version: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            version: version.into(),
-            protocol: PROTOCOL_VERSION.to_string(),
-            essential: false,
-            modules: Vec::new(),
-        }
-    }
-
+    /// Parse and strictly validate a packaged `module.json` manifest.
     pub fn parse(raw: &str) -> Result<Self, String> {
-        let manifest: Self = serde_json::from_str(raw).map_err(|err| err.to_string())?;
+        let mut manifest: Self = serde_json::from_str(raw).map_err(|err| err.to_string())?;
+        let canonical = CanonicalId::parse(&manifest.id)?;
+        manifest.id = canonical.into_string();
         if manifest.protocol != PROTOCOL_VERSION {
             return Err(format!(
-                "bundle `{}` targets kernel protocol `{}`, expected `{PROTOCOL_VERSION}`",
-                manifest.name, manifest.protocol
+                "module `{}` targets kernel protocol `{}`, expected `{PROTOCOL_VERSION}`",
+                manifest.id, manifest.protocol
             ));
         }
-        let mut seen_modules = std::collections::HashSet::new();
-        for module in &manifest.modules {
-            if module.name.trim().is_empty() || !seen_modules.insert(module.name.as_str()) {
+        if manifest.version.trim().is_empty() {
+            return Err(format!("module `{}` has an empty version", manifest.id));
+        }
+        if manifest.wasm.is_none() && manifest.dependencies.is_empty() {
+            return Err(format!(
+                "package `{}` declares neither `wasm` nor `dependencies`",
+                manifest.id
+            ));
+        }
+        if let Some(wasm) = manifest.wasm.as_deref() {
+            let trimmed = wasm.trim();
+            if trimmed.is_empty() || !is_safe_manifest_rel(&trimmed.replace('\\', "/")) {
                 return Err(format!(
-                    "bundle `{}` has empty or duplicate module name `{}`",
-                    manifest.name, module.name
+                    "module `{}` has an unsafe wasm path `{wasm}`",
+                    manifest.id
                 ));
             }
-            validate_bundle_module(module)?;
-            validate_module_patterns(module)?;
         }
+        if let Some(assets) = &manifest.assets {
+            let normalized = assets.trim().replace('\\', "/");
+            if !is_safe_manifest_rel(&normalized) {
+                return Err(format!(
+                    "module `{}` has an unsafe assets path `{assets}`",
+                    manifest.id
+                ));
+            }
+        }
+        for provided in &manifest.provides {
+            ProvidedInterface::parse(provided)?;
+        }
+        for dep in &manifest.dependencies {
+            dep.validate()?;
+        }
+        for cap in &manifest.capabilities {
+            if cap.trim().is_empty() || cap.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(format!(
+                    "module `{}` has an invalid capability `{cap}`",
+                    manifest.id
+                ));
+            }
+        }
+        validate_module_patterns(&manifest)?;
         Ok(manifest)
     }
-
-    /// Every module in this bundle that declares at least one dangerous
-    /// permission, mapped to its declared list in declaration order.
-    pub fn declared_module_permissions(
-        &self,
-    ) -> std::collections::BTreeMap<String, Vec<DangerousPermission>> {
-        let mut out = std::collections::BTreeMap::new();
-        for module in &self.modules {
-            if !module.permissions.dangerous.is_empty() {
-                out.insert(module.name.clone(), module.permissions.dangerous.clone());
-            }
-        }
-        out
-    }
-
-    /// Every module in this bundle that declares cross-bundle `override` or
-    /// non-`::ext::` `aspect` subscriptions requiring user approval.
-    pub fn declared_module_channel_approvals(
-        &self,
-    ) -> std::collections::BTreeMap<String, Vec<ChannelApproval>> {
-        let mut out = std::collections::BTreeMap::new();
-        for module in &self.modules {
-            let required = module.required_channel_approvals(&self.name);
-            if !required.is_empty() {
-                out.insert(module.name.clone(), required);
-            }
-        }
-        out
-    }
-}
-
-fn validate_bundle_module(module: &ModuleManifest) -> Result<(), String> {
-    let wasm = module
-        .wasm
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("module `{}` must declare non-empty `wasm`", module.name))?;
-    if !is_safe_manifest_rel(&wasm.replace('\\', "/")) {
-        return Err(format!(
-            "module `{}` has an unsafe wasm path `{wasm}`",
-            module.name
-        ));
-    }
-    if let Some(assets) = &module.assets {
-        let normalized = assets.trim().replace('\\', "/");
-        if !is_safe_manifest_rel(&normalized) {
-            return Err(format!(
-                "module `{}` has an unsafe assets path `{assets}`",
-                module.name
-            ));
-        }
-    }
-    for cap in &module.capabilities {
-        if cap.trim().is_empty() || cap.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Err(format!(
-                "module `{}` has an invalid capability `{cap}`",
-                module.name
-            ));
-        }
-    }
-    Ok(())
 }
 
 pub(crate) fn valid_channel_name(ch: &str) -> bool {
@@ -470,13 +473,13 @@ pub(crate) fn valid_channel_name(ch: &str) -> bool {
 }
 
 fn valid_module_ref(raw: &str) -> bool {
-    if raw.is_empty() || raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return false;
     }
-    match raw.split_once('/') {
-        Some((bundle, module)) => !bundle.is_empty() && !module.is_empty() && !module.contains('/'),
-        None => true,
-    }
+    CanonicalId::parse(trimmed).is_ok()
+        || valid_host_module_id(trimmed)
+        || parse_interface_target(trimmed).is_some()
 }
 
 pub(crate) fn validate_module_patterns(module: &ModuleManifest) -> Result<(), String> {
@@ -484,7 +487,7 @@ pub(crate) fn validate_module_patterns(module: &ModuleManifest) -> Result<(), St
         if !valid_wit_interface(entry) && !valid_channel_pattern(entry) {
             return Err(format!(
                 "module `{}` has an invalid emit declaration `{entry}`",
-                module.name
+                module.id
             ));
         }
     }
@@ -493,20 +496,20 @@ pub(crate) fn validate_module_patterns(module: &ModuleManifest) -> Result<(), St
         if !valid_channel_name(&spec.channel) {
             return Err(format!(
                 "module `{}` has an invalid listen channel `{}`",
-                module.name, spec.channel
+                module.id, spec.channel
             ));
         }
         if !seen_channels.insert(spec.channel.as_str()) {
             return Err(format!(
                 "module `{}` declares duplicate listen channel `{}`",
-                module.name, spec.channel
+                module.id, spec.channel
             ));
         }
         for target in spec.before.iter().chain(spec.after.iter()) {
             if !valid_module_ref(target) {
                 return Err(format!(
                     "module `{}` listen `{}` has invalid ordering target `{target}`",
-                    module.name, spec.channel
+                    module.id, spec.channel
                 ));
             }
         }
@@ -515,7 +518,7 @@ pub(crate) fn validate_module_patterns(module: &ModuleManifest) -> Result<(), St
         if !valid_channel_name(req) {
             return Err(format!(
                 "module `{}` has an invalid requires channel `{req}`",
-                module.name
+                module.id
             ));
         }
     }
@@ -624,11 +627,10 @@ fn parse_wit_version(version: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
-/// Where a bundle module runs and what host directories/credentials it receives.
+/// Where a module runs and what host directories/credentials it receives.
 #[derive(Debug, Clone)]
 pub struct BundleContext {
-    pub bundle_name: String,
-    pub module_name: String,
+    pub module_id: String,
     pub role: NodeRole,
     pub sandbox_dir: std::path::PathBuf,
     pub assets_dir: Option<std::path::PathBuf>,
@@ -640,13 +642,12 @@ pub struct BundleContext {
 
 impl BundleContext {
     pub fn new(
-        bundle_name: impl Into<String>,
+        module_id: impl Into<String>,
         sandbox_dir: impl Into<std::path::PathBuf>,
         permissions: BundlePermissions,
     ) -> Self {
         Self {
-            bundle_name: bundle_name.into(),
-            module_name: String::new(),
+            module_id: module_id.into(),
             role: NodeRole::Center,
             sandbox_dir: sandbox_dir.into(),
             assets_dir: None,
@@ -659,11 +660,6 @@ impl BundleContext {
 
     pub fn with_role(mut self, role: NodeRole) -> Self {
         self.role = role;
-        self
-    }
-
-    pub fn with_module_name(mut self, module_name: impl Into<String>) -> Self {
-        self.module_name = module_name.into();
         self
     }
 
@@ -699,85 +695,74 @@ mod tests {
     #[test]
     fn module_permissions_default_to_empty_and_intersect_with_approved() {
         let raw = r#"{
-            "name": "demo",
+            "id": "ghcr.io/sheason2019/net-only",
             "version": "0.1.0",
-            "protocol": "0.3.0",
-            "modules": [
-                { "name": "zero", "wasm": "zero.wasm", "permissions": { "dangerous": [] } },
-                { "name": "net-only", "wasm": "net.wasm", "permissions": { "dangerous": ["host_net"] } },
-                { "name": "omitted", "wasm": "omitted.wasm" }
-            ]
+            "protocol": "0.4.0",
+            "wasm": "net.wasm",
+            "permissions": { "dangerous": ["host_net"] }
         }"#;
-        let bundle = BundleManifest::parse(raw).expect("valid bundle");
+        let module = ModuleManifest::parse(raw).expect("valid module");
         let approved = &[DangerousPermission::HostFs, DangerousPermission::HostNet];
-        assert!(
-            bundle.modules[0]
-                .effective_permissions(approved)
-                .dangerous
-                .is_empty()
-        );
         assert_eq!(
-            bundle.modules[1].effective_permissions(approved).dangerous,
+            module.effective_permissions(approved).dangerous,
             vec![DangerousPermission::HostNet]
-        );
-        assert!(
-            bundle.modules[2]
-                .effective_permissions(approved)
-                .dangerous
-                .is_empty()
-        );
-        let declared = bundle.declared_module_permissions();
-        assert_eq!(declared.len(), 1);
-        assert_eq!(
-            declared.get("net-only"),
-            Some(&vec![DangerousPermission::HostNet])
         );
     }
 
     #[test]
-    fn manifest_rejects_unsafe_paths_and_missing_wasm() {
+    fn meta_package_without_wasm_parses_when_dependencies_declared() {
+        let raw = r#"{
+            "id": "ghcr.io/sheason2019/ride-coding-agent",
+            "version": "0.4.0",
+            "protocol": "0.4.0",
+            "dependencies": [
+                { "interface": "ghcr.io/sheason2019/ride-api/agent", "version": "^0.1" }
+            ]
+        }"#;
+        let manifest = ModuleManifest::parse(raw).expect("valid meta-package");
+        assert!(manifest.is_meta_package());
+        assert!(manifest.wasm.is_none());
+    }
+
+    #[test]
+    fn manifest_rejects_unsafe_paths_bad_ids_and_empty_packages() {
         for bad in [
-            serde_json::json!({ "name": "m" }),
-            serde_json::json!({ "name": "m", "wasm": "../evil.wasm" }),
-            serde_json::json!({ "name": "m", "wasm": "m.wasm", "assets": "/abs/assets" }),
-            serde_json::json!({ "name": "m", "wasm": "m.wasm", "capabilities": [""] }),
-            serde_json::json!({ "name": "m", "wasm": "m.wasm", "listens": [{ "channel": "bad/chan", "role": "default" }] }),
-            serde_json::json!({ "name": "m", "wasm": "m.wasm", "requires": ["bad/req"] }),
+            serde_json::json!({ "id": "bare-name", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm" }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0" }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "../evil.wasm" }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "assets": "/abs/assets" }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "capabilities": [""] }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "listens": [{ "channel": "bad/chan", "role": "default" }] }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "requires": ["bad/req"] }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "provides": ["not-an-iface@0.1.0"] }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "listens": [{ "channel": "ok::ch", "role": "aspect", "before": ["bare"] }] }),
         ] {
-            let raw = serde_json::json!({
-                "name": "bad",
-                "version": "0.3.0",
-                "protocol": "0.3.0",
-                "modules": [bad]
-            })
-            .to_string();
+            let raw = bad.to_string();
             assert!(
-                BundleManifest::parse(&raw).is_err(),
+                ModuleManifest::parse(&raw).is_err(),
                 "expected error for {raw}"
             );
         }
     }
 
     #[test]
-    fn cross_bundle_channel_approval_rules_match_policy() {
-        let mut m = ModuleManifest::new("custom")
-            .with_listen("custom::local::chan", ListenRole::Override)
-            .with_listen("custom::local::core", ListenRole::Aspect)
+    fn cross_module_channel_approval_rules_match_policy() {
+        let m = ModuleManifest::new("ghcr.io/alice/custom")
             .with_listen("ride-std::ext::prompt-ingest", ListenRole::Aspect)
             .with_listen("ride-std::ext::tool-execute", ListenRole::Default)
             .with_listen("ride-std::ext::tool-catalog", ListenRole::Contributor)
             .with_listen("ride-std::agent::event", ListenRole::Observer)
             .with_listen("ride-std::provider::stream", ListenRole::Aspect)
-            .with_listen("ride-std::ext::bash", ListenRole::Override);
+            .with_listen("ride-std::ext::bash", ListenRole::Override)
+            .with_listen("ride-std::agent::make-instruction", ListenRole::Override);
 
         assert_eq!(
-            m.required_channel_approvals("custom"),
+            m.required_channel_approvals(),
             vec![
                 ChannelApproval::new("ride-std::provider::stream", ListenRole::Aspect),
                 ChannelApproval::new("ride-std::ext::bash", ListenRole::Override),
+                ChannelApproval::new("ride-std::agent::make-instruction", ListenRole::Override),
             ]
         );
-        m = m.with_listen("ride-std::agent::make-instruction", ListenRole::Override);
-        assert_eq!(m.required_channel_approvals("custom").len(), 3);
     }
 }

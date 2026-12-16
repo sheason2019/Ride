@@ -142,7 +142,7 @@ struct Component;
 impl Guest for Component {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
         let info = ctx.node_info();
-        if info.role != NodeRole::Peer || !ctx.has_extension("ride:ratatui@0.3.0") {
+        if info.role != NodeRole::Peer || !ctx.has_extension("ride:ratatui@0.4.0") {
             return Ok(());
         }
         let cfg: TestConfig = if info.assets_dir.is_some()
@@ -276,7 +276,7 @@ async fn run_surface(surface: Surface) {
 
 impl TestGuestView {
     fn run_forbid_probe(&mut self, surface: &Surface) {
-        let r_rpc = host::rpc_call("other", "svc", "secret", "{}")
+        let r_rpc = host::rpc_call("local/other-svc", "secret", "{}")
             .err()
             .unwrap_or_default();
         let r_sto = host::storage_set("k", "v").err().unwrap_or_default();

@@ -50,9 +50,9 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       bundle_sync: { phase: 'ready', module_count: 2, ui_module_count: 2 },
     }),
     daemonForget: vi.fn().mockResolvedValue([]),
-    bundleInstallUrl: vi.fn().mockResolvedValue({ name: 'x', version: '0.1.0', enabled: true, pending: {} }),
-    bundleInstallBytes: vi.fn().mockResolvedValue({ name: 'x', version: '0.1.0', enabled: true, pending: {} }),
-    bundleSetEnabled: vi.fn().mockResolvedValue({ name: 'x', version: '0.1.0', enabled: true, pending: {} }),
+    bundleInstallUrl: vi.fn().mockResolvedValue({ id: 'local/x', version: '0.1.0', enabled: true, pending: [] }),
+    bundleInstallBytes: vi.fn().mockResolvedValue({ id: 'local/x', version: '0.1.0', enabled: true, pending: [] }),
+    bundleSetEnabled: vi.fn().mockResolvedValue({ id: 'local/x', version: '0.1.0', enabled: true, pending: [] }),
     bundlesList: vi.fn().mockResolvedValue([]),
     uiModulesList: vi.fn().mockResolvedValue([]),
     syncBundles: vi.fn().mockResolvedValue({ phase: 'ready', module_count: 2, ui_module_count: 2 }),
@@ -66,7 +66,7 @@ function makeContext(overrides: Partial<RideModuleContext> = {}): RideModuleCont
   return {
     daemonUrl: 'http://127.0.0.1:17433',
     daemonConnected: true,
-    moduleIdentity: { bundle: 'ride-std', module: 'ride-std-chat' },
+    moduleIdentity: { id: 'ghcr.io/sheason2019/ride-std-chat' },
     routePath: '/',
     routeParams: {},
     theme: 'light',
@@ -141,8 +141,8 @@ function makeSdk(
 
 function makeSandboxMod(module: string, order = 10, isDefault = false): SyncedUiModule {
   return {
-    bundle: 'third-party',
-    module,
+    id: `local/${module}`,
+    storage_key: module,
     version: '0.1.0',
     ui: {
       trust: 'sandboxed',
@@ -200,8 +200,8 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
       mediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'android', null, 'http://tauri.localhost'),
     ).toBe('http://ride-media.localhost/agent-1/images/demo.mp4');
     expect(
-      modAssetUrl('ride-std', 'ride-std-chat', 'index.html', 'android', 'v1', 'http://tauri.localhost'),
-    ).toBe('http://ride-mod.localhost/ride-std/ride-std-chat/index.html?v=v1');
+      modAssetUrl('ride-std-chat_key', 'index.html', 'android', 'v1', 'http://tauri.localhost'),
+    ).toBe('http://ride-mod.localhost/ride-std-chat_key/index.html?v=v1');
     // Android release / Windows: hub is https://tauri.localhost.
     expect(
       mediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'android', null, 'https://tauri.localhost'),
@@ -211,39 +211,36 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
     ).toBe('https://ride-media.localhost/agent-1/images/demo.mp4');
     expect(
       modAssetUrl(
-        'ride-std',
-        'ride-std-workspace-ui',
+        'ride-std-workspace_key',
         'index.html',
         'windows',
         null,
         'https://tauri.localhost',
       ),
-    ).toBe('https://ride-mod.localhost/ride-std/ride-std-workspace-ui/index.html');
+    ).toBe('https://ride-mod.localhost/ride-std-workspace_key/index.html');
     expect(
       modAssetUrl(
-        'ride-std',
-        'ride-std-workspace-ui',
+        'ride-std-workspace_key',
         'index.html',
         'android',
         null,
         'https://tauri.localhost',
       ),
-    ).toBe('https://ride-mod.localhost/ride-std/ride-std-workspace-ui/index.html');
+    ).toBe('https://ride-mod.localhost/ride-std-workspace_key/index.html');
     // Direct-scheme platforms stay direct regardless of page origin, and a
     // non-http tauri.localhost lookalike origin never downgrades to http.
     expect(
-      modAssetUrl('ride-std', 'ride-std-chat', 'index.html', 'macos', null, 'http://tauri.localhost'),
-    ).toBe('ride-mod://ride-std/ride-std-chat/index.html');
+      modAssetUrl('ride-std-chat_key', 'index.html', 'macos', null, 'http://tauri.localhost'),
+    ).toBe('ride-mod://ride-std-chat_key/index.html');
     expect(
       modAssetUrl(
-        'ride-std',
-        'ride-std-chat',
+        'ride-std-chat_key',
         'index.html',
         'android',
         null,
         'http://tauri.localhost.evil.example',
       ),
-    ).toBe('https://ride-mod.localhost/ride-std/ride-std-chat/index.html');
+    ).toBe('https://ride-mod.localhost/ride-std-chat_key/index.html');
   });
 
   it('retains up to three mobile guests and evicts only the least-recently-used beyond that', async () => {
@@ -475,7 +472,7 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
 
     const paletteInput = screen.getByTestId('command-palette-input');
     await user.type(paletteInput, 'workspace-mod');
-    await user.click(screen.getByTestId('command-item-mod:third-party/workspace-mod:/workspace-mod'));
+    await user.click(screen.getByTestId('command-item-mod:local/workspace-mod:/workspace-mod'));
     await waitFor(() => {
       expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument();
       expect(screen.getByTestId('l2-sandbox-iframe-workspace-mod')).toBeInTheDocument();

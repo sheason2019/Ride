@@ -10,11 +10,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use ride_kernel::wasm::SERVICE_CHANGED_CHANNEL;
-use ride_kernel::wasm::{Bus, BusModule, ListenerInvocation};
+use ride_kernel::wasm::{Bus, BusModule, ListenerInvocation, SERVICE_CHANGED_CHANNEL};
 use ride_kernel::{
-    BundleContext, BundleManifest, BundlePermissions, DangerousPermission, ListenRole,
-    ModuleManifest, Orchestrator, WasmRuntime,
+    BundleContext, BundlePermissions, DangerousPermission, ListenRole, ModuleManifest,
+    Orchestrator, WasmRuntime, wasm::PROTOCOL_VERSION,
 };
 
 const EXT_CONFIG_CHANNEL: &str = "ride-std::core::ext-config";
@@ -57,14 +56,34 @@ async fn sources_init_defers_and_recovers_when_ext_config_probe_errors() {
     if !wasm_path.is_file() {
         return;
     }
-    let bundle_raw = std::fs::read_to_string(manifest_dir.join("../ride-std-ext/bundle.json"))
-        .expect("bundle.json");
-    let bundle = BundleManifest::parse(&bundle_raw).expect("parse ride-std-ext bundle.json");
-    let sources_manifest = bundle
-        .modules
-        .into_iter()
-        .find(|m| m.name == "ride-std-ext-sources")
-        .expect("ride-std-ext-sources manifest entry");
+    let sources_manifest: ModuleManifest = ModuleManifest::parse(
+        &serde_json::json!({
+            "id": "ghcr.io/sheason2019/ride-std-ext-sources",
+            "version": "0.1.0",
+            "protocol": PROTOCOL_VERSION,
+            "wasm": "ride_std_ext_sources.wasm",
+            "permissions": { "dangerous": ["host_exec"] },
+            "requires": ["ride-std::core::ext-config"],
+            "emits": [
+                "ride:kernel/process@0.4.0",
+                "ride:kernel/bus@0.4.0",
+                "ride-std::agent::api",
+                "ride-std::core::ext-config",
+                "ride-std::persist::server"
+            ],
+            "listens": [
+                { "channel": "ride-std::ext::tool-catalog", "role": "contributor" },
+                { "channel": "ride-std::ext::tool-execute", "role": "default" },
+                { "channel": "ride-std::ext::config-validate", "role": "contributor" },
+                { "channel": "ride-std::ext::config-reloaded", "role": "observer" },
+                { "channel": "ride-std::ext::instruction", "role": "contributor" },
+                { "channel": "ride-std::agent::event", "role": "observer" },
+                { "channel": "kernel::service::changed", "role": "observer" }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("parse sources module.json");
     let wasm_bytes = std::fs::read(&wasm_path).expect("read ride_std_ext_sources.wasm");
 
     let upgraded = Arc::new(AtomicBool::new(false));
@@ -85,7 +104,7 @@ async fn sources_init_defers_and_recovers_when_ext_config_probe_errors() {
         .prepare_module(
             sources_manifest,
             BundleContext::new(
-                "ride-std-ext",
+                "ghcr.io/sheason2019/ride-std-ext-sources",
                 sandbox.path().to_path_buf(),
                 BundlePermissions {
                     dangerous: vec![DangerousPermission::HostExec],
@@ -106,8 +125,7 @@ async fn sources_init_defers_and_recovers_when_ext_config_probe_errors() {
         None,
         serde_json::to_vec(&serde_json::json!({
             "channel": EXT_CONFIG_CHANNEL,
-            "bundle": "host",
-            "module": "mock-workspace",
+            "id": "host/mock-workspace",
             "status": "ready"
         }))
         .unwrap(),

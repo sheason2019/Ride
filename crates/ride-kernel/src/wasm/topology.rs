@@ -1,5 +1,6 @@
 //! Deterministic channel routing topology (stage partitioning + priority Kahn
-//! sort), host-side `bus-order.json` overrides, and cross-bundle boot DAG.
+//! sort), host-side `bus-order.json` overrides, interface target expansion,
+//! and cross-module boot DAG.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
@@ -8,55 +9,36 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::bundle::parse_interface_target;
+
 use super::manifest::{ListenRole, ListenSpec, ModuleManifest};
 
-/// Unforgeable global module identifier: `bundle/module`.
-///
-/// Kernel-native modules use `bundle = "host"`.
+/// Unforgeable global module identifier (`CanonicalId` or `host/<name>`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct ModuleKey {
-    pub bundle: String,
-    pub module: String,
-}
+#[serde(transparent)]
+pub struct ModuleKey(pub String);
 
 impl ModuleKey {
-    pub fn new(bundle: impl Into<String>, module: impl Into<String>) -> Self {
-        Self {
-            bundle: bundle.into(),
-            module: module.into(),
-        }
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
     }
 
-    pub fn host(module: impl Into<String>) -> Self {
-        Self::new("host", module)
+    pub fn host(name: impl AsRef<str>) -> Self {
+        Self(format!("host/{}", name.as_ref()))
     }
 
-    /// Parses `"bundle/module"` or a bare `"module"` defaulting to `own_bundle`.
-    pub fn parse_ref(raw: &str, own_bundle: &str) -> Self {
-        match raw.split_once('/') {
-            Some((bundle, module)) => Self::new(bundle, module),
-            None => Self::new(own_bundle, raw),
-        }
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 
-    pub fn parse_qualified(raw: &str) -> Result<Self, String> {
-        let Some((bundle, module)) = raw.split_once('/') else {
-            return Err(format!(
-                "expected qualified module id `<bundle>/<module>`, got `{raw}`"
-            ));
-        };
-        if bundle.is_empty() || module.is_empty() || module.contains('/') {
-            return Err(format!(
-                "invalid qualified module id `{raw}`; expected `<bundle>/<module>`"
-            ));
-        }
-        Ok(Self::new(bundle, module))
+    pub fn is_host(&self) -> bool {
+        self.0.starts_with("host/") || self.0 == "host"
     }
 }
 
 impl fmt::Display for ModuleKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.bundle, self.module)
+        f.write_str(&self.0)
     }
 }
 
@@ -132,8 +114,7 @@ impl BusOrderConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopologyEntry {
-    pub bundle: String,
-    pub module: String,
+    pub id: String,
     pub role: ListenRole,
     pub priority: i32,
     pub active: bool,
@@ -154,8 +135,7 @@ pub struct ChannelTopology {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitingModule {
-    pub bundle: String,
-    pub module: String,
+    pub id: String,
     pub missing_requires: Vec<String>,
 }
 
@@ -182,12 +162,13 @@ pub(crate) struct ResolvedChannel {
 
 /// Validates and computes deterministic execution order for one channel's subscribers.
 ///
-/// Pure function of `(active/mounted module manifests, user_orders)`: independent of
-/// installation or hot-swap history.
+/// Pure function of `(active/mounted module manifests, user_orders, provides_by_iface)`:
+/// independent of installation or hot-swap history.
 pub(crate) fn resolve_channel_route(
     channel: &str,
     subscribers: &[(ModuleKey, ListenSpec)],
     user_roles: Option<&BTreeMap<String, Vec<String>>>,
+    provides_by_iface: &HashMap<String, Vec<ModuleKey>>,
 ) -> Result<ResolvedChannel, String> {
     let has_publish = subscribers.iter().any(|(_, spec)| spec.role.is_publish());
     let has_request = subscribers.iter().any(|(_, spec)| !spec.role.is_publish());
@@ -250,7 +231,7 @@ pub(crate) fn resolve_channel_route(
                 names.join(", ")
             ));
         }
-        let sorted = sort_role_bucket(channel, role, &bucket, user_list)?;
+        let sorted = sort_role_bucket(channel, role, &bucket, user_list, provides_by_iface)?;
         for item in sorted {
             ordered.push(ResolvedSubscriber {
                 key: item.0.clone(),
@@ -267,11 +248,22 @@ pub(crate) fn resolve_channel_route(
     })
 }
 
+fn expand_ordering_targets(
+    raw: &str,
+    provides_by_iface: &HashMap<String, Vec<ModuleKey>>,
+) -> Vec<ModuleKey> {
+    if let Some(iface) = parse_interface_target(raw) {
+        return provides_by_iface.get(iface).cloned().unwrap_or_default();
+    }
+    vec![ModuleKey::new(raw.trim())]
+}
+
 fn sort_role_bucket<'a>(
     channel: &str,
     role: ListenRole,
     bucket: &[&'a (ModuleKey, ListenSpec)],
     user_order: Option<&[String]>,
+    provides_by_iface: &HashMap<String, Vec<ModuleKey>>,
 ) -> Result<Vec<&'a (ModuleKey, ListenSpec)>, String> {
     let n = bucket.len();
     if n <= 1 {
@@ -288,10 +280,8 @@ fn sort_role_bucket<'a>(
     let mut present_user: Vec<usize> = Vec::new();
     if let Some(order) = user_order {
         for raw in order {
-            let Ok(parsed) = ModuleKey::parse_qualified(raw) else {
-                continue;
-            };
-            if let Some(&idx) = key_to_idx.get(&parsed)
+            let key = ModuleKey::new(raw.trim());
+            if let Some(&idx) = key_to_idx.get(&key)
                 && user_pos[idx].is_none()
             {
                 user_pos[idx] = Some(present_user.len());
@@ -309,23 +299,25 @@ fn sort_role_bucket<'a>(
         matches!((user_pos[src], user_pos[dst]), (Some(ps), Some(pd)) if ps > pd)
     };
 
-    for (idx_a, (key_a, spec_a)) in bucket.iter().enumerate() {
+    for (idx_a, (_, spec_a)) in bucket.iter().enumerate() {
         for target in &spec_a.before {
-            let key_b = ModuleKey::parse_ref(target, &key_a.bundle);
-            if let Some(&idx_b) = key_to_idx.get(&key_b)
-                && idx_a != idx_b
-                && !user_conflicts(idx_a, idx_b)
-            {
-                edges.insert((idx_a, idx_b));
+            for key_b in expand_ordering_targets(target, provides_by_iface) {
+                if let Some(&idx_b) = key_to_idx.get(&key_b)
+                    && idx_a != idx_b
+                    && !user_conflicts(idx_a, idx_b)
+                {
+                    edges.insert((idx_a, idx_b));
+                }
             }
         }
         for target in &spec_a.after {
-            let key_b = ModuleKey::parse_ref(target, &key_a.bundle);
-            if let Some(&idx_b) = key_to_idx.get(&key_b)
-                && idx_a != idx_b
-                && !user_conflicts(idx_b, idx_a)
-            {
-                edges.insert((idx_b, idx_a));
+            for key_b in expand_ordering_targets(target, provides_by_iface) {
+                if let Some(&idx_b) = key_to_idx.get(&key_b)
+                    && idx_a != idx_b
+                    && !user_conflicts(idx_b, idx_a)
+                {
+                    edges.insert((idx_b, idx_a));
+                }
             }
         }
     }
@@ -337,33 +329,23 @@ fn sort_role_bucket<'a>(
         in_degree[v] += 1;
     }
 
-    // Priority queue keyed by (priority, bundle, module, index).
-    let mut heap: BinaryHeap<Reverse<(i32, String, String, usize)>> = BinaryHeap::new();
+    // Priority queue keyed by (priority, id, index).
+    let mut heap: BinaryHeap<Reverse<(i32, String, usize)>> = BinaryHeap::new();
     for idx in 0..n {
         if in_degree[idx] == 0 {
             let (key, spec) = bucket[idx];
-            heap.push(Reverse((
-                spec.priority,
-                key.bundle.clone(),
-                key.module.clone(),
-                idx,
-            )));
+            heap.push(Reverse((spec.priority, key.0.clone(), idx)));
         }
     }
 
     let mut out = Vec::with_capacity(n);
-    while let Some(Reverse((_, _, _, u))) = heap.pop() {
+    while let Some(Reverse((_, _, u))) = heap.pop() {
         out.push(bucket[u]);
         for &v in &adj[u] {
             in_degree[v] -= 1;
             if in_degree[v] == 0 {
                 let (key, spec) = bucket[v];
-                heap.push(Reverse((
-                    spec.priority,
-                    key.bundle.clone(),
-                    key.module.clone(),
-                    v,
-                )));
+                heap.push(Reverse((spec.priority, key.0.clone(), v)));
             }
         }
     }
@@ -384,11 +366,27 @@ fn sort_role_bucket<'a>(
     Ok(out)
 }
 
+pub(crate) fn build_provides_index(
+    modules: &[(ModuleKey, ModuleManifest)],
+) -> HashMap<String, Vec<ModuleKey>> {
+    let mut index: HashMap<String, Vec<ModuleKey>> = HashMap::new();
+    for (key, manifest) in modules {
+        for provided in manifest.provided_interfaces() {
+            index
+                .entry(provided.interface)
+                .or_default()
+                .push(key.clone());
+        }
+    }
+    index
+}
+
 /// Validates all channel routes affected by the given `(ModuleKey, ModuleManifest)` set.
 pub(crate) fn validate_table_routes(
     modules: &[(ModuleKey, ModuleManifest)],
     user_orders: &BusOrderConfig,
 ) -> Result<HashMap<String, ResolvedChannel>, String> {
+    let provides_by_iface = build_provides_index(modules);
     let mut by_channel: BTreeMap<String, Vec<(ModuleKey, ListenSpec)>> = BTreeMap::new();
     for (key, manifest) in modules {
         for spec in &manifest.listens {
@@ -401,7 +399,7 @@ pub(crate) fn validate_table_routes(
     let mut resolved = HashMap::with_capacity(by_channel.len());
     for (channel, subs) in by_channel {
         let user_roles = user_orders.channels.get(&channel);
-        let route = resolve_channel_route(&channel, &subs, user_roles)?;
+        let route = resolve_channel_route(&channel, &subs, user_roles, &provides_by_iface)?;
         resolved.insert(channel, route);
     }
     Ok(resolved)
@@ -415,11 +413,6 @@ pub(crate) struct BootPlan {
 }
 
 /// Computes startup layers for mounted modules based on declared `requires` channels.
-///
-/// A module `M` depends on every mounted module `P != M` that listens on a channel
-/// listed in `M.requires` with role `Default` or `Override`. Modules with missing
-/// dependencies (or depending on modules with missing dependencies) are placed in
-/// `waiting` rather than failing boot; a cycle among runnable modules returns `Err`.
 pub(crate) fn resolve_boot_layers(
     modules: &[(ModuleKey, &ModuleManifest)],
 ) -> Result<BootPlan, String> {
@@ -436,7 +429,6 @@ pub(crate) fn resolve_boot_layers(
         }
     }
 
-    // Propagate missing requirements transitively until fixpoint.
     let mut runnable = vec![true; n];
     let mut missing_for: Vec<Vec<String>> = vec![Vec::new(); n];
     for (idx, (_, manifest)) in modules.iter().enumerate() {
@@ -478,8 +470,7 @@ pub(crate) fn resolve_boot_layers(
             missing_for[idx].sort();
             missing_for[idx].dedup();
             waiting.push(WaitingModule {
-                bundle: key.bundle.clone(),
-                module: key.module.clone(),
+                id: key.0.clone(),
                 missing_requires: missing_for[idx].clone(),
             });
         }
@@ -550,55 +541,87 @@ pub(crate) fn resolve_boot_layers(
 mod tests {
     use super::*;
 
-    fn sub(bundle: &str, module: &str, spec: ListenSpec) -> (ModuleKey, ListenSpec) {
-        (ModuleKey::new(bundle, module), spec)
+    fn sub(id: &str, spec: ListenSpec) -> (ModuleKey, ListenSpec) {
+        (ModuleKey::new(id), spec)
     }
 
     #[test]
     fn kahn_routing_partitions_stages_and_respects_constraints() {
         let subs = vec![
             sub(
-                "ride-std",
-                "dispatch",
+                "ghcr.io/sheason2019/ride-std-dispatch",
                 ListenSpec::new("ride-std::ext::tool-execute", ListenRole::Default),
             ),
             sub(
-                "acme-sec",
-                "redact",
+                "ghcr.io/acme/redact",
                 ListenSpec::new("ride-std::ext::tool-execute", ListenRole::Aspect)
-                    .with_after("ride-std-ext/ride-std-ext-time"),
+                    .with_after("ghcr.io/sheason2019/ride-std-ext-time"),
             ),
             sub(
-                "ride-std-ext",
-                "ride-std-ext-time",
+                "ghcr.io/sheason2019/ride-std-ext-time",
                 ListenSpec::new("ride-std::ext::tool-execute", ListenRole::Aspect)
                     .with_priority(10),
             ),
             sub(
-                "acme-audit",
-                "audit",
+                "ghcr.io/acme/audit",
                 ListenSpec::new("ride-std::ext::tool-execute", ListenRole::Aspect)
                     .with_priority(-100),
             ),
             sub(
-                "my-tools",
-                "safe-bash",
+                "ghcr.io/my/safe-bash",
                 ListenSpec::new("ride-std::ext::tool-execute", ListenRole::Override),
             ),
         ];
 
-        let route = resolve_channel_route("ride-std::ext::tool-execute", &subs, None)
-            .expect("valid topology");
+        let route =
+            resolve_channel_route("ride-std::ext::tool-execute", &subs, None, &HashMap::new())
+                .expect("valid topology");
         assert_eq!(route.mode, ChannelMode::Call);
         let names: Vec<String> = route.ordered.iter().map(|s| s.key.to_string()).collect();
         assert_eq!(
             names,
             vec![
-                "acme-audit/audit",
-                "ride-std-ext/ride-std-ext-time",
-                "acme-sec/redact",
-                "my-tools/safe-bash",
-                "ride-std/dispatch",
+                "ghcr.io/acme/audit",
+                "ghcr.io/sheason2019/ride-std-ext-time",
+                "ghcr.io/acme/redact",
+                "ghcr.io/my/safe-bash",
+                "ghcr.io/sheason2019/ride-std-dispatch",
+            ]
+        );
+    }
+
+    #[test]
+    fn interface_targets_in_before_and_after_resolve_to_provider_modules() {
+        let persist_clean = (
+            ModuleKey::new("ghcr.io/community/fast-sqlite-persist"),
+            ModuleManifest::new("ghcr.io/community/fast-sqlite-persist")
+                .with_provides("ghcr.io/sheason2019/ride-api/persist@0.1.0")
+                .with_listen_spec(
+                    ListenSpec::new("ride-std::agent::event", ListenRole::Projector)
+                        .with_priority(50),
+                ),
+        );
+        let workspace = (
+            ModuleKey::new("ghcr.io/sheason2019/ride-std-workspace"),
+            ModuleManifest::new("ghcr.io/sheason2019/ride-std-workspace").with_listen_spec(
+                ListenSpec::new("ride-std::agent::event", ListenRole::Projector)
+                    .with_priority(-100)
+                    .with_after("interface:ghcr.io/sheason2019/ride-api/persist"),
+            ),
+        );
+        let resolved =
+            validate_table_routes(&[workspace, persist_clean], &BusOrderConfig::default())
+                .expect("interface target resolves");
+        let steps: Vec<&str> = resolved["ride-std::agent::event"]
+            .ordered
+            .iter()
+            .map(|s| s.key.as_str())
+            .collect();
+        assert_eq!(
+            steps,
+            vec![
+                "ghcr.io/community/fast-sqlite-persist",
+                "ghcr.io/sheason2019/ride-std-workspace",
             ]
         );
     }
@@ -607,14 +630,12 @@ mod tests {
     fn user_order_overrides_author_constraints_and_prevents_cycle() {
         let subs = vec![
             sub(
-                "acme-audit",
-                "audit",
+                "ghcr.io/acme/audit",
                 ListenSpec::new("ride-std::ext::tool-execute", ListenRole::Aspect)
-                    .with_before("acme-sec/redact"),
+                    .with_before("ghcr.io/acme/redact"),
             ),
             sub(
-                "acme-sec",
-                "redact",
+                "ghcr.io/acme/redact",
                 ListenSpec::new("ride-std::ext::tool-execute", ListenRole::Aspect)
                     .with_priority(50),
             ),
@@ -623,76 +644,92 @@ mod tests {
         user.insert(
             "aspect".to_string(),
             vec![
-                "acme-sec/redact".to_string(),
-                "acme-audit/audit".to_string(),
+                "ghcr.io/acme/redact".to_string(),
+                "ghcr.io/acme/audit".to_string(),
             ],
         );
-        let route = resolve_channel_route("ride-std::ext::tool-execute", &subs, Some(&user))
-            .expect("user override breaks conflicting author edge");
+        let route = resolve_channel_route(
+            "ride-std::ext::tool-execute",
+            &subs,
+            Some(&user),
+            &HashMap::new(),
+        )
+        .expect("user override breaks conflicting author edge");
         let names: Vec<String> = route.ordered.iter().map(|s| s.key.to_string()).collect();
-        assert_eq!(names, vec!["acme-sec/redact", "acme-audit/audit"]);
+        assert_eq!(names, vec!["ghcr.io/acme/redact", "ghcr.io/acme/audit"]);
     }
 
     #[test]
     fn detects_cycles_and_mode_conflicts() {
         let cyc = vec![
             sub(
-                "b1",
-                "m1",
-                ListenSpec::new("ch", ListenRole::Aspect).with_before("b2/m2"),
+                "local/m1",
+                ListenSpec::new("ch", ListenRole::Aspect).with_before("local/m2"),
             ),
             sub(
-                "b2",
-                "m2",
-                ListenSpec::new("ch", ListenRole::Aspect).with_before("b1/m1"),
+                "local/m2",
+                ListenSpec::new("ch", ListenRole::Aspect).with_before("local/m1"),
             ),
         ];
-        let err = resolve_channel_route("ch", &cyc, None).unwrap_err();
+        let err = resolve_channel_route("ch", &cyc, None, &HashMap::new()).unwrap_err();
         assert!(err.contains("cycle"), "{err}");
 
         let mix = vec![
-            sub("b1", "m1", ListenSpec::new("ch", ListenRole::Projector)),
-            sub("b2", "m2", ListenSpec::new("ch", ListenRole::Default)),
+            sub("local/m1", ListenSpec::new("ch", ListenRole::Projector)),
+            sub("local/m2", ListenSpec::new("ch", ListenRole::Default)),
         ];
-        let err = resolve_channel_route("ch", &mix, None).unwrap_err();
+        let err = resolve_channel_route("ch", &mix, None, &HashMap::new()).unwrap_err();
         assert!(err.contains("mixes publish"), "{err}");
 
         let mix2 = vec![
-            sub("b1", "m1", ListenSpec::new("ch", ListenRole::Default)),
-            sub("b2", "m2", ListenSpec::new("ch", ListenRole::Contributor)),
+            sub("local/m1", ListenSpec::new("ch", ListenRole::Default)),
+            sub("local/m2", ListenSpec::new("ch", ListenRole::Contributor)),
         ];
-        let err = resolve_channel_route("ch", &mix2, None).unwrap_err();
+        let err = resolve_channel_route("ch", &mix2, None, &HashMap::new()).unwrap_err();
         assert!(err.contains("mixes `default` and `contributor`"), "{err}");
     }
 
     #[test]
     fn boot_dag_layers_and_waiting_modules_work() {
-        let persist = ModuleManifest::new("persist")
+        let persist = ModuleManifest::new("ghcr.io/sheason2019/ride-std-persist")
             .with_listen("ride-std::persist::server", ListenRole::Default);
-        let workspace = ModuleManifest::new("workspace")
+        let workspace = ModuleManifest::new("ghcr.io/sheason2019/ride-std-workspace")
             .with_require("ride-std::persist::server")
             .with_listen("ride-std::core::ext-config", ListenRole::Default);
-        let sources = ModuleManifest::new("sources").with_require("ride-std::core::ext-config");
-        let missing = ModuleManifest::new("orphan").with_require("nonexistent::svc");
+        let sources = ModuleManifest::new("ghcr.io/sheason2019/ride-std-ext-sources")
+            .with_require("ride-std::core::ext-config");
+        let missing = ModuleManifest::new("local/orphan").with_require("nonexistent::svc");
 
         let mods = vec![
-            (ModuleKey::new("ride-std-ext", "sources"), &sources),
-            (ModuleKey::new("third-party", "orphan"), &missing),
-            (ModuleKey::new("ride-std", "workspace"), &workspace),
-            (ModuleKey::new("ride-std", "persist"), &persist),
+            (
+                ModuleKey::new("ghcr.io/sheason2019/ride-std-ext-sources"),
+                &sources,
+            ),
+            (ModuleKey::new("local/orphan"), &missing),
+            (
+                ModuleKey::new("ghcr.io/sheason2019/ride-std-workspace"),
+                &workspace,
+            ),
+            (
+                ModuleKey::new("ghcr.io/sheason2019/ride-std-persist"),
+                &persist,
+            ),
         ];
         let plan = resolve_boot_layers(&mods).expect("acyclic dag");
         assert_eq!(plan.layers.len(), 3);
-        assert_eq!(plan.layers[0], vec![ModuleKey::new("ride-std", "persist")]);
+        assert_eq!(
+            plan.layers[0],
+            vec![ModuleKey::new("ghcr.io/sheason2019/ride-std-persist")]
+        );
         assert_eq!(
             plan.layers[1],
-            vec![ModuleKey::new("ride-std", "workspace")]
+            vec![ModuleKey::new("ghcr.io/sheason2019/ride-std-workspace")]
         );
         assert_eq!(
             plan.layers[2],
-            vec![ModuleKey::new("ride-std-ext", "sources")]
+            vec![ModuleKey::new("ghcr.io/sheason2019/ride-std-ext-sources")]
         );
         assert_eq!(plan.waiting.len(), 1);
-        assert_eq!(plan.waiting[0].module, "orphan");
+        assert_eq!(plan.waiting[0].id, "local/orphan");
     }
 }

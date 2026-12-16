@@ -4,17 +4,17 @@
 //! Page 2 (`Detail`): Node overview / Primary CTA (`Zone 1`) + Installed Bundles (`Zone 2`).
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use crate::engine::widgets::editor::Editor;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ride_kernel::bundle::{BundleReport, BundleView, permission_name};
+use ride_kernel::bundle::{BundleReport, BundleView};
 use ride_kernel::{BundleSyncState, ConnectionState, DaemonEntry};
 
 use super::daemon_detail_view::render_detail_page;
-use super::daemon_forms::{Panel, flatten_pending, handle_panel_key, paste_into_panel};
+use super::daemon_forms::{Panel, collect_pending_items, handle_panel_key, paste_into_panel};
 use super::daemon_list_view::render_list_page;
 use crate::engine::SurfaceTheme;
 
@@ -67,16 +67,10 @@ pub enum DaemonAction {
     Install(String),
     InstallApproved {
         spec: String,
-        approve: BTreeMap<String, Vec<String>>,
+        approve: Vec<String>,
     },
     Enable {
         bundle: String,
-        approve: BTreeMap<String, Vec<String>>,
-    },
-    SetModuleEnabled {
-        bundle: String,
-        module: String,
-        enabled: bool,
         approve: Vec<String>,
     },
     Disable(String),
@@ -296,8 +290,10 @@ impl DaemonScreen {
                 if needle.is_empty() {
                     return true;
                 }
-                b.name.to_lowercase().contains(&needle)
-                    || b.modules.iter().any(|m| m.to_lowercase().contains(&needle))
+                b.id.to_lowercase().contains(&needle)
+                    || b.provides
+                        .iter()
+                        .any(|p| p.to_lowercase().contains(&needle))
             })
             .collect()
     }
@@ -347,19 +343,18 @@ impl DaemonScreen {
         self.busy = None;
         self.notice = Some((
             false,
-            format!("{} v{} 需要权限审批", preview.name, preview.version),
+            format!("{} v{} 需要权限审批", preview.id, preview.version),
         ));
-        let items = flatten_pending(&preview.module_permissions);
+        let items = collect_pending_items(&preview.permissions, &preview.channel_approvals);
         let count = items.len();
         self.panel = Some(Panel::Approve {
-            bundle: preview.name,
+            bundle: preview.id,
             version: preview.version,
             checked: vec![true; count],
             pending: items,
             cursor: 0,
             remote_spec: Some(spec),
             download_info: Some((preview.missing_layer_bytes, preview.total_layer_bytes)),
-            single_module: None,
             error: None,
         });
     }
@@ -369,30 +364,23 @@ impl DaemonScreen {
         if let Some(pos) = self
             .filtered_bundles()
             .iter()
-            .position(|(_, b)| b.name == report.name)
+            .position(|(_, b)| b.id == report.id)
         {
             self.bundle_cursor = pos;
             self.detail_zone = DetailZone::Bundles;
         }
-        if !report.pending.is_empty() {
-            let items = flatten_pending(&report.pending);
-            let names: Vec<String> = items
-                .iter()
-                .map(|(m, p)| format!("{m}:{}", permission_name(*p)))
-                .collect();
-            self.notice = Some((
-                true,
-                format!("{} 待审批：{}", report.name, names.join("、")),
-            ));
+        let items = collect_pending_items(&report.pending, &report.pending_channel_approvals);
+        if !items.is_empty() {
+            let names: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+            self.notice = Some((true, format!("{} 待审批：{}", report.id, names.join("、"))));
             self.panel = Some(Panel::Approve {
-                bundle: report.name,
+                bundle: report.id,
                 version: report.version,
                 checked: vec![true; items.len()],
                 pending: items,
                 cursor: 0,
                 remote_spec: None,
                 download_info: None,
-                single_module: None,
                 error: None,
             });
             return;
@@ -401,7 +389,7 @@ impl DaemonScreen {
         if let Some(err) = report.last_error {
             self.notice = Some((
                 true,
-                format!("{} v{} 运行异常：{err}", report.name, report.version),
+                format!("{} v{} 运行异常：{err}", report.id, report.version),
             ));
             return;
         }
@@ -414,7 +402,7 @@ impl DaemonScreen {
         };
         self.notice = Some((
             false,
-            format!("{} v{}：{status}", report.name, report.version),
+            format!("{} v{}：{status}", report.id, report.version),
         ));
     }
 

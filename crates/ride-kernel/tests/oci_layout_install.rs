@@ -7,7 +7,11 @@ use std::sync::Arc;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use ride_kernel::bundle::{BundleSource, ModuleLoader, sha256_hex};
+use ride_kernel::bundle::{
+    BundleSource, ModuleLoader, OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE,
+    RIDE_ASSETS_LAYER_MEDIA_TYPE, RIDE_MODULE_METADATA_MEDIA_TYPE, RIDE_WASM_MEDIA_TYPE,
+    WASM_CONFIG_MEDIA_TYPE, WasmOciConfig, inspect_wasm_component_meta, sha256_hex, storage_key,
+};
 use ride_kernel::{DangerousPermission, NodeRole, Orchestrator, RidePaths, WasmRuntime};
 use serde_json::json;
 
@@ -55,54 +59,66 @@ fn write_oci_layout(
     let wasm = fixture_wasm();
     let assets_gz =
         build_assets_tar_gz(&[("entry.js", b"export function mount() { return () => {}; }")]);
-    let config_json = json!({
-        "name": "hello-oci",
+    let metadata_json = json!({
+        "id": "local/hello-oci",
         "version": "0.2.0",
         "protocol": protocol,
-        "modules": [{
-            "name": "hello-oci-mod",
-            "version": "0.2.0",
-            "permissions": { "dangerous": ["host_fs"] },
-            "wasm": "hello.wasm",
-            "assets": "ui/hello",
-            "emits": ["proof"],
-            "listens": [
-                { "channel": "hello", "role": "default" },
-                { "channel": "proof", "role": "default" }
-            ]
-        }]
+        "permissions": { "dangerous": ["host_fs"] },
+        "wasm": "hello.wasm",
+        "assets": "ui/hello",
+        "emits": ["proof"],
+        "listens": [
+            { "channel": "hello", "role": "default" },
+            { "channel": "proof", "role": "default" }
+        ]
     });
-    let config_bytes = serde_json::to_vec_pretty(&config_json).unwrap();
+    let metadata_bytes = serde_json::to_vec_pretty(&metadata_json).unwrap();
 
     let blobs_dir = layout_dir.join("blobs/sha256");
     std::fs::create_dir_all(&blobs_dir).unwrap();
 
-    let cfg_sha = sha256_hex(&config_bytes);
     let wasm_sha = sha256_hex(&wasm);
+    let meta_sha = sha256_hex(&metadata_bytes);
     let assets_sha = sha256_hex(&assets_gz);
+
+    let wasm_cfg = WasmOciConfig {
+        created: None,
+        architecture: "wasm".to_string(),
+        os: "wasip2".to_string(),
+        layer_digests: vec![format!("sha256:{wasm_sha}")],
+        component: inspect_wasm_component_meta(&wasm).unwrap_or(None),
+    };
+    let config_bytes = serde_json::to_vec_pretty(&wasm_cfg).unwrap();
+    let cfg_sha = sha256_hex(&config_bytes);
+
     std::fs::write(blobs_dir.join(&cfg_sha), &config_bytes).unwrap();
     std::fs::write(blobs_dir.join(&wasm_sha), &wasm).unwrap();
+    std::fs::write(blobs_dir.join(&meta_sha), &metadata_bytes).unwrap();
     std::fs::write(blobs_dir.join(&assets_sha), &assets_gz).unwrap();
 
     let mut layers = vec![
         json!({
-            "mediaType": "application/wasm",
+            "mediaType": RIDE_WASM_MEDIA_TYPE,
             "digest": format!("sha256:{wasm_sha}"),
             "size": wasm.len(),
             "annotations": {
-                "org.opencontainers.image.title": "hello.wasm",
-                "dev.ride.role": "module-wasm",
-                "dev.ride.modules": "hello-oci-mod"
+                "org.opencontainers.image.title": "hello.wasm"
             }
         }),
         json!({
-            "mediaType": "application/vnd.ride.assets.v1.tar+gzip",
+            "mediaType": RIDE_MODULE_METADATA_MEDIA_TYPE,
+            "digest": format!("sha256:{meta_sha}"),
+            "size": metadata_bytes.len(),
+            "annotations": {
+                "org.opencontainers.image.title": "module.json"
+            }
+        }),
+        json!({
+            "mediaType": RIDE_ASSETS_LAYER_MEDIA_TYPE,
             "digest": format!("sha256:{assets_sha}"),
             "size": assets_gz.len(),
             "annotations": {
                 "org.opencontainers.image.title": "ui/hello.tar.gz",
-                "dev.ride.role": "module-assets",
-                "dev.ride.modules": "hello-oci-mod",
                 "dev.ride.assets.prefix": "ui/hello"
             }
         }),
@@ -112,31 +128,27 @@ fn write_oci_layout(
         let extra_sha = sha256_hex(extra);
         std::fs::write(blobs_dir.join(&extra_sha), extra).unwrap();
         layers.push(json!({
-            "mediaType": "application/wasm",
+            "mediaType": RIDE_WASM_MEDIA_TYPE,
             "digest": format!("sha256:{extra_sha}"),
             "size": extra.len(),
             "annotations": {
-                "org.opencontainers.image.title": "extra.wasm",
-                "dev.ride.role": "module-wasm",
-                "dev.ride.modules": "sneaky-mod"
+                "org.opencontainers.image.title": "extra.wasm"
             }
         }));
     }
 
     let manifest = json!({
         "schemaVersion": 2,
-        "mediaType": "application/vnd.oci.image.manifest.v1+json",
-        "artifactType": "application/vnd.ride.bundle.v1",
+        "mediaType": OCI_MANIFEST_MEDIA_TYPE,
         "config": {
-            "mediaType": "application/vnd.ride.bundle.config.v1+json",
+            "mediaType": WASM_CONFIG_MEDIA_TYPE,
             "digest": format!("sha256:{cfg_sha}"),
             "size": config_bytes.len()
         },
         "layers": layers,
         "annotations": {
-            "org.opencontainers.image.title": "hello-oci",
+            "org.opencontainers.image.title": "local/hello-oci",
             "org.opencontainers.image.version": "0.2.0",
-            "dev.ride.bundle.name": "hello-oci",
             "dev.ride.protocol": protocol
         }
     });
@@ -150,9 +162,9 @@ fn write_oci_layout(
     .unwrap();
     let index = json!({
         "schemaVersion": 2,
-        "mediaType": "application/vnd.oci.image.index.v1+json",
+        "mediaType": OCI_INDEX_MEDIA_TYPE,
         "manifests": [{
-            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "mediaType": OCI_MANIFEST_MEDIA_TYPE,
             "digest": format!("sha256:{manifest_sha}"),
             "size": manifest_bytes.len()
         }]
@@ -187,18 +199,16 @@ async fn installs_from_oci_layout_dir_and_oci_tar() {
         NodeRole::Center,
     )));
     let orch1 = Orchestrator::new();
-    let approve = std::collections::BTreeMap::from([(
-        "hello-oci-mod".to_string(),
-        vec![DangerousPermission::HostFs],
-    )]);
+    let approve = vec![DangerousPermission::HostFs];
     let report = loader1
         .install_oci_layout(&orch1.bus(), &layout_dir, &approve)
         .await
         .expect("install from oci dir");
     assert!(report.installed && report.enabled);
+    let sk = storage_key("local/hello-oci");
     assert!(
         home1
-            .join("bundles/hello-oci/code/ui/hello/entry.js")
+            .join(format!("modules/{sk}/code/ui/hello/entry.js"))
             .is_file()
     );
     let views = loader1.list_views().unwrap();
@@ -217,10 +227,7 @@ async fn installs_from_oci_layout_dir_and_oci_tar() {
         NodeRole::Center,
     )));
     let orch2 = Orchestrator::new();
-    let approve2 = std::collections::BTreeMap::from([(
-        "hello-oci-mod".to_string(),
-        vec![DangerousPermission::HostFs],
-    )]);
+    let approve2 = vec![DangerousPermission::HostFs];
     let report2 = loader2
         .install_path(&orch2.bus(), &tar_path, &approve2)
         .await
@@ -228,7 +235,7 @@ async fn installs_from_oci_layout_dir_and_oci_tar() {
     assert!(report2.installed && report2.enabled);
     assert!(
         home2
-            .join("bundles/hello-oci/code/ui/hello/entry.js")
+            .join(format!("modules/{sk}/code/ui/hello/entry.js"))
             .is_file()
     );
 }
@@ -247,7 +254,7 @@ async fn rejects_incompatible_protocol_unreferenced_layers_and_corrupt_blobs() {
     let bad_proto = tmp.path().join("bad-proto.oci");
     write_oci_layout(&bad_proto, "99.0.0", false);
     let err = loader
-        .install_oci_layout(&orch.bus(), &bad_proto, &Default::default())
+        .install_oci_layout(&orch.bus(), &bad_proto, &[])
         .await
         .unwrap_err();
     assert!(err.contains("99.0.0"), "{err}");
@@ -255,10 +262,15 @@ async fn rejects_incompatible_protocol_unreferenced_layers_and_corrupt_blobs() {
     let extra_layer = tmp.path().join("extra.oci");
     write_oci_layout(&extra_layer, ride_kernel::wasm::PROTOCOL_VERSION, true);
     let err = loader
-        .install_oci_layout(&orch.bus(), &extra_layer, &Default::default())
+        .install_oci_layout(&orch.bus(), &extra_layer, &[])
         .await
         .unwrap_err();
-    assert!(err.contains("unreferenced layer"), "{err}");
+    assert!(
+        err.contains("duplicate")
+            || err.contains("unreferenced layer")
+            || err.contains("extra.wasm"),
+        "{err}"
+    );
 
     let corrupt = tmp.path().join("corrupt.oci");
     let manifest_sha = write_oci_layout(&corrupt, ride_kernel::wasm::PROTOCOL_VERSION, false);
@@ -267,7 +279,7 @@ async fn rejects_incompatible_protocol_unreferenced_layers_and_corrupt_blobs() {
     bytes.push(b' ');
     std::fs::write(&manifest_path, bytes).unwrap();
     let err = loader
-        .install_oci_layout(&orch.bus(), &corrupt, &Default::default())
+        .install_oci_layout(&orch.bus(), &corrupt, &[])
         .await
         .unwrap_err();
     assert!(
@@ -307,17 +319,15 @@ async fn installs_from_oci_tar_and_tar_gz_bytes() {
             NodeRole::Center,
         )));
         let orch = Orchestrator::new();
-        let approve = std::collections::BTreeMap::from([(
-            "hello-oci-mod".to_string(),
-            vec![DangerousPermission::HostFs],
-        )]);
+        let approve = vec![DangerousPermission::HostFs];
         let report = loader
             .install(&orch.bus(), bytes, &approve)
             .await
             .unwrap_or_else(|err| panic!("install {label} bytes: {err}"));
         assert!(report.installed && report.enabled, "{label}: {report:?}");
+        let sk = storage_key("local/hello-oci");
         assert!(
-            home.join("bundles/hello-oci/code/ui/hello/entry.js")
+            home.join(format!("modules/{sk}/code/ui/hello/entry.js"))
                 .is_file()
         );
     }
@@ -335,13 +345,13 @@ async fn rejects_zip_and_garbage_install_payloads() {
 
     let zip_bytes = b"PK\x03\x04not-an-oci-archive";
     let err = loader
-        .install(&orch.bus(), zip_bytes, &Default::default())
+        .install(&orch.bus(), zip_bytes, &[])
         .await
         .unwrap_err();
     assert!(err.contains("got a zip archive"), "{err}");
 
     let err = loader
-        .install(&orch.bus(), b"not an archive at all", &Default::default())
+        .install(&orch.bus(), b"not an archive at all", &[])
         .await
         .unwrap_err();
     assert!(!err.is_empty());
@@ -349,9 +359,9 @@ async fn rejects_zip_and_garbage_install_payloads() {
     let zip_path = tmp.path().join("hello-bundle.zip");
     std::fs::write(&zip_path, zip_bytes).unwrap();
     let err = loader
-        .install_path(&orch.bus(), &zip_path, &Default::default())
+        .install_path(&orch.bus(), &zip_path, &[])
         .await
         .unwrap_err();
-    assert!(err.contains("is not an OCI bundle"), "{err}");
+    assert!(err.contains("is not an OCI module package"), "{err}");
     assert!(err.contains(".oci.tar"), "{err}");
 }

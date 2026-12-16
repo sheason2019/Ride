@@ -130,8 +130,8 @@ export class SandboxPoolManager {
     return {
       ...this.env.baseContext,
       moduleIdentity: {
-        bundle: slot.mod.bundle,
-        module: slot.mod.module,
+        id: slot.mod.id,
+        storageKey: slot.mod.storage_key,
       },
       routePath: slot.subPath,
       routeParams: slot.routeParams,
@@ -193,12 +193,12 @@ export class SandboxPoolManager {
   reconcileModules(uiModules: SyncedUiModule[]): void {
     const active = new Map<string, SyncedUiModule>();
     for (const mod of uiModules) {
-      active.set(`${mod.bundle}/${mod.module}`, mod);
+      active.set(mod.id, mod);
     }
     const updatedSlots: SandboxSlot[] = [];
     const removed = this.pool.retain((entry) => {
       const slot = entry.value;
-      const found = active.get(`${slot.mod.bundle}/${slot.mod.module}`);
+      const found = active.get(slot.mod.id);
       if (!found) return false;
       const codeUnchanged =
         found.version === slot.mod.version &&
@@ -290,17 +290,14 @@ export interface SandboxRuntimeContextValue {
   createSdkForModule: (
     moduleId: string,
     capabilities?: string[],
-    bundleId?: string,
     sharedContextTopics?: string[],
     routePath?: string,
     routeParams?: Record<string, unknown>,
     scope?: string,
   ) => import('@ride/sdk').RideModuleSdk;
   moduleStreamSubscribe?: (
-    callerBundle: string,
-    callerModule: string,
-    targetBundle: string,
-    targetModule: string,
+    caller: string,
+    target: string,
     channel: string,
     onEvent: (event: ModuleStreamEvent) => void,
     filter?: unknown,
@@ -308,12 +305,11 @@ export interface SandboxRuntimeContextValue {
   moduleStreamUnsubscribe?: (streamId: string) => Promise<boolean>;
   slots?: HostSlotAdapter;
   media?: {
-    uploadPath?: (scope: string, path: string, bundle?: string, module?: string) => Promise<string>;
+    uploadPath?: (scope: string, path: string, target?: string) => Promise<string>;
     size?: (
       scope: string,
       path: string,
-      bundle?: string,
-      module?: string,
+      target?: string,
     ) => Promise<[number, number] | null>;
     streamInfo?: () => Promise<MediaProxyInfo | null>;
   };

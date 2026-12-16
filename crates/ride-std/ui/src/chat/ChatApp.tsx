@@ -516,15 +516,14 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
             {selectedAgentId &&
               actionSlots.map((slot) => (
                 <Button
-                  key={`${slot.bundle}/${slot.module}:${slot.route}`}
+                  key={`${slot.id}:${slot.route}`}
                   variant="tonal"
                   size="xs"
-                  data-testid={`chat-slot-action-${slot.module}`}
+                  data-testid={`chat-slot-action-${slot.id}`}
                   onClick={() =>
                     void sdk.slots?.open({
                       slotId: CHAT_ACTION_SLOT_ID,
-                      bundle: slot.bundle,
-                      module: slot.module,
+                      target: slot.id,
                       route: slot.route,
                       params: { agentId: selectedAgentId },
                       title: slotTitle(slot),
@@ -573,7 +572,10 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
               <Button
                 variant="tonal"
                 onClick={() =>
-                  void sdk.navigation.navigateModule('ride-std', 'ride-std-workspace', '/models')
+                  void sdk.navigation.navigateModule(
+                    'interface:ghcr.io/sheason2019/ride-api/workspace',
+                    '/models',
+                  )
                 }
               >
                 {t('configureModels')}

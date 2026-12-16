@@ -236,7 +236,7 @@ fn bundle_checks(version: &Value) -> Vec<Check> {
     }
     let mut checks = Vec::new();
     for bundle in bundles {
-        let name = bundle["name"].as_str().unwrap_or("?");
+        let name = bundle["id"].as_str().unwrap_or("?");
         // The engine is listed like any other bundle, but its "enabled" is not
         // a user's choice — it is the daemon running at all — so reporting it
         // as a switchable bundle would invite a switch that cannot happen.
@@ -267,21 +267,20 @@ fn bundle_checks(version: &Value) -> Vec<Check> {
             ));
             continue;
         }
-        let pending: Vec<String> = bundle["pending_modules"]
-            .as_object()
-            .map(|modules| {
-                modules
-                    .iter()
-                    .flat_map(|(module, list)| {
-                        list.as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                            .map(move |perm| format!("{module}:{perm}"))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut pending: Vec<String> = bundle["pending_permissions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        if let Some(ch_list) = bundle["pending_channel_approvals"].as_array() {
+            for ch in ch_list {
+                if let (Some(role), Some(channel)) = (ch["role"].as_str(), ch["channel"].as_str()) {
+                    pending.push(format!("{role}:{channel}"));
+                }
+            }
+        }
         if !pending.is_empty() {
             checks.push(Check::warn(
                 "bundles",
@@ -412,21 +411,21 @@ mod tests {
     fn a_bundle_waiting_for_approval_warns_rather_than_fails() {
         let version = json!({
             "bundles": [{
-                "name": "hello", "version": "0.1.0", "enabled": false,
-                "pending_modules": { "hello-mod": ["host_fs"] },
+                "id": "local/hello", "version": "0.1.0", "enabled": false,
+                "pending_permissions": ["host_fs"],
             }],
         });
         let checks = bundle_checks(&version);
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].level, Level::Warn);
         let next = checks[0].next.as_deref().unwrap_or("");
-        assert!(next.contains("--approve hello-mod:host_fs"), "{next}");
+        assert!(next.contains("--approve host_fs"), "{next}");
     }
 
     #[test]
     fn a_bundle_that_failed_to_start_is_a_failure_naming_it() {
         let version = json!({
-            "bundles": [{ "name": "hello", "version": "0.1.0", "enabled": false,
+            "bundles": [{ "id": "local/hello", "version": "0.1.0", "enabled": false,
                           "last_error": "init failed: no such file" }],
         });
         let checks = bundle_checks(&version);
@@ -439,7 +438,7 @@ mod tests {
         // Its "enabled" is the daemon running at all; there is no switch, and
         // a caller that read one would try to flip it.
         let version = json!({
-            "bundles": [{ "name": "ride-std", "version": "0.1.0", "enabled": true, "essential": true }],
+            "bundles": [{ "id": "ghcr.io/sheason2019/ride-std-agent", "version": "0.1.0", "enabled": true, "essential": true }],
         });
         let checks = bundle_checks(&version);
         assert_eq!(checks[0].level, Level::Ok);

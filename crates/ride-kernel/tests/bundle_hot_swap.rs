@@ -5,7 +5,6 @@
 )]
 mod oci_tar;
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use oci_tar::{assets_layer, oci_tar_bytes, wasm_layer};
@@ -41,56 +40,41 @@ fn fixture_wasm_bytes() -> Vec<u8> {
 }
 
 fn build_peer_bundle_tar(
-    name: &str,
+    id: &str,
     version: &str,
     permissions: &[&str],
     assets_body: &str,
 ) -> Vec<u8> {
     let manifest = json!({
-        "name": name,
+        "id": id,
         "version": version,
-        "protocol": "0.3.0",
-        "modules": [
-            {
-                "name": format!("{name}-ui"),
-                "version": version,
-                "permissions": {
-                    "dangerous": permissions
-                },
-                "wasm": "mod.wasm",
-                "assets": "ui",
-                "capabilities": ["context.read"]
-            }
-        ]
+        "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
+        "permissions": {
+            "dangerous": permissions
+        },
+        "wasm": "mod.wasm",
+        "assets": "ui",
+        "capabilities": ["context.read"]
     })
     .to_string();
     oci_tar_bytes(
         &manifest,
         &[
-            wasm_layer("mod.wasm", &fixture_wasm_bytes(), &format!("{name}-ui")),
-            assets_layer(
-                "ui",
-                &[("entry.js", assets_body.as_bytes())],
-                &format!("{name}-ui"),
-            ),
+            wasm_layer("mod.wasm", &fixture_wasm_bytes()),
+            assets_layer("ui", &[("entry.js", assets_body.as_bytes())]),
         ],
     )
 }
 
 struct StreamProducer {
-    bundle: String,
-    module: String,
+    id: String,
 }
 
 impl BusModule for StreamProducer {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new(&self.module)
+        ModuleManifest::new(&self.id)
             .with_listen("custom::stream", ListenRole::Default)
             .with_emit(MODULE_STREAM_CHANNEL)
-    }
-
-    fn bundle_name(&self) -> Option<&str> {
-        Some(&self.bundle)
     }
 
     fn deliver(
@@ -136,7 +120,7 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
 
     // 1. Failed install (broken archive) does NOT bump generation and does NOT broadcast Changed.
     let err = channel
-        .install(b"not-an-archive".to_vec(), &BTreeMap::new())
+        .install(b"not-an-archive".to_vec(), &[])
         .await
         .expect_err("broken archive rejected");
     assert!(!err.to_string().is_empty());
@@ -150,15 +134,12 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
 
     // 2. Install bundle requiring host_fs without approval -> pending (generation bumps to 2, Changed fires).
     let archive_v1 = build_peer_bundle_tar(
-        "hot-test",
+        "local/hot-test",
         "0.2.0",
         &["host_fs"],
         "export function mount() { return () => {}; }",
     );
-    let report = channel
-        .install(archive_v1.clone(), &BTreeMap::new())
-        .await
-        .unwrap();
+    let report = channel.install(archive_v1.clone(), &[]).await.unwrap();
     assert!(!report.enabled);
     assert_eq!(loader.generation(), 2);
     let notice: BundleChangeNotice = tokio::time::timeout(Duration::from_secs(2), changes.recv())
@@ -166,11 +147,11 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
         .unwrap()
         .unwrap();
     assert_eq!(notice.generation, 2);
-    assert_eq!(notice.changed_bundles, vec!["hot-test".to_string()]);
+    assert_eq!(notice.changed_bundles, vec!["local/hot-test".to_string()]);
 
     // 3. Failed enable (missing dangerous permission approval) must NOT bump generation or broadcast Changed.
     let err = channel
-        .set_enabled("hot-test", true, &BTreeMap::new())
+        .set_enabled("local/hot-test", true, &[])
         .await
         .expect_err("unapproved enable refused");
     assert!(err.to_string().contains("nobody approved"), "{err}");
@@ -184,11 +165,7 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
 
     // 4. Approved enable -> generation bumps to 3, Changed fires, manifest + blob cache works.
     let enabled = channel
-        .set_enabled(
-            "hot-test",
-            true,
-            &BTreeMap::from([("hot-test-ui".to_string(), vec!["host_fs".to_string()])]),
-        )
+        .set_enabled("local/hot-test", true, &["host_fs".to_string()])
         .await
         .unwrap();
     assert!(enabled.enabled);
@@ -198,7 +175,7 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
         .unwrap()
         .unwrap();
     assert_eq!(notice.generation, 3);
-    assert_eq!(notice.changed_bundles, vec!["hot-test".to_string()]);
+    assert_eq!(notice.changed_bundles, vec!["local/hot-test".to_string()]);
 
     let manifest_a = channel.peer_manifest().await.unwrap();
     let manifest_b = channel.peer_manifest().await.unwrap();
@@ -209,7 +186,7 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
 
     // 5. Disable & remove each bump generation cleanly and broadcast Changed.
     channel
-        .set_enabled("hot-test", false, &BTreeMap::new())
+        .set_enabled("local/hot-test", false, &[])
         .await
         .unwrap();
     assert_eq!(loader.generation(), 4);
@@ -220,7 +197,7 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
     assert_eq!(notice.generation, 4);
     assert!(channel.peer_manifest().await.unwrap().modules.is_empty());
 
-    channel.remove("hot-test", true).await.unwrap();
+    channel.remove("local/hot-test", true).await.unwrap();
     assert_eq!(loader.generation(), 5);
     let notice = tokio::time::timeout(Duration::from_secs(2), changes.recv())
         .await
@@ -242,8 +219,7 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
     server
         .orchestrator()
         .mount_and_start(std::sync::Arc::new(StreamProducer {
-            bundle: "hot-stream".to_string(),
-            module: "producer".to_string(),
+            id: "local/hot-stream-producer".to_string(),
         }))
         .await
         .expect("mount producer");
@@ -260,7 +236,7 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
     }
     let dispatch = peer.module_dispatch_channel().unwrap();
     let caller = ModuleAddress::host();
-    let target = ModuleAddress::new("hot-stream", "producer");
+    let target = ModuleAddress::new("local/hot-stream-producer");
 
     // 1. Subscribe and verify swap closes the remote stream cleanly.
     let mut sub = dispatch
@@ -270,10 +246,9 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
     server
         .orchestrator()
         .swap_module(
-            "producer",
+            "local/hot-stream-producer",
             std::sync::Arc::new(StreamProducer {
-                bundle: "hot-stream".to_string(),
-                module: "producer".to_string(),
+                id: "local/hot-stream-producer".to_string(),
             }),
         )
         .await
@@ -290,7 +265,7 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
         .expect("resubscribe succeeds");
     server
         .orchestrator()
-        .unmount_module("producer")
+        .unmount_module("local/hot-stream-producer")
         .await
         .expect("unmount succeeds");
     let closed2 = tokio::time::timeout(Duration::from_secs(2), sub2.recv())

@@ -85,13 +85,13 @@ pub async fn config_issues(request: &ConfigValidateRequest) -> Vec<String> {
             Ok(raw) => match serde_json::from_slice::<ConfigValidateResponse>(&raw) {
                 Ok(resp) => issues.extend(resp.issues),
                 Err(err) => eprintln!(
-                    "warning: failed to parse config-validate from `{}/{}`: {err}",
-                    c.source.bundle, c.source.module
+                    "warning: failed to parse config-validate from `{}`: {err}",
+                    c.source
                 ),
             },
             Err(err) => eprintln!(
-                "warning: config-validate contributor `{}/{}` failed: {err}",
-                c.source.bundle, c.source.module
+                "warning: config-validate contributor `{}` failed: {err}",
+                c.source
             ),
         }
     }

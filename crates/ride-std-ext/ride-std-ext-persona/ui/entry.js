@@ -175,7 +175,7 @@ export function mount(container, sdk) {
         render();
         try {
           const reply = await sdk.ext.http({
-            module: 'self',
+            target: 'self',
             method: 'PUT',
             path: `/agents/${encodeURIComponent(currentAgentId)}/self`,
             body,
@@ -238,7 +238,7 @@ export function mount(container, sdk) {
     try {
       const [reply, storedDraft] = await Promise.all([
         sdk.ext.http({
-          module: 'self',
+          target: 'self',
           method: 'GET',
           path: `/agents/${encodeURIComponent(agentId)}/self`,
         }),

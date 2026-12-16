@@ -1,0 +1,11 @@
+{
+  "id": "local/hello-bundle",
+  "version": "0.4.0",
+  "protocol": "0.4.0",
+  "wasm": "hello_bundle.wasm",
+  "emits": ["proof"],
+  "listens": [
+    { "channel": "hello", "role": "default" },
+    { "channel": "proof", "role": "default" }
+  ]
+}

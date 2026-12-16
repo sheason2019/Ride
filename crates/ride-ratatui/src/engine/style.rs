@@ -1,5 +1,5 @@
 //! Semantic styling, Flexbox layout properties, and text alignment primitives
-//! for the declarative TUI DOM engine (`ride:ratatui@0.3.0`).
+//! for the declarative TUI DOM engine (`ride:ratatui@0.4.0`).
 
 /// Semantic foreground tone resolved against the active [`super::SurfaceTheme`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]

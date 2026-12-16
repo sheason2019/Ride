@@ -41,28 +41,28 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
     }),
     daemonForget: vi.fn().mockResolvedValue([]),
     bundleInstallUrl: vi.fn().mockResolvedValue({
-      name: 'custom-notes',
+      id: 'local/custom-notes',
       version: '0.1.0',
       enabled: true,
-      pending: {},
+      pending: [],
     }),
     bundleInstallBytes: vi.fn().mockResolvedValue({
-      name: 'custom-notes',
+      id: 'local/custom-notes',
       version: '0.1.0',
       enabled: true,
-      pending: {},
+      pending: [],
     }),
     bundleUpgrade: vi.fn().mockResolvedValue({
-      name: 'custom-notes',
+      id: 'local/custom-notes',
       version: '0.2.0',
       enabled: true,
-      pending: {},
+      pending: [],
     }),
     bundleSetEnabled: vi.fn().mockResolvedValue({
-      name: 'custom-notes',
+      id: 'local/custom-notes',
       version: '0.1.0',
       enabled: true,
-      pending: {},
+      pending: [],
     }),
     bundleRemove: vi.fn().mockResolvedValue({}),
     bundlesList: vi.fn().mockResolvedValue([]),
@@ -82,9 +82,9 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
     const tempModule: SyncedUiModule = {
-      bundle: 'temp-bundle',
+      id: 'local/temp-mod',
+      storage_key: 'local_temp-mod',
       version: '0.1.0',
-      module: 'temp-mod',
       ui: {
         trust: 'sandboxed',
         mode: 'iframe',
@@ -191,9 +191,9 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
 
     const uiModules: SyncedUiModule[] = [
       {
-        bundle: 'alpha-bundle',
+        id: 'alpha/shared-name',
+        storage_key: 'alpha-shared-name',
         version: '0.1.0',
-        module: 'shared-name',
         ui: {
           trust: 'trusted',
           mode: 'esm',
@@ -223,9 +223,9 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
         cache_dir: null,
       },
       {
-        bundle: 'beta-bundle',
+        id: 'beta/shared-name',
+        storage_key: 'beta-shared-name',
         version: '0.1.0',
-        module: 'shared-name',
         ui: {
           trust: 'trusted',
           mode: 'esm',
@@ -283,11 +283,11 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     });
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
 
-    // Default election picks beta-bundle's is_default:true route (/index) inside uniform L2 iframe
+    // Default election picks beta's is_default:true route (/index) inside uniform L2 iframe
     const betaIframe = await waitFor(() => {
-      const el = screen.getByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement;
+      const el = screen.getByTestId('l2-sandbox-iframe-beta-shared-name') as HTMLIFrameElement;
       expect(el.getAttribute('src')).toBe(
-        'ride-mod://beta-bundle/shared-name/__ride_l2_esm__.html?v=sha-beta',
+        'ride-mod://beta-shared-name/__ride_l2_esm__.html?v=sha-beta',
       );
       expect(el.getAttribute('sandbox')).toBe('allow-scripts');
       return el;
@@ -295,7 +295,7 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     const latestSdk = await connectIframe(betaIframe);
     expect(latestSdk.navigation.getSubPath()).toBe('/index');
 
-    // Sidebar ordering by (order, bundle, module, path) + secondary settings_tab route:
+    // Sidebar ordering by (order, id, path) + secondary settings_tab route:
     // 1. Beta Second (order 10), 2. Alpha Main (order 30), 3. Beta Default (order 50), 4. Alpha Prefs
     await user.click(screen.getByTestId('top-fab-drawer-trigger'));
     const drawerPanel = await screen.findByTestId('nav-drawer-panel');
@@ -314,19 +314,17 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     expect(drawerPanel).not.toHaveTextContent('对话');
     expect(drawerPanel).not.toHaveTextContent('工作区');
 
-    // Navigate to Alpha Main via /m/<bundle>/<module><route.path> SDK navigation over MessageChannel
+    // Navigate to Alpha Main via /m/<encoded-id><route.path> SDK navigation over MessageChannel
     await act(async () => {
-      await latestSdk.navigation.navigateApp('/m/alpha-bundle/shared-name/index');
+      await latestSdk.navigation.navigateApp(`/m/${encodeURIComponent('alpha/shared-name')}/index`);
     });
     await waitFor(() => {
-      const frames = screen.getAllByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement[];
-      const visible = frames.find(
-        (f) =>
-          f.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active') ===
-          'true',
-      );
-      expect(visible?.getAttribute('src')).toBe(
-        'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html?v=sha-alpha',
+      const el = screen.getByTestId('l2-sandbox-iframe-alpha-shared-name') as HTMLIFrameElement;
+      expect(
+        el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
+      ).toBe('true');
+      expect(el.getAttribute('src')).toBe(
+        'ride-mod://alpha-shared-name/__ride_l2_esm__.html?v=sha-alpha',
       );
     });
 
@@ -336,76 +334,68 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       expect(screen.getByTestId('command-palette')).toBeInTheDocument();
     });
     expect(
-      screen.getByTestId('command-item-mod:alpha-bundle/shared-name:/index'),
+      screen.getByTestId('command-item-mod:alpha/shared-name:/index'),
     ).toHaveTextContent('阿尔法主页');
     expect(
-      screen.getByTestId('command-item-mod:alpha-bundle/shared-name:/prefs'),
+      screen.getByTestId('command-item-mod:alpha/shared-name:/prefs'),
     ).toHaveTextContent('阿尔法设置');
 
     // Selecting dynamic settings_tab item opens that route directly in the main L2 guest host
-    await user.click(screen.getByTestId('command-item-mod:alpha-bundle/shared-name:/prefs'));
+    await user.click(screen.getByTestId('command-item-mod:alpha/shared-name:/prefs'));
     await waitFor(() => {
       expect(screen.queryByTestId('settings-screen')).not.toBeInTheDocument();
       const mainHost = screen.getByTestId('l2-sandbox-host-main');
-      const frames = within(mainHost).getAllByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement[];
-      const visible = frames.find(
-        (f) =>
-          f.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active') ===
-          'true',
-      );
-      expect(visible?.getAttribute('src')).toBe(
-        'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html?v=sha-alpha',
+      const el = within(mainHost).getByTestId('l2-sandbox-iframe-alpha-shared-name') as HTMLIFrameElement;
+      expect(
+        el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
+      ).toBe('true');
+      expect(el.getAttribute('src')).toBe(
+        'ride-mod://alpha-shared-name/__ride_l2_esm__.html?v=sha-alpha',
       );
     });
 
-    // Navigate back to Alpha Main so it's the remembered route, then update uiModules keeping alpha-bundle enabled
+    // Navigate back to Alpha Main so it's the remembered route, then update uiModules keeping alpha/shared-name enabled
     await user.click(
       within(screen.getByTestId('nav-drawer-panel')).getByRole('button', { name: '阿尔法主页' }),
     );
     await waitFor(() => {
       const mainHost = screen.getByTestId('l2-sandbox-host-main');
-      const frames = within(mainHost).getAllByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement[];
-      const visible = frames.find(
-        (f) =>
-          f.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active') ===
-          'true',
-      );
-      expect(visible?.getAttribute('src')).toBe(
-        'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html?v=sha-alpha',
+      const el = within(mainHost).getByTestId('l2-sandbox-iframe-alpha-shared-name') as HTMLIFrameElement;
+      expect(
+        el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
+      ).toBe('true');
+      expect(el.getAttribute('src')).toBe(
+        'ride-mod://alpha-shared-name/__ride_l2_esm__.html?v=sha-alpha',
       );
     });
 
-    // Re-sync uiModules keeping alpha-bundle enabled -> remembered route stays on Alpha Main instead of jumping to Beta Default
+    // Re-sync uiModules keeping alpha/shared-name enabled -> remembered route stays on Alpha Main instead of jumping to Beta Default
     act(() => {
       eventCb!({ type: 'ui_modules', data: [...uiModules] });
     });
     await waitFor(() => {
       const mainHost = screen.getByTestId('l2-sandbox-host-main');
-      const frames = within(mainHost).getAllByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement[];
-      const visible = frames.find(
-        (f) =>
-          f.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active') ===
-          'true',
-      );
-      expect(visible?.getAttribute('src')).toBe(
-        'ride-mod://alpha-bundle/shared-name/__ride_l2_esm__.html?v=sha-alpha',
+      const el = within(mainHost).getByTestId('l2-sandbox-iframe-alpha-shared-name') as HTMLIFrameElement;
+      expect(
+        el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
+      ).toBe('true');
+      expect(el.getAttribute('src')).toBe(
+        'ride-mod://alpha-shared-name/__ride_l2_esm__.html?v=sha-alpha',
       );
     });
 
-    // Disabling alpha-bundle falls back deterministically to Beta Default (is_default: true)
+    // Disabling alpha/shared-name falls back deterministically to Beta Default (is_default: true)
     act(() => {
       eventCb!({ type: 'ui_modules', data: [uiModules[1]] });
     });
     await waitFor(() => {
       const mainHost = screen.getByTestId('l2-sandbox-host-main');
-      const frames = within(mainHost).getAllByTestId('l2-sandbox-iframe-shared-name') as HTMLIFrameElement[];
-      const visible = frames.find(
-        (f) =>
-          f.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active') ===
-          'true',
-      );
-      expect(visible?.getAttribute('src')).toBe(
-        'ride-mod://beta-bundle/shared-name/__ride_l2_esm__.html?v=sha-beta',
+      const el = within(mainHost).getByTestId('l2-sandbox-iframe-beta-shared-name') as HTMLIFrameElement;
+      expect(
+        el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
+      ).toBe('true');
+      expect(el.getAttribute('src')).toBe(
+        'ride-mod://beta-shared-name/__ride_l2_esm__.html?v=sha-beta',
       );
     });
 
@@ -425,14 +415,16 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     const user = userEvent.setup();
     const bundles: BundleView[] = [
       {
-        name: 'custom-notes',
+        id: 'local/custom-notes',
+        storage_key: 'local_custom-notes',
         version: '0.1.0',
         enabled: true,
-        pending_modules: {},
-        modules: ['notes-ui'],
+        provides: [],
+        has_wasm: true,
+        has_assets: true,
         essential: false,
         order: 1,
-        source: 'github:acme/custom-notes',
+        source: { kind: 'oci', reference: 'ghcr.io/acme/custom-notes', digest: 'sha256:' + '0'.repeat(64), config_digest: 'sha256:' + '0'.repeat(64) },
         installed_at: '2026-12-08T00:00:00Z',
         last_error: 'ABI mismatch: notes-ui targets 0.2.0',
       },
@@ -445,15 +437,15 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
         url: 'http://127.0.0.1:17433',
         bundle_sync: {
           phase: 'error',
-          message: 'custom-notes ABI mismatch: host expects 0.1.0',
+          message: 'local/custom-notes ABI mismatch: host expects 0.1.0',
         },
       }),
       bundlesList: vi.fn().mockResolvedValue(bundles),
       bundleUpgrade: vi.fn().mockResolvedValue({
-        name: 'custom-notes',
+        id: 'local/custom-notes',
         version: '0.2.0',
         enabled: true,
-        pending: {},
+        pending: [],
       }),
     });
 
@@ -466,21 +458,21 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
 
     await user.click(screen.getByTestId('daemon-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('bundle-incompatible-btn-custom-notes')).toHaveTextContent(
+      expect(screen.getByTestId('bundle-incompatible-btn-local/custom-notes')).toHaveTextContent(
         'Incompatible',
       );
     });
-    expect(screen.queryByTestId('bundle-incompatible-banner-custom-notes')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('bundle-incompatible-banner-local/custom-notes')).not.toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
-    await user.click(screen.getByTestId('bundle-incompatible-btn-custom-notes'));
+    await user.click(screen.getByTestId('bundle-incompatible-btn-local/custom-notes'));
     const dialog = await screen.findByRole('dialog');
     const dialogSurface = dialog.querySelector('[data-slot="dialog-motion"]') as HTMLElement;
     expect(dialogSurface.className).toContain('glass-pane-elevated');
-    expect(dialog).toHaveTextContent('custom-notes is incompatible');
-    expect(dialog).toHaveTextContent('custom-notes on this daemon is incompatible with this client');
+    expect(dialog).toHaveTextContent('local/custom-notes is incompatible');
+    expect(dialog).toHaveTextContent('local/custom-notes on this daemon is incompatible with this client');
     expect(within(dialog).getByTestId('daemon-upgrade-bundle-btn')).toHaveTextContent(
-      'Upgrade custom-notes',
+      'Upgrade local/custom-notes',
     );
     expect(within(dialog).getByRole('button', { name: 'Retry sync' })).toBeInTheDocument();
 
@@ -493,7 +485,7 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
 
     await user.click(within(dialog).getByTestId('daemon-upgrade-bundle-btn'));
     await waitFor(() => {
-      expect(bridge.bundleUpgrade).toHaveBeenCalledWith('custom-notes', {});
+      expect(bridge.bundleUpgrade).toHaveBeenCalledWith('local/custom-notes', []);
     });
   });
 
@@ -520,9 +512,10 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     };
 
     const multiRouteMod: SyncedUiModule = {
-      bundle: 'ride-std',
+      id: 'ghcr.io/sheason2019/ride-std-workspace',
+      storage_key: 'ride-std-workspace',
       version: '0.2.0',
-      module: 'ride-std-workspace',
+      provides: ['ghcr.io/sheason2019/ride-api/workspace@0.1.0'],
       ui_sha256: 'sha-ws',
       ui: {
         trust: 'sandboxed',
@@ -577,7 +570,7 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     const iframe = await waitFor(() => {
       const el = screen.getByTestId('l2-sandbox-iframe-ride-std-workspace') as HTMLIFrameElement;
       expect(el.getAttribute('src')).toBe(
-        'ride-mod://ride-std/ride-std-workspace/index.html?v=sha-ws',
+        'ride-mod://ride-std-workspace/index.html?v=sha-ws',
       );
       return el;
     });
@@ -586,9 +579,11 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     expect(sdk.navigation.getSubPath()).toBe('/workspace');
 
     await act(async () => {
-      await sdk.navigation.navigateModule('ride-std', 'ride-std-workspace', '/models', {
-        tab: 'providers',
-      });
+      await sdk.navigation.navigateModule(
+        'interface:ghcr.io/sheason2019/ride-api/workspace',
+        '/models',
+        { tab: 'providers' },
+      );
     });
     await waitFor(() => {
       expect(sdk.navigation.getSubPath()).toBe('/models');

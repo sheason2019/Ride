@@ -29,8 +29,8 @@ export {
 
 export interface SandboxInitPayload {
   type: 'ride:init';
-  bundle: string;
-  module: string;
+  id: string;
+  storageKey: string;
   capabilities: string[];
   sharedContextTopics?: string[];
   entryRelPath?: string;
@@ -60,8 +60,7 @@ export interface SandboxRpcResponse {
 }
 
 export interface CapabilityCaller {
-  bundle?: string;
-  module?: string;
+  id?: string;
   sharedContextTopics?: string[];
 }
 
@@ -69,45 +68,25 @@ export function parseModuleTarget(
   payload: unknown,
   caller?: CapabilityCaller,
 ): {
-  bundle?: string;
-  module: string;
+  target: string;
   rawTarget: string;
 } {
-  const rawModule =
+  const rawTarget =
     typeof payload === 'object' &&
     payload !== null &&
-    'module' in payload &&
-    typeof (payload as { module?: unknown }).module === 'string'
-      ? (payload as { module: string }).module.trim()
+    'target' in payload &&
+    typeof (payload as { target?: unknown }).target === 'string'
+      ? (payload as { target: string }).target.trim()
       : '';
-  const rawBundle =
-    typeof payload === 'object' &&
-    payload !== null &&
-    'bundle' in payload &&
-    typeof (payload as { bundle?: unknown }).bundle === 'string'
-      ? (payload as { bundle: string }).bundle.trim()
-      : '';
-  if (!rawModule || rawModule === 'self') {
+  if (!rawTarget || rawTarget === 'self') {
     return {
-      bundle: rawBundle || caller?.bundle,
-      module: caller?.module ?? 'self',
+      target: caller?.id ?? 'self',
       rawTarget: 'self',
     };
   }
-  if (rawModule.includes('/')) {
-    const slashIdx = rawModule.indexOf('/');
-    const b = rawModule.slice(0, slashIdx);
-    const m = rawModule.slice(slashIdx + 1);
-    return {
-      bundle: b || rawBundle || caller?.bundle,
-      module: m,
-      rawTarget: rawModule,
-    };
-  }
   return {
-    bundle: rawBundle || undefined,
-    module: rawModule,
-    rawTarget: rawModule,
+    target: rawTarget,
+    rawTarget,
   };
 }
 
@@ -139,40 +118,22 @@ function isTargetCallAllowed(
 ): boolean {
   if (prefixes.some((p) => declared.has(`${p}:*`))) return true;
   const target = parseModuleTarget(payload, caller);
-  const sameModule =
-    caller?.module !== undefined
-      ? target.module === caller.module
-      : target.rawTarget === 'self';
-  const sameBundle =
-    target.bundle === undefined ||
-    (caller?.bundle !== undefined && target.bundle === caller.bundle);
-  if (sameModule && sameBundle && prefixes.some((p) => declared.has(`${p}:self`))) {
+  const sameSelf =
+    target.rawTarget === 'self' || (caller?.id !== undefined && target.target === caller.id);
+  if (sameSelf && prefixes.some((p) => declared.has(`${p}:self`))) {
     return true;
   }
-  if (
-    target.bundle &&
-    prefixes.some(
-      (p) =>
-        declared.has(`${p}:${target.bundle}/*`) ||
-        declared.has(`${p}:${target.bundle}/${target.module}`),
-    )
-  ) {
-    return true;
+  if (target.target.startsWith('interface:')) {
+    const iface = target.target.slice('interface:'.length);
+    return prefixes.some(
+      (p) => declared.has(`${p}:interface:${iface}`) || declared.has(`${p}:${target.target}`),
+    );
   }
-  const crossBundleMismatch =
-    target.bundle !== undefined &&
-    caller?.bundle !== undefined &&
-    target.bundle !== caller.bundle;
-  if (
-    !crossBundleMismatch &&
-    (target.bundle === undefined || target.bundle === caller?.bundle) &&
-    target.module &&
-    target.module !== 'self' &&
-    prefixes.some((p) => declared.has(`${p}:${target.module}`))
-  ) {
-    return true;
-  }
-  return false;
+  return (
+    Boolean(target.target) &&
+    target.target !== 'self' &&
+    prefixes.some((p) => declared.has(`${p}:${target.target}`))
+  );
 }
 
 function isTopicCallAllowed(
@@ -206,15 +167,15 @@ export function requiredCapability(
   switch (kind) {
     case 'ext:http': {
       const target = parseModuleTarget(payload, caller);
-      return `ext_http:${target.module}`;
+      return `ext_http:${target.target}`;
     }
     case 'module:rpc': {
       const target = parseModuleTarget(payload, caller);
-      return `rpc:${target.module}`;
+      return `rpc:${target.target}`;
     }
     case 'module:streamSubscribe': {
       const target = parseModuleTarget(payload, caller);
-      return `module_stream:${target.module}`;
+      return `module_stream:${target.target}`;
     }
     case 'module:streamUnsubscribe':
       return null;
@@ -409,15 +370,9 @@ function sanitizeTargetPayload(
     typeof payload === 'object' && payload !== null
       ? { ...(payload as Record<string, unknown>) }
       : {};
-  delete base.callerBundle;
-  delete base.callerModule;
+  delete base.caller;
   const target = parseModuleTarget(base, caller);
-  base.module = target.module;
-  if (target.bundle !== undefined) {
-    base.bundle = target.bundle;
-  } else {
-    delete base.bundle;
-  }
+  base.target = target.target;
   return base;
 }
 
@@ -427,8 +382,8 @@ function sanitizeTargetPayload(
  */
 export function attachSandboxChannel(opts: {
   iframe: HTMLIFrameElement;
-  bundle: string;
-  module: string;
+  id: string;
+  storageKey: string;
   capabilities: string[];
   sharedContextTopics?: string[];
   entryRelPath?: string;
@@ -446,8 +401,7 @@ export function attachSandboxChannel(opts: {
   topicBroker?: TopicBroker;
   onStreamSubscribe?: (
     req: {
-      bundle?: string;
-      module?: string;
+      target?: string;
       channel: string;
       filter?: unknown;
     },
@@ -469,8 +423,7 @@ export function attachSandboxChannel(opts: {
   ];
   const allowed = new Set(capabilities);
   const caller: CapabilityCaller = {
-    bundle: opts.bundle,
-    module: opts.module,
+    id: opts.id,
     sharedContextTopics: opts.sharedContextTopics,
   };
   const topicUnsubs = new Map<string, () => void>();
@@ -496,7 +449,7 @@ export function attachSandboxChannel(opts: {
       channel.port1.postMessage({
         id: req.id,
         ok: false,
-        error: `capability denied (${missing}) for module ${opts.module}`,
+        error: `capability denied (${missing}) for module ${opts.id}`,
       } satisfies SandboxRpcResponse);
       return;
     }
@@ -555,8 +508,7 @@ export function attachSandboxChannel(opts: {
 
     if (req.kind === 'module:streamSubscribe' && opts.onStreamSubscribe) {
       const sanitized = sanitizeTargetPayload(req.payload, caller) as {
-        bundle?: string;
-        module?: string;
+        target?: string;
         channel?: string;
         filter?: unknown;
         localId?: string;
@@ -565,8 +517,7 @@ export function attachSandboxChannel(opts: {
       try {
         const unsub = await opts.onStreamSubscribe(
           {
-            bundle: sanitized.bundle,
-            module: sanitized.module,
+            target: sanitized.target,
             channel: String(sanitized.channel ?? ''),
             filter: sanitized.filter,
           },
@@ -625,8 +576,8 @@ export function attachSandboxChannel(opts: {
 
   const initPayload: SandboxInitPayload = {
     type: 'ride:init',
-    bundle: opts.bundle,
-    module: opts.module,
+    id: opts.id,
+    storageKey: opts.storageKey,
     capabilities,
     sharedContextTopics: opts.sharedContextTopics,
     entryRelPath: opts.entryRelPath,
@@ -738,8 +689,7 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
       let currentInsets = normalizeSystemInsets(data.insets); let currentChromeTop = data.chromeTop; let currentKeyboardAnimating = data.keyboardAnimating === true; let lastNotifiedInsets = currentInsets; let lastNotifiedChromeTop = currentChromeTop;
       const declared = new Set(data.capabilities);
       const caller: CapabilityCaller = {
-        bundle: data.bundle,
-        module: data.module,
+        id: data.id,
         sharedContextTopics: data.sharedContextTopics,
       };
       const pending = new Map<
@@ -872,12 +822,12 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
         },
         stream: {
           subscribe: <T = unknown>(
-            opts: { bundle?: string; module?: string; channel: string; filter?: unknown },
+            opts: { target?: string; channel: string; filter?: unknown },
             cb: (event: ModuleStreamEvent<T>) => void,
           ) => {
             if (!isCapabilityAllowed(declared, 'module:streamSubscribe', opts, caller)) {
               const missing = requiredCapability('module:streamSubscribe', opts, caller);
-              throw new Error(`capability denied (${missing}) for module ${data.module}`);
+              throw new Error(`capability denied (${missing}) for module ${data.id}`);
             }
             const localId = `stream-${nextStreamSeq++}`;
             streamListeners.set(localId, cb as (ev: ModuleStreamEvent) => void);
@@ -895,9 +845,13 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
         },
         media: {
           uploadPath: (scope, path, target) =>
-            call<string>('media:uploadPath', { scope, path, ...(target ?? {}) }),
+            call<string>('media:uploadPath', { scope, path, ...(target ? { target } : {}) }),
           size: (scope, path, target) =>
-            call<[number, number] | null>('media:size', { scope, path, ...(target ?? {}) }),
+            call<[number, number] | null>('media:size', {
+              scope,
+              path,
+              ...(target ? { target } : {}),
+            }),
           streamInfo: () => call<MediaProxyInfo | null>('media:streamInfo', {}),
         },
         storage: {
@@ -912,7 +866,7 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           subscribe: <T = unknown>(topic: string, cb: (value: T) => void) => {
             if (!isCapabilityAllowed(declared, 'topics:subscribe', { topic }, caller)) {
               const missing = requiredCapability('topics:subscribe', { topic }, caller);
-              throw new Error(`capability denied (${missing}) for module ${data.module}`);
+              throw new Error(`capability denied (${missing}) for module ${data.id}`);
             }
             let set = topicListeners.get(topic);
             if (!set) {
@@ -954,8 +908,8 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
             subPath = next;
           },
           navigateApp: (targetRoute) => call('navigation:navigateApp', { targetRoute }),
-          navigateModule: (bundle, module, path = '/', params = {}) =>
-            call('navigation:navigateModule', { bundle, module, path, params }),
+          navigateModule: (target, path = '/', params = {}) =>
+            call('navigation:navigateModule', { target, path, params }),
           goBack: () => call('navigation:goBack'),
         },
         ui: {

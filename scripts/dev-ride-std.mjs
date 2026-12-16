@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 /**
- * Watch local ride-std UI / package / optional WASM sources, incrementally
- * rebuild and update the local OCI layout directory (--no-oci-tar), and hot-push
- * the result to a running Ride daemon via `ride bundle install`.
+ * Watch local ride-std UI / module.json / optional WASM sources, incrementally
+ * rebuild and update per-module OCI layout directories (--no-oci-tar), and
+ * hot-push affected modules to a running Ride daemon via `ride bundle install`.
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { MODULE_CONFIGS, resolveModuleTargets } from "./package-ride-std.mjs";
 
 const ALL_UI_TARGETS = ["chat", "workspace"];
 
@@ -25,52 +27,57 @@ function findRideBin(root, explicit) {
   return exe;
 }
 
-export function classifyChange(relPath, bundleName = "ride-std") {
+export function classifyChange(relPath, bundleTarget = "ride-std") {
   const rel = String(relPath ?? "").replaceAll("\\", "/");
   if (!rel || rel.includes("/dist/") || rel.includes("/target/") || rel.includes("/node_modules/")) {
     return null;
   }
-  if (bundleName === "ride-std-ext") {
-    if (
-      rel.startsWith("crates/ride-std-ext/ride-std-ext-persona/ui/") ||
-      rel === "crates/ride-std-ext/bundle.json"
-    ) {
-      return { uiTargets: [], metaOnly: true, wasmCrates: [] };
-    }
-    const extMatch = rel.match(
-      /^crates\/ride-std-ext\/(ride-std-ext-[a-z0-9-]+)\/(src\/|wit\/|Cargo\.toml$)/,
-    );
-    if (extMatch) {
-      return { uiTargets: [], metaOnly: false, wasmCrates: [extMatch[1]] };
-    }
-    return null;
+  const active = new Set(resolveModuleTargets(bundleTarget));
+  const keepActive = (list) => list.filter((m) => active.has(m));
+
+  if (rel.startsWith("crates/ride-std-ext/ride-std-ext-persona/ui/")) {
+    const mods = keepActive(["ride-std-ext-persona"]);
+    return mods.length ? { modules: mods, uiTargets: [], metaOnly: true, wasmCrates: [] } : null;
   }
   if (
     rel.startsWith("crates/ride-std/ui/src/chat/") ||
     rel.startsWith("crates/ride-std/ui/entries/chat/")
   ) {
-    return { uiTargets: ["chat"], metaOnly: false, wasmCrates: [] };
+    const mods = keepActive(["ride-std-chat"]);
+    return mods.length ? { modules: mods, uiTargets: ["chat"], metaOnly: false, wasmCrates: [] } : null;
   }
   if (
     rel.startsWith("crates/ride-std/ui/src/workspace/") ||
     rel.startsWith("crates/ride-std/ui/entries/workspace/") ||
     rel.startsWith("crates/ride-std/ui/src/models/")
   ) {
-    return { uiTargets: ["workspace"], metaOnly: false, wasmCrates: [] };
+    const mods = keepActive(["ride-std-workspace"]);
+    return mods.length
+      ? { modules: mods, uiTargets: ["workspace"], metaOnly: false, wasmCrates: [] }
+      : null;
   }
   if (
     rel.startsWith("crates/ride-std/ui/src/") ||
     rel.startsWith("crates/ride-tauri/ui/packages/ui/src/") ||
     rel.startsWith("crates/ride-tauri/ui/packages/tokens/src/")
   ) {
-    return { uiTargets: ALL_UI_TARGETS, metaOnly: false, wasmCrates: [] };
+    const mods = keepActive(["ride-std-chat", "ride-std-workspace"]);
+    const uiTargets = mods.map((m) => MODULE_CONFIGS[m]?.uiTarget).filter(Boolean);
+    return mods.length ? { modules: mods, uiTargets, metaOnly: false, wasmCrates: [] } : null;
   }
-  if (rel === "crates/ride-std/bundle.json") {
-    return { uiTargets: [], metaOnly: true, wasmCrates: [] };
+
+  const metaMatch = rel.match(
+    /^crates\/(?:ride-std|ride-std-ext)\/(ride-std(?:-[a-z0-9]+)+)\/module\.json$/,
+  );
+  if (metaMatch && active.has(metaMatch[1])) {
+    return { modules: [metaMatch[1]], uiTargets: [], metaOnly: true, wasmCrates: [] };
   }
-  const wasmMatch = rel.match(/^crates\/ride-std\/(ride-std-[a-z0-9-]+)\/(src\/|wit\/|Cargo\.toml$)/);
-  if (wasmMatch) {
-    return { uiTargets: [], metaOnly: false, wasmCrates: [wasmMatch[1]] };
+
+  const wasmMatch = rel.match(
+    /^crates\/(?:ride-std|ride-std-ext)\/(ride-std(?:-[a-z0-9]+)+)\/(src\/|wit\/|Cargo\.toml$)/,
+  );
+  if (wasmMatch && active.has(wasmMatch[1])) {
+    return { modules: [wasmMatch[1]], uiTargets: [], metaOnly: false, wasmCrates: [wasmMatch[1]] };
   }
   return null;
 }
@@ -90,23 +97,24 @@ function pushToDaemon({ rideBin, layoutDir, url, home, yes, interactive }) {
   }
 }
 
-function runPackage({ root, bundle, wasmDir, distDir, onlyUi, skipUiBuild }) {
+function runPackage({ root, modules, wasmDir, distDir, onlyUi, skipUiBuild }) {
   const script = path.join(root, "scripts/package-ride-std.mjs");
   const args = [
     script,
     "--root",
     root,
     "--bundle",
-    bundle,
+    modules.join(","),
     "--wasm-dir",
     wasmDir,
     "--dist-dir",
     distDir,
     "--no-oci-tar",
   ];
-  if (skipUiBuild || bundle === "ride-std-ext") {
+  const needsUiBuild = !skipUiBuild && onlyUi.length > 0;
+  if (!needsUiBuild) {
     args.push("--skip-ui-build");
-  } else if (onlyUi.length > 0 && onlyUi.length < ALL_UI_TARGETS.length) {
+  } else if (onlyUi.length < ALL_UI_TARGETS.length) {
     args.push("--only-ui", onlyUi.join(","));
   }
   execFileSync(process.execPath, args, { cwd: root, stdio: "inherit" });
@@ -143,16 +151,13 @@ function main() {
 
   if (values.help) {
     process.stdout.write(
-      "Usage: node scripts/dev-ride-std.mjs [--root PATH] [--bundle ride-std|ride-std-ext] [--url URL] [--home PATH] [--ride-bin PATH] [--wasm-dir PATH] [--dist-dir PATH] [--watch-wasm] [--yes] [--skip-initial]\n",
+      "Usage: node scripts/dev-ride-std.mjs [--root PATH] [--bundle <crate|ride-std|ride-std-ext|all>] [--url URL] [--home PATH] [--ride-bin PATH] [--wasm-dir PATH] [--dist-dir PATH] [--watch-wasm] [--yes] [--skip-initial]\n",
     );
     return;
   }
 
-  const bundle = values.bundle;
-  if (bundle !== "ride-std" && bundle !== "ride-std-ext") {
-    throw new Error(`unsupported --bundle: ${bundle} (expected ride-std or ride-std-ext)`);
-  }
-
+  const targetSpec = values.bundle;
+  const targetModules = resolveModuleTargets(targetSpec);
   const root = path.resolve(values.root);
   const targetBase = process.env.CARGO_TARGET_DIR
     ? path.resolve(process.env.CARGO_TARGET_DIR)
@@ -164,32 +169,34 @@ function main() {
     ? path.resolve(root, values["dist-dir"])
     : path.join(targetBase, "ride-std-oci");
   const rideBin = findRideBin(root, values["ride-bin"]);
-  const layoutDir = path.join(distDir, `${bundle}.oci`);
 
   if (!values["skip-initial"]) {
     const t0 = Date.now();
+    const initialUi = targetModules.map((m) => MODULE_CONFIGS[m]?.uiTarget).filter(Boolean);
     runPackage({
       root,
-      bundle,
+      modules: targetModules,
       wasmDir,
       distDir,
-      onlyUi: bundle === "ride-std" ? ALL_UI_TARGETS : [],
-      skipUiBuild: bundle !== "ride-std",
+      onlyUi: initialUi,
+      skipUiBuild: initialUi.length === 0,
     });
-    pushToDaemon({
-      rideBin,
-      layoutDir,
-      url: values.url,
-      home: values.home,
-      yes: values.yes,
-      interactive: true,
-    });
+    for (const modName of targetModules) {
+      pushToDaemon({
+        rideBin,
+        layoutDir: path.join(distDir, `${modName}.oci`),
+        url: values.url,
+        home: values.home,
+        yes: values.yes,
+        interactive: true,
+      });
+    }
     console.log(`[dev-ride-std] initial hot-install ready in ${Date.now() - t0}ms`);
   }
 
+  const pendingMods = new Set();
   const pendingUi = new Set();
   const pendingWasm = new Set();
-  let pendingMeta = false;
   let running = false;
   let rerunQueued = false;
   let debounceTimer = null;
@@ -200,12 +207,13 @@ function main() {
       rerunQueued = true;
       return;
     }
-    if (pendingUi.size === 0 && pendingWasm.size === 0 && !pendingMeta) return;
+    if (pendingMods.size === 0) return;
+    const modules = [...pendingMods];
     const uiTargets = [...pendingUi];
     const wasmCrates = [...pendingWasm];
+    pendingMods.clear();
     pendingUi.clear();
     pendingWasm.clear();
-    pendingMeta = false;
     running = true;
     const t0 = Date.now();
     try {
@@ -214,21 +222,23 @@ function main() {
       }
       runPackage({
         root,
-        bundle,
+        modules,
         wasmDir,
         distDir,
         onlyUi: uiTargets,
         skipUiBuild: uiTargets.length === 0,
       });
-      pushToDaemon({
-        rideBin,
-        layoutDir,
-        url: values.url,
-        home: values.home,
-        yes: false,
-        interactive: false,
-      });
-      console.log(`[dev-ride-std] hot-reloaded in ${Date.now() - t0}ms`);
+      for (const modName of modules) {
+        pushToDaemon({
+          rideBin,
+          layoutDir: path.join(distDir, `${modName}.oci`),
+          url: values.url,
+          home: values.home,
+          yes: false,
+          interactive: false,
+        });
+      }
+      console.log(`[dev-ride-std] hot-reloaded ${modules.join(", ")} in ${Date.now() - t0}ms`);
     } catch (err) {
       console.error(`[dev-ride-std] reload failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -240,18 +250,24 @@ function main() {
     }
   };
 
-  const watchRoots =
-    bundle === "ride-std-ext"
-      ? ["crates/ride-std-ext/ride-std-ext-persona/ui", "crates/ride-std-ext/bundle.json"]
-      : [
+  const watchRoots = [
+    ...targetModules.map((m) => MODULE_CONFIGS[m].manifestPath),
+    ...(targetModules.includes("ride-std-ext-persona")
+      ? ["crates/ride-std-ext/ride-std-ext-persona/ui"]
+      : []),
+    ...(targetModules.some((m) => m === "ride-std-chat" || m === "ride-std-workspace")
+      ? [
           "crates/ride-std/ui/src",
           "crates/ride-std/ui/entries",
-          "crates/ride-std/bundle.json",
           "crates/ride-tauri/ui/packages/ui/src",
           "crates/ride-tauri/ui/packages/tokens/src",
-        ];
+        ]
+      : []),
+  ];
   if (values["watch-wasm"]) {
-    watchRoots.push(bundle === "ride-std-ext" ? "crates/ride-std-ext" : "crates/ride-std");
+    const groups = new Set(targetModules.map((m) => MODULE_CONFIGS[m].group));
+    if (groups.has("ride-std")) watchRoots.push("crates/ride-std");
+    if (groups.has("ride-std-ext")) watchRoots.push("crates/ride-std-ext");
   }
 
   const watchers = [];
@@ -265,12 +281,12 @@ function main() {
           ? path.posix.join(relRoot, String(filename).replaceAll("\\", "/"))
           : relRoot
         : relRoot;
-      const hit = classifyChange(changed, bundle);
+      const hit = classifyChange(changed, targetSpec);
       if (!hit) return;
       if (hit.wasmCrates.length > 0 && !values["watch-wasm"]) return;
+      for (const m of hit.modules) pendingMods.add(m);
       for (const u of hit.uiTargets) pendingUi.add(u);
       for (const w of hit.wasmCrates) pendingWasm.add(w);
-      if (hit.metaOnly) pendingMeta = true;
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(flush, 250);
     });
@@ -278,13 +294,14 @@ function main() {
   }
 
   console.log(
-    `[dev-ride-std] watching UI${values["watch-wasm"] ? " + wasm" : ""} -> ${values.url || "local daemon"} (Ctrl+C to stop)`,
+    `[dev-ride-std] watching ${targetModules.join(", ")} (UI${values["watch-wasm"] ? " + wasm" : ""}) -> ${values.url || "local daemon"} (Ctrl+C to stop)`,
   );
-
   process.on("SIGINT", () => {
     for (const w of watchers) w.close();
     process.exit(0);
   });
 }
 
-main();
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  main();
+}

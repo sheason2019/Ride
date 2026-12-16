@@ -140,13 +140,13 @@ async fn contributed(agent_id: &str, subagent: bool) -> Result<Vec<InstructionSe
             Ok(raw) => match serde_json::from_slice::<InstructionResponse>(&raw) {
                 Ok(resp) => sections.extend(resp.sections),
                 Err(err) => eprintln!(
-                    "warning: failed to parse instruction contribution from `{}/{}`: {err}",
-                    c.source.bundle, c.source.module
+                    "warning: failed to parse instruction contribution from `{}`: {err}",
+                    c.source
                 ),
             },
             Err(err) => eprintln!(
-                "warning: instruction contributor `{}/{}` failed: {err}",
-                c.source.bundle, c.source.module
+                "warning: instruction contributor `{}` failed: {err}",
+                c.source
             ),
         }
     }

@@ -14,20 +14,21 @@ use super::overlays::{PaletteAction, PaletteEntry};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RouteId {
-    pub bundle: String,
-    pub module: String,
+    pub id: String,
+    pub storage_key: String,
     pub path: String,
 }
 
 impl RouteId {
     pub fn canonical_path(&self) -> String {
-        format!("/m/{}/{}{}", self.bundle, self.module, self.path)
+        format!("/m/{}{}", self.storage_key, self.path)
     }
 }
 
 #[derive(Clone)]
 pub struct RegisteredRoute {
     pub id: RouteId,
+    pub provides: Vec<String>,
     pub label: String,
     pub presentation: Presentation,
     pub order: i32,
@@ -134,23 +135,35 @@ impl Router {
         self.routes.iter().find(|r| &r.id == id)
     }
 
-    pub fn resolve_route(
-        &self,
-        caller_bundle: &str,
-        caller_module: &str,
-        path: &str,
-    ) -> Option<RegisteredRoute> {
+    pub fn resolve_route(&self, caller_id: &str, path: &str) -> Option<RegisteredRoute> {
         let trimmed = path.trim();
+        if trimmed.starts_with("/m/interface:") {
+            let mut matches = self.routes.iter().filter(|r| {
+                r.provides
+                    .iter()
+                    .any(|p| interface_route_matches(p, &r.id.path, trimmed))
+            });
+            let first = matches.next()?;
+            if matches.next().is_some() {
+                return None;
+            }
+            return Some(first.clone());
+        }
         if trimmed.starts_with("/m/") {
             return self
                 .routes
                 .iter()
-                .find(|r| r.id.canonical_path() == trimmed)
+                .find(|r| {
+                    r.id.canonical_path() == trimmed
+                        || format!("/m/{}{}", r.id.id, r.id.path) == trimmed
+                })
                 .cloned();
         }
-        if let Some(own) = self.routes.iter().find(|r| {
-            r.id.bundle == caller_bundle && r.id.module == caller_module && r.id.path == trimmed
-        }) {
+        if let Some(own) = self
+            .routes
+            .iter()
+            .find(|r| r.id.id == caller_id && r.id.path == trimmed)
+        {
             return Some(own.clone());
         }
         let mut matches = self.routes.iter().filter(|r| r.id.path == trimmed);
@@ -161,17 +174,14 @@ impl Router {
         Some(first.clone())
     }
 
-    /// Synchronizes route & command catalogs from live `ride:ratatui@0.3.0`
+    /// Synchronizes route & command catalogs from live `ride:ratatui@0.4.0`
     /// host registrations matched against active synchronized peer modules.
     pub fn sync_routes(&mut self, registry: &TuiRouteRegistry, synced: &[SyncedModule]) {
         use crate::types::LogLevel;
 
         let mut new_routes = Vec::new();
         for entry in registry.snapshot_routes() {
-            let Some(meta) = synced
-                .iter()
-                .find(|m| m.bundle == entry.bundle && m.module == entry.module)
-            else {
+            let Some(meta) = synced.iter().find(|m| m.id == entry.id) else {
                 continue;
             };
             let topics = registry.topics_for_instance(entry.instance_id);
@@ -180,39 +190,26 @@ impl Router {
 
         let mut new_commands = Vec::new();
         for cmd in registry.snapshot_commands() {
-            if synced
-                .iter()
-                .any(|m| m.bundle == cmd.bundle && m.module == cmd.module)
-            {
-                new_commands.push(build_registered_command(cmd));
+            if let Some(meta) = synced.iter().find(|m| m.id == cmd.id) {
+                new_commands.push(build_registered_command(cmd, meta));
             }
         }
         // Keep routes of synced modules that are currently faulted (e.g. panicked/trapped)
         // so the top bar and `[R] 重新加载路由` remain intact until restarted or disabled.
         for slot in self.keep_alive.values().chain(self.modal_stack.iter()) {
             let crashed_while_synced = (slot.is_faulted() || slot.route.entry.tx.is_closed())
-                && synced
-                    .iter()
-                    .any(|m| m.bundle == slot.route.id.bundle && m.module == slot.route.id.module);
+                && synced.iter().any(|m| m.id == slot.route.id.id);
             if crashed_while_synced && !new_routes.iter().any(|r| r.id == slot.route.id) {
                 let mut preserved = slot.route.clone();
-                if let Some(meta) = synced
-                    .iter()
-                    .find(|m| m.bundle == preserved.id.bundle && m.module == preserved.id.module)
-                {
+                if let Some(meta) = synced.iter().find(|m| m.id == preserved.id.id) {
                     preserved.capabilities = meta.capabilities.clone();
+                    preserved.provides = meta.provides.clone();
                 }
                 new_routes.push(preserved);
             }
         }
-        new_routes.sort_by(|a, b| {
-            (a.order, &a.id.bundle, &a.id.module, &a.id.path).cmp(&(
-                b.order,
-                &b.id.bundle,
-                &b.id.module,
-                &b.id.path,
-            ))
-        });
+        new_routes
+            .sort_by(|a, b| (a.order, &a.id.id, &a.id.path).cmp(&(b.order, &b.id.id, &b.id.path)));
 
         let route_map: HashMap<&RouteId, &RegisteredRoute> =
             new_routes.iter().map(|r| (&r.id, r)).collect();
@@ -227,7 +224,7 @@ impl Router {
                     next_keep_alive.insert(id, slot);
                 } else if slot.is_capturing_text() {
                     if !self.deferred_upgrades.contains_key(&id) {
-                        deferred_notified.push(next.id.bundle.clone());
+                        deferred_notified.push(next.id.id.clone());
                     }
                     next_deferred.insert(id.clone(), next.clone());
                     next_keep_alive.insert(id, slot);
@@ -245,7 +242,7 @@ impl Router {
                     next_modals.push(slot);
                 } else if slot.is_capturing_text() {
                     if !self.deferred_upgrades.contains_key(&slot.route.id) {
-                        deferred_notified.push(next.id.bundle.clone());
+                        deferred_notified.push(next.id.id.clone());
                     }
                     next_deferred.insert(slot.route.id.clone(), next.clone());
                     next_modals.push(slot);
@@ -255,7 +252,7 @@ impl Router {
                     next_modals.push(slot);
                 }
             } else {
-                dropped_modal_bundles.push(slot.route.id.bundle);
+                dropped_modal_bundles.push(slot.route.id.id);
             }
         }
         self.modal_stack = next_modals;
@@ -309,7 +306,7 @@ impl Router {
             {
                 self.pending_toasts.push((
                     LogLevel::Warn,
-                    format!("「{}」视图已停用，已切换至默认页面", prev.bundle),
+                    format!("「{}」视图已停用，已切换至默认页面", prev.id),
                 ));
             }
         }
@@ -490,6 +487,19 @@ impl Router {
     }
 }
 
+fn interface_route_matches(provided: &str, route_path: &str, target_uri: &str) -> bool {
+    let iface = provided
+        .rsplit_once('@')
+        .map_or(provided, |(head, _)| head)
+        .trim();
+    if route_path == "/" {
+        target_uri == format!("/m/interface:{iface}")
+            || target_uri == format!("/m/interface:{iface}/")
+    } else {
+        target_uri == format!("/m/interface:{iface}{route_path}")
+    }
+}
+
 fn slot_matches_route(slot: &RouteSlot, next: Option<&RegisteredRoute>) -> bool {
     let Some(next) = next else {
         return false;
@@ -504,10 +514,11 @@ fn build_registered_route(
 ) -> RegisteredRoute {
     RegisteredRoute {
         id: RouteId {
-            bundle: entry.bundle.clone(),
-            module: entry.module.clone(),
+            id: entry.id.clone(),
+            storage_key: meta.storage_key.clone(),
             path: entry.spec.path.clone(),
         },
+        provides: meta.provides.clone(),
         label: entry.spec.label.clone(),
         presentation: entry.spec.presentation,
         order: entry.spec.order,
@@ -519,13 +530,13 @@ fn build_registered_route(
     }
 }
 
-fn build_registered_command(c: RegisteredCommandEntry) -> RegisteredCommand {
+fn build_registered_command(c: RegisteredCommandEntry, meta: &SyncedModule) -> RegisteredCommand {
     RegisteredCommand {
         id: c.spec.id,
         label: c.spec.label,
         route_id: RouteId {
-            bundle: c.bundle,
-            module: c.module,
+            id: c.id,
+            storage_key: meta.storage_key.clone(),
             path: c.spec.route_path,
         },
         presentation: c.spec.presentation,

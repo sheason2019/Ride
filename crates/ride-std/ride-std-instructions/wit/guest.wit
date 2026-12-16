@@ -3,7 +3,7 @@ package ride:std-instructions@0.1.0;
 /// The instructions module: owns the system prompt a turn runs on and the
 /// `instructions` tool. Needs host_fs and host_env to read the host's tree.
 world instructions-guest {
-    include ride:kernel/ride-module@0.3.0;
+    include ride:kernel/ride-module@0.4.0;
     import ride:std-provider/types@0.1.0;
     import ride:std-agent/agent@0.1.0;
     import ride:std-workspace/ext@0.1.0;

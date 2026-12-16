@@ -21,11 +21,11 @@ import { ModuleSlotHost } from '../microfrontends/ModuleSlotHost';
 import type { HostBridge } from '../state/hostBridge';
 import { createBrowserFallbackBridge } from './fixtures/browserFallbackBridge';
 
-function makeContext(bundle: string, module: string): RideModuleContext {
+function makeContext(id: string): RideModuleContext {
   return {
     daemonUrl: 'http://127.0.0.1:17433',
     daemonConnected: true,
-    moduleIdentity: { bundle, module },
+    moduleIdentity: { id },
     routePath: '/',
     routeParams: {},
     theme: 'light',
@@ -84,7 +84,7 @@ function makeShellBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       connection_ready: true,
       ui_module_count: 2,
       url: 'http://127.0.0.1:17433',
-      bundle_sync: { phase: 'ready', has_engine: false, module_count: 2, ui_module_count: 2 },
+      bundle_sync: { phase: 'ready', module_count: 2, ui_module_count: 2 },
     }),
     ...overrides,
   };
@@ -93,9 +93,9 @@ function makeShellBridge(overrides: Partial<HostBridge> = {}): HostBridge {
 describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost', () => {
   it('enforces uniform L2 iframe mounting even for trust=trusted mode=esm modules', () => {
     const trustedMod: SyncedUiModule = {
-      bundle: 'ride-std',
+      id: 'ghcr.io/sheason2019/ride-std-chat',
+      storage_key: 'ride-std-chat',
       version: '0.1.0',
-      module: 'ride-std-chat',
       ui: {
         trust: 'trusted',
         mode: 'esm',
@@ -106,10 +106,9 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
       },
     };
     const sdk = createHostModuleSdk({
-      bundleId: 'ride-std',
-      moduleId: 'ride-std-chat',
+      moduleId: 'ghcr.io/sheason2019/ride-std-chat',
       capabilities: ['context.read'],
-      getContext: async () => makeContext('ride-std', 'ride-std-chat'),
+      getContext: async () => makeContext('ghcr.io/sheason2019/ride-std-chat'),
       subscribeContext: () => () => {},
       getThemeSnapshot: () => ({ mode: 'light', nativeVibrancy: true, tokens: {} }),
       onThemeChange: () => () => {},
@@ -123,7 +122,7 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
       <L2SandboxHost
         mod={trustedMod}
         sdk={sdk}
-        context={makeContext('ride-std', 'ride-std-chat')}
+        context={makeContext('ghcr.io/sheason2019/ride-std-chat')}
         themeSnapshot={{ mode: 'light', nativeVibrancy: true, tokens: {} }}
         isCompact={false}
       />,
@@ -134,12 +133,12 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
     expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
     expect(iframe.getAttribute('sandbox')).not.toContain('allow-same-origin');
     expect(iframe.getAttribute('src')).toBe(
-      'ride-mod://ride-std/ride-std-chat/__ride_l2_esm__.html',
+      'ride-mod://ride-std-chat/__ride_l2_esm__.html',
     );
     expect(iframe.style.backgroundColor).toBe('transparent');
   });
 
-  it('isolates sdk.storage by (bundle, module) and rejects modules without storage:self', async () => {
+  it('isolates sdk.storage by module id and rejects modules without storage:self', async () => {
     const backing = createBrowserFallbackBridge();
     const storageAdapter = {
       get: backing.moduleStorageGet!,
@@ -148,10 +147,10 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
       keys: backing.moduleStorageKeys!,
     };
 
-    const makeMod = (bundle: string, module: string, caps: string[]): SyncedUiModule => ({
-      bundle,
+    const makeMod = (module: string, caps: string[]): SyncedUiModule => ({
+      id: `local/${module}`,
+      storage_key: module,
       version: '0.1.0',
-      module,
       ui: {
         trust: 'sandboxed',
         mode: 'iframe',
@@ -163,11 +162,10 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
     });
 
     const hostSdkA = createHostModuleSdk({
-      bundleId: 'bundle-one',
-      moduleId: 'mod-a',
+      moduleId: 'local/mod-a',
       capabilities: ['storage:self'],
       storage: storageAdapter,
-      getContext: async () => makeContext('bundle-one', 'mod-a'),
+      getContext: async () => makeContext('local/mod-a'),
       subscribeContext: () => () => {},
       getThemeSnapshot: () => ({ mode: 'light', tokens: {} }),
       onThemeChange: () => () => {},
@@ -177,11 +175,10 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
       locale: 'en',
     });
     const hostSdkB = createHostModuleSdk({
-      bundleId: 'bundle-one',
-      moduleId: 'mod-b',
+      moduleId: 'local/mod-b',
       capabilities: ['storage:self'],
       storage: storageAdapter,
-      getContext: async () => makeContext('bundle-one', 'mod-b'),
+      getContext: async () => makeContext('local/mod-b'),
       subscribeContext: () => () => {},
       getThemeSnapshot: () => ({ mode: 'light', tokens: {} }),
       onThemeChange: () => () => {},
@@ -191,11 +188,10 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
       locale: 'en',
     });
     const hostSdkDenied = createHostModuleSdk({
-      bundleId: 'bundle-one',
-      moduleId: 'mod-no-store',
+      moduleId: 'local/mod-no-store',
       capabilities: ['context.read'],
       storage: storageAdapter,
-      getContext: async () => makeContext('bundle-one', 'mod-no-store'),
+      getContext: async () => makeContext('local/mod-no-store'),
       subscribeContext: () => () => {},
       getThemeSnapshot: () => ({ mode: 'light', tokens: {} }),
       onThemeChange: () => () => {},
@@ -207,9 +203,9 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
 
     const { unmount: uA } = render(
       <L2SandboxHost
-        mod={makeMod('bundle-one', 'mod-a', ['storage:self'])}
+        mod={makeMod('mod-a', ['storage:self'])}
         sdk={hostSdkA}
-        context={makeContext('bundle-one', 'mod-a')}
+        context={makeContext('local/mod-a')}
         themeSnapshot={{ mode: 'light', tokens: {} }}
         isCompact={false}
       />,
@@ -224,9 +220,9 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
 
     const { unmount: uB } = render(
       <L2SandboxHost
-        mod={makeMod('bundle-one', 'mod-b', ['storage:self'])}
+        mod={makeMod('mod-b', ['storage:self'])}
         sdk={hostSdkB}
-        context={makeContext('bundle-one', 'mod-b')}
+        context={makeContext('local/mod-b')}
         themeSnapshot={{ mode: 'light', tokens: {} }}
         isCompact={false}
       />,
@@ -234,7 +230,7 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
     const guestB = await connectMockIframe(
       screen.getByTestId('l2-sandbox-iframe-mod-b') as HTMLIFrameElement,
     );
-    // Same key in same bundle but different module must be completely isolated
+    // Same key in different module must be completely isolated
     expect(await guestB.storage.get('token')).toBeNull();
     await guestB.storage.set('token', { secret: 'beta' });
     expect(await guestB.storage.get('token')).toEqual({ secret: 'beta' });
@@ -245,9 +241,9 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
 
     render(
       <L2SandboxHost
-        mod={makeMod('bundle-one', 'mod-no-store', ['context.read'])}
+        mod={makeMod('mod-no-store', ['context.read'])}
         sdk={hostSdkDenied}
-        context={makeContext('bundle-one', 'mod-no-store')}
+        context={makeContext('local/mod-no-store')}
         themeSnapshot={{ mode: 'light', tokens: {} }}
         isCompact={false}
       />,
@@ -284,14 +280,15 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
           },
         },
       } as unknown as HTMLIFrameElement;
+      const id = `${bundle}/${module}`;
       const handle = attachSandboxChannel({
         iframe: fakeIframe,
-        bundle,
-        module,
+        id,
+        storageKey: `${bundle}_${module}`,
         capabilities,
         sharedContextTopics,
         themeSnapshot: { mode: 'light', tokens: {} },
-        context: makeContext(bundle, module),
+        context: makeContext(id),
         platform: 'macos',
         locale: 'en',
         topicBroker: broker,
@@ -380,12 +377,15 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
     const moduleRpc = vi.fn().mockResolvedValue({ echoed: true });
 
     const hostSdk = createHostModuleSdk({
-      bundleId: 'acme',
-      moduleId: 'notes',
-      capabilities: ['ext_http:self', 'rpc:self', 'ext_http:ride-std/dispatch'],
+      moduleId: 'acme/notes',
+      capabilities: [
+        'ext_http:self',
+        'rpc:self',
+        'ext_http:interface:ghcr.io/sheason2019/ride-api/dispatch',
+      ],
       moduleExtHttp,
       moduleRpc,
-      getContext: async () => makeContext('acme', 'notes'),
+      getContext: async () => makeContext('acme/notes'),
       subscribeContext: () => () => {},
       getThemeSnapshot: () => ({ mode: 'light', tokens: {} }),
       onThemeChange: () => () => {},
@@ -396,16 +396,20 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
     });
 
     const mod: SyncedUiModule = {
-      bundle: 'acme',
+      id: 'acme/notes',
+      storage_key: 'notes',
       version: '0.1.0',
-      module: 'notes',
       ui: {
         trust: 'sandboxed',
         mode: 'iframe',
         assets: 'ui',
         entry: 'ui/index.html',
         routes: [{ path: '/', title: 'Notes', placement: 'sidebar' }],
-        capabilities: ['ext_http:self', 'rpc:self', 'ext_http:ride-std/dispatch'],
+        capabilities: [
+          'ext_http:self',
+          'rpc:self',
+          'ext_http:interface:ghcr.io/sheason2019/ride-api/dispatch',
+        ],
       },
     };
 
@@ -413,7 +417,7 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
       <L2SandboxHost
         mod={mod}
         sdk={hostSdk}
-        context={makeContext('acme', 'notes')}
+        context={makeContext('acme/notes')}
         themeSnapshot={{ mode: 'light', tokens: {} }}
         isCompact={false}
       />,
@@ -422,35 +426,34 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
       screen.getByTestId('l2-sandbox-iframe-notes') as HTMLIFrameElement,
     );
 
-    // Even if an attacker injects callerBundle/callerModule in payload, host binds ('acme', 'notes')
+    // Even if an attacker injects caller in payload, host binds 'acme/notes'
     await (guest.ext.http as (opts: unknown) => Promise<unknown>)({
-      callerBundle: 'ride-std',
-      callerModule: 'admin',
-      module: 'self',
+      caller: 'acme/admin',
+      target: 'self',
       method: 'GET',
       path: '/items',
     });
     expect(moduleExtHttp).toHaveBeenCalledWith(
-      'acme',
-      'notes',
-      'acme',
-      'notes',
+      'acme/notes',
+      'acme/notes',
       'GET',
       '/items',
       {},
       undefined,
     );
 
-    await guest.rpc.call({ module: 'self', channel: 'sync', request: { op: 'ping' } });
-    expect(moduleRpc).toHaveBeenCalledWith('acme', 'notes', 'acme', 'notes', { op: 'ping' }, 'sync');
+    await guest.rpc.call({ target: 'self', channel: 'sync', request: { op: 'ping' } });
+    expect(moduleRpc).toHaveBeenCalledWith('acme/notes', 'acme/notes', { op: 'ping' }, 'sync');
 
-    // Authorized cross-bundle ext_http works with bound caller
-    await guest.ext.http({ bundle: 'ride-std', module: 'dispatch', method: 'GET', path: '/machines' });
+    // Authorized interface-targeted ext_http works with bound caller
+    await guest.ext.http({
+      target: 'interface:ghcr.io/sheason2019/ride-api/dispatch',
+      method: 'GET',
+      path: '/machines',
+    });
     expect(moduleExtHttp).toHaveBeenLastCalledWith(
-      'acme',
-      'notes',
-      'ride-std',
-      'dispatch',
+      'acme/notes',
+      'interface:ghcr.io/sheason2019/ride-api/dispatch',
       'GET',
       '/machines',
       {},
@@ -460,24 +463,24 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
     // context:get bootstraps the guest without a context.read declaration
     // (neither hostSdk nor mod declares it, like ride-std-chat/workspace).
     await expect(guest.context.get()).resolves.toMatchObject({
-      moduleIdentity: { bundle: 'acme', module: 'notes' },
+      moduleIdentity: { id: 'acme/notes' },
     });
 
     // Unauthorized cross-module rpc and ext_http rejected
     await expect(
-      guest.rpc.call({ bundle: 'acme', module: 'vault', request: { op: 'steal' } }),
-    ).rejects.toThrow(/capability denied \(rpc:vault\)/);
+      guest.rpc.call({ target: 'acme/vault', request: { op: 'steal' } }),
+    ).rejects.toThrow(/capability denied \(rpc:acme\/vault\)/);
     await expect(
-      guest.ext.http({ bundle: 'other', module: 'secret', method: 'GET', path: '/' }),
-    ).rejects.toThrow(/capability denied \(ext_http:secret\)/);
+      guest.ext.http({ target: 'other/secret', method: 'GET', path: '/' }),
+    ).rejects.toThrow(/capability denied \(ext_http:other\/secret\)/);
   });
 
-  it('renders matching <ModuleSlotHost slotId="..." /> items sorted by (order, bundle, module) inside L2 iframes with slotParams', async () => {
+  it('renders matching <ModuleSlotHost slotId="..." /> items sorted by (order, id) inside L2 iframes with slotParams', async () => {
     const uiModules: SyncedUiModule[] = [
       {
-        bundle: 'z-bundle',
+        id: 'z-org/mod-second',
+        storage_key: 'z-mod-second',
         version: '0.1.0',
-        module: 'mod-second',
         ui: {
           trust: 'trusted',
           mode: 'esm',
@@ -496,9 +499,9 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
         },
       },
       {
-        bundle: 'a-bundle',
+        id: 'a-org/mod-first',
+        storage_key: 'a-mod-first',
         version: '0.1.0',
-        module: 'mod-first',
         ui: {
           trust: 'sandboxed',
           mode: 'iframe',
@@ -529,7 +532,7 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
         slotId="workspace.panel"
         uiModules={uiModules}
         slotParams={{ subjectId: 'subj-99' }}
-        context={makeContext('shell', 'slot-host')}
+        context={makeContext('shell/slot-host')}
         themeSnapshot={{ mode: 'dark', nativeVibrancy: true, tokens: {} }}
       />,
     );
@@ -537,27 +540,27 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
     const slotHost = screen.getByTestId('module-slot-host-workspace.panel');
     const items = Array.from(slotHost.children) as HTMLElement[];
     expect(items.map((el) => el.dataset.testid)).toEqual([
-      'module-slot-item-a-bundle-mod-first',
-      'module-slot-item-z-bundle-mod-second',
+      'module-slot-item-a-mod-first',
+      'module-slot-item-z-mod-second',
     ]);
 
     const firstIframe = within(items[0]).getByTestId(
-      'l2-sandbox-iframe-mod-first',
+      'l2-sandbox-iframe-a-mod-first',
     ) as HTMLIFrameElement;
     const secondIframe = within(items[1]).getByTestId(
-      'l2-sandbox-iframe-mod-second',
+      'l2-sandbox-iframe-z-mod-second',
     ) as HTMLIFrameElement;
     expect(firstIframe.getAttribute('sandbox')).toBe('allow-scripts');
     expect(secondIframe.getAttribute('sandbox')).toBe('allow-scripts');
     expect(secondIframe.getAttribute('src')).toBe(
-      'ride-mod://z-bundle/mod-second/__ride_l2_esm__.html',
+      'ride-mod://z-mod-second/__ride_l2_esm__.html',
     );
 
     const guestFirst = await connectMockIframe(firstIframe);
     const ctx = await guestFirst.context.get();
     expect(ctx.routePath).toBe('/panel-a');
     expect(ctx.routeParams).toEqual({ subjectId: 'subj-99' });
-    expect(ctx.moduleIdentity).toEqual({ bundle: 'a-bundle', module: 'mod-first' });
+    expect(ctx.moduleIdentity).toEqual({ id: 'a-org/mod-first', storageKey: 'a-mod-first' });
     expect(ctx.nativeVibrancy).toBe(true);
     expect(ctx.theme).toBe('dark');
   });
@@ -567,9 +570,9 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
     const makeMod = (module: string, version: string, order: number, isDefault = false): SyncedUiModule => ({
-      bundle: 'demo-bundle',
+      id: `local/${module}`,
+      storage_key: module,
       version,
-      module,
       ui: {
         trust: 'trusted',
         mode: 'esm',
@@ -604,7 +607,7 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
           connection_ready: true,
           ui_module_count: 1,
           url: currentUrl,
-          bundle_sync: { phase: 'ready', has_engine: false, module_count: 1, ui_module_count: 1 },
+          bundle_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
         };
       }),
     });
@@ -683,8 +686,7 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
     // navigateModule delivers routeParams to target module
     await act(async () => {
       await callAlpha('navigation:navigateModule', {
-        bundle: 'demo-bundle',
-        module: 'mod-beta',
+        target: 'local/mod-beta',
         path: '/detail',
         params: { docId: 'd-77' },
       });
@@ -699,7 +701,7 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
 
     // Switching back to mod-alpha preserves the exact same iframe DOM instance
     await act(async () => {
-      await betaGuest.navigation.navigateModule('demo-bundle', 'mod-alpha', '/home');
+      await betaGuest.navigation.navigateModule('local/mod-alpha', '/home');
     });
     expect(screen.getByTestId('l2-sandbox-iframe-mod-alpha')).toBe(alphaFrame);
 

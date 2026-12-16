@@ -1,4 +1,4 @@
-//! Pure WIT `ride:ratatui@0.3.0` view controller for `ride-std-workspace` (`/workspace`).
+//! Pure WIT `ride:ratatui@0.4.0` view controller for `ride-std-workspace` (`/workspace`).
 
 use serde_json::{Value, json};
 
@@ -9,10 +9,13 @@ use crate::ride::ratatui::types::{
     SurfaceTone, TextAlign, TextWrap, Tone, UiEvent,
 };
 
-use super::super::{box_style, pad_hv, parse_opt_string, rpc_json, topic_set_json};
+use super::super::{
+    apply_list_frame_bg, box_style, mount_list_frame, pad_hv, parse_opt_string, rpc_json,
+    topic_set_json,
+};
 use super::model::{
-    CHAT_ROUTE, CLIENT_BUNDLE, CLIENT_MODULE, DISPATCH_MODULE, MachineEntry, MachinesReply,
-    TOPIC_ACTIVE_AGENT, TOPIC_PENDING_MODEL, WorkspaceAgent, WorkspaceSnapshot, translate_state,
+    CHAT_ROUTE, CLIENT_TARGET, DISPATCH_TARGET, MachineEntry, MachinesReply, TOPIC_ACTIVE_AGENT,
+    TOPIC_PENDING_MODEL, WorkspaceAgent, WorkspaceSnapshot, translate_state,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -82,35 +85,13 @@ struct MountedDom {
 
 impl MountedDom {
     fn mount(surface: &Surface, bg: SurfaceTone) -> Self {
-        let mut root_s = box_style(FlexDirection::Column);
-        root_s.flex_grow = 1.0;
-        root_s.bg = bg;
-        let root = surface.create_box(&root_s);
-
-        let mut hdr_s = box_style(FlexDirection::Row);
-        hdr_s.justify_content = Justify::SpaceBetween;
-        hdr_s.padding = pad_hv(1, 0);
-        hdr_s.bg = bg;
-        let header = surface.create_box(&hdr_s);
-
-        let mut tl_s = box_style(FlexDirection::Column);
-        tl_s.fg = Tone::Accent;
-        tl_s.bold = true;
-        let title_left =
-            surface.create_text("工作区 · 会话", TextWrap::Truncate, TextAlign::Left, &tl_s);
-
-        let mut tr_s = box_style(FlexDirection::Column);
-        tr_s.fg = Tone::Muted;
-        let title_right = surface.create_text("", TextWrap::Wrap, TextAlign::Left, &tr_s);
-        header.append_child(&title_left);
-        header.append_child(&title_right);
-
-        let mut list_s = box_style(FlexDirection::Column);
-        list_s.flex_grow = 1.0;
-        list_s.padding = pad_hv(1, 0);
-        list_s.bg = bg;
-        list_s.id = Some("sessions-list".into());
-        let list = surface.create_list(&[], None, Some("暂无会话，按 n 新建。"), &list_s);
+        let (root, header, _title_left, title_right, list) = mount_list_frame(
+            surface,
+            bg,
+            "工作区 · 会话",
+            "sessions-list",
+            "暂无会话，按 n 新建。",
+        );
 
         let mut div_s = box_style(FlexDirection::Column);
         div_s.fg = Tone::Muted;
@@ -133,8 +114,6 @@ impl MountedDom {
         footer.append_child(&machines_text);
         footer.append_child(&keybar);
 
-        root.append_child(&header);
-        root.append_child(&list);
         root.append_child(&subpanel);
         root.append_child(&div_bot);
         root.append_child(&footer);
@@ -157,23 +136,7 @@ impl MountedDom {
 
     fn sync(&mut self, surface: &Surface, state: &WorkspaceState) {
         let bg = state.surface_bg();
-        let mut root_s = box_style(FlexDirection::Column);
-        root_s.flex_grow = 1.0;
-        root_s.bg = bg;
-        self.root.set_style(&root_s);
-
-        let mut hdr_s = box_style(FlexDirection::Row);
-        hdr_s.justify_content = Justify::SpaceBetween;
-        hdr_s.padding = pad_hv(1, 0);
-        hdr_s.bg = bg;
-        self.header.set_style(&hdr_s);
-
-        let mut list_s = box_style(FlexDirection::Column);
-        list_s.flex_grow = 1.0;
-        list_s.padding = pad_hv(1, 0);
-        list_s.bg = bg;
-        list_s.id = Some("sessions-list".into());
-        self.list.set_style(&list_s);
+        apply_list_frame_bg(&self.root, &self.header, &self.list, "sessions-list", bg);
 
         self.title_right
             .set_text(&state.title_right(), TextWrap::Wrap, TextAlign::Left);
@@ -315,12 +278,8 @@ pub async fn run_surface(surface: Surface) {
             UiEvent::Mount(m) => {
                 state.mode = m.mode;
                 if state.stream_sub.is_none()
-                    && let Ok(id) = surface.stream_open(
-                        CLIENT_BUNDLE,
-                        CLIENT_MODULE,
-                        "ride-std::client::stream",
-                        None,
-                    )
+                    && let Ok(id) =
+                        surface.stream_open(CLIENT_TARGET, "ride-std::client::stream", None)
                 {
                     state.stream_sub = Some(id);
                 }
@@ -511,11 +470,9 @@ impl WorkspaceState {
     }
 
     fn refresh(&mut self) {
-        if let Ok(snap) = rpc_json::<_, WorkspaceSnapshot>(
-            CLIENT_BUNDLE,
-            CLIENT_MODULE,
-            &json!({ "op": "snapshot" }),
-        ) {
+        if let Ok(snap) =
+            rpc_json::<_, WorkspaceSnapshot>(CLIENT_TARGET, &json!({ "op": "snapshot" }))
+        {
             self.agents = snap.agents;
             self.active_agent_id = snap.selected;
         }
@@ -525,8 +482,7 @@ impl WorkspaceState {
         if let Ok(Some(raw)) = host::topic_get(TOPIC_PENDING_MODEL) {
             self.pending_model = parse_opt_string(&raw);
         }
-        if let Ok((status, body)) =
-            host::ext_http(CLIENT_BUNDLE, DISPATCH_MODULE, "GET", "/machines", &[], &[])
+        if let Ok((status, body)) = host::ext_http(DISPATCH_TARGET, "GET", "/machines", &[], &[])
             && (200..300).contains(&status)
             && let Ok(reply) = serde_json::from_slice::<MachinesReply>(&body)
         {
@@ -686,8 +642,7 @@ impl WorkspaceState {
     fn create_and_open_agent(&mut self, name: &str, surface: &Surface) {
         let model = self.pending_model.clone();
         match rpc_json::<_, WorkspaceAgent>(
-            CLIENT_BUNDLE,
-            CLIENT_MODULE,
+            CLIENT_TARGET,
             &json!({ "op": "create_agent", "name": name, "model": model, "effort": null }),
         ) {
             Ok(agent) => {
@@ -724,19 +679,12 @@ impl WorkspaceState {
     fn publish_and_finish(&mut self, agent_id: Option<String>, message: &str, surface: &Surface) {
         match &agent_id {
             Some(id) => {
-                let _ = rpc_json::<_, Value>(
-                    CLIENT_BUNDLE,
-                    CLIENT_MODULE,
-                    &json!({ "op": "select", "agent_id": id }),
-                );
+                let _ =
+                    rpc_json::<_, Value>(CLIENT_TARGET, &json!({ "op": "select", "agent_id": id }));
                 topic_set_json(surface, TOPIC_ACTIVE_AGENT, id);
             }
             None => {
-                let _ = rpc_json::<_, Value>(
-                    CLIENT_BUNDLE,
-                    CLIENT_MODULE,
-                    &json!({ "op": "unselect" }),
-                );
+                let _ = rpc_json::<_, Value>(CLIENT_TARGET, &json!({ "op": "unselect" }));
                 topic_set_json(surface, TOPIC_ACTIVE_AGENT, &Value::Null);
             }
         }
@@ -746,11 +694,9 @@ impl WorkspaceState {
     }
 
     fn execute_delete(&mut self, id: &str, name: &str, surface: &Surface) {
-        if let Err(err) = rpc_json::<_, Value>(
-            CLIENT_BUNDLE,
-            CLIENT_MODULE,
-            &json!({ "op": "delete_agent", "id": id }),
-        ) {
+        if let Err(err) =
+            rpc_json::<_, Value>(CLIENT_TARGET, &json!({ "op": "delete_agent", "id": id }))
+        {
             surface.toast(LogLevel::Error, &err);
             return;
         }

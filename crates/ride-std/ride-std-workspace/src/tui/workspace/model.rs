@@ -2,10 +2,9 @@
 
 use serde::Deserialize;
 
-pub const CLIENT_BUNDLE: &str = "ride-std";
-pub const CLIENT_MODULE: &str = "ride-std-client";
-pub const DISPATCH_MODULE: &str = "ride-std-dispatch";
-pub const CHAT_ROUTE: &str = "/m/ride-std/ride-std-chat/chat";
+pub const CLIENT_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/client";
+pub const DISPATCH_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/dispatch";
+pub const CHAT_ROUTE: &str = "/m/interface:ghcr.io/sheason2019/ride-api/chat/chat";
 pub const TOPIC_ACTIVE_AGENT: &str = "ride-std.active-agent";
 pub const TOPIC_PENDING_MODEL: &str = "ride-std.pending-model";
 

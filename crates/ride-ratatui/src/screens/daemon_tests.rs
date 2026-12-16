@@ -83,37 +83,51 @@ fn assert_cjk_invariants(buf: &Buffer) {
 fn sample_bundles() -> Vec<BundleView> {
     vec![
         BundleView {
-            name: "acme-tools".to_string(),
+            id: "ghcr.io/acme/tool-runner".to_string(),
+            storage_key: ride_kernel::storage_key("ghcr.io/acme/tool-runner"),
             version: "1.2.0".to_string(),
             enabled: false,
-            pending_modules: std::collections::BTreeMap::from([(
-                "tool-runner".into(),
-                vec![DangerousPermission::HostFs, DangerousPermission::HostNet],
-            )]),
-            pending_channel_approvals: Default::default(),
-            modules: vec!["tool-runner".into(), "tool-viewer-tui".into()],
-            disabled_modules: vec![],
-            module_views: vec![],
+            disabled: false,
+            is_meta: false,
+            provides: vec!["ghcr.io/acme/api/tool-runner@0.1.0".to_string()],
+            dependencies: vec![],
+            declared_permissions: vec![DangerousPermission::HostFs, DangerousPermission::HostNet],
+            approved_permissions: vec![],
+            pending_permissions: vec![DangerousPermission::HostFs, DangerousPermission::HostNet],
+            declared_channel_approvals: vec![],
+            approved_channel_approvals: vec![],
+            pending_channel_approvals: vec![],
+            has_wasm: true,
+            has_assets: false,
             essential: false,
             order: 0,
             source: BundleSource::Oci {
-                reference: "ghcr.io/acme/tools:1.2.0".to_string(),
+                reference: "ghcr.io/acme/tool-runner:1.2.0".to_string(),
                 digest: format!("sha256:{}", &"9f84a123bcdef01234567890".repeat(3)[..64]),
                 config_digest: format!("sha256:{}", "abcdef0123456789".repeat(4)),
+                metadata_digest: String::new(),
                 last_good_digest: None,
             },
             installed_at: "2026-12-09".to_string(),
             last_error: Some("wasm init trapped: missing host_net capability".to_string()),
         },
         BundleView {
-            name: "中文扩展包".to_string(),
+            id: "local/中文扩展包".to_string(),
+            storage_key: ride_kernel::storage_key("local/中文扩展包"),
             version: "0.4.2".to_string(),
             enabled: true,
-            pending_modules: std::collections::BTreeMap::new(),
-            pending_channel_approvals: Default::default(),
-            modules: vec!["chat".into(), "workspace".into()],
-            disabled_modules: vec![],
-            module_views: vec![],
+            disabled: false,
+            is_meta: false,
+            provides: vec!["ghcr.io/ride/api/chat@0.1.0".to_string()],
+            dependencies: vec![],
+            declared_permissions: vec![],
+            approved_permissions: vec![],
+            pending_permissions: vec![],
+            declared_channel_approvals: vec![],
+            approved_channel_approvals: vec![],
+            pending_channel_approvals: vec![],
+            has_wasm: true,
+            has_assets: false,
             essential: true,
             order: 1,
             source: BundleSource::Binary,
@@ -125,7 +139,7 @@ fn sample_bundles() -> Vec<BundleView> {
 
 fn connect_local(screen: &mut DaemonScreen) {
     let mut counts = HashMap::new();
-    counts.insert("中文扩展包".to_string(), 4);
+    counts.insert("local/中文扩展包".to_string(), 4);
     screen.set_connection(
         "http://127.0.0.1:17433",
         true,
@@ -260,11 +274,11 @@ fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
     assert_eq!(screen.detail_zone(), DetailZone::Bundles);
     let zone2_text = buf_to_text(&render_with_theme(&screen, 100, 32, &theme));
     assert!(
-        zone2_text.contains("tool-runner, tool-viewer-tui"),
+        zone2_text.contains("ghcr.io/acme/api/tool-runner@0.1.0"),
         "{zone2_text}"
     );
     assert!(
-        zone2_text.contains("待审：tool-runner:host_fs · tool-runner:host_net"),
+        zone2_text.contains("待审：host_fs · host_net"),
         "{zone2_text}"
     );
     assert!(
@@ -277,13 +291,10 @@ fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
     let approve_view = buf_to_text(&render_with_theme(&screen, 100, 32, &theme));
     assert_no_box_borders(&approve_view, "approve modal");
     assert!(
-        approve_view.contains("权限审批 · acme-tools"),
+        approve_view.contains("权限审批 · ghcr.io/acme/tool-runner"),
         "{approve_view}"
     );
-    assert!(
-        approve_view.contains("[✓] tool-runner · host_fs"),
-        "{approve_view}"
-    );
+    assert!(approve_view.contains("[✓] host_fs"), "{approve_view}");
     screen.handle_key(ch('a'), true);
     screen.handle_key(key(KeyCode::Enter), true);
     let err_view = buf_to_text(&render_with_theme(&screen, 100, 32, &theme));
@@ -292,11 +303,8 @@ fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
     assert_eq!(
         screen.handle_key(key(KeyCode::Enter), true),
         DaemonAction::Enable {
-            bundle: "acme-tools".to_string(),
-            approve: std::collections::BTreeMap::from([(
-                "tool-runner".to_string(),
-                vec!["host_fs".to_string(), "host_net".to_string()],
-            )]),
+            bundle: "ghcr.io/acme/tool-runner".to_string(),
+            approve: vec!["host_fs".to_string(), "host_net".to_string()],
         }
     );
 
@@ -508,19 +516,27 @@ fn enabled_bundle_with_last_error_renders_error_badge_instead_of_enabled() {
     let mut screen = DaemonScreen::default();
     connect_local(&mut screen);
     screen.set_bundles(vec![BundleView {
-        name: "ride-std".to_string(),
+        id: "ghcr.io/sheason2019/ride-std-sources".to_string(),
+        storage_key: ride_kernel::storage_key("ghcr.io/sheason2019/ride-std-sources"),
         version: "0.1.0".to_string(),
         enabled: true,
-        pending_modules: std::collections::BTreeMap::new(),
-        pending_channel_approvals: Default::default(),
-        modules: vec!["ride-std-sources".to_string()],
-        disabled_modules: vec![],
-        module_views: vec![],
+        disabled: false,
+        is_meta: false,
+        provides: vec![],
+        dependencies: vec![],
+        declared_permissions: vec![],
+        approved_permissions: vec![],
+        pending_permissions: vec![],
+        declared_channel_approvals: vec![],
+        approved_channel_approvals: vec![],
+        pending_channel_approvals: vec![],
+        has_wasm: true,
+        has_assets: false,
         essential: true,
         order: 0,
         source: BundleSource::Binary,
         installed_at: String::new(),
-        last_error: Some("module `ride-std-sources` init failed: acl denied".to_string()),
+        last_error: Some("module init failed: acl denied".to_string()),
     }]);
     screen.sub_view = super::daemon::DaemonSubView::Detail;
 
@@ -531,61 +547,26 @@ fn enabled_bundle_with_last_error_renders_error_badge_instead_of_enabled() {
 }
 
 #[test]
-fn approve_modal_allows_selecting_subset_of_modules_and_inspect_approves_inline() {
-    use ride_kernel::bundle::BundleModuleView;
-    use std::collections::BTreeMap;
-
+fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inline() {
     let mut screen = DaemonScreen::default();
     connect_local(&mut screen);
     screen.set_bundles(vec![BundleView {
-        name: "split-bundle".to_string(),
+        id: "local/risky-mod".to_string(),
+        storage_key: ride_kernel::storage_key("local/risky-mod"),
         version: "1.0.0".to_string(),
-        enabled: true,
-        pending_modules: BTreeMap::from([
-            ("mod-a".into(), vec![DangerousPermission::HostFs]),
-            ("mod-b".into(), vec![DangerousPermission::HostNet]),
-        ]),
-        pending_channel_approvals: Default::default(),
-        modules: vec!["safe-mod".into(), "mod-a".into(), "mod-b".into()],
-        disabled_modules: vec![],
-        module_views: vec![
-            BundleModuleView {
-                name: "safe-mod".into(),
-                enabled: true,
-                disabled: false,
-                declared: vec![],
-                approved: vec![],
-                pending: vec![],
-                declared_channel_approvals: vec![],
-                approved_channel_approvals: vec![],
-                pending_channel_approvals: vec![],
-                has_assets: false,
-            },
-            BundleModuleView {
-                name: "mod-a".into(),
-                enabled: false,
-                disabled: false,
-                declared: vec![DangerousPermission::HostFs],
-                approved: vec![],
-                pending: vec![DangerousPermission::HostFs],
-                declared_channel_approvals: vec![],
-                approved_channel_approvals: vec![],
-                pending_channel_approvals: vec![],
-                has_assets: false,
-            },
-            BundleModuleView {
-                name: "mod-b".into(),
-                enabled: false,
-                disabled: false,
-                declared: vec![DangerousPermission::HostNet],
-                approved: vec![],
-                pending: vec![DangerousPermission::HostNet],
-                declared_channel_approvals: vec![],
-                approved_channel_approvals: vec![],
-                pending_channel_approvals: vec![],
-                has_assets: false,
-            },
-        ],
+        enabled: false,
+        disabled: false,
+        is_meta: false,
+        provides: vec![],
+        dependencies: vec![],
+        declared_permissions: vec![DangerousPermission::HostFs, DangerousPermission::HostNet],
+        approved_permissions: vec![],
+        pending_permissions: vec![DangerousPermission::HostFs, DangerousPermission::HostNet],
+        declared_channel_approvals: vec![],
+        approved_channel_approvals: vec![],
+        pending_channel_approvals: vec![],
+        has_wasm: true,
+        has_assets: false,
         essential: false,
         order: 0,
         source: BundleSource::Binary,
@@ -595,7 +576,7 @@ fn approve_modal_allows_selecting_subset_of_modules_and_inspect_approves_inline(
     screen.sub_view = super::daemon::DaemonSubView::Detail;
     screen.detail_zone = super::daemon::DetailZone::Bundles;
 
-    // Press `p` -> open bundle-level approval modal and uncheck `mod-b` (2nd item).
+    // Press `p` -> open approval modal and uncheck `host_net` (2nd item).
     assert!(matches!(
         screen.handle_key(ch('p'), true),
         super::daemon::DaemonAction::None
@@ -611,42 +592,28 @@ fn approve_modal_allows_selecting_subset_of_modules_and_inspect_approves_inline(
     let action = screen.handle_key(key(KeyCode::Enter), true);
     match action {
         super::daemon::DaemonAction::Enable { bundle, approve } => {
-            assert_eq!(bundle, "split-bundle");
-            assert_eq!(
-                approve,
-                BTreeMap::from([("mod-a".to_string(), vec!["host_fs".to_string()])])
-            );
+            assert_eq!(bundle, "local/risky-mod");
+            assert_eq!(approve, vec!["host_fs".to_string()]);
         }
         other => panic!("expected selective Enable action, got {other:?}"),
     }
 
-    // Re-open BundleInspect via `v`, move down to `mod-a` (pending), approve inline.
+    // Re-open BundleInspect via `v`, press Enter to approve inline.
     screen.finish_ok("ok");
     assert!(matches!(
         screen.handle_key(ch('v'), true),
         super::daemon::DaemonAction::None
     ));
     assert!(matches!(
-        screen.handle_key(key(KeyCode::Down), true),
-        super::daemon::DaemonAction::None
-    ));
-    assert!(matches!(
         screen.handle_key(key(KeyCode::Enter), true),
         super::daemon::DaemonAction::None
     ));
-    let single = screen.handle_key(key(KeyCode::Enter), true);
-    match single {
-        super::daemon::DaemonAction::SetModuleEnabled {
-            bundle,
-            module,
-            enabled,
-            approve,
-        } => {
-            assert_eq!(bundle, "split-bundle");
-            assert_eq!(module, "mod-a");
-            assert!(enabled);
-            assert_eq!(approve, vec!["host_fs".to_string()]);
+    let inline = screen.handle_key(key(KeyCode::Enter), true);
+    match inline {
+        super::daemon::DaemonAction::Enable { bundle, approve } => {
+            assert_eq!(bundle, "local/risky-mod");
+            assert_eq!(approve, vec!["host_fs".to_string(), "host_net".to_string()]);
         }
-        other => panic!("expected inline SetModuleEnabled action, got {other:?}"),
+        other => panic!("expected inline Enable action, got {other:?}"),
     }
 }

@@ -10,7 +10,6 @@ import type {
   HostEventFrame,
   HostFailure,
   MediaProxyInfo,
-  ModuleApprovalMap,
   ModuleStreamEvent,
   PickedFileMeta,
   PrefsSnapshot,
@@ -25,21 +24,15 @@ export interface HostBridge {
   daemonSwitch(url: string, secret?: string | null): Promise<BootStatus>;
   daemonReconnect?(): Promise<void>;
   daemonForget(url: string): Promise<PrefsSnapshot['daemons']>;
-  bundleInstallUrl(spec: string, approve?: ModuleApprovalMap): Promise<BundleReport>;
+  bundleInstallUrl(spec: string, approve?: string[]): Promise<BundleReport>;
   bundleInspectRemote?(spec: string): Promise<RemoteBundlePreview>;
-  bundleInstallBytes(bytes: Uint8Array, approve?: ModuleApprovalMap): Promise<BundleReport>;
-  bundleInstallPath?(path: string, approve?: ModuleApprovalMap): Promise<BundleReport>;
-  bundleUpgrade?(name: string, approve?: ModuleApprovalMap): Promise<BundleReport>;
-  bundleRollback?(name: string): Promise<BundleReport>;
+  bundleInstallBytes(bytes: Uint8Array, approve?: string[]): Promise<BundleReport>;
+  bundleInstallPath?(path: string, approve?: string[]): Promise<BundleReport>;
+  bundleUpgrade?(id: string, approve?: string[]): Promise<BundleReport>;
+  bundleRollback?(id: string): Promise<BundleReport>;
   bundleGc?(): Promise<{ kept_blobs: number; removed_blobs: number; freed_bytes: number }>;
-  bundleSetEnabled(name: string, enabled: boolean, approve?: ModuleApprovalMap): Promise<BundleReport>;
-  bundleSetModuleEnabled?(
-    name: string,
-    module: string,
-    enabled: boolean,
-    approve?: string[],
-  ): Promise<BundleReport>;
-  bundleRemove?(name: string, purge?: boolean): Promise<unknown>;
+  bundleSetEnabled(id: string, enabled: boolean, approve?: string[]): Promise<BundleReport>;
+  bundleRemove?(id: string, purge?: boolean): Promise<unknown>;
   bundleVersion?(): Promise<{ client: unknown; daemon: unknown }>;
   bundleCatalog?(): Promise<BundleCatalogConfig>;
   bundlesList(): Promise<BundleView[]>;
@@ -50,50 +43,42 @@ export interface HostBridge {
   pickFiles?(opts?: { multiple?: boolean; accept?: string[] }): Promise<PickedFileMeta[]>;
 
   moduleExtHttp?<Res = unknown>(
-    callerBundle: string,
-    callerModule: string,
-    targetBundle: string,
-    targetModule: string,
+    caller: string,
+    target: string,
     method: string,
     path: string,
     query?: Record<string, string>,
     body?: unknown,
   ): Promise<ExtHttpReply<Res>>;
   moduleRpc?<Res = unknown>(
-    callerBundle: string,
-    callerModule: string,
-    targetBundle: string,
-    targetModule: string,
+    caller: string,
+    target: string,
     request: unknown,
     channel?: string | null,
   ): Promise<Res>;
   moduleStreamSubscribe?<T = unknown>(
-    callerBundle: string,
-    callerModule: string,
-    targetBundle: string,
-    targetModule: string,
+    caller: string,
+    target: string,
     channel: string,
     onEvent: (event: ModuleStreamEvent<T>) => void,
     filter?: unknown,
   ): Promise<string>;
   moduleStreamUnsubscribe?(streamId: string): Promise<boolean>;
 
-  moduleStorageGet?(bundle: string, module: string, key: string): Promise<string | null>;
-  moduleStorageSet?(bundle: string, module: string, key: string, value: string): Promise<void>;
-  moduleStorageRemove?(bundle: string, module: string, key: string): Promise<void>;
-  moduleStorageKeys?(bundle: string, module: string): Promise<string[]>;
+  moduleStorageGet?(id: string, key: string): Promise<string | null>;
+  moduleStorageSet?(id: string, key: string, value: string): Promise<void>;
+  moduleStorageRemove?(id: string, key: string): Promise<void>;
+  moduleStorageKeys?(id: string): Promise<string[]>;
 
   uploadMediaPath?(
     scope: string,
     path: string,
-    bundle?: string,
-    module?: string,
+    target?: string,
   ): Promise<string>;
   mediaSize?(
     scope: string,
     path: string,
-    bundle?: string,
-    module?: string,
+    target?: string,
   ): Promise<[number, number] | null>;
   mediaStreamInfo?(): Promise<MediaProxyInfo | null>;
 }
@@ -120,15 +105,9 @@ function createBrowserDevStub(): HostBridge {
     bootStart: async (url) => unavailable(url),
     daemonSwitch: async (url) => unavailable(url),
     daemonForget: async () => [],
-    bundleInstallUrl: async (name) => ({ name, version: '0.0.0', enabled: false, pending: {} }),
-    bundleInstallBytes: async () => ({ name: '', version: '0.0.0', enabled: false, pending: {} }),
-    bundleSetEnabled: async (name, enabled) => ({ name, version: '0.0.0', enabled, pending: {} }),
-    bundleSetModuleEnabled: async (name, _module, enabled) => ({
-      name,
-      version: '0.0.0',
-      enabled,
-      pending: {},
-    }),
+    bundleInstallUrl: async (id) => ({ id, version: '0.0.0', enabled: false, pending: [] }),
+    bundleInstallBytes: async () => ({ id: '', version: '0.0.0', enabled: false, pending: [] }),
+    bundleSetEnabled: async (id, enabled) => ({ id, version: '0.0.0', enabled, pending: [] }),
     bundlesList: async () => [],
     bundleCatalog: async () => ({ aliases: {} }),
     uiModulesList: async () => [],
@@ -150,13 +129,11 @@ export function createTauriBridge(): HostBridge {
     bundleInspectRemote: (spec) => hostApi.bundleInspectRemote(spec),
     bundleInstallBytes: (bytes, approve) => hostApi.bundleInstallBytes(bytes, approve),
     bundleInstallPath: (path, approve) => hostApi.bundleInstallPath(path, approve),
-    bundleUpgrade: (name, approve) => hostApi.bundleUpgrade(name, approve),
-    bundleRollback: (name) => hostApi.bundleRollback(name),
+    bundleUpgrade: (id, approve) => hostApi.bundleUpgrade(id, approve),
+    bundleRollback: (id) => hostApi.bundleRollback(id),
     bundleGc: () => hostApi.bundleGc(),
-    bundleSetEnabled: (name, enabled, approve) => hostApi.bundleSetEnabled(name, enabled, approve),
-    bundleSetModuleEnabled: (name, module, enabled, approve) =>
-      hostApi.bundleSetModuleEnabled(name, module, enabled, approve),
-    bundleRemove: (name, purge) => hostApi.bundleRemove(name, purge),
+    bundleSetEnabled: (id, enabled, approve) => hostApi.bundleSetEnabled(id, enabled, approve),
+    bundleRemove: (id, purge) => hostApi.bundleRemove(id, purge),
     bundleVersion: () => hostApi.bundleVersion(),
     bundleCatalog: () => hostApi.bundleCatalog(),
     bundlesList: () => hostApi.bundlesList(),
@@ -188,54 +165,44 @@ export function createTauriBridge(): HostBridge {
       }));
     },
     moduleExtHttp: (
-      callerBundle,
-      callerModule,
-      targetBundle,
-      targetModule,
+      caller,
+      target,
       method,
       path,
       query = {},
       body,
     ) =>
       hostApi.moduleExtHttp(
-        callerBundle,
-        callerModule,
-        targetBundle,
-        targetModule,
+        caller,
+        target,
         method,
         path,
         query,
         body,
       ),
-    moduleRpc: (callerBundle, callerModule, targetBundle, targetModule, request, channel) =>
-      hostApi.moduleRpc(callerBundle, callerModule, targetBundle, targetModule, request, channel),
+    moduleRpc: (caller, target, request, channel) =>
+      hostApi.moduleRpc(caller, target, request, channel),
     moduleStreamSubscribe: (
-      callerBundle,
-      callerModule,
-      targetBundle,
-      targetModule,
+      caller,
+      target,
       channel,
       onEvent,
       filter,
     ) =>
       hostApi.moduleStreamSubscribe(
-        callerBundle,
-        callerModule,
-        targetBundle,
-        targetModule,
+        caller,
+        target,
         channel,
         onEvent,
         filter,
       ),
     moduleStreamUnsubscribe: (streamId) => hostApi.moduleStreamUnsubscribe(streamId),
-    moduleStorageGet: (bundle, mod, key) => hostApi.moduleStorageGet(bundle, mod, key),
-    moduleStorageSet: (bundle, mod, key, value) =>
-      hostApi.moduleStorageSet(bundle, mod, key, value),
-    moduleStorageRemove: (bundle, mod, key) => hostApi.moduleStorageRemove(bundle, mod, key),
-    moduleStorageKeys: (bundle, mod) => hostApi.moduleStorageKeys(bundle, mod),
-    uploadMediaPath: (scope, path, bundle, module) =>
-      hostApi.uploadMediaPath(scope, path, bundle, module),
-    mediaSize: (scope, path, bundle, module) => hostApi.mediaSize(scope, path, bundle, module),
+    moduleStorageGet: (id, key) => hostApi.moduleStorageGet(id, key),
+    moduleStorageSet: (id, key, value) => hostApi.moduleStorageSet(id, key, value),
+    moduleStorageRemove: (id, key) => hostApi.moduleStorageRemove(id, key),
+    moduleStorageKeys: (id) => hostApi.moduleStorageKeys(id),
+    uploadMediaPath: (scope, path, target) => hostApi.uploadMediaPath(scope, path, target),
+    mediaSize: (scope, path, target) => hostApi.mediaSize(scope, path, target),
     mediaStreamInfo: () => hostApi.mediaStreamInfo(),
   };
 }

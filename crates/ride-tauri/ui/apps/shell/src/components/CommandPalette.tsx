@@ -53,7 +53,7 @@ export function CommandPalette({
     ).map((r) => ({
       id: r.key,
       label: resolveLocalizedTitle(r.title, r.titleI18n, i18n.language),
-      hint: r.bundle,
+      hint: r.id,
       icon: <Puzzle className="size-4" />,
       run: () => onSelectNav(r.key),
     }));
@@ -64,7 +64,7 @@ export function CommandPalette({
     ).map((r) => ({
       id: r.key,
       label: resolveLocalizedTitle(r.title, r.titleI18n, i18n.language),
-      hint: `${t('navSettings')} · ${r.bundle}`,
+      hint: `${t('navSettings')} · ${r.id}`,
       icon: <Settings className="size-4" />,
       run: () => onSelectNav(r.key),
     }));

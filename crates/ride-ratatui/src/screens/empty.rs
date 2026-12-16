@@ -171,21 +171,6 @@ mod tests {
     use crossterm::event::KeyModifiers;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use unicode_width::UnicodeWidthStr;
-
-    fn buffer_text(buf: &ratatui::buffer::Buffer) -> String {
-        let mut out = String::new();
-        for y in 0..buf.area.height {
-            let mut x = 0u16;
-            while x < buf.area.width {
-                let sym = buf[(x, y)].symbol();
-                out.push_str(sym);
-                x = x.saturating_add(sym.width().max(1) as u16);
-            }
-            out.push('\n');
-        }
-        out
-    }
 
     #[test]
     fn renders_empty_footer_and_clears_daemon_footer() {
@@ -212,7 +197,7 @@ mod tests {
                 )
             })
             .unwrap();
-        let text = buffer_text(completed.buffer);
+        let text = crate::test_buffer_text(completed.buffer);
         let last_line = text.lines().last().unwrap_or_default();
 
         assert!(!text.contains('┌') && !text.contains('┘'), "{text}");
@@ -258,7 +243,7 @@ mod tests {
                 )
             })
             .unwrap();
-        let text = buffer_text(completed.buffer);
+        let text = crate::test_buffer_text(completed.buffer);
         assert!(text.contains("安装 Demo 扩展套件"), "{text}");
         assert!(text.contains("i 安装推荐扩展"), "{text}");
         assert_eq!(

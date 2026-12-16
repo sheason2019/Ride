@@ -1,44 +1,21 @@
-//! Code bundle installation: what a guest may hand the daemon, what lands on
-//! disk, and what the host remembers about it.
+//! Single-module OCI package installation, CAS staging, approvals, and listings
+//! (`1 OCI Package = 1 Module`).
 //!
-//! A code bundle is an OCI Image Layout (directory or `.oci.tar` archive)
-//! holding `bundle.json` as its config and the `*.wasm` files it names as
-//! layers — the same shape `host::mount_external_bundles` loads a directory in.
-//! Installing one involves:
+//! Each installed package lives at `<home>/modules/<storage_key>/`:
+//! - `code/module.json` (+ optional `.wasm`, unpacked `assets/`, `.oci-assets.json`)
+//! - `state.json` (`STATE_FORMAT = 4`, host-owned approvals/disabled/source)
 //!
-//! * [`archive`] holds the size caps and the path whitelist every unpack path
-//!   obeys; [`layout`] reads and verifies the OCI layout.
-//! * [`state`] is the host-side record — `module_approvals`,
-//!   `channel_approvals`, `disabled_modules`, `source` — in
-//!   `bundles/<name>/state.json`, above the guest's sandbox so a bundle can
-//!   neither read nor rewrite what its modules were allowed to do.
-//! * [`install`] is the choreography: staging directory, atomic rename,
-//!   upgrade-vs-install, and mounting every active module whose declared
-//!   dangerous permissions are approved.
-//!
-//! The guest-side lifecycle hooks live in `wasm/host/actor.rs` and the
-//! per-instance store wiring in `wasm.rs`'s `host` module that owns
-//! `HostState`. The door a client knocks on — install, list, toggle, remove,
-//! and the version report — is [`channel`], a native `BusModule` on the
-//! `kernel::bundles` channel; its driver here is the [`ModuleLoader`] the host
-//! puts on the [`Bus`] at boot.
+//! Guest persistent sandbox data lives separately at `<home>/sandboxes/<storage_key>/`
+//! and outlives uninstalls unless `--purge`.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::host::RidePaths;
 use crate::wasm::{
-    BundleManifest, BundlePermissions, ChannelApproval, DangerousPermission, ModuleManifest,
-    NodeRole, WasmRuntime,
+    BundlePermissions, ChannelApproval, DangerousPermission, ModuleManifest, NodeRole, WasmRuntime,
 };
-
-/// Per-module dangerous permissions keyed by module name.
-pub type ModuleApprovalMap = BTreeMap<String, Vec<DangerousPermission>>;
-
-/// Per-module cross-bundle channel approvals keyed by module name.
-pub type ChannelApprovalMap = BTreeMap<String, Vec<ChannelApproval>>;
 
 mod archive;
 pub mod cas;
@@ -46,6 +23,7 @@ pub mod catalog;
 pub mod channel;
 mod channel_peer;
 mod distribute;
+pub mod identity;
 mod install;
 mod install_helpers;
 mod layout;
@@ -64,16 +42,25 @@ pub use channel::{
     BUNDLE_PUBLISH_CHANNEL, BUNDLES_CHANNEL, BundleChangeNotice, BundlePublishFile,
     BundlePublishReply, BundlePublishRequest, KernelBundleModule, PeerBundleModule,
 };
+pub use identity::{
+    CanonicalId, InterfaceId, PackageDependency, ProvidedInterface, SemVer, parse_interface_target,
+    storage_key, valid_host_module_id,
+};
 pub use install::{BundleReport, ModuleLoader};
 pub use layout::{is_oci_layout_path, is_oci_tar_path};
 pub use lifecycle::GcReport;
 pub use oci::{RemoteBundlePreview, is_oci_spec};
-pub use oci_contract::{MAX_ASSETS_ARCHIVE_ENTRIES, unpack_assets_tar_gz};
+pub use oci_contract::{
+    MAX_ASSETS_ARCHIVE_ENTRIES, OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE,
+    RIDE_ASSETS_LAYER_MEDIA_TYPE, RIDE_MODULE_METADATA_MEDIA_TYPE, RIDE_WASM_MEDIA_TYPE,
+    WASM_CONFIG_MEDIA_TYPE, WasmComponentMeta, WasmOciConfig, inspect_wasm_component_meta,
+    unpack_assets_tar_gz,
+};
 pub use pack::{
-    LocalBundlePayload, pack_bundle_dir_to_oci_tar, pack_bundle_dir_to_oci_tar_with_digest,
+    LocalBundlePayload, pack_module_dir_to_oci_tar, pack_module_dir_to_oci_tar_with_digest,
     pack_oci_layout_dir_to_tar, prepare_local_install,
 };
-pub use state::{BundleSource, BundleState};
+pub use state::{BundleSource, BundleState, STATE_FORMAT};
 
 /// Returns `true` when `raw` looks like a remote OCI reference or GitHub spec.
 pub fn is_remote_spec(raw: &str) -> bool {
@@ -82,9 +69,10 @@ pub fn is_remote_spec(raw: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PeerBundleModuleEntry {
-    pub bundle: String,
+    pub id: String,
+    pub storage_key: String,
     pub version: String,
-    pub manifest: crate::wasm::ModuleManifest,
+    pub manifest: ModuleManifest,
     #[serde(default)]
     pub approved: Vec<DangerousPermission>,
     #[serde(default)]
@@ -119,68 +107,42 @@ pub fn is_valid_sha256_hex(raw: &str) -> bool {
     raw.len() == 64 && raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// One installed bundle as every client reads it: the record on disk
-/// (`module_approvals`, `channel_approvals`, `disabled_modules`, `source`,
-/// `installed_at`) joined with the manifest inside `code/`.
-///
-/// This is the listing shape the bundle channel sends and every shell draws —
-/// one struct, so the TUI and the GUI cannot disagree about what "running"
-/// means. `enabled` is true when at least one module in the bundle is
-/// effectively running.
+/// One installed OCI module package as every shell renders it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BundleView {
-    pub name: String,
+    pub id: String,
+    pub storage_key: String,
     pub version: String,
-    pub enabled: bool,
-    /// Per-module unapproved dangerous permissions. Modules listed here wait in
-    /// `pending` while zero-permission or already-approved sibling modules run.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub pending_modules: ModuleApprovalMap,
-    /// Per-module unapproved cross-bundle `override` or core `aspect` channel
-    /// subscriptions.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub pending_channel_approvals: ChannelApprovalMap,
-    /// The module names the manifest declares.
-    pub modules: Vec<String>,
-    /// The modules the user switched off one by one.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub disabled_modules: Vec<String>,
-    /// One row per declared module, carrying its own switch/permission state
-    /// and what it is made of, so a shell can draw per-module switches and
-    /// approvals without re-parsing the manifest.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub module_views: Vec<BundleModuleView>,
-    /// Whether this bundle is part of the platform rather than an optional
-    /// add-on: shells use it to disable the stop/remove controls.
-    pub essential: bool,
-    pub order: usize,
-    pub source: BundleSource,
-    pub installed_at: String,
-    pub last_error: Option<String>,
-}
-
-/// One declared module as a listing draws it. `enabled` is true iff the
-/// module is not explicitly `disabled`, its `pending` permissions are empty,
-/// and its `pending_channel_approvals` are empty.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BundleModuleView {
-    pub name: String,
     pub enabled: bool,
     #[serde(default)]
     pub disabled: bool,
     #[serde(default)]
-    pub declared: Vec<DangerousPermission>,
-    #[serde(default)]
-    pub approved: Vec<DangerousPermission>,
-    #[serde(default)]
-    pub pending: Vec<DangerousPermission>,
+    pub is_meta: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provides: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<PackageDependency>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared_permissions: Vec<DangerousPermission>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approved_permissions: Vec<DangerousPermission>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_permissions: Vec<DangerousPermission>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_channel_approvals: Vec<ChannelApproval>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approved_channel_approvals: Vec<ChannelApproval>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_channel_approvals: Vec<ChannelApproval>,
+    #[serde(default)]
+    pub has_wasm: bool,
+    #[serde(default)]
     pub has_assets: bool,
+    pub essential: bool,
+    pub order: usize,
+    pub source: BundleSource,
+    pub installed_at: String,
+    pub last_error: Option<String>,
 }
 
 /// The one spelling of a dangerous permission, parsed from the name a
@@ -208,9 +170,7 @@ pub fn permission_name(permission: DangerousPermission) -> &'static str {
     }
 }
 
-/// What one dangerous permission grants, in one sentence. The cost of these
-/// differs by orders of magnitude, which is why approval is item by item and
-/// why the sentence a person reads is written once, here.
+/// What one dangerous permission grants, in one sentence.
 pub fn describe_permission(permission: DangerousPermission) -> &'static str {
     match permission {
         DangerousPermission::HostFs => {
@@ -222,60 +182,49 @@ pub fn describe_permission(permission: DangerousPermission) -> &'static str {
     }
 }
 
-/// Seed a bundle into a home from a plain directory holding `bundle.json` and
-/// the wasm files it names. This is how a shell that ships a bundle as an asset
-/// (a mobile app, a first-run GUI) puts it where the kernel's disk loader finds
-/// it: no install archive, no session, no running daemon needed. All permissions
-/// the manifest declares are approved — shipping the bytes is the trust act.
-/// Re-seeding an identical version is a no-op; a new version replaces the code.
+/// Seed a module package into a home from a plain directory holding `module.json`
+/// and optional `.wasm` / `assets/`. All permissions & channel hooks declared are
+/// approved — shipping the bytes is the trust act.
 pub fn seed_bundle_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> Result<(), String> {
-    let raw = std::fs::read_to_string(source_dir.join("bundle.json"))
-        .map_err(|err| format!("{}: {err}", source_dir.join("bundle.json").display()))?;
-    let manifest = BundleManifest::parse(&raw).map_err(|err| format!("bundle.json: {err}"))?;
-    valid_bundle_name(&manifest.name)?;
-    let dirs = install_dirs(paths, &manifest.name);
-    // If the same version is already installed, leave it alone.
-    if let Ok(Some(existing)) = BundleState::load(&dirs.join("state.json"))
+    let raw = std::fs::read_to_string(source_dir.join(archive::MANIFEST))
+        .map_err(|err| format!("{}: {err}", source_dir.join(archive::MANIFEST).display()))?;
+    let manifest = ModuleManifest::parse(&raw).map_err(|err| format!("module.json: {err}"))?;
+    let dirs = BundleDirs::new(paths, &manifest.id);
+    if let Ok(Some(existing)) = BundleState::load(&dirs.state())
         && existing.version == manifest.version
-        && dirs.join("code").join("bundle.json").is_file()
+        && dirs.code().join(archive::MANIFEST).is_file()
     {
         return Ok(());
     }
     let canon_source = source_dir
         .canonicalize()
         .map_err(|err| format!("{}: {err}", source_dir.display()))?;
-    let staging = BundleDirs::staging_root(paths).join(format!(".seed-{}", manifest.name));
+    let staging =
+        BundleDirs::staging_root(paths).join(format!(".seed-{}", storage_key(&manifest.id)));
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|err| err.to_string())?;
     let copy_result = (|| -> Result<(), String> {
-        std::fs::copy(source_dir.join("bundle.json"), staging.join("bundle.json"))
-            .map_err(|err| err.to_string())?;
-        let mut copied = std::collections::HashSet::new();
-        for wasm in manifest.modules.iter().filter_map(|m| m.wasm.as_deref()) {
+        std::fs::copy(
+            source_dir.join(archive::MANIFEST),
+            staging.join(archive::MANIFEST),
+        )
+        .map_err(|err| err.to_string())?;
+        if let Some(wasm) = manifest.wasm.as_deref() {
             let rel = archive::safe_relative(wasm)?;
-            if copied.insert(rel.clone()) {
-                let src = confined_source_file(&canon_source, source_dir, &rel)?;
-                let dst = staging.join(&rel);
-                if let Some(parent) = dst.parent() {
-                    std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-                }
-                link_or_copy(&src, &dst).map_err(|err| err.to_string())?;
+            let src = confined_source_file(&canon_source, source_dir, &rel)?;
+            let dst = staging.join(&rel);
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
             }
+            link_or_copy(&src, &dst).map_err(|err| err.to_string())?;
         }
-        let mut copied_asset_dirs = std::collections::HashSet::new();
-        for assets_str in manifest
-            .modules
-            .iter()
-            .filter_map(|m| m.normalized_assets())
-        {
+        if let Some(assets_str) = manifest.normalized_assets() {
             let assets_rel = archive::safe_relative(&assets_str)?;
-            if copied_asset_dirs.insert(assets_rel.clone()) {
-                copy_confined_dir(
-                    &canon_source,
-                    &source_dir.join(&assets_rel),
-                    &staging.join(&assets_rel),
-                )?;
-            }
+            copy_confined_dir(
+                &canon_source,
+                &source_dir.join(&assets_rel),
+                &staging.join(&assets_rel),
+            )?;
         }
         Ok(())
     })();
@@ -283,7 +232,7 @@ pub fn seed_bundle_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> 
         let _ = std::fs::remove_dir_all(&staging);
         return Err(err);
     }
-    let code = dirs.join("code");
+    let code = dirs.code();
     if code.exists() {
         std::fs::remove_dir_all(&code).map_err(|err| err.to_string())?;
     }
@@ -291,10 +240,10 @@ pub fn seed_bundle_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> 
         std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
     std::fs::rename(&staging, &code).map_err(|err| err.to_string())?;
-    let mut state = BundleState::new(manifest.name.clone(), manifest.version.clone());
-    state.module_approvals = manifest.declared_module_permissions();
-    state.channel_approvals = manifest.declared_module_channel_approvals();
-    state.save(&dirs.join("state.json"))
+    let mut state = BundleState::new(&manifest.id, &manifest.version);
+    state.approved_permissions = manifest.permissions.dangerous.clone();
+    state.approved_channels = manifest.required_channel_approvals();
+    state.save(&dirs.state())
 }
 
 fn confined_source_file(
@@ -307,7 +256,7 @@ fn confined_source_file(
         .map_err(|err| format!("{}: {err}", candidate.display()))?;
     if meta.file_type().is_symlink() {
         return Err(format!(
-            "symlink `{}` is not permitted in bundle",
+            "symlink `{}` is not permitted in module package",
             candidate.display()
         ));
     }
@@ -316,7 +265,7 @@ fn confined_source_file(
         .map_err(|err| format!("{}: {err}", candidate.display()))?;
     if !canon.starts_with(canon_root) || !canon.is_file() {
         return Err(format!(
-            "path `{}` escapes bundle root",
+            "path `{}` escapes module package root",
             candidate.display()
         ));
     }
@@ -332,7 +281,7 @@ pub(crate) fn copy_confined_dir(
         .map_err(|err| format!("{}: {err}", src_dir.display()))?;
     if meta.file_type().is_symlink() {
         return Err(format!(
-            "symlink `{}` is not permitted in bundle",
+            "symlink `{}` is not permitted in module package",
             src_dir.display()
         ));
     }
@@ -341,7 +290,7 @@ pub(crate) fn copy_confined_dir(
         .map_err(|err| format!("{}: {err}", src_dir.display()))?;
     if !canon_dir.starts_with(canon_root) || !canon_dir.is_dir() {
         return Err(format!(
-            "ui assets `{}` escape bundle root",
+            "ui assets `{}` escape module package root",
             src_dir.display()
         ));
     }
@@ -353,7 +302,7 @@ pub(crate) fn copy_confined_dir(
         let file_name = entry.file_name();
         let name_str = file_name
             .to_str()
-            .ok_or_else(|| "non-utf8 entry name in bundle ui".to_string())?;
+            .ok_or_else(|| "non-utf8 entry name in module ui".to_string())?;
         archive::safe_relative(name_str)?;
         let src_path = entry.path();
         let dst_path = dst_dir.join(name_str);
@@ -361,7 +310,7 @@ pub(crate) fn copy_confined_dir(
             .map_err(|err| format!("{}: {err}", src_path.display()))?;
         if entry_meta.file_type().is_symlink() {
             return Err(format!(
-                "symlink `{}` is not permitted in bundle ui",
+                "symlink `{}` is not permitted in module ui",
                 src_path.display()
             ));
         }
@@ -381,43 +330,6 @@ fn link_or_copy(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result
     }
 }
 
-fn install_dirs(paths: &RidePaths, name: &str) -> std::path::PathBuf {
-    paths.root().join("bundles").join(name)
-}
-
-/// The rules a bundle name must follow, checked before anything is written
-/// down: it becomes a directory name, and [`RidePaths::bundle_sandbox`]
-/// rewrites everything outside `[A-Za-z0-9_-]` to `_`, so `a/b` and `a_b`
-/// would share one sandbox. This rejects the collision instead of relying on
-/// the rewrite to hide it.
-pub fn valid_bundle_name(name: &str) -> Result<(), String> {
-    if name.is_empty() || name.len() > 64 {
-        return Err(format!(
-            "a bundle name must be 1 to 64 characters, got `{name}`"
-        ));
-    }
-    let mut chars = name.chars();
-    let first = chars.next().expect("checked non-empty");
-    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-        return Err(format!(
-            "a bundle name must start with a lowercase letter or digit, got `{name}`"
-        ));
-    }
-    if !name
-        .chars()
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
-    {
-        return Err(format!(
-            "a bundle name may only use lowercase letters, digits, `.`, `_`, `-`, got `{name}`"
-        ));
-    }
-    Ok(())
-}
-
-/// The dangerous permissions a module declares that have not been approved
-/// yet: what `install` reports per module in `pending`, and what keeps that
-/// module from mounting. Order follows the declaration so the report reads
-/// like the manifest did.
 pub fn pending_permissions(
     required: &BundlePermissions,
     approved: &[DangerousPermission],
@@ -430,139 +342,80 @@ pub fn pending_permissions(
         .collect()
 }
 
-/// Approved permissions recorded for `module`, intersected with what `module`
-/// still declares in the installed manifest.
 pub fn module_approved_permissions(
     module: &ModuleManifest,
     state: &BundleState,
 ) -> Vec<DangerousPermission> {
-    state
-        .module_approvals
-        .get(&module.name)
-        .map(|approved| module.effective_permissions(approved).dangerous)
-        .unwrap_or_default()
+    module
+        .effective_permissions(&state.approved_permissions)
+        .dangerous
 }
 
-/// Dangerous permissions declared by `module` that have not been approved yet.
 pub fn module_pending_permissions(
     module: &ModuleManifest,
     state: &BundleState,
 ) -> Vec<DangerousPermission> {
-    let approved = module_approved_permissions(module, state);
-    pending_permissions(&module.permissions, &approved)
+    pending_permissions(&module.permissions, &state.approved_permissions)
 }
 
-/// Cross-bundle channel approvals recorded for `module`, intersected with what
-/// `module` currently declares in `state.name`.
 pub fn module_approved_channel_approvals(
     module: &ModuleManifest,
     state: &BundleState,
 ) -> Vec<ChannelApproval> {
-    let required = module.required_channel_approvals(&state.name);
-    state
-        .channel_approvals
-        .get(&module.name)
-        .map(|approved| {
-            required
-                .into_iter()
-                .filter(|item| approved.contains(item))
-                .collect()
-        })
-        .unwrap_or_default()
+    module
+        .required_channel_approvals()
+        .into_iter()
+        .filter(|item| state.approved_channels.contains(item))
+        .collect()
 }
 
-/// Cross-bundle channel approvals declared by `module` that remain unapproved.
 pub fn module_pending_channel_approvals(
     module: &ModuleManifest,
     state: &BundleState,
 ) -> Vec<ChannelApproval> {
-    let approved = module_approved_channel_approvals(module, state);
     module
-        .required_channel_approvals(&state.name)
+        .required_channel_approvals()
         .into_iter()
-        .filter(|item| !approved.contains(item))
+        .filter(|item| !state.approved_channels.contains(item))
         .collect()
 }
 
-/// Whether `module` is effectively active: not explicitly disabled, every
-/// dangerous permission it declares is approved, and every cross-bundle
-/// `override`/core `aspect` channel approval it requires is granted.
+/// Whether the module package is effectively active: not disabled, all
+/// declared dangerous permissions approved, and all required channel hooks approved.
 pub fn module_effectively_enabled(module: &ModuleManifest, state: &BundleState) -> bool {
-    !state.disabled_modules.contains(&module.name)
+    !state.disabled
         && module_pending_permissions(module, state).is_empty()
         && module_pending_channel_approvals(module, state).is_empty()
 }
 
-/// All modules in `manifest` that still have unapproved dangerous permissions.
-pub fn bundle_pending_permissions(
-    manifest: &BundleManifest,
-    state: &BundleState,
-) -> ModuleApprovalMap {
-    let mut out = BTreeMap::new();
-    for module in &manifest.modules {
-        let pending = module_pending_permissions(module, state);
-        if !pending.is_empty() {
-            out.insert(module.name.clone(), pending);
-        }
-    }
-    out
-}
-
-/// All modules in `manifest` that still have unapproved cross-bundle channel
-/// interceptions/overrides.
-pub fn bundle_pending_channel_approvals(
-    manifest: &BundleManifest,
-    state: &BundleState,
-) -> ChannelApprovalMap {
-    let mut out = BTreeMap::new();
-    for module in &manifest.modules {
-        let pending = module_pending_channel_approvals(module, state);
-        if !pending.is_empty() {
-            out.insert(module.name.clone(), pending);
-        }
-    }
-    out
-}
-
-/// Whether at least one module in `manifest` is effectively active.
-pub fn bundle_has_active_modules(manifest: &BundleManifest, state: &BundleState) -> bool {
-    manifest
-        .modules
-        .iter()
-        .any(|module| module_effectively_enabled(module, state))
-}
-
-/// The directories one installed bundle owns. `code` is the artifact (the
-/// unpacked OCI archive: `bundle.json` plus the wasm files), `data` is the guest's
-/// sandbox and outlives every uninstall that is not a purge, and `staging` is
-/// where an unpack lands before one atomic rename makes it the artifact.
+/// Directories of one installed OCI module package under `<home>/modules/<storage_key>/`.
 pub struct BundleDirs {
     pub root: PathBuf,
 }
 
 impl BundleDirs {
-    pub fn new(paths: &RidePaths, name: &str) -> Self {
+    pub fn new(paths: &RidePaths, id: &str) -> Self {
         Self {
-            root: paths.root().join("bundles").join(name),
+            root: Self::modules_root(paths).join(storage_key(id)),
         }
     }
 
-    pub fn bundles_root(paths: &RidePaths) -> PathBuf {
-        paths.root().join("bundles")
+    pub fn from_dir_name(paths: &RidePaths, dir_name: &str) -> Self {
+        Self {
+            root: Self::modules_root(paths).join(dir_name),
+        }
     }
 
-    /// Where an unpack is built before it is committed. One directory per
-    /// attempt, so a failure cleans up by removing exactly one path.
+    pub fn modules_root(paths: &RidePaths) -> PathBuf {
+        paths.modules_dir()
+    }
+
     pub fn staging_root(paths: &RidePaths) -> PathBuf {
-        Self::bundles_root(paths).join(".staging")
+        Self::modules_root(paths).join(".staging")
     }
 
     pub fn code(&self) -> PathBuf {
         self.root.join("code")
-    }
-
-    pub fn data(&self) -> PathBuf {
-        self.root.join("data")
     }
 
     pub fn state(&self) -> PathBuf {
@@ -570,9 +423,6 @@ impl BundleDirs {
     }
 }
 
-/// The loader a [`Bus`] carries: everything installing needs that a `Bus` does
-/// not hold. The runtime compiles, the paths say where a bundle lives, and the
-/// target decides which of a bundle's modules belong on this table.
 #[derive(Clone)]
 pub struct LoaderContext {
     pub runtime: WasmRuntime,
@@ -603,23 +453,21 @@ impl LoaderContext {
         self
     }
 
-    /// The `BundleContext` to prepare one module of a bundle with.
+    /// Build a sandboxed [`BundleContext`] for executing `module_id`.
     pub fn bundle_context(
         &self,
-        name: &str,
-        module_name: &str,
+        module_id: &str,
         assets_dir: Option<PathBuf>,
         approved: &[DangerousPermission],
     ) -> crate::wasm::BundleContext {
         let mut ctx = crate::wasm::BundleContext::new(
-            name,
-            self.paths.module_sandbox(name, module_name),
+            module_id,
+            self.paths.module_sandbox(module_id),
             BundlePermissions {
                 dangerous: approved.to_vec(),
             },
         )
         .with_role(self.role)
-        .with_module_name(module_name)
         .with_paths(self.paths.clone())
         .with_embedded_takeover(self.allow_takeover);
         if let Some(assets) = assets_dir {
@@ -683,18 +531,6 @@ pub(crate) fn test_network_listener_wasm() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_bundle_name_may_not_collide_with_its_sandbox_neighbour() {
-        assert!(valid_bundle_name("hello-bundle").is_ok());
-        assert!(valid_bundle_name("a.b_c-d1").is_ok());
-        assert!(valid_bundle_name("a/b").is_err());
-        assert!(valid_bundle_name("a_b").is_ok());
-        assert!(valid_bundle_name("Upper").is_err());
-        assert!(valid_bundle_name("-leading").is_err());
-        assert!(valid_bundle_name("").is_err());
-        assert!(valid_bundle_name(&"x".repeat(65)).is_err());
-    }
 
     #[test]
     fn pending_is_what_is_declared_and_not_approved() {

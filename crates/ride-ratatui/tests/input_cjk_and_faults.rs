@@ -12,9 +12,9 @@ use ride_ratatui::{HostInput, SandboxLimits};
 use unicode_width::UnicodeWidthStr;
 
 use common::{
-    TestModuleSpec, alt, boot_isolated_daemon, build_tui_bundle_tar, char_key, ctrl,
+    TestModuleSpec, alt, boot_isolated_daemon, build_tui_package_tars, char_key, ctrl,
     fixture_wasm_path, install_and_sync_routes, key, make_host, make_host_with_limits, modal_route,
-    page_route, render_buffer, render_frame_text, render_wide_text, wait_until,
+    page_route, render_buffer, render_frame_text, render_wide_text, route_id, wait_until,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -25,8 +25,8 @@ async fn input_ime_capture_cjk_clipping_cursor_offset_and_overlay_clear() {
     wait_until(Duration::from_secs(10), || client.connection_ready()).await;
 
     let mut host = make_host(client.clone(), registry);
-    let archive = build_tui_bundle_tar(
-        "cjk-bundle",
+    let archives = build_tui_package_tars(
+        "cjk",
         "0.1.0",
         &wasm_bytes,
         &[TestModuleSpec {
@@ -41,7 +41,7 @@ async fn input_ime_capture_cjk_clipping_cursor_offset_and_overlay_clear() {
             capabilities: vec![],
         }],
     );
-    install_and_sync_routes(&client, &mut host, archive).await;
+    install_and_sync_routes(&client, &mut host, archives).await;
     host.enter_workspace();
 
     // 1. Odd viewport width (25): content row y=1 has CJK wide chars; right-edge cell x=24 must not bleed.
@@ -109,11 +109,7 @@ async fn input_ime_capture_cjk_clipping_cursor_offset_and_overlay_clear() {
         .open_modal(
             &host.registry,
             &host.services,
-            ride_ratatui::shell::RouteId {
-                bundle: "cjk-bundle".to_string(),
-                module: "cjk".to_string(),
-                path: "/modal".to_string(),
-            },
+            route_id("local/cjk-cjk", "/modal"),
             Some(r#"{"ok":true}"#.to_string()),
             ride_ratatui::types::Size {
                 width: 40,
@@ -151,8 +147,8 @@ async fn sandbox_fault_isolation_and_hot_reload_recovery() {
     let mut host = make_host_with_limits(client.clone(), registry, limits);
     let area = Rect::new(0, 0, 90, 24);
 
-    let archive = build_tui_bundle_tar(
-        "fault-bundle",
+    let archives = build_tui_package_tars(
+        "fault",
         "0.1.0",
         &wasm_bytes,
         &[
@@ -186,7 +182,7 @@ async fn sandbox_fault_isolation_and_hot_reload_recovery() {
             },
         ],
     );
-    install_and_sync_routes(&client, &mut host, archive).await;
+    install_and_sync_routes(&client, &mut host, archives).await;
     host.enter_workspace();
 
     // 1. Mount healthy route and increment counter, then trigger guest panic ('P').

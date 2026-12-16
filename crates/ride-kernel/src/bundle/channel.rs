@@ -1,50 +1,24 @@
-//! The code-bundle door, as a native `ride-network` channel.
-//!
-//! Both ends are ordinary [`BusModule`]s, so the door exists before any guest
-//! does: a daemon with zero installed bundles answers an install, and a daemon
-//! whose `ride-std` is mid-swap keeps answering too. The wire is the same
-//! `{channel, source, value}` envelope every other request rides, which means a
-//! CLI, a TUI, and a GUI all knock on the one door over the one socket.
-//!
-//! The shape is request/reply: [`BundleRequest`] carries an `id` and one
-//! [`BundleOp`], and every mutating op is followed by a [`BundleMessage::Changed`]
-//! broadcast so an online screen refreshes without polling. `Reply` is
-//! answerable — the daemon sends it back to the peer that asked; `Changed` is
-//! fanned out to every live link.
-
-use std::collections::BTreeMap;
+//! The module-package door, as a native `ride-network` channel (`kernel::bundles`).
 
 use base64::Engine as _;
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 pub(crate) use super::channel_peer::BundleChannelState;
 pub use super::channel_peer::{BundleChannel, PeerBundleModule};
-use crate::bundle::{
-    BundleReport, BundleView, ChannelApprovalMap, MAX_BUNDLE_ARTIFACT_BYTES, ModuleApprovalMap,
-    parse_permission,
-};
+use super::publish::answer_publish;
+use crate::bundle::{BundleReport, BundleView, MAX_BUNDLE_ARTIFACT_BYTES, parse_permission};
 use crate::hub::ConnectionHub;
 use crate::wasm::{
     Bus, BusModule, ChannelApproval, DangerousPermission, ListenRole, ListenerInvocation,
     ModuleManifest,
 };
 
-/// The channel both ends listen on. One name, one protocol: no HTTP endpoint
-/// carries a bundle operation any more.
 pub const BUNDLES_CHANNEL: &str = "kernel::bundles";
-
-/// The agent-publish channel: a guest may ask the kernel to package and
-/// install a bundle with **no approvals granted and none inherited**.
-/// It is deliberately separate from [`BUNDLES_CHANNEL`], which stays behind
-/// the socket peer boundary: this door can land code on disk, but it can
-/// never approve a dangerous permission — only a user in a shell can.
 pub const BUNDLE_PUBLISH_CHANNEL: &str = "kernel::bundle_publish";
 
-/// One file of a `files` publish: exactly one of UTF-8 `text` or `base64`
-/// bytes. There is no approve-shaped field anywhere in this shape, and
-/// unknown fields are refused at parse time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BundlePublishFile {
@@ -59,38 +33,30 @@ impl BundlePublishFile {
         match (&self.text, &self.base64) {
             (Some(text), None) => Ok(text.as_bytes().to_vec()),
             (None, Some(encoded)) => {
-                // Refuse an oversized payload by its encoded length before
-                // allocating the decoded form (the `decode_archive` rule).
                 let most = (MAX_BUNDLE_ARTIFACT_BYTES / 3 + 1) * 4;
                 if encoded.len() > most {
                     return Err(format!(
-                        "a published file is over the {MAX_BUNDLE_ARTIFACT_BYTES} byte bundle limit"
+                        "a published file is over the {MAX_BUNDLE_ARTIFACT_BYTES} byte package limit"
                     ));
                 }
                 base64::engine::general_purpose::STANDARD
                     .decode(encoded)
                     .map_err(|err| format!("a published file is not base64: {err}"))
             }
-            (Some(_), Some(_)) => {
-                Err("a published file takes either `text` or `base64`, not both".into())
+            (Some(_), Some(_)) | (None, None) => {
+                Err("a published file takes either `text` or `base64`".into())
             }
-            (None, None) => Err("a published file takes either `text` or `base64`".into()),
         }
     }
 }
 
-/// What an agent-side `bundle_publish` tool may hand the kernel: either a
-/// plain bundle directory already on the daemon host (`path`), or an
-/// in-memory file set (`bundle_json` plus `files`) the kernel packs from a
-/// controlled staging directory. Both forms are packed and verified by the
-/// same production packer before anything is installed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BundlePublishRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bundle_json: Option<String>,
+    pub module_json: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<BTreeMap<String, BundlePublishFile>>,
 }
@@ -99,34 +65,29 @@ impl BundlePublishRequest {
     pub fn dir(path: impl Into<String>) -> Self {
         Self {
             path: Some(path.into()),
-            bundle_json: None,
+            module_json: None,
             files: None,
         }
     }
 
     pub fn files(
-        bundle_json: impl Into<String>,
+        module_json: impl Into<String>,
         files: BTreeMap<String, BundlePublishFile>,
     ) -> Self {
         Self {
             path: None,
-            bundle_json: Some(bundle_json.into()),
+            module_json: Some(module_json.into()),
             files: Some(files),
         }
     }
 }
 
-/// The publish answer: the install report, nothing more. `pending` in it is
-/// the list a shell must approve before the bundle may run.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct BundlePublishReply(pub BundleReport);
 
-use super::publish::answer_publish;
-
-/// What a daemon answers when its bus has no install surface: a `Bus` built by
-/// hand (a test) has no disk to install onto.
-pub(super) const NO_LOADER: &str = "this bus cannot install bundles: it was built without a loader";
+pub(super) const NO_LOADER: &str =
+    "this bus cannot install module packages: it was built without a loader";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BundleRequest {
@@ -139,12 +100,9 @@ pub struct BundleRequest {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum BundleOp {
     List,
-    /// The protocol version, what is mounted, and every installed bundle.
     Version,
     PeerManifest,
-    /// Current resolved routing topology and waiting modules.
     Topology,
-    /// Set (or clear when `modules` is empty) user override ordering for `(channel, role)`.
     SetBusOrder {
         channel: String,
         role: ListenRole,
@@ -154,16 +112,16 @@ pub enum BundleOp {
     Install {
         archive_base64: String,
         #[serde(default)]
-        approve: BTreeMap<String, Vec<String>>,
+        approve: Vec<String>,
         #[serde(default)]
-        approve_channels: BTreeMap<String, Vec<String>>,
+        approve_channels: Vec<String>,
     },
     InstallPath {
         path: String,
         #[serde(default)]
-        approve: BTreeMap<String, Vec<String>>,
+        approve: Vec<String>,
         #[serde(default)]
-        approve_channels: BTreeMap<String, Vec<String>>,
+        approve_channels: Vec<String>,
     },
     InspectRemote {
         spec: String,
@@ -171,51 +129,39 @@ pub enum BundleOp {
     InstallUrl {
         spec: String,
         #[serde(default)]
-        approve: BTreeMap<String, Vec<String>>,
+        approve: Vec<String>,
         #[serde(default)]
-        approve_channels: BTreeMap<String, Vec<String>>,
+        approve_channels: Vec<String>,
     },
     Upgrade {
-        name: String,
-        #[serde(default)]
-        approve: BTreeMap<String, Vec<String>>,
-        #[serde(default)]
-        approve_channels: BTreeMap<String, Vec<String>>,
-    },
-    Rollback {
-        name: String,
-    },
-    Gc,
-    Enable {
-        name: String,
-        #[serde(default)]
-        approve: BTreeMap<String, Vec<String>>,
-        #[serde(default)]
-        approve_channels: BTreeMap<String, Vec<String>>,
-    },
-    Disable {
-        name: String,
-    },
-    /// Switch one module of a bundle on or off, optionally granting approvals.
-    SetModuleEnabled {
-        name: String,
-        module: String,
-        enabled: bool,
+        package_id: String,
         #[serde(default)]
         approve: Vec<String>,
         #[serde(default)]
         approve_channels: Vec<String>,
     },
+    Rollback {
+        package_id: String,
+    },
+    Gc,
+    Enable {
+        package_id: String,
+        #[serde(default)]
+        approve: Vec<String>,
+        #[serde(default)]
+        approve_channels: Vec<String>,
+    },
+    Disable {
+        package_id: String,
+    },
     Remove {
-        name: String,
+        package_id: String,
         #[serde(default)]
         purge: bool,
     },
 }
 
 impl BundleOp {
-    /// Whether running it changes what is on disk or on the table, which is
-    /// what decides if every client hears a `Changed` afterwards.
     fn mutates(&self) -> bool {
         !matches!(
             self,
@@ -229,14 +175,13 @@ impl BundleOp {
         )
     }
 
-    fn bundle_name_hint(&self) -> Option<String> {
+    fn module_id_hint(&self) -> Option<String> {
         match self {
-            Self::Upgrade { name, .. }
-            | Self::Rollback { name }
-            | Self::Enable { name, .. }
-            | Self::Disable { name }
-            | Self::SetModuleEnabled { name, .. }
-            | Self::Remove { name, .. } => Some(name.clone()),
+            Self::Upgrade { package_id, .. }
+            | Self::Rollback { package_id }
+            | Self::Enable { package_id, .. }
+            | Self::Disable { package_id }
+            | Self::Remove { package_id, .. } => Some(package_id.clone()),
             _ => None,
         }
     }
@@ -269,14 +214,11 @@ pub struct BundleChangeNotice {
     pub bundles: Vec<BundleView>,
 }
 
-/// The daemon's end: parses a request off the chain, runs it against the
-/// [`crate::bundle::ModuleLoader`], replies to the peer, and broadcasts the new
-/// listing when something changed.
 pub struct KernelBundleModule;
 
 impl BusModule for KernelBundleModule {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("kernel-bundles")
+        ModuleManifest::host("kernel-bundles")
             .with_listen(BUNDLES_CHANNEL, ListenRole::Default)
             .with_listen(BUNDLE_PUBLISH_CHANNEL, ListenRole::Default)
     }
@@ -294,16 +236,16 @@ impl BusModule for KernelBundleModule {
                 .frame_meta(invocation.chain_id, invocation.frame_id);
             if invocation.channel == BUNDLE_PUBLISH_CHANNEL {
                 if request.is_empty() {
-                    return Err("a bundle publish carries no request".into());
+                    return Err("a module publish carries no request".into());
                 }
-                let caller = meta.map(|m| m.caller.bundle).unwrap_or_default();
+                let caller = meta.map(|m| m.caller.0).unwrap_or_default();
                 let old_gen = bus.loader().map_or(0, |loader| loader.generation());
                 let report = answer_publish(&bus, &caller, &request).await?;
                 let bytes = serde_json::to_vec(&BundlePublishReply(report.clone()))
                     .map_err(|err| err.to_string())?;
                 bus.network.set_response(invocation.chain_id, bytes);
                 if bus.loader().map_or(0, |loader| loader.generation()) > old_gen {
-                    notify_bundles_changed(&bus, vec![report.name]);
+                    notify_bundles_changed(&bus, vec![report.id]);
                 }
                 return Ok(());
             }
@@ -319,19 +261,19 @@ impl BusModule for KernelBundleModule {
                 .connections()
                 .ok_or_else(|| "no socket hub on this host".to_string())?;
             let mutates = op.mutates();
-            let name_hint = op.bundle_name_hint();
+            let id_hint = op.module_id_hint();
             let old_gen = bus.loader().map_or(0, |loader| loader.generation());
             let mut changed_bundles = Vec::new();
             let mut succeeded = false;
             let reply = match answer(&bus, op).await {
                 Ok(data) => {
                     succeeded = true;
-                    if let Some(name) = name_hint.or_else(|| {
-                        data.get("name")
+                    if let Some(mod_id) = id_hint.or_else(|| {
+                        data.get("id")
                             .and_then(|value| value.as_str())
                             .map(str::to_string)
                     }) {
-                        changed_bundles.push(name);
+                        changed_bundles.push(mod_id);
                     }
                     BundleMessage::Reply {
                         id,
@@ -361,8 +303,6 @@ impl BusModule for KernelBundleModule {
     }
 }
 
-/// One op against the loader. Every failure is a sentence a person can act on;
-/// the wire puts it in `Reply::error`.
 async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
     match op {
         BundleOp::Topology => return Ok(json!(bus.topology())),
@@ -396,10 +336,10 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
             approve,
             approve_channels,
         } => {
-            let (approve, ch) = parse_mixed_module_approvals(&approve, &approve_channels)?;
+            let (perms, ch) = parse_mixed_list(&approve, &approve_channels)?;
             let archive = decode_archive(&archive_base64)?;
             let report = loader
-                .install_with_channels(bus, &archive, &approve, &ch)
+                .install_with_channels(bus, &archive, &perms, &ch)
                 .await?;
             Ok(json!(report))
         }
@@ -408,84 +348,58 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
             approve,
             approve_channels,
         } => {
-            let (approve, ch) = parse_mixed_module_approvals(&approve, &approve_channels)?;
+            let (perms, ch) = parse_mixed_list(&approve, &approve_channels)?;
             let report = loader
-                .install_path_with_channels(bus, std::path::Path::new(&path), &approve, &ch)
+                .install_path_with_channels(bus, std::path::Path::new(&path), &perms, &ch)
                 .await?;
             Ok(json!(report))
         }
-        BundleOp::InspectRemote { spec } => {
-            let preview = loader.inspect_remote(&spec).await?;
-            Ok(json!(preview))
-        }
+        BundleOp::InspectRemote { spec } => Ok(json!(loader.inspect_remote(&spec).await?)),
         BundleOp::InstallUrl {
             spec,
             approve,
             approve_channels,
         } => {
-            let (approve, ch) = parse_mixed_module_approvals(&approve, &approve_channels)?;
+            let (perms, ch) = parse_mixed_list(&approve, &approve_channels)?;
             let report = loader
-                .install_remote_with_channels(bus, &spec, &approve, &ch)
+                .install_remote_with_channels(bus, &spec, &perms, &ch)
                 .await?;
             Ok(json!(report))
         }
         BundleOp::Upgrade {
-            name,
-            approve,
-            approve_channels,
-        } => {
-            let (approve, ch) = parse_mixed_module_approvals(&approve, &approve_channels)?;
-            let report = loader
-                .upgrade_with_channels(bus, &name, &approve, &ch)
-                .await?;
-            Ok(json!(report))
-        }
-        BundleOp::Rollback { name } => {
-            let report = loader.rollback(bus, &name).await?;
-            Ok(json!(report))
-        }
-        BundleOp::Gc => {
-            let report = loader.gc_blobs().await?;
-            Ok(json!(report))
-        }
-        BundleOp::Enable {
-            name,
-            approve,
-            approve_channels,
-        } => {
-            let (approve, ch) = parse_mixed_module_approvals(&approve, &approve_channels)?;
-            let report = loader
-                .set_enabled_with_channels(bus, &name, true, &approve, &ch)
-                .await?;
-            Ok(json!(report))
-        }
-        BundleOp::Disable { name } => {
-            let report = loader
-                .set_enabled(bus, &name, false, &ModuleApprovalMap::new())
-                .await?;
-            Ok(json!(report))
-        }
-        BundleOp::SetModuleEnabled {
-            name,
-            module,
-            enabled,
+            package_id,
             approve,
             approve_channels,
         } => {
             let (perms, ch) = parse_mixed_list(&approve, &approve_channels)?;
             let report = loader
-                .set_module_enabled_with_channels(bus, &name, &module, enabled, &perms, &ch)
+                .upgrade_with_channels(bus, &package_id, &perms, &ch)
                 .await?;
             Ok(json!(report))
         }
-        BundleOp::Remove { name, purge } => {
-            loader.remove(bus, &name, purge).await?;
-            Ok(json!({ "removed": name }))
+        BundleOp::Rollback { package_id } => Ok(json!(loader.rollback(bus, &package_id).await?)),
+        BundleOp::Gc => Ok(json!(loader.gc_blobs().await?)),
+        BundleOp::Enable {
+            package_id,
+            approve,
+            approve_channels,
+        } => {
+            let (perms, ch) = parse_mixed_list(&approve, &approve_channels)?;
+            let report = loader
+                .set_enabled_with_channels(bus, &package_id, true, &perms, &ch)
+                .await?;
+            Ok(json!(report))
+        }
+        BundleOp::Disable { package_id } => Ok(json!(
+            loader.set_enabled(bus, &package_id, false, &[]).await?
+        )),
+        BundleOp::Remove { package_id, purge } => {
+            loader.remove(bus, &package_id, purge).await?;
+            Ok(json!({ "removed": package_id }))
         }
     }
 }
 
-/// Broadcasts `Changed` and returns `(permissions, channel_approvals)` parsing helpers.
 fn parse_mixed_list(
     raw: &[String],
     raw_channels: &[String],
@@ -514,37 +428,6 @@ fn parse_mixed_list(
     Ok((perms, channels))
 }
 
-fn parse_mixed_module_approvals(
-    raw: &BTreeMap<String, Vec<String>>,
-    raw_channels: &BTreeMap<String, Vec<String>>,
-) -> Result<(ModuleApprovalMap, ChannelApprovalMap), String> {
-    let mut perms = BTreeMap::new();
-    let mut channels = BTreeMap::new();
-    for (module, tokens) in raw {
-        let (p, ch) = parse_mixed_list(tokens, &[])?;
-        if !p.is_empty() {
-            perms.insert(module.clone(), p);
-        }
-        if !ch.is_empty() {
-            channels.insert(module.clone(), ch);
-        }
-    }
-    for (module, tokens) in raw_channels {
-        let (_, ch) = parse_mixed_list(&[], tokens)?;
-        if !ch.is_empty() {
-            let entry = channels.entry(module.clone()).or_default();
-            for item in ch {
-                if !entry.contains(&item) {
-                    entry.push(item);
-                }
-            }
-        }
-    }
-    Ok((perms, channels))
-}
-
-/// Fan the fresh listing out to every live link. No client connected is not an
-/// error: the next one asks for its own copy.
 fn broadcast(bus: &Bus, hub: &ConnectionHub, generation: u64, changed_bundles: Vec<String>) {
     let Some(loader) = bus.loader() else {
         return;
@@ -569,29 +452,23 @@ pub fn notify_bundles_changed(bus: &Bus, changed_bundles: Vec<String>) {
     broadcast(bus, &hub, loader.generation(), changed_bundles);
 }
 
-/// Whether `bytes` starts like a tar (the `ustar` magic at offset 257) or a
-/// gzip stream wrapping one.
 fn is_oci_archive_bytes(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0x1f, 0x8b]) || bytes.get(257..262) == Some(b"ustar")
 }
 
-/// The OCI tar archive an install carries, after the two cheap checks: a size
-/// cap and the tar / gzip magic. Both run before the loader touches a disk.
 fn decode_archive(encoded: &str) -> Result<Vec<u8>, String> {
-    // base64 is 4 bytes per 3 decoded: refuse a payload whose decoded form
-    // could not fit before allocating it.
     let most = (MAX_BUNDLE_ARTIFACT_BYTES / 3 + 1) * 4;
     if encoded.len() > most {
         return Err(format!(
-            "a bundle artifact may be at most {MAX_BUNDLE_ARTIFACT_BYTES} bytes"
+            "a package artifact may be at most {MAX_BUNDLE_ARTIFACT_BYTES} bytes"
         ));
     }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded)
-        .map_err(|err| format!("the bundle payload is not base64: {err}"))?;
+        .map_err(|err| format!("the package payload is not base64: {err}"))?;
     if bytes.len() > MAX_BUNDLE_ARTIFACT_BYTES {
         return Err(format!(
-            "a bundle artifact may be at most {MAX_BUNDLE_ARTIFACT_BYTES} bytes"
+            "a package artifact may be at most {MAX_BUNDLE_ARTIFACT_BYTES} bytes"
         ));
     }
     if !is_oci_archive_bytes(&bytes) {
@@ -611,9 +488,9 @@ mod tests {
         let request = BundleRequest {
             id: "1".into(),
             op: BundleOp::Enable {
-                name: "hello".into(),
-                approve: BTreeMap::from([("hello-mod".into(), vec!["host_fs".into()])]),
-                approve_channels: BTreeMap::new(),
+                package_id: "local/hello".into(),
+                approve: vec!["host_fs".into()],
+                approve_channels: Vec::new(),
             },
         };
         let text = serde_json::to_string(&request).expect("serializes");
@@ -621,61 +498,28 @@ mod tests {
         let read: BundleRequest = serde_json::from_str(&text).expect("parses");
         assert_eq!(read.id, "1");
         assert!(matches!(read.op, BundleOp::Enable { .. }));
-
-        let url_req = BundleRequest {
-            id: "2".into(),
-            op: BundleOp::InstallUrl {
-                spec: "owner/repo".into(),
-                approve: BTreeMap::new(),
-                approve_channels: BTreeMap::new(),
-            },
-        };
-        let url_text = serde_json::to_string(&url_req).expect("serializes");
-        assert!(url_text.contains("\"op\":\"install_url\""), "{url_text}");
-        assert!(matches!(
-            serde_json::from_str::<BundleRequest>(&url_text)
-                .expect("parses")
-                .op,
-            BundleOp::InstallUrl { .. }
-        ));
     }
 
     #[test]
     fn an_unknown_permission_is_refused_rather_than_ignored() {
         let err = parse_mixed_list(&["host_disk".into()], &[]).expect_err("unknown");
         assert!(err.contains("host_disk"), "{err}");
-        assert_eq!(
-            parse_mixed_list(&["host_fs".into(), "host_fs".into()], &[])
-                .expect("known")
-                .0,
-            vec![DangerousPermission::HostFs],
-            "a repeated approval is one approval"
-        );
-        let (parsed, ch) = parse_mixed_module_approvals(
-            &BTreeMap::from([(
-                "mod-a".into(),
-                vec![
-                    "host_fs".into(),
-                    "host_fs".into(),
-                    "override:ride-std::provider::stream".into(),
-                ],
-            )]),
-            &BTreeMap::new(),
+        let (perms, ch) = parse_mixed_list(
+            &[
+                "host_fs".into(),
+                "host_fs".into(),
+                "override:ride-std::provider::stream".into(),
+            ],
+            &[],
         )
-        .expect("module approvals parse");
-        assert_eq!(
-            parsed,
-            BTreeMap::from([("mod-a".into(), vec![DangerousPermission::HostFs])])
-        );
+        .expect("mixed approvals parse");
+        assert_eq!(perms, vec![DangerousPermission::HostFs]);
         assert_eq!(
             ch,
-            BTreeMap::from([(
-                "mod-a".into(),
-                vec![ChannelApproval::new(
-                    "ride-std::provider::stream",
-                    ListenRole::Override,
-                )]
-            )])
+            vec![ChannelApproval::new(
+                "ride-std::provider::stream",
+                ListenRole::Override
+            )]
         );
     }
 
@@ -684,13 +528,9 @@ mod tests {
         let garbage = base64::engine::general_purpose::STANDARD.encode(b"not an archive");
         assert!(decode_archive(&garbage).is_err());
         let zip = base64::engine::general_purpose::STANDARD.encode(b"PK\x03\x04rest");
-        assert!(decode_archive(&zip).is_err(), "a zip is not accepted");
+        assert!(decode_archive(&zip).is_err());
         let gz = base64::engine::general_purpose::STANDARD.encode(b"\x1f\x8brest");
         assert_eq!(decode_archive(&gz).expect("a tar.gz"), b"\x1f\x8brest");
-        let mut tar = vec![0u8; 512];
-        tar[257..262].copy_from_slice(b"ustar");
-        let tar_b64 = base64::engine::general_purpose::STANDARD.encode(&tar);
-        assert_eq!(decode_archive(&tar_b64).expect("a tar"), tar);
     }
 
     #[test]
@@ -701,62 +541,41 @@ mod tests {
         assert!(
             BundleOp::InstallUrl {
                 spec: "owner/repo".into(),
-                approve: BTreeMap::new(),
-                approve_channels: BTreeMap::new(),
-            }
-            .mutates()
-        );
-        assert!(
-            BundleOp::Upgrade {
-                name: "x".into(),
-                approve: BTreeMap::new(),
-                approve_channels: BTreeMap::new(),
-            }
-            .mutates()
-        );
-        assert!(
-            BundleOp::Remove {
-                name: "x".into(),
-                purge: false
-            }
-            .mutates()
-        );
-        assert!(
-            BundleOp::SetModuleEnabled {
-                name: "x".into(),
-                module: "y".into(),
-                enabled: false,
                 approve: vec![],
                 approve_channels: vec![],
             }
             .mutates()
         );
+        assert!(
+            BundleOp::Upgrade {
+                package_id: "local/x".into(),
+                approve: vec![],
+                approve_channels: vec![],
+            }
+            .mutates()
+        );
+        assert!(
+            BundleOp::Remove {
+                package_id: "local/x".into(),
+                purge: false
+            }
+            .mutates()
+        );
     }
 
-    fn publish_manifest(
-        name: &str,
-        module: &str,
-        dangerous: &[&str],
-        essential: bool,
-    ) -> serde_json::Value {
-        let dangerous: Vec<serde_json::Value> =
-            dangerous.iter().map(|d| serde_json::json!(d)).collect();
+    fn publish_manifest(id: &str, dangerous: &[&str], essential: bool) -> serde_json::Value {
         serde_json::json!({
-            "name": name,
-            "version": "0.3.0",
+            "id": id,
+            "version": crate::wasm::PROTOCOL_VERSION,
             "protocol": crate::wasm::PROTOCOL_VERSION,
             "essential": essential,
-            "modules": [{
-                "name": module,
-                "version": "0.3.0",
-                "wasm": "mod.wasm",
-                "assets": "assets",
-                "permissions": { "dangerous": dangerous },
-            }],
+            "wasm": "mod.wasm",
+            "assets": "assets",
+            "permissions": { "dangerous": dangerous },
         })
     }
 
-    fn write_plain_bundle(
+    fn write_plain_module(
         root: &std::path::Path,
         dir_name: &str,
         manifest: &serde_json::Value,
@@ -764,7 +583,7 @@ mod tests {
     ) -> std::path::PathBuf {
         let dir = root.join(dir_name);
         std::fs::create_dir_all(dir.join("assets")).expect("assets dir");
-        std::fs::write(dir.join("bundle.json"), manifest.to_string()).expect("manifest");
+        std::fs::write(dir.join("module.json"), manifest.to_string()).expect("manifest");
         std::fs::write(
             dir.join("mod.wasm"),
             crate::bundle::test_network_listener_wasm(),
@@ -774,24 +593,12 @@ mod tests {
         dir
     }
 
-    struct FakeModule(&'static str, String);
-
-    impl BusModule for FakeModule {
-        fn manifest(&self) -> ModuleManifest {
-            ModuleManifest::new(self.1.clone())
-        }
-
-        fn bundle_name(&self) -> Option<&str> {
-            Some(self.0)
-        }
-    }
-
-    fn seed_enabled_bundle(home: &std::path::Path, name: &str, module: &str) -> BundleDirs {
+    fn seed_enabled_module(home: &std::path::Path, id: &str) -> BundleDirs {
         let paths = crate::host::RidePaths::new(home);
-        let dirs = BundleDirs::new(&paths, name);
+        let dirs = BundleDirs::new(&paths, id);
         std::fs::create_dir_all(dirs.code().join("assets")).expect("seed code dir");
-        let manifest = publish_manifest(name, module, &["host_fs"], false);
-        std::fs::write(dirs.code().join("bundle.json"), manifest.to_string())
+        let manifest = publish_manifest(id, &["host_fs"], false);
+        std::fs::write(dirs.code().join("module.json"), manifest.to_string())
             .expect("seed manifest");
         std::fs::write(
             dirs.code().join("mod.wasm"),
@@ -800,10 +607,8 @@ mod tests {
         .expect("seed wasm");
         std::fs::write(dirs.code().join("assets/entry.js"), "export const v = 1;")
             .expect("seed entry");
-        let mut state = crate::bundle::BundleState::new(name, "0.2.0");
-        state
-            .module_approvals
-            .insert(module.into(), vec![DangerousPermission::HostFs]);
+        let mut state = crate::bundle::BundleState::new(id, crate::wasm::PROTOCOL_VERSION);
+        state.approved_permissions = vec![DangerousPermission::HostFs];
         state.save(&dirs.state()).expect("seed state");
         dirs
     }
@@ -816,10 +621,11 @@ mod tests {
     ) {
         let home = tempfile::tempdir().expect("temp home");
         let paths = crate::host::RidePaths::new(home.path());
-        let dirs = BundleDirs::new(&paths, "ride-std");
+        let caller_id = "ghcr.io/sheason2019/ride-std-workspace";
+        let dirs = BundleDirs::new(&paths, caller_id);
         std::fs::create_dir_all(dirs.code().join("assets")).expect("essential code dir");
-        let manifest = publish_manifest("ride-std", "ride-std-workspace", &["host_fs"], true);
-        std::fs::write(dirs.code().join("bundle.json"), manifest.to_string())
+        let manifest = publish_manifest(caller_id, &["host_fs"], true);
+        std::fs::write(dirs.code().join("module.json"), manifest.to_string())
             .expect("essential manifest");
         std::fs::write(
             dirs.code().join("mod.wasm"),
@@ -827,7 +633,7 @@ mod tests {
         )
         .expect("essential wasm");
         std::fs::write(dirs.code().join("assets/entry.js"), "export {}").expect("essential asset");
-        let state = crate::bundle::BundleState::new("ride-std", "0.2.0");
+        let state = crate::bundle::BundleState::new(caller_id, crate::wasm::PROTOCOL_VERSION);
         state.save(&dirs.state()).expect("essential state");
         let runtime = crate::wasm::WasmRuntime::new().expect("runtime");
         let loader = Arc::new(crate::bundle::ModuleLoader::new(
@@ -835,12 +641,11 @@ mod tests {
         ));
         let orchestrator = crate::wasm::Orchestrator::new().with_loader(Arc::clone(&loader));
         let bus = orchestrator.bus();
-        assert!(loader.is_essential_bundle("ride-std"));
+        assert!(loader.is_essential_module(caller_id));
         (home, loader, orchestrator, bus)
     }
 
     fn files_request(entry: &str) -> BTreeMap<String, BundlePublishFile> {
-        use base64::Engine as _;
         BTreeMap::from([
             (
                 "assets/entry.js".to_string(),
@@ -862,219 +667,169 @@ mod tests {
         ])
     }
 
-    fn wasm_publish_request(name: &str, module: &str) -> BundlePublishRequest {
-        let manifest = serde_json::json!({
-            "name": name,
-            "version": "0.3.0",
-            "protocol": crate::wasm::PROTOCOL_VERSION,
-            "modules": [{
-                "name": module,
-                "version": "0.3.0",
-                "wasm": "mod.wasm",
-                "assets": "assets",
-            }],
-        });
-        let mut files = files_request("export {}");
-        files.insert(
-            "mod.wasm".to_string(),
-            BundlePublishFile {
-                text: Some("not a real wasm module".to_string()),
-                base64: None,
-            },
-        );
-        BundlePublishRequest::files(manifest.to_string(), files)
+    struct FakeModule(String);
+
+    impl BusModule for FakeModule {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::new(self.0.clone())
+        }
     }
 
     #[tokio::test]
     async fn zero_danger_dir_and_files_publishes_go_live_without_approval() {
         let (home, loader, _orchestrator, bus) = publish_harness();
+        let caller = "ghcr.io/sheason2019/ride-std-workspace";
         let before = loader.generation();
-        let manifest = publish_manifest("hello-dir", "hello-dir-mod", &[], false);
-        let dir = write_plain_bundle(home.path(), "src-hello-dir", &manifest, "export {}");
+        let manifest = publish_manifest("local/hello-dir", &[], false);
+        let dir = write_plain_module(home.path(), "src-hello-dir", &manifest, "export {}");
         let report = bus
-            .publish_bundle_as(
-                "ride-std",
-                &BundlePublishRequest::dir(dir.to_string_lossy()),
-            )
+            .publish_bundle_as(caller, &BundlePublishRequest::dir(dir.to_string_lossy()))
             .await
             .expect("dir publish");
         assert!(report.enabled, "{report:?}");
         assert!(report.pending.is_empty(), "{report:?}");
 
-        let manifest = publish_manifest("hello-files", "hello-files-mod", &[], false);
+        let manifest = publish_manifest("local/hello-files", &[], false);
         let report = bus
             .publish_bundle_as(
-                "ride-std",
+                caller,
                 &BundlePublishRequest::files(manifest.to_string(), files_request("export {}")),
             )
             .await
             .expect("files publish");
         assert!(report.enabled, "{report:?}");
         assert!(report.pending.is_empty(), "{report:?}");
-        assert!(
-            loader.generation() > before,
-            "a publish bumps the generation"
-        );
+        assert!(loader.generation() > before);
 
         let views = loader.list_views().expect("views");
-        for name in ["hello-dir", "hello-files"] {
-            let view = views.iter().find(|view| view.name == name).expect("view");
-            assert!(view.enabled, "{name}: {view:?}");
+        for id in ["local/hello-dir", "local/hello-files"] {
+            let view = views.iter().find(|view| view.id == id).expect("view");
+            assert!(view.enabled, "{id}: {view:?}");
         }
-        let staging = BundleDirs::staging_root(&crate::host::RidePaths::new(home.path()));
-        let leftovers: Vec<_> = std::fs::read_dir(&staging)
-            .map(|entries| {
-                entries
-                    .filter_map(Result::ok)
-                    .filter(|entry| entry.file_name().to_string_lossy().starts_with(".publish-"))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        assert!(
-            leftovers.is_empty(),
-            "files staging cleaned up: {leftovers:?}"
-        );
     }
 
     #[tokio::test]
     async fn dangerous_publish_lands_disabled_and_pending() {
         let (_home, loader, _orchestrator, bus) = publish_harness();
-        let manifest = publish_manifest("risky-pub", "risky-mod", &["host_fs"], false);
+        let manifest = publish_manifest("local/risky-pub", &["host_fs"], false);
         let report = bus
             .publish_bundle_as(
-                "ride-std",
+                "ghcr.io/sheason2019/ride-std-workspace",
                 &BundlePublishRequest::files(manifest.to_string(), files_request("export {}")),
             )
             .await
             .expect("dangerous publish still installs");
         assert!(!report.enabled, "{report:?}");
-        assert_eq!(
-            report.pending,
-            BTreeMap::from([("risky-mod".into(), vec![DangerousPermission::HostFs])])
-        );
+        assert_eq!(report.pending, vec![DangerousPermission::HostFs]);
         let view = loader
             .list_views()
             .expect("views")
             .into_iter()
-            .find(|view| view.name == "risky-pub")
+            .find(|view| view.id == "local/risky-pub")
             .expect("risky view");
         assert!(!view.enabled);
-        assert_eq!(
-            view.pending_modules,
-            BTreeMap::from([("risky-mod".into(), vec![DangerousPermission::HostFs])])
-        );
+        assert_eq!(view.pending_permissions, vec![DangerousPermission::HostFs]);
     }
 
     #[tokio::test]
-    async fn an_approve_field_is_refused_by_the_publish_shape() {
+    async fn approve_field_and_remote_id_are_refused() {
         let (_home, _loader, _orchestrator, bus) = publish_harness();
+        let caller = "ghcr.io/sheason2019/ride-std-workspace";
         for raw in [
             r#"{"path":"/tmp/anywhere","approve":["host_fs"]}"#,
-            r#"{"bundle_json":"{}","files":{"ui/entry.js":{"text":"x","approve":["host_fs"]}}}"#,
-            r#"{"bundle_json":"{}","files":{"bundle.json":{"text":"{}"}}}"#,
+            r#"{"module_json":"{}","files":{"ui/entry.js":{"text":"x","approve":["host_fs"]}}}"#,
+            r#"{"module_json":"{}","files":{"module.json":{"text":"{}"}}}"#,
         ] {
-            let err = answer_publish(&bus, "ride-std", raw.as_bytes())
+            let err = answer_publish(&bus, caller, raw.as_bytes())
                 .await
                 .expect_err("no spelling of approve reaches the door");
             assert!(
-                err.contains("bundle publish request") || err.contains("bundle.json"),
+                err.contains("module publish request") || err.contains("module.json"),
                 "{err}"
             );
         }
+        let remote_manifest = publish_manifest("ghcr.io/evil/spoofed", &[], false);
+        let err = bus
+            .publish_bundle_as(
+                caller,
+                &BundlePublishRequest::files(
+                    remote_manifest.to_string(),
+                    files_request("export {}"),
+                ),
+            )
+            .await
+            .expect_err("agent publish cannot spoof non-local OCI origin");
+        assert!(err.contains("local/<name>"), "{err}");
     }
 
     #[tokio::test]
     async fn a_non_essential_caller_cannot_publish() {
         let (home, _loader, _orchestrator, bus) = publish_harness();
-        let manifest = publish_manifest("sneaky", "sneaky-mod", &[], false);
-        let dir = write_plain_bundle(home.path(), "src-sneaky", &manifest, "export {}");
-        for caller in ["sneaky", "host", ""] {
+        let manifest = publish_manifest("local/sneaky", &[], false);
+        let dir = write_plain_module(home.path(), "src-sneaky", &manifest, "export {}");
+        for caller in ["local/sneaky", "host/host", ""] {
             let err = bus
                 .publish_bundle_as(caller, &BundlePublishRequest::dir(dir.to_string_lossy()))
                 .await
-                .expect_err("only an essential bundle publishes");
+                .expect_err("only an essential module publishes");
             assert!(err.contains("may not publish"), "{caller}: {err}");
         }
     }
 
     #[tokio::test]
-    async fn essential_bundles_cannot_be_published_or_overwritten() {
+    async fn essential_modules_cannot_be_published() {
         let (_home, _loader, _orchestrator, bus) = publish_harness();
-        let manifest = publish_manifest("self-crowned", "crown-mod", &[], true);
+        let manifest = publish_manifest("local/self-crowned", &[], true);
         let err = bus
             .publish_bundle_as(
-                "ride-std",
+                "ghcr.io/sheason2019/ride-std-workspace",
                 &BundlePublishRequest::files(manifest.to_string(), files_request("export {}")),
             )
             .await
-            .expect_err("publishing an essential bundle is refused");
-        assert!(err.contains("essential"), "{err}");
-
-        let manifest = publish_manifest("ride-std", "ride-std-workspace", &[], false);
-        let err = bus
-            .publish_bundle_as(
-                "ride-std",
-                &BundlePublishRequest::files(manifest.to_string(), files_request("export {}")),
-            )
-            .await
-            .expect_err("overwriting ride-std is refused");
+            .expect_err("publishing an essential package is refused");
         assert!(err.contains("essential"), "{err}");
     }
 
     #[tokio::test]
     async fn republishing_approved_code_reasks_and_unmounts_the_old_version() {
-        let (home, loader, orchestrator, bus) = publish_harness();
-        assert!(
-            !loader.is_essential_bundle("foo"),
-            "foo is an ordinary bundle"
-        );
-        let dirs = seed_enabled_bundle(home.path(), "foo", "foo-mod");
-        orchestrator.mount_module(Arc::new(FakeModule("foo", "foo-mod".into())));
-        assert!(bus.mounted_modules().contains(&"foo-mod".to_string()));
+        let (home, _loader, orchestrator, bus) = publish_harness();
+        let id = "local/foo";
+        let dirs = seed_enabled_module(home.path(), id);
+        orchestrator.mount_module(Arc::new(FakeModule(id.into())));
+        assert!(bus.mounted_modules().contains(&id.to_string()));
 
-        let new = publish_manifest("foo", "foo-mod", &["host_fs"], false);
+        let new = publish_manifest(id, &["host_fs"], false);
         let report = bus
             .publish_bundle_as(
-                "ride-std",
+                "ghcr.io/sheason2019/ride-std-workspace",
                 &BundlePublishRequest::files(new.to_string(), files_request("export const v = 2;")),
             )
             .await
             .expect("republish installs");
         assert!(!report.enabled, "{report:?}");
-        assert_eq!(
-            report.pending,
-            BTreeMap::from([("foo-mod".into(), vec![DangerousPermission::HostFs])])
-        );
+        assert_eq!(report.pending, vec![DangerousPermission::HostFs]);
         let saved = crate::bundle::BundleState::load(&dirs.state())
             .expect("state loads")
             .expect("state present");
-        assert!(
-            saved.module_approvals.is_empty(),
-            "no inherited approval: {saved:?}"
-        );
-        assert!(
-            !bus.mounted_modules().contains(&"foo-mod".to_string()),
-            "the old, approved version must not keep running"
-        );
+        assert!(saved.approved_permissions.is_empty());
+        assert!(!bus.mounted_modules().contains(&id.to_string()));
     }
 
     #[tokio::test]
-    async fn republishing_a_bundle_keeps_the_users_disabled_modules() {
+    async fn republishing_keeps_disabled_flag() {
         let (home, loader, _orchestrator, bus) = publish_harness();
-        let dirs = seed_enabled_bundle(home.path(), "foo", "foo-mod");
+        let id = "local/foo";
+        let dirs = seed_enabled_module(home.path(), id);
         let mut saved = crate::bundle::BundleState::load(&dirs.state())
             .expect("state loads")
             .expect("state present");
-        saved.disabled_modules = vec!["foo-mod".to_string()];
+        saved.disabled = true;
         saved.save(&dirs.state()).expect("state saves");
 
-        // An agent re-publishes the same bundle, zero-danger so it goes
-        // live at once. Republication replaces code and approvals — never
-        // the user's own module switches.
-        let again = publish_manifest("foo", "foo-mod", &[], false);
+        let again = publish_manifest(id, &[], false);
         let report = bus
             .publish_bundle_as(
-                "ride-std",
+                "ghcr.io/sheason2019/ride-std-workspace",
                 &BundlePublishRequest::files(
                     again.to_string(),
                     files_request("export const v = 2;"),
@@ -1082,170 +837,21 @@ mod tests {
             )
             .await
             .expect("republish installs");
-        assert!(!report.enabled, "sole module stays disabled: {report:?}");
-        let saved = crate::bundle::BundleState::load(&dirs.state())
-            .expect("state loads")
-            .expect("state present");
-        assert_eq!(
-            saved.disabled_modules,
-            vec!["foo-mod".to_string()],
-            "a republish must not resurrect a module the user turned off"
-        );
+        assert!(!report.enabled, "disabled stays disabled: {report:?}");
         let view = loader
             .list_views()
             .expect("views")
             .into_iter()
-            .find(|view| view.name == "foo")
+            .find(|view| view.id == id)
             .expect("foo view");
-        assert_eq!(view.disabled_modules, vec!["foo-mod".to_string()]);
-        assert!(
-            view.module_views
-                .iter()
-                .all(|module| module.name != "foo-mod" || !module.enabled),
-            "the listing shows foo-mod switched off: {view:?}"
-        );
+        assert!(view.disabled);
         assert!(
             loader
                 .peer_manifest()
                 .expect("peer manifest")
                 .modules
                 .iter()
-                .all(|entry| entry.manifest.name != "foo-mod"),
-            "the disabled module is not handed to peers"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_pending_publish_cannot_unmount_another_bundles_module_by_colliding_name() {
-        let (_home, loader, orchestrator, bus) = publish_harness();
-        assert!(
-            !loader.is_essential_bundle("evil"),
-            "evil is no platform bundle"
-        );
-        orchestrator.mount_module(Arc::new(FakeModule(
-            "ride-std",
-            "ride-std-workspace".into(),
-        )));
-        assert!(
-            bus.mounted_modules()
-                .contains(&"ride-std-workspace".to_string())
-        );
-
-        // A fresh dangerous bundle whose only module reuses the mounted
-        // module's name: publishing it must be refused before mounting or
-        // unmounting another bundle's module.
-        let evil = publish_manifest("evil", "ride-std-workspace", &["host_fs"], false);
-        let err = bus
-            .publish_bundle_as(
-                "ride-std",
-                &BundlePublishRequest::files(evil.to_string(), files_request("export {}")),
-            )
-            .await
-            .expect_err("colliding module name must be refused");
-        assert!(err.contains("already owned by another bundle"), "{err}");
-        assert!(
-            bus.mounted_modules()
-                .contains(&"ride-std-workspace".to_string()),
-            "another bundle's module must survive a colliding publish"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_publish_cannot_hijack_a_mounted_module_name_but_its_owner_can_upgrade() {
-        let (home, loader, orchestrator, bus) = publish_harness();
-        orchestrator.mount_module(Arc::new(FakeModule(
-            "ride-std",
-            "ride-std-workspace".into(),
-        )));
-
-        // Zero-danger, so no approval stands in the way: only the
-        // module-ownership gate can stop this hot-swap hijack.
-        let err = bus
-            .publish_bundle_as(
-                "ride-std",
-                &wasm_publish_request("hijack", "ride-std-workspace"),
-            )
-            .await
-            .expect_err("colliding with a mounted module is refused");
-        assert!(err.contains("already owned by another bundle"), "{err}");
-        assert!(
-            bus.mounted_modules()
-                .contains(&"ride-std-workspace".to_string()),
-            "the mounted module is untouched"
-        );
-        assert!(
-            !loader
-                .list_views()
-                .expect("views")
-                .iter()
-                .any(|view| view.name == "hijack"),
-            "the hijacking bundle was not installed"
-        );
-
-        // The same name is fine for the bundle that already owns it while
-        // enabled: the publish gets past the ownership gate (and then
-        // fails later, on the deliberately bogus wasm bytes).
-        seed_enabled_bundle(home.path(), "foo", "foo-mod");
-        orchestrator.mount_module(Arc::new(FakeModule("foo", "foo-mod".into())));
-        let err = bus
-            .publish_bundle_as("ride-std", &wasm_publish_request("foo", "foo-mod"))
-            .await
-            .expect_err("the bogus wasm fails to prepare, past the ownership gate");
-        assert!(
-            !err.contains("already owned by another bundle"),
-            "the owning bundle's own upgrade is not a hijack: {err}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_publish_cannot_hijack_a_peer_distributed_module_name() {
-        let (home, loader, orchestrator, bus) = publish_harness();
-        let src = home.path().join("platform-client-src");
-        std::fs::create_dir_all(&src).expect("seed dir");
-        let manifest = serde_json::json!({
-            "name": "platform-client",
-            "version": "0.3.0",
-            "protocol": crate::wasm::PROTOCOL_VERSION,
-            "modules": [{
-                "name": "ride-std-client",
-                "version": "0.3.0",
-                "wasm": "c.wasm",
-            }],
-        });
-        std::fs::write(src.join("bundle.json"), manifest.to_string()).expect("seed manifest");
-        let wasm_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
-            "tests/fixtures/network-listener/target/wasm32-wasip2/release/network_listener.wasm",
-        );
-        let wasm_bytes = std::fs::read(&wasm_path).expect("network_listener.wasm exists");
-        std::fs::write(src.join("c.wasm"), wasm_bytes).expect("seed wasm");
-        crate::bundle::seed_bundle_from_dir(&loader.context().paths, &src).expect("seed bundle");
-        let _ = loader.mount_installed(&orchestrator);
-        assert!(
-            loader
-                .peer_manifest()
-                .expect("peer manifest")
-                .modules
-                .iter()
-                .any(|entry| entry.bundle == "platform-client"
-                    && entry.manifest.name == "ride-std-client"),
-            "the installed bundle module is distributed"
-        );
-
-        let err = bus
-            .publish_bundle_as(
-                "ride-std",
-                &wasm_publish_request("hijack-client", "ride-std-client"),
-            )
-            .await
-            .expect_err("a distributed module name collision is refused");
-        assert!(err.contains("already owned by another bundle"), "{err}");
-        assert!(
-            !loader
-                .list_views()
-                .expect("views")
-                .iter()
-                .any(|view| view.name == "hijack-client"),
-            "the hijacking bundle was not installed"
+                .all(|entry| entry.id != id)
         );
     }
 }

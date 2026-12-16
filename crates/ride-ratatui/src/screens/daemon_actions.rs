@@ -1,13 +1,11 @@
 //! Key handling & action dispatch for Layer 1 [`super::DaemonScreen`].
 
-use std::collections::BTreeMap;
-
 use crate::engine::widgets::editor::Editor;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ride_kernel::bundle::{BundleSource, BundleView};
 
 use super::daemon::{DaemonAction, DaemonScreen, DaemonSubView, DetailZone};
-use super::daemon_forms::{Panel, PanelOutcome, edit_line, flatten_pending};
+use super::daemon_forms::{Panel, PanelOutcome, collect_pending_items, edit_line};
 
 impl DaemonScreen {
     pub(super) fn handle_panel_outcome(&mut self, outcome: PanelOutcome) -> DaemonAction {
@@ -42,21 +40,11 @@ impl DaemonScreen {
             }
             PanelOutcome::Approve {
                 bundle,
-                mut approve,
+                approve,
                 remote_spec,
-                single_module,
             } => {
                 self.panel = None;
-                if let Some(module) = single_module {
-                    let perms = approve.remove(&module).unwrap_or_default();
-                    self.begin_busy(format!("正在审批并启用 {bundle}/{module}…"));
-                    DaemonAction::SetModuleEnabled {
-                        bundle,
-                        module,
-                        enabled: true,
-                        approve: perms,
-                    }
-                } else if let Some(spec) = remote_spec {
+                if let Some(spec) = remote_spec {
                     self.begin_busy(format!("正在下载并安装 {bundle}…"));
                     DaemonAction::InstallApproved { spec, approve }
                 } else {
@@ -64,43 +52,11 @@ impl DaemonScreen {
                     DaemonAction::Enable { bundle, approve }
                 }
             }
-            PanelOutcome::ToggleModule {
-                bundle,
-                module,
-                enabled,
-            } => {
+            PanelOutcome::ToggleBundle(view) => {
                 self.panel = None;
-                let verb = if enabled { "启用" } else { "停用" };
-                self.begin_busy(format!("正在{verb} {bundle}/{module}…"));
-                DaemonAction::SetModuleEnabled {
-                    bundle,
-                    module,
-                    enabled,
-                    approve: Vec::new(),
-                }
+                self.toggle_bundle_view(view)
             }
-            PanelOutcome::OpenModuleApprove {
-                bundle,
-                version,
-                module,
-                pending,
-            } => {
-                let items: Vec<(String, ride_kernel::DangerousPermission)> =
-                    pending.into_iter().map(|p| (module.clone(), p)).collect();
-                let count = items.len();
-                self.panel = Some(Panel::Approve {
-                    bundle,
-                    version,
-                    checked: vec![true; count],
-                    pending: items,
-                    cursor: 0,
-                    remote_spec: None,
-                    download_info: None,
-                    single_module: Some(module),
-                    error: None,
-                });
-                DaemonAction::None
-            }
+            PanelOutcome::OpenBundleApprove(view) => self.open_approve_for_view(view),
             PanelOutcome::Disable(bundle) => {
                 self.panel = None;
                 self.begin_busy(format!("正在停用 {bundle}…"));
@@ -372,8 +328,10 @@ impl DaemonScreen {
         let Some(view) = self.selected_bundle().cloned() else {
             return DaemonAction::None;
         };
-        if !view.pending_modules.is_empty() && !view.enabled {
-            return self.open_approve();
+        let has_pending =
+            !view.pending_permissions.is_empty() || !view.pending_channel_approvals.is_empty();
+        if has_pending && !view.enabled {
+            return self.open_approve_for_view(view);
         }
         self.open_inspect_panel()
     }
@@ -384,13 +342,12 @@ impl DaemonScreen {
         };
         let tui_count = self
             .tui_counts_by_bundle
-            .get(&view.name)
+            .get(&view.id)
             .copied()
             .unwrap_or(0);
         self.panel = Some(Panel::BundleInspect {
-            view,
+            view: Box::new(view),
             tui_count,
-            cursor: 0,
         });
         DaemonAction::None
     }
@@ -399,25 +356,31 @@ impl DaemonScreen {
         let Some(view) = self.selected_bundle().cloned() else {
             return DaemonAction::None;
         };
-        if !view.pending_modules.is_empty() && !view.enabled {
-            return self.open_approve();
+        self.toggle_bundle_view(view)
+    }
+
+    fn toggle_bundle_view(&mut self, view: BundleView) -> DaemonAction {
+        let has_pending =
+            !view.pending_permissions.is_empty() || !view.pending_channel_approvals.is_empty();
+        if has_pending && !view.enabled {
+            return self.open_approve_for_view(view);
         }
         if view.enabled {
             if view.essential {
                 self.panel = Some(Panel::ConfirmDisable {
-                    bundle: view.name,
+                    bundle: view.id,
                     confirm: false,
                 });
                 DaemonAction::None
             } else {
-                self.begin_busy(format!("正在停用 {}…", view.name));
-                DaemonAction::Disable(view.name)
+                self.begin_busy(format!("正在停用 {}…", view.id));
+                DaemonAction::Disable(view.id)
             }
         } else {
-            self.begin_busy(format!("正在启用 {}…", view.name));
+            self.begin_busy(format!("正在启用 {}…", view.id));
             DaemonAction::Enable {
-                bundle: view.name,
-                approve: BTreeMap::new(),
+                bundle: view.id,
+                approve: Vec::new(),
             }
         }
     }
@@ -426,21 +389,25 @@ impl DaemonScreen {
         let Some(view) = self.selected_bundle().cloned() else {
             return DaemonAction::None;
         };
-        if view.pending_modules.is_empty() {
-            self.notice = Some((false, format!("{} 无待审批权限", view.name)));
+        self.open_approve_for_view(view)
+    }
+
+    fn open_approve_for_view(&mut self, view: BundleView) -> DaemonAction {
+        let items =
+            collect_pending_items(&view.pending_permissions, &view.pending_channel_approvals);
+        if items.is_empty() {
+            self.notice = Some((false, format!("{} 无待审批权限", view.id)));
             return DaemonAction::None;
         }
-        let items = flatten_pending(&view.pending_modules);
         let count = items.len();
         self.panel = Some(Panel::Approve {
-            bundle: view.name,
+            bundle: view.id,
             version: view.version,
             checked: vec![true; count],
             pending: items,
             cursor: 0,
             remote_spec: None,
             download_info: None,
-            single_module: None,
             error: None,
         });
         DaemonAction::None
@@ -451,11 +418,11 @@ impl DaemonScreen {
             return DaemonAction::None;
         };
         if matches!(view.source, BundleSource::Oci { .. }) {
-            let name = view.name.clone();
-            self.begin_busy(format!("正在升级 {name}…"));
-            DaemonAction::Upgrade(name)
+            let id = view.id.clone();
+            self.begin_busy(format!("正在升级 {id}…"));
+            DaemonAction::Upgrade(id)
         } else {
-            self.notice = Some((false, format!("{} 无远程升级源", view.name)));
+            self.notice = Some((false, format!("{} 无远程升级源", view.id)));
             DaemonAction::None
         }
     }
@@ -471,11 +438,11 @@ impl DaemonScreen {
                 ..
             }
         ) {
-            let name = view.name.clone();
-            self.begin_busy(format!("正在回滚 {name}…"));
-            DaemonAction::Rollback(name)
+            let id = view.id.clone();
+            self.begin_busy(format!("正在回滚 {id}…"));
+            DaemonAction::Rollback(id)
         } else {
-            self.notice = Some((false, format!("{} 无可回滚版本", view.name)));
+            self.notice = Some((false, format!("{} 无可回滚版本", view.id)));
             DaemonAction::None
         }
     }
@@ -485,7 +452,7 @@ impl DaemonScreen {
             return DaemonAction::None;
         };
         self.panel = Some(Panel::ConfirmRemove {
-            bundle: view.name.clone(),
+            bundle: view.id.clone(),
             essential: view.essential,
             choice: 0,
         });

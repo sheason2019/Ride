@@ -245,9 +245,9 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
   it('applies horizontal safe-area insets and narrow-screen scroll/bounds across scaffold, overlays, and L2SandboxHost', async () => {
     await i18n.changeLanguage('en');
     const manyModules = Array.from({ length: 6 }, (_, idx) => ({
-      bundle: 'b',
+      id: `local/mod-${idx}`,
+      storage_key: `mod-${idx}`,
       version: '0.1.0',
-      module: `mod-${idx}`,
       ui: {
         trust: 'sandboxed' as const,
         mode: 'iframe' as const,
@@ -291,7 +291,7 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
         <ToastProvider>
           <ResponsiveScaffold
             breakpoint="compact"
-            activeNav="mod:b/mod-0:/0"
+            activeNav="mod:local/mod-0:/0"
             onSelectNav={vi.fn()}
             daemonLabel="Local"
             onOpenDaemonPage={vi.fn()}
@@ -306,7 +306,7 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
               context={{
                 daemonUrl: 'http://127.0.0.1:17433',
                 daemonConnected: true,
-                moduleIdentity: { bundle: 'b', module: 'mod-0' },
+                moduleIdentity: { id: 'local/mod-0', storageKey: 'local_mod-0' },
                 routePath: '/0',
                 routeParams: {},
                 theme: 'light',

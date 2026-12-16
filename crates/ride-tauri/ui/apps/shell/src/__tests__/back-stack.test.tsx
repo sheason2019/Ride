@@ -75,8 +75,8 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
 
 function makeSidebarMod(module: string, isDefault = false): SyncedUiModule {
   return {
-    bundle: 'third-party',
-    module,
+    id: `local/${module}`,
+    storage_key: `local_${module}`,
     version: '0.1.0',
     ui: {
       trust: 'sandboxed',
@@ -337,11 +337,11 @@ describe('Android back through the shell', () => {
 
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     expect(screen.getByTestId('command-palette')).toBeInTheDocument();
-    await user.click(screen.getByTestId('command-item-mod:third-party/models-mod:/models-mod'));
+    await user.click(screen.getByTestId('command-item-mod:local/models-mod:/models-mod'));
     await waitFor(() => {
       expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument();
       const modelsFrame = screen.getByTestId(
-        'l2-sandbox-iframe-models-mod',
+        'l2-sandbox-iframe-local_models-mod',
       ) as HTMLIFrameElement;
       expect(
         modelsFrame.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
@@ -353,7 +353,7 @@ describe('Android back through the shell', () => {
     });
     await waitFor(() => {
       const chatFrame = screen.getByTestId(
-        'l2-sandbox-iframe-chat-mod',
+        'l2-sandbox-iframe-local_chat-mod',
       ) as HTMLIFrameElement;
       expect(
         chatFrame.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),

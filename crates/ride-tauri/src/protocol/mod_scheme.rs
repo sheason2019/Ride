@@ -1,15 +1,14 @@
 use std::path::{Path, PathBuf};
 
 use ride_kernel::bundle::BundleDirs;
-use ride_kernel::wasm::BundleManifest;
+use ride_kernel::wasm::ModuleManifest;
 use ride_kernel::{RidePaths, SyncedModule};
-use tauri::http::{Request, Response};
 
 use super::{
-    allowed_origin, is_safe_segment, options_preflight, parse_scheme_target, resolve_confined_file,
+    allowed_origin, options_preflight, parse_scheme_target, resolve_confined_file,
     serve_file_with_range, status_response,
 };
-use tauri::http::{HeaderValue, StatusCode, header};
+use tauri::http::{HeaderValue, Request, Response, StatusCode, header};
 
 pub const L2_ESM_WRAPPER_HTML: &str = "__ride_l2_esm__.html";
 pub const L2_ESM_WRAPPER_JS: &str = "__ride_l2_esm__.js";
@@ -133,61 +132,35 @@ function matchesTopicPattern(pattern, topic) {
 }
 
 function parseModuleTarget(payload, caller) {
-  const rawModule =
-    payload && typeof payload === 'object' && typeof payload.module === 'string'
-      ? payload.module.trim()
+  const rawTarget =
+    payload && typeof payload === 'object' && typeof payload.target === 'string'
+      ? payload.target.trim()
       : '';
-  const rawBundle =
-    payload && typeof payload === 'object' && typeof payload.bundle === 'string'
-      ? payload.bundle.trim()
-      : '';
-  if (!rawModule || rawModule === 'self') {
-    return { bundle: rawBundle || caller.bundle, module: caller.module ?? 'self', rawTarget: 'self' };
+  if (!rawTarget || rawTarget === 'self') {
+    return { target: caller.id ?? 'self', rawTarget: 'self' };
   }
-  if (rawModule.includes('/')) {
-    const slashIdx = rawModule.indexOf('/');
-    const b = rawModule.slice(0, slashIdx);
-    const m = rawModule.slice(slashIdx + 1);
-    return { bundle: b || rawBundle || caller.bundle, module: m, rawTarget: rawModule };
-  }
-  return { bundle: rawBundle || undefined, module: rawModule, rawTarget: rawModule };
+  return { target: rawTarget, rawTarget };
 }
 
 function isTargetCallAllowed(declared, prefixes, payload, caller) {
   if (prefixes.some((p) => declared.has(`${p}:*`))) return true;
   const target = parseModuleTarget(payload, caller);
-  const sameModule =
-    caller.module !== undefined ? target.module === caller.module : target.rawTarget === 'self';
-  const sameBundle =
-    target.bundle === undefined ||
-    (caller.bundle !== undefined && target.bundle === caller.bundle);
-  if (sameModule && sameBundle && prefixes.some((p) => declared.has(`${p}:self`))) {
+  const sameSelf =
+    target.rawTarget === 'self' || (caller.id !== undefined && target.target === caller.id);
+  if (sameSelf && prefixes.some((p) => declared.has(`${p}:self`))) {
     return true;
   }
-  if (
-    target.bundle &&
-    prefixes.some(
-      (p) =>
-        declared.has(`${p}:${target.bundle}/*`) ||
-        declared.has(`${p}:${target.bundle}/${target.module}`),
-    )
-  ) {
-    return true;
+  if (target.target.startsWith('interface:')) {
+    const iface = target.target.slice('interface:'.length);
+    return prefixes.some(
+      (p) => declared.has(`${p}:interface:${iface}`) || declared.has(`${p}:${target.target}`),
+    );
   }
-  const crossBundleMismatch =
-    target.bundle !== undefined &&
-    caller.bundle !== undefined &&
-    target.bundle !== caller.bundle;
-  if (
-    !crossBundleMismatch &&
-    (target.bundle === undefined || target.bundle === caller.bundle) &&
-    target.module &&
-    target.module !== 'self' &&
-    prefixes.some((p) => declared.has(`${p}:${target.module}`))
-  ) {
-    return true;
-  }
-  return false;
+  return (
+    !!target.target &&
+    target.target !== 'self' &&
+    prefixes.some((p) => declared.has(`${p}:${target.target}`))
+  );
 }
 
 function isTopicReadAllowed(declared, topic, caller) {
@@ -229,8 +202,7 @@ function createGuestSdk(port, data) {
   let subPath = data.subPath || '/';
   const declared = new Set(Array.isArray(data.capabilities) ? data.capabilities : []);
   const caller = {
-    bundle: data.bundle,
-    module: data.module,
+    id: data.id,
     sharedContextTopics: data.sharedContextTopics,
   };
   const pending = new Map();
@@ -365,7 +337,7 @@ function createGuestSdk(port, data) {
       subscribe: (opts, cb) => {
         if (!isStreamSubscribeAllowed(declared, opts, caller)) {
           const target = parseModuleTarget(opts, caller);
-          throw new Error(`capability denied (module_stream:${target.module}) for module ${data.module}`);
+          throw new Error(`capability denied (module_stream:${target.target}) for module ${data.id}`);
         }
         const localId = `stream-${nextStreamSeq++}`;
         streamListeners.set(localId, cb);
@@ -399,7 +371,7 @@ function createGuestSdk(port, data) {
       publish: (topic, value) => call('topics:publish', { topic, value }),
       subscribe: (topic, cb) => {
         if (!isTopicReadAllowed(declared, topic, caller)) {
-          throw new Error(`capability denied (topic:read:${topic || '*'}) for module ${data.module}`);
+          throw new Error(`capability denied (topic:read:${topic || '*'}) for module ${data.id}`);
         }
         let set = topicListeners.get(topic);
         if (!set) {
@@ -440,8 +412,8 @@ function createGuestSdk(port, data) {
         subPath = next;
       },
       navigateApp: (targetRoute) => call('navigation:navigateApp', { targetRoute }),
-      navigateModule: (bundle, module, path = '/', params = {}) =>
-        call('navigation:navigateModule', { bundle, module, path, params }),
+      navigateModule: (target, path = '/', params = {}) =>
+        call('navigation:navigateModule', { target, path, params }),
       goBack: () => call('navigation:goBack'),
     },
     ui: {
@@ -478,17 +450,16 @@ function createGuestSdk(port, data) {
 
 let mountedCleanup = null;
 
-function isAllowedEntryUrl(url, bundle, moduleName) {
-  if (typeof url !== 'string' || !url) return false;
-  const b = encodeURIComponent(bundle);
-  const m = encodeURIComponent(moduleName);
+function isAllowedEntryUrl(url, storageKey) {
+  if (typeof url !== 'string' || !url || !storageKey) return false;
+  const s = encodeURIComponent(storageKey);
   return (
-    url.startsWith(`ride-mod://${b}/${m}/`) ||
-    url.startsWith(`https://ride-mod.localhost/${b}/${m}/`) ||
-    url.startsWith(`http://ride-mod.localhost/${b}/${m}/`) ||
-    url.startsWith(`ride-mod://${bundle}/${moduleName}/`) ||
-    url.startsWith(`https://ride-mod.localhost/${bundle}/${moduleName}/`) ||
-    url.startsWith(`http://ride-mod.localhost/${bundle}/${moduleName}/`)
+    url.startsWith(`ride-mod://${s}/`) ||
+    url.startsWith(`https://ride-mod.localhost/${s}/`) ||
+    url.startsWith(`http://ride-mod.localhost/${s}/`) ||
+    url.startsWith(`ride-mod://${storageKey}/`) ||
+    url.startsWith(`https://ride-mod.localhost/${storageKey}/`) ||
+    url.startsWith(`http://ride-mod.localhost/${storageKey}/`)
   );
 }
 
@@ -504,17 +475,17 @@ window.addEventListener('message', async function onInit(event) {
   if (!root) return;
   try {
     let resolvedUrl = null;
-    if (isAllowedEntryUrl(data.entryUrl, data.bundle, data.module)) {
+    if (isAllowedEntryUrl(data.entryUrl, data.storageKey)) {
       resolvedUrl = data.entryUrl;
     } else if (isSafeEntryRelPath(data.entryRelPath)) {
       resolvedUrl = new URL(data.entryRelPath, import.meta.url).href;
     }
     if (!resolvedUrl) {
-      throw new Error(`Invalid ESM module entry for ${data.bundle}/${data.module}`);
+      throw new Error(`Invalid ESM module entry for ${data.id}`);
     }
     const loaded = await import(resolvedUrl);
     if (typeof loaded?.mount !== 'function') {
-      throw new Error(`Module ${data.module} entry does not export mount(container, sdk)`);
+      throw new Error(`Module ${data.id} entry does not export mount(container, sdk)`);
     }
     if (typeof mountedCleanup === 'function') {
       mountedCleanup();
@@ -552,17 +523,10 @@ fn serve_synthetic_response(
         .unwrap_or_else(|_| status_response(StatusCode::INTERNAL_SERVER_ERROR, origin))
 }
 
-pub fn build_l2_html_csp(bundle: &str, module: Option<&str>) -> String {
-    let prefix = match module {
-        Some(module) => {
-            format!(
-                "ride-mod://{bundle}/{module}/ https://ride-mod.localhost/{bundle}/{module}/ http://ride-mod.localhost/{bundle}/{module}/"
-            )
-        }
-        None => format!(
-            "ride-mod://{bundle}/ https://ride-mod.localhost/{bundle}/ http://ride-mod.localhost/{bundle}/"
-        ),
-    };
+pub fn build_l2_html_csp(storage_key: &str) -> String {
+    let prefix = format!(
+        "ride-mod://{storage_key}/ https://ride-mod.localhost/{storage_key}/ http://ride-mod.localhost/{storage_key}/"
+    );
     let dev_ancestors = if cfg!(debug_assertions) {
         " http://localhost:1420 http://127.0.0.1:1420"
     } else {
@@ -580,97 +544,47 @@ pub fn build_l2_html_csp(bundle: &str, module: Option<&str>) -> String {
     )
 }
 
-pub fn resolve_bundle_ui_root(paths: &RidePaths, bundle_name: &str) -> PathBuf {
-    let code_dir = BundleDirs::new(paths, bundle_name).code();
-    let installed = code_dir.join("ui");
-    if installed.is_dir() {
-        return installed;
-    }
-    if let Some(dir) = manifest_ui_assets(&code_dir, None, None) {
-        return dir;
-    }
-    installed
-}
-
-/// The confined UI assets directory a bundle manifest names: the first
-/// module's (bundle-level fallback), or one specific module's when
-/// `module_name` is given. `expected_bundle` pins the manifest identity.
-fn manifest_ui_assets(
-    dir: &Path,
-    expected_bundle: Option<&str>,
-    module_name: Option<&str>,
-) -> Option<PathBuf> {
-    let raw = std::fs::read_to_string(dir.join("bundle.json")).ok()?;
-    let manifest = BundleManifest::parse(&raw).ok()?;
-    if let Some(name) = expected_bundle
-        && manifest.name != name
-    {
+fn manifest_ui_assets(dir: &Path) -> Option<(bool, PathBuf)> {
+    let manifest_path = dir.join("module.json");
+    if !manifest_path.is_file() {
         return None;
     }
+    let raw = std::fs::read_to_string(&manifest_path).ok()?;
+    let manifest = ModuleManifest::parse(&raw).ok()?;
+    let rel_assets = manifest.normalized_assets()?;
     let canon_root = dir.canonicalize().ok()?;
-    for module in manifest.modules {
-        if let Some(name) = module_name
-            && module.name != name
-        {
-            continue;
-        }
-        let Some(rel_assets) = module.assets else {
-            continue;
-        };
-        let assets = dir.join(rel_assets);
-        if let Ok(canon_assets) = assets.canonicalize()
-            && canon_assets.starts_with(&canon_root)
-            && canon_assets.is_dir()
-        {
-            return Some(canon_assets);
-        }
-        if module_name.is_some() {
-            return None;
-        }
+    let canon_assets = dir.join(rel_assets).canonicalize().ok()?;
+    if canon_assets.starts_with(&canon_root) && canon_assets.is_dir() {
+        return Some((true, canon_assets));
     }
-    None
+    Some((true, PathBuf::new()))
 }
 
-/// Whether a direct `ride-mod://` request for this module must be refused
-/// on the host record alone: the bundle's `state.json` exists and says this
-/// module was switched off on its own or has unapproved dangerous permissions.
-/// A bundle with no record on this home is not blocked here — there is no host
-/// decision to honour, and the synced-module list remains the gate.
-fn module_ui_blocked(paths: &RidePaths, bundle_name: &str, module_name: &str) -> bool {
-    let dirs = BundleDirs::new(paths, bundle_name);
+/// Whether a direct `ride-mod://` request for this module package must be refused
+/// on the host record alone (`state.json` says disabled or lacks approvals).
+fn module_ui_blocked(paths: &RidePaths, storage_key: &str) -> bool {
+    let dirs = BundleDirs::from_dir_name(paths, storage_key);
     let Ok(Some(state)) = ride_kernel::bundle::BundleState::load(&dirs.state()) else {
         return false;
     };
-    if state
-        .disabled_modules
-        .iter()
-        .any(|disabled| disabled == module_name)
-    {
+    if state.disabled {
         return true;
     }
-    let Ok(raw) = std::fs::read_to_string(dirs.code().join("bundle.json")) else {
+    let Ok(raw) = std::fs::read_to_string(dirs.code().join("module.json")) else {
         return false;
     };
-    let Ok(manifest) = ride_kernel::BundleManifest::parse(&raw) else {
+    let Ok(manifest) = ModuleManifest::parse(&raw) else {
         return false;
     };
-    manifest
-        .modules
-        .iter()
-        .find(|module| module.name == module_name)
-        .is_some_and(|module| !ride_kernel::bundle::module_effectively_enabled(module, &state))
+    !ride_kernel::bundle::module_effectively_enabled(&manifest, &state)
 }
 
 fn resolve_module_ui_root(
     paths: &RidePaths,
     modules: &[SyncedModule],
-    bundle_name: &str,
-    module_name: &str,
+    storage_key: &str,
 ) -> Option<PathBuf> {
-    if let Some(entry) = modules
-        .iter()
-        .find(|m| m.bundle == bundle_name && m.module == module_name)
-    {
+    if let Some(entry) = modules.iter().find(|m| m.storage_key == storage_key) {
         if let Some(dir) = entry.assets_dir.as_ref()
             && dir.is_dir()
         {
@@ -685,18 +599,15 @@ fn resolve_module_ui_root(
             }
         }
     }
-    // The disk fallbacks below read the installed artifact directly, which
-    // knows nothing about module-level switches: a module the user turned
-    // off (or whose bundle is off) must not reappear here just because its
-    // files are still on disk.
-    if module_ui_blocked(paths, bundle_name, module_name) {
+    if module_ui_blocked(paths, storage_key) {
         return None;
     }
-    let code_dir = BundleDirs::new(paths, bundle_name).code();
-    if let Some(dir) = manifest_ui_assets(&code_dir, Some(bundle_name), Some(module_name)) {
-        return Some(dir);
+    let code_dir = BundleDirs::from_dir_name(paths, storage_key).code();
+    if let Some((_, dir)) = manifest_ui_assets(&code_dir) {
+        return dir.is_dir().then_some(dir);
     }
-    None
+    let installed = code_dir.join("ui");
+    installed.is_dir().then_some(installed)
 }
 
 #[cfg(test)]
@@ -714,33 +625,17 @@ pub fn handle_mod_request_with_modules(
         Ok(target) => target,
         Err(status) => return status_response(status, origin),
     };
-    if let Some((module_seg, rest)) = target.rel_path.split_once('/')
-        && is_safe_segment(module_seg)
-        && let Some(root) = resolve_module_ui_root(paths, modules, &target.scope, module_seg)
-    {
-        return serve_mod_from_root(&root, rest, request, &target.scope, Some(module_seg));
-    }
-    if is_safe_segment(&target.rel_path)
-        && let Some(root) = resolve_module_ui_root(paths, modules, &target.scope, &target.rel_path)
-    {
-        return serve_mod_from_root(&root, "", request, &target.scope, Some(&target.rel_path));
-    }
-    // The bundle-level root below would happily serve a switched-off
-    // module's files by path, so refuse its first segment by name.
-    let first_segment = target.rel_path.split('/').next().unwrap_or("");
-    if is_safe_segment(first_segment) && module_ui_blocked(paths, &target.scope, first_segment) {
+    let Some(root) = resolve_module_ui_root(paths, modules, &target.scope) else {
         return status_response(StatusCode::NOT_FOUND, origin);
-    }
-    let root = resolve_bundle_ui_root(paths, &target.scope);
-    serve_mod_from_root(&root, &target.rel_path, request, &target.scope, None)
+    };
+    serve_mod_from_root(&root, &target.rel_path, request, &target.scope)
 }
 
 pub fn serve_mod_from_root(
     root: &Path,
     rel_path: &str,
     request: &Request<Vec<u8>>,
-    bundle: &str,
-    module: Option<&str>,
+    storage_key: &str,
 ) -> Response<Vec<u8>> {
     let origin = allowed_origin(request.headers());
     let rel = if rel_path.is_empty() {
@@ -748,12 +643,12 @@ pub fn serve_mod_from_root(
     } else {
         rel_path
     };
-    let csp = build_l2_html_csp(bundle, module);
+    let csp = build_l2_html_csp(storage_key);
     let html_headers: [(&str, &str); 2] = [
         ("Content-Security-Policy", csp.as_str()),
         ("Cache-Control", "no-store, must-revalidate"),
     ];
-    if module.is_some() && rel == L2_ESM_WRAPPER_HTML {
+    if rel == L2_ESM_WRAPPER_HTML {
         return serve_synthetic_response(
             request,
             "text/html; charset=utf-8",
@@ -761,7 +656,7 @@ pub fn serve_mod_from_root(
             &html_headers,
         );
     }
-    if module.is_some() && rel == L2_ESM_WRAPPER_JS {
+    if rel == L2_ESM_WRAPPER_JS {
         return serve_synthetic_response(
             request,
             "text/javascript; charset=utf-8",
@@ -834,11 +729,12 @@ mod tests {
         dir
     }
 
-    fn synced_module(bundle: &str, module: &str, sha: &str, cache_dir: PathBuf) -> SyncedModule {
+    fn synced_module(id: &str, sha: &str, cache_dir: PathBuf) -> SyncedModule {
         SyncedModule {
-            bundle: bundle.into(),
+            id: id.into(),
+            storage_key: ride_kernel::bundle::storage_key(id),
             version: "0.2.0".into(),
-            module: module.into(),
+            provides: Vec::new(),
             wasm_sha256: "0".repeat(64),
             assets_sha256: Some(sha.to_string()),
             assets_dir: Some(cache_dir),
@@ -847,16 +743,21 @@ mod tests {
         }
     }
 
+    fn demo_key() -> String {
+        ride_kernel::bundle::storage_key("local/demo")
+    }
+
     fn temp_bundle_root() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ride-mod-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(dir.join("bundles/demo/code/ui/assets")).unwrap();
+        let ui_dir = dir.join(format!("modules/{}/code/ui/assets", demo_key()));
+        std::fs::create_dir_all(&ui_dir).unwrap();
         std::fs::write(
-            dir.join("bundles/demo/code/ui/index.html"),
+            dir.join(format!("modules/{}/code/ui/index.html", demo_key())),
             "<!doctype html><html><body>demo</body></html>",
         )
         .unwrap();
         std::fs::write(
-            dir.join("bundles/demo/code/ui/assets/entry.js"),
+            ui_dir.join("entry.js"),
             "export function mount() { return () => {}; }",
         )
         .unwrap();
@@ -881,10 +782,11 @@ mod tests {
     #[test]
     fn mod_scheme_serves_esm_and_html_csp_and_blocks_traversal() {
         let (_home, paths) = test_paths();
+        let dk = demo_key();
 
         let esm_res = get(
             &paths,
-            "ride-mod://demo/assets/entry.js",
+            &format!("ride-mod://{dk}/assets/entry.js"),
             Some("tauri://localhost"),
         );
         assert_eq!(esm_res.status(), StatusCode::OK);
@@ -899,7 +801,7 @@ mod tests {
 
         let html_res = get(
             &paths,
-            "https://ride-mod.localhost/demo/index.html",
+            &format!("https://ride-mod.localhost/{dk}/index.html"),
             Some("https://tauri.localhost"),
         );
         assert_eq!(html_res.status(), StatusCode::OK);
@@ -910,12 +812,12 @@ mod tests {
         );
 
         for evil in [
-            "ride-mod://demo/../../../secret.txt",
-            "ride-mod://demo/%2e%2e/%2e%2e/%2e%2e/secret.txt",
-            "https://ride-mod.localhost/../secret.txt",
+            format!("ride-mod://{dk}/../../../secret.txt"),
+            format!("ride-mod://{dk}/%2e%2e/%2e%2e/%2e%2e/secret.txt"),
+            "https://ride-mod.localhost/../secret.txt".to_string(),
         ] {
             assert_eq!(
-                get(&paths, evil, None).status(),
+                get(&paths, &evil, None).status(),
                 StatusCode::FORBIDDEN,
                 "uri={evil}"
             );
@@ -926,15 +828,16 @@ mod tests {
     #[test]
     fn mod_scheme_rejects_symlink_escape() {
         let (home, paths) = test_paths();
-        let escape_link = home.0.join("bundles/demo/code/ui/escape.txt");
+        let dk = demo_key();
+        let escape_link = home.0.join(format!("modules/{dk}/code/ui/escape.txt"));
         std::os::unix::fs::symlink(home.0.join("secret.txt"), &escape_link).unwrap();
 
-        let res = get(&paths, "ride-mod://demo/escape.txt", None);
+        let res = get(&paths, &format!("ride-mod://{dk}/escape.txt"), None);
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
     }
 
     #[test]
-    fn mod_scheme_resolves_synced_client_cache_and_module_subpath() {
+    fn mod_scheme_resolves_synced_client_cache() {
         let (_home, paths) = test_paths();
         let sha = "a".repeat(64);
         let cache_dir = ready_cache(&paths, &sha);
@@ -944,17 +847,14 @@ mod tests {
         )
         .unwrap();
 
-        let synced = vec![synced_module(
-            "persona-bundle",
-            "ride-std-persona",
-            &sha,
-            cache_dir,
-        )];
+        let id = "ghcr.io/sheason2019/ride-std-persona";
+        let sk = ride_kernel::bundle::storage_key(id);
+        let synced = vec![synced_module(id, &sha, cache_dir)];
 
         let res = get_synced(
             &paths,
             &synced,
-            "ride-mod://persona-bundle/ride-std-persona/entry.js",
+            &format!("ride-mod://{sk}/entry.js"),
             Some("tauri://localhost"),
         );
         assert_eq!(res.status(), StatusCode::OK);
@@ -963,7 +863,7 @@ mod tests {
         let bad_res = get_synced(
             &paths,
             &synced,
-            "ride-mod://persona-bundle/ride-std-persona/../../secret.txt",
+            &format!("ride-mod://{sk}/../../secret.txt"),
             None,
         );
         assert_eq!(bad_res.status(), StatusCode::FORBIDDEN);
@@ -972,58 +872,56 @@ mod tests {
     #[test]
     fn mod_scheme_refuses_a_disabled_module_even_when_its_files_are_on_disk() {
         let (_home, paths) = test_paths();
-        let dirs = BundleDirs::new(&paths, "two-ui");
-        for part in ["persona", "other"] {
-            std::fs::create_dir_all(dirs.code().join(format!("ui/{part}"))).unwrap();
+        let persona_dirs = BundleDirs::new(&paths, "local/persona");
+        let other_dirs = BundleDirs::new(&paths, "local/other");
+        let persona_sk = ride_kernel::bundle::storage_key("local/persona");
+        let other_sk = ride_kernel::bundle::storage_key("local/other");
+        for (dirs, part) in [(&persona_dirs, "persona"), (&other_dirs, "other")] {
+            std::fs::create_dir_all(dirs.code().join("ui")).unwrap();
             std::fs::write(
-                dirs.code().join(format!("ui/{part}/entry.js")),
+                dirs.code().join("ui/entry.js"),
                 format!("export const part = '{part}';"),
             )
             .unwrap();
-        }
-        let module = |name: &str, part: &str| {
-            serde_json::json!({
-                "name": name,
+            let manifest = serde_json::json!({
+                "id": format!("local/{part}"),
                 "version": "0.2.0",
-                "phase": "extension",
+                "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
                 "wasm": "mod.wasm",
-                "assets": format!("ui/{part}"),
-            })
-        };
-        let manifest = serde_json::json!({
-            "name": "two-ui",
-            "version": "0.1.0",
-            "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
-            "modules": [module("persona", "persona"), module("other", "other")],
-        });
-        std::fs::write(dirs.code().join("bundle.json"), manifest.to_string()).unwrap();
-        let mut state = ride_kernel::bundle::BundleState::new("two-ui", "0.1.0");
-        state.disabled_modules = vec!["persona".to_string()];
-        state.save(&dirs.state()).unwrap();
+                "assets": "ui",
+            });
+            std::fs::write(dirs.code().join("module.json"), manifest.to_string()).unwrap();
+        }
+        let mut state = ride_kernel::bundle::BundleState::new("local/persona", "0.2.0");
+        state.disabled = true;
+        state.save(&persona_dirs.state()).unwrap();
+        ride_kernel::bundle::BundleState::new("local/other", "0.2.0")
+            .save(&other_dirs.state())
+            .unwrap();
 
         // No synced entry: only the disk fallback could serve this, and the
         // host record says the module is off.
-        let blocked = get(&paths, "ride-mod://two-ui/persona/entry.js", None);
+        let blocked = get(&paths, &format!("ride-mod://{persona_sk}/entry.js"), None);
         assert_eq!(blocked.status(), StatusCode::NOT_FOUND);
         assert!(!String::from_utf8_lossy(blocked.body()).contains("persona"));
 
-        // Its sibling module is untouched by the switch.
-        let allowed = get(&paths, "ride-mod://two-ui/other/entry.js", None);
+        // Its sibling module package is untouched by the switch.
+        let allowed = get(&paths, &format!("ride-mod://{other_sk}/entry.js"), None);
         assert_eq!(allowed.status(), StatusCode::OK);
         assert!(String::from_utf8_lossy(allowed.body()).contains("other"));
 
-        // Disabling the sibling module blocks it the same way.
-        let mut state = ride_kernel::bundle::BundleState::load(&dirs.state())
+        // Disabling the sibling package blocks it the same way.
+        let mut state = ride_kernel::bundle::BundleState::load(&other_dirs.state())
             .unwrap()
             .expect("state exists");
-        state.disabled_modules = vec!["persona".to_string(), "other".to_string()];
-        state.save(&dirs.state()).unwrap();
-        let blocked = get(&paths, "ride-mod://two-ui/other/entry.js", None);
+        state.disabled = true;
+        state.save(&other_dirs.state()).unwrap();
+        let blocked = get(&paths, &format!("ride-mod://{other_sk}/entry.js"), None);
         assert_eq!(blocked.status(), StatusCode::NOT_FOUND);
     }
 
     #[test]
-    fn mod_scheme_scopes_l2_html_csp_per_bundle_and_module() {
+    fn mod_scheme_scopes_l2_html_csp_per_module_storage_key() {
         let (_home, paths) = test_paths();
         let sha_a = "a".repeat(64);
         let sha_b = "b".repeat(64);
@@ -1032,15 +930,17 @@ mod tests {
         std::fs::write(dir_a.join("index.html"), "<html>a</html>").unwrap();
         std::fs::write(dir_b.join("index.html"), "<html>b</html>").unwrap();
 
+        let sk_a = ride_kernel::bundle::storage_key("local/mod-a");
+        let sk_b = ride_kernel::bundle::storage_key("local/mod-b");
         let synced = vec![
-            synced_module("my-bundle", "mod-a", &sha_a, dir_a),
-            synced_module("my-bundle", "mod-b", &sha_b, dir_b),
+            synced_module("local/mod-a", &sha_a, dir_a),
+            synced_module("local/mod-b", &sha_b, dir_b),
         ];
 
         let res_a = get_synced(
             &paths,
             &synced,
-            "ride-mod://my-bundle/mod-a/index.html",
+            &format!("ride-mod://{sk_a}/index.html"),
             None,
         );
         assert_eq!(res_a.status(), StatusCode::OK);
@@ -1048,25 +948,29 @@ mod tests {
         assert!(csp_a.contains("default-src 'none'"), "csp={csp_a}");
         assert!(csp_a.contains("connect-src 'none'"), "csp={csp_a}");
         assert!(
-            csp_a.contains("script-src ride-mod://my-bundle/mod-a/ https://ride-mod.localhost/my-bundle/mod-a/ http://ride-mod.localhost/my-bundle/mod-a/;"),
+            csp_a.contains(&format!(
+                "script-src ride-mod://{sk_a}/ https://ride-mod.localhost/{sk_a}/ http://ride-mod.localhost/{sk_a}/;"
+            )),
             "csp={csp_a}"
         );
-        assert!(!csp_a.contains("mod-b"), "csp={csp_a}");
+        assert!(!csp_a.contains(&sk_b), "csp={csp_a}");
         assert!(!csp_a.contains("script-src 'self'"), "csp={csp_a}");
 
         let res_b = get_synced(
             &paths,
             &synced,
-            "https://ride-mod.localhost/my-bundle/mod-b/index.html",
+            &format!("https://ride-mod.localhost/{sk_b}/index.html"),
             None,
         );
         assert_eq!(res_b.status(), StatusCode::OK);
         let csp_b = header(&res_b, "content-security-policy");
         assert!(
-            csp_b.contains("script-src ride-mod://my-bundle/mod-b/ https://ride-mod.localhost/my-bundle/mod-b/ http://ride-mod.localhost/my-bundle/mod-b/;"),
+            csp_b.contains(&format!(
+                "script-src ride-mod://{sk_b}/ https://ride-mod.localhost/{sk_b}/ http://ride-mod.localhost/{sk_b}/;"
+            )),
             "csp={csp_b}"
         );
-        assert!(!csp_b.contains("mod-a"), "csp={csp_b}");
+        assert!(!csp_b.contains(&sk_a), "csp={csp_b}");
     }
 
     #[test]
@@ -1080,17 +984,14 @@ mod tests {
         )
         .unwrap();
 
-        let synced = vec![synced_module(
-            "ride-std",
-            "ride-std-persona",
-            &sha,
-            cache_dir,
-        )];
+        let id = "ghcr.io/sheason2019/ride-std-persona";
+        let sk = ride_kernel::bundle::storage_key(id);
+        let synced = vec![synced_module(id, &sha, cache_dir)];
 
         let html_res = get_synced(
             &paths,
             &synced,
-            "ride-mod://ride-std/ride-std-persona/__ride_l2_esm__.html",
+            &format!("ride-mod://{sk}/__ride_l2_esm__.html"),
             Some("tauri://localhost"),
         );
         assert_eq!(html_res.status(), StatusCode::OK);
@@ -1101,7 +1002,9 @@ mod tests {
         let csp = header(&html_res, "content-security-policy");
         assert!(csp.contains("connect-src 'none'"), "csp={csp}");
         assert!(
-            csp.contains("script-src ride-mod://ride-std/ride-std-persona/ https://ride-mod.localhost/ride-std/ride-std-persona/ http://ride-mod.localhost/ride-std/ride-std-persona/;"),
+            csp.contains(&format!(
+                "script-src ride-mod://{sk}/ https://ride-mod.localhost/{sk}/ http://ride-mod.localhost/{sk}/;"
+            )),
             "csp={csp}"
         );
         let body = String::from_utf8_lossy(html_res.body());
@@ -1111,7 +1014,7 @@ mod tests {
         let js_res = get_synced(
             &paths,
             &synced,
-            "ride-mod://ride-std/ride-std-persona/__ride_l2_esm__.js",
+            &format!("ride-mod://{sk}/__ride_l2_esm__.js"),
             Some("tauri://localhost"),
         );
         assert_eq!(js_res.status(), StatusCode::OK);
@@ -1137,7 +1040,7 @@ mod tests {
         let entry_res = get_synced(
             &paths,
             &synced,
-            "ride-mod://ride-std/ride-std-persona/entry.js?v=cccc",
+            &format!("ride-mod://{sk}/entry.js?v=cccc"),
             None,
         );
         assert_eq!(entry_res.status(), StatusCode::OK);
@@ -1149,16 +1052,17 @@ mod tests {
 
     #[test]
     fn mod_scheme_serves_wry_reverted_localhost_form() {
-        // Wry on Android/Windows reverts http(s)://ride-mod.localhost/<bundle>/...
-        // to ride-mod://localhost/<bundle>/... before invoking the handler.
+        // Wry on Android/Windows reverts http(s)://ride-mod.localhost/<storage_key>/...
+        // to ride-mod://localhost/<storage_key>/... before invoking the handler.
         let (_home, paths) = test_paths();
+        let dk = demo_key();
 
         for uri in [
-            "ride-mod://localhost/demo/index.html",
-            "ride-mod://localhost/demo/assets/entry.js",
-            "http://ride-mod.localhost/demo/index.html",
+            format!("ride-mod://localhost/{dk}/index.html"),
+            format!("ride-mod://localhost/{dk}/assets/entry.js"),
+            format!("http://ride-mod.localhost/{dk}/index.html"),
         ] {
-            let res = get(&paths, uri, Some("http://tauri.localhost"));
+            let res = get(&paths, &uri, Some("http://tauri.localhost"));
             assert_eq!(res.status(), StatusCode::OK, "uri={uri}");
             assert_eq!(
                 header(&res, "access-control-allow-origin"),
@@ -1169,19 +1073,19 @@ mod tests {
 
         let opaque_res = get(
             &paths,
-            "ride-mod://localhost/demo/assets/entry.js",
+            &format!("ride-mod://localhost/{dk}/assets/entry.js"),
             Some("null"),
         );
         assert_eq!(opaque_res.status(), StatusCode::OK);
         assert_eq!(header(&opaque_res, "access-control-allow-origin"), "*");
 
         for uri in [
-            "ride-mod://localhost/",
-            "ride-mod://localhost/../secret.txt",
-            "ride-mod://localhost/demo/../../secret.txt",
+            "ride-mod://localhost/".to_string(),
+            "ride-mod://localhost/../secret.txt".to_string(),
+            format!("ride-mod://localhost/{dk}/../../secret.txt"),
         ] {
             assert_eq!(
-                get(&paths, uri, None).status(),
+                get(&paths, &uri, None).status(),
                 StatusCode::FORBIDDEN,
                 "uri={uri}"
             );
@@ -1255,7 +1159,7 @@ mod tests {
 
     #[test]
     fn mod_scheme_allows_dev_server_frame_ancestors_in_debug_builds() {
-        let csp = build_l2_html_csp("ride-std", Some("ride-std-chat"));
+        let csp = build_l2_html_csp("ghcr.io_sheason2019_ride-std-chat");
         let ancestors = csp
             .split("frame-ancestors ")
             .nth(1)

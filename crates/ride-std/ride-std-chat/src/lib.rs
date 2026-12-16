@@ -39,7 +39,7 @@ impl Guest for ChatComponent {
             return Ok(());
         }
         let has_tauri = ctx.has_extension("ride:tauri@0.2.0");
-        let has_tui = ctx.has_extension("ride:ratatui@0.3.0");
+        let has_tui = ctx.has_extension("ride:ratatui@0.4.0");
         if !has_tauri && !has_tui {
             return Ok(());
         }

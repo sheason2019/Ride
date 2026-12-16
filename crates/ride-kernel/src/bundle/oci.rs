@@ -1,4 +1,5 @@
-//! Remote OCI Registry v2 pull, manifest inspection, mirror rewriting, and CAS staging.
+//! Remote OCI Registry v2 pull, manifest/metadata inspection, Origin Binding,
+//! mirror rewriting, and CAS staging.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -10,35 +11,38 @@ use oci_client::{Client, Reference};
 use oci_spec::image::ImageIndex;
 use serde::{Deserialize, Serialize};
 
-use super::ModuleApprovalMap;
 use super::cas::BlobCas;
 use super::layout::stage_from_cas;
 pub use super::oci_auth::{ParsedOciRef, is_oci_spec, parse_oci_reference};
 use super::oci_auth::{load_mirrors, resolve_auth, resolve_target};
 use super::oci_contract::{
-    MAX_CONFIG_BYTES, OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE, OciLayerPlan,
-    RIDE_BUNDLE_ARTIFACT_TYPE, ValidatedOciManifest, parse_and_validate_manifest,
-    parse_sha256_digest, validate_config_and_layers,
+    MAX_CONFIG_BYTES, OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE, OciLayerPlan, OciLayerRole,
+    ValidatedOciManifest, WASM_CONFIG_MEDIA_TYPE, parse_and_validate_manifest, parse_sha256_digest,
+    validate_module_package, validate_wasm_config,
 };
 use super::oci_verify::{load_trust_policy, verify_remote_signature};
 use super::sha256_hex;
 use crate::host::RidePaths;
-use crate::wasm::BundleManifest;
+use crate::wasm::{ChannelApproval, DangerousPermission, ModuleManifest};
 
 const LAYER_CONCURRENCY: usize = 4;
 const MAX_429_RETRIES: usize = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RemoteBundlePreview {
-    pub name: String,
+    pub id: String,
     pub version: String,
     pub protocol: String,
     pub reference: String,
     pub digest: String,
     pub config_digest: String,
     #[serde(default)]
-    pub module_permissions: ModuleApprovalMap,
-    pub modules: Vec<String>,
+    pub provides: Vec<String>,
+    #[serde(default)]
+    pub permissions: Vec<DangerousPermission>,
+    #[serde(default)]
+    pub channel_approvals: Vec<ChannelApproval>,
+    pub is_meta: bool,
     pub total_layer_bytes: u64,
     pub missing_layer_bytes: u64,
     pub layer_count: usize,
@@ -51,7 +55,8 @@ pub struct PulledOciBundle {
     pub reference: String,
     pub manifest_digest: String,
     pub config_digest: String,
-    pub bundle_manifest: BundleManifest,
+    pub metadata_digest: String,
+    pub manifest: ModuleManifest,
     pub staging_dir: PathBuf,
 }
 
@@ -108,7 +113,49 @@ where
 struct FetchedManifest {
     manifest_bytes: Vec<u8>,
     validated: ValidatedOciManifest,
-    bundle_manifest: BundleManifest,
+    metadata_digest: String,
+    manifest: ModuleManifest,
+}
+
+async fn pull_small_verified_blob(
+    client: &Client,
+    oci_ref: &Reference,
+    cas: &BlobCas,
+    media_type: &str,
+    digest_hex: &str,
+    size: u64,
+    cap: usize,
+) -> Result<Vec<u8>, String> {
+    if size > cap as u64 {
+        return Err(format!(
+            "OCI blob `{media_type}` is {size} bytes, exceeding {cap} byte limit"
+        ));
+    }
+    if let Some(cached) = cas.read_verified(digest_hex)? {
+        return Ok(cached);
+    }
+    let desc = OciDescriptor {
+        media_type: media_type.to_string(),
+        digest: format!("sha256:{digest_hex}"),
+        size: size as i64,
+        urls: None,
+        annotations: None,
+        artifact_type: None,
+    };
+    let buf = retry_on_429(|| async {
+        let mut buf = Vec::with_capacity(size as usize);
+        client.pull_blob(oci_ref, &desc, &mut buf).await?;
+        Ok(buf)
+    })
+    .await?;
+    if buf.len() as u64 != size || buf.len() > cap {
+        return Err(format!("OCI `{media_type}` blob size mismatch"));
+    }
+    if sha256_hex(&buf) != digest_hex {
+        return Err(format!("OCI `{media_type}` blob digest mismatch"));
+    }
+    cas.write_verified(digest_hex, &buf)?;
+    Ok(buf)
 }
 
 async fn fetch_and_validate_manifest(
@@ -116,6 +163,7 @@ async fn fetch_and_validate_manifest(
     oci_ref: &Reference,
     auth: &oci_client::secrets::RegistryAuth,
     cas: &BlobCas,
+    expected_origin_id: &str,
 ) -> Result<FetchedManifest, String> {
     let accepted = [OCI_MANIFEST_MEDIA_TYPE, OCI_INDEX_MEDIA_TYPE];
     let (raw_bytes, server_digest) =
@@ -134,7 +182,7 @@ async fn fetch_and_validate_manifest(
             .iter()
             .find(|m| {
                 m.artifact_type().as_ref().map(|t| t.to_string()).as_deref()
-                    == Some(RIDE_BUNDLE_ARTIFACT_TYPE)
+                    == Some(WASM_CONFIG_MEDIA_TYPE)
             })
             .or_else(|| index.manifests().first())
             .ok_or_else(|| "OCI image index contains no manifests".to_string())?;
@@ -152,39 +200,47 @@ async fn fetch_and_validate_manifest(
     };
 
     let validated = parse_and_validate_manifest(&manifest_bytes, expected_manifest_hex.as_deref())?;
-    let config_bytes = match cas.read_verified(&validated.config_digest)? {
-        Some(cached) => cached,
-        None => {
-            let cfg_desc = OciDescriptor {
-                media_type: validated.manifest.config().media_type().to_string(),
-                digest: format!("sha256:{}", validated.config_digest),
-                size: validated.config_size as i64,
-                urls: None,
-                annotations: None,
-                artifact_type: None,
-            };
-            let cap = validated.config_size.min(MAX_CONFIG_BYTES as u64) as usize;
-            let buf = retry_on_429(|| async {
-                let mut buf = Vec::with_capacity(cap);
-                client.pull_blob(oci_ref, &cfg_desc, &mut buf).await?;
-                Ok(buf)
-            })
-            .await?;
-            if buf.len() != validated.config_size as usize || buf.len() > MAX_CONFIG_BYTES {
-                return Err("OCI config blob size mismatch".into());
-            }
-            if sha256_hex(&buf) != validated.config_digest {
-                return Err("OCI config blob digest mismatch".into());
-            }
-            cas.write_verified(&validated.config_digest, &buf)?;
-            buf
-        }
+    let config_bytes = pull_small_verified_blob(
+        client,
+        oci_ref,
+        cas,
+        validated.manifest.config().media_type().as_ref(),
+        &validated.config_digest,
+        validated.config_size,
+        MAX_CONFIG_BYTES,
+    )
+    .await?;
+    let wasm_config = validate_wasm_config(&validated, &config_bytes)?;
+
+    let (metadata_digest, metadata_bytes) = if let Some(meta_layer) = validated.metadata_layer() {
+        let bytes = pull_small_verified_blob(
+            client,
+            oci_ref,
+            cas,
+            &meta_layer.media_type,
+            &meta_layer.digest_hex,
+            meta_layer.size,
+            MAX_CONFIG_BYTES,
+        )
+        .await?;
+        (format!("sha256:{}", meta_layer.digest_hex), Some(bytes))
+    } else {
+        (String::new(), None)
     };
-    let bundle_manifest = validate_config_and_layers(&validated, &config_bytes)?;
+
+    let manifest = validate_module_package(&validated, &wasm_config, metadata_bytes.as_deref())?;
+    if manifest.id != expected_origin_id {
+        return Err(format!(
+            "OCI origin binding mismatch: pulled from `{expected_origin_id}`, but package declares id `{}`",
+            manifest.id
+        ));
+    }
+
     Ok(FetchedManifest {
         manifest_bytes,
         validated,
-        bundle_manifest,
+        metadata_digest,
+        manifest,
     })
 }
 
@@ -214,11 +270,17 @@ async fn fetch_and_verify_remote(
     spec: &str,
 ) -> Result<(RemoteSession, BlobCas, FetchedManifest, bool), String> {
     let session = open_remote(paths, spec)?;
+    let expected_origin = session.parsed.canonical_id();
     let cas = BlobCas::new(paths.blob_cache());
     let policy = load_trust_policy(paths)?;
-    let fetched =
-        fetch_and_validate_manifest(&session.client, &session.target_ref, &session.auth, &cas)
-            .await?;
+    let fetched = fetch_and_validate_manifest(
+        &session.client,
+        &session.target_ref,
+        &session.auth,
+        &cas,
+        &expected_origin,
+    )
+    .await?;
     let signed = verify_remote_signature(
         &session.client,
         &session.target_ref,
@@ -245,8 +307,7 @@ pub async fn check_remote_digest(paths: &RidePaths, spec: &str) -> Result<String
     Ok(format!("sha256:{hex}"))
 }
 
-/// Inspect a remote OCI bundle manifest and config without pulling any layers.
-/// Verifies `protocol` compatibility and computes the incremental CAS delta.
+/// Inspect a remote OCI module package without downloading `.wasm` or `assets` layers.
 pub async fn inspect_remote(paths: &RidePaths, spec: &str) -> Result<RemoteBundlePreview, String> {
     let (session, cas, fetched, signed) = fetch_and_verify_remote(paths, spec).await?;
     let mut total_layer_bytes = 0u64;
@@ -260,19 +321,16 @@ pub async fn inspect_remote(paths: &RidePaths, spec: &str) -> Result<RemoteBundl
         }
     }
     Ok(RemoteBundlePreview {
-        name: fetched.bundle_manifest.name.clone(),
-        version: fetched.bundle_manifest.version.clone(),
-        protocol: fetched.bundle_manifest.protocol.clone(),
+        id: fetched.manifest.id.clone(),
+        version: fetched.manifest.version.clone(),
+        protocol: fetched.manifest.protocol.clone(),
         reference: session.parsed.canonical,
         digest: format!("sha256:{}", fetched.validated.manifest_digest),
         config_digest: format!("sha256:{}", fetched.validated.config_digest),
-        module_permissions: fetched.bundle_manifest.declared_module_permissions(),
-        modules: fetched
-            .bundle_manifest
-            .modules
-            .iter()
-            .map(|m| m.name.clone())
-            .collect(),
+        provides: fetched.manifest.provides.clone(),
+        permissions: fetched.manifest.permissions.dangerous.clone(),
+        channel_approvals: fetched.manifest.required_channel_approvals(),
+        is_meta: fetched.manifest.is_meta_package(),
         total_layer_bytes,
         missing_layer_bytes,
         layer_count: fetched.validated.layers.len(),
@@ -281,7 +339,7 @@ pub async fn inspect_remote(paths: &RidePaths, spec: &str) -> Result<RemoteBundl
     })
 }
 
-/// Pull missing layers incrementally into host CAS and stage into `bundles/.staging/<name>/`.
+/// Pull missing layers incrementally into host CAS and stage into `modules/.staging/<storage_key>/`.
 pub async fn pull_and_stage(paths: &RidePaths, spec: &str) -> Result<PulledOciBundle, String> {
     let (session, cas, fetched, _signed) = fetch_and_verify_remote(paths, spec).await?;
     cas.write_verified(&fetched.validated.manifest_digest, &fetched.manifest_bytes)?;
@@ -290,7 +348,10 @@ pub async fn pull_and_stage(paths: &RidePaths, spec: &str) -> Result<PulledOciBu
         .validated
         .layers
         .iter()
-        .filter(|layer| !cas.has_verified(&layer.digest_hex, Some(layer.size)))
+        .filter(|layer| {
+            layer.role != OciLayerRole::ModuleMetadata
+                && !cas.has_verified(&layer.digest_hex, Some(layer.size))
+        })
         .cloned()
         .collect();
 
@@ -334,12 +395,13 @@ pub async fn pull_and_stage(paths: &RidePaths, spec: &str) -> Result<PulledOciBu
         }
     }
 
-    let staging_dir = stage_from_cas(paths, &cas, &fetched.validated, &fetched.bundle_manifest)?;
+    let staging_dir = stage_from_cas(paths, &cas, &fetched.validated, &fetched.manifest)?;
     Ok(PulledOciBundle {
         reference: session.parsed.canonical,
         manifest_digest: format!("sha256:{}", fetched.validated.manifest_digest),
         config_digest: format!("sha256:{}", fetched.validated.config_digest),
-        bundle_manifest: fetched.bundle_manifest,
+        metadata_digest: fetched.metadata_digest,
+        manifest: fetched.manifest,
         staging_dir,
     })
 }

@@ -13,9 +13,10 @@ import type { BundleView, HostEventFrame, PrefsSnapshot, SyncedUiModule } from '
 
 const sampleRideStdUiModules: SyncedUiModule[] = [
   {
-    bundle: 'ride-std',
+    id: 'ghcr.io/sheason2019/ride-std-chat',
+    storage_key: 'ride-std-chat',
     version: '0.1.0',
-    module: 'ride-std-chat',
+    provides: ['ghcr.io/sheason2019/ride-api/chat@0.1.0'],
     ui: {
       trust: 'trusted',
       mode: 'iframe',
@@ -67,28 +68,28 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
     daemonReconnect: vi.fn().mockResolvedValue(undefined),
     daemonForget: vi.fn().mockResolvedValue([]),
     bundleInstallUrl: vi.fn().mockResolvedValue({
-      name: 'ride-std',
+      id: 'ride-std',
       version: '0.1.0',
       enabled: false,
-      pending: { 'ride-std-workspace': ['host_fs', 'host_net'] },
+      pending: ['host_fs', 'host_net'],
     }),
     bundleInstallBytes: vi.fn().mockResolvedValue({
-      name: 'local-std',
+      id: 'local-std',
       version: '0.1.0',
       enabled: true,
-      pending: {},
+      pending: [],
     }),
     bundleUpgrade: vi.fn().mockResolvedValue({
-      name: 'ride-std',
+      id: 'ride-std',
       version: '0.2.0',
       enabled: true,
-      pending: {},
+      pending: [],
     }),
     bundleSetEnabled: vi.fn().mockResolvedValue({
-      name: 'ride-std',
+      id: 'ride-std',
       version: '0.1.0',
       enabled: true,
-      pending: {},
+      pending: [],
     }),
     bundleRemove: vi.fn().mockResolvedValue({}),
     bundlesList: vi.fn().mockResolvedValue([]),
@@ -387,40 +388,24 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(tier2Layer.className).not.toContain('flex-1');
   });
 
-  it('hides bundle internal WASM modules & permissions by default and reveals them on row click in Daemon Detail', async () => {
+  it('hides package permissions & provided interfaces by default and reveals them on row click in Daemon Detail', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
-    const fourteenModules = [
-      'ride-std-agent',
-      'ride-std-client',
-      'ride-std-dispatch',
-      'ride-std-instructions',
-      'ride-std-persist',
-      'ride-std-persona',
-      'ride-std-provider',
-      'ride-std-sources',
-      'ride-std-subagents',
-      'ride-std-time',
-      'ride-std-workspace',
-      'ride-std-ext-1',
-      'ride-std-ext-2',
-      'ride-std-ext-3',
+    const providedInterfaces = [
+      'ghcr.io/sheason2019/ride-api/workspace@0.1.0',
+      'ghcr.io/sheason2019/ride-api/instructions@0.1.0',
     ];
     const sampleBundles: BundleView[] = [
       {
-        name: 'ride-std',
+        id: 'ride-std',
+        storage_key: 'ride-std',
         version: '0.4.2',
         enabled: true,
-        pending_modules: {},
-        modules: fourteenModules,
-        module_views: fourteenModules.map((name) => ({
-          name,
-          enabled: true,
-          approved: name === 'ride-std-workspace' ? ['host_fs', 'host_exec'] : [],
-          pending: [],
-          has_wasm: true,
-          has_assets: false,
-        })),
+        provides: providedInterfaces,
+        approved_permissions: ['host_fs', 'host_exec'],
+        pending_permissions: [],
+        has_wasm: true,
+        has_assets: false,
         essential: true,
         order: 0,
         source: 'builtin',
@@ -441,7 +426,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         connection_ready: true,
         ui_module_count: 1,
         url: 'http://127.0.0.1:17433',
-        bundle_sync: { phase: 'ready', module_count: 14, ui_module_count: 1 },
+        bundle_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
       }),
       uiModulesList: vi.fn().mockResolvedValue(sampleRideStdUiModules),
       bundlesList: vi.fn().mockResolvedValue(sampleBundles),
@@ -459,14 +444,14 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-bundle-row-ride-std')).toBeInTheDocument();
     });
 
-    // Healthy state: status banner hidden; summary shows 14 个模块; raw WASM module wall is hidden by default
+    // Healthy state: status banner hidden; details are collapsed by default
     expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
     const bundleRow = screen.getByTestId('daemon-bundle-row-ride-std');
     const toggleBtn = screen.getByTestId('daemon-bundle-toggle-ride-std');
     const rowHeader = toggleBtn.parentElement!;
-    expect(bundleRow).toHaveTextContent('14 个模块');
+    expect(bundleRow).toHaveTextContent('0.4.2');
     expect(screen.queryByTestId('daemon-bundle-details-ride-std')).not.toBeInTheDocument();
-    expect(screen.queryByText(/ride-std-instructions/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/ride-api\/instructions/)).not.toBeInTheDocument();
 
     // Seamless full-row press feedback (scale only, constant bg) + ::after stretched hit overlay + pointer-events-none actions wrapper
     expect(rowHeader.className).toContain('relative');
@@ -486,7 +471,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(actionsWrapper.className).toContain('z-10');
     expect(disableBtn.className).toContain('pointer-events-auto');
 
-    // Clicking the bundle row smoothly discloses semantic <ul>/<li> lists for permissions + internal WASM modules
+    // Clicking the row smoothly discloses semantic <ul>/<li> lists for permissions + provided interfaces
     await user.click(toggleBtn);
     expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
     await waitFor(() => {
@@ -502,12 +487,12 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       '运行宿主机进程（bash、stdio）',
     ]);
 
-    const modsList = within(detailsEl).getByTestId('bundle-modules-list');
-    expect(modsList.tagName).toBe('UL');
-    const modItems = within(modsList).getAllByRole('listitem');
-    expect(modItems).toHaveLength(14);
-    expect(modItems.map((li) => li.textContent).join(' ')).toContain('ride-std-instructions');
-    expect(within(modsList).getAllByRole('switch')).toHaveLength(14);
+    const providesList = within(detailsEl).getByTestId('bundle-provides-list');
+    const provideItems = within(providesList).getAllByRole('listitem');
+    expect(provideItems).toHaveLength(2);
+    expect(provideItems.map((li) => li.textContent).join(' ')).toContain(
+      'ghcr.io/sheason2019/ride-api/instructions@0.1.0',
+    );
 
     // Clicking the toggle button again collapses the row cleanly
     await user.click(toggleBtn);
@@ -687,10 +672,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       bundleSetEnabled: vi.fn().mockImplementation(async () => {
         enabled = true;
         return {
-          name: 'ride-std',
+          id: 'ride-std',
           version: '0.1.0',
           enabled: true,
-          pending: {},
+          pending: [],
         };
       }),
       uiModulesList: vi.fn().mockImplementation(async () =>
@@ -732,9 +717,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.queryByTestId('daemon-bundle-install-dialog')).not.toBeInTheDocument();
     });
     await user.click(screen.getByRole('button', { name: 'Approve and enable' }));
-    expect(bridge.bundleSetEnabled).toHaveBeenCalledWith('ride-std', true, {
-      'ride-std-workspace': ['host_fs', 'host_net'],
-    });
+    expect(bridge.bundleSetEnabled).toHaveBeenCalledWith('ride-std', true, [
+      'host_fs',
+      'host_net',
+    ]);
 
     act(() => {
       eventCb!({
@@ -764,14 +750,14 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     const user = userEvent.setup();
     const bridge = makeBridge({
       bundleInspectRemote: vi.fn().mockResolvedValue({
-        name: 'oci-demo',
+        id: 'ghcr.io/ride/oci-demo',
         version: '0.2.0',
-        protocol: '0.1.0',
-        reference: 'ghcr.io/ride/oci-demo:protocol-0.1.0',
+        protocol: '0.4.0',
+        reference: 'ghcr.io/ride/oci-demo:protocol-0.4.0',
         digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         config_digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-        module_permissions: { 'demo-agent': ['host_fs', 'host_net'] },
-        modules: ['demo-agent'],
+        permissions: ['host_fs', 'host_net'],
+        provides: ['ghcr.io/ride/demo-api@0.1.0'],
         total_layer_bytes: 1024,
         missing_layer_bytes: 512,
         layer_count: 2,
@@ -779,10 +765,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         signed: false,
       }),
       bundleInstallUrl: vi.fn().mockResolvedValue({
-        name: 'oci-demo',
+        id: 'ghcr.io/ride/oci-demo',
         version: '0.2.0',
         enabled: true,
-        pending: {},
+        pending: [],
       }),
     });
 
@@ -800,16 +786,17 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await user.click(screen.getByTestId('bundle-install-url-btn'));
 
     await waitFor(() => {
-      expect(screen.getByText('Approve oci-demo')).toBeInTheDocument();
+      expect(screen.getByText('Approve ghcr.io/ride/oci-demo')).toBeInTheDocument();
     });
     expect(bridge.bundleInspectRemote).toHaveBeenCalledWith('ghcr.io/ride/oci-demo');
     expect(bridge.bundleInstallUrl).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole('button', { name: 'Approve and enable' }));
     await waitFor(() => {
-      expect(bridge.bundleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', {
-        'demo-agent': ['host_fs', 'host_net'],
-      });
+      expect(bridge.bundleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', [
+        'host_fs',
+        'host_net',
+      ]);
     });
   });
 
@@ -818,14 +805,14 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     const user = userEvent.setup();
     const bridge = makeBridge({
       bundleInspectRemote: vi.fn().mockResolvedValue({
-        name: 'oci-demo',
+        id: 'ghcr.io/ride/oci-demo',
         version: '0.2.0',
-        protocol: '0.1.0',
-        reference: 'ghcr.io/ride/oci-demo:protocol-0.1.0',
+        protocol: '0.4.0',
+        reference: 'ghcr.io/ride/oci-demo:protocol-0.4.0',
         digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         config_digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-        module_permissions: { 'demo-agent': ['host_fs'] },
-        modules: ['demo-agent'],
+        permissions: ['host_fs'],
+        provides: [],
         total_layer_bytes: 1024,
         missing_layer_bytes: 512,
         layer_count: 2,
@@ -853,7 +840,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await user.type(input, 'ghcr.io/ride/oci-demo');
     await user.click(screen.getByTestId('bundle-install-url-btn'));
     await waitFor(() => {
-      expect(screen.getByText('Approve oci-demo')).toBeInTheDocument();
+      expect(screen.getByText('Approve ghcr.io/ride/oci-demo')).toBeInTheDocument();
     });
 
     await user.click(screen.getByTestId('bundle-approve-confirm-btn'));
@@ -864,11 +851,9 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       );
     });
     expect(screen.queryByText('[object Object]')).not.toBeInTheDocument();
-    expect(screen.getByText('Approve oci-demo')).toBeInTheDocument();
+    expect(screen.getByText('Approve ghcr.io/ride/oci-demo')).toBeInTheDocument();
     expect(screen.getByTestId('bundle-approve-confirm-btn')).not.toBeDisabled();
-    expect(bridge.bundleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', {
-      'demo-agent': ['host_fs'],
-    });
+    expect(bridge.bundleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', ['host_fs']);
   });
 
   it('disables approve and cancel while the approval install is in flight', async () => {
@@ -883,14 +868,14 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     );
     const bridge = makeBridge({
       bundleInspectRemote: vi.fn().mockResolvedValue({
-        name: 'oci-demo',
+        id: 'ghcr.io/ride/oci-demo',
         version: '0.2.0',
-        protocol: '0.1.0',
-        reference: 'ghcr.io/ride/oci-demo:protocol-0.1.0',
+        protocol: '0.4.0',
+        reference: 'ghcr.io/ride/oci-demo:protocol-0.4.0',
         digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         config_digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-        module_permissions: { 'demo-agent': ['host_fs'] },
-        modules: ['demo-agent'],
+        permissions: ['host_fs'],
+        provides: [],
         total_layer_bytes: 1024,
         missing_layer_bytes: 512,
         layer_count: 2,
@@ -913,7 +898,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await user.type(input, 'ghcr.io/ride/oci-demo');
     await user.click(screen.getByTestId('bundle-install-url-btn'));
     await waitFor(() => {
-      expect(screen.getByText('Approve oci-demo')).toBeInTheDocument();
+      expect(screen.getByText('Approve ghcr.io/ride/oci-demo')).toBeInTheDocument();
     });
 
     const confirm = screen.getByTestId('bundle-approve-confirm-btn');
@@ -930,13 +915,11 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await user.click(confirm);
     expect(bundleInstallUrl).toHaveBeenCalledTimes(1);
 
-    resolveInstall({ name: 'oci-demo', version: '0.2.0', enabled: true, pending: {} });
+    resolveInstall({ id: 'ghcr.io/ride/oci-demo', version: '0.2.0', enabled: true, pending: [] });
     await waitFor(() => {
       expect(screen.queryByTestId('bundle-approve-confirm-btn')).not.toBeInTheDocument();
     });
-    expect(bundleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', {
-      'demo-agent': ['host_fs'],
-    });
+    expect(bundleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', ['host_fs']);
   });
 
   it('keeps the bundle install dialog closed by default and shows the full form on demand', async () => {
@@ -977,7 +960,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     const bundleInstallUrl = vi
       .fn()
       .mockRejectedValueOnce(new Error('install boom'))
-      .mockResolvedValue({ name: 'demo', version: '0.1.0', enabled: true, pending: {} });
+      .mockResolvedValue({ id: 'demo', version: '0.1.0', enabled: true, pending: [] });
     render(<App bridge={makeBridge({ bundleInstallUrl })} />);
 
     await waitFor(() => {
@@ -1005,7 +988,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.queryByTestId('daemon-bundle-install-dialog')).not.toBeInTheDocument();
     });
     expect(bundleInstallUrl).toHaveBeenCalledTimes(2);
-    expect(bundleInstallUrl).toHaveBeenCalledWith('org/demo', {});
+    expect(bundleInstallUrl).toHaveBeenCalledWith('org/demo', []);
   });
 
   it('disables install submit and cancel while installation is in flight', async () => {
@@ -1044,7 +1027,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(installRing.getAttribute('class')?.split(/\s+/)).not.toContain('text-primary');
     expect(installRing.querySelector('path')?.getAttribute('stroke')).toBe('currentColor');
 
-    resolveInstall({ name: 'demo', version: '0.1.0', enabled: true, pending: {} });
+    resolveInstall({ id: 'demo', version: '0.1.0', enabled: true, pending: [] });
     await waitFor(() => {
       expect(screen.queryByTestId('daemon-bundle-install-dialog')).not.toBeInTheDocument();
     });
@@ -1318,11 +1301,12 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         }),
         bundlesList: vi.fn().mockResolvedValue([
           {
-            name: 'ride-std',
+            id: 'ride-std',
+            storage_key: 'ride-std',
             version: '0.0.9',
             enabled: true,
-            pending_modules: {},
-            modules: ['ride-std-client'],
+            provides: ['ghcr.io/sheason2019/ride-api/client@0.1.0'],
+            has_wasm: true,
             essential: true,
             order: 0,
             source: 'builtin',
@@ -1394,7 +1378,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       });
       expect(rideStdRow.contains(screen.getByTestId('daemon-bundle-details-ride-std'))).toBe(true);
       expect(screen.getByTestId('daemon-bundle-details-ride-std')).toHaveTextContent(
-        'ride-std-client',
+        'ghcr.io/sheason2019/ride-api/client@0.1.0',
       );
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
@@ -1452,7 +1436,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
       await user.click(upgradeBtn);
       await waitFor(() => {
-        expect(bridge.bundleUpgrade).toHaveBeenCalledWith('ride-std', {});
+        expect(bridge.bundleUpgrade).toHaveBeenCalledWith('ride-std', []);
       });
 
       // Close dialog cleanly and verify bottom-right settings popover still works
@@ -1787,9 +1771,9 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     let emitFrame: ((frame: HostEventFrame) => void) | null = null;
     const installedUiModules = [
       {
-        bundle: 'starter-pack',
+        id: 'ghcr.io/example/starter-chat',
+        storage_key: 'starter-chat',
         version: '0.1.0',
-        module: 'starter-chat',
         ui: {
           trust: 'sandboxed' as const,
           mode: 'esm' as const,
@@ -1810,14 +1794,14 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     ];
     let currentUiModules: typeof installedUiModules = [];
     const bundleInspectRemote = vi.fn().mockResolvedValue({
-      name: 'starter-pack',
+      id: 'ghcr.io/example/starter-pack',
       version: '0.1.0',
-      protocol: '0.1.0',
-      reference: 'ghcr.io/example/starter-pack:protocol-0.1.0',
+      protocol: '0.4.0',
+      reference: 'ghcr.io/example/starter-pack:protocol-0.4.0',
       digest: 'sha256:1234',
       config_digest: 'sha256:5678',
-      module_permissions: { 'starter-chat': ['host_fs'] },
-      modules: ['starter-chat'],
+      permissions: ['host_fs'],
+      provides: ['ghcr.io/example/chat-api@0.1.0'],
       total_layer_bytes: 2048,
       missing_layer_bytes: 1024,
       layer_count: 2,
@@ -1831,11 +1815,11 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         data: {
           generation: 2,
           reason: 'hot_reload',
-          changed_bundles: ['starter-pack'],
+          changed_bundles: ['ghcr.io/example/starter-chat'],
           ui_modules: installedUiModules,
         },
       });
-      return { name: 'starter-pack', version: '0.1.0', enabled: true, pending: {} };
+      return { id: 'ghcr.io/example/starter-pack', version: '0.1.0', enabled: true, pending: [] };
     });
     const bridge = makeBridge({
       prefsLoad: vi.fn().mockResolvedValue({
@@ -1890,9 +1874,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await user.click(screen.getByRole('button', { name: '审批并启用' }));
 
     await waitFor(() => {
-      expect(bundleInstallUrl).toHaveBeenCalledWith('ghcr.io/example/starter-pack', {
-        'starter-chat': ['host_fs'],
-      });
+      expect(bundleInstallUrl).toHaveBeenCalledWith('ghcr.io/example/starter-pack', ['host_fs']);
       expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
       expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
       expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();

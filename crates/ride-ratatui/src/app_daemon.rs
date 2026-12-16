@@ -168,30 +168,15 @@ impl TuiAppHost {
                     DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
                 }));
             }
-            DaemonAction::SetModuleEnabled {
-                bundle,
-                module,
-                enabled,
-                approve,
-            } => {
-                self.jobs.push(Box::pin(async move {
-                    let res = client
-                        .bundles_set_module_enabled(&bundle, &module, enabled, &approve)
-                        .await;
-                    DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
-                }));
-            }
             DaemonAction::Disable(bundle) => {
                 self.jobs.push(Box::pin(async move {
-                    let res = client
-                        .bundles_set_enabled(&bundle, false, &Default::default())
-                        .await;
+                    let res = client.bundles_set_enabled(&bundle, false, &[]).await;
                     DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
                 }));
             }
             DaemonAction::Upgrade(bundle) => {
                 self.jobs.push(Box::pin(async move {
-                    let res = client.bundles_upgrade(&bundle, &Default::default()).await;
+                    let res = client.bundles_upgrade(&bundle, &[]).await;
                     DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
                 }));
             }
@@ -325,11 +310,11 @@ pub(crate) async fn install_bundle_job(client: KernelRuntime, spec: String) -> D
         ) {
             Ok(ride_kernel::bundle::LocalBundlePayload::Path(abs)) => {
                 client
-                    .bundles_install_path(&abs.to_string_lossy(), &Default::default())
+                    .bundles_install_path(&abs.to_string_lossy(), &[])
                     .await
             }
             Ok(ride_kernel::bundle::LocalBundlePayload::Archive(bytes)) => {
-                client.bundles_install(bytes, &Default::default()).await
+                client.bundles_install(bytes, &[]).await
             }
             Err(err) => Err(ride_kernel::KernelError::Transport(err)),
         };
@@ -341,11 +326,13 @@ pub(crate) async fn install_bundle_job(client: KernelRuntime, spec: String) -> D
             Err(err) => Err(err),
         };
         return match inspected {
-            Ok(preview) if !preview.module_permissions.is_empty() => {
+            Ok(preview)
+                if !preview.permissions.is_empty() || !preview.channel_approvals.is_empty() =>
+            {
                 DaemonJobResult::RemoteInspected { spec, preview }
             }
             Ok(_) => {
-                let res = client.bundles_install_url(&spec, &Default::default()).await;
+                let res = client.bundles_install_url(&spec, &[]).await;
                 DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
             }
             Err(err) => DaemonJobResult::BundleReport(Err(err.to_string())),
@@ -371,6 +358,31 @@ async fn probe_daemon_job(paths: ride_kernel::RidePaths, url: String) -> DaemonJ
     DaemonJobResult::DaemonProbed { url, status }
 }
 
+async fn connect_runtime(
+    base_config: KernelConfig,
+    url: String,
+    is_local: bool,
+) -> DaemonJobResult {
+    let (registry, ext) = create_tui_extension();
+    match KernelRuntime::start(base_config.with_extensions(vec![ext])).await {
+        Ok(client) => {
+            let _ = client.sync_bundles().await;
+            DaemonJobResult::Connected {
+                url,
+                is_local,
+                result: Ok(Some((client, registry))),
+                need_secret: false,
+            }
+        }
+        Err(err) => DaemonJobResult::Connected {
+            url,
+            is_local,
+            result: Err(err.to_string()),
+            need_secret: false,
+        },
+    }
+}
+
 async fn connect_daemon_job(
     paths: ride_kernel::RidePaths,
     url: String,
@@ -383,30 +395,8 @@ async fn connect_daemon_job(
         return match login(&url, &sec).await {
             Ok(token) => {
                 let _ = ride_kernel::auth::remember_token(paths.root(), &url, &token);
-                let (registry, ext) = create_tui_extension();
-                match KernelRuntime::start(
-                    KernelConfig::peer(url.clone())
-                        .with_token(token)
-                        .with_extensions(vec![ext]),
-                )
-                .await
-                {
-                    Ok(client) => {
-                        let _ = client.sync_bundles().await;
-                        DaemonJobResult::Connected {
-                            url,
-                            is_local,
-                            result: Ok(Some((client, registry))),
-                            need_secret: false,
-                        }
-                    }
-                    Err(err) => DaemonJobResult::Connected {
-                        url,
-                        is_local,
-                        result: Err(err.to_string()),
-                        need_secret: false,
-                    },
-                }
+                let cfg = KernelConfig::peer(url.clone()).with_token(token);
+                connect_runtime(cfg, url, is_local).await
             }
             Err(err) => DaemonJobResult::Connected {
                 url,
@@ -422,30 +412,8 @@ async fn connect_daemon_job(
             if let Some(tok) = ride_kernel::auth::stored_token(paths.root(), &url)
                 && probe(&url, Some(&tok)).await.is_ok()
             {
-                let (registry, ext) = create_tui_extension();
-                return match KernelRuntime::start(
-                    KernelConfig::peer(url.clone())
-                        .with_token(tok)
-                        .with_extensions(vec![ext]),
-                )
-                .await
-                {
-                    Ok(client) => {
-                        let _ = client.sync_bundles().await;
-                        DaemonJobResult::Connected {
-                            url,
-                            is_local,
-                            result: Ok(Some((client, registry))),
-                            need_secret: false,
-                        }
-                    }
-                    Err(err) => DaemonJobResult::Connected {
-                        url,
-                        is_local,
-                        result: Err(err.to_string()),
-                        need_secret: false,
-                    },
-                };
+                let cfg = KernelConfig::peer(url.clone()).with_token(tok);
+                return connect_runtime(cfg, url, is_local).await;
             }
             DaemonJobResult::Connected {
                 url,
@@ -458,30 +426,8 @@ async fn connect_daemon_job(
             if remember_on_success {
                 let _ = ride_kernel::auth::remember_daemon(paths.root(), &url, None);
             }
-            let (registry, ext) = create_tui_extension();
-            match KernelRuntime::start(
-                KernelConfig::peer(url.clone())
-                    .with_paths(paths)
-                    .with_extensions(vec![ext]),
-            )
-            .await
-            {
-                Ok(client) => {
-                    let _ = client.sync_bundles().await;
-                    DaemonJobResult::Connected {
-                        url,
-                        is_local,
-                        result: Ok(Some((client, registry))),
-                        need_secret: false,
-                    }
-                }
-                Err(err) => DaemonJobResult::Connected {
-                    url,
-                    is_local,
-                    result: Err(err.to_string()),
-                    need_secret: false,
-                },
-            }
+            let cfg = KernelConfig::peer(url.clone()).with_paths(paths);
+            connect_runtime(cfg, url, is_local).await
         }
         Err(err) => DaemonJobResult::Connected {
             url,

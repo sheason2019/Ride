@@ -11,9 +11,9 @@ import { handleRideBack, installRideBackHandler } from '../state/backStack';
 import { classifyBreakpoint, type Breakpoint } from '../state/useBreakpoint';
 
 const chatMod: SyncedUiModule = {
-  bundle: 'demo',
+  id: 'demo/chat',
+  storage_key: 'demo_chat--000000000000',
   version: '0.1.0',
-  module: 'chat',
   ui: {
     trust: 'sandboxed',
     mode: 'iframe',

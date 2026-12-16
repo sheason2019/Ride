@@ -34,14 +34,11 @@ impl Router {
             for cmd in cmds {
                 match cmd {
                     RouterCommand::Navigate {
-                        caller_bundle,
-                        caller_module,
+                        caller_id,
                         route_path,
                         params_json,
                     } => {
-                        if let Some(route) =
-                            self.resolve_route(&caller_bundle, &caller_module, &route_path)
-                        {
+                        if let Some(route) = self.resolve_route(&caller_id, &route_path) {
                             self.navigate(registry, services, route.id, params_json, content_size)
                                 .await;
                         } else {
@@ -50,14 +47,11 @@ impl Router {
                         }
                     }
                     RouterCommand::OpenModal {
-                        caller_bundle,
-                        caller_module,
+                        caller_id,
                         route_path,
                         params_json,
                     } => {
-                        if let Some(route) =
-                            self.resolve_route(&caller_bundle, &caller_module, &route_path)
-                        {
+                        if let Some(route) = self.resolve_route(&caller_id, &route_path) {
                             let rects = ShellRects::compute_for(
                                 Rect::new(0, 0, content_size.width, content_size.height),
                                 false,

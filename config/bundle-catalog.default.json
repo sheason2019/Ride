@@ -1,21 +1,101 @@
 {
   "aliases": {
-    "ride-std": "ghcr.io/sheason2019/ride-std",
-    "ride-std-ext": "ghcr.io/sheason2019/ride-std-ext"
+    "ride-std-instructions": "ghcr.io/sheason2019/ride-std-instructions",
+    "ride-std-persist": "ghcr.io/sheason2019/ride-std-persist",
+    "ride-std-workspace": "ghcr.io/sheason2019/ride-std-workspace",
+    "ride-std-agent": "ghcr.io/sheason2019/ride-std-agent",
+    "ride-std-client": "ghcr.io/sheason2019/ride-std-client",
+    "ride-std-chat": "ghcr.io/sheason2019/ride-std-chat",
+    "ride-std-provider": "ghcr.io/sheason2019/ride-std-provider",
+    "ride-std-dispatch": "ghcr.io/sheason2019/ride-std-dispatch",
+    "ride-std-ext-subagents": "ghcr.io/sheason2019/ride-std-ext-subagents",
+    "ride-std-ext-persona": "ghcr.io/sheason2019/ride-std-ext-persona",
+    "ride-std-ext-sources": "ghcr.io/sheason2019/ride-std-ext-sources",
+    "ride-std-ext-time": "ghcr.io/sheason2019/ride-std-ext-time"
   },
   "catalog": [
     {
-      "id": "ride-std",
-      "title": "Ride 标准工作区套件",
-      "description": "核心精简 Agent 运行时：包含对话、工作区、模型管理、会话持久化与本地/远端工具派发",
-      "reference": "ghcr.io/sheason2019/ride-std",
+      "id": "ride-std-chat",
+      "title": "Ride 对话前端",
+      "description": "标准对话、流式输出与虚拟化消息列表视图",
+      "reference": "ghcr.io/sheason2019/ride-std-chat",
       "official": true
     },
     {
-      "id": "ride-std-ext",
-      "title": "Ride 官方扩展套件",
-      "description": "可选增强模块：人设记忆、外部输入源、时间戳注解与多子代理编排（支持按模块单独启停）",
-      "reference": "ghcr.io/sheason2019/ride-std-ext",
+      "id": "ride-std-workspace",
+      "title": "Ride 工作区与设置",
+      "description": "工作区管理、模型供应商配置与主题/媒体管理",
+      "reference": "ghcr.io/sheason2019/ride-std-workspace",
+      "official": true
+    },
+    {
+      "id": "ride-std-client",
+      "title": "Ride 客户端会话桥接",
+      "description": "对话同步、流式投影与客户端 RPC 门面",
+      "reference": "ghcr.io/sheason2019/ride-std-client",
+      "official": true
+    },
+    {
+      "id": "ride-std-agent",
+      "title": "Ride Agent 循环引擎",
+      "description": "核心对话轮次、工具调用环与流式驱动",
+      "reference": "ghcr.io/sheason2019/ride-std-agent",
+      "official": true
+    },
+    {
+      "id": "ride-std-persist",
+      "title": "Ride 会话持久化",
+      "description": "基于 SQLite 的权威 Conversation snapshot 存储",
+      "reference": "ghcr.io/sheason2019/ride-std-persist",
+      "official": true
+    },
+    {
+      "id": "ride-std-provider",
+      "title": "Ride 模型供应商网关",
+      "description": "OpenAI / Anthropic 等多协议流式请求适配",
+      "reference": "ghcr.io/sheason2019/ride-std-provider",
+      "official": true
+    },
+    {
+      "id": "ride-std-dispatch",
+      "title": "Ride 工具与命令派发",
+      "description": "文件读写、Bash 执行与多机命令派发工具集",
+      "reference": "ghcr.io/sheason2019/ride-std-dispatch",
+      "official": true
+    },
+    {
+      "id": "ride-std-instructions",
+      "title": "Ride 系统提示与技能加载器",
+      "description": "AGENTS.md 与 Skills 发现、拼装及读取工具",
+      "reference": "ghcr.io/sheason2019/ride-std-instructions",
+      "official": true
+    },
+    {
+      "id": "ride-std-ext-persona",
+      "title": "Ride 人设与记忆增强",
+      "description": "可选增强模块：长期记忆与角色人设管理",
+      "reference": "ghcr.io/sheason2019/ride-std-ext-persona",
+      "official": true
+    },
+    {
+      "id": "ride-std-ext-subagents",
+      "title": "Ride 子代理编排",
+      "description": "可选增强模块：子代理派生与协同调度",
+      "reference": "ghcr.io/sheason2019/ride-std-ext-subagents",
+      "official": true
+    },
+    {
+      "id": "ride-std-ext-sources",
+      "title": "Ride 外部输入源",
+      "description": "可选增强模块：自定义脚本与外部上下文接入",
+      "reference": "ghcr.io/sheason2019/ride-std-ext-sources",
+      "official": true
+    },
+    {
+      "id": "ride-std-ext-time",
+      "title": "Ride 时间戳切面",
+      "description": "可选增强模块：消息与工具调用时间戳注解",
+      "reference": "ghcr.io/sheason2019/ride-std-ext-time",
       "official": true
     }
   ]

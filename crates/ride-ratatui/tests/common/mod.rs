@@ -22,6 +22,7 @@ use ratatui::backend::TestBackend;
 use ratatui::layout::{Position, Rect};
 use ride_kernel::{KernelConfig, KernelRuntime, RidePaths};
 use ride_ratatui::runtime::{TuiRouteRegistry, create_tui_extension};
+use ride_ratatui::shell::RouteId;
 use ride_ratatui::types::{CommandSpec, Presentation, RoutePlacement, RouteSpec};
 use ride_ratatui::{MemoryClipboard, SandboxLimits, TuiAppHost};
 use tempfile::TempDir;
@@ -106,56 +107,66 @@ pub fn modal_route(path: &str, label: &str, order: i32) -> RouteSpec {
     }
 }
 
-pub fn build_tui_bundle_tar(
-    bundle_name: &str,
+pub fn route_id(id: &str, path: &str) -> RouteId {
+    RouteId {
+        id: id.to_string(),
+        storage_key: ride_kernel::storage_key(id),
+        path: path.to_string(),
+    }
+}
+
+pub fn build_tui_package_tar(
+    id: &str,
+    version: &str,
+    wasm_bytes: &[u8],
+    spec: &TestModuleSpec<'_>,
+) -> Vec<u8> {
+    let manifest = serde_json::json!({
+        "id": id,
+        "version": version,
+        "protocol": "0.4.0",
+        "wasm": "test_tui_guest.wasm",
+        "assets": "assets",
+        "capabilities": spec.capabilities,
+    })
+    .to_string();
+    let cfg = serde_json::json!({
+        "routes": spec.routes,
+        "commands": spec.commands,
+        "topics": spec.topics,
+    })
+    .to_string();
+    oci_tar::oci_tar_bytes(
+        &manifest,
+        &[
+            oci_tar::wasm_layer("test_tui_guest.wasm", wasm_bytes),
+            oci_tar::assets_layer("assets", &[("tui-test.json", cfg.as_bytes())]),
+        ],
+    )
+}
+
+pub fn build_tui_package_tars(
+    prefix: &str,
     version: &str,
     wasm_bytes: &[u8],
     specs: &[TestModuleSpec<'_>],
-) -> Vec<u8> {
-    let modules_json: Vec<serde_json::Value> = specs
+) -> Vec<Vec<u8>> {
+    specs
         .iter()
         .map(|s| {
-            serde_json::json!({
-                "name": s.name,
-                "version": version,
-                "wasm": "test_tui_guest.wasm",
-                "assets": format!("assets/{}", s.name),
-                "capabilities": s.capabilities,
-            })
+            build_tui_package_tar(
+                &format!("local/{prefix}-{}", s.name),
+                version,
+                wasm_bytes,
+                s,
+            )
         })
-        .collect();
-    let manifest = serde_json::json!({
-        "name": bundle_name,
-        "version": version,
-        "protocol": "0.3.0",
-        "modules": modules_json,
-    })
-    .to_string();
-
-    let all_names: Vec<&str> = specs.iter().map(|s| s.name).collect();
-    let mut wasm_layer = oci_tar::wasm_layer("test_tui_guest.wasm", wasm_bytes, specs[0].name);
-    wasm_layer.modules = all_names.join(",");
-    let mut layers = vec![wasm_layer];
-
-    for s in specs {
-        let cfg = serde_json::json!({
-            "routes": s.routes,
-            "commands": s.commands,
-            "topics": s.topics,
-        })
-        .to_string();
-        layers.push(oci_tar::assets_layer(
-            &format!("assets/{}", s.name),
-            &[("tui-test.json", cfg.as_bytes())],
-            s.name,
-        ));
-    }
-    oci_tar::oci_tar_bytes(&manifest, &layers)
+        .collect()
 }
 
-pub fn build_bundle_tar(wasm_bytes: &[u8]) -> Vec<u8> {
-    build_tui_bundle_tar(
-        "test-bundle",
+pub fn build_bundle_tars(wasm_bytes: &[u8]) -> Vec<Vec<u8>> {
+    build_tui_package_tars(
+        "test",
         "0.1.0",
         wasm_bytes,
         &[
@@ -243,15 +254,18 @@ pub fn make_host_with_limits(
 pub async fn install_and_sync_routes(
     client: &KernelRuntime,
     host: &mut TuiAppHost,
-    archive: Vec<u8>,
+    archives: Vec<Vec<u8>>,
 ) {
-    client
-        .bundles_install(archive, &Default::default())
-        .await
-        .expect("bundles_install succeeds");
+    let expected = archives.len();
+    for archive in archives {
+        client
+            .bundles_install(archive, &[])
+            .await
+            .expect("bundles_install succeeds");
+    }
     wait_until(Duration::from_secs(30), || {
         host.sync_from_client();
-        host.router.has_modules()
+        client.current_modules().len() >= expected && host.router.has_modules()
     })
     .await;
 }

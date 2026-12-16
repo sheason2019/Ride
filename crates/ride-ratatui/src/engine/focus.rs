@@ -253,23 +253,7 @@ fn resolve_mouse_target(
 }
 
 fn mouse_names(mouse: &MouseEvent) -> (&'static str, &'static str) {
-    let (kind, btn) = match mouse.kind {
-        MouseEventKind::Down(b) => ("down", Some(b)),
-        MouseEventKind::Up(b) => ("up", Some(b)),
-        MouseEventKind::Drag(b) => ("drag", Some(b)),
-        MouseEventKind::Moved => ("move", None),
-        MouseEventKind::ScrollUp => ("scroll-up", None),
-        MouseEventKind::ScrollDown => ("scroll-down", None),
-        MouseEventKind::ScrollLeft => ("scroll-left", None),
-        MouseEventKind::ScrollRight => ("scroll-right", None),
-    };
-    let button = match btn {
-        Some(MouseButton::Left) => "left",
-        Some(MouseButton::Right) => "right",
-        Some(MouseButton::Middle) => "middle",
-        None => "none",
-    };
-    (kind, button)
+    crate::terminal::input::mouse_names(mouse)
 }
 
 fn is_node_interactive(entry: &NodeEntry) -> bool {

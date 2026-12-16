@@ -1,11 +1,49 @@
 //! Modal dialog states & key handling for Layer 1 [`super::DaemonScreen`].
 
-use std::collections::BTreeMap;
-
 use crate::engine::widgets::editor::Editor;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ride_kernel::DangerousPermission;
-use ride_kernel::bundle::{BundleView, ModuleApprovalMap, permission_name};
+use ride_kernel::bundle::{BundleView, permission_name};
+use ride_kernel::{ChannelApproval, DangerousPermission};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingApprovalItem {
+    pub token: String,
+    pub label: String,
+    pub hint: &'static str,
+}
+
+fn describe_permission_zh(perm: DangerousPermission) -> &'static str {
+    match perm {
+        DangerousPermission::HostFs => "读写宿主机 (/host)",
+        DangerousPermission::HostExec => "执行宿主机命令",
+        DangerousPermission::HostEnv => "读取环境变量",
+        DangerousPermission::HostNet => "访问外部网络",
+    }
+}
+
+pub(super) fn collect_pending_items(
+    perms: &[DangerousPermission],
+    channels: &[ChannelApproval],
+) -> Vec<PendingApprovalItem> {
+    let mut items = Vec::with_capacity(perms.len() + channels.len());
+    for perm in perms {
+        let name = permission_name(*perm).to_string();
+        items.push(PendingApprovalItem {
+            label: name.clone(),
+            token: name,
+            hint: describe_permission_zh(*perm),
+        });
+    }
+    for ch in channels {
+        let spec = ch.format_spec();
+        items.push(PendingApprovalItem {
+            label: spec.clone(),
+            token: spec,
+            hint: "跨包路由或核心切面覆盖",
+        });
+    }
+    items
+}
 
 #[derive(Debug, Clone)]
 pub enum Panel {
@@ -36,12 +74,11 @@ pub enum Panel {
     Approve {
         bundle: String,
         version: String,
-        pending: Vec<(String, DangerousPermission)>,
+        pending: Vec<PendingApprovalItem>,
         checked: Vec<bool>,
         cursor: usize,
         remote_spec: Option<String>,
         download_info: Option<(u64, u64)>,
-        single_module: Option<String>,
         error: Option<String>,
     },
     ConfirmDisable {
@@ -54,9 +91,8 @@ pub enum Panel {
         choice: usize,
     },
     BundleInspect {
-        view: BundleView,
+        view: Box<BundleView>,
         tui_count: usize,
-        cursor: usize,
     },
     Help,
 }
@@ -75,32 +111,16 @@ pub enum PanelOutcome {
     Install(String),
     Approve {
         bundle: String,
-        approve: BTreeMap<String, Vec<String>>,
+        approve: Vec<String>,
         remote_spec: Option<String>,
-        single_module: Option<String>,
     },
-    ToggleModule {
-        bundle: String,
-        module: String,
-        enabled: bool,
-    },
-    OpenModuleApprove {
-        bundle: String,
-        version: String,
-        module: String,
-        pending: Vec<DangerousPermission>,
-    },
+    ToggleBundle(BundleView),
+    OpenBundleApprove(BundleView),
     Disable(String),
     Remove {
         bundle: String,
         purge: bool,
     },
-}
-
-pub(super) fn flatten_pending(map: &ModuleApprovalMap) -> Vec<(String, DangerousPermission)> {
-    map.iter()
-        .flat_map(|(module, perms)| perms.iter().map(move |perm| (module.clone(), *perm)))
-        .collect()
 }
 
 pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
@@ -156,7 +176,7 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?' | 'q' | 'Q') => PanelOutcome::Close,
             _ => PanelOutcome::Stay,
         },
-        Panel::BundleInspect { view, cursor, .. } => handle_inspect_key(view, cursor, key),
+        Panel::BundleInspect { view, .. } => handle_inspect_key(view, key),
         Panel::Install { editor, error } => {
             *error = None;
             if key.code == KeyCode::Esc {
@@ -256,42 +276,15 @@ fn handle_add_daemon_key(
     }
 }
 
-fn handle_inspect_key(
-    view: &ride_kernel::bundle::BundleView,
-    cursor: &mut usize,
-    key: KeyEvent,
-) -> PanelOutcome {
+fn handle_inspect_key(view: &BundleView, key: KeyEvent) -> PanelOutcome {
+    let has_pending =
+        !view.pending_permissions.is_empty() || !view.pending_channel_approvals.is_empty();
     match key.code {
         KeyCode::Esc | KeyCode::Char('v' | 'V' | 'q' | 'Q') => PanelOutcome::Close,
-        KeyCode::Up | KeyCode::Char('k') => {
-            *cursor = cursor.saturating_sub(1);
-            PanelOutcome::Stay
+        KeyCode::Enter | KeyCode::Char(' ' | 'p' | 'P') if has_pending => {
+            PanelOutcome::OpenBundleApprove(view.clone())
         }
-        KeyCode::Down | KeyCode::Char('j') => {
-            *cursor = (*cursor + 1).min(view.module_views.len().saturating_sub(1));
-            PanelOutcome::Stay
-        }
-        KeyCode::Enter | KeyCode::Char(' ' | 'p' | 'P') => {
-            let Some(mod_view) = view.module_views.get(*cursor) else {
-                return PanelOutcome::Close;
-            };
-            if !mod_view.pending.is_empty() {
-                PanelOutcome::OpenModuleApprove {
-                    bundle: view.name.clone(),
-                    version: view.version.clone(),
-                    module: mod_view.name.clone(),
-                    pending: mod_view.pending.clone(),
-                }
-            } else if !matches!(key.code, KeyCode::Char('p' | 'P')) {
-                PanelOutcome::ToggleModule {
-                    bundle: view.name.clone(),
-                    module: mod_view.name.clone(),
-                    enabled: !mod_view.enabled,
-                }
-            } else {
-                PanelOutcome::Stay
-            }
-        }
+        KeyCode::Enter | KeyCode::Char(' ') => PanelOutcome::ToggleBundle(view.clone()),
         _ => PanelOutcome::Stay,
     }
 }
@@ -303,7 +296,6 @@ fn handle_approve_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
         checked,
         cursor,
         remote_spec,
-        single_module,
         error,
         ..
     } = panel
@@ -333,14 +325,10 @@ fn handle_approve_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
             PanelOutcome::Stay
         }
         KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
-            let mut approve: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for ((module, perm), &is_checked) in pending.iter().zip(checked.iter()) {
-                if is_checked {
-                    let name = permission_name(*perm).to_string();
-                    let list = approve.entry(module.clone()).or_default();
-                    if !list.contains(&name) {
-                        list.push(name);
-                    }
+            let mut approve: Vec<String> = Vec::new();
+            for (item, &is_checked) in pending.iter().zip(checked.iter()) {
+                if is_checked && !approve.contains(&item.token) {
+                    approve.push(item.token.clone());
                 }
             }
             if approve.is_empty() {
@@ -351,7 +339,6 @@ fn handle_approve_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
                     bundle: bundle.clone(),
                     approve,
                     remote_spec: remote_spec.clone(),
-                    single_module: single_module.clone(),
                 }
             }
         }

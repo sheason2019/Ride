@@ -18,7 +18,7 @@ function makeContext(): RideModuleContext {
   return {
     daemonUrl: 'http://127.0.0.1:17433',
     daemonConnected: true,
-    moduleIdentity: { bundle: 'demo', module: 'notes' },
+    moduleIdentity: { id: 'local/notes' },
     routePath: '/',
     routeParams: {},
     theme: 'light',
@@ -35,8 +35,7 @@ const DECL: TopBarDeclaration = {
 
 function makeHostSdk(capabilities: string[], sink = vi.fn(), register = vi.fn(), scope?: string) {
   return createHostModuleSdk({
-    moduleId: 'notes',
-    bundleId: 'demo',
+    moduleId: 'local/notes',
     scope,
     capabilities,
     setTopBar: sink,
@@ -118,10 +117,10 @@ describe('layout.topBar host SDK (direct modules)', () => {
   it('denies setTopBar/onTopAction without the layout.topbar capability', () => {
     const sdk = makeHostSdk([]);
     expect(() => sdk.layout.topBar?.setTopBar(DECL)).toThrow(
-      'capability denied (layout.topbar) for module notes',
+      'capability denied (layout.topbar) for module local/notes',
     );
     expect(() => sdk.layout.topBar?.onTopAction(() => {})).toThrow(
-      'capability denied (layout.topbar) for module notes',
+      'capability denied (layout.topbar) for module local/notes',
     );
   });
 });
@@ -133,8 +132,8 @@ describe('layout.topBar sandbox channel (iframe guests)', () => {
     const sdkPromise = createSandboxClientSdk();
     const channel = attachSandboxChannel({
       iframe,
-      bundle: 'demo',
-      module: 'notes',
+      id: 'local/notes',
+      storageKey: 'local_notes--000000000000',
       capabilities: ['layout.topbar'],
       themeSnapshot: makeTheme(),
       context: makeContext(),
@@ -174,8 +173,8 @@ describe('layout.topBar sandbox channel (iframe guests)', () => {
     const sdkPromise = createSandboxClientSdk();
     const channel = attachSandboxChannel({
       iframe,
-      bundle: 'demo',
-      module: 'notes',
+      id: 'local/notes',
+      storageKey: 'local_notes--000000000000',
       capabilities: [],
       themeSnapshot: makeTheme(),
       context: makeContext(),

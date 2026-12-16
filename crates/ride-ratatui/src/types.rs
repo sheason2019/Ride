@@ -1,4 +1,4 @@
-//! Host protocol types matching WIT `ride:ratatui@0.3.0`.
+//! Host protocol types matching WIT `ride:ratatui@0.4.0`.
 
 use serde::{Deserialize, Serialize};
 

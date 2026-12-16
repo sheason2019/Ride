@@ -32,21 +32,33 @@ pub(crate) const RPC_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const LINK_WAIT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct ModuleAddress {
-    pub bundle: String,
-    pub module: String,
-}
+#[serde(transparent)]
+pub struct ModuleAddress(pub String);
 
 impl ModuleAddress {
-    pub fn new(bundle: impl Into<String>, module: impl Into<String>) -> Self {
-        Self {
-            bundle: bundle.into(),
-            module: module.into(),
-        }
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
     }
 
     pub fn host() -> Self {
-        Self::new("host", "host")
+        Self("host/host".to_string())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_host(&self) -> bool {
+        self.0 == "host"
+            || self.0.starts_with("host/")
+            || self.0 == "shell"
+            || self.0.starts_with("shell/")
+    }
+}
+
+impl std::fmt::Display for ModuleAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
@@ -76,8 +88,7 @@ pub struct ScopedHttpReply {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScopedStreamEvent {
     pub subscription_id: String,
-    pub bundle: String,
-    pub module: String,
+    pub id: String,
     pub channel: String,
     pub payload: Value,
 }
@@ -127,8 +138,7 @@ pub enum ModuleDispatchMessage {
     },
     StreamEvent {
         subscription_id: String,
-        bundle: String,
-        module: String,
+        id: String,
         channel: String,
         payload: Value,
     },
@@ -139,18 +149,23 @@ pub enum ModuleDispatchMessage {
     },
 }
 
-fn ensure_listener(bus: &Bus, target: &ModuleAddress, channel: &str) -> Result<(), KernelError> {
-    if !bus.has_module(&target.bundle, &target.module) {
-        return Err(KernelError::not_found(format!(
-            "{}::{}",
-            target.bundle, target.module
-        )));
+pub(crate) fn resolve_bus_target(
+    bus: &Bus,
+    target: &ModuleAddress,
+) -> Result<ModuleAddress, KernelError> {
+    if let Some(iface) = crate::bundle::parse_interface_target(target.as_str()) {
+        let key = bus.resolve_interface_provider(iface)?;
+        return Ok(ModuleAddress::new(key.as_str()));
     }
-    if !bus.has_module_listener(&target.bundle, &target.module, channel) {
-        return Err(KernelError::not_found(format!(
-            "{}::{} ({channel})",
-            target.bundle, target.module
-        )));
+    Ok(target.clone())
+}
+
+fn ensure_listener(bus: &Bus, target: &ModuleAddress, channel: &str) -> Result<(), KernelError> {
+    if !bus.has_module(target.as_str()) {
+        return Err(KernelError::not_found(target.to_string()));
+    }
+    if !bus.has_module_listener(target.as_str(), channel) {
+        return Err(KernelError::not_found(format!("{target} ({channel})")));
     }
     Ok(())
 }
@@ -164,7 +179,7 @@ async fn execute_scoped_http(
 ) -> Result<ScopedHttpReply, KernelError> {
     ensure_listener(bus, target, MODULE_HTTP_CHANNEL)?;
     let encoded = serde_json::to_string(&json!({
-        "module": target.module,
+        "id": target.as_str(),
         "method": request.method,
         "path": request.path,
         "query": request.query,
@@ -174,10 +189,8 @@ async fn execute_scoped_http(
     .map_err(|err| KernelError::internal(err.to_string()))?;
     let mut outcome = bus
         .deliver_scoped(
-            &caller.bundle,
-            &caller.module,
-            &target.bundle,
-            &target.module,
+            caller.as_str(),
+            target.as_str(),
             MODULE_HTTP_CHANNEL,
             peer,
             encoded,
@@ -211,10 +224,8 @@ async fn execute_scoped_rpc(
         serde_json::to_string(&request).map_err(|err| KernelError::internal(err.to_string()))?;
     let outcome = bus
         .deliver_scoped(
-            &caller.bundle,
-            &caller.module,
-            &target.bundle,
-            &target.module,
+            caller.as_str(),
+            target.as_str(),
             channel,
             peer,
             encoded,
@@ -265,7 +276,13 @@ impl KernelModuleDispatch {
     ) {
         let reply = match req.op {
             ModuleDispatchOp::ExtHttp { request } => {
-                match execute_scoped_http(&bus, &req.caller, &req.target, &peer, request).await {
+                let res = match resolve_bus_target(&bus, &req.target) {
+                    Ok(target) => {
+                        execute_scoped_http(&bus, &req.caller, &target, &peer, request).await
+                    }
+                    Err(err) => Err(err),
+                };
+                match res {
                     Ok(reply) => ModuleDispatchMessage::Reply {
                         id: req.id,
                         ok: true,
@@ -277,9 +294,14 @@ impl KernelModuleDispatch {
                 }
             }
             ModuleDispatchOp::Rpc { channel, request } => {
-                match execute_scoped_rpc(&bus, &req.caller, &req.target, &channel, &peer, request)
-                    .await
-                {
+                let res = match resolve_bus_target(&bus, &req.target) {
+                    Ok(target) => {
+                        execute_scoped_rpc(&bus, &req.caller, &target, &channel, &peer, request)
+                            .await
+                    }
+                    Err(err) => Err(err),
+                };
+                match res {
                     Ok(data) => ModuleDispatchMessage::Reply {
                         id: req.id,
                         ok: true,
@@ -294,34 +316,26 @@ impl KernelModuleDispatch {
                 subscription_id,
                 channel,
                 filter,
-            } => {
-                if !bus.has_module(&req.target.bundle, &req.target.module) {
-                    error_reply(
-                        req.id,
-                        KernelError::not_found(format!(
-                            "{}::{}",
-                            req.target.bundle, req.target.module
-                        )),
-                    )
-                } else {
+            } => match resolve_bus_target(&bus, &req.target) {
+                Err(err) => error_reply(req.id, err),
+                Ok(target) if !bus.has_module(target.as_str()) => {
+                    error_reply(req.id, KernelError::not_found(target.to_string()))
+                }
+                Ok(target) => {
                     subscriptions
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .push(DaemonStreamSubscription {
                             peer: peer.clone(),
                             subscription_id: subscription_id.clone(),
-                            target: req.target.clone(),
+                            target: target.clone(),
                             channel: channel.clone(),
                         });
-                    let init_res = if bus.has_module_listener(
-                        &req.target.bundle,
-                        &req.target.module,
-                        &channel,
-                    ) {
+                    let init_res = if bus.has_module_listener(target.as_str(), &channel) {
                         execute_scoped_rpc(
                             &bus,
                             &req.caller,
-                            &req.target,
+                            &target,
                             &channel,
                             &peer,
                             json!({
@@ -353,7 +367,7 @@ impl KernelModuleDispatch {
                         }
                     }
                 }
-            }
+            },
             ModuleDispatchOp::Unsubscribe { subscription_id } => {
                 let removed = {
                     let mut guard = subscriptions.lock().unwrap_or_else(|e| e.into_inner());
@@ -363,7 +377,7 @@ impl KernelModuleDispatch {
                     pos.map(|idx| guard.remove(idx))
                 };
                 if let Some(sub) = removed
-                    && bus.has_module_listener(&sub.target.bundle, &sub.target.module, &sub.channel)
+                    && bus.has_module_listener(sub.target.as_str(), &sub.channel)
                 {
                     let _ = execute_scoped_rpc(
                         &bus,
@@ -391,8 +405,7 @@ impl KernelModuleDispatch {
     }
 
     fn handle_stream_emit(&self, bus: &Bus, chain_id: u64, frame_id: u64) {
-        let Some((bundle, module, channel, sub_id, payload)) =
-            parse_stream_emit(bus, chain_id, frame_id)
+        let Some((id, channel, sub_id, payload)) = parse_stream_emit(bus, chain_id, frame_id)
         else {
             return;
         };
@@ -402,12 +415,11 @@ impl KernelModuleDispatch {
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter(|sub| {
-                sub.target.bundle == bundle
-                    && sub.target.module == module
+                sub.target.as_str() == id
                     && sub.channel == channel
                     && sub_id
                         .as_deref()
-                        .is_none_or(|id| id == sub.subscription_id.as_str())
+                        .is_none_or(|want| want == sub.subscription_id.as_str())
             })
             .cloned()
             .collect();
@@ -417,8 +429,7 @@ impl KernelModuleDispatch {
         for sub in matching {
             let msg = ModuleDispatchMessage::StreamEvent {
                 subscription_id: sub.subscription_id,
-                bundle: bundle.clone(),
-                module: module.clone(),
+                id: id.clone(),
                 channel: channel.clone(),
                 payload: payload.clone(),
             };
@@ -431,10 +442,7 @@ impl KernelModuleDispatch {
         let Ok(val) = serde_json::from_slice::<Value>(&raw) else {
             return;
         };
-        let Some(bundle) = val.get("bundle").and_then(|v| v.as_str()) else {
-            return;
-        };
-        let Some(module) = val.get("module").and_then(|v| v.as_str()) else {
+        let Some(id) = val.get("id").and_then(|v| v.as_str()) else {
             return;
         };
         let reason = val
@@ -446,7 +454,7 @@ impl KernelModuleDispatch {
             let mut drained = Vec::new();
             let mut idx = 0;
             while idx < guard.len() {
-                if guard[idx].target.bundle == bundle && guard[idx].target.module == module {
+                if guard[idx].target.as_str() == id {
                     drained.push(guard.remove(idx));
                 } else {
                     idx += 1;
@@ -469,7 +477,7 @@ impl KernelModuleDispatch {
 
 impl BusModule for KernelModuleDispatch {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("kernel-modules")
+        ModuleManifest::host("kernel-modules")
             .with_listen(MODULE_DISPATCH_CHANNEL, ListenRole::Default)
             .with_listen(MODULE_STREAM_CHANNEL, ListenRole::Default)
             .with_listen(MODULE_RETIRED_CHANNEL, ListenRole::Projector)
@@ -551,7 +559,7 @@ pub(crate) fn parse_stream_emit(
     bus: &Bus,
     chain_id: u64,
     frame_id: u64,
-) -> Option<(String, String, String, Option<String>, Value)> {
+) -> Option<(String, String, Option<String>, Value)> {
     let meta = bus.network.frame_meta(chain_id, frame_id)?;
     let raw = bus.network.request(chain_id);
     let val: Value = serde_json::from_slice(&raw).ok()?;
@@ -565,23 +573,26 @@ pub(crate) fn parse_stream_emit(
         .and_then(Value::as_str)
         .map(str::to_string);
     let payload = val.get("payload").cloned().unwrap_or(val);
-    Some((
-        meta.caller.bundle,
-        meta.caller.module,
-        channel,
-        sub_id,
-        payload,
-    ))
+    Some((meta.caller.0, channel, sub_id, payload))
+}
+
+fn provided_interface_matches(provides: &[String], interface_id: &str) -> bool {
+    provides.iter().any(|raw| {
+        raw == interface_id
+            || crate::bundle::ProvidedInterface::parse(raw)
+                .is_ok_and(|parsed| parsed.interface == interface_id)
+    })
 }
 
 pub fn capability_matches(
     declared: &[String],
     caller: &ModuleAddress,
     target: &ModuleAddress,
+    target_provides: &[String],
     kind: &str,
 ) -> bool {
     let same_module = caller == target;
-    let same_bundle = caller.bundle == target.bundle;
+    let target_iface = crate::bundle::parse_interface_target(target.as_str());
     let prefixes: &[&str] = match kind {
         "ext_http" => &["ext_http", "ext.http"],
         "module_rpc" => &["module_rpc", "rpc"],
@@ -599,14 +610,21 @@ pub fn capability_matches(
             if same_module && cap == &format!("{prefix}:self") {
                 return true;
             }
-            if cap == &format!("{prefix}:{}/*", target.bundle) {
-                return true;
-            }
-            if cap == &format!("{prefix}:{}/{}", target.bundle, target.module) {
-                return true;
-            }
-            if same_bundle && cap == &format!("{prefix}:{}", target.module) {
-                return true;
+            if let Some(iface) = target_iface {
+                if cap == &format!("{prefix}:interface:{iface}") {
+                    return true;
+                }
+            } else {
+                if cap == &format!("{prefix}:{}", target.as_str()) {
+                    return true;
+                }
+                if let Some((cap_prefix, cap_rest)) = cap.split_once(':')
+                    && cap_prefix == *prefix
+                    && let Some(cap_iface) = crate::bundle::parse_interface_target(cap_rest)
+                    && provided_interface_matches(target_provides, cap_iface)
+                {
+                    return true;
+                }
             }
         }
     }
@@ -614,24 +632,44 @@ pub fn capability_matches(
 }
 
 /// Verifies that `caller` is allowed to invoke `kind` on `target`.
-/// Host-trusted callers (`host` / `shell`) bypass module capability sandboxing.
+/// Host-trusted callers (`host/*` / `shell/*`) bypass module capability sandboxing.
 pub fn authorize_module_call(
     caller: &ModuleAddress,
     target: &ModuleAddress,
     kind: &str,
     modules: &[crate::runtime::SyncedModule],
 ) -> Result<(), KernelError> {
-    if caller.bundle == "host" || caller.bundle == "shell" {
+    if caller.is_host() {
         return Ok(());
     }
+    let resolved_provider =
+        crate::bundle::parse_interface_target(target.as_str()).and_then(|iface| {
+            let providers: Vec<&crate::runtime::SyncedModule> = modules
+                .iter()
+                .filter(|m| provided_interface_matches(&m.provides, iface))
+                .collect();
+            (providers.len() == 1).then(|| providers[0])
+        });
+    let target_entry =
+        resolved_provider.or_else(|| modules.iter().find(|m| m.id == target.as_str()));
+    let effective_target = target_entry
+        .map(|m| ModuleAddress::new(&m.id))
+        .unwrap_or_else(|| target.clone());
+    let target_provides = target_entry.map(|m| m.provides.as_slice()).unwrap_or(&[]);
+
     let mut any_active = false;
     let mut matched = false;
-    for m in modules
-        .iter()
-        .filter(|e| e.bundle == caller.bundle && e.module == caller.module)
-    {
+    for m in modules.iter().filter(|e| e.id == caller.as_str()) {
         any_active = true;
-        if capability_matches(&m.capabilities, caller, target, kind) {
+        if capability_matches(&m.capabilities, caller, target, &[], kind)
+            || capability_matches(
+                &m.capabilities,
+                caller,
+                &effective_target,
+                target_provides,
+                kind,
+            )
+        {
             matched = true;
             break;
         }
@@ -639,10 +677,7 @@ pub fn authorize_module_call(
     if !any_active {
         return Err(KernelError::Http {
             status: 403,
-            message: format!(
-                "module `{}::{}` is not active",
-                caller.bundle, caller.module
-            ),
+            message: format!("module `{caller}` is not active"),
         });
     }
     if matched {
@@ -650,10 +685,7 @@ pub fn authorize_module_call(
     }
     Err(KernelError::Http {
         status: 403,
-        message: format!(
-            "capability denied ({kind}) for module `{}::{}` -> `{}::{}`",
-            caller.bundle, caller.module, target.bundle, target.module
-        ),
+        message: format!("capability denied ({kind}) for module `{caller}` -> `{target}`"),
     })
 }
 
@@ -662,22 +694,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn capability_matches_self_bundle_wildcard_and_rpc_prefixes() {
+    fn capability_matches_self_id_interface_and_rpc_prefixes() {
         let m1_caps = vec!["ext_http:self".to_string(), "rpc:self".to_string()];
-        let m2_caps = vec!["ext_http:b2/*".to_string(), "rpc:b2/api".to_string()];
-        let m1 = ModuleAddress::new("b1", "m1");
-        let m2 = ModuleAddress::new("b1", "m2");
-        let b2_api = ModuleAddress::new("b2", "api");
-        let b2_other = ModuleAddress::new("b2", "other");
+        let m2_caps = vec![
+            "ext_http:ghcr.io/ride/api".to_string(),
+            "rpc:interface:ghcr.io/ride/ifaces/api".to_string(),
+        ];
+        let m1 = ModuleAddress::new("local/m1");
+        let m2 = ModuleAddress::new("local/m2");
+        let api = ModuleAddress::new("ghcr.io/ride/api");
+        let iface_target = ModuleAddress::new("interface:ghcr.io/ride/ifaces/api");
+        let api_provides = vec!["ghcr.io/ride/ifaces/api@0.1.0".to_string()];
 
-        assert!(capability_matches(&m1_caps, &m1, &m1, "ext_http"));
-        assert!(capability_matches(&m1_caps, &m1, &m1, "module_rpc"));
-        assert!(!capability_matches(&m1_caps, &m1, &m2, "ext_http"));
-        assert!(!capability_matches(&m1_caps, &m1, &b2_api, "module_rpc"));
+        assert!(capability_matches(&m1_caps, &m1, &m1, &[], "ext_http"));
+        assert!(capability_matches(&m1_caps, &m1, &m1, &[], "module_rpc"));
+        assert!(!capability_matches(&m1_caps, &m1, &m2, &[], "ext_http"));
+        assert!(!capability_matches(
+            &m1_caps,
+            &m1,
+            &api,
+            &api_provides,
+            "module_rpc"
+        ));
 
-        assert!(capability_matches(&m2_caps, &m2, &b2_api, "ext_http"));
-        assert!(capability_matches(&m2_caps, &m2, &b2_other, "ext_http"));
-        assert!(capability_matches(&m2_caps, &m2, &b2_api, "module_rpc"));
-        assert!(!capability_matches(&m2_caps, &m2, &b2_other, "module_rpc"));
+        assert!(capability_matches(
+            &m2_caps,
+            &m2,
+            &api,
+            &api_provides,
+            "ext_http"
+        ));
+        assert!(capability_matches(
+            &m2_caps,
+            &m2,
+            &api,
+            &api_provides,
+            "module_rpc"
+        ));
+        assert!(capability_matches(
+            &m2_caps,
+            &m2,
+            &iface_target,
+            &[],
+            "module_rpc"
+        ));
+        assert!(!capability_matches(&m2_caps, &m2, &m1, &[], "module_rpc"));
     }
 }

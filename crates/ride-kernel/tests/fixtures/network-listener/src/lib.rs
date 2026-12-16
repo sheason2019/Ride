@@ -70,8 +70,7 @@ async fn handle_delivery(channel: &str, ctx: &Context) -> Result<(), String> {
     ctx.set_attr("seen", &seed);
     ctx.set_attr("raw", &[0xff, 0x00, 0x80]);
     if channel == "probe" {
-        ctx.set_attr("observed_bundle", meta.caller.bundle.as_bytes());
-        ctx.set_attr("observed_module", meta.caller.module.as_bytes());
+        ctx.set_attr("observed_caller", meta.caller.as_bytes());
     }
     if channel == "selfemit" {
         if ctx.get_attr("mark").is_none() {
@@ -92,15 +91,11 @@ async fn handle_delivery(channel: &str, ctx: &Context) -> Result<(), String> {
     }
     if channel == "spoof" {
         let inner = Context::new();
-        inner.set_attr("caller_bundle", b"evil-bundle");
-        inner.set_attr("caller_module", b"evil-mod");
+        inner.set_attr("caller", b"evil-bundle/evil-mod");
         inner.set_attr("seed", b"from-spoof");
         bus::call("probe".to_string(), &inner, opts()).await?;
-        if let Some(bundle) = inner.get_attr("observed_bundle") {
-            ctx.set_attr("observed_bundle", &bundle);
-        }
-        if let Some(module) = inner.get_attr("observed_module") {
-            ctx.set_attr("observed_module", &module);
+        if let Some(caller) = inner.get_attr("observed_caller") {
+            ctx.set_attr("observed_caller", &caller);
         }
     }
     Ok(())

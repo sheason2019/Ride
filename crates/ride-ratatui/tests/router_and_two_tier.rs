@@ -14,14 +14,13 @@ use ride_kernel::{KernelConfig, KernelRuntime, RidePaths};
 use ride_ratatui::HostInput;
 use ride_ratatui::runtime::create_tui_extension;
 use ride_ratatui::screens::DaemonSubView;
-use ride_ratatui::shell::RouteId;
 use ride_ratatui::types::CommandSpec;
 use tempfile::TempDir;
 
 use common::{
-    TestModuleSpec, alt, boot_isolated_daemon, build_bundle_tar, build_tui_bundle_tar, char_key,
+    TestModuleSpec, alt, boot_isolated_daemon, build_bundle_tars, build_tui_package_tar, char_key,
     click, ctrl, fixture_wasm_path, install_and_sync_routes, key, make_host, modal_route,
-    page_route, render_frame_text, render_wide_text, wait_until,
+    page_route, render_frame_text, render_wide_text, route_id, wait_until,
 };
 
 async fn assert_disconnected_daemon_list(area: Rect) {
@@ -135,18 +134,16 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     assert!(host.is_layer1_active());
     assert!(host.daemon_screen.is_idle_without_panel());
 
-    // 4. Install real OCI-tarred TUI bundle on daemon and sync -> default Page A mounts.
-    let archive_bytes = build_bundle_tar(&wasm_bytes);
-    let report = client
-        .bundles_install(archive_bytes, &Default::default())
-        .await
-        .unwrap();
-    assert!(report.enabled, "bundle should be enabled: {report:?}");
+    // 4. Install real OCI-tarred TUI packages on daemon and sync -> default Page A mounts.
+    for archive_bytes in build_bundle_tars(&wasm_bytes) {
+        let report = client.bundles_install(archive_bytes, &[]).await.unwrap();
+        assert!(report.enabled, "module should be enabled: {report:?}");
+    }
     client.sync_bundles().await.unwrap();
 
     wait_until(Duration::from_secs(5), || {
         host.sync_from_client();
-        host.router.has_modules()
+        client.current_modules().len() >= 2 && host.router.has_modules()
     })
     .await;
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
@@ -177,14 +174,14 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
         host.sync_from_client();
         let (frame, _) = render_wide_text(&mut host, 100, 26).await;
         layer1_view = frame;
-        if layer1_view.contains("test-bundle") && layer1_view.contains("2 模块 · 2 视图") {
+        if layer1_view.contains("local/test-alpha") && layer1_view.contains("1 视图") {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(layer1_view.contains("进入工作区"), "{layer1_view}");
-    assert!(layer1_view.contains("test-bundle"), "{layer1_view}");
-    assert!(layer1_view.contains("2 模块 · 2 视图"), "{layer1_view}");
+    assert!(layer1_view.contains("local/test-alpha"), "{layer1_view}");
+    assert!(layer1_view.contains("1 视图"), "{layer1_view}");
 
     host.handle_input(HostInput::Key(ctrl('d')), area).await;
     assert!(!host.is_layer1_active());
@@ -205,8 +202,8 @@ async fn pure_router_keep_alive_modal_palette_topic_sync_and_split_layout() {
     let mut host = make_host(client.clone(), registry);
     let area = Rect::new(0, 0, 100, 24);
 
-    let archive = build_bundle_tar(&wasm_bytes);
-    install_and_sync_routes(&client, &mut host, archive).await;
+    let archives = build_bundle_tars(&wasm_bytes);
+    install_and_sync_routes(&client, &mut host, archives).await;
     host.enter_workspace();
 
     // 1. Default route /page-a: increment counter and publish topic update.
@@ -273,16 +270,8 @@ async fn pure_router_keep_alive_modal_palette_topic_sync_and_split_layout() {
     assert!(host.router.modal_stack.is_empty());
 
     // 6. Split Route layout: clean left/right Rects, Tab focus toggle, viewport-relative mouse.
-    let left_id = RouteId {
-        bundle: "test-bundle".to_string(),
-        module: "alpha".to_string(),
-        path: "/page-a".to_string(),
-    };
-    let right_id = RouteId {
-        bundle: "test-bundle".to_string(),
-        module: "beta".to_string(),
-        path: "/listener".to_string(),
-    };
+    let left_id = route_id("local/test-alpha", "/page-a");
+    let right_id = route_id("local/test-beta", "/listener");
     host.router.open_split(left_id, right_id, 50).unwrap();
     let (split_view, _) = render_wide_text(&mut host, 100, 24).await;
     assert!(
@@ -333,11 +322,11 @@ async fn hide_chrome_modal_esc_priority_clipboard_image_and_host_actions() {
 
     let mut full_route = page_route("/full", "FullView", 1, true);
     full_route.hide_chrome = true;
-    let archive = build_tui_bundle_tar(
-        "chrome-bundle",
+    let archive = build_tui_package_tar(
+        "local/chrome-mod",
         "0.1.0",
         &wasm_bytes,
-        &[TestModuleSpec {
+        &TestModuleSpec {
             name: "mod",
             routes: vec![
                 full_route,
@@ -347,9 +336,9 @@ async fn hide_chrome_modal_esc_priority_clipboard_image_and_host_actions() {
             commands: Vec::<CommandSpec>::new(),
             topics: vec![],
             capabilities: vec!["ui.clipboard"],
-        }],
+        },
     );
-    install_and_sync_routes(&client, &mut host, archive).await;
+    install_and_sync_routes(&client, &mut host, vec![archive]).await;
     host.enter_workspace();
 
     // 1. hide_chrome: true hides top & bottom bars so row 0 has guest content!
@@ -395,16 +384,8 @@ async fn hide_chrome_modal_esc_priority_clipboard_image_and_host_actions() {
     );
 
     // 4. Split mode re-enables chrome even when active page had hide_chrome: true.
-    let left_id = RouteId {
-        bundle: "chrome-bundle".to_string(),
-        module: "mod".to_string(),
-        path: "/full".to_string(),
-    };
-    let right_id = RouteId {
-        bundle: "chrome-bundle".to_string(),
-        module: "mod".to_string(),
-        path: "/norm".to_string(),
-    };
+    let left_id = route_id("local/chrome-mod", "/full");
+    let right_id = route_id("local/chrome-mod", "/norm");
     host.router.open_split(left_id, right_id, 50).unwrap();
     let (split_view, _) = render_wide_text(&mut host, 80, 20).await;
     assert!(split_view.contains("[分屏]"), "{split_view}");

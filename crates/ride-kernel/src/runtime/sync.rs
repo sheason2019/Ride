@@ -13,14 +13,16 @@ use super::cache::{
     has_cached_assets, peer_blob_cas, resolve_cached_assets_dir, write_cached_assets,
 };
 use super::{AbortGuard, ConnectionState, KernelRuntime, KernelRuntimeInner};
-use crate::bundle::{ModuleLoader, PeerBundleModuleEntry};
+use crate::bundle::{ModuleLoader, PeerBundleModuleEntry, storage_key};
 use crate::wasm::{KernelError, wasm_executor};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncedModule {
-    pub bundle: String,
+    pub id: String,
+    pub storage_key: String,
     pub version: String,
-    pub module: String,
+    #[serde(default)]
+    pub provides: Vec<String>,
     pub wasm_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets_sha256: Option<String>,
@@ -383,7 +385,7 @@ impl KernelRuntime {
                 missing.push((
                     BlobKind::Wasm,
                     entry.wasm_sha256.clone(),
-                    entry.manifest.name.clone(),
+                    entry.id.clone(),
                     entry.wasm_size,
                 ));
             }
@@ -394,7 +396,7 @@ impl KernelRuntime {
                 missing.push((
                     BlobKind::AssetsArchive,
                     assets_sha.to_string(),
-                    format!("{} (assets)", entry.manifest.name),
+                    format!("{} (assets)", entry.id),
                     entry.assets_size.unwrap_or(0),
                 ));
             }
@@ -440,14 +442,15 @@ impl KernelRuntime {
         Ok(())
     }
 
-    fn preserved_module(&self, bundle: &str, module: &str) -> Option<SyncedModule> {
+    fn preserved_module(&self, id: &str) -> Option<SyncedModule> {
         self.peer_state()
             .ok()?
-            .mounted_entry(bundle, module)
+            .mounted_entry(id)
             .map(|m| SyncedModule {
-                bundle: m.bundle,
+                id: m.id,
+                storage_key: m.storage_key,
                 version: m.version,
-                module: m.module,
+                provides: m.provides,
                 wasm_sha256: m.wasm_sha256,
                 assets_sha256: m.assets_sha256,
                 assets_dir: m.assets_dir,
@@ -464,7 +467,6 @@ impl KernelRuntime {
     ) -> Result<(PathBuf, Option<PathBuf>), String> {
         let peer = self.peer_state().map_err(|err| error_message(&err))?;
         let peer_cas = peer_blob_cas(&self.inner.paths);
-        let name = &entry.manifest.name;
         let bytes = match peer_cas.read_verified(&entry.wasm_sha256)? {
             Some(bytes) => bytes,
             None => {
@@ -482,7 +484,7 @@ impl KernelRuntime {
         };
         let assets_dir = resolve_cached_assets_dir(assets_cache_root, entry);
         if let Ok(dispatch) = self.module_dispatch_channel() {
-            dispatch.invalidate_target(&entry.bundle, name);
+            dispatch.invalidate_target(&entry.id);
         }
         peer.load_or_reload(
             self.bus(),
@@ -507,71 +509,63 @@ impl KernelRuntime {
                 "peer orchestrator has no module loader".into(),
             ));
         };
-        let desired_keys: HashSet<(&str, &str)> = modules
-            .iter()
-            .map(|entry| (entry.bundle.as_str(), entry.manifest.name.as_str()))
-            .collect();
-        let stale: Vec<(String, String)> = peer
+        let desired_keys: HashSet<&str> = modules.iter().map(|entry| entry.id.as_str()).collect();
+        let stale: Vec<String> = peer
             .mounted_entries()
             .into_iter()
-            .filter(|entry| !desired_keys.contains(&(entry.bundle.as_str(), entry.module.as_str())))
-            .map(|entry| (entry.bundle, entry.module))
+            .filter(|entry| !desired_keys.contains(entry.id.as_str()))
+            .map(|entry| entry.id)
             .collect();
         let dispatch = self.module_dispatch_channel()?;
-        for (bundle, module) in stale {
-            dispatch.invalidate_target(&bundle, &module);
-            peer.unload(self.bus(), &bundle, &module).await?;
+        for id in stale {
+            dispatch.invalidate_target(&id);
+            peer.unload(self.bus(), &id).await?;
         }
         let pending: Vec<&PeerBundleModuleEntry> = modules
             .iter()
             .filter(|entry| !peer.matches_entry(entry))
             .collect();
         let total = pending.len();
-        let mut mounted_paths: HashMap<(String, String), (PathBuf, Option<PathBuf>)> =
-            HashMap::new();
-        let mut failed_modules: HashMap<(String, String), Option<SyncedModule>> = HashMap::new();
+        let mut mounted_paths: HashMap<String, (PathBuf, Option<PathBuf>)> = HashMap::new();
+        let mut failed_modules: HashMap<String, Option<SyncedModule>> = HashMap::new();
         let mut warnings = Vec::new();
         for (idx, entry) in pending.into_iter().enumerate() {
-            let name = &entry.manifest.name;
             let _ = peer.sync_state.send_replace(BundleSyncState::Mounting {
                 completed: idx,
                 total,
-                current: name.clone(),
+                current: entry.id.clone(),
             });
             match self
                 .reconcile_one_module(assets_cache_root, &loader, entry)
                 .await
             {
                 Ok(paths) => {
-                    mounted_paths.insert((entry.bundle.clone(), name.clone()), paths);
+                    mounted_paths.insert(entry.id.clone(), paths);
                 }
                 Err(err) => {
-                    warnings.push(format!("{}::{name}: {err}", entry.bundle));
-                    failed_modules.insert(
-                        (entry.bundle.clone(), name.clone()),
-                        self.preserved_module(&entry.bundle, name),
-                    );
+                    warnings.push(format!("{}: {err}", entry.id));
+                    failed_modules.insert(entry.id.clone(), self.preserved_module(&entry.id));
                 }
             }
         }
         let mut inventory = Vec::with_capacity(modules.len());
         for entry in modules {
-            let key = (entry.bundle.clone(), entry.manifest.name.clone());
-            if let Some(preserved) = failed_modules.remove(&key) {
+            if let Some(preserved) = failed_modules.remove(&entry.id) {
                 if let Some(existing) = preserved {
                     inventory.push(existing);
                 }
                 continue;
             }
-            let (sandbox_dir, assets_dir) = mounted_paths.remove(&key).unwrap_or_else(|| {
-                let sandbox = self.module_sandbox_for(&entry.bundle, &entry.manifest.name);
+            let (sandbox_dir, assets_dir) = mounted_paths.remove(&entry.id).unwrap_or_else(|| {
+                let sandbox = self.module_sandbox_for(&entry.id);
                 let assets = resolve_cached_assets_dir(assets_cache_root, entry);
                 (sandbox, assets)
             });
             inventory.push(SyncedModule {
-                bundle: entry.bundle.clone(),
+                id: entry.id.clone(),
+                storage_key: storage_key(&entry.id),
                 version: entry.version.clone(),
-                module: entry.manifest.name.clone(),
+                provides: entry.manifest.provides.clone(),
                 wasm_sha256: entry.wasm_sha256.clone(),
                 assets_sha256: entry.assets_sha256.clone(),
                 assets_dir,
@@ -593,28 +587,25 @@ fn invalidate_changed_streams(
     };
     for p in prev {
         let unchanged = next.iter().any(|n| {
-            n.bundle == p.bundle
-                && n.module == p.module
-                && n.wasm_sha256 == p.wasm_sha256
-                && n.assets_sha256 == p.assets_sha256
+            n.id == p.id && n.wasm_sha256 == p.wasm_sha256 && n.assets_sha256 == p.assets_sha256
         });
         if !unchanged {
-            dispatch.invalidate_target(&p.bundle, &p.module);
+            dispatch.invalidate_target(&p.id);
         }
     }
 }
 
 fn diff_changed_bundles(prev: &[SyncedModule], next: &[SyncedModule]) -> Vec<String> {
     let mut changed = BTreeMap::<String, ()>::new();
-    let mut all_bundles = HashSet::new();
-    for b in prev.iter().chain(next.iter()).map(|m| &m.bundle) {
-        all_bundles.insert(b.clone());
+    let mut all_ids = HashSet::new();
+    for id in prev.iter().chain(next.iter()).map(|m| &m.id) {
+        all_ids.insert(id.clone());
     }
-    for bundle in all_bundles {
-        let p: Vec<_> = prev.iter().filter(|m| m.bundle == bundle).collect();
-        let n: Vec<_> = next.iter().filter(|m| m.bundle == bundle).collect();
+    for id in all_ids {
+        let p: Vec<_> = prev.iter().filter(|m| m.id == id).collect();
+        let n: Vec<_> = next.iter().filter(|m| m.id == id).collect();
         if p != n {
-            changed.insert(bundle, ());
+            changed.insert(id, ());
         }
     }
     changed.into_keys().collect()

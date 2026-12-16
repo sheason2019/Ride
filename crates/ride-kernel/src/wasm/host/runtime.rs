@@ -5,7 +5,7 @@ use super::*;
 use std::sync::RwLock;
 
 /// The Wasmtime 51 WASIp3 Component Model runtime that loads declarative
-/// `ride:kernel/ride-module@0.2.0` components.
+/// `ride:kernel/module-guest@0.4.0` components.
 #[derive(Clone)]
 pub struct WasmRuntime {
     engine: Engine,
@@ -131,7 +131,7 @@ impl WasmRuntime {
             .ok_or_else(|| {
                 format!(
                     "module `{}` does not export `{MODULE_GUEST_IFACE}#start`",
-                    manifest.name
+                    manifest.id
                 )
             })?;
         let exported_ifaces = component

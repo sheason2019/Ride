@@ -1,4 +1,4 @@
-//! Host capabilities, IPC proxy authorization, and router command types for `ride:ratatui@0.3.0`.
+//! Host capabilities, IPC proxy authorization, and router command types for `ride:ratatui@0.4.0`.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::types::LogLevel;
 use ride_kernel::storage::{storage_get, storage_remove, storage_set};
-use ride_kernel::wasm::{BundleContext, ModuleManifest};
+use ride_kernel::wasm::ModuleManifest;
 use ride_kernel::{
     KernelRuntime, MODULE_RPC_CHANNEL, ModuleAddress, ScopedHttpRequest, SyncedModule,
     authorize_module_call,
@@ -34,14 +34,12 @@ impl Default for SandboxLimits {
 #[derive(Debug, Clone)]
 pub enum RouterCommand {
     Navigate {
-        caller_bundle: String,
-        caller_module: String,
+        caller_id: String,
         route_path: String,
         params_json: Option<String>,
     },
     OpenModal {
-        caller_bundle: String,
-        caller_module: String,
+        caller_id: String,
         route_path: String,
         params_json: Option<String>,
     },
@@ -96,17 +94,15 @@ impl HostServices {
 
     pub fn rpc_call(
         &self,
-        bundle_ctx: &BundleContext,
         manifest: &ModuleManifest,
-        target_bundle: &str,
-        target_module: &str,
+        target: &str,
         channel: &str,
         payload_json: &str,
     ) -> Result<String, String> {
-        let caller = ModuleAddress::new(&bundle_ctx.bundle_name, &manifest.name);
-        let target = ModuleAddress::new(target_bundle, target_module);
+        let caller = ModuleAddress::new(&manifest.id);
+        let target_addr = ModuleAddress::new(target);
         let mods = self.caller_modules();
-        authorize_module_call(&caller, &target, "module_rpc", &mods)
+        authorize_module_call(&caller, &target_addr, "module_rpc", &mods)
             .map_err(|err| err.to_string())?;
         let req_val: serde_json::Value =
             serde_json::from_str(payload_json).map_err(|err| err.to_string())?;
@@ -116,13 +112,11 @@ impl HostServices {
             channel
         };
         let client = self.client.clone();
-        let target_owned = target.clone();
-        let caller_owned = caller.clone();
         let ch_owned = ch.to_string();
         let reply = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(client.module_rpc(
-                &caller_owned,
-                &target_owned,
+                &caller,
+                &target_addr,
                 &ch_owned,
                 req_val,
             ))
@@ -218,52 +212,26 @@ impl HostServices {
 
     pub fn storage_get(
         &self,
-        bundle_ctx: &BundleContext,
         manifest: &ModuleManifest,
         key: &str,
     ) -> Result<Option<String>, String> {
         check_simple_cap(&manifest.capabilities, "storage.read", "storage:read")?;
-        storage_get(
-            self.client.paths(),
-            &bundle_ctx.bundle_name,
-            &manifest.name,
-            key,
-        )
-        .map_err(|e| e.to_string())
+        storage_get(self.client.paths(), &manifest.id, key).map_err(|e| e.to_string())
     }
 
     pub fn storage_set(
         &self,
-        bundle_ctx: &BundleContext,
         manifest: &ModuleManifest,
         key: &str,
         value: &str,
     ) -> Result<(), String> {
         check_simple_cap(&manifest.capabilities, "storage.write", "storage:write")?;
-        storage_set(
-            self.client.paths(),
-            &bundle_ctx.bundle_name,
-            &manifest.name,
-            key,
-            value,
-        )
-        .map_err(|e| e.to_string())
+        storage_set(self.client.paths(), &manifest.id, key, value).map_err(|e| e.to_string())
     }
 
-    pub fn storage_remove(
-        &self,
-        bundle_ctx: &BundleContext,
-        manifest: &ModuleManifest,
-        key: &str,
-    ) -> Result<(), String> {
+    pub fn storage_remove(&self, manifest: &ModuleManifest, key: &str) -> Result<(), String> {
         check_simple_cap(&manifest.capabilities, "storage.write", "storage:write")?;
-        storage_remove(
-            self.client.paths(),
-            &bundle_ctx.bundle_name,
-            &manifest.name,
-            key,
-        )
-        .map_err(|e| e.to_string())
+        storage_remove(self.client.paths(), &manifest.id, key).map_err(|e| e.to_string())
     }
 
     pub fn clipboard_write(&self, manifest: &ModuleManifest, text: &str) -> Result<(), String> {

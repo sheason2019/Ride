@@ -36,7 +36,7 @@ import { getThemeTokenSnapshot } from '@ride/tokens';
 import { applyThemeTokenSnapshot } from '@ride/sdk';
 import { DaemonAppSettingsButton } from '../components/DaemonAppSettingsButton';
 import { syncNativeWindowTheme, useTheme } from '../state/useTheme';
-import { BundleModuleSwitchList } from '../components/BundleManagement';
+import { BundleDialogs } from '../components/BundleDialogs';
 import { useBundleManager } from '../modules/settings/useBundleManager';
 import type { HostBridge } from '../state/hostBridge';
 import type { BundleView, RideModuleSdk } from '@ride/sdk';
@@ -437,7 +437,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(fakeRoot.dataset.nativeVibrancy).toBe('true');
   });
 
-  it('replaces native select in ModelsApp and native checkbox in BundleModuleSwitchList with shadcn Select & Switch', async () => {
+  it('replaces native select in ModelsApp and native checkbox in BundleDialogs with shadcn Select & Switch', async () => {
     await i18n.changeLanguage('en');
     const bridge = {
       prefsLoad: vi.fn(),
@@ -494,31 +494,34 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     } as unknown as RideModuleSdk;
 
     const demoBundle: BundleView = {
-      name: 'demo-bundle',
+      id: 'local/demo-bundle',
+      storage_key: 'local_demo-bundle--000000000000',
       version: '0.1.0',
       enabled: true,
-      pending_modules: {},
-      modules: ['demo'],
       essential: false,
       order: 1,
-      source: 'builtin',
+      source: { kind: 'binary' },
       installed_at: '2026-12-08T00:00:00Z',
       last_error: null,
     };
 
-    function SwitchListWrapper() {
+    function SwitchDialogWrapper() {
       const mgr = useBundleManager({
         bridge,
-        uiModules: [],
         onRefreshBundles: vi.fn().mockResolvedValue(undefined),
       });
-      return <BundleModuleSwitchList bundle={demoBundle} manager={mgr} />;
+      return (
+        <>
+          <Button onClick={() => mgr.setRemoveTarget(demoBundle)}>OpenRemove</Button>
+          <BundleDialogs manager={mgr} />
+        </>
+      );
     }
 
     const { container } = render(
       <ToastProvider>
         <ModelsApp sdk={moduleSdk} />
-        <SwitchListWrapper />
+        <SwitchDialogWrapper />
       </ToastProvider>,
     );
 
@@ -528,6 +531,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(container.querySelector('select')).toBeNull();
     expect(screen.getByRole('combobox', { name: 'Protocol' })).toBeInTheDocument();
 
+    await userEvent.click(screen.getByRole('button', { name: 'OpenRemove' }));
     await waitFor(() => {
       const switches = screen.getAllByRole('switch');
       expect(switches[switches.length - 1]).toHaveAttribute('data-slot', 'switch');

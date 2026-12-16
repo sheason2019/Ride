@@ -16,12 +16,11 @@ import {
 import type { BundleSyncState, BundleView } from '@ride/sdk';
 import {
   BundleExpandedDetails,
-  BundleModuleSwitchList,
   getBundleStatus,
 } from '../../components/BundleManagement';
 import {
   bundleApprovedPermissions,
-  hasPendingModules,
+  hasPendingApprovals,
   type BundleManagerState,
 } from '../../modules/settings/useBundleManager';
 import { useBackHandler } from '../../state/backStack';
@@ -37,7 +36,7 @@ export function findIncompatibleBundleNames(
   const incompatible = new Set<string>();
   for (const bundle of bundles) {
     if (bundle.last_error && INCOMPATIBLE_MESSAGE_PATTERN.test(bundle.last_error)) {
-      incompatible.add(bundle.name);
+      incompatible.add(bundle.id);
     }
   }
   if (!ready || bundleSync.phase !== 'error' || !INCOMPATIBLE_MESSAGE_PATTERN.test(bundleSync.message)) {
@@ -47,17 +46,17 @@ export function findIncompatibleBundleNames(
   let matchedByName = false;
   for (const bundle of bundles) {
     if (
-      msg.includes(bundle.name.toLowerCase()) ||
-      bundle.modules.some((m) => msg.includes(m.toLowerCase()))
+      msg.includes(bundle.id.toLowerCase()) ||
+      (bundle.provides ?? []).some((p) => msg.includes(p.toLowerCase()))
     ) {
-      incompatible.add(bundle.name);
+      incompatible.add(bundle.id);
       matchedByName = true;
     }
   }
   if (!matchedByName) {
     for (const bundle of bundles) {
-      if (bundle.enabled && bundle.modules.length > 0) {
-        incompatible.add(bundle.name);
+      if (bundle.enabled && bundle.has_wasm) {
+        incompatible.add(bundle.id);
       }
     }
   }
@@ -125,14 +124,14 @@ export function DaemonExtensionsSection({
   const incompatibleBundles = findIncompatibleBundleNames(bundles, ready, bundleSync);
   const incompatibleBundle = incompatibleBundleName
     ? (bundles.find(
-        (b) => b.name === incompatibleBundleName && incompatibleBundles.has(b.name),
+        (b) => b.id === incompatibleBundleName && incompatibleBundles.has(b.id),
       ) ?? null)
     : null;
   const incompatibleDetailText = incompatibleBundle
     ? incompatibleBundle.last_error || syncErrorMessage
     : '';
   const isIncompatibleBusy = incompatibleBundle
-    ? manager.busyName === incompatibleBundle.name
+    ? manager.busyName === incompatibleBundle.id
     : false;
 
   const toggleBundleRow = (name: string) => {
@@ -231,23 +230,23 @@ export function DaemonExtensionsSection({
               </div>
             ) : (
               bundles.map((bundle) => {
-                const isExpanded = Boolean(expandedBundles[bundle.name]);
-                const isBusy = manager.busyName === bundle.name;
-                const isIncompatible = incompatibleBundles.has(bundle.name);
+                const isExpanded = Boolean(expandedBundles[bundle.id]);
+                const isBusy = manager.busyName === bundle.id;
+                const isIncompatible = incompatibleBundles.has(bundle.id);
                 const status = getBundleStatus(t, bundle, isIncompatible);
 
                 return (
                   <div
-                    key={bundle.name}
-                    data-testid={`daemon-bundle-row-${bundle.name}`}
+                    key={bundle.id}
+                    data-testid={`daemon-bundle-row-${bundle.id}`}
                     className="flex flex-col"
                   >
                     <div className="ride-pressable-row relative flex min-h-[52px] min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2.5">
                       <button
                         type="button"
-                        data-testid={`daemon-bundle-toggle-${bundle.name}`}
+                        data-testid={`daemon-bundle-toggle-${bundle.id}`}
                         aria-expanded={isExpanded}
-                        onClick={() => toggleBundleRow(bundle.name)}
+                        onClick={() => toggleBundleRow(bundle.id)}
                         className="flex min-w-0 flex-1 items-center gap-2.5 text-left outline-none cursor-pointer after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
                       >
                         <m.span
@@ -260,13 +259,10 @@ export function DaemonExtensionsSection({
                         </m.span>
                         <Package size={15} className="shrink-0 text-muted-foreground" />
                         <span className="min-w-0 truncate text-sm font-medium text-foreground">
-                          {bundle.name}
+                          {bundle.id}
                         </span>
                         <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
                           {bundle.version}
-                          {bundle.modules.length > 0
-                            ? ` · ${t('bundleModuleCountSummary', { count: bundle.modules.length })}`
-                            : ''}
                         </span>
                       </button>
 
@@ -274,9 +270,9 @@ export function DaemonExtensionsSection({
                         {isIncompatible ? (
                           <button
                             type="button"
-                            data-testid={`bundle-incompatible-btn-${bundle.name}`}
-                            aria-label={t('bundleIncompatibleActionLabel', { name: bundle.name })}
-                            onClick={() => openIncompatibleDialog(bundle.name)}
+                            data-testid={`bundle-incompatible-btn-${bundle.id}`}
+                            aria-label={t('bundleIncompatibleActionLabel', { name: bundle.id })}
+                            onClick={() => openIncompatibleDialog(bundle.id)}
                             className="pointer-events-auto ride-pressable inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-amber-600 dark:text-amber-400 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                           >
                             <span
@@ -301,7 +297,7 @@ export function DaemonExtensionsSection({
                             <span>{status.label}</span>
                           </span>
                         )}
-                        {hasPendingModules(bundle.pending_modules) && (
+                        {hasPendingApprovals(bundle) && (
                           <Button
                             variant="cobalt"
                             size="sm"
@@ -311,13 +307,13 @@ export function DaemonExtensionsSection({
                             {t('bundleApprove')}
                           </Button>
                         )}
-                        {isIncompatible && !bundle.enabled && bundle.modules.length === 0 ? (
+                        {isIncompatible && !bundle.enabled ? (
                           canRemove && (
                             <Button
                               variant="destructive"
                               size="sm"
                               disabled={isBusy}
-                              data-testid={`bundle-remove-row-btn-${bundle.name}`}
+                              data-testid={`bundle-remove-row-btn-${bundle.id}`}
                               className="pointer-events-auto"
                               onClick={() => manager.setRemoveTarget(bundle)}
                             >
@@ -341,7 +337,7 @@ export function DaemonExtensionsSection({
                     <AnimatePresence initial={false}>
                       {isExpanded && (
                         <m.div
-                          data-testid={`daemon-bundle-details-${bundle.name}`}
+                          data-testid={`daemon-bundle-details-${bundle.id}`}
                           initial={{ height: 0, opacity: 0 }}
                           animate={{
                             height: 'auto',
@@ -361,9 +357,8 @@ export function DaemonExtensionsSection({
                             )}
                             <BundleExpandedDetails
                               permissions={bundleApprovedPermissions(bundle)}
-                              modules={[]}
+                              provides={bundle.provides ?? []}
                             />
-                            <BundleModuleSwitchList bundle={bundle} manager={manager} />
                             {((canUpgrade && !isIncompatible) || canRemove) && (
                               <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-3 pt-0.5">
                                 <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-3">
@@ -495,12 +490,12 @@ export function DaemonExtensionsSection({
         icon={<AlertCircle size={22} className="text-amber-600 dark:text-amber-400" />}
         title={
           incompatibleBundle
-            ? t('bundleIncompatibleDialogTitle', { name: incompatibleBundle.name })
+            ? t('bundleIncompatibleDialogTitle', { name: incompatibleBundle.id })
             : ''
         }
         description={
           incompatibleBundle
-            ? t('bundleIncompatibleTitle', { name: incompatibleBundle.name })
+            ? t('bundleIncompatibleTitle', { name: incompatibleBundle.id })
             : undefined
         }
         actions={
@@ -538,7 +533,7 @@ export function DaemonExtensionsSection({
                   disabled={isIncompatibleBusy || actionBusy}
                   onClick={() => void manager.handleUpgrade(incompatibleBundle)}
                 >
-                  {t('bundleUpgradeNamed', { name: incompatibleBundle.name })}
+                  {t('bundleUpgradeNamed', { name: incompatibleBundle.id })}
                 </Button>
               )}
             </>
@@ -548,7 +543,7 @@ export function DaemonExtensionsSection({
         {incompatibleBundle && (
           <div data-testid="bundle-incompatible-dialog" className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between rounded-xl bg-glass-inset px-3 py-2 text-xs">
-              <span className="font-medium text-foreground">{incompatibleBundle.name}</span>
+              <span className="font-medium text-foreground">{incompatibleBundle.id}</span>
               <span className="font-mono text-muted-foreground tabular-nums">
                 {incompatibleBundle.version}
               </span>

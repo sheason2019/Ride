@@ -1,0 +1,19 @@
+{
+  "id": "ghcr.io/sheason2019/ride-std-ext-time",
+  "version": "0.1.0",
+  "protocol": "0.4.0",
+  "wasm": "ride_std_ext_time.wasm",
+  "provides": [
+    "ghcr.io/sheason2019/ride-api/time@0.1.0"
+  ],
+  "permissions": {
+    "dangerous": []
+  },
+  "emits": [
+    "ride:kernel/bus@0.4.0"
+  ],
+  "listens": [
+    { "channel": "ride-std::ext::prompt-ingest", "role": "aspect" },
+    { "channel": "ride-std::ext::tool-execute", "role": "aspect" }
+  ]
+}

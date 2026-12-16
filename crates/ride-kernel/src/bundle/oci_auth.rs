@@ -205,6 +205,13 @@ pub struct ParsedOciRef {
     pub canonical: String,
 }
 
+impl ParsedOciRef {
+    /// Logical CanonicalId of this OCI repository without tag/digest, used for Origin Binding.
+    pub fn canonical_id(&self) -> String {
+        format!("{}/{}", self.registry.to_ascii_lowercase(), self.repository)
+    }
+}
+
 /// Returns `true` when `raw` looks like an OCI registry reference (`oci://...`,
 /// `<registry-host>/<repo>...`, or `owner/repo[@tag]` GHCR shorthand).
 pub fn is_oci_spec(raw: &str) -> bool {

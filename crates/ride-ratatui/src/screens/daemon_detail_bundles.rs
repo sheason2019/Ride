@@ -1,11 +1,12 @@
 //! Zone 2 bundle list & expanded bundle card declarative nodes for Page 2.
 
-use ride_kernel::bundle::{BundleSource, BundleView, permission_name};
+use ride_kernel::bundle::{BundleSource, BundleView};
 
 use crate::engine::widgets::text::{fit_ellipsis, scroll_top, wrap_chunks};
 use crate::engine::{SurfaceTone, TextSpan, Tone, vnode as h};
 
 use super::daemon::{DaemonScreen, DetailZone};
+use super::daemon_forms::collect_pending_items;
 use super::meta_ui::{BadgeTone, blank_row, line_row, lr_row, rail_span, status_spans};
 
 pub(super) fn append_zone2_bundles(
@@ -127,14 +128,10 @@ fn build_bundle_card(
     selected: bool,
     w: usize,
 ) -> Vec<h::HostVNode> {
-    let tui_n = screen
-        .tui_counts_by_bundle
-        .get(&b.name)
-        .copied()
-        .unwrap_or(0);
-    let (tone, badge) = if !b.pending_modules.is_empty() && b.enabled {
-        (BadgeTone::Warn, "部分待审")
-    } else if !b.pending_modules.is_empty() {
+    let tui_n = screen.tui_counts_by_bundle.get(&b.id).copied().unwrap_or(0);
+    let pending_items = collect_pending_items(&b.pending_permissions, &b.pending_channel_approvals);
+    let has_pending = !pending_items.is_empty();
+    let (tone, badge) = if has_pending {
         (BadgeTone::Warn, "待审批")
     } else if b.last_error.is_some() {
         (BadgeTone::Err, "运行异常")
@@ -148,19 +145,18 @@ fn build_bundle_card(
     if !selected {
         let row_bg = SurfaceTone::Elevated;
         let meta = if w >= 68 {
-            format!(
-                "v{} · {} 模块 · {} 视图 · {src_short}",
-                b.version,
-                b.modules.len(),
-                tui_n
-            )
+            if b.is_meta {
+                format!("v{} · 元包 · {src_short}", b.version)
+            } else {
+                format!("v{} · {} 视图 · {src_short}", b.version, tui_n)
+            }
         } else {
             format!("v{}", b.version)
         };
         return vec![lr_row(
             vec![
                 rail_span(false, row_bg),
-                TextSpan::styled(fit_ellipsis(&b.name, 20), Tone::Default).with_bg(row_bg),
+                TextSpan::styled(fit_ellipsis(&b.id, 30), Tone::Default).with_bg(row_bg),
                 TextSpan::styled(format!("  {meta}"), Tone::Muted).with_bg(row_bg),
             ],
             status_spans(tone, badge, row_bg),
@@ -175,7 +171,7 @@ fn build_bundle_card(
     out.push(lr_row(
         vec![
             rail_span(true, row_bg),
-            TextSpan::styled(b.name.clone(), Tone::Default)
+            TextSpan::styled(b.id.clone(), Tone::Default)
                 .with_bg(row_bg)
                 .bold(),
             TextSpan::styled(head_meta, Tone::Secondary).with_bg(row_bg),
@@ -185,12 +181,16 @@ fn build_bundle_card(
         row_bg,
     ));
 
-    let mods_joined = if b.modules.is_empty() {
-        "无模块".to_string()
+    let kind_label = if b.is_meta {
+        format!("元包 · {} 依赖", b.dependencies.len())
     } else {
-        b.modules.join(", ")
+        format!("{tui_n} 视图")
     };
-    let mut detail_info = format!("模块：{mods_joined} · {tui_n} 视图");
+    let mut detail_info = if b.provides.is_empty() {
+        kind_label
+    } else {
+        format!("提供：{} · {kind_label}", b.provides.join(", "))
+    };
     if let BundleSource::Oci { digest, .. } = &b.source {
         let short = digest
             .strip_prefix("sha256:")
@@ -213,15 +213,8 @@ fn build_bundle_card(
         ));
     }
 
-    if !b.pending_modules.is_empty() {
-        let perms: Vec<String> = b
-            .pending_modules
-            .iter()
-            .flat_map(|(module, list)| {
-                list.iter()
-                    .map(move |p| format!("{module}:{}", permission_name(*p)))
-            })
-            .collect();
+    if has_pending {
+        let perms: Vec<&str> = pending_items.iter().map(|i| i.label.as_str()).collect();
         out.push(line_row(
             vec![
                 rail_span(true, row_bg),
@@ -248,7 +241,7 @@ fn build_bundle_card(
         }
     }
 
-    let acts = bundle_action_labels(b);
+    let acts = bundle_action_labels(b, has_pending);
     out.push(line_row(
         vec![
             rail_span(true, row_bg),
@@ -262,14 +255,14 @@ fn build_bundle_card(
     out
 }
 
-fn bundle_action_labels(b: &BundleView) -> Vec<&'static str> {
+fn bundle_action_labels(b: &BundleView, has_pending: bool) -> Vec<&'static str> {
     let mut acts = Vec::new();
-    if !b.pending_modules.is_empty() {
+    if has_pending {
         acts.push("[p] 审批启用");
     }
     if b.enabled {
         acts.push("[Space] 停用");
-    } else if b.pending_modules.is_empty() {
+    } else if !has_pending {
         acts.push("[Space] 启用");
     }
     if matches!(

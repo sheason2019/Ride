@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use ride_kernel::bundle::{CanonicalId, parse_interface_target};
 use ride_kernel::{
     KernelRuntime, MODULE_RPC_CHANNEL, ModuleAddress, ScopedHttpRequest, SyncedModule,
     authorize_module_call,
@@ -12,7 +13,6 @@ use tokio::sync::watch;
 
 use crate::error::Failure;
 use crate::events::encode_frame;
-use crate::protocol::is_safe_segment;
 
 use super::HostState;
 
@@ -41,11 +41,26 @@ fn decode_body(raw: &[u8]) -> Value {
     }
 }
 
-fn validate_module_address(bundle: &str, module: &str) -> Result<ModuleAddress, Failure> {
-    if !is_safe_segment(bundle) || !is_safe_segment(module) {
-        return Err(Failure::invalid("invalid bundle or module scope"));
+fn validate_caller_address(raw: &str) -> Result<ModuleAddress, Failure> {
+    let trimmed = raw.trim();
+    if trimmed == "host"
+        || trimmed == "shell"
+        || trimmed.starts_with("host/")
+        || trimmed.starts_with("shell/")
+    {
+        return Ok(ModuleAddress::new(trimmed));
     }
-    Ok(ModuleAddress::new(bundle, module))
+    let cid = CanonicalId::parse(trimmed).map_err(Failure::invalid)?;
+    Ok(ModuleAddress::new(cid.as_str()))
+}
+
+fn validate_target_address(raw: &str) -> Result<ModuleAddress, Failure> {
+    let trimmed = raw.trim();
+    if parse_interface_target(trimmed).is_some() {
+        return Ok(ModuleAddress::new(trimmed));
+    }
+    let cid = CanonicalId::parse(trimmed).map_err(Failure::invalid)?;
+    Ok(ModuleAddress::new(cid.as_str()))
 }
 
 pub fn authorize_ui_call(
@@ -54,13 +69,11 @@ pub fn authorize_ui_call(
     target: &ModuleAddress,
     kind: &str,
 ) -> Result<(), Failure> {
-    if caller.bundle == "host" || caller.bundle == "shell" {
+    let c = caller.as_str();
+    if caller.is_host() || c == "shell" || c.starts_with("shell/") {
         return Err(Failure {
             code: "forbidden".into(),
-            message: format!(
-                "reserved caller bundle `{}` cannot invoke scoped module IPC",
-                caller.bundle
-            ),
+            message: format!("reserved caller `{c}` cannot invoke scoped module IPC"),
             status: Some(403),
             detail: None,
         });
@@ -109,25 +122,19 @@ pub async fn dispatch_module_rpc(
         .map_err(Failure::from)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Tauri command signature maps flat IPC arguments"
-)]
 #[tauri::command]
 pub async fn module_ext_http(
     state: State<'_, HostState>,
-    caller_bundle: String,
-    caller_module: String,
-    target_bundle: String,
-    target_module: String,
+    caller: String,
+    target: String,
     method: String,
     path: String,
     query: HashMap<String, String>,
     body: Option<Value>,
 ) -> Result<ExtHttpReplyDto, Failure> {
     let client = state.client()?;
-    let caller = validate_module_address(&caller_bundle, &caller_module)?;
-    let target = validate_module_address(&target_bundle, &target_module)?;
+    let caller = validate_caller_address(&caller)?;
+    let target = validate_target_address(&target)?;
     let modules = client.current_modules();
     let request = ScopedHttpRequest {
         method,
@@ -142,16 +149,14 @@ pub async fn module_ext_http(
 #[tauri::command]
 pub async fn module_rpc(
     state: State<'_, HostState>,
-    caller_bundle: String,
-    caller_module: String,
-    target_bundle: String,
-    target_module: String,
+    caller: String,
+    target: String,
     channel: Option<String>,
     request: Value,
 ) -> Result<Value, Failure> {
     let client = state.client()?;
-    let caller = validate_module_address(&caller_bundle, &caller_module)?;
-    let target = validate_module_address(&target_bundle, &target_module)?;
+    let caller = validate_caller_address(&caller)?;
+    let target = validate_target_address(&target)?;
     let modules = client.current_modules();
     dispatch_module_rpc(
         &client,
@@ -164,24 +169,18 @@ pub async fn module_rpc(
     .await
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Tauri command signature maps flat IPC arguments"
-)]
 #[tauri::command]
 pub async fn module_stream_subscribe(
     state: State<'_, HostState>,
-    caller_bundle: String,
-    caller_module: String,
-    target_bundle: String,
-    target_module: String,
+    caller: String,
+    target: String,
     channel: String,
     filter: Option<Value>,
     on_event: Channel<Response>,
 ) -> Result<String, Failure> {
     let client = state.client()?;
-    let caller = validate_module_address(&caller_bundle, &caller_module)?;
-    let target = validate_module_address(&target_bundle, &target_module)?;
+    let caller = validate_caller_address(&caller)?;
+    let target = validate_target_address(&target)?;
     let clean_channel = channel.trim();
     if clean_channel.is_empty() {
         return Err(Failure::invalid("stream channel cannot be empty"));
@@ -235,11 +234,12 @@ mod tests {
 
     use super::*;
 
-    fn test_mod(bundle: &str, module: &str, capabilities: &[&str]) -> SyncedModule {
+    fn test_mod(id: &str, provides: &[&str], capabilities: &[&str]) -> SyncedModule {
         SyncedModule {
-            bundle: bundle.to_string(),
+            id: id.to_string(),
+            storage_key: ride_kernel::storage_key(id),
             version: "0.2.0".to_string(),
-            module: module.to_string(),
+            provides: provides.iter().map(|s| (*s).to_string()).collect(),
             wasm_sha256: "0".repeat(64),
             assets_sha256: None,
             assets_dir: None,
@@ -252,23 +252,25 @@ mod tests {
     fn scoped_ipc_capability_checks_enforce_self_and_cross_module_rules() {
         let modules = vec![
             test_mod(
-                "notes",
-                "notes-ui",
+                "local/notes-ui",
+                &[],
                 &["ext_http:self", "rpc:self", "module_stream:self"],
             ),
             test_mod(
-                "suite",
-                "panel-ui",
+                "local/panel-ui",
+                &[],
                 &[
-                    "ext_http:notes/*",
-                    "rpc:notes/api",
-                    "module_stream:notes/api",
+                    "ext_http:local/notes-api",
+                    "rpc:local/notes-api",
+                    "module_stream:interface:ghcr.io/ride/api/notes",
                 ],
             ),
+            test_mod("local/notes-api", &["ghcr.io/ride/api/notes@0.1.0"], &[]),
         ];
-        let notes_ui = ModuleAddress::new("notes", "notes-ui");
-        let suite_ui = ModuleAddress::new("suite", "panel-ui");
-        let notes_api = ModuleAddress::new("notes", "api");
+        let notes_ui = ModuleAddress::new("local/notes-ui");
+        let suite_ui = ModuleAddress::new("local/panel-ui");
+        let notes_api = ModuleAddress::new("local/notes-api");
+        let notes_iface = ModuleAddress::new("interface:ghcr.io/ride/api/notes");
 
         assert!(authorize_ui_call(&modules, &notes_ui, &notes_ui, "ext_http").is_ok());
         assert!(authorize_ui_call(&modules, &notes_ui, &notes_ui, "module_rpc").is_ok());
@@ -287,7 +289,7 @@ mod tests {
 
         assert!(authorize_ui_call(&modules, &suite_ui, &notes_api, "ext_http").is_ok());
         assert!(authorize_ui_call(&modules, &suite_ui, &notes_api, "module_rpc").is_ok());
-        assert!(authorize_ui_call(&modules, &suite_ui, &notes_api, "module_stream").is_ok());
+        assert!(authorize_ui_call(&modules, &suite_ui, &notes_iface, "module_stream").is_ok());
         assert_eq!(
             authorize_ui_call(&modules, &suite_ui, &notes_ui, "module_rpc")
                 .unwrap_err()
@@ -295,7 +297,7 @@ mod tests {
             Some(403)
         );
 
-        let spoofed = ModuleAddress::new("host", "host");
+        let spoofed = ModuleAddress::host();
         assert_eq!(
             authorize_ui_call(&modules, &spoofed, &notes_ui, "ext_http")
                 .unwrap_err()

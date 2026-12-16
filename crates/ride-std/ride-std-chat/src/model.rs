@@ -2,17 +2,15 @@
 
 use serde::Deserialize;
 
-pub const CLIENT_BUNDLE: &str = "ride-std";
-pub const CLIENT_MODULE: &str = "ride-std-client";
+pub const CLIENT_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/client";
 pub const CLIENT_STREAM: &str = "ride-std::client::stream";
-pub const WORKSPACE_BUNDLE: &str = "ride-std";
-pub const WORKSPACE_MODULE: &str = "ride-std-workspace";
+pub const WORKSPACE_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/workspace";
 
 pub const TOPIC_ACTIVE_AGENT: &str = "ride-std.active-agent";
 pub const TOPIC_PENDING_MODEL: &str = "ride-std.pending-model";
 
-pub const ROUTE_WORKSPACE: &str = "/m/ride-std/ride-std-workspace/workspace";
-pub const ROUTE_MODELS: &str = "/m/ride-std/ride-std-workspace/models";
+pub const ROUTE_WORKSPACE: &str = "/m/interface:ghcr.io/sheason2019/ride-api/workspace/workspace";
+pub const ROUTE_MODELS: &str = "/m/interface:ghcr.io/sheason2019/ride-api/workspace/models";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]

@@ -517,8 +517,7 @@ impl bindings::ride::ratatui::dom::HostSurface for HostState {
     fn stream_open(
         &mut self,
         self_: Resource<HostSurface>,
-        target_bundle: String,
-        target_module: String,
+        target: String,
         channel: String,
         filter_json: Option<String>,
     ) -> Result<u64, String> {
@@ -528,15 +527,12 @@ impl bindings::ride::ratatui::dom::HostSurface for HostState {
             .registry
             .services()
             .ok_or_else(|| "TUI host services are not attached".to_string())?;
-        let caller = ride_kernel::ModuleAddress::new(
-            &self.bundle_context().bundle_name,
-            &self.module_manifest().name,
-        );
-        let target = ride_kernel::ModuleAddress::new(target_bundle, target_module);
+        let caller = ride_kernel::ModuleAddress::new(&self.module_manifest().id);
+        let target_addr = ride_kernel::ModuleAddress::new(target);
         let sub_id = services.stream_open(
             session.view_id,
             &caller,
-            &target,
+            &target_addr,
             &channel,
             filter_json.as_deref(),
         )?;
@@ -592,8 +588,7 @@ impl bindings::ride::ratatui::dom::HostSurface for HostState {
         session.registry.push_command(
             session.view_id,
             RouterCommand::Navigate {
-                caller_bundle: self.bundle_context().bundle_name.clone(),
-                caller_module: self.module_manifest().name.clone(),
+                caller_id: self.module_manifest().id.clone(),
                 route_path,
                 params_json,
             },
@@ -612,8 +607,7 @@ impl bindings::ride::ratatui::dom::HostSurface for HostState {
         session.registry.push_command(
             session.view_id,
             RouterCommand::OpenModal {
-                caller_bundle: self.bundle_context().bundle_name.clone(),
-                caller_module: self.module_manifest().name.clone(),
+                caller_id: self.module_manifest().id.clone(),
                 route_path,
                 params_json,
             },

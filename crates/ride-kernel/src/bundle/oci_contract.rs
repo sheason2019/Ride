@@ -1,35 +1,113 @@
-//! Locked OCI Image Manifest v1.1 contract, validation gates, and safe
-//! `.tar.gz` UI unpacking shared by kernel installation and client caching.
+//! Locked CNCF Wasm OCI Artifact (`application/vnd.wasm.config.v0+json` +
+//! `application/wasm` + optional `application/vnd.ride.module.v1+json` &
+//! `application/vnd.ride.assets.v1.tar+gzip`) validation gates and safe `.tar.gz` unpacking.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
 
 use flate2::read::GzDecoder;
 use oci_spec::image::{Descriptor, ImageManifest};
+use serde::{Deserialize, Serialize};
 use tar::{Archive, EntryType};
+use wasmparser::{Encoding, Parser, Payload};
 
 use super::archive::{self, MAX_BUNDLE_ARTIFACT_BYTES};
-use super::{is_valid_sha256_hex, sha256_hex, valid_bundle_name};
-use crate::wasm::{BundleManifest, PROTOCOL_VERSION};
+use super::{is_valid_sha256_hex, sha256_hex};
+use crate::wasm::{ModuleManifest, PROTOCOL_VERSION};
 
 pub const OCI_MANIFEST_MEDIA_TYPE: &str = "application/vnd.oci.image.manifest.v1+json";
 pub const OCI_INDEX_MEDIA_TYPE: &str = "application/vnd.oci.image.index.v1+json";
-pub const RIDE_BUNDLE_ARTIFACT_TYPE: &str = "application/vnd.ride.bundle.v1";
-pub const RIDE_BUNDLE_CONFIG_MEDIA_TYPE: &str = "application/vnd.ride.bundle.config.v1+json";
+pub const WASM_CONFIG_MEDIA_TYPE: &str = "application/vnd.wasm.config.v0+json";
 pub const RIDE_WASM_MEDIA_TYPE: &str = "application/wasm";
+pub const RIDE_MODULE_METADATA_MEDIA_TYPE: &str = "application/vnd.ride.module.v1+json";
 pub const RIDE_ASSETS_LAYER_MEDIA_TYPE: &str = "application/vnd.ride.assets.v1.tar+gzip";
 pub const RIDE_SIGNATURE_MEDIA_TYPE: &str = "application/vnd.ride.signature.v1+json";
 
 pub const MAX_OCI_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
-pub const MAX_OCI_LAYERS: usize = 256;
+pub const MAX_OCI_LAYERS: usize = 32;
 pub const MAX_ASSETS_ARCHIVE_ENTRIES: usize = 2048;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WasmComponentMeta {
+    #[serde(default)]
+    pub exports: Vec<String>,
+    #[serde(default)]
+    pub imports: Vec<String>,
+}
+
+/// CNCF TAG-Runtime `application/vnd.wasm.config.v0+json` configuration blob.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WasmOciConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<String>,
+    pub architecture: String,
+    pub os: String,
+    #[serde(default)]
+    pub layer_digests: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<WasmComponentMeta>,
+}
+
+/// Extracts top-level Component Model imports and exports from a Wasm binary.
+/// Returns `Ok(None)` for non-component core Wasm binaries or WAT text.
+pub fn inspect_wasm_component_meta(bytes: &[u8]) -> Result<Option<WasmComponentMeta>, String> {
+    if !bytes.starts_with(b"\0asm") {
+        return Ok(None);
+    }
+    let mut depth = 0usize;
+    let mut is_component = false;
+    let mut exports = HashSet::new();
+    let mut imports = HashSet::new();
+    for payload in Parser::new(0).parse_all(bytes) {
+        let payload = payload.map_err(|err| format!("invalid wasm binary: {err}"))?;
+        match payload {
+            Payload::Version {
+                encoding: Encoding::Component,
+                ..
+            } if depth == 0 => {
+                is_component = true;
+            }
+            Payload::ModuleSection { .. } | Payload::ComponentSection { .. } => {
+                depth += 1;
+            }
+            Payload::End(_) => {
+                depth = depth.saturating_sub(1);
+            }
+            Payload::ComponentExportSection(reader) if depth == 0 => {
+                for export in reader {
+                    let export =
+                        export.map_err(|err| format!("invalid component export: {err}"))?;
+                    exports.insert(export.name.name.to_string());
+                }
+            }
+            Payload::ComponentImportSection(reader) if depth == 0 => {
+                for import in reader {
+                    let import =
+                        import.map_err(|err| format!("invalid component import: {err}"))?;
+                    imports.insert(import.name.name.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    if !is_component {
+        return Ok(None);
+    }
+    let mut exports: Vec<String> = exports.into_iter().collect();
+    exports.sort();
+    let mut imports: Vec<String> = imports.into_iter().collect();
+    imports.sort();
+    Ok(Some(WasmComponentMeta { exports, imports }))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OciLayerRole {
-    ModuleWasm,
-    ModuleAssets,
+    Wasm,
+    ModuleMetadata,
+    Assets,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,7 +117,6 @@ pub struct OciLayerPlan {
     pub media_type: String,
     pub title: String,
     pub role: OciLayerRole,
-    pub modules: Vec<String>,
     pub assets_prefix: Option<String>,
 }
 
@@ -50,6 +127,22 @@ pub struct ValidatedOciManifest {
     pub config_size: u64,
     pub manifest: ImageManifest,
     pub layers: Vec<OciLayerPlan>,
+}
+
+impl ValidatedOciManifest {
+    pub fn wasm_layer(&self) -> Option<&OciLayerPlan> {
+        self.layers.iter().find(|l| l.role == OciLayerRole::Wasm)
+    }
+
+    pub fn metadata_layer(&self) -> Option<&OciLayerPlan> {
+        self.layers
+            .iter()
+            .find(|l| l.role == OciLayerRole::ModuleMetadata)
+    }
+
+    pub fn assets_layer(&self) -> Option<&OciLayerPlan> {
+        self.layers.iter().find(|l| l.role == OciLayerRole::Assets)
+    }
 }
 
 pub fn parse_sha256_digest(raw: &str) -> Result<String, String> {
@@ -101,17 +194,17 @@ pub fn parse_and_validate_manifest(
     }
     if let Some(at) = manifest.artifact_type().as_ref() {
         let at_str = at.to_string();
-        if at_str != RIDE_BUNDLE_ARTIFACT_TYPE {
+        if at_str != WASM_CONFIG_MEDIA_TYPE {
             return Err(format!(
-                "unexpected OCI artifactType `{at_str}`, expected `{RIDE_BUNDLE_ARTIFACT_TYPE}`"
+                "unexpected OCI artifactType `{at_str}`, expected `{WASM_CONFIG_MEDIA_TYPE}`"
             ));
         }
     }
     let cfg = manifest.config();
     let cfg_mt = cfg.media_type().to_string();
-    if cfg_mt != RIDE_BUNDLE_CONFIG_MEDIA_TYPE {
+    if cfg_mt != WASM_CONFIG_MEDIA_TYPE {
         return Err(format!(
-            "unexpected OCI config mediaType `{cfg_mt}`, expected `{RIDE_BUNDLE_CONFIG_MEDIA_TYPE}`"
+            "unexpected OCI config mediaType `{cfg_mt}`, expected `{WASM_CONFIG_MEDIA_TYPE}`"
         ));
     }
     if cfg.size() > MAX_CONFIG_BYTES as u64 {
@@ -130,26 +223,24 @@ pub fn parse_and_validate_manifest(
     }
     let mut total_bytes: u64 = cfg.size();
     let mut layers = Vec::with_capacity(raw_layers.len());
-    let mut seen_titles = HashSet::new();
-    let mut seen_ui_prefixes = HashSet::new();
+    let mut seen_roles = Vec::new();
     for desc in raw_layers {
         total_bytes = total_bytes
             .checked_add(desc.size())
-            .ok_or_else(|| "OCI bundle layer sizes overflow".to_string())?;
+            .ok_or_else(|| "OCI package layer sizes overflow".to_string())?;
         if total_bytes > MAX_BUNDLE_ARTIFACT_BYTES as u64 {
             return Err(format!(
-                "OCI bundle total layer size exceeds {MAX_BUNDLE_ARTIFACT_BYTES} byte limit"
+                "OCI package total layer size exceeds {MAX_BUNDLE_ARTIFACT_BYTES} byte limit"
             ));
         }
         let plan = parse_layer_descriptor(desc)?;
-        if !seen_titles.insert(plan.title.clone()) {
-            return Err(format!("OCI manifest repeats layer title `{}`", plan.title));
+        if seen_roles.contains(&plan.role) {
+            return Err(format!(
+                "OCI manifest declares duplicate layer with mediaType `{}`",
+                plan.media_type
+            ));
         }
-        if let Some(prefix) = &plan.assets_prefix
-            && !seen_ui_prefixes.insert(prefix.clone())
-        {
-            return Err(format!("OCI manifest repeats assets prefix `{prefix}`"));
-        }
+        seen_roles.push(plan.role);
         layers.push(plan);
     }
     Ok(ValidatedOciManifest {
@@ -164,46 +255,39 @@ pub fn parse_and_validate_manifest(
 fn parse_layer_descriptor(desc: &Descriptor) -> Result<OciLayerPlan, String> {
     let digest_hex = parse_sha256_digest(desc.digest().as_ref())?;
     let media_type = desc.media_type().to_string();
-    let annotations = desc
-        .annotations()
-        .as_ref()
-        .ok_or_else(|| format!("layer sha256:{digest_hex} missing annotations"))?;
-    let title = req_annotation(annotations, "org.opencontainers.image.title", &digest_hex)?;
-    archive::safe_relative(&title)?;
-    let role_raw = req_annotation(annotations, "dev.ride.role", &digest_hex)?;
-    let role = match role_raw.as_str() {
-        "module-wasm" => OciLayerRole::ModuleWasm,
-        "module-assets" => OciLayerRole::ModuleAssets,
+    let role = match media_type.as_str() {
+        RIDE_WASM_MEDIA_TYPE => OciLayerRole::Wasm,
+        RIDE_MODULE_METADATA_MEDIA_TYPE => OciLayerRole::ModuleMetadata,
+        RIDE_ASSETS_LAYER_MEDIA_TYPE => OciLayerRole::Assets,
         other => {
             return Err(format!(
-                "layer `{title}` has unsupported dev.ride.role `{other}`"
+                "layer sha256:{digest_hex} has unsupported mediaType `{other}`"
             ));
         }
     };
-    let expected_mt = match role {
-        OciLayerRole::ModuleWasm => RIDE_WASM_MEDIA_TYPE,
-        OciLayerRole::ModuleAssets => RIDE_ASSETS_LAYER_MEDIA_TYPE,
+    let default_title = match role {
+        OciLayerRole::Wasm => "module.wasm",
+        OciLayerRole::ModuleMetadata => "module.json",
+        OciLayerRole::Assets => "assets.tar.gz",
     };
-    if media_type != expected_mt {
-        return Err(format!(
-            "layer `{title}` has mediaType `{media_type}`, expected `{expected_mt}`"
-        ));
-    }
-    let modules = split_csv(req_annotation(
-        annotations,
-        "dev.ride.modules",
-        &digest_hex,
-    )?);
-    if modules.is_empty() {
-        return Err(format!("layer `{title}` must declare non-empty modules"));
-    }
+    let annotations = desc.annotations().as_ref();
+    let title = annotations
+        .and_then(|m| m.get("org.opencontainers.image.title"))
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| default_title.to_string());
+    archive::safe_relative(&title)?;
     let assets_prefix = match role {
-        OciLayerRole::ModuleAssets => {
-            let prefix = req_annotation(annotations, "dev.ride.assets.prefix", &digest_hex)?;
+        OciLayerRole::Assets => {
+            let prefix = annotations
+                .and_then(|m| m.get("dev.ride.assets.prefix"))
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "assets".to_string());
             archive::safe_relative(&prefix)?;
             Some(prefix)
         }
-        OciLayerRole::ModuleWasm => None,
+        OciLayerRole::Wasm | OciLayerRole::ModuleMetadata => None,
     };
     Ok(OciLayerPlan {
         digest_hex,
@@ -211,34 +295,14 @@ fn parse_layer_descriptor(desc: &Descriptor) -> Result<OciLayerPlan, String> {
         media_type,
         title,
         role,
-        modules,
         assets_prefix,
     })
 }
 
-fn req_annotation(
-    map: &HashMap<String, String>,
-    key: &str,
-    digest_hex: &str,
-) -> Result<String, String> {
-    map.get(key)
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| format!("layer sha256:{digest_hex} missing annotation `{key}`"))
-}
-
-fn split_csv(raw: String) -> Vec<String> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-pub fn validate_config_and_layers(
+pub fn validate_wasm_config(
     validated: &ValidatedOciManifest,
     config_bytes: &[u8],
-) -> Result<BundleManifest, String> {
+) -> Result<WasmOciConfig, String> {
     if config_bytes.len() as u64 != validated.config_size {
         return Err(format!(
             "config size mismatch: expected {}, got {}",
@@ -253,94 +317,84 @@ pub fn validate_config_and_layers(
             validated.config_digest
         ));
     }
-    let raw = std::str::from_utf8(config_bytes)
-        .map_err(|err| format!("bundle config is not utf-8: {err}"))?;
-    let bundle_manifest = BundleManifest::parse(raw)?;
-    valid_bundle_name(&bundle_manifest.name)?;
-    if bundle_manifest.protocol != PROTOCOL_VERSION {
+    let config: WasmOciConfig = serde_json::from_slice(config_bytes)
+        .map_err(|err| format!("invalid wasm OCI config: {err}"))?;
+    if config.architecture != "wasm" {
         return Err(format!(
-            "bundle `{}` targets kernel protocol `{}`, expected `{PROTOCOL_VERSION}`",
-            bundle_manifest.name, bundle_manifest.protocol
+            "unexpected wasm OCI architecture `{}`, expected `wasm`",
+            config.architecture
         ));
     }
-    if bundle_manifest.modules.is_empty() {
+    if config.os != "wasip2" && config.os != "wasip1" {
         return Err(format!(
-            "bundle `{}` declares no modules, so there is nothing to mount",
-            bundle_manifest.name
+            "unexpected wasm OCI os `{}`, expected `wasip2` or `wasip1`",
+            config.os
         ));
     }
-    if let Some(anns) = validated.manifest.annotations() {
-        if let Some(ann_name) = anns.get("dev.ride.bundle.name")
-            && ann_name != &bundle_manifest.name
-        {
-            return Err(format!(
-                "manifest annotation dev.ride.bundle.name `{ann_name}` disagrees with config `{}`",
-                bundle_manifest.name
-            ));
-        }
-        if let Some(ann_proto) = anns.get("dev.ride.protocol")
-            && ann_proto != &bundle_manifest.protocol
-        {
-            return Err(format!(
-                "manifest annotation dev.ride.protocol `{ann_proto}` disagrees with config `{}`",
-                bundle_manifest.protocol
-            ));
-        }
+    let expected_digests: Vec<String> = validated
+        .wasm_layer()
+        .map(|l| format!("sha256:{}", l.digest_hex))
+        .into_iter()
+        .collect();
+    if config.layer_digests != expected_digests {
+        return Err(format!(
+            "wasm OCI config layerDigests {:?} disagree with manifest wasm layers {:?}",
+            config.layer_digests, expected_digests
+        ));
     }
-    check_manifest_layer_alignment(&bundle_manifest, &validated.layers)?;
-    Ok(bundle_manifest)
+    Ok(config)
 }
 
-fn check_manifest_layer_alignment(
-    bundle_manifest: &BundleManifest,
-    layers: &[OciLayerPlan],
-) -> Result<(), String> {
-    let mut wasm_by_title: BTreeMap<&str, &OciLayerPlan> = BTreeMap::new();
-    let mut assets_by_prefix: BTreeMap<&str, &OciLayerPlan> = BTreeMap::new();
-    for layer in layers {
-        match layer.role {
-            OciLayerRole::ModuleWasm => {
-                wasm_by_title.insert(&layer.title, layer);
-            }
-            OciLayerRole::ModuleAssets => {
-                if let Some(prefix) = layer.assets_prefix.as_deref() {
-                    assets_by_prefix.insert(prefix, layer);
-                }
-            }
-        }
+pub fn validate_module_package(
+    validated: &ValidatedOciManifest,
+    _wasm_config: &WasmOciConfig,
+    metadata_bytes: Option<&[u8]>,
+) -> Result<ModuleManifest, String> {
+    let Some(metadata_bytes) = metadata_bytes else {
+        return Err(format!(
+            "OCI artifact is a standard WIT/Wasm package without Ride module metadata ({RIDE_MODULE_METADATA_MEDIA_TYPE}); it cannot be mounted as a Ride module"
+        ));
+    };
+    let raw = std::str::from_utf8(metadata_bytes)
+        .map_err(|err| format!("module metadata is not utf-8: {err}"))?;
+    let manifest = ModuleManifest::parse(raw)?;
+    if manifest.protocol != PROTOCOL_VERSION {
+        return Err(format!(
+            "module `{}` targets kernel protocol `{}`, expected `{PROTOCOL_VERSION}`",
+            manifest.id, manifest.protocol
+        ));
     }
-    let mut referenced = HashSet::new();
-    for module in &bundle_manifest.modules {
-        if let Some(wasm) = module.wasm.as_deref() {
-            archive::safe_relative(wasm)?;
-            let layer = wasm_by_title.get(wasm).ok_or_else(|| {
-                format!(
-                    "bundle `{}` names `{wasm}` for module `{}`, missing matching OCI wasm layer",
-                    bundle_manifest.name, module.name
-                )
-            })?;
-            referenced.insert(layer.title.as_str());
-        }
-        if let Some(prefix) = module.normalized_assets() {
-            archive::safe_relative(&prefix)?;
-            let layer = assets_by_prefix.get(prefix.as_str()).ok_or_else(|| {
-                format!(
-                    "bundle `{}` names assets `{prefix}` for module `{}`, missing matching OCI assets layer",
-                    bundle_manifest.name, module.name
-                )
-            })?;
-            referenced.insert(layer.title.as_str());
-        }
-    }
-    for layer in layers {
-        if !referenced.contains(layer.title.as_str()) {
+    match (manifest.wasm.as_deref(), validated.wasm_layer()) {
+        (Some(_), Some(_)) | (None, None) => {}
+        (Some(path), None) => {
             return Err(format!(
-                "OCI manifest carries unreferenced layer `{}`",
-                layer.title
+                "module `{}` declares `wasm: {path}`, missing `application/wasm` OCI layer",
+                manifest.id
+            ));
+        }
+        (None, Some(layer)) => {
+            return Err(format!(
+                "module `{}` declares no `wasm`, but OCI manifest carries layer `{}`",
+                manifest.id, layer.title
             ));
         }
     }
-    Ok(())
+    match (manifest.normalized_assets(), validated.assets_layer()) {
+        (Some(_), Some(_)) | (None, None) => {}
+        (Some(prefix), None) => {
+            return Err(format!(
+                "module `{}` declares `assets: {prefix}`, missing `{RIDE_ASSETS_LAYER_MEDIA_TYPE}` OCI layer",
+                manifest.id
+            ));
+        }
+        (None, Some(layer)) => {
+            return Err(format!(
+                "module `{}` declares no `assets`, but OCI manifest carries assets layer `{}`",
+                manifest.id, layer.title
+            ));
+        }
+    }
+    Ok(manifest)
 }
 
 /// Safely unpack a `.tar.gz` module assets layer into `dst_dir` with strict
@@ -466,5 +520,35 @@ mod tests {
         }
         let err2 = unpack_assets_tar_gz(&tar_buf2, tmp.path()).unwrap_err();
         assert!(err2.contains("stay inside the bundle"), "{err2}");
+    }
+
+    #[test]
+    fn pure_wit_artifact_without_ride_metadata_is_refused_with_clear_error() {
+        let cfg_json = serde_json::json!({
+            "architecture": "wasm",
+            "os": "wasip2",
+            "layerDigests": ["sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+            "component": { "exports": ["ride:api/provider@0.1.0"], "imports": [] }
+        });
+        let cfg_bytes = serde_json::to_vec(&cfg_json).unwrap();
+        let manifest_json = serde_json::json!({
+            "schemaVersion": 2,
+            "mediaType": OCI_MANIFEST_MEDIA_TYPE,
+            "config": {
+                "mediaType": WASM_CONFIG_MEDIA_TYPE,
+                "digest": format!("sha256:{}", sha256_hex(&cfg_bytes)),
+                "size": cfg_bytes.len(),
+            },
+            "layers": [{
+                "mediaType": RIDE_WASM_MEDIA_TYPE,
+                "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "size": 16,
+            }]
+        });
+        let manifest_bytes = serde_json::to_vec(&manifest_json).unwrap();
+        let validated = parse_and_validate_manifest(&manifest_bytes, None).unwrap();
+        let wasm_cfg = validate_wasm_config(&validated, &cfg_bytes).unwrap();
+        let err = validate_module_package(&validated, &wasm_cfg, None).unwrap_err();
+        assert!(err.contains("application/vnd.ride.module.v1+json"), "{err}");
     }
 }

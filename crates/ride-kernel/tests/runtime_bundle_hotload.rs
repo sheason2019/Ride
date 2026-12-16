@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use ride_kernel::bundle::pack_bundle_dir_to_oci_tar;
+use ride_kernel::bundle::pack_module_dir_to_oci_tar;
 use ride_kernel::{
     BundleModulesUpdated, DangerousPermission, KernelConfig, KernelRuntime, RidePaths, SyncReason,
 };
@@ -30,29 +30,19 @@ fn listener_fixture_wasm() -> Vec<u8> {
     std::fs::read(&artifact).expect("read network_listener.wasm")
 }
 
-fn write_plain_bundle(
-    dir: &Path,
-    bundle: &str,
-    module: &str,
-    entry_content: &[u8],
-    dangerous: &[&str],
-) {
+fn write_plain_bundle(dir: &Path, id: &str, entry_content: &[u8], dangerous: &[&str]) {
     std::fs::create_dir_all(dir.join("ui")).unwrap();
     let dangerous: Vec<serde_json::Value> =
         dangerous.iter().map(|d| serde_json::json!(d)).collect();
     let manifest = serde_json::json!({
-        "name": bundle,
+        "id": id,
         "version": "0.2.0",
-        "protocol": "0.3.0",
-        "modules": [{
-            "name": module,
-            "version": "0.2.0",
-            "wasm": "mod.wasm",
-            "assets": "ui",
-            "permissions": { "dangerous": dangerous },
-        }],
+        "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
+        "wasm": "mod.wasm",
+        "assets": "ui",
+        "permissions": { "dangerous": dangerous },
     });
-    std::fs::write(dir.join("bundle.json"), manifest.to_string()).unwrap();
+    std::fs::write(dir.join("module.json"), manifest.to_string()).unwrap();
     std::fs::write(dir.join("mod.wasm"), listener_fixture_wasm()).unwrap();
     std::fs::write(dir.join("ui/entry.js"), entry_content).unwrap();
 }
@@ -80,19 +70,15 @@ async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_app
     .await
     .expect("peer starts");
 
-    // A brand-new pure UI bundle appears on the client with no restart.
+    // A brand-new UI package appears on the client with no restart.
     write_plain_bundle(
         &plain_dir,
-        "hello-bundle",
-        "hello",
+        "local/hello",
         b"export function mount() { return 'v1'; }",
         &[],
     );
     let report = client
-        .bundles_install(
-            pack_bundle_dir_to_oci_tar(&plain_dir).expect("pack"),
-            &BTreeMap::new(),
-        )
+        .bundles_install(pack_module_dir_to_oci_tar(&plain_dir).expect("pack"), &[])
         .await
         .expect("install pure ui bundle");
     assert!(report.enabled, "no dangerous permissions: {report:?}");
@@ -102,7 +88,7 @@ async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_app
     let mods = client.current_modules();
     let hello = mods
         .iter()
-        .find(|m| m.bundle == "hello-bundle" && m.module == "hello")
+        .find(|m| m.id == "local/hello")
         .expect("hello module synced from runtime install");
     let first_sha = hello.assets_sha256.clone().expect("hello has assets sha");
     let cache_dir = hello.assets_dir.clone().expect("hello unpacked to cache");
@@ -119,10 +105,7 @@ async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_app
     )
     .unwrap();
     let report = client
-        .bundles_install(
-            pack_bundle_dir_to_oci_tar(&plain_dir).expect("repack"),
-            &BTreeMap::new(),
-        )
+        .bundles_install(pack_module_dir_to_oci_tar(&plain_dir).expect("repack"), &[])
         .await
         .expect("reinstall");
     assert!(report.enabled, "{report:?}");
@@ -130,7 +113,7 @@ async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_app
     let mods = client.current_modules();
     let hello = mods
         .iter()
-        .find(|m| m.bundle == "hello-bundle" && m.module == "hello")
+        .find(|m| m.id == "local/hello")
         .expect("hello still synced");
     assert_ne!(
         hello.assets_sha256.as_deref(),
@@ -143,20 +126,19 @@ async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_app
         b"export function mount() { return 'v2'; }"
     );
 
-    // A bundle declaring dangerous permissions installs disabled and never
+    // A package declaring dangerous permissions installs disabled and never
     // reaches the client without explicit approval.
     let risky_dir = work_dir.path().join("risky");
     write_plain_bundle(
         &risky_dir,
-        "risky-bundle",
-        "risky",
+        "local/risky",
         b"export function mount() {}",
         &["host_fs"],
     );
     let report = client
         .bundles_install(
-            pack_bundle_dir_to_oci_tar(&risky_dir).expect("pack risky"),
-            &BTreeMap::new(),
+            pack_module_dir_to_oci_tar(&risky_dir).expect("pack risky"),
+            &[],
         )
         .await
         .expect("install risky bundle");
@@ -164,10 +146,7 @@ async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_app
         !report.enabled,
         "unapproved bundle must not run: {report:?}"
     );
-    assert_eq!(
-        report.pending,
-        BTreeMap::from([("risky".to_string(), vec![DangerousPermission::HostFs])])
-    );
+    assert_eq!(report.pending, vec![DangerousPermission::HostFs]);
     client
         .sync_bundles()
         .await
@@ -176,7 +155,7 @@ async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_app
         !client
             .current_modules()
             .iter()
-            .any(|m| m.bundle == "risky-bundle"),
+            .any(|m| m.id == "local/risky"),
         "pending bundle must not sync to the peer"
     );
 }
@@ -212,16 +191,12 @@ async fn external_install_reaches_online_client_via_hot_reload_event() {
         ride_kernel::http_client::for_home(Some(url), &client_paths).expect("installer builds");
     write_plain_bundle(
         &plain_dir,
-        "pushed-bundle",
-        "pushed",
+        "local/pushed",
         b"export function mount() { return 'pushed'; }",
         &[],
     );
     let report = installer
-        .bundles_install(
-            pack_bundle_dir_to_oci_tar(&plain_dir).expect("pack"),
-            &BTreeMap::new(),
-        )
+        .bundles_install(pack_module_dir_to_oci_tar(&plain_dir).expect("pack"), &[])
         .await
         .expect("external install");
     assert!(report.enabled, "{report:?}");
@@ -230,7 +205,7 @@ async fn external_install_reaches_online_client_via_hot_reload_event() {
         loop {
             let notice = updates.recv().await.expect("modules_updated stays open");
             if notice.reason == SyncReason::HotReload
-                && notice.modules.iter().any(|m| m.bundle == "pushed-bundle")
+                && notice.modules.iter().any(|m| m.id == "local/pushed")
             {
                 return notice;
             }
@@ -241,22 +216,21 @@ async fn external_install_reaches_online_client_via_hot_reload_event() {
     let pushed = event
         .modules
         .iter()
-        .find(|m| m.bundle == "pushed-bundle")
-        .expect("event carries pushed bundle");
+        .find(|m| m.id == "local/pushed")
+        .expect("event carries pushed module");
     let cache_dir = pushed.assets_dir.clone().expect("pushed assets unpacked");
     assert!(cache_dir.join(".assets-ready").is_file());
     assert!(
         client
             .current_modules()
             .iter()
-            .any(|m| m.bundle == "pushed-bundle"),
+            .any(|m| m.id == "local/pushed"),
         "peer inventory updated passively"
     );
 }
 
 fn publish_files_request(
-    name: &str,
-    module: &str,
+    id: &str,
     entry: &str,
     dangerous: &[&str],
 ) -> ride_kernel::bundle::BundlePublishRequest {
@@ -264,16 +238,12 @@ fn publish_files_request(
     let dangerous: Vec<serde_json::Value> =
         dangerous.iter().map(|d| serde_json::json!(d)).collect();
     let manifest = serde_json::json!({
-        "name": name,
+        "id": id,
         "version": "0.2.0",
-        "protocol": "0.3.0",
-        "modules": [{
-            "name": module,
-            "version": "0.2.0",
-            "wasm": "mod.wasm",
-            "assets": "ui",
-            "permissions": { "dangerous": dangerous },
-        }],
+        "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
+        "wasm": "mod.wasm",
+        "assets": "ui",
+        "permissions": { "dangerous": dangerous },
     });
     ride_kernel::bundle::BundlePublishRequest::files(
         manifest.to_string(),
@@ -298,50 +268,42 @@ fn publish_files_request(
     )
 }
 
-/// Seed the daemon home with an installed essential `ride-std`, the one
-/// bundle identity the kernel's publish door trusts as caller.
+/// Seed the daemon home with an installed essential platform module, the
+/// identity the kernel's publish door trusts as caller.
 fn seed_essential_ride_std(daemon_home: &Path) {
     let paths = RidePaths::new(daemon_home);
-    let dirs = ride_kernel::bundle::BundleDirs::new(&paths, "ride-std");
+    let id = "local/ride-std-workspace";
+    let dirs = ride_kernel::bundle::BundleDirs::new(&paths, id);
     std::fs::create_dir_all(dirs.code()).expect("essential code dir");
     let manifest = serde_json::json!({
-        "name": "ride-std",
+        "id": id,
         "version": "0.2.0",
-        "protocol": "0.3.0",
+        "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
         "essential": true,
-        "modules": [{
-            "name": "ride-std-workspace",
-            "version": "0.2.0",
-            "wasm": "ws.wasm",
-            "permissions": { "dangerous": ["host_fs", "host_exec", "host_env", "host_net"] },
-        }],
+        "wasm": "ws.wasm",
+        "permissions": { "dangerous": ["host_fs", "host_exec", "host_env", "host_net"] },
     });
-    std::fs::write(dirs.code().join("bundle.json"), manifest.to_string())
+    std::fs::write(dirs.code().join("module.json"), manifest.to_string())
         .expect("essential manifest");
     std::fs::write(dirs.code().join("ws.wasm"), listener_fixture_wasm()).expect("essential wasm");
-    let mut state = ride_kernel::bundle::BundleState::new("ride-std", "0.2.0");
-    state.module_approvals.insert(
-        "ride-std-workspace".to_string(),
-        vec![
-            DangerousPermission::HostFs,
-            DangerousPermission::HostExec,
-            DangerousPermission::HostEnv,
-            DangerousPermission::HostNet,
-        ],
-    );
+    let mut state = ride_kernel::bundle::BundleState::new(id, "0.2.0");
+    state.approved_permissions = vec![
+        DangerousPermission::HostFs,
+        DangerousPermission::HostExec,
+        DangerousPermission::HostEnv,
+        DangerousPermission::HostNet,
+    ];
     state.save(&dirs.state()).expect("essential state");
 }
 
 async fn wait_for_hot_reload(
     updates: &mut tokio::sync::broadcast::Receiver<BundleModulesUpdated>,
-    bundle: &str,
+    id: &str,
 ) -> BundleModulesUpdated {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let notice = updates.recv().await.expect("modules_updated stays open");
-            if notice.reason == SyncReason::HotReload
-                && notice.modules.iter().any(|m| m.bundle == bundle)
-            {
+            if notice.reason == SyncReason::HotReload && notice.modules.iter().any(|m| m.id == id) {
                 return notice;
             }
         }
@@ -351,7 +313,7 @@ async fn wait_for_hot_reload(
 }
 
 /// Phase 2 loop: the agent-publish door publishes into a live daemon; the
-/// online peer picks a zero-danger bundle up passively, a dangerous bundle
+/// online peer picks a zero-danger package up passively, a dangerous package
 /// waits disabled for the user's approval, and approving it brings it live.
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_publish_reaches_online_client_and_waits_for_user_approval() {
@@ -382,10 +344,9 @@ async fn agent_publish_reaches_online_client_and_waits_for_user_approval() {
     let bus = hosted.orchestrator().bus();
     let report = bus
         .publish_bundle_as(
-            "ride-std",
+            "local/ride-std-workspace",
             &publish_files_request(
-                "agent-ui",
-                "agent-ui-mod",
+                "local/agent-ui",
                 "export function mount() { return 'agent'; }",
                 &[],
             ),
@@ -394,12 +355,12 @@ async fn agent_publish_reaches_online_client_and_waits_for_user_approval() {
         .expect("agent publish of a zero-danger bundle");
     assert!(report.enabled, "{report:?}");
     assert!(report.pending.is_empty(), "{report:?}");
-    let notice = wait_for_hot_reload(&mut updates, "agent-ui").await;
+    let notice = wait_for_hot_reload(&mut updates, "local/agent-ui").await;
     let pushed = notice
         .modules
         .iter()
-        .find(|m| m.bundle == "agent-ui")
-        .expect("hot reload carries the published bundle");
+        .find(|m| m.id == "local/agent-ui")
+        .expect("hot reload carries the published package");
     let cache_dir = pushed.assets_dir.clone().expect("assets unpacked to cache");
     assert!(cache_dir.join(".assets-ready").is_file());
     assert_eq!(
@@ -411,10 +372,9 @@ async fn agent_publish_reaches_online_client_and_waits_for_user_approval() {
     // bundles stream, and absent from the client's UI inventory.
     let report = bus
         .publish_bundle_as(
-            "ride-std",
+            "local/ride-std-workspace",
             &publish_files_request(
-                "agent-risky",
-                "agent-risky-mod",
+                "local/agent-risky",
                 "export function mount() {}",
                 &["host_fs"],
             ),
@@ -422,28 +382,16 @@ async fn agent_publish_reaches_online_client_and_waits_for_user_approval() {
         .await
         .expect("agent publish of a dangerous bundle installs it pending");
     assert!(!report.enabled, "{report:?}");
-    assert_eq!(
-        report.pending,
-        BTreeMap::from([(
-            "agent-risky-mod".to_string(),
-            vec![DangerousPermission::HostFs]
-        )])
-    );
+    assert_eq!(report.pending, vec![DangerousPermission::HostFs]);
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             {
                 let current = bundles_watch.borrow();
                 if let Some(list) = &*current
-                    && let Some(view) = list.iter().find(|view| view.name == "agent-risky")
+                    && let Some(view) = list.iter().find(|view| view.id == "local/agent-risky")
                 {
                     assert!(!view.enabled, "{view:?}");
-                    assert_eq!(
-                        view.pending_modules,
-                        BTreeMap::from([(
-                            "agent-risky-mod".to_string(),
-                            vec![DangerousPermission::HostFs]
-                        )])
-                    );
+                    assert_eq!(view.pending_permissions, vec![DangerousPermission::HostFs]);
                     return;
                 }
             }
@@ -459,7 +407,7 @@ async fn agent_publish_reaches_online_client_and_waits_for_user_approval() {
         !client
             .current_modules()
             .iter()
-            .any(|m| m.bundle == "agent-risky"),
+            .any(|m| m.id == "local/agent-risky"),
         "a pending bundle never reaches the peer inventory"
     );
 
@@ -468,47 +416,18 @@ async fn agent_publish_reaches_online_client_and_waits_for_user_approval() {
     let approver =
         ride_kernel::http_client::for_home(Some(url), &client_paths).expect("approver builds");
     let report = approver
-        .bundles_set_enabled(
-            "agent-risky",
-            true,
-            &BTreeMap::from([("agent-risky-mod".to_string(), vec!["host_fs".to_string()])]),
-        )
+        .bundles_set_enabled("local/agent-risky", true, &["host_fs".to_string()])
         .await
         .expect("user approval enables the bundle");
     assert!(report.enabled, "{report:?}");
-    let notice = wait_for_hot_reload(&mut updates, "agent-risky").await;
+    let notice = wait_for_hot_reload(&mut updates, "local/agent-risky").await;
     assert!(
         notice
             .modules
             .iter()
-            .any(|m| m.bundle == "agent-risky" && m.assets_dir.is_some()),
+            .any(|m| m.id == "local/agent-risky" && m.assets_dir.is_some()),
         "approved bundle syncs to the online peer"
     );
-}
-
-fn write_two_module_bundle(dir: &Path, bundle: &str) {
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join("mod.wasm"), listener_fixture_wasm()).unwrap();
-    let module = |name: &str, part: &str, body: &str| {
-        std::fs::create_dir_all(dir.join(format!("ui/{part}"))).unwrap();
-        std::fs::write(dir.join(format!("ui/{part}/entry.js")), body).unwrap();
-        serde_json::json!({
-            "name": name,
-            "version": "0.2.0",
-            "wasm": "mod.wasm",
-            "assets": format!("ui/{part}"),
-        })
-    };
-    let manifest = serde_json::json!({
-        "name": bundle,
-        "version": "0.2.0",
-        "protocol": "0.3.0",
-        "modules": [
-            module("mod-a", "a", "export function mount() { return 'a'; }"),
-            module("mod-b", "b", "export function mount() { return 'b'; }"),
-        ],
-    });
-    std::fs::write(dir.join("bundle.json"), manifest.to_string()).unwrap();
 }
 
 async fn start_daemon_and_client() -> (
@@ -537,19 +456,14 @@ async fn start_daemon_and_client() -> (
 
 async fn wait_for_module_presence(
     updates: &mut tokio::sync::broadcast::Receiver<BundleModulesUpdated>,
-    bundle: &str,
-    module: &str,
+    id: &str,
     present: bool,
 ) -> BundleModulesUpdated {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let notice = updates.recv().await.expect("modules_updated stays open");
-            let has_module = notice
-                .modules
-                .iter()
-                .any(|m| m.bundle == bundle && m.module == module);
-            let bundle_present = notice.modules.iter().any(|m| m.bundle == bundle);
-            if notice.reason == SyncReason::HotReload && bundle_present && has_module == present {
+            let has_module = notice.modules.iter().any(|m| m.id == id);
+            if notice.reason == SyncReason::HotReload && has_module == present {
                 return notice;
             }
         }
@@ -558,13 +472,13 @@ async fn wait_for_module_presence(
     .expect("online client receives a passive HotReload")
 }
 
-/// One module of a two-module bundle hot-syncs away and back: disabling it
-/// removes only it from the online client, re-enabling returns it from the
-/// same CAS cache entry, and neither direction restarts anything.
+/// Disabling one package hot-syncs away without affecting sibling packages, and
+/// re-enabling returns it from the same CAS cache entry.
 #[tokio::test(flavor = "multi_thread")]
 async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() {
     let work_dir = tempfile::tempdir().unwrap();
-    let plain_dir = work_dir.path().join("toggle");
+    let dir_a = work_dir.path().join("mod-a");
+    let dir_b = work_dir.path().join("mod-b");
     let (_daemon_home, client_home, _hosted, client, url) = start_daemon_and_client().await;
     let client_paths = RidePaths::new(client_home.path());
     client.sync_bundles().await.expect("initial sync");
@@ -573,54 +487,54 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
     let installer =
         ride_kernel::http_client::for_home(Some(url), &client_paths).expect("installer builds");
 
-    write_two_module_bundle(&plain_dir, "toggle-bundle");
-    let report = installer
-        .bundles_install(
-            pack_bundle_dir_to_oci_tar(&plain_dir).expect("pack two-module bundle"),
-            &BTreeMap::new(),
-        )
+    write_plain_bundle(
+        &dir_a,
+        "local/mod-a",
+        b"export function mount() { return 'a'; }",
+        &[],
+    );
+    write_plain_bundle(
+        &dir_b,
+        "local/mod-b",
+        b"export function mount() { return 'b'; }",
+        &[],
+    );
+    installer
+        .bundles_install(pack_module_dir_to_oci_tar(&dir_a).expect("pack a"), &[])
         .await
-        .expect("install two-module bundle");
-    assert!(report.enabled, "{report:?}");
+        .expect("install mod-a");
+    installer
+        .bundles_install(pack_module_dir_to_oci_tar(&dir_b).expect("pack b"), &[])
+        .await
+        .expect("install mod-b");
 
-    let notice = wait_for_module_presence(&mut updates, "toggle-bundle", "mod-a", true).await;
+    let notice = wait_for_module_presence(&mut updates, "local/mod-b", true).await;
     let mod_a = notice
         .modules
         .iter()
-        .find(|m| m.bundle == "toggle-bundle" && m.module == "mod-a")
+        .find(|m| m.id == "local/mod-a")
         .expect("mod-a synced");
     let sha_before = mod_a
         .assets_sha256
         .clone()
         .expect("mod-a has an assets sha");
     let cache_before = mod_a.assets_dir.clone().expect("mod-a unpacked");
-    assert!(
-        notice
-            .modules
-            .iter()
-            .any(|m| m.bundle == "toggle-bundle" && m.module == "mod-b"),
-        "both modules arrive in the same sync"
-    );
 
-    // Disable one module through the ordinary peer door a shell uses.
     let report = installer
-        .bundles_set_module_enabled("toggle-bundle", "mod-a", false, &[])
+        .bundles_set_enabled("local/mod-a", false, &[])
         .await
         .expect("disable mod-a");
-    assert!(report.enabled, "the bundle itself stays on: {report:?}");
-    let notice = wait_for_module_presence(&mut updates, "toggle-bundle", "mod-a", false).await;
+    assert!(!report.enabled, "{report:?}");
+    let notice = wait_for_module_presence(&mut updates, "local/mod-a", false).await;
     assert!(
-        notice
-            .modules
-            .iter()
-            .any(|m| m.bundle == "toggle-bundle" && m.module == "mod-b"),
-        "the sibling module survives the hot sync"
+        notice.modules.iter().any(|m| m.id == "local/mod-b"),
+        "the sibling package survives the hot sync"
     );
     assert!(
         client
             .current_modules()
             .iter()
-            .all(|m| !(m.bundle == "toggle-bundle" && m.module == "mod-a")),
+            .all(|m| m.id != "local/mod-a"),
         "mod-a is gone from the peer inventory"
     );
     tokio::time::timeout(Duration::from_secs(15), async {
@@ -628,15 +542,10 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
             {
                 let current = bundles_watch.borrow();
                 if let Some(list) = &*current
-                    && let Some(view) = list.iter().find(|view| view.name == "toggle-bundle")
-                    && view.disabled_modules.iter().any(|d| d == "mod-a")
+                    && let Some(view) = list.iter().find(|view| view.id == "local/mod-a")
+                    && view.disabled
                 {
-                    let view_a = view
-                        .module_views
-                        .iter()
-                        .find(|m| m.name == "mod-a")
-                        .expect("mod-a view");
-                    assert!(!view_a.enabled, "{view_a:?}");
+                    assert!(!view.enabled, "{view:?}");
                     return;
                 }
             }
@@ -647,54 +556,27 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
         }
     })
     .await
-    .expect("bundles stream announces the disabled module");
+    .expect("bundles stream announces the disabled package");
 
-    // Batch bundle disable switches every module off; enabling one module
-    // independently restores just that module without touching its sibling,
-    // and batch bundle enable brings the remaining module back.
     installer
-        .bundles_set_enabled("toggle-bundle", false, &BTreeMap::new())
+        .bundles_set_enabled("local/mod-a", true, &[])
         .await
-        .expect("disable all modules via bundle convenience");
-    installer
-        .bundles_set_module_enabled("toggle-bundle", "mod-a", true, &[])
-        .await
-        .expect("module can be turned on independently");
-    let restored_notice =
-        wait_for_module_presence(&mut updates, "toggle-bundle", "mod-a", true).await;
-    assert!(
-        restored_notice
-            .modules
-            .iter()
-            .all(|m| !(m.bundle == "toggle-bundle" && m.module == "mod-b")),
-        "mod-b remains off until re-enabled"
-    );
+        .expect("module can be turned back on independently");
+    let restored_notice = wait_for_module_presence(&mut updates, "local/mod-a", true).await;
     let restored = restored_notice
         .modules
         .iter()
-        .find(|m| m.bundle == "toggle-bundle" && m.module == "mod-a")
+        .find(|m| m.id == "local/mod-a")
         .expect("mod-a is back");
-    assert_eq!(
-        restored.assets_sha256.as_deref(),
-        Some(sha_before.as_str()),
-        "the restored module is the same CAS entry"
-    );
-    assert_eq!(
-        restored.assets_dir.as_deref(),
-        Some(cache_before.as_path()),
-        "and therefore the same unpacked cache"
-    );
-    installer
-        .bundles_set_enabled("toggle-bundle", true, &BTreeMap::new())
-        .await
-        .expect("batch re-enable restores remaining module");
-    wait_for_module_presence(&mut updates, "toggle-bundle", "mod-b", true).await;
+    assert_eq!(restored.assets_sha256.as_deref(), Some(sha_before.as_str()));
+    assert_eq!(restored.assets_dir.as_deref(), Some(cache_before.as_path()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() {
     let work_dir = tempfile::tempdir().unwrap();
-    let split_dir = work_dir.path().join("split");
+    let safe_dir = work_dir.path().join("safe");
+    let risky_dir = work_dir.path().join("risky");
     let (_daemon_home, client_home, _hosted, client, url) = start_daemon_and_client().await;
     let client_paths = RidePaths::new(client_home.path());
     client.sync_bundles().await.expect("initial sync");
@@ -702,64 +584,48 @@ async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() 
     let installer =
         ride_kernel::http_client::for_home(Some(url), &client_paths).expect("installer builds");
 
-    std::fs::create_dir_all(split_dir.join("ui/safe")).unwrap();
-    std::fs::create_dir_all(split_dir.join("ui/risky")).unwrap();
-    std::fs::write(
-        split_dir.join("ui/safe/entry.js"),
-        "export function mount() { return 'safe'; }",
-    )
-    .unwrap();
-    std::fs::write(
-        split_dir.join("ui/risky/entry.js"),
-        "export function mount() { return 'risky'; }",
-    )
-    .unwrap();
-    std::fs::write(split_dir.join("mod.wasm"), listener_fixture_wasm()).unwrap();
-    let split_manifest = serde_json::json!({
-        "name": "split-bundle",
-        "version": "0.2.0",
-        "protocol": "0.3.0",
-        "modules": [
-            {
-                "name": "safe-mod",
-                "version": "0.2.0",
-                "wasm": "mod.wasm",
-                "assets": "ui/safe",
-            },
-            {
-                "name": "risky-mod",
-                "version": "0.2.0",
-                "permissions": { "dangerous": ["host_fs"] },
-                "wasm": "mod.wasm",
-                "assets": "ui/risky",
-            },
-        ],
-    });
-    std::fs::write(split_dir.join("bundle.json"), split_manifest.to_string()).unwrap();
-    let split_report = installer
+    write_plain_bundle(
+        &safe_dir,
+        "local/safe-mod",
+        b"export function mount() { return 'safe'; }",
+        &[],
+    );
+    write_plain_bundle(
+        &risky_dir,
+        "local/risky-mod",
+        b"export function mount() { return 'risky'; }",
+        &["host_fs"],
+    );
+    let safe_report = installer
         .bundles_install(
-            pack_bundle_dir_to_oci_tar(&split_dir).expect("pack split"),
-            &BTreeMap::new(),
+            pack_module_dir_to_oci_tar(&safe_dir).expect("pack safe"),
+            &[],
         )
         .await
-        .expect("partial-approval install succeeds");
-    assert!(split_report.enabled, "{split_report:?}");
-    assert_eq!(
-        split_report.pending,
-        BTreeMap::from([("risky-mod".to_string(), vec![DangerousPermission::HostFs])])
-    );
-    wait_for_module_presence(&mut updates, "split-bundle", "safe-mod", true).await;
+        .expect("safe install");
+    assert!(safe_report.enabled, "{safe_report:?}");
+    let risky_report = installer
+        .bundles_install(
+            pack_module_dir_to_oci_tar(&risky_dir).expect("pack risky"),
+            &[],
+        )
+        .await
+        .expect("risky pending install");
+    assert!(!risky_report.enabled, "{risky_report:?}");
+    assert_eq!(risky_report.pending, vec![DangerousPermission::HostFs]);
+
+    wait_for_module_presence(&mut updates, "local/safe-mod", true).await;
     assert!(
         client
             .current_modules()
             .iter()
-            .all(|m| !(m.bundle == "split-bundle" && m.module == "risky-mod")),
+            .all(|m| m.id != "local/risky-mod"),
         "risky-mod stays pending and unsynced"
     );
     let inline_approved = installer
-        .bundles_set_module_enabled("split-bundle", "risky-mod", true, &["host_fs".to_string()])
+        .bundles_set_enabled("local/risky-mod", true, &["host_fs".to_string()])
         .await
-        .expect("inline module approve succeeds");
+        .expect("inline package approve succeeds");
     assert!(inline_approved.pending.is_empty(), "{inline_approved:?}");
-    wait_for_module_presence(&mut updates, "split-bundle", "risky-mod", true).await;
+    wait_for_module_presence(&mut updates, "local/risky-mod", true).await;
 }

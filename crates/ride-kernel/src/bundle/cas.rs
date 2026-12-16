@@ -1,6 +1,5 @@
 //! Host-level content-addressed blob store (`<home>/blobs/sha256/`).
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -18,10 +17,12 @@ pub struct OciBlobRef {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OciAssetIndex {
-    #[serde(default)]
-    pub asset_layers: BTreeMap<String, OciBlobRef>,
-    #[serde(default)]
-    pub wasm_blobs: BTreeMap<String, OciBlobRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wasm_blob: Option<OciBlobRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assets_layer: Option<OciBlobRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assets_prefix: Option<String>,
 }
 
 impl OciAssetIndex {

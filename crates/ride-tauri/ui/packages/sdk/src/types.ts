@@ -82,8 +82,6 @@ export type BundleSyncState =
       message: string;
     };
 
-export type ModuleApprovalMap = Record<string, string[]>;
-
 export type ChannelApprovalRole = 'override' | 'aspect';
 
 export interface ChannelApprovalView {
@@ -91,32 +89,38 @@ export interface ChannelApprovalView {
   role: ChannelApprovalRole;
 }
 
-export interface BundleModuleView {
-  name: string;
-  /** Whether the module is currently running (not disabled and no pending approvals). */
+export type PackageDependency =
+  | {
+      interface: string;
+      version: string;
+      default_impl?: string | null;
+      optional?: boolean;
+    }
+  | {
+      package: string;
+      version?: string | null;
+      optional?: boolean;
+    };
+
+export interface BundleView {
+  id: string;
+  storage_key: string;
+  version: string;
+  /** Whether the module package is currently running (not disabled and no pending approvals). */
   enabled: boolean;
-  /** Whether the user switched this module off. */
+  /** Whether the user switched this module package off. */
   disabled?: boolean;
-  declared?: string[];
-  approved?: string[];
-  pending?: string[];
+  is_meta?: boolean;
+  provides?: string[];
+  dependencies?: PackageDependency[];
+  declared_permissions?: string[];
+  approved_permissions?: string[];
+  pending_permissions?: string[];
   declared_channel_approvals?: ChannelApprovalView[];
   approved_channel_approvals?: ChannelApprovalView[];
   pending_channel_approvals?: ChannelApprovalView[];
-  has_wasm: boolean;
-  has_assets: boolean;
-}
-
-export interface BundleView {
-  name: string;
-  version: string;
-  enabled: boolean;
-  pending_modules: ModuleApprovalMap;
-  pending_channel_approvals?: Record<string, ChannelApprovalView[]>;
-  modules: string[];
-  /** Modules the user switched off one by one. */
-  disabled_modules?: string[];
-  module_views?: BundleModuleView[];
+  has_wasm?: boolean;
+  has_assets?: boolean;
   essential: boolean;
   order: number;
   source: unknown;
@@ -125,23 +129,27 @@ export interface BundleView {
 }
 
 export interface BundleReport {
-  name: string;
+  id: string;
   version: string;
+  installed?: boolean;
   enabled: boolean;
-  pending: ModuleApprovalMap;
+  pending?: string[];
+  pending_channel_approvals?: ChannelApprovalView[];
   warnings?: string[];
   last_error?: string | null;
 }
 
 export interface RemoteBundlePreview {
-  name: string;
+  id: string;
   version: string;
   protocol: string;
   reference: string;
   digest: string;
   config_digest: string;
-  module_permissions: ModuleApprovalMap;
-  modules: string[];
+  provides?: string[];
+  permissions?: string[];
+  channel_approvals?: ChannelApprovalView[];
+  is_meta?: boolean;
   total_layer_bytes: number;
   missing_layer_bytes: number;
   layer_count: number;
@@ -188,8 +196,7 @@ export interface ModuleUiSlot {
 }
 
 export interface SlotEntry {
-  bundle: string;
-  module: string;
+  id: string;
   slot_id: string;
   title: string;
   title_i18n?: Record<string, string> | null;
@@ -210,9 +217,10 @@ export interface ModuleUiManifest {
 }
 
 export interface SyncedUiModule {
-  bundle: string;
+  id: string;
+  storage_key: string;
   version: string;
-  module: string;
+  provides?: string[];
   ui: ModuleUiManifest;
   ui_sha256?: string | null;
   cache_dir?: string | null;
@@ -220,8 +228,7 @@ export interface SyncedUiModule {
 
 export interface ModuleStreamEvent<T = unknown> {
   subscription_id: string;
-  bundle: string;
-  module: string;
+  id: string;
   channel: string;
   payload: T;
 }
@@ -260,8 +267,8 @@ export interface RideThemeSnapshot {
 }
 
 export interface RideModuleIdentity {
-  bundle: string;
-  module: string;
+  id: string;
+  storageKey?: string;
 }
 
 export interface RideModuleContext {
@@ -324,8 +331,7 @@ export type PlatformName = 'macos' | 'windows' | 'linux' | 'ios' | 'android';
 export interface RideModuleSdk {
   ext: {
     http<Res = unknown>(opts: {
-      bundle?: string;
-      module?: string;
+      target?: string;
       method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
       path: string;
       query?: Record<string, string>;
@@ -334,8 +340,7 @@ export interface RideModuleSdk {
   };
   rpc: {
     call<Res = unknown>(opts: {
-      bundle?: string;
-      module?: string;
+      target?: string;
       channel?: string | null;
       request: unknown;
     }): Promise<Res>;
@@ -343,8 +348,7 @@ export interface RideModuleSdk {
   stream?: {
     subscribe<T = unknown>(
       opts: {
-        bundle?: string;
-        module?: string;
+        target?: string;
         channel: string;
         filter?: unknown;
       },
@@ -355,8 +359,7 @@ export interface RideModuleSdk {
     list(slotId: string): Promise<SlotEntry[]>;
     open(opts: {
       slotId: string;
-      bundle?: string;
-      module?: string;
+      target?: string;
       route?: string;
       params?: Record<string, unknown>;
       title?: string;
@@ -364,16 +367,8 @@ export interface RideModuleSdk {
     close(slotId?: string): Promise<void>;
   };
   media?: {
-    uploadPath(
-      scope: string,
-      path: string,
-      target?: { bundle?: string; module?: string },
-    ): Promise<string>;
-    size(
-      scope: string,
-      path: string,
-      target?: { bundle?: string; module?: string },
-    ): Promise<[number, number] | null>;
+    uploadPath(scope: string, path: string, target?: string): Promise<string>;
+    size(scope: string, path: string, target?: string): Promise<[number, number] | null>;
     streamInfo(): Promise<MediaProxyInfo | null>;
   };
   storage: {
@@ -400,8 +395,7 @@ export interface RideModuleSdk {
     pushSubPath(subPath: string): void;
     navigateApp(targetRoute: string): Promise<void>;
     navigateModule(
-      bundle: string,
-      module: string,
+      target: string,
       path?: string,
       params?: Record<string, unknown>,
     ): Promise<void>;

@@ -1,4 +1,4 @@
-//! `ride:ratatui@0.3.0` WIT host extension, live route/command registry, `SurfaceSession`,
+//! `ride:ratatui@0.4.0` WIT host extension, live route/command registry, `SurfaceSession`,
 //! and [`RouteHandle`].
 
 use std::collections::{HashMap, VecDeque};
@@ -90,8 +90,7 @@ impl SurfaceSession {
 #[derive(Clone)]
 pub struct RegisteredRouteEntry {
     pub instance_id: u64,
-    pub bundle: String,
-    pub module: String,
+    pub id: String,
     pub spec: RouteSpec,
     pub tx: mpsc::UnboundedSender<Arc<SurfaceSession>>,
 }
@@ -99,14 +98,13 @@ pub struct RegisteredRouteEntry {
 #[derive(Clone)]
 pub struct RegisteredCommandEntry {
     pub instance_id: u64,
-    pub bundle: String,
-    pub module: String,
+    pub id: String,
     pub spec: CommandSpec,
 }
 
 #[derive(Default)]
 struct RegistryInner {
-    instances: HashMap<u64, (String, String)>,
+    instances: HashMap<u64, String>,
     routes: Vec<RegisteredRouteEntry>,
     commands: Vec<RegisteredCommandEntry>,
     topics_by_instance: HashMap<u64, Vec<String>>,
@@ -170,13 +168,13 @@ impl TuiRouteRegistry {
         self.gen_tx.send_modify(|v| *v = v.wrapping_add(1));
     }
 
-    fn alloc_instance(&self, bundle: String, module: String) -> u64 {
+    fn alloc_instance(&self, module_id: String) -> u64 {
         let id = self.next_instance_id.fetch_add(1, Ordering::Relaxed);
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .instances
-            .insert(id, (bundle, module));
+            .insert(id, module_id);
         id
     }
 
@@ -215,7 +213,7 @@ impl TuiRouteRegistry {
         }
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let (bundle, module) = guard
+            let id = guard
                 .instances
                 .get(&instance_id)
                 .cloned()
@@ -225,8 +223,7 @@ impl TuiRouteRegistry {
                 .retain(|r| !(r.instance_id == instance_id && r.spec.path == spec.path));
             guard.routes.push(RegisteredRouteEntry {
                 instance_id,
-                bundle,
-                module,
+                id,
                 spec,
                 tx,
             });
@@ -238,7 +235,7 @@ impl TuiRouteRegistry {
     fn register_command(&self, instance_id: u64, spec: CommandSpec) -> Result<(), String> {
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let (bundle, module) = guard
+            let id = guard
                 .instances
                 .get(&instance_id)
                 .cloned()
@@ -248,8 +245,7 @@ impl TuiRouteRegistry {
                 .retain(|c| !(c.instance_id == instance_id && c.spec.id == spec.id));
             guard.commands.push(RegisteredCommandEntry {
                 instance_id,
-                bundle,
-                module,
+                id,
                 spec,
             });
         }
@@ -268,13 +264,9 @@ impl TuiRouteRegistry {
 
     pub fn snapshot_routes(&self) -> Vec<RegisteredRouteEntry> {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let mut latest: HashMap<(&str, &str, &str), &RegisteredRouteEntry> = HashMap::new();
+        let mut latest: HashMap<(&str, &str), &RegisteredRouteEntry> = HashMap::new();
         for entry in &guard.routes {
-            let key = (
-                entry.bundle.as_str(),
-                entry.module.as_str(),
-                entry.spec.path.as_str(),
-            );
+            let key = (entry.id.as_str(), entry.spec.path.as_str());
             match latest.get(&key) {
                 Some(prev) if prev.instance_id >= entry.instance_id => {}
                 _ => {
@@ -287,8 +279,7 @@ impl TuiRouteRegistry {
             a.spec
                 .order
                 .cmp(&b.spec.order)
-                .then_with(|| a.bundle.cmp(&b.bundle))
-                .then_with(|| a.module.cmp(&b.module))
+                .then_with(|| a.id.cmp(&b.id))
                 .then_with(|| a.spec.path.cmp(&b.spec.path))
         });
         out
@@ -296,13 +287,9 @@ impl TuiRouteRegistry {
 
     pub fn snapshot_commands(&self) -> Vec<RegisteredCommandEntry> {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let mut latest: HashMap<(&str, &str, &str), &RegisteredCommandEntry> = HashMap::new();
+        let mut latest: HashMap<(&str, &str), &RegisteredCommandEntry> = HashMap::new();
         for entry in &guard.commands {
-            let key = (
-                entry.bundle.as_str(),
-                entry.module.as_str(),
-                entry.spec.id.as_str(),
-            );
+            let key = (entry.id.as_str(), entry.spec.id.as_str());
             match latest.get(&key) {
                 Some(prev) if prev.instance_id >= entry.instance_id => {}
                 _ => {
@@ -330,23 +317,14 @@ impl TuiRouteRegistry {
         synced: &[SyncedModule],
     ) -> (usize, HashMap<String, usize>) {
         let routes = self.snapshot_routes();
-        let mut seen: HashMap<(&str, &str), ()> = HashMap::new();
         let mut counts: HashMap<String, usize> = HashMap::new();
         for r in &routes {
-            if !synced
-                .iter()
-                .any(|m| m.bundle == r.bundle && m.module == r.module)
-            {
+            if !synced.iter().any(|m| m.id == r.id) {
                 continue;
             }
-            if seen
-                .insert((r.bundle.as_str(), r.module.as_str()), ())
-                .is_none()
-            {
-                *counts.entry(r.bundle.clone()).or_insert(0) += 1;
-            }
+            *counts.entry(r.id.clone()).or_insert(0) += 1;
         }
-        (seen.len(), counts)
+        (counts.len(), counts)
     }
 
     pub fn mount_view(self: &Arc<Self>, entry: &RegisteredRouteEntry) -> RouteHandle {
@@ -518,13 +496,12 @@ impl TuiHostExtension {
 
 impl HostExtension for TuiHostExtension {
     fn name(&self) -> &str {
-        "ride:ratatui@0.3.0"
+        "ride:ratatui@0.4.0"
     }
 
     fn on_store_init(&self, state: &mut HostState) {
-        let bundle = state.bundle_context().bundle_name.clone();
-        let module = state.module_manifest().name.clone();
-        let instance_id = self.registry.alloc_instance(bundle, module);
+        let id = state.module_manifest().id.clone();
+        let instance_id = self.registry.alloc_instance(id);
         state.insert_extension_state(TuiScopeState {
             registry: Arc::clone(&self.registry),
             instance_id,
@@ -548,7 +525,7 @@ impl bindings::ride::ratatui::host::HostWithStore<HostState> for HasSelf<HostSta
                 .get()
                 .extension_state::<TuiScopeState>()
                 .map(|s| (Arc::clone(&s.registry), s.instance_id))
-                .ok_or_else(|| "ride:ratatui@0.3.0 state not initialized".to_string())
+                .ok_or_else(|| "ride:ratatui@0.4.0 state not initialized".to_string())
         })?;
         let (tx, rx) = mpsc::unbounded_channel();
         registry.register_route(instance_id, from_wit_route_spec(spec), tx)?;
@@ -563,7 +540,7 @@ fn scope_of(state: &HostState) -> Result<(Arc<TuiRouteRegistry>, u64), String> {
     state
         .extension_state::<TuiScopeState>()
         .map(|s| (Arc::clone(&s.registry), s.instance_id))
-        .ok_or_else(|| "ride:ratatui@0.3.0 state not initialized".to_string())
+        .ok_or_else(|| "ride:ratatui@0.4.0 state not initialized".to_string())
 }
 
 fn services_of(registry: &TuiRouteRegistry) -> Result<Arc<HostServices>, String> {
@@ -589,27 +566,18 @@ impl bindings::ride::ratatui::host::Host for HostState {
 
     fn rpc_call(
         &mut self,
-        target_bundle: String,
-        target_module: String,
+        target: String,
         channel: String,
         payload_json: String,
     ) -> Result<String, String> {
         let (registry, _) = scope_of(self)?;
         let services = services_of(&registry)?;
-        services.rpc_call(
-            self.bundle_context(),
-            self.module_manifest(),
-            &target_bundle,
-            &target_module,
-            &channel,
-            &payload_json,
-        )
+        services.rpc_call(self.module_manifest(), &target, &channel, &payload_json)
     }
 
     fn ext_http(
         &mut self,
-        target_bundle: String,
-        target_module: String,
+        target: String,
         method: String,
         path: String,
         query: Vec<(String, String)>,
@@ -617,14 +585,11 @@ impl bindings::ride::ratatui::host::Host for HostState {
     ) -> Result<(u16, Vec<u8>), String> {
         let (registry, _) = scope_of(self)?;
         let services = services_of(&registry)?;
-        let caller = ride_kernel::ModuleAddress::new(
-            &self.bundle_context().bundle_name,
-            &self.module_manifest().name,
-        );
-        let target = ride_kernel::ModuleAddress::new(target_bundle, target_module);
+        let caller = ride_kernel::ModuleAddress::new(&self.module_manifest().id);
+        let target_addr = ride_kernel::ModuleAddress::new(target);
         services.ext_http(
             &caller,
-            &target,
+            &target_addr,
             ride_kernel::ScopedHttpRequest {
                 method,
                 path,
@@ -638,19 +603,19 @@ impl bindings::ride::ratatui::host::Host for HostState {
     fn storage_get(&mut self, key: String) -> Result<Option<String>, String> {
         let (registry, _) = scope_of(self)?;
         let services = services_of(&registry)?;
-        services.storage_get(self.bundle_context(), self.module_manifest(), &key)
+        services.storage_get(self.module_manifest(), &key)
     }
 
     fn storage_set(&mut self, key: String, value: String) -> Result<(), String> {
         let (registry, _) = scope_of(self)?;
         let services = services_of(&registry)?;
-        services.storage_set(self.bundle_context(), self.module_manifest(), &key, &value)
+        services.storage_set(self.module_manifest(), &key, &value)
     }
 
     fn storage_remove(&mut self, key: String) -> Result<(), String> {
         let (registry, _) = scope_of(self)?;
         let services = services_of(&registry)?;
-        services.storage_remove(self.bundle_context(), self.module_manifest(), &key)
+        services.storage_remove(self.module_manifest(), &key)
     }
 
     fn topic_get(&mut self, topic: String) -> Result<Option<String>, String> {

@@ -11,13 +11,14 @@ use tar::Builder;
 
 use super::archive;
 use super::cas::{BlobCas, OciAssetIndex};
+use super::identity::storage_key;
 use super::install::ModuleLoader;
 use super::state::BundleState;
 use super::{
     BundleDirs, PeerBundleManifest, PeerBundleModuleEntry, is_valid_sha256_hex,
     module_approved_permissions, module_effectively_enabled, sha256_hex,
 };
-use crate::wasm::{BundleManifest, DangerousPermission, ModuleManifest};
+use crate::wasm::{DangerousPermission, ModuleManifest};
 
 #[derive(Clone)]
 pub(super) struct PeerManifestCache {
@@ -28,8 +29,8 @@ pub(super) struct PeerManifestCache {
     blob_paths: HashMap<String, PathBuf>,
 }
 
-struct PeerBundleSource {
-    manifest: BundleManifest,
+struct PeerModuleSource {
+    manifest: ModuleManifest,
     code_dir: PathBuf,
     state: BundleState,
 }
@@ -43,27 +44,23 @@ struct CacheBuildState<'a> {
 }
 
 impl ModuleLoader {
-    fn collect_peer_sources(&self) -> Result<Vec<PeerBundleSource>, String> {
+    fn collect_peer_sources(&self) -> Result<Vec<PeerModuleSource>, String> {
         let mut out = Vec::new();
         for state in self.list()? {
             if state.last_error.is_some() {
                 continue;
             }
-            let dirs = BundleDirs::new(&self.context().paths, &state.name);
+            let dirs = BundleDirs::new(&self.context().paths, &state.id);
             if !dirs.code().join(archive::MANIFEST).is_file() {
                 continue;
             }
             let Ok(manifest) = self.installed_manifest(&dirs) else {
                 continue;
             };
-            let has_enabled_module = manifest
-                .modules
-                .iter()
-                .any(|m| m.wasm.is_some() && module_effectively_enabled(m, &state));
-            if !has_enabled_module {
+            if manifest.wasm.is_none() || !module_effectively_enabled(&manifest, &state) {
                 continue;
             }
-            out.push(PeerBundleSource {
+            out.push(PeerModuleSource {
                 manifest,
                 code_dir: dirs.code(),
                 state,
@@ -94,17 +91,8 @@ impl ModuleLoader {
         let mut modules = Vec::new();
         for src in self.collect_peer_sources()? {
             let oci_index = OciAssetIndex::load(&src.code_dir);
-            for module in src
-                .manifest
-                .modules
-                .iter()
-                .filter(|m| m.wasm.is_some() && module_effectively_enabled(m, &src.state))
-            {
-                if let Some(entry) =
-                    build_peer_module_entry(&src, module, oci_index.as_ref(), &mut state)?
-                {
-                    modules.push(entry);
-                }
+            if let Some(entry) = build_peer_module_entry(&src, oci_index.as_ref(), &mut state)? {
+                modules.push(entry);
             }
         }
         let cached = PeerManifestCache {
@@ -155,19 +143,15 @@ impl ModuleLoader {
 
     pub fn prepare_peer_module(
         &self,
-        bundle_name: &str,
         manifest: &ModuleManifest,
         approved: &[DangerousPermission],
         assets_dir: Option<PathBuf>,
         bytes: &[u8],
     ) -> Result<Arc<dyn crate::wasm::BusModule>, String> {
         let effective = manifest.effective_permissions(approved);
-        let context = self.context().bundle_context(
-            bundle_name,
-            &manifest.name,
-            assets_dir,
-            &effective.dangerous,
-        );
+        let context = self
+            .context()
+            .bundle_context(&manifest.id, assets_dir, &effective.dangerous);
         Ok(Arc::new(self.context().runtime.prepare_module(
             manifest.clone(),
             context,
@@ -177,19 +161,17 @@ impl ModuleLoader {
 }
 
 fn build_peer_module_entry(
-    src: &PeerBundleSource,
-    module: &ModuleManifest,
+    src: &PeerModuleSource,
     oci_index: Option<&OciAssetIndex>,
     state: &mut CacheBuildState<'_>,
 ) -> Result<Option<PeerBundleModuleEntry>, String> {
+    let module = &src.manifest;
     let Some(wasm) = module.wasm.as_deref() else {
         return Ok(None);
     };
     let wasm_rel = archive::safe_relative(wasm)?;
-    let wasm_key = super::pack::slash_path(&wasm_rel);
-    let (wasm_sha256, wasm_size) = if let Some(blob_ref) = oci_index
-        .as_ref()
-        .and_then(|idx| idx.wasm_blobs.get(&wasm_key))
+    let (wasm_sha256, wasm_size) = if let Some(blob_ref) =
+        oci_index.as_ref().and_then(|idx| idx.wasm_blob.as_ref())
         && state
             .cas
             .has_verified(&blob_ref.sha256, Some(blob_ref.size))
@@ -205,10 +187,7 @@ fn build_peer_module_entry(
     };
     let (assets_sha256, assets_size) = if let Some(assets_str) = module.normalized_assets() {
         let assets_rel = archive::safe_relative(&assets_str)?;
-        let assets_key = super::pack::slash_path(&assets_rel);
-        if let Some(blob_ref) = oci_index
-            .as_ref()
-            .and_then(|idx| idx.asset_layers.get(&assets_key))
+        if let Some(blob_ref) = oci_index.as_ref().and_then(|idx| idx.assets_layer.as_ref())
             && state
                 .cas
                 .has_verified(&blob_ref.sha256, Some(blob_ref.size))
@@ -235,8 +214,9 @@ fn build_peer_module_entry(
     };
     let approved = module_approved_permissions(module, &src.state);
     Ok(Some(PeerBundleModuleEntry {
-        bundle: src.manifest.name.clone(),
-        version: src.manifest.version.clone(),
+        id: module.id.clone(),
+        storage_key: storage_key(&module.id),
+        version: module.version.clone(),
         manifest: module.clone(),
         approved,
         wasm_sha256,
@@ -373,11 +353,11 @@ mod tests {
     fn loader_for_test_bundle(
         paths: RidePaths,
         dirs: &BundleDirs,
-        name: &str,
+        id: &str,
         manifest: serde_json::Value,
     ) -> Arc<ModuleLoader> {
-        std::fs::write(dirs.code().join("bundle.json"), manifest.to_string()).expect("bundle.json");
-        let state = BundleState::new(name, "0.2.0");
+        std::fs::write(dirs.code().join("module.json"), manifest.to_string()).expect("module.json");
+        let state = BundleState::new(id, "0.2.0");
         state.save(&dirs.state()).expect("state");
         let runtime = WasmRuntime::new().expect("runtime");
         Arc::new(ModuleLoader::new(LoaderContext::new(
@@ -391,7 +371,7 @@ mod tests {
     fn peer_manifest_serves_every_enabled_module_wasm_and_assets() {
         let home = tempfile::tempdir().expect("temp home");
         let paths = RidePaths::new(home.path());
-        let dirs = BundleDirs::new(&paths, "demo-bundle");
+        let dirs = BundleDirs::new(&paths, "local/demo-mod");
         std::fs::create_dir_all(dirs.code().join("assets")).expect("assets dir");
 
         let wasm_bytes = b"\x00asm\x01\x00\x00\x00demo-mod".to_vec();
@@ -400,23 +380,20 @@ mod tests {
         std::fs::write(dirs.code().join("assets/index.html"), b"<html/>").expect("asset");
 
         let manifest = serde_json::json!({
-            "name": "demo-bundle",
+            "id": "local/demo-mod",
             "version": "0.2.0",
             "protocol": crate::wasm::PROTOCOL_VERSION,
-            "modules": [{
-                "name": "demo-mod",
-                "wasm": "demo.wasm",
-                "assets": "assets",
-                "capabilities": ["ext_http:self"]
-            }]
+            "wasm": "demo.wasm",
+            "assets": "assets",
+            "capabilities": ["ext_http:self"]
         });
-        let loader = loader_for_test_bundle(paths, &dirs, "demo-bundle", manifest);
+        let loader = loader_for_test_bundle(paths, &dirs, "local/demo-mod", manifest);
 
         let peer_manifest = loader.peer_manifest().expect("peer manifest");
         assert_eq!(peer_manifest.modules.len(), 1);
         let entry = &peer_manifest.modules[0];
-        assert_eq!(entry.bundle, "demo-bundle");
-        assert_eq!(entry.manifest.name, "demo-mod");
+        assert_eq!(entry.id, "local/demo-mod");
+        assert_eq!(entry.manifest.id, "local/demo-mod");
         assert_eq!(entry.wasm_sha256, expected_sha);
         assert_eq!(entry.wasm_size, wasm_bytes.len() as u64);
         assert!(entry.assets_sha256.is_some());
@@ -435,7 +412,7 @@ mod tests {
         let home = tempfile::tempdir().expect("temp home");
         let paths = RidePaths::new(home.path());
         let cas = BlobCas::new(paths.blob_cache());
-        let dirs = BundleDirs::new(&paths, "oci-assets-demo");
+        let dirs = BundleDirs::new(&paths, "local/oci-assets-mod");
         std::fs::create_dir_all(dirs.code().join("ui/demo")).expect("assets dir");
         std::fs::write(dirs.code().join("ui/demo/entry.js"), b"export default 1;").expect("entry");
 
@@ -447,34 +424,27 @@ mod tests {
         let wasm_sha = crate::bundle::sha256_hex(&wasm_bytes);
         cas.write_verified(&wasm_sha, &wasm_bytes).unwrap();
 
-        let mut index = OciAssetIndex::default();
-        index.asset_layers.insert(
-            "ui/demo".into(),
-            OciBlobRef {
-                sha256: assets_sha.clone(),
-                size: tar_gz_bytes.len() as u64,
-            },
-        );
-        index.wasm_blobs.insert(
-            "peer.wasm".into(),
-            OciBlobRef {
+        let index = OciAssetIndex {
+            wasm_blob: Some(OciBlobRef {
                 sha256: wasm_sha,
                 size: wasm_bytes.len() as u64,
-            },
-        );
+            }),
+            assets_prefix: Some("ui/demo".into()),
+            assets_layer: Some(OciBlobRef {
+                sha256: assets_sha.clone(),
+                size: tar_gz_bytes.len() as u64,
+            }),
+        };
         index.save(&dirs.code()).unwrap();
 
         let manifest = serde_json::json!({
-            "name": "oci-assets-demo",
+            "id": "local/oci-assets-mod",
             "version": "0.2.0",
             "protocol": crate::wasm::PROTOCOL_VERSION,
-            "modules": [{
-                "name": "oci-assets-mod",
-                "wasm": "peer.wasm",
-                "assets": "ui/demo"
-            }]
+            "wasm": "peer.wasm",
+            "assets": "ui/demo"
         });
-        let loader = loader_for_test_bundle(paths, &dirs, "oci-assets-demo", manifest);
+        let loader = loader_for_test_bundle(paths, &dirs, "local/oci-assets-mod", manifest);
         let peer_manifest = loader.peer_manifest().unwrap();
         assert_eq!(peer_manifest.modules.len(), 1);
         assert_eq!(
@@ -495,38 +465,43 @@ mod tests {
     fn peer_manifest_skips_a_module_the_user_disabled() {
         let home = tempfile::tempdir().expect("temp home");
         let paths = RidePaths::new(home.path());
-        let dirs = BundleDirs::new(&paths, "two-mods");
-        std::fs::create_dir_all(dirs.code()).unwrap();
-        for part in ["a", "b"] {
-            std::fs::write(
-                dirs.code().join(format!("{part}.wasm")),
-                b"\x00asm\x01\x00\x00\x00",
-            )
-            .unwrap();
+        for (id, disabled) in [("local/mod-a", false), ("local/mod-b", false)] {
+            let dirs = BundleDirs::new(&paths, id);
+            std::fs::create_dir_all(dirs.code()).unwrap();
+            std::fs::write(dirs.code().join("mod.wasm"), b"\x00asm\x01\x00\x00\x00").unwrap();
+            let manifest = serde_json::json!({
+                "id": id,
+                "version": "0.2.0",
+                "protocol": crate::wasm::PROTOCOL_VERSION,
+                "wasm": "mod.wasm",
+            });
+            std::fs::write(dirs.code().join("module.json"), manifest.to_string()).unwrap();
+            let mut state = BundleState::new(id, "0.2.0");
+            state.disabled = disabled;
+            state.save(&dirs.state()).unwrap();
         }
-        let manifest = serde_json::json!({
-            "name": "two-mods",
-            "version": "0.2.0",
-            "protocol": crate::wasm::PROTOCOL_VERSION,
-            "modules": [
-                { "name": "mod-a", "wasm": "a.wasm" },
-                { "name": "mod-b", "wasm": "b.wasm" },
-            ],
-        });
-        let loader = loader_for_test_bundle(paths, &dirs, "two-mods", manifest);
-        let names = |m: crate::bundle::PeerBundleManifest| -> Vec<String> {
-            m.modules.into_iter().map(|e| e.manifest.name).collect()
+        let runtime = WasmRuntime::new().expect("runtime");
+        let loader = Arc::new(ModuleLoader::new(LoaderContext::new(
+            runtime,
+            paths.clone(),
+            NodeRole::Center,
+        )));
+        let ids = |m: crate::bundle::PeerBundleManifest| -> Vec<String> {
+            let mut out: Vec<String> = m.modules.into_iter().map(|e| e.id).collect();
+            out.sort();
+            out
         };
         assert_eq!(
-            names(loader.peer_manifest().unwrap()),
-            vec!["mod-a", "mod-b"]
+            ids(loader.peer_manifest().unwrap()),
+            vec!["local/mod-a", "local/mod-b"]
         );
 
-        let mut state = BundleState::load(&dirs.state()).unwrap().unwrap();
-        state.disabled_modules = vec!["mod-a".to_string()];
-        state.save(&dirs.state()).unwrap();
+        let dirs_a = BundleDirs::new(&paths, "local/mod-a");
+        let mut state_a = BundleState::load(&dirs_a.state()).unwrap().unwrap();
+        state_a.disabled = true;
+        state_a.save(&dirs_a.state()).unwrap();
         loader.bump_generation();
 
-        assert_eq!(names(loader.peer_manifest().unwrap()), vec!["mod-b"]);
+        assert_eq!(ids(loader.peer_manifest().unwrap()), vec!["local/mod-b"]);
     }
 }

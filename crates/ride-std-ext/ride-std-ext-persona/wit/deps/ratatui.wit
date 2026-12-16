@@ -1,4 +1,4 @@
-package ride:ratatui@0.3.0;
+package ride:ratatui@0.4.0;
 
 interface types {
     enum log-level { debug, info, warn, error }
@@ -232,7 +232,7 @@ interface dom {
         ack: func(handled: bool);
         events: async func() -> stream<ui-event>;
 
-        stream-open: func(target-bundle: string, target-module: string, channel: string, filter-json: option<string>) -> result<u64, string>;
+        stream-open: func(target: string, channel: string, filter-json: option<string>) -> result<u64, string>;
         stream-close: func(sub-id: u64);
         topic-set: func(topic: string, payload-json: string) -> result<_, string>;
         navigate: func(route-path: string, params-json: option<string>) -> result<_, string>;
@@ -253,8 +253,8 @@ interface host {
     register-topics: func(topics: list<string>) -> result<_, string>;
 
     log: func(level: log-level, msg: string);
-    rpc-call: func(target-bundle: string, target-module: string, channel: string, payload-json: string) -> result<string, string>;
-    ext-http: func(target-bundle: string, target-module: string, method: string, path: string, query: list<tuple<string, string>>, body: list<u8>) -> result<tuple<u16, list<u8>>, string>;
+    rpc-call: func(target: string, channel: string, payload-json: string) -> result<string, string>;
+    ext-http: func(target: string, method: string, path: string, query: list<tuple<string, string>>, body: list<u8>) -> result<tuple<u16, list<u8>>, string>;
 
     storage-get: func(key: string) -> result<option<string>, string>;
     storage-set: func(key: string, value: string) -> result<_, string>;

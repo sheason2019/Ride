@@ -1,5 +1,5 @@
 //! Draining-instance isolation under `call` (`allow_draining`) and `publish`
-//! (`ride:kernel@0.3.0`).
+//! (`ride:kernel@0.4.0`).
 
 use super::super::*;
 use super::{NetworkBehavior, listener, network_bus};

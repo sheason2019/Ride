@@ -31,7 +31,7 @@ import type {
 const dummyContext: RideModuleContext = {
   daemonUrl: 'http://127.0.0.1:17433',
   daemonConnected: true,
-  moduleIdentity: { bundle: 'ride-std', module: 'ride-std-chat' },
+  moduleIdentity: { id: 'ghcr.io/sheason2019/ride-std-chat' },
   routePath: '/',
   routeParams: {},
   theme: 'light',
@@ -246,8 +246,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       slots: {
         list: vi.fn().mockResolvedValue([
           {
-            bundle: 'ride-std',
-            module: 'ride-std-persona',
+            id: 'ghcr.io/sheason2019/ride-std-ext-persona',
             slot_id: 'ride-std.chat.action',
             title: 'Persona',
             route: '/persona',
@@ -298,12 +297,11 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     ).toHaveLength(0);
 
     // Generic slot action button opens slot drawer with active agentId
-    const slotBtn = await screen.findByTestId('chat-slot-action-ride-std-persona');
+    const slotBtn = await screen.findByTestId('chat-slot-action-ghcr.io/sheason2019/ride-std-ext-persona');
     await user.click(slotBtn);
     expect(openSlot).toHaveBeenCalledWith({
       slotId: 'ride-std.chat.action',
-      bundle: 'ride-std',
-      module: 'ride-std-persona',
+      target: 'ghcr.io/sheason2019/ride-std-ext-persona',
       route: '/persona',
       params: { agentId: 'agent-1' },
       title: 'Persona',
@@ -374,8 +372,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     act(() => {
       streamHandler?.({
         subscription_id: 's1',
-        bundle: 'ride-std',
-        module: 'ride-std-client',
+        id: 'ghcr.io/sheason2019/ride-std-client',
         channel: 'client-events',
         payload: {
           type: 'conversation_step',
@@ -499,7 +496,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await user.click(screen.getByTestId('save-config-btn'));
     await waitFor(() => {
       expect(modelsHttp).toHaveBeenCalledWith(
-        expect.objectContaining({ module: 'self', method: 'PUT', path: '/config' }),
+        expect.objectContaining({ target: 'self', method: 'PUT', path: '/config' }),
       );
     });
   });

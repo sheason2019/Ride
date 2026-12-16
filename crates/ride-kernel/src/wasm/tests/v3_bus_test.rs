@@ -1,7 +1,7 @@
-//! Unit tests for `ride:kernel@0.3.0` microservice bus guarantees:
+//! Unit tests for `ride:kernel@0.4.0` microservice bus guarantees:
 //! `gather` fan-out & outer aspect filtering, `publish` projector->observer
 //! ordering & per-key FIFO, `next()` refusal on publish/contributor hops,
-//! cross-bundle same-module coexistence, depth guard, and DAG boot waiting.
+//! distinct canonical package coexistence, depth guard, and DAG boot waiting.
 
 use super::super::*;
 use crate::wasm::network::MAX_CHAIN_DEPTH;
@@ -13,16 +13,14 @@ type CustomHandler =
     Arc<dyn Fn(Bus, ListenerInvocation) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 
 struct CustomFnModule {
-    bundle: &'static str,
-    name: &'static str,
+    id: &'static str,
     spec: ListenSpec,
     handler: CustomHandler,
 }
 
 impl CustomFnModule {
     fn new(
-        bundle: &'static str,
-        name: &'static str,
+        id: &'static str,
         spec: ListenSpec,
         handler: impl Fn(Bus, ListenerInvocation) -> BoxFuture<'static, Result<(), String>>
         + Send
@@ -30,8 +28,7 @@ impl CustomFnModule {
         + 'static,
     ) -> Self {
         Self {
-            bundle,
-            name,
+            id,
             spec,
             handler: Arc::new(handler),
         }
@@ -40,11 +37,7 @@ impl CustomFnModule {
 
 impl BusModule for CustomFnModule {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new(self.name).with_listen_spec(self.spec.clone())
-    }
-
-    fn bundle_name(&self) -> Option<&str> {
-        Some(self.bundle)
+        ModuleManifest::new(self.id).with_listen_spec(self.spec.clone())
     }
 
     fn deliver(
@@ -60,8 +53,7 @@ impl BusModule for CustomFnModule {
 async fn gather_fans_out_concurrently_isolates_errors_and_timeouts_and_runs_aspect() {
     let orch = Orchestrator::new();
     orch.mount_module(Arc::new(CustomFnModule::new(
-        "b-ok",
-        "fast",
+        "local/b-ok",
         ListenSpec::new("ext::tools", ListenRole::Contributor),
         |bus, inv| {
             Box::pin(async move {
@@ -72,14 +64,12 @@ async fn gather_fans_out_concurrently_isolates_errors_and_timeouts_and_runs_aspe
         },
     )));
     orch.mount_module(Arc::new(CustomFnModule::new(
-        "b-err",
-        "broken",
+        "local/b-err",
         ListenSpec::new("ext::tools", ListenRole::Contributor),
         |_bus, _inv| Box::pin(async { Err("bad contributor".to_string()) }),
     )));
     orch.mount_module(Arc::new(CustomFnModule::new(
-        "b-slow",
-        "slow",
+        "local/b-slow",
         ListenSpec::new("ext::tools", ListenRole::Contributor),
         |bus, inv| {
             Box::pin(async move {
@@ -92,8 +82,7 @@ async fn gather_fans_out_concurrently_isolates_errors_and_timeouts_and_runs_aspe
     )));
     // Outer aspect wraps the gather fan-out and stamps metadata or filters results.
     orch.mount_module(Arc::new(CustomFnModule::new(
-        "b-aspect",
-        "filter",
+        "local/b-aspect",
         ListenSpec::new("ext::tools", ListenRole::Aspect),
         |bus, inv| {
             Box::pin(async move {
@@ -106,7 +95,7 @@ async fn gather_fans_out_concurrently_isolates_errors_and_timeouts_and_runs_aspe
                     "aspect_saw".into(),
                     items.len().to_string().into_bytes(),
                 );
-                // Retain sorted by source bundle for deterministic assertion.
+                // Retain sorted by source ID for deterministic assertion.
                 items.sort_by(|a, b| a.source.cmp(&b.source));
                 bus.network.set_contributions(inv.chain_id, items);
                 Ok(())
@@ -134,14 +123,14 @@ async fn gather_fans_out_concurrently_isolates_errors_and_timeouts_and_runs_aspe
         Some(&b"3"[..])
     );
     assert_eq!(contributions.len(), 3);
-    assert_eq!(contributions[0].source, ModuleKey::new("b-err", "broken"));
+    assert_eq!(contributions[0].source, ModuleKey::new("local/b-err"));
     assert_eq!(
         contributions[0].outcome.as_ref().unwrap_err(),
         "bad contributor"
     );
-    assert_eq!(contributions[1].source, ModuleKey::new("b-ok", "fast"));
+    assert_eq!(contributions[1].source, ModuleKey::new("local/b-ok"));
     assert_eq!(contributions[1].outcome.as_ref().unwrap(), br#"["bash"]"#);
-    assert_eq!(contributions[2].source, ModuleKey::new("b-slow", "slow"));
+    assert_eq!(contributions[2].source, ModuleKey::new("local/b-slow"));
     assert!(
         contributions[2]
             .outcome
@@ -160,8 +149,7 @@ async fn publish_runs_projectors_synchronously_before_returning_and_preserves_ke
 
     let log_proj = Arc::clone(&log);
     orch.mount_module(Arc::new(CustomFnModule::new(
-        "ride-std",
-        "persist",
+        "local/persist",
         ListenSpec::new("agent::event", ListenRole::Projector),
         move |bus, inv| {
             let log = Arc::clone(&log_proj);
@@ -181,8 +169,7 @@ async fn publish_runs_projectors_synchronously_before_returning_and_preserves_ke
 
     let log_obs = Arc::clone(&log);
     orch.mount_module(Arc::new(CustomFnModule::new(
-        "ride-std-ext",
-        "sources",
+        "local/sources",
         ListenSpec::new("agent::event", ListenRole::Observer),
         move |bus, inv| {
             let log = Arc::clone(&log_obs);
@@ -228,18 +215,17 @@ async fn publish_runs_projectors_synchronously_before_returning_and_preserves_ke
 }
 
 #[tokio::test]
-async fn cross_bundle_same_module_name_coexists_on_bus() {
+async fn same_short_name_under_distinct_origins_coexists_on_bus() {
     let visits = Arc::new(Mutex::new(Vec::new()));
     let orch = Orchestrator::new();
     let v1 = Arc::clone(&visits);
     orch.mount_module(Arc::new(CustomFnModule::new(
-        "bundle-a",
-        "worker",
+        "local/worker",
         ListenSpec::new("shared::work", ListenRole::Aspect),
         move |bus, inv| {
             let v1 = Arc::clone(&v1);
             Box::pin(async move {
-                v1.lock().unwrap().push("bundle-a/worker".to_string());
+                v1.lock().unwrap().push("local/worker".to_string());
                 bus.run_network_frame(inv.chain_id, inv.frame_id, inv.step_index + 1)
                     .await
             })
@@ -247,13 +233,12 @@ async fn cross_bundle_same_module_name_coexists_on_bus() {
     )));
     let v2 = Arc::clone(&visits);
     orch.mount_module(Arc::new(CustomFnModule::new(
-        "bundle-b",
-        "worker",
+        "ghcr.io/other/worker",
         ListenSpec::new("shared::work", ListenRole::Default),
         move |bus, inv| {
             let v2 = Arc::clone(&v2);
             Box::pin(async move {
-                v2.lock().unwrap().push("bundle-b/worker".to_string());
+                v2.lock().unwrap().push("ghcr.io/other/worker".to_string());
                 bus.network.set_response(inv.chain_id, b"ok".to_vec());
                 Ok(())
             })
@@ -261,8 +246,8 @@ async fn cross_bundle_same_module_name_coexists_on_bus() {
     )));
 
     let bus = orch.bus();
-    assert!(bus.is_mounted("bundle-a", "worker"));
-    assert!(bus.is_mounted("bundle-b", "worker"));
+    assert!(bus.is_mounted("local/worker"));
+    assert!(bus.is_mounted("ghcr.io/other/worker"));
     let chain = bus.network.open();
     bus.call_on_chain(
         chain,
@@ -272,10 +257,10 @@ async fn cross_bundle_same_module_name_coexists_on_bus() {
         CallOptions::default(),
     )
     .await
-    .expect("same module name across distinct bundles runs without collision");
+    .expect("same short name across distinct origins runs without collision");
     assert_eq!(
         visits.lock().unwrap().as_slice(),
-        &["bundle-a/worker", "bundle-b/worker"]
+        &["local/worker", "ghcr.io/other/worker"]
     );
 }
 
@@ -283,14 +268,13 @@ async fn cross_bundle_same_module_name_coexists_on_bus() {
 async fn max_chain_depth_blocks_unbounded_recursion() {
     let orch = Orchestrator::new();
     orch.mount_module(Arc::new(CustomFnModule::new(
-        "b",
-        "loop",
+        "local/loop",
         ListenSpec::new("loop::ch", ListenRole::Default),
         |bus, inv| {
             Box::pin(async move {
                 bus.call_on_chain(
                     inv.chain_id,
-                    ModuleKey::new("b", "loop"),
+                    ModuleKey::new("local/loop"),
                     None,
                     "loop::ch",
                     CallOptions::default(),
@@ -323,8 +307,7 @@ async fn waiting_modules_activate_and_emit_service_changed() {
     let sev = Arc::clone(&service_events);
     let orch = Orchestrator::new();
     orch.mount_module(Arc::new(CustomFnModule::new(
-        "watcher",
-        "watcher",
+        "local/watcher",
         ListenSpec::new(SERVICE_CHANGED_CHANNEL, ListenRole::Observer),
         move |bus, inv| {
             let sev = Arc::clone(&sev);
@@ -338,14 +321,13 @@ async fn waiting_modules_activate_and_emit_service_changed() {
 
     let bus = orch.bus();
     let waiting_mod = Arc::new(CustomFnModule::new(
-        "consumer",
-        "needs-db",
+        "local/needs-db",
         ListenSpec::new("consumer::ping", ListenRole::Default),
         |_bus, _inv| Box::pin(async { Ok(()) }),
     ));
     let mut plan = resolve_boot_layers(&[(
-        ModuleKey::new("consumer", "needs-db"),
-        &ModuleManifest::new("needs-db")
+        ModuleKey::new("local/needs-db"),
+        &ModuleManifest::new("local/needs-db")
             .with_require("db::ready")
             .with_listen("consumer::ping", ListenRole::Default),
     )])
@@ -354,7 +336,7 @@ async fn waiting_modules_activate_and_emit_service_changed() {
     let missing = std::mem::take(&mut plan.waiting[0].missing_requires);
 
     bus.register_waiting(
-        ModuleKey::new("consumer", "needs-db"),
+        ModuleKey::new("local/needs-db"),
         Arc::clone(&waiting_mod) as Arc<dyn BusModule>,
         missing,
     );
@@ -362,8 +344,7 @@ async fn waiting_modules_activate_and_emit_service_changed() {
 
     // Mount and start the provider on db::ready.
     let provider = Arc::new(CustomFnModule::new(
-        "core",
-        "db",
+        "local/db",
         ListenSpec::new("db::ready", ListenRole::Default),
         |_bus, _inv| Box::pin(async { Ok(()) }),
     ));

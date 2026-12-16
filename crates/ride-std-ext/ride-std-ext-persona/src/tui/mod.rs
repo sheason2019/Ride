@@ -1,4 +1,4 @@
-//! Pure WIT `ride:ratatui@0.3.0` TUI registration and runner for
+//! Pure WIT `ride:ratatui@0.4.0` TUI registration and runner for
 //! `ride-std-persona` (`/persona`).
 
 mod model;
@@ -38,6 +38,13 @@ pub(crate) async fn mount_tui() -> Result<(), String> {
     Ok(())
 }
 
+const ZERO_PAD: Spacing = Spacing {
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+};
+
 pub(super) fn ui_style(dir: FlexDirection) -> Style {
     Style {
         direction: dir,
@@ -46,12 +53,7 @@ pub(super) fn ui_style(dir: FlexDirection) -> Style {
         height: Dimension::Auto,
         max_width: None,
         gap: 0,
-        padding: Spacing {
-            top: 0,
-            right: 0,
-            bottom: 0,
-            left: 0,
-        },
+        padding: ZERO_PAD,
         align_items: Align::Stretch,
         justify_content: Justify::Start,
         border: None,

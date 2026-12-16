@@ -1,6 +1,6 @@
 package ride:test-tui-guest@0.2.0;
 
 world test-tui-guest {
-    include ride:kernel/ride-module@0.3.0;
-    include ride:ratatui/ratatui-host@0.3.0;
+    include ride:kernel/ride-module@0.4.0;
+    include ride:ratatui/ratatui-host@0.4.0;
 }

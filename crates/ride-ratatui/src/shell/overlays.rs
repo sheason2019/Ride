@@ -319,20 +319,6 @@ mod tests {
 
     use super::*;
 
-    fn dump(buf: &ratatui::buffer::Buffer) -> String {
-        let mut out = String::new();
-        for y in 0..buf.area.height {
-            let mut x = 0u16;
-            while x < buf.area.width {
-                let sym = buf[(x, y)].symbol();
-                out.push_str(sym);
-                x = x.saturating_add(sym.width().max(1) as u16);
-            }
-            out.push('\n');
-        }
-        out
-    }
-
     #[test]
     fn toast_confirm_and_palette_render_borderless_with_scrim_and_shadow() {
         for theme in [SurfaceTheme::dark(None), SurfaceTheme::light(None)] {
@@ -345,7 +331,7 @@ mod tests {
             let backend = TestBackend::new(60, 12);
             let mut term = Terminal::new(backend).unwrap();
             let completed = term.draw(|f| toast.render(f, f.area(), &theme)).unwrap();
-            let text = dump(completed.buffer);
+            let text = crate::test_buffer_text(completed.buffer);
             assert!(text.contains("已切换模型为测试模型"), "{text}");
             assert!(!text.contains('┌') && !text.contains('┘'), "{text}");
 
@@ -357,7 +343,7 @@ mod tests {
             let backend2 = TestBackend::new(35, 10);
             let mut term2 = Terminal::new(backend2).unwrap();
             let c2 = term2.draw(|f| dlg.render(f, f.area(), &theme)).unwrap();
-            let t2 = dump(c2.buffer);
+            let t2 = crate::test_buffer_text(c2.buffer);
             assert!(t2.contains("[否]   > 是 <"), "{t2}");
             assert!(!t2.contains('┌') && !t2.contains('┘'), "{t2}");
             assert!(t2.contains('▀'), "missing bottom half-block shadow: {t2}");
@@ -376,7 +362,7 @@ mod tests {
             let backend3 = TestBackend::new(76, 16);
             let mut term3 = Terminal::new(backend3).unwrap();
             let c3 = term3.draw(|f| pal.render(f, f.area(), &theme)).unwrap();
-            let t3 = dump(c3.buffer);
+            let t3 = crate::test_buffer_text(c3.buffer);
             assert!(t3.contains("命令面板 (Ctrl+K)"), "{t3}");
             assert!(t3.contains("选择模型"), "{t3}");
             assert!(!t3.contains('┌') && !t3.contains('┘'), "{t3}");

@@ -1,5 +1,5 @@
 //! Local OCI Image Layout (`<dir>/oci-layout` + `index.json` + `blobs/sha256/*`
-//! or single-file `.oci.tar`) reading, verification, and staging.
+//! or single-file `.oci.tar`) reading, verification, and CAS staging.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
@@ -11,21 +11,23 @@ use tar::{Archive, EntryType};
 
 use super::archive::{self, MAX_BUNDLE_ARTIFACT_BYTES};
 use super::cas::{BlobCas, OciAssetIndex, OciBlobRef};
+use super::identity::storage_key;
 use super::oci_contract::{
     MAX_ASSETS_ARCHIVE_ENTRIES, MAX_OCI_MANIFEST_BYTES, OCI_INDEX_MEDIA_TYPE,
-    OCI_MANIFEST_MEDIA_TYPE, OciLayerRole, RIDE_BUNDLE_ARTIFACT_TYPE, ValidatedOciManifest,
+    OCI_MANIFEST_MEDIA_TYPE, OciLayerRole, ValidatedOciManifest, WASM_CONFIG_MEDIA_TYPE,
     parse_and_validate_manifest, parse_sha256_digest, unpack_assets_tar_gz,
-    validate_config_and_layers,
+    validate_module_package, validate_wasm_config,
 };
 use super::{BundleDirs, sha256_hex};
 use crate::host::RidePaths;
-use crate::wasm::BundleManifest;
+use crate::wasm::ModuleManifest;
 
 #[derive(Debug)]
 pub struct VerifiedOciPackage {
     pub manifest_digest: String,
     pub config_digest: String,
-    pub bundle_manifest: BundleManifest,
+    pub metadata_digest: String,
+    pub manifest: ModuleManifest,
     pub validated: ValidatedOciManifest,
     pub blobs: BTreeMap<String, Vec<u8>>,
 }
@@ -61,9 +63,7 @@ pub fn load_oci_layout(path: &Path) -> Result<VerifiedOciPackage, String> {
     verify_layout_store(store)
 }
 
-/// Load and verify an OCI layout carried as tar / tar.gz bytes, the shape a
-/// bytes install hands over. A zip is refused by name rather than leaving the
-/// tar reader to guess.
+/// Load and verify an OCI layout carried as tar / tar.gz bytes.
 pub fn load_oci_tar_bytes(bytes: &[u8]) -> Result<VerifiedOciPackage, String> {
     if bytes.starts_with(b"PK") {
         return Err(
@@ -96,11 +96,13 @@ fn verify_layout_store(store: BTreeMap<String, Vec<u8>>) -> Result<VerifiedOciPa
     let config_bytes = store
         .get(&config_key)
         .ok_or_else(|| format!("OCI layout missing config blob `{config_key}`"))?;
-    let bundle_manifest = validate_config_and_layers(&validated, config_bytes)?;
+    let wasm_config = validate_wasm_config(&validated, config_bytes)?;
 
     let mut blobs = BTreeMap::new();
     blobs.insert(validated.manifest_digest.clone(), manifest_bytes);
     blobs.insert(validated.config_digest.clone(), config_bytes.clone());
+    let mut metadata_bytes: Option<Vec<u8>> = None;
+    let mut metadata_digest = String::new();
     for layer in &validated.layers {
         let key = format!("blobs/sha256/{}", layer.digest_hex);
         let bytes = store
@@ -121,13 +123,20 @@ fn verify_layout_store(store: BTreeMap<String, Vec<u8>>) -> Result<VerifiedOciPa
                 layer.title, layer.digest_hex
             ));
         }
+        if layer.role == OciLayerRole::ModuleMetadata {
+            metadata_digest = format!("sha256:{}", layer.digest_hex);
+            metadata_bytes = Some(bytes.clone());
+        }
         blobs.insert(layer.digest_hex.clone(), bytes.clone());
     }
+
+    let manifest = validate_module_package(&validated, &wasm_config, metadata_bytes.as_deref())?;
 
     Ok(VerifiedOciPackage {
         manifest_digest: format!("sha256:{}", validated.manifest_digest),
         config_digest: format!("sha256:{}", validated.config_digest),
-        bundle_manifest,
+        metadata_digest,
+        manifest,
         validated,
         blobs,
     })
@@ -158,7 +167,6 @@ fn resolve_manifest_from_store(
     }
     let mt = desc.media_type().to_string();
     if mt == OCI_INDEX_MEDIA_TYPE {
-        // Allow at most 1 nested index hop.
         let nested = ImageIndex::from_reader(blob.as_slice())
             .map_err(|err| format!("invalid nested OCI index: {err}"))?;
         let inner = select_manifest_descriptor(&nested)?;
@@ -184,7 +192,7 @@ fn select_manifest_descriptor(index: &ImageIndex) -> Result<&oci_spec::image::De
     if let Some(found) = manifests.iter().find(|d| {
         d.artifact_type()
             .as_ref()
-            .is_some_and(|at| at.to_string() == RIDE_BUNDLE_ARTIFACT_TYPE)
+            .is_some_and(|at| at.to_string() == WASM_CONFIG_MEDIA_TYPE)
     }) {
         return Ok(found);
     }
@@ -198,10 +206,7 @@ fn select_manifest_descriptor(index: &ImageIndex) -> Result<&oci_spec::image::De
     if manifests.len() == 1 {
         return Ok(&manifests[0]);
     }
-    Err(
-        "OCI index.json contains multiple manifests and none matches ride bundle artifactType"
-            .into(),
-    )
+    Err("OCI index.json contains multiple manifests and none can be selected unambiguously".into())
 }
 
 pub(super) fn read_layout_dir(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
@@ -341,77 +346,68 @@ fn read_tar_entries<R: Read>(reader: R) -> Result<BTreeMap<String, Vec<u8>>, Str
     Ok(out)
 }
 
-/// Persist verified blobs from `pkg` into host CAS and stage into `bundles/.staging/<name>/`.
+/// Persist verified blobs from `pkg` into host CAS and stage into `modules/.staging/<storage_key>/`.
 pub fn stage_oci_package(paths: &RidePaths, pkg: &VerifiedOciPackage) -> Result<PathBuf, String> {
     let cas = BlobCas::new(paths.blob_cache());
     for (hex, bytes) in &pkg.blobs {
         cas.write_verified(hex, bytes)?;
     }
-    stage_from_cas(paths, &cas, &pkg.validated, &pkg.bundle_manifest)
+    stage_from_cas(paths, &cas, &pkg.validated, &pkg.manifest)
 }
 
-/// Stage a validated OCI bundle directly from host CAS into `bundles/.staging/<name>/`
+/// Stage a validated OCI module package directly from host CAS into `modules/.staging/<storage_key>/`
 /// and emit `.oci-assets.json` for zero-recompression peer distribution.
 pub fn stage_from_cas(
     paths: &RidePaths,
     cas: &BlobCas,
     validated: &ValidatedOciManifest,
-    manifest: &BundleManifest,
+    manifest: &ModuleManifest,
 ) -> Result<PathBuf, String> {
-    let staging = BundleDirs::staging_root(paths).join(&manifest.name);
+    let staging = BundleDirs::staging_root(paths).join(storage_key(&manifest.id));
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|err| format!("{}: {err}", staging.display()))?;
 
     let stage_result = (|| -> Result<(), String> {
-        let config_bytes = cas
-            .read_verified(&validated.config_digest)?
-            .ok_or_else(|| {
-                format!(
-                    "missing verified config blob `sha256:{}`",
-                    validated.config_digest
-                )
-            })?;
-        std::fs::write(staging.join(archive::MANIFEST), config_bytes)
+        let meta_layer = validated
+            .metadata_layer()
+            .ok_or_else(|| "missing Ride module metadata layer".to_string())?;
+        let meta_bytes = cas.read_verified(&meta_layer.digest_hex)?.ok_or_else(|| {
+            format!(
+                "missing verified metadata layer `sha256:{}`",
+                meta_layer.digest_hex
+            )
+        })?;
+        std::fs::write(staging.join(archive::MANIFEST), meta_bytes)
             .map_err(|err| format!("{}: {err}", staging.display()))?;
 
         let mut asset_index = OciAssetIndex::default();
-        for layer in &validated.layers {
-            let blob_ref = OciBlobRef {
+        if let (Some(wasm_rel), Some(layer)) = (manifest.wasm.as_deref(), validated.wasm_layer()) {
+            let rel = archive::safe_relative(wasm_rel)?;
+            let dst = staging.join(&rel);
+            cas.link_or_copy_to(&layer.digest_hex, &dst)?;
+            asset_index.wasm_blob = Some(OciBlobRef {
                 sha256: layer.digest_hex.clone(),
                 size: layer.size,
-            };
-            match layer.role {
-                OciLayerRole::ModuleWasm => {
-                    let rel = archive::safe_relative(&layer.title)?;
-                    let dst = staging.join(&rel);
-                    cas.link_or_copy_to(&layer.digest_hex, &dst)?;
-                    asset_index
-                        .wasm_blobs
-                        .insert(rel.to_string_lossy().into_owned(), blob_ref);
-                }
-                OciLayerRole::ModuleAssets => {
-                    let prefix = layer
-                        .assets_prefix
-                        .as_deref()
-                        .ok_or_else(|| format!("missing assets prefix for `{}`", layer.title))?;
-                    let bytes = cas.read_verified(&layer.digest_hex)?.ok_or_else(|| {
-                        format!("missing verified assets layer `{}`", layer.title)
-                    })?;
-                    let assets_dir = staging.join(archive::safe_relative(prefix)?);
-                    unpack_assets_tar_gz(&bytes, &assets_dir)?;
-                    asset_index
-                        .asset_layers
-                        .insert(prefix.to_string(), blob_ref);
-                }
-            }
+            });
+        }
+        if let (Some(prefix), Some(layer)) =
+            (manifest.normalized_assets(), validated.assets_layer())
+        {
+            let bytes = cas
+                .read_verified(&layer.digest_hex)?
+                .ok_or_else(|| format!("missing verified assets layer `{}`", layer.title))?;
+            let assets_dir = staging.join(archive::safe_relative(&prefix)?);
+            unpack_assets_tar_gz(&bytes, &assets_dir)?;
+            asset_index.assets_layer = Some(OciBlobRef {
+                sha256: layer.digest_hex.clone(),
+                size: layer.size,
+            });
+            asset_index.assets_prefix = Some(prefix);
         }
         asset_index.save(&staging)?;
 
-        for module in &manifest.modules {
-            let sandbox = paths.module_sandbox(&manifest.name, &module.name);
-            std::fs::create_dir_all(&sandbox)
-                .map_err(|err| format!("{}: {err}", sandbox.display()))?;
-        }
+        let sandbox = paths.module_sandbox(&manifest.id);
+        std::fs::create_dir_all(&sandbox).map_err(|err| format!("{}: {err}", sandbox.display()))?;
         Ok(())
     })();
 

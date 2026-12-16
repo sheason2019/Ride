@@ -14,11 +14,11 @@ import { ViewLayer } from '../components/ViewLayer';
 
 const themeSnapshot: RideThemeSnapshot = { mode: 'light', tokens: {} };
 
-function makeContext(module: string): RideModuleContext {
+function makeContext(id: string): RideModuleContext {
   return {
     daemonUrl: 'http://127.0.0.1:17433',
     daemonConnected: true,
-    moduleIdentity: { bundle: 'ride-std', module },
+    moduleIdentity: { id },
     routePath: '/',
     routeParams: {},
     theme: 'light',
@@ -27,28 +27,27 @@ function makeContext(module: string): RideModuleContext {
   };
 }
 
-function makeMod(module: string): SyncedUiModule {
+function makeMod(id: string): SyncedUiModule {
   return {
-    bundle: 'ride-std',
+    id,
+    storage_key: id,
     version: '0.1.0',
-    module,
     ui: {
       trust: 'sandboxed',
       mode: 'iframe',
       assets: 'ui',
       entry: 'ui/index.html',
-      routes: [{ path: '/', title: module, placement: 'sidebar' }],
+      routes: [{ path: '/', title: id, placement: 'sidebar' }],
       capabilities: ['context.read'],
     },
   };
 }
 
-function makeSdk(module: string) {
+function makeSdk(id: string) {
   return createHostModuleSdk({
-    bundleId: 'ride-std',
-    moduleId: module,
+    moduleId: id,
     capabilities: ['context.read'],
-    getContext: async () => makeContext(module),
+    getContext: async () => makeContext(id),
     subscribeContext: () => () => {},
     getThemeSnapshot: () => themeSnapshot,
     onThemeChange: () => () => {},

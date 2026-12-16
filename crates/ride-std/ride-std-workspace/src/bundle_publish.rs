@@ -22,11 +22,11 @@ use crate::ride::std_workspace::ext::{
 pub(crate) const TOOL_NAME: &str = "bundle_publish";
 const PUBLISH_CHANNEL: &str = "kernel::bundle_publish";
 
-const DESCRIPTION: &str = "Publish (install) a Ride code bundle into the running daemon with no restart. \
-Two input forms: (1) `path` — a bundle directory on this machine holding bundle.json plus the ui/ and *.wasm files it names; \
-(2) `bundle_json` together with `files` — an in-memory publish needing no host directory: bundle_json is the full bundle.json text and files maps relative paths to {\"text\": \"...\"} or {\"base64\": \"...\"}. \
-Minimal zero-permission pure-UI example: bundle_json = {\"name\":\"my-bundle\",\"version\":\"0.1.0\",\"protocol\":\"0.1.0\",\"permissions\":{\"dangerous\":[]},\"modules\":[{\"name\":\"my-mod\",\"version\":\"0.1.0\",\"target\":\"kernel\",\"phase\":\"extension\",\"ui\":{\"mode\":\"esm\",\"entry\":\"ui/entry.js\",\"assets\":\"ui\",\"routes\":[{\"path\":\"/my\",\"title\":\"My\",\"placement\":\"sidebar\"}]}}]} and files = {\"ui/entry.js\":{\"text\":\"export function mount() {}\"}}. \
-Publishing grants no permissions and cannot approve any: a bundle declaring dangerous permissions (host_fs/host_exec/host_env/host_net) is installed disabled and pending, and the user must approve it in Ride Settings → Bundles. A zero-danger bundle goes live immediately and appears in the shell without a restart.";
+const DESCRIPTION: &str = "Publish (install) a Ride module package into the running daemon with no restart. \
+Two input forms: (1) `path` — a module directory on this machine holding module.json plus the ui/ and *.wasm files it names; \
+(2) `module_json` together with `files` — an in-memory publish needing no host directory: module_json is the full module.json text and files maps relative paths to {\"text\": \"...\"} or {\"base64\": \"...\"}. \
+Minimal zero-permission pure-UI example: module_json = {\"id\":\"local/my-mod\",\"version\":\"0.1.0\",\"protocol\":\"0.4.0\",\"assets\":\"ui\",\"permissions\":{\"dangerous\":[]}} and files = {\"ui/entry.js\":{\"text\":\"export function mount() {}\"},\"ui/manifest.json\":{\"text\":\"{\\\"mode\\\":\\\"esm\\\",\\\"entry\\\":\\\"ui/entry.js\\\",\\\"assets\\\":\\\"ui\\\",\\\"routes\\\":[{\\\"path\\\":\\\"/my\\\",\\\"title\\\":\\\"My\\\",\\\"placement\\\":\\\"sidebar\\\"}]}\"}}. \
+Publishing grants no permissions and cannot approve any: a module declaring dangerous permissions (host_fs/host_exec/host_env/host_net) is installed disabled and pending, and the user must approve it in Ride Settings → Bundles. A zero-danger module goes live immediately and appears in the shell without a restart.";
 
 const SCHEMA: &str = r#"{
   "type": "object",
@@ -34,15 +34,15 @@ const SCHEMA: &str = r#"{
   "properties": {
     "path": {
       "type": "string",
-      "description": "Bundle directory on the daemon host holding bundle.json, ui/ and any *.wasm it names. Use this form alone."
+      "description": "Module directory on the daemon host holding module.json, ui/ and any *.wasm it names. Use this form alone."
     },
-    "bundle_json": {
+    "module_json": {
       "type": "string",
-      "description": "Full bundle.json text. Use together with `files`; never together with `path`."
+      "description": "Full module.json text. Use together with `files`; never together with `path`."
     },
     "files": {
       "type": "object",
-      "description": "Relative path to file content. Each value is exactly one of {\"text\": string} or {\"base64\": string}. `bundle.json` itself belongs in `bundle_json`, not here.",
+      "description": "Relative path to file content. Each value is exactly one of {\"text\": string} or {\"base64\": string}. `module.json` itself belongs in `module_json`, not here.",
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,
@@ -64,7 +64,7 @@ pub struct BundlePublishInput {
     #[serde(default)]
     pub path: Option<String>,
     #[serde(default)]
-    pub bundle_json: Option<String>,
+    pub module_json: Option<String>,
     #[serde(default)]
     pub files: Option<BTreeMap<String, PublishFileInput>>,
 }
@@ -85,14 +85,14 @@ struct PublishRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    bundle_json: Option<String>,
+    module_json: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     files: Option<BTreeMap<String, PublishFileInput>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 struct PublishReply {
-    name: String,
+    id: String,
     version: String,
     #[serde(default)]
     enabled: bool,
@@ -102,23 +102,23 @@ struct PublishReply {
     warnings: Vec<String>,
 }
 
-/// The one input rule: a directory, or an in-memory bundle — never both,
+/// The one input rule: a directory, or an in-memory module package — never both,
 /// never neither, and every file exactly one content spelling.
 fn to_request(input: &BundlePublishInput) -> Result<PublishRequest, String> {
-    match (&input.path, &input.bundle_json, &input.files) {
+    match (&input.path, &input.module_json, &input.files) {
         (Some(path), None, None) => {
             if path.trim().is_empty() {
                 return Err("`path` must not be empty".into());
             }
             Ok(PublishRequest {
                 path: Some(path.clone()),
-                bundle_json: None,
+                module_json: None,
                 files: None,
             })
         }
-        (None, Some(bundle_json), Some(files)) => {
-            if bundle_json.trim().is_empty() {
-                return Err("`bundle_json` must not be empty".into());
+        (None, Some(module_json), Some(files)) => {
+            if module_json.trim().is_empty() {
+                return Err("`module_json` must not be empty".into());
             }
             for (name, file) in files {
                 match (&file.text, &file.base64) {
@@ -135,29 +135,29 @@ fn to_request(input: &BundlePublishInput) -> Result<PublishRequest, String> {
             }
             Ok(PublishRequest {
                 path: None,
-                bundle_json: Some(bundle_json.clone()),
+                module_json: Some(module_json.clone()),
                 files: Some(files.clone()),
             })
         }
         (Some(_), _, _) => Err(
-            "bundle_publish takes either `path`, or `bundle_json` with `files` — not both".into(),
+            "bundle_publish takes either `path`, or `module_json` with `files` — not both".into(),
         ),
         _ => {
-            Err("bundle_publish needs either `path`, or `bundle_json` together with `files`".into())
+            Err("bundle_publish needs either `path`, or `module_json` together with `files`".into())
         }
     }
 }
 
 fn describe(reply: &PublishReply) -> String {
     let mut text = format!(
-        "Published bundle `{}` v{}: enabled={}.",
-        reply.name, reply.version, reply.enabled
+        "Published module `{}` v{}: enabled={}.",
+        reply.id, reply.version, reply.enabled
     );
     if !reply.pending.is_empty() {
         text.push_str(&format!(
             " It is DISABLED and pending the user's approval for dangerous permissions ({}). \
              Tell the user to open Ride Settings → Bundles and approve it there; \
-             publishing cannot grant approvals, and re-publishing the same name \
+             publishing cannot grant approvals, and re-publishing the same module \
              does not inherit an earlier approval.",
             reply.pending.join(", ")
         ));
@@ -253,7 +253,7 @@ mod tests {
         for raw in [
             r#"{"path":"/tmp/bundle","approve":["host_fs"]}"#,
             r#"{"path":"/tmp/bundle","enabled":true}"#,
-            r#"{"bundle_json":"{}","files":{"ui/entry.js":{"text":"x","approve":["host_fs"]}}}"#,
+            r#"{"module_json":"{}","files":{"ui/entry.js":{"text":"x","approve":["host_fs"]}}}"#,
         ] {
             assert!(parse(raw).is_err(), "refused: {raw}");
         }
@@ -263,17 +263,17 @@ mod tests {
     fn dir_and_files_are_the_only_two_forms() {
         let dir = parse(r#"{"path":"/tmp/bundle"}"#).expect("dir form");
         assert!(to_request(&dir).is_ok());
-        let files = parse(r#"{"bundle_json":"{}","files":{"ui/entry.js":{"text":"export {}"}}}"#)
+        let files = parse(r#"{"module_json":"{}","files":{"ui/entry.js":{"text":"export {}"}}}"#)
             .expect("files form");
         assert!(to_request(&files).is_ok());
         for raw in [
-            r#"{"path":"/tmp/bundle","bundle_json":"{}","files":{}}"#,
-            r#"{"bundle_json":"{}"}"#,
+            r#"{"path":"/tmp/bundle","module_json":"{}","files":{}}"#,
+            r#"{"module_json":"{}"}"#,
             r#"{"files":{}}"#,
             r#"{}"#,
             r#"{"path":"  "}"#,
-            r#"{"bundle_json":"{}","files":{"a.js":{"text":"x","base64":"eA=="}}}"#,
-            r#"{"bundle_json":"{}","files":{"a.js":{}}}"#,
+            r#"{"module_json":"{}","files":{"a.js":{"text":"x","base64":"eA=="}}}"#,
+            r#"{"module_json":"{}","files":{"a.js":{}}}"#,
         ] {
             let input = parse(raw).expect("parses");
             assert!(to_request(&input).is_err(), "refused: {raw}");
@@ -283,21 +283,21 @@ mod tests {
     #[test]
     fn a_pending_reply_tells_the_agent_to_send_the_user_to_approve() {
         let reply = PublishReply {
-            name: "risky".into(),
+            id: "local/risky".into(),
             version: "0.1.0".into(),
             enabled: false,
             pending: vec!["host_fs".into()],
             warnings: Vec::new(),
         };
         let text = describe(&reply);
-        assert!(text.contains("risky"), "{text}");
+        assert!(text.contains("local/risky"), "{text}");
         assert!(text.contains("host_fs"), "{text}");
         assert!(text.contains("Settings"), "{text}");
         let live = PublishReply {
             pending: Vec::new(),
             enabled: true,
             ..PublishReply {
-                name: "calm".into(),
+                id: "local/calm".into(),
                 version: "0.1.0".into(),
                 enabled: true,
                 pending: Vec::new(),

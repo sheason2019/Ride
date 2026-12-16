@@ -16,7 +16,7 @@ use ride_kernel::{
     WasmRuntime,
 };
 
-const EMIT: &str = "ride:kernel/bus@0.3.0";
+const EMIT: &str = "ride:kernel/bus@0.4.0";
 
 fn fixture_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lifecycle-module")
@@ -277,9 +277,6 @@ struct InitBlocker {
 }
 
 impl BusModule for InitBlocker {
-    fn bundle_name(&self) -> Option<&str> {
-        self.inner.bundle_name()
-    }
     fn manifest(&self) -> ModuleManifest {
         self.inner.manifest()
     }

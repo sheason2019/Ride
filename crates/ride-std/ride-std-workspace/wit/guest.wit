@@ -12,7 +12,7 @@ world workspace-guest {
     import ext;
     import rpc;
     import wasi:clocks/monotonic-clock@0.3.0;
-    include ride:kernel/ride-module@0.3.0;
-    include ride:ratatui/ratatui-host@0.3.0;
+    include ride:kernel/ride-module@0.4.0;
+    include ride:ratatui/ratatui-host@0.4.0;
     import ride:tauri/host@0.2.0;
 }

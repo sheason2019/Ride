@@ -70,21 +70,17 @@ fn build_listener_wasm() -> Option<Vec<u8>> {
 
 pub(super) fn listener_module(
     runtime: &WasmRuntime,
-    name: &str,
+    id: &str,
     role: ListenRole,
     channel: &str,
 ) -> WasmModule {
     runtime
         .prepare_module(
-            ModuleManifest::new(name)
-                .with_emit("ride:kernel/bus@0.3.0")
+            ModuleManifest::new(id)
+                .with_emit("ride:kernel/bus@0.4.0")
                 .with_emit("selfemit")
                 .with_listen(channel, role),
-            crate::wasm::BundleContext::new(
-                "network-listener",
-                std::env::temp_dir(),
-                BundlePermissions::default(),
-            ),
+            crate::wasm::BundleContext::new(id, std::env::temp_dir(), BundlePermissions::default()),
             listener_wasm().expect("the listener fixture built"),
         )
         .expect("the listener component prepares")
@@ -284,9 +280,9 @@ async fn runtime_tracks_registered_host_extensions() {
     let orch = Orchestrator::new();
     let module = runtime
         .prepare_module(
-            ModuleManifest::new("ext-mod").with_listen("probe", ListenRole::Default),
+            ModuleManifest::new("local/ext-mod").with_listen("probe", ListenRole::Default),
             crate::wasm::BundleContext::new(
-                "ext-bundle",
+                "local/ext-mod",
                 std::env::temp_dir(),
                 BundlePermissions::default(),
             ),
@@ -294,8 +290,5 @@ async fn runtime_tracks_registered_host_extensions() {
         )
         .unwrap();
     orch.mount_and_start(Arc::new(module)).await.unwrap();
-    assert!(
-        orch.bus()
-            .has_module_listener("ext-bundle", "ext-mod", "probe")
-    );
+    assert!(orch.bus().has_module_listener("local/ext-mod", "probe"));
 }

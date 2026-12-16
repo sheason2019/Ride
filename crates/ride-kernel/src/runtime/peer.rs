@@ -1,4 +1,4 @@
-//! Peer runtime state, `(bundle, module)` sandbox isolation, and module lifecycle.
+//! Peer runtime state, per-module sandbox isolation, and module lifecycle.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -13,15 +13,16 @@ use super::{
     RuntimeMode, boot_orchestrator,
 };
 use crate::auth::ClientCredential;
-use crate::bundle::{ModuleLoader, PeerBundleModuleEntry};
+use crate::bundle::{ModuleLoader, PeerBundleModuleEntry, storage_key};
 use crate::host::RidePaths;
 use crate::wasm::{Bus, DangerousPermission, KernelError, NodeRole};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MountedModule {
-    pub bundle: String,
+    pub id: String,
+    pub storage_key: String,
     pub version: String,
-    pub module: String,
+    pub provides: Vec<String>,
     pub wasm_sha256: String,
     pub assets_sha256: Option<String>,
     pub approved: Vec<DangerousPermission>,
@@ -33,7 +34,7 @@ pub struct MountedModule {
 
 pub(crate) struct PeerState {
     pub(crate) credential: ClientCredential,
-    pub(crate) mounted: Mutex<HashMap<(String, String), MountedModule>>,
+    pub(crate) mounted: Mutex<HashMap<String, MountedModule>>,
     pub(crate) connection_state: watch::Sender<ConnectionState>,
     pub(crate) sync_state: watch::Sender<BundleSyncState>,
     pub(crate) modules: watch::Receiver<Vec<SyncedModule>>,
@@ -78,26 +79,27 @@ impl PeerState {
         self.mounted
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&(entry.bundle.clone(), entry.manifest.name.clone()))
+            .get(&entry.id)
             .is_some_and(|mounted| {
                 mounted.wasm_sha256 == entry.wasm_sha256
                     && mounted.assets_sha256 == entry.assets_sha256
                     && mounted.approved == entry.approved
                     && mounted.capabilities == entry.manifest.capabilities
+                    && mounted.provides == entry.manifest.provides
                     && mounted.version == entry.version
             })
     }
 
-    pub(crate) fn mounted_entry(&self, bundle: &str, module: &str) -> Option<MountedModule> {
+    pub(crate) fn mounted_entry(&self, id: &str) -> Option<MountedModule> {
         self.mounted
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&(bundle.to_string(), module.to_string()))
+            .get(id)
             .cloned()
     }
 
     /// Loads or hot-swaps a peer WASM module inside its isolated
-    /// `(bundle, module)` sandbox directory with its optional unpacked `assets_dir`.
+    /// per-module sandbox directory with its optional unpacked `assets_dir`.
     pub(crate) async fn load_or_reload(
         &self,
         bus: &Bus,
@@ -107,38 +109,33 @@ impl PeerState {
         assets_dir: Option<PathBuf>,
         bytes: &[u8],
     ) -> Result<(PathBuf, Option<PathBuf>), KernelError> {
-        let module_name = &entry.manifest.name;
-        let sandbox_dir = paths.module_sandbox(&entry.bundle, module_name);
+        let sk = storage_key(&entry.id);
+        let sandbox_dir = paths.module_sandbox(&entry.id);
         std::fs::create_dir_all(&sandbox_dir)
             .map_err(|err| KernelError::Transport(format!("{}: {err}", sandbox_dir.display())))?;
         let prepared = loader
-            .prepare_peer_module(
-                &entry.bundle,
-                &entry.manifest,
-                &entry.approved,
-                assets_dir.clone(),
-                bytes,
-            )
+            .prepare_peer_module(&entry.manifest, &entry.approved, assets_dir.clone(), bytes)
             .map_err(KernelError::Transport)?;
-        if bus.is_mounted(&entry.bundle, module_name) {
-            bus.swap(module_name, prepared)
+        if bus.is_mounted(&entry.id) {
+            bus.swap(&entry.id, prepared)
                 .await
                 .map_err(KernelError::Transport)?;
         } else {
             bus.mount(prepared).await.map_err(KernelError::Transport)?;
         }
         let resolved_sandbox = bus
-            .module_sandbox_for(&entry.bundle, module_name)
-            .unwrap_or_else(|| paths.module_sandbox(&entry.bundle, module_name));
+            .module_sandbox_for(&entry.id)
+            .unwrap_or_else(|| sandbox_dir.clone());
         self.mounted
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(
-                (entry.bundle.clone(), module_name.clone()),
+                entry.id.clone(),
                 MountedModule {
-                    bundle: entry.bundle.clone(),
+                    id: entry.id.clone(),
+                    storage_key: sk,
                     version: entry.version.clone(),
-                    module: module_name.clone(),
+                    provides: entry.manifest.provides.clone(),
                     wasm_sha256: entry.wasm_sha256.clone(),
                     assets_sha256: entry.assets_sha256.clone(),
                     approved: entry.approved.clone(),
@@ -153,21 +150,14 @@ impl PeerState {
 
     /// Unmounts a peer module and removes its runtime tracking entry while
     /// preserving its persistent sandbox directory on disk.
-    pub(crate) async fn unload(
-        &self,
-        bus: &Bus,
-        bundle: &str,
-        module: &str,
-    ) -> Result<(), KernelError> {
-        if bus.is_mounted(bundle, module) {
-            bus.unmount_key(bundle, module)
-                .await
-                .map_err(KernelError::Transport)?;
+    pub(crate) async fn unload(&self, bus: &Bus, id: &str) -> Result<(), KernelError> {
+        if bus.is_mounted(id) {
+            bus.unmount(id).await.map_err(KernelError::Transport)?;
         }
         self.mounted
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&(bundle.to_string(), module.to_string()));
+            .remove(id);
         Ok(())
     }
 }

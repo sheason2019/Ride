@@ -86,9 +86,11 @@ pub struct TauriUiManifestDto {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TauriUiModuleDto {
-    pub bundle: String,
+    pub id: String,
+    pub storage_key: String,
     pub version: String,
-    pub module: String,
+    #[serde(default)]
+    pub provides: Vec<String>,
     pub ui: TauriUiManifestDto,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_sha256: Option<String>,
@@ -99,8 +101,7 @@ pub struct TauriUiModuleDto {
 #[derive(Clone)]
 struct RegisteredModuleUi {
     instance_id: u64,
-    bundle: String,
-    module: String,
+    id: String,
     assets_prefix: String,
     trust: TauriUiTrust,
     mode: TauriUiMode,
@@ -145,15 +146,14 @@ impl TauriRouteRegistry {
         self.gen_tx.send_modify(|v| *v = v.wrapping_add(1));
     }
 
-    fn alloc_instance(&self, bundle: String, module: String, assets_prefix: String) -> u64 {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+    fn alloc_instance(&self, id: String, assets_prefix: String) -> u64 {
+        let inst = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.by_instance.insert(
-            id,
+            inst,
             RegisteredModuleUi {
-                instance_id: id,
-                bundle,
-                module,
+                instance_id: inst,
+                id,
                 assets_prefix,
                 trust: TauriUiTrust::Sandboxed,
                 mode: TauriUiMode::Iframe,
@@ -163,7 +163,7 @@ impl TauriRouteRegistry {
                 topics: Vec::new(),
             },
         );
-        id
+        inst
     }
 
     fn remove_instance(&self, instance_id: u64) {
@@ -281,16 +281,16 @@ impl TauriRouteRegistry {
 
     /// Joins live `ride:tauri@0.2.0` registrations with synchronized peer modules.
     /// When multiple instances overlap briefly during hot-swap, the newest `instance_id`
-    /// wins for a `(bundle, module)` pair.
+    /// wins for a canonical module `id`.
     pub fn collect_ui_modules(&self, synced: &[SyncedModule]) -> Vec<TauriUiModuleDto> {
         let regs: Vec<RegisteredModuleUi> = {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let mut latest: BTreeMap<(&str, &str), RegisteredModuleUi> = BTreeMap::new();
+            let mut latest: BTreeMap<&str, RegisteredModuleUi> = BTreeMap::new();
             for rec in guard.by_instance.values() {
                 if rec.routes.is_empty() && rec.slots.is_empty() {
                     continue;
                 }
-                let key = (rec.bundle.as_str(), rec.module.as_str());
+                let key = rec.id.as_str();
                 match latest.get(&key) {
                     Some(prev) if prev.instance_id >= rec.instance_id => {}
                     _ => {
@@ -303,16 +303,14 @@ impl TauriRouteRegistry {
 
         let mut out = Vec::new();
         for rec in regs {
-            let meta = synced
-                .iter()
-                .find(|m| m.bundle == rec.bundle && m.module == rec.module);
-            let Some(meta) = meta else {
+            let Some(meta) = synced.iter().find(|m| m.id == rec.id) else {
                 continue;
             };
             out.push(TauriUiModuleDto {
-                bundle: rec.bundle,
+                id: rec.id,
+                storage_key: meta.storage_key.clone(),
                 version: meta.version.clone(),
-                module: rec.module,
+                provides: meta.provides.clone(),
                 ui: TauriUiManifestDto {
                     trust: rec.trust,
                     mode: rec.mode,
@@ -374,14 +372,13 @@ impl HostExtension for TauriHostExtension {
     }
 
     fn on_store_init(&self, state: &mut HostState) {
-        let bundle = state.bundle_context().bundle_name.clone();
-        let module = state.module_manifest().name.clone();
+        let id = state.module_manifest().id.clone();
         let assets = state
             .module_manifest()
             .assets
             .clone()
             .unwrap_or_else(|| "ui".to_string());
-        let instance_id = self.registry.alloc_instance(bundle, module, assets);
+        let instance_id = self.registry.alloc_instance(id, assets);
         state.insert_extension_state(TauriScopeState {
             registry: Arc::clone(&self.registry),
             instance_id,

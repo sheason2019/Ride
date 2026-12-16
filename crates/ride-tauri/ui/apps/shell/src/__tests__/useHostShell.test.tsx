@@ -6,9 +6,9 @@ import type { HostBridge } from '../state/hostBridge';
 import { useHostShell } from '../state/useHostShell';
 
 const sampleModule: SyncedUiModule = {
-  bundle: 'demo-bundle',
+  id: 'local/demo-mod',
+  storage_key: 'local_demo-mod',
   version: '0.1.0',
-  module: 'demo-mod',
   ui: {
     trust: 'sandboxed',
     mode: 'iframe',
@@ -123,7 +123,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
 
     expect(result.current.hasAvailableRoutes).toBe(true);
     expect(result.current.canEnterWorkspace).toBe(true);
-    expect(result.current.activeNav).toBe('mod:demo-bundle/demo-mod:/home');
+    expect(result.current.activeNav).toBe('mod:local/demo-mod:/home');
 
     act(() => {
       result.current.enterWorkspace();
@@ -136,9 +136,9 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
   it('counts settings_tab routes as enterable and returns to the daemon detail start when all routes disappear inside Tier-2', async () => {
     let emit: ((frame: HostEventFrame) => void) | null = null;
     const settingsOnlyModule: SyncedUiModule = {
-      bundle: 'settings-bundle',
+      id: 'local/settings-mod',
+      storage_key: 'local_settings-mod',
       version: '0.1.0',
-      module: 'settings-mod',
       ui: {
         trust: 'sandboxed',
         mode: 'iframe',
@@ -173,7 +173,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
 
     expect(result.current.hasAvailableRoutes).toBe(true);
     expect(result.current.canEnterWorkspace).toBe(true);
-    expect(result.current.activeNav).toBe('mod:settings-bundle/settings-mod:/prefs');
+    expect(result.current.activeNav).toBe('mod:local/settings-mod:/prefs');
 
     act(() => {
       emit?.({ type: 'ui_modules', data: [sampleModule, settingsOnlyModule] });
@@ -201,7 +201,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
       emit?.({ type: 'ui_modules', data: [sampleModule, settingsOnlyModule] });
     });
     expect(result.current.daemonPageOpen).toBe(true);
-    expect(result.current.activeNav).toBe('mod:demo-bundle/demo-mod:/home');
+    expect(result.current.activeNav).toBe('mod:local/demo-mod:/home');
 
     // Selecting a settings_tab route keeps it active across refreshes while present,
     // then returns to Tier-1 if all routes vanish.
@@ -210,7 +210,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
     });
     expect(result.current.daemonPageOpen).toBe(false);
     act(() => {
-      result.current.setActiveNav('mod:settings-bundle/settings-mod:/prefs');
+      result.current.setActiveNav('mod:local/settings-mod:/prefs');
     });
     act(() => {
       emit?.({ type: 'ui_modules', data: [] });
@@ -268,7 +268,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
     expect(result.current.connectionReady).toBe(true);
     expect(result.current.daemonPageOpen).toBe(true);
     expect(result.current.hasEnteredWorkspace).toBe(false);
-    expect(result.current.activeNav).toBe('mod:demo-bundle/demo-mod:/home');
+    expect(result.current.activeNav).toBe('mod:local/demo-mod:/home');
 
     // Explicit enter moves to Tier-2
     act(() => {
