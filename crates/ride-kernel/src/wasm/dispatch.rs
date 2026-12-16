@@ -1,17 +1,20 @@
 //! Bus execution engine for the three orthogonal primitives (`call`, `gather`,
-//! `publish`), including per-key projector locking and FIFO observer lanes.
+//! `publish`), including FIFO per-key observer lanes.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::{BoxFuture, join_all};
 use tokio::sync::{Notify, mpsc};
 
 use super::host::wasm_executor;
-use super::network::{ATTR_BYTES, ContributionData, FrameMeta, FrameStep, MAX_CHAIN_DEPTH};
-use super::topology::{ChannelMode, ModuleKey};
+use super::network::{
+    ATTR_BYTES, ContributionData, FrameMeta, FrameStep, GatherContributor, MAX_CHAIN_DEPTH,
+    ModuleStep,
+};
+use super::topology::ModuleKey;
 use super::{Bus, BusModule, KernelError, ListenerInvocation};
 
 /// Host options for `Bus::call*` matching `ride:kernel/bus@0.3.0.call-options`.
@@ -36,35 +39,6 @@ pub struct ChainOutcome {
     pub attrs: HashMap<String, Vec<u8>>,
 }
 
-type KeyedChannel = (String, Option<String>);
-
-#[derive(Default)]
-pub(crate) struct ProjectorLocks {
-    locks: Mutex<HashMap<KeyedChannel, Weak<tokio::sync::Mutex<()>>>>,
-}
-
-impl ProjectorLocks {
-    async fn lock(
-        &self,
-        channel: &str,
-        ordering_key: Option<&str>,
-    ) -> tokio::sync::OwnedMutexGuard<()> {
-        let key = (channel.to_string(), ordering_key.map(str::to_string));
-        let mutex = {
-            let mut guard = self.locks.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(existing) = guard.get(&key).and_then(Weak::upgrade) {
-                existing
-            } else {
-                guard.retain(|_, weak| weak.strong_count() > 0);
-                let fresh = Arc::new(tokio::sync::Mutex::new(()));
-                guard.insert(key, Arc::downgrade(&fresh));
-                fresh
-            }
-        };
-        mutex.lock_owned().await
-    }
-}
-
 type ObserverLaneKey = (ModuleKey, String, Option<String>);
 
 struct ObserverJob {
@@ -72,6 +46,7 @@ struct ObserverJob {
     key: ModuleKey,
     module: Arc<dyn BusModule>,
     channel: String,
+    subscription: String,
     caller: ModuleKey,
     peer: Option<String>,
     ordering_key: Option<String>,
@@ -129,22 +104,7 @@ impl ObserverHub {
                     Err(mpsc::error::TryRecvError::Disconnected) => break,
                 };
                 if let Some(job) = next_job {
-                    if let Err(err) = deliver_publish_hop(
-                        &job.bus,
-                        &job.module,
-                        &job.channel,
-                        &job.caller,
-                        job.peer.as_deref(),
-                        job.ordering_key.as_deref(),
-                        job.payload,
-                    )
-                    .await
-                    {
-                        eprintln!(
-                            "warning: observer `{}` on `{}` failed: {err}",
-                            job.key, job.channel
-                        );
-                    }
+                    deliver_publish_hop(job).await;
                     if in_flight.fetch_sub(1, Ordering::AcqRel) == 1 {
                         drained.notify_waiters();
                     }
@@ -164,40 +124,47 @@ impl ObserverHub {
     }
 }
 
-async fn deliver_publish_hop(
-    bus: &Bus,
-    module: &Arc<dyn BusModule>,
-    channel: &str,
-    caller: &ModuleKey,
-    peer: Option<&str>,
-    ordering_key: Option<&str>,
-    payload: Vec<u8>,
-) -> Result<(), String> {
-    let chain_id = bus.network.open();
-    bus.network.set_request(chain_id, payload);
+async fn deliver_publish_hop(job: ObserverJob) {
+    let chain_id = job.bus.network.open();
+    job.bus.network.set_request(chain_id, job.payload);
     let meta = FrameMeta {
-        channel: channel.to_string(),
-        caller: caller.clone(),
-        peer: peer.map(str::to_string),
-        ordering_key: ordering_key.map(str::to_string),
+        channel: job.channel.clone(),
+        caller: job.caller,
+        peer: job.peer,
+        ordering_key: job.ordering_key,
         trace_id: chain_id,
     };
-    let frame_id = bus
-        .network
-        .begin(chain_id, meta, vec![FrameStep::Module(Arc::clone(module))])
-        .map_err(|err| err.reason())?;
-    let invocation = ListenerInvocation {
-        channel: channel.to_string(),
+    let frame_res = job.bus.network.begin(
         chain_id,
-        frame_id,
-        step_index: 0,
-        allow_next: false,
-        allow_draining: true,
+        meta,
+        vec![FrameStep::Module(ModuleStep {
+            module: Arc::clone(&job.module),
+            subscription: job.subscription.clone(),
+        })],
+    );
+    let outcome = match frame_res {
+        Ok(frame_id) => {
+            let invocation = ListenerInvocation {
+                channel: job.channel.clone(),
+                subscription: job.subscription,
+                chain_id,
+                frame_id,
+                step_index: 0,
+                allow_next: false,
+                allow_draining: true,
+            };
+            job.module.deliver(&job.bus, invocation).await
+        }
+        Err(err) => Err(err.reason()),
     };
-    let outcome = module.deliver(bus, invocation).await;
-    bus.network.retire(chain_id);
-    bus.network.close(chain_id);
-    outcome
+    if let Err(err) = outcome {
+        eprintln!(
+            "warning: observer `{}` on `{}` failed: {err}",
+            job.key, job.channel
+        );
+    }
+    job.bus.network.retire(chain_id);
+    job.bus.network.close(chain_id);
 }
 
 impl Bus {
@@ -217,16 +184,17 @@ impl Bus {
                 return Ok(());
             };
             match frame_step {
-                FrameStep::Module(module) => {
+                FrameStep::Module(step_item) => {
                     let invocation = ListenerInvocation {
                         channel,
+                        subscription: step_item.subscription,
                         chain_id,
                         frame_id,
                         step_index: step,
                         allow_next: true,
                         allow_draining,
                     };
-                    module.deliver(self, invocation).await
+                    step_item.module.deliver(self, invocation).await
                 }
                 FrameStep::GatherFanout(contributors) => {
                     self.execute_gather_fanout(chain_id, frame_id, &channel, contributors)
@@ -241,7 +209,7 @@ impl Bus {
         chain_id: u64,
         frame_id: u64,
         channel: &str,
-        contributors: Vec<(ModuleKey, Arc<dyn BusModule>, Option<Duration>)>,
+        contributors: Vec<GatherContributor>,
     ) -> Result<(), String> {
         let Some(frame_meta) = self.network.frame_meta(chain_id, frame_id) else {
             return Err("gather frame is no longer live".into());
@@ -260,7 +228,7 @@ impl Bus {
             ));
         }
 
-        let futures = contributors.into_iter().map(|(key, module, timeout)| {
+        let futures = contributors.into_iter().map(|contrib| {
             let bus = self.clone();
             let req = request.clone();
             let meta = FrameMeta {
@@ -276,40 +244,47 @@ impl Bus {
                 let hop_frame = match bus.network.begin(
                     hop_chain,
                     meta,
-                    vec![FrameStep::Module(Arc::clone(&module))],
+                    vec![FrameStep::Module(ModuleStep {
+                        module: Arc::clone(&contrib.module),
+                        subscription: contrib.subscription.clone(),
+                    })],
                 ) {
                     Ok(id) => id,
                     Err(err) => {
                         bus.network.close(hop_chain);
                         return ContributionData {
-                            source: key,
+                            source: contrib.key,
                             outcome: Err(err.reason()),
                         };
                     }
                 };
                 let inv = ListenerInvocation {
                     channel: channel.to_string(),
+                    subscription: contrib.subscription,
                     chain_id: hop_chain,
                     frame_id: hop_frame,
                     step_index: 0,
                     allow_next: false,
                     allow_draining: false,
                 };
-                let res = match timeout {
-                    Some(dur) => match tokio::time::timeout(dur, module.deliver(&bus, inv)).await {
-                        Ok(inner) => inner,
-                        Err(_) => Err(format!(
-                            "contributor `{key}` timed out after {}ms on `{channel}`",
-                            dur.as_millis()
-                        )),
-                    },
-                    None => module.deliver(&bus, inv).await,
+                let res = match contrib.timeout {
+                    Some(dur) => {
+                        match tokio::time::timeout(dur, contrib.module.deliver(&bus, inv)).await {
+                            Ok(inner) => inner,
+                            Err(_) => Err(format!(
+                                "contributor `{}` timed out after {}ms on `{channel}`",
+                                contrib.key,
+                                dur.as_millis()
+                            )),
+                        }
+                    }
+                    None => contrib.module.deliver(&bus, inv).await,
                 };
                 let outcome = res.map(|()| bus.network.response(hop_chain).unwrap_or_default());
                 bus.network.retire(hop_chain);
                 bus.network.close(hop_chain);
                 ContributionData {
-                    source: key,
+                    source: contrib.key,
                     outcome,
                 }
             }
@@ -336,7 +311,7 @@ impl Bus {
                     .map_err(|err| err.reason())?,
             );
         }
-        let steps = self.call_steps(channel, opts.allow_draining, opts.target.as_ref())?;
+        let steps = self.call_steps(channel, &caller, opts.allow_draining, opts.target.as_ref())?;
         if steps.is_empty() {
             if opts.optional {
                 return Ok(());
@@ -384,17 +359,22 @@ impl Bus {
         opts: GatherOptions,
     ) -> Result<Vec<ContributionData>, String> {
         self.network.set_contributions(chain_id, Vec::new());
-        let steps = self.gather_steps(channel)?;
+        let steps = self.gather_steps(channel, &caller)?;
         if steps.wrappers.is_empty() && steps.contributors.is_empty() {
             return Ok(Vec::new());
         }
         let timeout = opts.timeout_ms.map(Duration::from_millis);
         let mut frame_steps: Vec<FrameStep> =
             steps.wrappers.into_iter().map(FrameStep::Module).collect();
-        let fanout: Vec<(ModuleKey, Arc<dyn BusModule>, Option<Duration>)> = steps
+        let fanout: Vec<GatherContributor> = steps
             .contributors
             .into_iter()
-            .map(|(key, m)| (key, m, timeout))
+            .map(|c| GatherContributor {
+                key: c.key,
+                module: c.module,
+                subscription: c.subscription,
+                timeout,
+            })
             .collect();
         frame_steps.push(FrameStep::GatherFanout(fanout));
 
@@ -423,31 +403,14 @@ impl Bus {
         payload: Vec<u8>,
         ordering_key: Option<String>,
     ) -> Result<(), String> {
-        let steps = self.publish_steps(channel)?;
-        if !steps.projectors.is_empty() {
-            let _guard = self.projectors.lock(channel, ordering_key.as_deref()).await;
-            for (key, module) in steps.projectors {
-                if let Err(err) = deliver_publish_hop(
-                    self,
-                    &module,
-                    channel,
-                    &caller,
-                    peer.as_deref(),
-                    ordering_key.as_deref(),
-                    payload.clone(),
-                )
-                .await
-                {
-                    eprintln!("warning: projector `{key}` on `{channel}` failed: {err}");
-                }
-            }
-        }
-        for (key, module) in steps.observers {
+        let steps = self.publish_steps(channel, &caller)?;
+        for step in steps {
             self.observers.enqueue(ObserverJob {
                 bus: self.clone(),
-                key,
-                module,
+                key: step.key,
+                module: step.module,
                 channel: channel.to_string(),
+                subscription: step.subscription,
                 caller: caller.clone(),
                 peer: peer.clone(),
                 ordering_key: ordering_key.clone(),
@@ -480,20 +443,14 @@ impl Bus {
         .await
     }
 
-    /// Dispatches an incoming WebSocket frame according to the target channel's mode.
+    /// Dispatches an incoming WebSocket frame to its target channel.
     pub async fn dispatch_ingress(
         &self,
         channel: &str,
         peer: &str,
         value: String,
     ) -> Result<(), String> {
-        match self.channel_mode(channel) {
-            Some(ChannelMode::Publish) => {
-                self.publish(channel, Some(peer), value.into_bytes(), Some(peer))
-                    .await
-            }
-            _ => self.deliver(channel, peer, value).await.map(drop),
-        }
+        self.deliver(channel, peer, value).await.map(drop)
     }
 
     pub async fn deliver(

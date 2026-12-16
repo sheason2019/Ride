@@ -46,7 +46,7 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
                 machines::init();
                 &[
                     "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog",
-                    "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
+                    "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self",
                     "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts",
                     "ghcr.io/sheason2019/ride-api/agent#ext/instruction",
                     "host/kernel#ext/http",
@@ -94,7 +94,7 @@ async fn handle_channel(channel: &str, ctx: &Context) -> Result<(), String> {
     let peer = || ctx.meta().peer.unwrap_or_default();
     match channel {
         "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog" => server::catalog(ctx).await,
-        "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute" => server::execute(ctx).await,
+        "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self" => server::execute(ctx).await,
         "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts" => server::facts(ctx).await,
         "ghcr.io/sheason2019/ride-api/agent#ext/instruction" => listing::instruction(ctx).await,
         "host/kernel#ext/http" => listing::http(ctx).await,

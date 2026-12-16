@@ -30,14 +30,13 @@ use futures::future::BoxFuture;
 use ride_kernel::bundle::{BundleReport, ModuleLoader};
 use ride_kernel::wasm::{Bus, BusModule, ListenerInvocation};
 use ride_kernel::{
-    DangerousPermission, ListenRole, ModuleManifest, NodeRole, Orchestrator, RidePaths,
+    ChannelVisibility, DangerousPermission, ModuleManifest, NodeRole, Orchestrator, RidePaths,
     WasmRuntime, storage_key,
 };
 
 const HELLO: &str = "local/hello-bundle#hello";
-const PROOF: &str = "local/hello-bundle#proof";
+const PROOF: &str = "local/hello-bundle#ext/proof";
 const HELLO_ID: &str = "local/hello-bundle";
-const NETWORK_HOST: &str = "ride:kernel/bus@0.4.0";
 
 /// The fixture's built artifact, compiled on first use when stale or missing.
 fn fixture_wasm() -> Vec<u8> {
@@ -86,10 +85,9 @@ fn manifest(version: &str, extra_permissions: &[DangerousPermission]) -> String 
         "protocol": "0.4.0",
         "permissions": { "dangerous": extra_permissions },
         "wasm": "hello_bundle.wasm",
-        "emits": [NETWORK_HOST, PROOF],
         "listens": [
-            { "channel": HELLO, "role": "default" },
-            { "channel": PROOF, "role": "default" }
+            { "channel": HELLO, "visibility": "public" },
+            { "channel": PROOF, "visibility": "public" }
         ],
     })
     .to_string()
@@ -203,7 +201,7 @@ struct ProofObserver {
 
 impl BusModule for ProofObserver {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("host/proof-observer").with_listen(PROOF, ListenRole::Aspect)
+        ModuleManifest::new("host/proof-observer").with_listen(PROOF, ChannelVisibility::Public)
     }
 
     fn deliver(
@@ -591,7 +589,7 @@ async fn a_name_that_could_collide_with_a_sandbox_is_refused() {
             "version": "0.1.0",
             "protocol": "0.4.0",
             "wasm": "hello_bundle.wasm",
-            "listens": [{ "channel": HELLO, "role": "default" }],
+            "listens": [{ "channel": HELLO, "visibility": "public" }],
         })
         .to_string();
         let archive = oci_tar_bytes(&config, &[wasm_layer("hello_bundle.wasm", &fixture_wasm())]);
@@ -617,7 +615,7 @@ async fn a_manifest_that_disagrees_with_its_directory_name_is_refused() {
         "version": "0.1.0",
         "protocol": "0.4.0",
         "wasm": "module.json",
-        "listens": [{ "channel": HELLO, "role": "default" }],
+        "listens": [{ "channel": "#hello", "visibility": "public" }],
     })
     .to_string();
     let archive = oci_tar_bytes(&config, &[wasm_layer("bundle.wasm", b"\0asm")]);
@@ -643,7 +641,7 @@ async fn any_bundle_may_be_switched_off_and_removed() {
         "version": "0.1.0",
         "protocol": "0.4.0",
         "wasm": "hello_bundle.wasm",
-        "emits": [NETWORK_HOST, "#proof"],
+        "listens": ["#ext/proof"],
     })
     .to_string();
     let archive = oci_tar_bytes(&config, &[wasm_layer("hello_bundle.wasm", &fixture_wasm())]);
@@ -885,8 +883,7 @@ mod fix_tests {
                 "version": "0.1.0",
                 "protocol": "0.4.0",
                 "wasm": "hello_bundle.wasm",
-                "emits": [NETWORK_HOST, PROOF],
-                "listens": [{ "channel": PROOF, "role": "default" }]
+                "listens": [PROOF]
             })
             .to_string();
             let archive = oci_tar_bytes(
@@ -946,10 +943,9 @@ mod fix_tests {
                 "wasm": "hello_bundle.wasm",
                 "assets": "ui",
                 "capabilities": ["context.read"],
-                "emits": [NETWORK_HOST, PROOF],
                 "listens": [
-                    { "channel": HELLO, "role": "default" },
-                    { "channel": PROOF, "role": "default" }
+                    { "channel": HELLO, "visibility": "public" },
+                    { "channel": PROOF, "visibility": "public" }
                 ],
             })
             .to_string();
@@ -1024,8 +1020,7 @@ mod fix_tests {
             "version": "0.1.0",
             "protocol": "0.4.0",
             "wasm": "hello_bundle.wasm",
-            "emits": [NETWORK_HOST, PROOF],
-            "listens": [{ "channel": PROOF, "role": "default" }]
+            "listens": [PROOF]
         })
         .to_string();
         let safe_tar = oci_tar_bytes(
@@ -1041,15 +1036,14 @@ mod fix_tests {
         assert!(harness.bus.is_mounted("local/safe-mod"));
 
         let risky_manifest = serde_json::json!({
-            "id": "local/risky-mod",
+            "id": HELLO_ID,
             "version": "0.1.0",
             "protocol": "0.4.0",
             "permissions": { "dangerous": ["host_fs"] },
             "wasm": "hello_bundle.wasm",
-            "emits": [NETWORK_HOST, PROOF],
             "listens": [
-                { "channel": HELLO, "role": "default" },
-                { "channel": PROOF, "role": "default" }
+                { "channel": HELLO, "visibility": "public" },
+                { "channel": PROOF, "visibility": "public" }
             ]
         })
         .to_string();
@@ -1065,21 +1059,16 @@ mod fix_tests {
         assert!(!report.enabled);
         assert_eq!(report.pending, vec![DangerousPermission::HostFs]);
         assert!(harness.bus.is_mounted("local/safe-mod"));
-        assert!(!harness.bus.is_mounted("local/risky-mod"));
+        assert!(!harness.bus.is_mounted(HELLO_ID));
 
         let updated = harness
             .loader
-            .set_enabled(
-                &harness.bus,
-                "local/risky-mod",
-                true,
-                &[DangerousPermission::HostFs],
-            )
+            .set_enabled(&harness.bus, HELLO_ID, true, &[DangerousPermission::HostFs])
             .await
             .expect("inline approve + enable succeeds");
         assert!(updated.enabled);
         assert!(updated.pending.is_empty());
-        assert!(harness.bus.is_mounted("local/risky-mod"));
+        assert!(harness.bus.is_mounted(HELLO_ID));
         hello(&harness.bus)
             .await
             .expect("risky-mod now serves hello");
@@ -1094,10 +1083,9 @@ mod fix_tests {
             "version": "0.1.0",
             "protocol": "0.4.0",
             "wasm": "hello_bundle.wasm",
-            "emits": [NETWORK_HOST, PROOF],
             "listens": [
-                { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest", "role": "aspect" },
-                { "channel": PROOF, "role": "default" }
+                "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest",
+                PROOF
             ]
         })
         .to_string();
@@ -1118,11 +1106,10 @@ mod fix_tests {
             "version": "0.1.0",
             "protocol": "0.4.0",
             "wasm": "hello_bundle.wasm",
-            "emits": [NETWORK_HOST, PROOF],
             "listens": [
-                { "channel": "ghcr.io/sheason2019/ride-api/provider#stream", "role": "override" },
-                { "channel": "ghcr.io/sheason2019/ride-api/agent#cmd", "role": "aspect" },
-                { "channel": PROOF, "role": "default" }
+                "ghcr.io/sheason2019/ride-api/provider#stream",
+                "ghcr.io/sheason2019/ride-api/agent#cmd",
+                PROOF
             ]
         })
         .to_string();

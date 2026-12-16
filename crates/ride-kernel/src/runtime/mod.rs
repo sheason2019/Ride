@@ -458,28 +458,11 @@ impl KernelRuntime {
 
     /// Broadcasts a generic flush signal to mounted modules and any embedded center.
     pub async fn flush(&self) {
-        let _ = self
-            .inner
-            .bus
-            .publish(
-                KERNEL_FLUSH_CHANNEL,
-                Some("host"),
-                b"\"Flush\"".to_vec(),
-                None,
-            )
-            .await;
+        flush_bus(&self.inner.bus).await;
         if self.role() == NodeRole::Peer
             && let Some(orch) = Self::embedded_orchestrator()
         {
-            let _ = orch
-                .bus()
-                .publish(
-                    KERNEL_FLUSH_CHANNEL,
-                    Some("host"),
-                    b"\"Flush\"".to_vec(),
-                    None,
-                )
-                .await;
+            flush_bus(&orch.bus()).await;
         }
     }
 
@@ -624,21 +607,35 @@ impl KernelRuntime {
     pub async fn set_bus_order(
         &self,
         channel: &str,
-        role: crate::wasm::ListenRole,
         modules: Vec<String>,
     ) -> Result<crate::wasm::BusTopology, KernelError> {
-        self.bundle_channel()?
-            .set_bus_order(channel, role, modules)
-            .await
+        self.bundle_channel()?.set_bus_order(channel, modules).await
     }
+}
+
+async fn flush_bus(bus: &crate::wasm::Bus) {
+    let chain = bus.network.open();
+    bus.network.set_request(chain, b"\"Flush\"".to_vec());
+    let _ = bus
+        .gather_on_chain(
+            chain,
+            crate::wasm::ModuleKey::host("host"),
+            Some("host".to_string()),
+            KERNEL_FLUSH_CHANNEL,
+            crate::wasm::GatherOptions::default(),
+        )
+        .await;
+    bus.network.retire(chain);
+    bus.network.close(chain);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::module_channel::{MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL, MODULE_STREAM_CHANNEL};
+    use crate::module_channel::{MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL};
     use crate::wasm::{
-        BundleContext, BundlePermissions, ListenRole, ModuleManifest, WasmModule, WasmRuntime,
+        BundleContext, BundlePermissions, ChannelVisibility, ModuleManifest, WasmModule,
+        WasmRuntime,
     };
     use std::path::Path;
 
@@ -664,13 +661,10 @@ mod tests {
     fn prepare_center_notes_wasm(sandbox: &Path) -> Arc<WasmModule> {
         let runtime = WasmRuntime::new().expect("wasm runtime");
         let manifest = ModuleManifest::new("local/notes-daemon")
-            .with_emit("local/hello-bundle#proof")
-            .with_emit("ride:kernel/bus@0.4.0")
-            .with_emit(MODULE_STREAM_CHANNEL)
-            .with_listen(MODULE_HTTP_CHANNEL, ListenRole::Default)
-            .with_listen(MODULE_RPC_CHANNEL, ListenRole::Default)
-            .with_listen("#updates", ListenRole::Default)
-            .with_listen("local/hello-bundle#proof", ListenRole::Default);
+            .with_listen(MODULE_HTTP_CHANNEL, ChannelVisibility::Private)
+            .with_listen(MODULE_RPC_CHANNEL, ChannelVisibility::Private)
+            .with_listen("#updates", ChannelVisibility::Private)
+            .with_listen("local/hello-bundle#ext/proof", ChannelVisibility::Public);
         let ctx = BundleContext::new(
             "local/notes-daemon",
             sandbox.to_path_buf(),
@@ -894,8 +888,8 @@ mod tests {
                     "module_stream:local/notes-daemon"
                 ],
                 "listens": [
-                    { "channel": MODULE_HTTP_CHANNEL, "role": "default" },
-                    { "channel": KERNEL_FLUSH_CHANNEL, "role": "projector" }
+                    MODULE_HTTP_CHANNEL,
+                    KERNEL_FLUSH_CHANNEL
                 ]
             }),
             &[

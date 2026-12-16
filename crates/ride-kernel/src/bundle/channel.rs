@@ -12,7 +12,7 @@ use super::publish::answer_publish;
 use crate::bundle::{BundleReport, BundleView, MAX_BUNDLE_ARTIFACT_BYTES, parse_permission};
 use crate::hub::ConnectionHub;
 use crate::wasm::{
-    Bus, BusModule, ChannelApproval, DangerousPermission, ListenRole, ListenerInvocation,
+    Bus, BusModule, ChannelApproval, ChannelVisibility, DangerousPermission, ListenerInvocation,
     ModuleManifest,
 };
 
@@ -105,7 +105,6 @@ pub enum BundleOp {
     Topology,
     SetBusOrder {
         channel: String,
-        role: ListenRole,
         #[serde(default)]
         modules: Vec<String>,
     },
@@ -219,8 +218,8 @@ pub struct KernelBundleModule;
 impl BusModule for KernelBundleModule {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::host("kernel-bundles")
-            .with_listen(BUNDLES_CHANNEL, ListenRole::Default)
-            .with_listen(BUNDLE_PUBLISH_CHANNEL, ListenRole::Default)
+            .with_listen(BUNDLES_CHANNEL, ChannelVisibility::Private)
+            .with_listen(BUNDLE_PUBLISH_CHANNEL, ChannelVisibility::Public)
     }
 
     fn deliver(
@@ -306,12 +305,8 @@ impl BusModule for KernelBundleModule {
 async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
     match op {
         BundleOp::Topology => return Ok(json!(bus.topology())),
-        BundleOp::SetBusOrder {
-            channel,
-            role,
-            modules,
-        } => {
-            let topo = bus.set_channel_order(&channel, role, modules)?;
+        BundleOp::SetBusOrder { channel, modules } => {
+            let topo = bus.set_channel_order(&channel, modules)?;
             return Ok(json!(topo));
         }
         _ => {}
@@ -407,7 +402,7 @@ fn parse_mixed_list(
     let mut perms = Vec::new();
     let mut channels = Vec::new();
     for token in raw {
-        if token.contains(':') {
+        if token.contains('#') {
             let item = ChannelApproval::parse_spec(token)?;
             if !channels.contains(&item) {
                 channels.push(item);
@@ -508,7 +503,7 @@ mod tests {
             &[
                 "host_fs".into(),
                 "host_fs".into(),
-                "override:ghcr.io/sheason2019/ride-api/provider#stream".into(),
+                "ghcr.io/sheason2019/ride-api/provider#stream".into(),
             ],
             &[],
         )
@@ -517,8 +512,7 @@ mod tests {
         assert_eq!(
             ch,
             vec![ChannelApproval::new(
-                "ghcr.io/sheason2019/ride-api/provider#stream",
-                ListenRole::Override
+                "ghcr.io/sheason2019/ride-api/provider#stream"
             )]
         );
     }

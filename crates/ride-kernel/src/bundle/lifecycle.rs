@@ -86,7 +86,7 @@ impl ModuleLoader {
         };
 
         let mut state_changed = grant_permissions(&mut state, &manifest, approve)
-            | grant_channel_approvals(&mut state, &manifest, approve_channels);
+            | grant_channel_approvals(&mut state, approve_channels);
         let pending = module_pending_permissions(&manifest, &state);
         let pending_ch = module_pending_channel_approvals(&manifest, &state);
         if !pending.is_empty() || !pending_ch.is_empty() {
@@ -107,12 +107,12 @@ impl ModuleLoader {
         let mut prepared_fp = None;
         if manifest.wasm.is_some() {
             let approved = module_approved_permissions(&manifest, &state);
-            let ch_approved = module_approved_channel_approvals(&manifest, &state);
+            let ch_approved = module_approved_channel_approvals(&state);
             let fp =
                 Self::module_fingerprint_full(&dirs.code(), &manifest, &approved, &ch_approved)?;
             if !(self.has_matching_fingerprint(id, &fp) && bus.is_mounted(id))
                 && let Some(prepared) =
-                    self.prepare_one_module(&dirs.code(), &manifest, &approved)?
+                    self.prepare_one_module(&dirs.code(), &manifest, &approved, &ch_approved)?
             {
                 prepared_fp = Some((prepared, fp));
             }
@@ -291,8 +291,10 @@ impl ModuleLoader {
             return Ok(None);
         }
         let approved = module_approved_permissions(&manifest, state);
-        let ch_approved = module_approved_channel_approvals(&manifest, state);
-        let Some(prepared) = self.prepare_one_module(&dirs.code(), &manifest, &approved)? else {
+        let ch_approved = module_approved_channel_approvals(state);
+        let Some(prepared) =
+            self.prepare_one_module(&dirs.code(), &manifest, &approved, &ch_approved)?
+        else {
             return Ok(None);
         };
         let fp = Self::module_fingerprint_full(&dirs.code(), &manifest, &approved, &ch_approved)?;
@@ -304,6 +306,7 @@ impl ModuleLoader {
         code: &std::path::Path,
         module: &ModuleManifest,
         module_approved: &[DangerousPermission],
+        channel_approved: &[ChannelApproval],
     ) -> Result<Option<Arc<dyn crate::wasm::BusModule>>, String> {
         let Some(wasm) = module.wasm.as_deref() else {
             return Ok(None);
@@ -315,7 +318,8 @@ impl ModuleLoader {
         let perms = module.effective_permissions(module_approved);
         let context = self
             .context
-            .bundle_context(&module.id, assets_dir, &perms.dangerous);
+            .bundle_context(&module.id, assets_dir, &perms.dangerous)
+            .with_approved_channels(channel_approved.to_vec());
         let path = code.join(wasm);
         let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
         Ok(Some(Arc::new(
@@ -436,7 +440,7 @@ impl ModuleLoader {
                 approved_permissions: module_approved_permissions(&manifest, &state),
                 pending_permissions: module_pending_permissions(&manifest, &state),
                 declared_channel_approvals: manifest.required_channel_approvals(),
-                approved_channel_approvals: module_approved_channel_approvals(&manifest, &state),
+                approved_channel_approvals: module_approved_channel_approvals(&state),
                 pending_channel_approvals: module_pending_channel_approvals(&manifest, &state),
                 has_wasm: manifest.wasm.is_some(),
                 has_assets: manifest.assets.is_some(),
@@ -635,15 +639,10 @@ fn grant_permissions(
     changed
 }
 
-fn grant_channel_approvals(
-    state: &mut BundleState,
-    module: &ModuleManifest,
-    approvals: &[ChannelApproval],
-) -> bool {
-    let required = module.required_channel_approvals();
+fn grant_channel_approvals(state: &mut BundleState, approvals: &[ChannelApproval]) -> bool {
     let mut changed = false;
     for item in approvals {
-        if required.contains(item) && !state.approved_channels.contains(item) {
+        if !state.approved_channels.contains(item) {
             state.approved_channels.push(item.clone());
             changed = true;
         }

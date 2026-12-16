@@ -1,6 +1,6 @@
 //! Declarative WASIp3 protocol `ride:kernel@0.4.0`: WIT-generated typed
 //! records, together with the host-side `module.json` model ([`ModuleManifest`],
-//! [`NodeRole`], [`ListenRole`], [`ListenSpec`], [`ChannelApproval`],
+//! [`NodeRole`], [`ChannelVisibility`], [`ListenSpec`], [`ChannelApproval`],
 //! [`DangerousPermission`]), [`Bus`], [`Orchestrator`], [`BusModule`],
 //! [`HostExtension`], and the Wasmtime 51 Component Model runtime ([`WasmRuntime`]).
 
@@ -64,6 +64,11 @@ pub trait BusModule: Send + Sync + 'static {
 
     fn permissions(&self) -> BundlePermissions {
         BundlePermissions::default()
+    }
+
+    /// Approved channels granting this module access to `protect`ed bus channels.
+    fn approved_channels(&self) -> Vec<ChannelApproval> {
+        Vec::new()
     }
 
     /// The host path a guest's `/bundle` mount maps to, when mounted from a bundle.
@@ -144,8 +149,8 @@ pub use bus::{Bus, Orchestrator};
 pub use dispatch::{CallOptions, ChainOutcome, GatherOptions};
 pub(crate) use manifest::validate_module_patterns;
 pub use manifest::{
-    BundleContext, BundlePermissions, ChannelApproval, DangerousPermission, ListenRole, ListenSpec,
-    ModuleManifest, NodeRole, wit_interface_matches,
+    BundleContext, BundlePermissions, ChannelApproval, ChannelVisibility, DangerousPermission,
+    ListenSpec, ModuleManifest, NodeRole, wit_interface_matches,
 };
 pub(crate) use network::NetworkHub;
 pub use network::{
@@ -155,8 +160,7 @@ pub use network::{
     TEARDOWN_TIMEOUT,
 };
 pub use topology::{
-    BusOrderConfig, BusTopology, ChannelMode, ChannelTopology, ModuleKey, TopologyEntry,
-    WaitingModule,
+    BusOrderConfig, BusTopology, ChannelTopology, ModuleKey, TopologyEntry, WaitingModule,
 };
 
 #[cfg(test)]

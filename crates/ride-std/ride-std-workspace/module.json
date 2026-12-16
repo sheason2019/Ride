@@ -26,11 +26,5 @@
     "navigation",
     "layout.topbar"
   ],
-  "emits": [
-    "ride:kernel/bus@0.4.0",
-    "ride:tauri/host@0.2.0",
-    "ride:ratatui/host@0.4.0",
-    "ride:ratatui/dom@0.4.0"
-  ],
   "listens": []
 }

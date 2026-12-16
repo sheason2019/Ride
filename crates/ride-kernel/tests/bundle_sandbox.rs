@@ -23,7 +23,6 @@ fn write_module(dir: &Path, id: &str, permissions: &str, listens: &str) {
   "protocol": "{PROTOCOL_VERSION}",
   "wasm": "hello_bundle.wasm",
   "permissions": {{ "dangerous": [{permissions}] }},
-  "emits": ["local/hello-bundle#proof"],
   "listens": {listens}
 }}"#
     );
@@ -61,13 +60,13 @@ async fn module_manifest_isolates_sandbox_and_grants_only_declared_permissions()
         &dir_a,
         "local/sandbox-a",
         "",
-        r#"[{"channel":"local/hello-bundle#proof","role":"default"}]"#,
+        r#"["local/hello-bundle#ext/proof"]"#,
     );
     write_module(
         &dir_b,
         "local/sandbox-b",
         r#""host_fs", "host_exec", "host_env", "host_net""#,
-        r#"[{"channel":"local/hello-bundle#proof","role":"default"}]"#,
+        r#"["local/hello-bundle#ext/proof"]"#,
     );
 
     let runtime = WasmRuntime::new().expect("wasmtime runtime initializes");

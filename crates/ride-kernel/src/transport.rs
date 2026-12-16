@@ -8,8 +8,8 @@
 //! on.
 
 use crate::wasm::{
-    ATTR_CHANNEL, ATTR_TO, Bus, BusModule, EGRESS_CHANNEL, KernelError, LINK_ERROR_CHANNEL,
-    ListenRole, ListenerInvocation, ModuleManifest,
+    ATTR_CHANNEL, ATTR_TO, Bus, BusModule, ChannelVisibility, EGRESS_CHANNEL, KernelError,
+    LINK_ERROR_CHANNEL, ListenerInvocation, ModuleManifest,
 };
 use futures::future::BoxFuture;
 
@@ -25,7 +25,8 @@ impl SocketTransport {
 
 impl BusModule for SocketTransport {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::host("socket-transport").with_listen(EGRESS_CHANNEL, ListenRole::Default)
+        ModuleManifest::host("socket-transport")
+            .with_listen(EGRESS_CHANNEL, ChannelVisibility::Public)
     }
 
     fn deliver(

@@ -13,8 +13,8 @@ use tokio::sync::{broadcast, oneshot, watch};
 use super::channel::{BUNDLES_CHANNEL, BundleChangeNotice, BundleMessage, BundleOp, BundleRequest};
 use crate::bundle::{BundleReport, BundleView};
 use crate::wasm::{
-    Bus, BusModule, BusTopology, KernelError, LINK_ERROR_CHANNEL, LINK_GONE_CHANNEL,
-    LINK_UP_CHANNEL, ListenRole, ListenerInvocation, ModuleManifest,
+    Bus, BusModule, BusTopology, ChannelVisibility, KernelError, LINK_ERROR_CHANNEL,
+    LINK_GONE_CHANNEL, LINK_UP_CHANNEL, ListenerInvocation, ModuleManifest,
 };
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(180);
@@ -57,10 +57,10 @@ impl PeerBundleModule {
 impl BusModule for PeerBundleModule {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::host("peer-bundles")
-            .with_listen(BUNDLES_CHANNEL, ListenRole::Default)
-            .with_listen(LINK_UP_CHANNEL, ListenRole::Projector)
-            .with_listen(LINK_GONE_CHANNEL, ListenRole::Projector)
-            .with_listen(LINK_ERROR_CHANNEL, ListenRole::Projector)
+            .with_listen(BUNDLES_CHANNEL, ChannelVisibility::Private)
+            .with_listen(LINK_UP_CHANNEL, ChannelVisibility::Private)
+            .with_listen(LINK_GONE_CHANNEL, ChannelVisibility::Private)
+            .with_listen(LINK_ERROR_CHANNEL, ChannelVisibility::Private)
     }
 
     fn deliver(
@@ -217,13 +217,11 @@ impl BundleChannel {
     pub async fn set_bus_order(
         &self,
         channel: &str,
-        role: ListenRole,
         modules: Vec<String>,
     ) -> Result<BusTopology, KernelError> {
         let value = self
             .rpc(BundleOp::SetBusOrder {
                 channel: channel.to_string(),
-                role,
                 modules,
             })
             .await?;

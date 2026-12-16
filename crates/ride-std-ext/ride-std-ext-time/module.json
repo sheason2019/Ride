@@ -9,11 +9,8 @@
   "permissions": {
     "dangerous": []
   },
-  "emits": [
-    "ride:kernel/bus@0.4.0"
-  ],
   "listens": [
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest", "role": "aspect" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute", "role": "aspect" }
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest", "visibility": "public" },
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/*", "visibility": "public" }
   ]
 }

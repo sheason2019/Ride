@@ -12,11 +12,9 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use ride_kernel::wasm::{Bus, BusModule, KernelError, ListenerInvocation};
 use ride_kernel::{
-    BundleContext, BundlePermissions, ListenRole, ModuleManifest, Orchestrator, WasmModule,
+    BundleContext, BundlePermissions, ChannelVisibility, ModuleManifest, Orchestrator, WasmModule,
     WasmRuntime,
 };
-
-const EMIT: &str = "ride:kernel/bus@0.4.0";
 
 fn fixture_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lifecycle-module")
@@ -70,17 +68,20 @@ struct Instance {
     _sandbox: tempfile::TempDir,
 }
 
-fn instance(runtime: &WasmRuntime, name: &str, identity: &str, role: ListenRole) -> Instance {
+fn instance(
+    runtime: &WasmRuntime,
+    name: &str,
+    identity: &str,
+    visibility: ChannelVisibility,
+) -> Instance {
     let sandbox = tempfile::tempdir().expect("sandbox dir");
     std::fs::write(sandbox.path().join("identity"), identity).expect("identity file");
     let manifest = ModuleManifest::new(name)
-        .with_emit(EMIT)
-        .with_emit("local/test#proof")
-        .with_listen("local/test#work", role)
-        .with_listen("local/test#slow", role)
-        .with_listen("local/test#proof", role);
+        .with_listen("local/test#work", visibility)
+        .with_listen("local/test#slow", visibility)
+        .with_listen("local/test#proof", visibility);
     let ctx = BundleContext::new(
-        "lifecycle-fixture",
+        name,
         sandbox.path().to_path_buf(),
         BundlePermissions::default(),
     );
@@ -103,7 +104,7 @@ struct ProofObserver {
 impl BusModule for ProofObserver {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new("local/proof-observer")
-            .with_listen("local/test#proof", ListenRole::Aspect)
+            .with_listen("local/test#proof", ChannelVisibility::Public)
     }
 
     fn deliver(
@@ -140,7 +141,7 @@ fn text(bytes: Option<Vec<u8>>) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_swap_routes_new_calls_to_the_new_instance() {
     let runtime = WasmRuntime::new().unwrap();
-    let old = instance(&runtime, "local/worker", "old", ListenRole::Default);
+    let old = instance(&runtime, "local/worker", "old", ChannelVisibility::Public);
     let orch = Orchestrator::new();
     orch.mount_and_start(old.module.clone()).await.unwrap();
     let bus = orch.bus();
@@ -151,7 +152,7 @@ async fn a_swap_routes_new_calls_to_the_new_instance() {
         .unwrap();
     assert_eq!(text(kv.attrs.get("who").cloned()), "old");
 
-    let new = instance(&runtime, "local/worker", "new", ListenRole::Default);
+    let new = instance(&runtime, "local/worker", "new", ChannelVisibility::Public);
     orch.swap_module("local/worker", new.module.clone())
         .await
         .expect("swap succeeds");
@@ -168,12 +169,17 @@ async fn a_swap_routes_new_calls_to_the_new_instance() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_init_keeps_the_old_instance_serving() {
     let runtime = WasmRuntime::new().unwrap();
-    let old = instance(&runtime, "local/worker", "old", ListenRole::Default);
+    let old = instance(&runtime, "local/worker", "old", ChannelVisibility::Public);
     let orch = Orchestrator::new();
     orch.mount_and_start(old.module.clone()).await.unwrap();
     let bus = orch.bus();
 
-    let bad = instance(&runtime, "local/worker", "fail-init", ListenRole::Default);
+    let bad = instance(
+        &runtime,
+        "local/worker",
+        "fail-init",
+        ChannelVisibility::Public,
+    );
     let err = orch
         .swap_module("local/worker", bad.module.clone())
         .await
@@ -193,7 +199,7 @@ async fn a_failed_init_keeps_the_old_instance_serving() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_running_chain_finishes_before_the_old_instance_retires() {
     let runtime = WasmRuntime::new().unwrap();
-    let old = instance(&runtime, "local/worker", "old", ListenRole::Default);
+    let old = instance(&runtime, "local/worker", "old", ChannelVisibility::Public);
     let orch = Orchestrator::new();
     orch.mount_and_start(old.module.clone()).await.unwrap();
     let bus = orch.bus();
@@ -205,7 +211,7 @@ async fn a_running_chain_finishes_before_the_old_instance_retires() {
     };
     tokio::time::sleep(Duration::from_millis(150)).await;
 
-    let new = instance(&runtime, "local/worker", "new", ListenRole::Default);
+    let new = instance(&runtime, "local/worker", "new", ChannelVisibility::Public);
     orch.swap_module("local/worker", new.module.clone())
         .await
         .expect("swap succeeds while the old chain runs");
@@ -235,7 +241,7 @@ async fn a_running_chain_finishes_before_the_old_instance_retires() {
 #[tokio::test(flavor = "multi_thread")]
 async fn init_and_teardown_run_and_leave_proof() {
     let runtime = WasmRuntime::new().unwrap();
-    let old = instance(&runtime, "local/worker", "old", ListenRole::Default);
+    let old = instance(&runtime, "local/worker", "old", ChannelVisibility::Public);
     let orch = Orchestrator::new();
     orch.mount_and_start(old.module.clone()).await.unwrap();
 
@@ -246,7 +252,7 @@ async fn init_and_teardown_run_and_leave_proof() {
         .await
         .unwrap();
 
-    let new = instance(&runtime, "local/worker", "new", ListenRole::Default);
+    let new = instance(&runtime, "local/worker", "new", ChannelVisibility::Public);
     orch.swap_module("local/worker", new.module.clone())
         .await
         .expect("swap succeeds");
@@ -266,7 +272,7 @@ async fn init_and_teardown_run_and_leave_proof() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unmounted_module_answers_not_found() {
     let runtime = WasmRuntime::new().unwrap();
-    let old = instance(&runtime, "local/worker", "old", ListenRole::Default);
+    let old = instance(&runtime, "local/worker", "old", ChannelVisibility::Public);
     let orch = Orchestrator::new();
     orch.mount_and_start(old.module.clone()).await.unwrap();
     let bus = orch.bus();
@@ -335,14 +341,20 @@ impl BusModule for InitBlocker {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_swap_during_init_is_refused() {
     let runtime = WasmRuntime::new().unwrap();
-    let old = instance(&runtime, "local/worker", "old", ListenRole::Default);
+    let old = instance(&runtime, "local/worker", "old", ChannelVisibility::Public);
     let orch = Orchestrator::new();
     orch.mount_and_start(old.module.clone()).await.unwrap();
 
     let gate = Arc::new(tokio::sync::Notify::new());
     let entered = Arc::new(Mutex::new(false));
     let blocker = Arc::new(InitBlocker {
-        inner: instance(&runtime, "local/worker", "blocked", ListenRole::Default).module,
+        inner: instance(
+            &runtime,
+            "local/worker",
+            "blocked",
+            ChannelVisibility::Public,
+        )
+        .module,
         gate: gate.clone(),
         entered: entered.clone(),
     });
@@ -350,7 +362,7 @@ async fn a_swap_during_init_is_refused() {
     let first = tokio::spawn(async move { orch2.swap_module("local/worker", blocker).await });
     eventually("first swap reached its init", || *entered.lock().unwrap()).await;
 
-    let probe = instance(&runtime, "local/worker", "probe", ListenRole::Default);
+    let probe = instance(&runtime, "local/worker", "probe", ChannelVisibility::Public);
     let err = orch
         .swap_module("local/worker", probe.module.clone())
         .await
@@ -399,8 +411,7 @@ async fn a_module_without_hooks_swaps_as_before() {
             runtime
                 .prepare_module(
                     ModuleManifest::new(name)
-                        .with_emit(EMIT)
-                        .with_listen("local/test#onion", ListenRole::Default),
+                        .with_listen("local/test#onion", ChannelVisibility::Public),
                     BundleContext::new(
                         "local/hookless",
                         std::env::temp_dir(),

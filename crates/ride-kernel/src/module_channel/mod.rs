@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::wasm::{
-    ATTR_BYTES, Bus, BusModule, KernelError, LINK_GONE_CHANNEL, ListenRole, ListenerInvocation,
-    ModuleManifest, wasm_executor,
+    ATTR_BYTES, Bus, BusModule, ChannelVisibility, KernelError, LINK_GONE_CHANNEL,
+    ListenerInvocation, ModuleManifest, wasm_executor,
 };
 
 pub const MODULE_DISPATCH_CHANNEL: &str = "host/kernel#modules";
@@ -478,10 +478,10 @@ impl KernelModuleDispatch {
 impl BusModule for KernelModuleDispatch {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::host("kernel-modules")
-            .with_listen(MODULE_DISPATCH_CHANNEL, ListenRole::Default)
-            .with_listen(MODULE_STREAM_CHANNEL, ListenRole::Default)
-            .with_listen(MODULE_RETIRED_CHANNEL, ListenRole::Projector)
-            .with_listen(LINK_GONE_CHANNEL, ListenRole::Projector)
+            .with_listen(MODULE_DISPATCH_CHANNEL, ChannelVisibility::Private)
+            .with_listen(MODULE_STREAM_CHANNEL, ChannelVisibility::Public)
+            .with_listen(MODULE_RETIRED_CHANNEL, ChannelVisibility::Private)
+            .with_listen(LINK_GONE_CHANNEL, ChannelVisibility::Private)
     }
 
     fn deliver(

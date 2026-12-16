@@ -427,7 +427,6 @@ mod tests {
             "version": "0.4.0",
             "protocol": "0.4.0",
             "wasm": "demo_ui.wasm",
-            "emits": [],
             "listens": [],
         });
         let h =

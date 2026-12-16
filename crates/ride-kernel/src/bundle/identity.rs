@@ -9,7 +9,7 @@ use super::sha256_hex;
 pub const MAX_CANONICAL_ID_LEN: usize = 255;
 
 /// Maximum length of the `<path>` portion of a `<origin>#<path>` channel address.
-pub const MAX_CHANNEL_PATH_LEN: usize = 128;
+pub const MAX_CHANNEL_PATH_LEN: usize = 256;
 
 /// Reserved origin for kernel-owned bus and network channels.
 pub const KERNEL_ORIGIN: &str = "host/kernel";
@@ -399,16 +399,66 @@ fn validate_channel_path(path: &str, raw: &str) -> Result<(), String> {
         if seg.is_empty()
             || seg == "."
             || seg == ".."
+            || seg.starts_with(':')
+            || seg.ends_with(':')
+            || seg.contains("::")
             || !seg.chars().all(|c| {
-                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-')
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-' | ':')
             })
         {
             return Err(format!(
-                "invalid channel path segment `{seg}` in `{raw}` (allowed: `[a-z0-9._-]`)"
+                "invalid channel path segment `{seg}` in `{raw}` (allowed: `[a-z0-9._:-]`)"
             ));
         }
     }
     Ok(())
+}
+
+fn expand_self_segments(
+    path: &str,
+    self_origin: Option<&str>,
+    raw: &str,
+) -> Result<String, String> {
+    if !path.split('/').any(|seg| seg == "@self") {
+        return Ok(path.to_string());
+    }
+    let Some(origin) = self_origin else {
+        return Err(format!(
+            "`@self` segment in `{raw}` requires a concrete module origin"
+        ));
+    };
+    let parts: Vec<&str> = path
+        .split('/')
+        .map(|seg| if seg == "@self" { origin } else { seg })
+        .collect();
+    Ok(parts.join("/"))
+}
+
+fn format_listen_pattern(
+    origin: String,
+    pat: &str,
+    self_origin: Option<&str>,
+    raw: &str,
+) -> Result<String, String> {
+    if pat == "*" {
+        return Ok(format!("{origin}#*"));
+    }
+    if let Some(prefix_with_slash) = pat.strip_suffix("/*") {
+        if prefix_with_slash.contains('*') {
+            return Err(format!("invalid channel wildcard `{raw}`"));
+        }
+        let expanded = expand_self_segments(prefix_with_slash, self_origin, raw)?;
+        validate_channel_path(&expanded, raw)?;
+        return Ok(format!("{origin}#{expanded}/*"));
+    }
+    if pat.contains('*') {
+        return Err(format!(
+            "invalid channel wildcard `{raw}` (wildcards must be `#*` or `#<prefix>/*`)"
+        ));
+    }
+    let expanded = expand_self_segments(pat, self_origin, raw)?;
+    validate_channel_path(&expanded, raw)?;
+    Ok(format!("{origin}#{expanded}"))
 }
 
 /// Parses an absolute `<origin>#<path>` channel address and returns canonical `(origin, path)`.
@@ -441,40 +491,76 @@ pub fn resolve_channel(raw: &str, module_origin: &str) -> Result<String, String>
     canonicalize_channel(trimmed)
 }
 
-/// Resolves an `emits` channel pattern (`<origin>#<path>`, `<origin>#<prefix>*`, `#<path>`, or `#<prefix>*`).
-pub fn resolve_channel_pattern(raw: &str, module_origin: &str) -> Result<String, String> {
+/// Resolves a `listens` pattern (`<origin>#<path>`, `#<path>`, `#*`, `#<prefix>/*`, `<origin>#*`, `<origin>#<prefix>/*`)
+/// and expands `@self` segments into canonical `module_origin`.
+pub fn resolve_listen_channel(raw: &str, module_origin: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed == "*" {
-        return Err(format!("invalid channel pattern `{raw}`"));
+    if let Some(pat) = trimmed.strip_prefix('#') {
+        let self_origin = canonicalize_origin(module_origin)?;
+        return format_listen_pattern(self_origin.clone(), pat, Some(&self_origin), raw);
     }
-    let (origin, pat) = if let Some(pat) = trimmed.strip_prefix('#') {
-        (canonicalize_origin(module_origin)?, pat)
-    } else if let Some((orig, pat)) = trimmed.split_once('#') {
-        (canonicalize_origin(orig)?, pat)
-    } else {
+    let Some((orig, pat)) = trimmed.split_once('#') else {
         return Err(format!(
-            "channel pattern `{raw}` must be `<origin>#<path>` or `<origin>#<prefix>*`"
+            "listen channel `{raw}` must be `<origin>#<path>`, `#<path>`, or a segment wildcard `#<prefix>/*`"
         ));
     };
-    if let Some(prefix) = pat.strip_suffix('*') {
-        if prefix.contains('*')
-            || prefix.len() > MAX_CHANNEL_PATH_LEN
-            || prefix.starts_with('/')
-            || prefix.contains("//")
-            || prefix.split('/').any(|seg| seg == "." || seg == "..")
-            || !prefix.chars().all(|c| {
-                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-' | '/')
-            })
-        {
-            return Err(format!("invalid channel wildcard `{raw}`"));
-        }
-        Ok(format!("{origin}#{prefix}*"))
-    } else if pat.contains('*') {
-        Err(format!("invalid channel pattern `{raw}`"))
+    let origin = canonicalize_origin(orig)?;
+    let self_origin = if pat.split('/').any(|seg| seg == "@self") {
+        Some(canonicalize_origin(module_origin)?)
     } else {
-        validate_channel_path(pat, raw)?;
-        Ok(format!("{origin}#{pat}"))
+        None
+    };
+    format_listen_pattern(origin, pat, self_origin.as_deref(), raw)
+}
+
+/// Canonicalizes an absolute channel or segment-boundary wildcard pattern (`<origin>#<path>`, `<origin>#*`, `<origin>#<prefix>/*`).
+pub fn parse_channel_pattern(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let Some((orig, pat)) = trimmed.split_once('#') else {
+        return Err(format!(
+            "channel pattern `{raw}` must be `<origin>#<path>` or `<origin>#<prefix>/*`"
+        ));
+    };
+    let origin = canonicalize_origin(orig)?;
+    format_listen_pattern(origin, pat, None, raw)
+}
+
+/// Returns `true` when `pattern` matches `channel` at `#` or `/` segment boundaries.
+pub fn channel_pattern_matches(pattern: &str, channel: &str) -> bool {
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        channel.starts_with(prefix) && channel.len() > prefix.len()
+    } else {
+        pattern == channel
     }
+}
+
+/// Returns `true` when `pattern` is a segment-boundary wildcard (`#*` or `#<prefix>/*`).
+pub fn is_wildcard_channel(pattern: &str) -> bool {
+    pattern.ends_with('*')
+}
+
+/// Returns `true` when two canonical origins share a non-local, non-host `<registry>/<owner>` publisher prefix.
+pub fn same_publisher(a: &str, b: &str) -> bool {
+    if a.starts_with("local/")
+        || b.starts_with("local/")
+        || a.starts_with("host/")
+        || b.starts_with("host/")
+    {
+        return false;
+    }
+    let Some((reg_a, rest_a)) = a.split_once('/') else {
+        return false;
+    };
+    let Some((reg_b, rest_b)) = b.split_once('/') else {
+        return false;
+    };
+    let Some((owner_a, tail_a)) = rest_a.split_once('/') else {
+        return false;
+    };
+    let Some((owner_b, tail_b)) = rest_b.split_once('/') else {
+        return false;
+    };
+    !tail_a.is_empty() && !tail_b.is_empty() && reg_a == reg_b && owner_a == owner_b
 }
 
 /// Returns `true` when `channel` addresses an extension seam (`<origin>#ext/...`).
@@ -605,14 +691,47 @@ mod tests {
             "local/other#ping"
         );
         assert_eq!(
-            resolve_channel_pattern("#*", "local/self").unwrap(),
+            resolve_listen_channel("#*", "local/self").unwrap(),
             "local/self#*"
         );
         assert_eq!(
-            resolve_channel_pattern("ghcr.io/sheason2019/ride-api/agent#ext/*", "local/self")
+            resolve_listen_channel("ghcr.io/sheason2019/ride-api/agent#ext/*", "local/self")
                 .unwrap(),
             "ghcr.io/sheason2019/ride-api/agent#ext/*"
         );
+        assert_eq!(
+            resolve_listen_channel(
+                "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self",
+                "GHCR.IO/sheason2019/ride-std-dispatch",
+            )
+            .unwrap(),
+            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/ghcr.io/sheason2019/ride-std-dispatch"
+        );
+        assert_eq!(
+            resolve_listen_channel("#ext/sub/@self/hook", "127.0.0.1:5000/org/mod").unwrap(),
+            "127.0.0.1:5000/org/mod#ext/sub/127.0.0.1:5000/org/mod/hook"
+        );
+        assert!(channel_pattern_matches(
+            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/*",
+            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/local/tool"
+        ));
+        assert!(!channel_pattern_matches(
+            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/*",
+            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute2/local/tool"
+        ));
+        assert!(!channel_pattern_matches("local/self#*", "local/self#"));
+        assert!(same_publisher(
+            "ghcr.io/sheason2019/ride-std-agent",
+            "ghcr.io/sheason2019/ride-api/agent"
+        ));
+        assert!(!same_publisher(
+            "ghcr.io/sheason2019/ride-std-agent",
+            "ghcr.io/other/ride-api/agent"
+        ));
+        assert!(!same_publisher("local/a", "local/b"));
+        assert!(!same_publisher("host/a", "host/b"));
+        assert!(is_wildcard_channel("local/self#ext/*"));
+        assert!(!is_wildcard_channel("local/self#ext/a"));
         assert!(is_ext_channel(
             "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest"
         ));
@@ -639,10 +758,18 @@ mod tests {
                 "expected channel error for `{bad}`"
             );
         }
-        for bad_pat in ["*", "local/self#a*b", "bad#*", "local/self#../x*"] {
+        for bad_pat in [
+            "*",
+            "local/self#a*b",
+            "local/self#ext*",
+            "local/self#a/*/b",
+            "bad#*",
+            "local/self#../x/*",
+            "local/self#a/*/",
+        ] {
             assert!(
-                resolve_channel_pattern(bad_pat, "local/self").is_err(),
-                "expected pattern error for `{bad_pat}`"
+                resolve_listen_channel(bad_pat, "local/self").is_err(),
+                "expected listen pattern error for `{bad_pat}`"
             );
         }
     }

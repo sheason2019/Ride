@@ -219,7 +219,7 @@ impl Guest for PublishComponent {
             .subscribe("ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog".to_string())
             .await?;
         let mut exec_sub = ctx
-            .subscribe("ghcr.io/sheason2019/ride-api/agent#ext/tool-execute".to_string())
+            .subscribe("ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self".to_string())
             .await?;
 
         spawn_local(async move {

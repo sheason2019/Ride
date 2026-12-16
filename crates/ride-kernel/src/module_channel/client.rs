@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::wasm::{
-    Bus, BusModule, KernelError, LINK_GONE_CHANNEL, LINK_UP_CHANNEL, ListenRole,
+    Bus, BusModule, ChannelVisibility, KernelError, LINK_GONE_CHANNEL, LINK_UP_CHANNEL,
     ListenerInvocation, ModuleManifest, wasm_executor,
 };
 
@@ -84,10 +84,10 @@ impl ClientModuleDispatch {
 impl BusModule for ClientModuleDispatch {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::host("client-modules")
-            .with_listen(MODULE_DISPATCH_CHANNEL, ListenRole::Default)
-            .with_listen(MODULE_STREAM_CHANNEL, ListenRole::Default)
-            .with_listen(LINK_UP_CHANNEL, ListenRole::Projector)
-            .with_listen(LINK_GONE_CHANNEL, ListenRole::Projector)
+            .with_listen(MODULE_DISPATCH_CHANNEL, ChannelVisibility::Private)
+            .with_listen(MODULE_STREAM_CHANNEL, ChannelVisibility::Public)
+            .with_listen(LINK_UP_CHANNEL, ChannelVisibility::Private)
+            .with_listen(LINK_GONE_CHANNEL, ChannelVisibility::Private)
     }
 
     fn deliver(

@@ -15,28 +15,15 @@
     "ghcr.io/sheason2019/ride-api/provider#catalog",
     "ghcr.io/sheason2019/ride-api/agent#make-instruction"
   ],
-  "emits": [
-    "ride:kernel/bus@0.4.0",
-    "host/kernel#egress",
-    "ghcr.io/sheason2019/ride-api/agent#event",
-    "ghcr.io/sheason2019/ride-api/agent#make-instruction",
-    "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest",
-    "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog",
-    "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
-    "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts",
-    "ghcr.io/sheason2019/ride-api/provider#catalog",
-    "ghcr.io/sheason2019/ride-api/provider#stream",
-    "ghcr.io/sheason2019/ride-api/provider#cancel"
-  ],
   "listens": [
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#rpc", "role": "default" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#agents", "role": "default" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#events", "role": "default" },
-    { "channel": "host/kernel#link/gone", "role": "projector" },
-    { "channel": "host/kernel#link/error", "role": "projector" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#api", "role": "default" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#provider-delta", "role": "default" },
-    { "channel": "ghcr.io/sheason2019/ride-api/provider#models-changed", "role": "projector" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-output", "role": "projector" }
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#rpc", "visibility": "public" },
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#agents", "visibility": "public" },
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#events", "visibility": "public" },
+    "host/kernel#link/gone",
+    "host/kernel#link/error",
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#api", "visibility": "public" },
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#provider-delta", "visibility": "public" },
+    { "channel": "ghcr.io/sheason2019/ride-api/provider#models-changed", "visibility": "public" },
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-output", "visibility": "public" }
   ]
 }

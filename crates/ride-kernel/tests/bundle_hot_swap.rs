@@ -11,9 +11,9 @@ use oci_tar::{assets_layer, oci_tar_bytes, wasm_layer};
 
 use futures::future::BoxFuture;
 use ride_kernel::bundle::channel::BundleChangeNotice;
-use ride_kernel::module_channel::{MODULE_STREAM_CHANNEL, ModuleAddress};
+use ride_kernel::module_channel::ModuleAddress;
 use ride_kernel::wasm::{
-    Bus, BusModule, KernelError, ListenRole, ListenerInvocation, ModuleManifest,
+    Bus, BusModule, ChannelVisibility, KernelError, ListenerInvocation, ModuleManifest,
 };
 use ride_kernel::{KernelConfig, KernelRuntime, RidePaths};
 use serde_json::json;
@@ -72,9 +72,7 @@ struct StreamProducer {
 
 impl BusModule for StreamProducer {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new(&self.id)
-            .with_listen("#stream", ListenRole::Default)
-            .with_emit(MODULE_STREAM_CHANNEL)
+        ModuleManifest::new(&self.id).with_listen("#stream", ChannelVisibility::Public)
     }
 
     fn deliver(

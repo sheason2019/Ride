@@ -1,96 +1,173 @@
-//! Step selection for `call`, `gather`, and `publish` from cached
-//! deterministic channel topology, plus draining-instance inclusion.
+//! Step selection for `call`, `gather`, and `publish` by URI specificity
+//! (wildcard middleware before exact handlers) and listener-declared visibility.
 
 use std::sync::Arc;
 
-use super::topology::{ChannelMode, ModuleKey};
-use super::{Bus, BusModule, ListenRole};
+use crate::bundle::{channel_pattern_matches, is_wildcard_channel};
+
+use super::bus::RoutingTable;
+use super::manifest::{ChannelApproval, ChannelVisibility, ListenSpec};
+use super::network::ModuleStep;
+use super::topology::{ModuleKey, ResolvedChannel};
+use super::{Bus, BusModule};
+
+#[derive(Clone)]
+pub(crate) struct BoundStep {
+    pub(crate) key: ModuleKey,
+    pub(crate) module: Arc<dyn BusModule>,
+    pub(crate) subscription: String,
+}
+
+struct DrainingCandidate {
+    exact: bool,
+    len: usize,
+    priority: i32,
+    key: ModuleKey,
+    module: Arc<dyn BusModule>,
+    subscription: String,
+}
+
+fn matched_routes<'a>(
+    table: &'a RoutingTable,
+    channel: &str,
+) -> Vec<(&'a String, &'a ResolvedChannel)> {
+    let mut matched: Vec<(&String, &ResolvedChannel)> = table
+        .resolved
+        .iter()
+        .filter(|(pat, _)| channel_pattern_matches(pat, channel))
+        .collect();
+    // Wildcards (outermost/shortest first) before exact pattern (innermost).
+    matched.sort_by(|(pa, _), (pb, _)| {
+        is_wildcard_channel(pb)
+            .cmp(&is_wildcard_channel(pa))
+            .then_with(|| pa.len().cmp(&pb.len()))
+            .then_with(|| pa.cmp(pb))
+    });
+    matched
+}
+
+fn check_visibility(
+    caller: &ModuleKey,
+    listener_key: &ModuleKey,
+    spec: &ListenSpec,
+    channel: &str,
+    approved: &[ChannelApproval],
+) -> Result<(), String> {
+    if caller.is_host() || caller == listener_key {
+        return Ok(());
+    }
+    match spec.visibility {
+        ChannelVisibility::Public => Ok(()),
+        ChannelVisibility::Protect => {
+            if approved.iter().any(|a| a.matches(channel)) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "module `{caller}` requires user approval to access protected channel `{channel}`"
+                ))
+            }
+        }
+        ChannelVisibility::Private => Err(format!(
+            "channel `{channel}` is private to `{listener_key}`"
+        )),
+    }
+}
 
 impl Bus {
-    pub fn channel_mode(&self, channel: &str) -> Option<ChannelMode> {
-        self.table
-            .read()
-            .expect("orchestrator lock")
-            .resolved
-            .get(channel)
-            .map(|r| r.mode)
+    fn caller_approved_channels(&self, caller: &ModuleKey) -> Vec<ChannelApproval> {
+        if caller.is_host() {
+            return Vec::new();
+        }
+        let table = self.table.read().expect("orchestrator lock");
+        table
+            .modules
+            .iter()
+            .find(|e| &e.key == caller)
+            .map(|e| e.module.approved_channels())
+            .unwrap_or_default()
     }
 
     pub(crate) fn call_steps(
         &self,
         channel: &str,
+        caller: &ModuleKey,
         allow_draining: bool,
         target: Option<&ModuleKey>,
-    ) -> Result<Vec<Arc<dyn BusModule>>, String> {
+    ) -> Result<Vec<ModuleStep>, String> {
+        let approved = self.caller_approved_channels(caller);
         let mut matched_target = false;
-        let mut steps: Vec<Arc<dyn BusModule>> = {
+        let mut steps: Vec<ModuleStep> = Vec::new();
+        {
             let table = self.table.read().expect("orchestrator lock");
-            let mut active = Vec::new();
-            if let Some(route) = table.resolved.get(channel) {
-                match route.mode {
-                    ChannelMode::Call => {}
-                    ChannelMode::Gather => {
-                        return Err(format!(
-                            "channel `{channel}` is a `gather` hook and cannot be called with `call`"
-                        ));
-                    }
-                    ChannelMode::Publish => {
-                        return Err(format!(
-                            "channel `{channel}` is a `publish` topic and cannot be invoked with `publish`"
-                        ));
-                    }
-                }
+            for (pattern, route) in matched_routes(&table, channel) {
+                let is_wild = is_wildcard_channel(pattern);
                 for sub in &route.ordered {
-                    if target.is_some_and(|t| t != &sub.key && sub.spec.role != ListenRole::Aspect)
-                    {
+                    if !is_wild && target.is_some_and(|t| t != &sub.key) {
                         continue;
                     }
-                    if let Some(entry) = table.modules.iter().find(|e| e.key == sub.key)
-                        && entry.module.is_subscribed(channel)
-                    {
-                        if target.is_some_and(|t| t == &sub.key) {
-                            matched_target = true;
-                        }
-                        active.push(Arc::clone(&entry.module));
+                    let Some(entry) = table.modules.iter().find(|e| e.key == sub.key) else {
+                        continue;
+                    };
+                    if !entry.module.is_subscribed(pattern) {
+                        continue;
                     }
+                    check_visibility(caller, &sub.key, &sub.spec, channel, &approved)?;
+                    if !is_wild && target.is_some_and(|t| t == &sub.key) {
+                        matched_target = true;
+                    }
+                    steps.push(ModuleStep {
+                        module: Arc::clone(&entry.module),
+                        subscription: pattern.clone(),
+                    });
                 }
             }
-            active
-        };
+        }
 
         if allow_draining {
-            let mut draining_steps: Vec<(u8, i32, ModuleKey, Arc<dyn BusModule>)> = Vec::new();
+            let mut draining_steps: Vec<DrainingCandidate> = Vec::new();
             let draining = self
                 .draining
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             for module in draining.iter() {
-                if !module.is_subscribed(channel) {
-                    continue;
-                }
                 let manifest = module.manifest();
                 let key = ModuleKey::new(&manifest.id);
-                let Some(spec) = manifest.listen_spec(channel) else {
-                    continue;
-                };
-                if spec.role.is_publish() || spec.role == ListenRole::Contributor {
-                    continue;
+                for spec in &manifest.listens {
+                    if !channel_pattern_matches(&spec.channel, channel) {
+                        continue;
+                    }
+                    if !module.is_subscribed(&spec.channel) {
+                        continue;
+                    }
+                    let is_wild = is_wildcard_channel(&spec.channel);
+                    if !is_wild && target.is_some_and(|t| t != &key) {
+                        continue;
+                    }
+                    check_visibility(caller, &key, spec, channel, &approved)?;
+                    if !is_wild && target.is_some_and(|t| t == &key) {
+                        matched_target = true;
+                    }
+                    draining_steps.push(DrainingCandidate {
+                        exact: !is_wild,
+                        len: spec.channel.len(),
+                        priority: spec.priority,
+                        key: key.clone(),
+                        module: Arc::clone(module),
+                        subscription: spec.channel.clone(),
+                    });
                 }
-                if target.is_some_and(|t| t != &key && spec.role != ListenRole::Aspect) {
-                    continue;
-                }
-                if target.is_some_and(|t| t == &key) {
-                    matched_target = true;
-                }
-                draining_steps.push((
-                    spec.role.stage_rank(),
-                    spec.priority,
-                    key,
-                    Arc::clone(module),
-                ));
             }
-            draining_steps.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-            steps.extend(draining_steps.into_iter().map(|(_, _, _, m)| m));
+            draining_steps.sort_by(|a, b| {
+                a.exact
+                    .cmp(&b.exact)
+                    .then(a.len.cmp(&b.len))
+                    .then(a.priority.cmp(&b.priority))
+                    .then(a.key.cmp(&b.key))
+            });
+            steps.extend(draining_steps.into_iter().map(|c| ModuleStep {
+                module: c.module,
+                subscription: c.subscription,
+            }));
         }
 
         if target.is_some() && !matched_target {
@@ -100,39 +177,37 @@ impl Bus {
         Ok(steps)
     }
 
-    pub(crate) fn gather_steps(&self, channel: &str) -> Result<GatherSteps, String> {
+    pub(crate) fn gather_steps(
+        &self,
+        channel: &str,
+        caller: &ModuleKey,
+    ) -> Result<GatherSteps, String> {
+        let approved = self.caller_approved_channels(caller);
         let table = self.table.read().expect("orchestrator lock");
-        let Some(route) = table.resolved.get(channel) else {
-            return Ok(GatherSteps::default());
-        };
-        if route.mode == ChannelMode::Publish {
-            return Err(format!(
-                "channel `{channel}` is a `publish` topic and cannot be invoked with `gather`"
-            ));
-        }
-        if route.mode == ChannelMode::Call && route.has_default {
-            return Err(format!(
-                "channel `{channel}` is a `call` service (`default`) and cannot be invoked with `gather`"
-            ));
-        }
-
         let mut wrappers = Vec::new();
         let mut contributors = Vec::new();
-        for sub in &route.ordered {
-            let Some(entry) = table.modules.iter().find(|e| e.key == sub.key) else {
-                continue;
-            };
-            if !entry.module.is_subscribed(channel) {
-                continue;
-            }
-            match sub.spec.role {
-                ListenRole::Aspect | ListenRole::Override => {
-                    wrappers.push(Arc::clone(&entry.module));
+        for (pattern, route) in matched_routes(&table, channel) {
+            let is_wild = is_wildcard_channel(pattern);
+            for sub in &route.ordered {
+                let Some(entry) = table.modules.iter().find(|e| e.key == sub.key) else {
+                    continue;
+                };
+                if !entry.module.is_subscribed(pattern) {
+                    continue;
                 }
-                ListenRole::Contributor => {
-                    contributors.push((sub.key.clone(), Arc::clone(&entry.module)));
+                check_visibility(caller, &sub.key, &sub.spec, channel, &approved)?;
+                if is_wild {
+                    wrappers.push(ModuleStep {
+                        module: Arc::clone(&entry.module),
+                        subscription: pattern.clone(),
+                    });
+                } else {
+                    contributors.push(BoundStep {
+                        key: sub.key.clone(),
+                        module: Arc::clone(&entry.module),
+                        subscription: pattern.clone(),
+                    });
                 }
-                _ => {}
             }
         }
         Ok(GatherSteps {
@@ -141,34 +216,33 @@ impl Bus {
         })
     }
 
-    pub(crate) fn publish_steps(&self, channel: &str) -> Result<PublishSteps, String> {
-        let mut out = PublishSteps::default();
+    pub(crate) fn publish_steps(
+        &self,
+        channel: &str,
+        caller: &ModuleKey,
+    ) -> Result<Vec<BoundStep>, String> {
+        let approved = self.caller_approved_channels(caller);
+        let mut allowed = Vec::new();
+        let mut denied_err: Option<String> = None;
+
         {
             let table = self.table.read().expect("orchestrator lock");
-            if let Some(route) = table.resolved.get(channel) {
-                if route.mode != ChannelMode::Publish {
-                    return Err(format!(
-                        "channel `{channel}` is a `{}` channel and cannot be invoked with `publish`",
-                        route.mode.as_str()
-                    ));
-                }
+            for (pattern, route) in matched_routes(&table, channel) {
                 for sub in &route.ordered {
                     let Some(entry) = table.modules.iter().find(|e| e.key == sub.key) else {
                         continue;
                     };
-                    if !entry.module.is_subscribed(channel) {
+                    if !entry.module.is_subscribed(pattern) {
                         continue;
                     }
-                    match sub.spec.role {
-                        ListenRole::Projector => {
-                            out.projectors
-                                .push((sub.key.clone(), Arc::clone(&entry.module)));
-                        }
-                        ListenRole::Observer => {
-                            out.observers
-                                .push((sub.key.clone(), Arc::clone(&entry.module)));
-                        }
-                        _ => {}
+                    match check_visibility(caller, &sub.key, &sub.spec, channel, &approved) {
+                        Ok(()) => allowed.push(BoundStep {
+                            key: sub.key.clone(),
+                            module: Arc::clone(&entry.module),
+                            subscription: pattern.clone(),
+                        }),
+                        Err(err) if denied_err.is_none() => denied_err = Some(err),
+                        Err(_) => {}
                     }
                 }
             }
@@ -179,33 +253,37 @@ impl Bus {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         for module in draining.iter() {
-            if !module.is_subscribed(channel) {
-                continue;
-            }
             let manifest = module.manifest();
             let key = ModuleKey::new(&manifest.id);
-            let Some(spec) = manifest.listen_spec(channel) else {
-                continue;
-            };
-            match spec.role {
-                ListenRole::Projector => out.projectors.push((key, Arc::clone(module))),
-                ListenRole::Observer => out.observers.push((key, Arc::clone(module))),
-                _ => {}
+            for spec in &manifest.listens {
+                if !channel_pattern_matches(&spec.channel, channel)
+                    || !module.is_subscribed(&spec.channel)
+                {
+                    continue;
+                }
+                match check_visibility(caller, &key, spec, channel, &approved) {
+                    Ok(()) => allowed.push(BoundStep {
+                        key: key.clone(),
+                        module: Arc::clone(module),
+                        subscription: spec.channel.clone(),
+                    }),
+                    Err(err) if denied_err.is_none() => denied_err = Some(err),
+                    Err(_) => {}
+                }
             }
         }
 
-        Ok(out)
+        if allowed.is_empty()
+            && let Some(err) = denied_err
+        {
+            return Err(err);
+        }
+        Ok(allowed)
     }
 }
 
 #[derive(Default)]
 pub(crate) struct GatherSteps {
-    pub(crate) wrappers: Vec<Arc<dyn BusModule>>,
-    pub(crate) contributors: Vec<(ModuleKey, Arc<dyn BusModule>)>,
-}
-
-#[derive(Default)]
-pub(crate) struct PublishSteps {
-    pub(crate) projectors: Vec<(ModuleKey, Arc<dyn BusModule>)>,
-    pub(crate) observers: Vec<(ModuleKey, Arc<dyn BusModule>)>,
+    pub(crate) wrappers: Vec<ModuleStep>,
+    pub(crate) contributors: Vec<BoundStep>,
 }

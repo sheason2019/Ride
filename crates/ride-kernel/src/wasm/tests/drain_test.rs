@@ -10,14 +10,14 @@ async fn a_drain_hears_publishes_and_nothing_else_by_default() {
     let visits = Arc::new(Mutex::new(Vec::new()));
     let (bus, network) = network_bus(vec![listener(
         "core",
-        ListenRole::Projector,
+        ChannelVisibility::Public,
         &["local/test#turn"],
         NetworkBehavior::WriteAttrThenEnd("core", "1"),
         visits.clone(),
     )]);
     let retired = Arc::new(listener(
         "core-old",
-        ListenRole::Projector,
+        ChannelVisibility::Public,
         &["local/test#turn"],
         NetworkBehavior::WriteAttrThenEnd("retired", "1"),
         visits.clone(),
@@ -30,18 +30,21 @@ async fn a_drain_hears_publishes_and_nothing_else_by_default() {
     bus.publish("local/test#turn", Some("peer"), b"event".to_vec(), None)
         .await
         .unwrap();
+    bus.flush_observers().await;
+    let mut seen = visits.lock().unwrap().clone();
+    seen.sort();
     assert_eq!(
-        visits.lock().unwrap().as_slice(),
-        &[
+        seen,
+        vec![
+            "core-old:local/test#turn".to_string(),
             "core:local/test#turn".to_string(),
-            "core-old:local/test#turn".to_string()
         ],
         "publish events still reach draining stream owners"
     );
 
     let (call_bus, call_net) = network_bus(vec![listener(
         "handler",
-        ListenRole::Default,
+        ChannelVisibility::Public,
         &["local/test#work"],
         NetworkBehavior::WriteAttrThenEnd("cur", "1"),
         visits.clone(),
@@ -52,7 +55,7 @@ async fn a_drain_hears_publishes_and_nothing_else_by_default() {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .push(Arc::new(listener(
             "handler-old",
-            ListenRole::Default,
+            ChannelVisibility::Public,
             &["local/test#work"],
             NetworkBehavior::WriteAttrThenEnd("old", "1"),
             visits.clone(),
@@ -84,14 +87,14 @@ async fn allow_draining_call_reaches_the_draining_instance_and_is_answered() {
     let visits = Arc::new(Mutex::new(Vec::new()));
     let (bus, network) = network_bus(vec![listener(
         "workspace",
-        ListenRole::Default,
+        ChannelVisibility::Public,
         &["local/test#history"],
         NetworkBehavior::WriteAttrThenNext("passed-on", "1"),
         visits.clone(),
     )]);
     let retired = Arc::new(listener(
         "workspace-old",
-        ListenRole::Default,
+        ChannelVisibility::Public,
         &["local/test#history"],
         NetworkBehavior::WriteResponse("\"kept\""),
         visits.clone(),

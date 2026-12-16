@@ -52,7 +52,7 @@ enum BundleCommand {
     Install {
         /// Package alias, OCI reference (`ghcr.io/org/mod`, `owner/repo[@tag]`), local OCI layout directory, plain module directory with `module.json` (packed automatically), or `.oci.tar` / `.oci.tar.gz` file
         source: String,
-        /// Approve dangerous permissions or channel overrides (`host_fs`, `override:<channel>`, comma-separated allowed); repeatable
+        /// Approve dangerous permissions or channel accesses (`host_fs`, `<origin>#<path>`, comma-separated allowed); repeatable
         #[arg(long = "approve", value_parser = parse_approve_specs)]
         approve: Vec<Vec<String>>,
         /// Approve everything the module declares. Only with a non-interactive
@@ -155,7 +155,7 @@ enum MirrorCommand {
 }
 
 fn parse_approval_token(raw: &str) -> Result<String, String> {
-    if raw.contains(':') {
+    if raw.contains('#') {
         Ok(ChannelApproval::parse_spec(raw)?.format_spec())
     } else {
         Ok(permission_name(parse_permission(raw)?).to_string())
@@ -884,19 +884,14 @@ mod tests {
         assert!(parse_approve_specs("").is_err());
         assert!(parse_approve_specs("host_disk").is_err());
 
-        let ch = parse_approve_specs("override:ghcr.io/sheason2019/ride-api/provider#stream")
-            .expect("override");
+        let ch = parse_approve_specs("ghcr.io/sheason2019/ride-api/provider#stream")
+            .expect("channel approval");
+        assert_eq!(ch, vec!["ghcr.io/sheason2019/ride-api/provider#stream"]);
         assert_eq!(
-            ch,
-            vec!["override:ghcr.io/sheason2019/ride-api/provider#stream"]
-        );
-        assert_eq!(
-            parse_approve_specs(
-                "aspect:ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest,host_fs"
-            )
-            .expect("multi"),
+            parse_approve_specs("ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest,host_fs")
+                .expect("multi"),
             vec![
-                "aspect:ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest",
+                "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest",
                 "host_fs"
             ]
         );

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-use super::dispatch::{ObserverHub, ProjectorLocks};
+use super::dispatch::ObserverHub;
 use super::topology::{
     BusOrderConfig, BusTopology, ChannelTopology, ModuleKey, ResolvedChannel, TopologyEntry,
     WaitingModule, validate_table_routes,
@@ -142,7 +142,6 @@ impl Bus {
     pub fn set_channel_order(
         &self,
         channel: &str,
-        role: ListenRole,
         modules: Vec<String>,
     ) -> Result<BusTopology, String> {
         for raw in &modules {
@@ -153,7 +152,7 @@ impl Bus {
         {
             let mut table = self.table.write().expect("orchestrator lock");
             let mut next_orders = table.bus_orders.clone();
-            next_orders.set_order(channel.to_string(), role, modules);
+            next_orders.set_order(channel.to_string(), modules);
             let pairs: Vec<(ModuleKey, ModuleManifest)> = table
                 .modules
                 .iter()
@@ -186,7 +185,7 @@ impl Bus {
                             .is_some_and(|e| e.module.is_subscribed(channel));
                         TopologyEntry {
                             id: sub.key.0.clone(),
-                            role: sub.spec.role,
+                            visibility: sub.spec.visibility,
                             priority: sub.spec.priority,
                             active,
                             before: sub.spec.before.clone(),
@@ -196,7 +195,6 @@ impl Bus {
                     .collect();
                 ChannelTopology {
                     channel: channel.clone(),
-                    mode: route.mode,
                     steps,
                     warnings: route.warnings.clone(),
                 }
@@ -312,9 +310,10 @@ impl Bus {
                 !table.modules.iter().any(|entry| {
                     &entry.key != self_key
                         && table.started.contains(&entry.key)
-                        && entry.manifest.listen_spec(req).is_some_and(|spec| {
-                            matches!(spec.role, ListenRole::Default | ListenRole::Override)
-                        })
+                        && entry
+                            .manifest
+                            .listen_spec(req)
+                            .is_some_and(|spec| !crate::bundle::is_wildcard_channel(&spec.channel))
                 })
             })
             .cloned()
@@ -453,7 +452,6 @@ pub struct Orchestrator {
     table: Arc<RwLock<RoutingTable>>,
     connections: Arc<std::sync::Mutex<Option<crate::hub::ConnectionHub>>>,
     network: Arc<NetworkHub>,
-    projectors: Arc<ProjectorLocks>,
     observers: Arc<ObserverHub>,
     loader: Option<Arc<crate::bundle::ModuleLoader>>,
     bundles: Option<Arc<crate::bundle::channel::BundleChannelState>>,
@@ -466,7 +464,6 @@ pub struct Bus {
     pub(super) table: Arc<RwLock<RoutingTable>>,
     pub(super) connections: Arc<std::sync::Mutex<Option<crate::hub::ConnectionHub>>>,
     pub(crate) network: Arc<NetworkHub>,
-    pub(super) projectors: Arc<ProjectorLocks>,
     pub(super) observers: Arc<ObserverHub>,
     pub(super) loader: Option<Arc<crate::bundle::ModuleLoader>>,
     pub(super) draining: Arc<std::sync::Mutex<Vec<Arc<dyn BusModule>>>>,
@@ -485,7 +482,6 @@ impl Orchestrator {
             })),
             connections: Arc::default(),
             network: Arc::default(),
-            projectors: Arc::default(),
             observers: Arc::default(),
             loader: None,
             bundles: None,
@@ -558,7 +554,6 @@ impl Orchestrator {
             table: Arc::clone(&self.table),
             connections: Arc::clone(&self.connections),
             network: Arc::clone(&self.network),
-            projectors: Arc::clone(&self.projectors),
             observers: Arc::clone(&self.observers),
             loader: self.loader.clone(),
             draining: Arc::clone(&self.draining),

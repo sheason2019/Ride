@@ -71,15 +71,12 @@ fn build_listener_wasm() -> Option<Vec<u8>> {
 pub(super) fn listener_module(
     runtime: &WasmRuntime,
     id: &str,
-    role: ListenRole,
+    visibility: ChannelVisibility,
     channel: &str,
 ) -> WasmModule {
     runtime
         .prepare_module(
-            ModuleManifest::new(id)
-                .with_emit("ride:kernel/bus@0.4.0")
-                .with_emit("local/test#selfemit")
-                .with_listen(channel, role),
+            ModuleManifest::new(id).with_listen(channel, visibility),
             crate::wasm::BundleContext::new(id, std::env::temp_dir(), BundlePermissions::default()),
             listener_wasm().expect("the listener fixture built"),
         )
@@ -94,7 +91,7 @@ async fn a_real_component_listener_reads_and_writes_the_chain() {
     orch.mount_and_start(Arc::new(listener_module(
         &runtime,
         "local/listener",
-        ListenRole::Default,
+        ChannelVisibility::Public,
         "local/test#probe",
     )))
     .await
@@ -130,7 +127,7 @@ async fn a_listener_can_reenter_itself_on_one_chain() {
     orch.mount_and_start(Arc::new(listener_module(
         &runtime,
         "local/solo",
-        ListenRole::Default,
+        ChannelVisibility::Public,
         "local/test#selfemit",
     )))
     .await
@@ -165,18 +162,26 @@ async fn a_real_component_listener_continues_the_chain_and_writes_after_next() {
     let Some(_) = listener_wasm() else { return };
     let runtime = WasmRuntime::new().unwrap();
     let orch = Orchestrator::new();
-    orch.mount_and_start(Arc::new(listener_module(
-        &runtime,
-        "local/outer",
-        ListenRole::Aspect,
-        "local/test#onion",
-    )))
-    .await
-    .unwrap();
+    let mut outer_manifest = ModuleManifest::new("local/outer").with_listen_spec(
+        ListenSpec::new("local/test#onion", ChannelVisibility::Public).with_before("local/inner"),
+    );
+    outer_manifest.id = "local/outer".to_string();
+    let outer = runtime
+        .prepare_module(
+            outer_manifest,
+            crate::wasm::BundleContext::new(
+                "local/outer",
+                std::env::temp_dir(),
+                BundlePermissions::default(),
+            ),
+            listener_wasm().expect("the listener fixture built"),
+        )
+        .unwrap();
+    orch.mount_and_start(Arc::new(outer)).await.unwrap();
     orch.mount_and_start(Arc::new(listener_module(
         &runtime,
         "local/inner",
-        ListenRole::Default,
+        ChannelVisibility::Public,
         "local/test#onion",
     )))
     .await
@@ -212,8 +217,8 @@ async fn runtime_subscription_routing_ignores_declared_but_unsubscribed_channels
     let module = runtime
         .prepare_module(
             ModuleManifest::new("local/partial-sub")
-                .with_listen("local/test#probe", ListenRole::Default)
-                .with_listen("local/test#never-subscribed", ListenRole::Default),
+                .with_listen("local/test#probe", ChannelVisibility::Public)
+                .with_listen("local/test#never-subscribed", ChannelVisibility::Public),
             crate::wasm::BundleContext::new(
                 "local/partial-sub",
                 std::env::temp_dir(),
@@ -256,7 +261,8 @@ async fn real_component_exposes_host_origin_and_resolves_relative_channels() {
     let orch = Orchestrator::new();
     let module = runtime
         .prepare_module(
-            ModuleManifest::new("local/origin-probe").with_listen("#origin", ListenRole::Default),
+            ModuleManifest::new("local/origin-probe")
+                .with_listen("#origin", ChannelVisibility::Public),
             crate::wasm::BundleContext::new(
                 "local/origin-probe",
                 std::env::temp_dir(),
@@ -315,7 +321,7 @@ async fn runtime_tracks_registered_host_extensions() {
     let module = runtime
         .prepare_module(
             ModuleManifest::new("local/ext-mod")
-                .with_listen("local/test#probe", ListenRole::Default),
+                .with_listen("local/test#probe", ChannelVisibility::Public),
             crate::wasm::BundleContext::new(
                 "local/ext-mod",
                 std::env::temp_dir(),

@@ -10,12 +10,11 @@ use ride_kernel::bundle::{
     ModuleLoader, OCI_INDEX_MEDIA_TYPE, WasmOciConfig, pack_module_dir_to_oci_tar,
 };
 use ride_kernel::module_channel::{
-    MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL, MODULE_STREAM_CHANNEL, ModuleAddress,
-    ScopedHttpRequest,
+    MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL, ModuleAddress, ScopedHttpRequest,
 };
 use ride_kernel::wasm::{
-    BundleContext, BundlePermissions, ListenRole, ModuleManifest, PROTOCOL_VERSION, WasmModule,
-    WasmRuntime,
+    BundleContext, BundlePermissions, ChannelVisibility, ModuleManifest, PROTOCOL_VERSION,
+    WasmModule, WasmRuntime,
 };
 use ride_kernel::{KernelConfig, KernelRuntime, NodeRole, Orchestrator, RidePaths};
 use serde_json::{Value, json};
@@ -40,8 +39,7 @@ fn wasm_oci_config_records_component_exports_and_imports_via_wasmparser() {
             "version": "0.1.0",
             "protocol": PROTOCOL_VERSION,
             "wasm": "hello.wasm",
-            "emits": ["local/hello-bundle#proof"],
-            "listens": [{ "channel": "local/hello-bundle#proof", "role": "default" }]
+            "listens": ["local/hello-bundle#ext/proof"]
         })
         .to_string(),
     )
@@ -173,13 +171,10 @@ fn prepare_greeter_module(
     let runtime = WasmRuntime::new().unwrap();
     let manifest = ModuleManifest::new(id)
         .with_provides(provides)
-        .with_emit("local/hello-bundle#proof")
-        .with_emit("ride:kernel/bus@0.4.0")
-        .with_emit(MODULE_STREAM_CHANNEL)
-        .with_listen(MODULE_HTTP_CHANNEL, ListenRole::Default)
-        .with_listen(MODULE_RPC_CHANNEL, ListenRole::Default)
-        .with_listen("#updates", ListenRole::Default)
-        .with_listen("local/hello-bundle#proof", ListenRole::Default);
+        .with_listen(MODULE_HTTP_CHANNEL, ChannelVisibility::Public)
+        .with_listen(MODULE_RPC_CHANNEL, ChannelVisibility::Public)
+        .with_listen("#updates", ChannelVisibility::Public)
+        .with_listen("local/hello-bundle#ext/proof", ChannelVisibility::Public);
     let ctx = BundleContext::new(id, sandbox.to_path_buf(), BundlePermissions::default());
     Arc::new(
         runtime

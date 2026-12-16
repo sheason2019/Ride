@@ -262,12 +262,10 @@ impl KernelHttpClient {
     pub async fn bundles_set_bus_order(
         &self,
         channel: &str,
-        role: crate::ListenRole,
         modules: &[String],
     ) -> Result<crate::BusTopology, KernelError> {
         self.rpc_typed(BundleOp::SetBusOrder {
             channel: channel.to_string(),
-            role,
             modules: modules.to_vec(),
         })
         .await

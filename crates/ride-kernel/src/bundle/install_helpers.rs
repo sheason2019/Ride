@@ -87,27 +87,19 @@ pub(super) fn approved_permissions_for(
 }
 
 pub(super) fn approved_channels_for(
-    manifest: &ModuleManifest,
     existing: Option<&BundleState>,
     approve_channels: &[ChannelApproval],
     inherit: bool,
 ) -> Vec<ChannelApproval> {
-    let required = manifest.required_channel_approvals();
     let mut approved: Vec<ChannelApproval> = if inherit {
         existing
-            .map(|state| {
-                required
-                    .iter()
-                    .filter(|item| state.approved_channels.contains(item))
-                    .cloned()
-                    .collect()
-            })
+            .map(|state| state.approved_channels.clone())
             .unwrap_or_default()
     } else {
         Vec::new()
     };
     for item in approve_channels {
-        if required.contains(item) && !approved.contains(item) {
+        if !approved.contains(item) {
             approved.push(item.clone());
         }
     }

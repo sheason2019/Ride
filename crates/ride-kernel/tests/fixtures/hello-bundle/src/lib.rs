@@ -38,7 +38,7 @@ async fn prove(key: &str, value: &str) {
     let ctx = Context::new();
     ctx.set_attr(key, value.as_bytes());
     let _ = bus::call(
-        "local/hello-bundle#proof".to_string(),
+        "local/hello-bundle#ext/proof".to_string(),
         &ctx,
         call_opts(false),
     )
@@ -55,7 +55,7 @@ impl Guest for Component {
 
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         for ch in [
-            "local/hello-bundle#proof",
+            "local/hello-bundle#ext/proof",
             "local/hello-bundle#hello",
             "host/kernel#flush",
             "host/kernel#ext/http",
@@ -99,7 +99,7 @@ impl Guest for Component {
 async fn handle(channel: &str, ctx: &Context) -> Result<(), String> {
     let id = identity();
     match channel {
-        "local/hello-bundle#proof" => {
+        "local/hello-bundle#ext/proof" => {
             ctx.set_attr("proof-seen", b"yes");
             Ok(())
         }

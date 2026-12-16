@@ -1,7 +1,6 @@
 //! Unit tests for `ride:kernel@0.4.0` microservice bus guarantees:
-//! `gather` fan-out & outer aspect filtering, `publish` projector->observer
-//! ordering & per-key FIFO, `next()` refusal on publish/contributor hops,
-//! distinct canonical package coexistence, depth guard, and DAG boot waiting.
+//! `gather` fan-out & wildcard middleware wrapping, unified per-key FIFO `publish`,
+//! origin-ownership tiering, depth guard, DAG boot waiting, and prefix middleware.
 
 use super::super::*;
 use crate::wasm::network::MAX_CHAIN_DEPTH;
@@ -54,7 +53,7 @@ async fn gather_fans_out_concurrently_isolates_errors_and_timeouts_and_runs_aspe
     let orch = Orchestrator::new();
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/b-ok",
-        ListenSpec::new("local/test#ext/tools", ListenRole::Contributor),
+        ListenSpec::new("local/test#ext/tools", ChannelVisibility::Public),
         |bus, inv| {
             Box::pin(async move {
                 bus.network
@@ -65,12 +64,12 @@ async fn gather_fans_out_concurrently_isolates_errors_and_timeouts_and_runs_aspe
     )));
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/b-err",
-        ListenSpec::new("local/test#ext/tools", ListenRole::Contributor),
+        ListenSpec::new("local/test#ext/tools", ChannelVisibility::Public),
         |_bus, _inv| Box::pin(async { Err("bad contributor".to_string()) }),
     )));
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/b-slow",
-        ListenSpec::new("local/test#ext/tools", ListenRole::Contributor),
+        ListenSpec::new("local/test#ext/tools", ChannelVisibility::Public),
         |bus, inv| {
             Box::pin(async move {
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -80,10 +79,10 @@ async fn gather_fans_out_concurrently_isolates_errors_and_timeouts_and_runs_aspe
             })
         },
     )));
-    // Outer aspect wraps the gather fan-out and stamps metadata or filters results.
+    // Wildcard prefix subscriber wraps the gather fan-out automatically.
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/b-aspect",
-        ListenSpec::new("local/test#ext/tools", ListenRole::Aspect),
+        ListenSpec::new("local/test#ext/*", ChannelVisibility::Public),
         |bus, inv| {
             Box::pin(async move {
                 bus.run_network_frame(inv.chain_id, inv.frame_id, inv.step_index + 1)
@@ -143,36 +142,16 @@ async fn gather_fans_out_concurrently_isolates_errors_and_timeouts_and_runs_aspe
 }
 
 #[tokio::test]
-async fn publish_runs_projectors_synchronously_before_returning_and_preserves_key_fifo() {
+async fn publish_runs_async_and_preserves_per_key_fifo() {
     let log = Arc::new(Mutex::new(Vec::<String>::new()));
     let orch = Orchestrator::new();
 
-    let log_proj = Arc::clone(&log);
+    let log_a = Arc::clone(&log);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/persist",
-        ListenSpec::new("local/test#agent/event", ListenRole::Projector),
+        ListenSpec::new("local/test#agent/event", ChannelVisibility::Public),
         move |bus, inv| {
-            let log = Arc::clone(&log_proj);
-            Box::pin(async move {
-                let text = String::from_utf8(bus.network.request(inv.chain_id)).unwrap();
-                let key = bus
-                    .network
-                    .frame_meta(inv.chain_id, inv.frame_id)
-                    .and_then(|m| m.ordering_key)
-                    .unwrap_or_default();
-                tokio::time::sleep(Duration::from_millis(15)).await;
-                log.lock().unwrap().push(format!("proj:{key}:{text}"));
-                Ok(())
-            })
-        },
-    )));
-
-    let log_obs = Arc::clone(&log);
-    orch.mount_module(Arc::new(CustomFnModule::new(
-        "local/sources",
-        ListenSpec::new("local/test#agent/event", ListenRole::Observer),
-        move |bus, inv| {
-            let log = Arc::clone(&log_obs);
+            let log = Arc::clone(&log_a);
             Box::pin(async move {
                 let text = String::from_utf8(bus.network.request(inv.chain_id)).unwrap();
                 let key = bus
@@ -183,7 +162,29 @@ async fn publish_runs_projectors_synchronously_before_returning_and_preserves_ke
                 if text == "1" {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
-                log.lock().unwrap().push(format!("obs:{key}:{text}"));
+                log.lock().unwrap().push(format!("persist:{key}:{text}"));
+                Ok(())
+            })
+        },
+    )));
+
+    let log_b = Arc::clone(&log);
+    orch.mount_module(Arc::new(CustomFnModule::new(
+        "local/sources",
+        ListenSpec::new("local/test#agent/event", ChannelVisibility::Public),
+        move |bus, inv| {
+            let log = Arc::clone(&log_b);
+            Box::pin(async move {
+                let text = String::from_utf8(bus.network.request(inv.chain_id)).unwrap();
+                let key = bus
+                    .network
+                    .frame_meta(inv.chain_id, inv.frame_id)
+                    .and_then(|m| m.ordering_key)
+                    .unwrap_or_default();
+                if text == "1" {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                log.lock().unwrap().push(format!("sources:{key}:{text}"));
                 Ok(())
             })
         },
@@ -198,9 +199,6 @@ async fn publish_runs_projectors_synchronously_before_returning_and_preserves_ke
     )
     .await
     .unwrap();
-    // Immediately upon publish() returning, projector MUST have completed!
-    assert_eq!(log.lock().unwrap()[0], "proj:agent-a:1");
-
     bus.publish(
         "local/test#agent/event",
         None,
@@ -212,26 +210,36 @@ async fn publish_runs_projectors_synchronously_before_returning_and_preserves_ke
     bus.flush_observers().await;
 
     let recorded = log.lock().unwrap().clone();
-    let pos_proj_1 = recorded.iter().position(|s| s == "proj:agent-a:1").unwrap();
-    let pos_obs_1 = recorded.iter().position(|s| s == "obs:agent-a:1").unwrap();
-    let pos_proj_2 = recorded.iter().position(|s| s == "proj:agent-a:2").unwrap();
-    let pos_obs_2 = recorded.iter().position(|s| s == "obs:agent-a:2").unwrap();
-    assert!(pos_proj_1 < pos_obs_1);
-    assert!(pos_proj_2 < pos_obs_2);
+    let pos_p1 = recorded
+        .iter()
+        .position(|s| s == "persist:agent-a:1")
+        .unwrap();
+    let pos_p2 = recorded
+        .iter()
+        .position(|s| s == "persist:agent-a:2")
+        .unwrap();
+    let pos_s1 = recorded
+        .iter()
+        .position(|s| s == "sources:agent-a:1")
+        .unwrap();
+    let pos_s2 = recorded
+        .iter()
+        .position(|s| s == "sources:agent-a:2")
+        .unwrap();
     assert!(
-        pos_obs_1 < pos_obs_2,
-        "observer lane must preserve per-key FIFO even when message 1 sleeps longer: {recorded:?}"
+        pos_p1 < pos_p2 && pos_s1 < pos_s2,
+        "publish lanes must preserve per-key FIFO even when message 1 sleeps longer: {recorded:?}"
     );
 }
 
 #[tokio::test]
-async fn same_short_name_under_distinct_origins_coexists_on_bus() {
+async fn same_short_name_under_distinct_origins_coexists_and_tiers_by_ownership() {
     let visits = Arc::new(Mutex::new(Vec::new()));
     let orch = Orchestrator::new();
     let v1 = Arc::clone(&visits);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/worker",
-        ListenSpec::new("local/test#shared/work", ListenRole::Aspect),
+        ListenSpec::new("ghcr.io/other/worker#work", ChannelVisibility::Public),
         move |bus, inv| {
             let v1 = Arc::clone(&v1);
             Box::pin(async move {
@@ -244,7 +252,7 @@ async fn same_short_name_under_distinct_origins_coexists_on_bus() {
     let v2 = Arc::clone(&visits);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "ghcr.io/other/worker",
-        ListenSpec::new("local/test#shared/work", ListenRole::Default),
+        ListenSpec::new("ghcr.io/other/worker#work", ChannelVisibility::Public),
         move |bus, inv| {
             let v2 = Arc::clone(&v2);
             Box::pin(async move {
@@ -263,11 +271,11 @@ async fn same_short_name_under_distinct_origins_coexists_on_bus() {
         chain,
         ModuleKey::host("host"),
         None,
-        "local/test#shared/work",
+        "ghcr.io/other/worker#work",
         CallOptions::default(),
     )
     .await
-    .expect("same short name across distinct origins runs without collision");
+    .expect("cross-origin external subscriber wraps channel owner without collision");
     assert_eq!(
         visits.lock().unwrap().as_slice(),
         &["local/worker", "ghcr.io/other/worker"]
@@ -279,7 +287,7 @@ async fn max_chain_depth_blocks_unbounded_recursion() {
     let orch = Orchestrator::new();
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/loop",
-        ListenSpec::new("local/test#loop/ch", ListenRole::Default),
+        ListenSpec::new("local/test#loop/ch", ChannelVisibility::Public),
         |bus, inv| {
             Box::pin(async move {
                 bus.call_on_chain(
@@ -318,7 +326,7 @@ async fn waiting_modules_activate_and_emit_service_changed() {
     let orch = Orchestrator::new();
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/watcher",
-        ListenSpec::new(SERVICE_CHANGED_CHANNEL, ListenRole::Observer),
+        ListenSpec::new(SERVICE_CHANGED_CHANNEL, ChannelVisibility::Public),
         move |bus, inv| {
             let sev = Arc::clone(&sev);
             Box::pin(async move {
@@ -332,14 +340,14 @@ async fn waiting_modules_activate_and_emit_service_changed() {
     let bus = orch.bus();
     let waiting_mod = Arc::new(CustomFnModule::new(
         "local/needs-db",
-        ListenSpec::new("local/needs-db#ping", ListenRole::Default),
+        ListenSpec::new("local/needs-db#ping", ChannelVisibility::Public),
         |_bus, _inv| Box::pin(async { Ok(()) }),
     ));
     let mut plan = resolve_boot_layers(&[(
         ModuleKey::new("local/needs-db"),
         &ModuleManifest::new("local/needs-db")
             .with_require("local/db#ready")
-            .with_listen("#ping", ListenRole::Default),
+            .with_listen("#ping", ChannelVisibility::Public),
     )])
     .unwrap();
     assert_eq!(plan.waiting.len(), 1);
@@ -355,7 +363,7 @@ async fn waiting_modules_activate_and_emit_service_changed() {
     // Mount and start the provider on local/db#ready.
     let provider = Arc::new(CustomFnModule::new(
         "local/db",
-        ListenSpec::new("local/db#ready", ListenRole::Default),
+        ListenSpec::new("local/db#ready", ChannelVisibility::Public),
         |_bus, _inv| Box::pin(async { Ok(()) }),
     ));
     orch.mount_and_start(provider).await.unwrap();
@@ -370,14 +378,14 @@ async fn waiting_modules_activate_and_emit_service_changed() {
 }
 
 #[tokio::test]
-async fn targeted_call_runs_outer_aspect_skips_sibling_defaults_and_rejects_missing_target() {
+async fn wildcard_prefix_middleware_wraps_specific_target_without_roles() {
     let visits = Arc::new(Mutex::new(Vec::<&'static str>::new()));
     let orch = Orchestrator::new();
 
     let v_aspect = Arc::clone(&visits);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/time-aspect",
-        ListenSpec::new("local/test#ext/tool-execute", ListenRole::Aspect),
+        ListenSpec::new("local/test#ext/tool-execute/*", ChannelVisibility::Public),
         move |bus, inv| {
             let v = Arc::clone(&v_aspect);
             Box::pin(async move {
@@ -393,7 +401,10 @@ async fn targeted_call_runs_outer_aspect_skips_sibling_defaults_and_rejects_miss
     let v_a = Arc::clone(&visits);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/tool-a",
-        ListenSpec::new("local/test#ext/tool-execute", ListenRole::Default),
+        ListenSpec::new(
+            "local/test#ext/tool-execute/local/tool-a",
+            ChannelVisibility::Public,
+        ),
         move |_bus, _inv| {
             let v = Arc::clone(&v_a);
             Box::pin(async move {
@@ -406,7 +417,10 @@ async fn targeted_call_runs_outer_aspect_skips_sibling_defaults_and_rejects_miss
     let v_b = Arc::clone(&visits);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/tool-b",
-        ListenSpec::new("local/test#ext/tool-execute", ListenRole::Default),
+        ListenSpec::new(
+            "local/test#ext/tool-execute/local/tool-b",
+            ChannelVisibility::Public,
+        ),
         move |bus, inv| {
             let v = Arc::clone(&v_b);
             Box::pin(async move {
@@ -424,28 +438,25 @@ async fn targeted_call_runs_outer_aspect_skips_sibling_defaults_and_rejects_miss
         chain,
         ModuleKey::host("host"),
         None,
-        "local/test#ext/tool-execute",
-        CallOptions {
-            target: Some(ModuleKey::new("local/tool-b")),
-            ..Default::default()
-        },
+        "local/test#ext/tool-execute/local/tool-b",
+        CallOptions::default(),
     )
     .await
-    .expect("targeted call succeeds");
+    .expect("wildcard middleware + exact URI handler call succeeds");
     assert_eq!(bus.network.response(chain), Some(b"ok-from-b".to_vec()));
     assert_eq!(
         visits.lock().unwrap().as_slice(),
         &["aspect:before", "default:b", "aspect:after"]
     );
 
-    // Unknown target must fail cleanly instead of letting aspects finish with no terminal handler.
+    // Unknown target must fail cleanly instead of letting wildcard aspects pass alone.
     let err_chain = bus.network.open();
     let err = bus
         .call_on_chain(
             err_chain,
             ModuleKey::host("host"),
             None,
-            "local/test#ext/tool-execute",
+            "local/test#ext/tool-execute/local/tool-b",
             CallOptions {
                 target: Some(ModuleKey::new("local/missing")),
                 ..Default::default()

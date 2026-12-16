@@ -208,8 +208,8 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
         "assets": "ui",
         "capabilities": ["ext_http:self", "rpc:self"],
         "listens": [
-            { "channel": MODULE_HTTP_CHANNEL, "role": "default" },
-            { "channel": MODULE_RPC_CHANNEL, "role": "default" }
+            MODULE_HTTP_CHANNEL,
+            MODULE_RPC_CHANNEL
         ]
     });
     std::fs::write(seed_src.join("module.json"), manifest.to_string()).unwrap();

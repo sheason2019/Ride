@@ -42,7 +42,7 @@ impl exports::ride::kernel::module_guest::Guest for SourcesComponent {
         }
         let channels = [
             "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog",
-            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
+            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self",
             "ghcr.io/sheason2019/ride-api/agent#ext/instruction",
             "ghcr.io/sheason2019/ride-api/agent#event",
             "host/kernel#ext/http",

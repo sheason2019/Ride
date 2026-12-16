@@ -6,8 +6,8 @@ use std::sync::Arc;
 use super::bus::{module_key_of, recompute_table_routes};
 use super::topology::validate_table_routes;
 use super::{
-    Bus, BusModule, DRAIN_TIMEOUT, Lifecycle, ListenRole, ModuleKey, ModuleManifest,
-    SERVICE_CHANGED_CHANNEL, TEARDOWN_TIMEOUT, place, validate_module_patterns,
+    Bus, BusModule, DRAIN_TIMEOUT, Lifecycle, ModuleKey, ModuleManifest, SERVICE_CHANGED_CHANNEL,
+    TEARDOWN_TIMEOUT, place, validate_module_patterns,
 };
 
 struct Busy<'a> {
@@ -206,7 +206,7 @@ pub(crate) async fn emit_service_changed(
     status: &str,
 ) {
     for spec in &manifest.listens {
-        if matches!(spec.role, ListenRole::Default | ListenRole::Override)
+        if !crate::bundle::is_wildcard_channel(&spec.channel)
             && spec.channel != SERVICE_CHANGED_CHANNEL
         {
             let payload = serde_json::json!({
@@ -243,7 +243,7 @@ pub(crate) async fn activate_waiting(bus: &Bus) {
                             m.key != key
                                 && table.started.contains(&m.key)
                                 && m.manifest.listen_spec(req).is_some_and(|spec| {
-                                    matches!(spec.role, ListenRole::Default | ListenRole::Override)
+                                    !crate::bundle::is_wildcard_channel(&spec.channel)
                                 })
                         })
                     })

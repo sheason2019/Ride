@@ -370,9 +370,9 @@ pub(crate) async fn call_tool(
                     let ctx = Context::new();
                     ctx.set_request(&bytes);
                     match bus::call(
-                        TOOL_EXECUTE.to_string(),
+                        format!("{TOOL_EXECUTE}/{target_module}"),
                         &ctx,
-                        call_opts(true, Some(target_module.to_string())),
+                        call_opts(true, None),
                     )
                     .await
                     {

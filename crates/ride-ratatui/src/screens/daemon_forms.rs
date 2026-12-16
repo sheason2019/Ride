@@ -39,7 +39,7 @@ pub(super) fn collect_pending_items(
         items.push(PendingApprovalItem {
             label: spec.clone(),
             token: spec,
-            hint: "跨包路由或核心切面覆盖",
+            hint: "跨包路由或受保护通道授权",
         });
     }
     items

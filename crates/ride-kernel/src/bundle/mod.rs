@@ -44,8 +44,9 @@ pub use channel::{
 };
 pub use identity::{
     CanonicalId, InterfaceId, KERNEL_ORIGIN, PackageDependency, ProvidedInterface, SemVer,
-    canonicalize_channel, channel_origin, is_ext_channel, parse_channel, parse_interface_target,
-    resolve_channel, resolve_channel_pattern, storage_key, valid_host_module_id,
+    canonicalize_channel, channel_origin, channel_pattern_matches, is_ext_channel,
+    is_wildcard_channel, parse_channel, parse_channel_pattern, parse_interface_target,
+    resolve_channel, resolve_listen_channel, same_publisher, storage_key, valid_host_module_id,
 };
 pub use install::{BundleReport, ModuleLoader};
 pub use layout::{is_oci_layout_path, is_oci_tar_path};
@@ -359,15 +360,8 @@ pub fn module_pending_permissions(
     pending_permissions(&module.permissions, &state.approved_permissions)
 }
 
-pub fn module_approved_channel_approvals(
-    module: &ModuleManifest,
-    state: &BundleState,
-) -> Vec<ChannelApproval> {
-    module
-        .required_channel_approvals()
-        .into_iter()
-        .filter(|item| state.approved_channels.contains(item))
-        .collect()
+pub fn module_approved_channel_approvals(state: &BundleState) -> Vec<ChannelApproval> {
+    state.approved_channels.clone()
 }
 
 pub fn module_pending_channel_approvals(

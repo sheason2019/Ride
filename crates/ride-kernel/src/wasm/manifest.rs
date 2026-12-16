@@ -1,15 +1,16 @@
 //! The host-side `module.json` model (`protocol: "0.4.0"`): unified
 //! `1 OCI Package = 1 Module` declaration of canonical identity, optional WASM/
 //! assets, provided WIT/bus interfaces, package dependencies, event allowlists,
-//! per-subscription role/order constraints, startup dependencies (`requires`),
+//! per-subscription visibility/order constraints, startup dependencies (`requires`),
 //! dangerous permissions, and capabilities.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::bundle::{
-    CanonicalId, KERNEL_ORIGIN, PackageDependency, ProvidedInterface, canonicalize_channel,
-    is_ext_channel, parse_channel, parse_interface_target, resolve_channel,
-    resolve_channel_pattern, valid_host_module_id,
+    CanonicalId, KERNEL_ORIGIN, PackageDependency, ProvidedInterface, channel_origin,
+    channel_pattern_matches, is_ext_channel, is_wildcard_channel, parse_channel,
+    parse_channel_pattern, parse_interface_target, resolve_channel, resolve_listen_channel,
+    same_publisher, valid_host_module_id,
 };
 
 use super::{PROTOCOL_VERSION, default_protocol};
@@ -23,83 +24,46 @@ pub enum NodeRole {
     Peer,
 }
 
-/// Subscription role on a bus channel, determining execution stage and
-/// delivery semantics (`call`, `gather`, or `publish`).
+/// Listener-declared access policy for a bus subscription.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
-pub enum ListenRole {
-    /// Outer AOP wrapper (`@Before` / `@After`) for `call` and `gather`.
-    Aspect,
-    /// User replacement layer between `aspect` and `default` (or fan-out).
-    Override,
-    /// Core / base service handler for `call`.
+pub enum ChannelVisibility {
+    /// Only the owning listener module itself and host-native callers may invoke it.
     #[default]
-    Default,
-    /// Concurrent scatter-gather contributor for `gather`.
-    Contributor,
-    /// Synchronous state projector for `publish` (runs before `observer`).
-    Projector,
-    /// Isolated FIFO per-key asynchronous observer for `publish`.
-    Observer,
+    Private,
+    /// Cross-module callers require explicit user approval (`ChannelApproval`).
+    Protect,
+    /// Any mounted module may invoke this listener on the channel.
+    Public,
 }
 
-impl ListenRole {
+impl ChannelVisibility {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Aspect => "aspect",
-            Self::Override => "override",
-            Self::Default => "default",
-            Self::Contributor => "contributor",
-            Self::Projector => "projector",
-            Self::Observer => "observer",
+            Self::Private => "private",
+            Self::Protect => "protect",
+            Self::Public => "public",
         }
     }
+}
 
-    pub fn parse(raw: &str) -> Result<Self, String> {
-        match raw.trim() {
-            "aspect" => Ok(Self::Aspect),
-            "override" => Ok(Self::Override),
-            "default" => Ok(Self::Default),
-            "contributor" => Ok(Self::Contributor),
-            "projector" => Ok(Self::Projector),
-            "observer" => Ok(Self::Observer),
-            other => Err(format!(
-                "invalid listen role `{other}`; expected aspect, override, default, contributor, projector, or observer"
-            )),
-        }
-    }
+fn is_private(vis: &ChannelVisibility) -> bool {
+    *vis == ChannelVisibility::Private
+}
 
-    /// Stage rank within the two primary topologies (`call`/`gather` vs `publish`).
-    pub fn stage_rank(self) -> u8 {
-        match self {
-            Self::Aspect | Self::Projector => 0,
-            Self::Override | Self::Observer => 1,
-            Self::Default | Self::Contributor => 2,
-        }
-    }
-
-    pub fn is_publish(self) -> bool {
-        matches!(self, Self::Projector | Self::Observer)
-    }
-
-    pub fn is_middleware(self) -> bool {
-        matches!(self, Self::Aspect | Self::Override)
-    }
-
-    pub fn is_terminal_only(self) -> bool {
-        matches!(self, Self::Contributor | Self::Projector | Self::Observer)
-    }
+fn is_zero(priority: &i32) -> bool {
+    *priority == 0
 }
 
 /// Declarative per-channel subscription inside `module.json` `listens`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ListenSpec {
     pub channel: String,
-    #[serde(default)]
-    pub role: ListenRole,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_private")]
+    pub visibility: ChannelVisibility,
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub priority: i32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub before: Vec<String>,
@@ -108,10 +72,10 @@ pub struct ListenSpec {
 }
 
 impl ListenSpec {
-    pub fn new(channel: impl Into<String>, role: ListenRole) -> Self {
+    pub fn new(channel: impl Into<String>, visibility: ChannelVisibility) -> Self {
         Self {
             channel: channel.into(),
-            role,
+            visibility,
             priority: 0,
             before: Vec::new(),
             after: Vec::new(),
@@ -134,42 +98,50 @@ impl ListenSpec {
     }
 }
 
-/// Explicit user approval record for an `override` or non-`::ext::` `aspect`
-/// subscription.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct ChannelApproval {
-    pub channel: String,
-    pub role: ListenRole,
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ListenSpecInput {
+    Uri(String),
+    Spec(ListenSpec),
 }
 
+fn deserialize_listens<'de, D>(deserializer: D) -> Result<Vec<ListenSpec>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let items = Vec::<ListenSpecInput>::deserialize(deserializer)?;
+    Ok(items
+        .into_iter()
+        .map(|item| match item {
+            ListenSpecInput::Uri(channel) => ListenSpec::new(channel, ChannelVisibility::Private),
+            ListenSpecInput::Spec(spec) => spec,
+        })
+        .collect())
+}
+
+/// Explicit user approval record granting access to a `protect`ed channel or
+/// allowing a cross-publisher listener on a non-`#ext/*` channel.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ChannelApproval(pub String);
+
 impl ChannelApproval {
-    pub fn new(channel: impl Into<String>, role: ListenRole) -> Self {
-        Self {
-            channel: channel.into(),
-            role,
-        }
+    pub fn new(channel: impl Into<String>) -> Self {
+        Self(channel.into())
     }
 
     pub fn parse_spec(raw: &str) -> Result<Self, String> {
-        let Some((role_raw, channel_raw)) = raw.split_once(':') else {
-            return Err(format!(
-                "invalid channel approval `{raw}`; expected `<role>:<channel>` (e.g. `override:ghcr.io/sheason2019/ride-api/provider#stream`)"
-            ));
-        };
-        let role = ListenRole::parse(role_raw)?;
-        if !matches!(role, ListenRole::Override | ListenRole::Aspect) {
-            return Err(format!(
-                "only `override` or `aspect` roles use channel approvals (got `{}`)",
-                role.as_str()
-            ));
-        }
-        let channel = canonicalize_channel(channel_raw)
-            .map_err(|err| format!("invalid channel `{channel_raw}` in approval `{raw}`: {err}"))?;
-        Ok(Self { channel, role })
+        let canonical = parse_channel_pattern(raw)
+            .map_err(|err| format!("invalid channel approval `{raw}`: {err}"))?;
+        Ok(Self(canonical))
     }
 
     pub fn format_spec(&self) -> String {
-        format!("{}:{}", self.role.as_str(), self.channel)
+        self.0.clone()
+    }
+
+    pub fn matches(&self, channel: &str) -> bool {
+        channel_pattern_matches(&self.0, channel)
     }
 }
 
@@ -226,11 +198,8 @@ pub struct ModuleManifest {
     /// Bus channels this module requires to be ready before its `start()` runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<String>,
-    /// Outbound channels or WIT interfaces this module is permitted to emit/import.
-    #[serde(default)]
-    pub emits: Vec<String>,
-    /// Bus channels and subscription roles this module is permitted to `subscribe()` on.
-    #[serde(default)]
+    /// Bus channels and visibility policies this module is permitted to `subscribe()` on.
+    #[serde(default, deserialize_with = "deserialize_listens")]
     pub listens: Vec<ListenSpec>,
     /// Dangerous permissions declared by this module (least privilege).
     #[serde(default)]
@@ -252,7 +221,6 @@ impl ModuleManifest {
             provides: Vec::new(),
             dependencies: Vec::new(),
             requires: Vec::new(),
-            emits: Vec::new(),
             listens: Vec::new(),
             permissions: BundlePermissions::default(),
             capabilities: Vec::new(),
@@ -299,49 +267,26 @@ impl ModuleManifest {
         self
     }
 
-    pub fn with_emit(mut self, pattern: impl Into<String>) -> Self {
-        let raw = pattern.into();
-        let resolved = if !valid_wit_interface(&raw) && !self.id.is_empty() {
-            resolve_channel_pattern(&raw, &self.id).unwrap_or(raw)
-        } else {
-            raw
-        };
-        self.emits.push(resolved);
-        self
-    }
-
-    /// Declare the dangerous permissions requested by this module.
-    pub fn with_permissions(mut self, permissions: BundlePermissions) -> Self {
-        self.permissions = permissions;
-        self
-    }
-
-    /// Computes the effective dangerous permissions for this module given its
-    /// approved permission list: the intersection of declared and approved.
-    pub fn effective_permissions(&self, approved: &[DangerousPermission]) -> BundlePermissions {
-        BundlePermissions {
-            dangerous: self
-                .permissions
-                .dangerous
-                .iter()
-                .copied()
-                .filter(|perm| approved.contains(perm))
-                .collect(),
-        }
-    }
-
-    /// Declare one network channel and role this module may subscribe to.
-    pub fn with_listen(self, channel: impl Into<String>, role: ListenRole) -> Self {
-        self.with_listen_spec(ListenSpec::new(channel, role))
+    /// Declare one network channel and visibility this module may subscribe to.
+    pub fn with_listen(self, channel: impl Into<String>, visibility: ChannelVisibility) -> Self {
+        self.with_listen_spec(ListenSpec::new(channel, visibility))
     }
 
     /// Declare a full subscription spec including priority/before/after constraints.
     pub fn with_listen_spec(mut self, mut spec: ListenSpec) -> Self {
         if !self.id.is_empty() {
-            spec.channel = resolve_channel(&spec.channel, &self.id).unwrap_or(spec.channel);
+            spec.channel = resolve_listen_channel(&spec.channel, &self.id).unwrap_or(spec.channel);
         }
         self.listens.push(spec);
         self
+    }
+
+    /// Whether this module owns `origin` (matching its own ID, a host module,
+    /// or providing `origin` under the same OCI publisher).
+    pub fn owns_channel_origin(&self, origin: &str) -> bool {
+        self.id == origin
+            || self.id.starts_with("host/")
+            || (self.provides_interface(origin) && same_publisher(&self.id, origin))
     }
 
     pub fn listen_spec(&self, channel: &str) -> Option<&ListenSpec> {
@@ -373,41 +318,47 @@ impl ModuleManifest {
             .any(|p| p.interface == interface_id)
     }
 
+    /// Declare the dangerous permissions requested by this module.
+    pub fn with_permissions(mut self, permissions: BundlePermissions) -> Self {
+        self.permissions = permissions;
+        self
+    }
+
+    /// Computes the effective dangerous permissions for this module given its
+    /// approved permission list: the intersection of declared and approved.
+    pub fn effective_permissions(&self, approved: &[DangerousPermission]) -> BundlePermissions {
+        BundlePermissions {
+            dangerous: self
+                .permissions
+                .dangerous
+                .iter()
+                .copied()
+                .filter(|perm| approved.contains(perm))
+                .collect(),
+        }
+    }
+
     /// Subscriptions requiring explicit user approval before mounting:
     ///
-    /// - Any `override` subscription requires approval (replacing another handler).
-    /// - Any `aspect` subscription outside `<origin>#ext/*` extension seams requires approval.
-    /// - `<origin>#ext/*` extension seam aspects, `contributor`, `observer`, `projector`,
-    ///   and `default` do not block installation.
+    /// - Listening to own origin, same-publisher channels, `host/kernel#*`, or
+    ///   `<origin>#ext/*` extension seams requires no approval.
+    /// - Cross-publisher subscriptions outside `#ext/*` require user approval.
     pub fn required_channel_approvals(&self) -> Vec<ChannelApproval> {
         let mut out = Vec::new();
         for spec in &self.listens {
-            let needs = match spec.role {
-                ListenRole::Override => true,
-                ListenRole::Aspect => !is_ext_channel(&spec.channel),
-                ListenRole::Default
-                | ListenRole::Contributor
-                | ListenRole::Projector
-                | ListenRole::Observer => false,
+            let Some(origin) = channel_origin(&spec.channel) else {
+                continue;
             };
-            if needs {
-                out.push(ChannelApproval::new(spec.channel.clone(), spec.role));
+            if self.owns_channel_origin(origin)
+                || origin == KERNEL_ORIGIN
+                || same_publisher(&self.id, origin)
+                || is_ext_channel(&spec.channel)
+            {
+                continue;
             }
+            out.push(ChannelApproval::new(spec.channel.clone()));
         }
         out
-    }
-
-    /// Whether `emits` permits emitting a bus message onto `channel`.
-    /// WIT interface entries (containing `/`, e.g. `ride:kernel/bus@0.4.0`)
-    /// govern component imports and never grant arbitrary bus channel emissions.
-    pub fn allows_emit_channel(&self, channel: &str) -> bool {
-        if channel.is_empty() {
-            return false;
-        }
-        self.emits
-            .iter()
-            .filter(|entry| !valid_wit_interface(entry))
-            .any(|pattern| channel_pattern_matches(pattern, channel))
     }
 
     /// Normalized relative `assets` path (forward slashes, no trailing slash).
@@ -473,7 +424,7 @@ impl ModuleManifest {
             }
         }
         for spec in &mut manifest.listens {
-            spec.channel = resolve_channel(&spec.channel, &manifest.id).map_err(|err| {
+            spec.channel = resolve_listen_channel(&spec.channel, &manifest.id).map_err(|err| {
                 format!(
                     "module `{}` has an invalid listen channel `{}`: {err}",
                     manifest.id, spec.channel
@@ -487,16 +438,6 @@ impl ModuleManifest {
                     manifest.id
                 )
             })?;
-        }
-        for emit in &mut manifest.emits {
-            if !valid_wit_interface(emit) {
-                *emit = resolve_channel_pattern(emit, &manifest.id).map_err(|err| {
-                    format!(
-                        "module `{}` has an invalid emit declaration `{emit}`: {err}",
-                        manifest.id
-                    )
-                })?;
-            }
         }
         validate_module_patterns(&manifest)?;
         Ok(manifest)
@@ -518,17 +459,9 @@ fn valid_module_ref(raw: &str) -> bool {
 }
 
 pub(crate) fn validate_module_patterns(module: &ModuleManifest) -> Result<(), String> {
-    for entry in &module.emits {
-        if !valid_wit_interface(entry) && !valid_channel_pattern(entry) {
-            return Err(format!(
-                "module `{}` has an invalid emit declaration `{entry}`",
-                module.id
-            ));
-        }
-    }
     let mut seen_channels = std::collections::HashSet::new();
     for spec in &module.listens {
-        if !valid_channel_name(&spec.channel) {
+        if resolve_listen_channel(&spec.channel, &module.id).is_err() {
             return Err(format!(
                 "module `{}` has an invalid listen channel `{}`",
                 module.id, spec.channel
@@ -543,19 +476,15 @@ pub(crate) fn validate_module_patterns(module: &ModuleManifest) -> Result<(), St
         if !module.id.starts_with("host/")
             && let Some(path) = spec.channel.strip_prefix(&format!("{KERNEL_ORIGIN}#"))
         {
-            let allowed = match path {
-                "ext/http" | "module/rpc" | "flush" => true,
-                p if p.starts_with("link/") || p.starts_with("machine/") => {
-                    matches!(spec.role, ListenRole::Projector | ListenRole::Observer)
-                }
-                _ => false,
-            };
+            let allowed = matches!(
+                path,
+                "ext/http" | "module/rpc" | "flush" | "service/changed"
+            ) || (!is_wildcard_channel(&spec.channel)
+                && (path.starts_with("link/") || path.starts_with("machine/")));
             if !allowed {
                 return Err(format!(
-                    "module `{}` cannot listen on reserved kernel channel `{}` as `{}`",
-                    module.id,
-                    spec.channel,
-                    spec.role.as_str()
+                    "module `{}` cannot listen on reserved kernel channel `{}`",
+                    module.id, spec.channel
                 ));
             }
         }
@@ -579,22 +508,6 @@ pub(crate) fn validate_module_patterns(module: &ModuleManifest) -> Result<(), St
     Ok(())
 }
 
-fn valid_channel_pattern(pattern: &str) -> bool {
-    if let Some((origin, pat)) = pattern.split_once('#') {
-        resolve_channel_pattern(pattern, origin).is_ok() && !pat.is_empty()
-    } else {
-        false
-    }
-}
-
-fn channel_pattern_matches(pattern: &str, channel: &str) -> bool {
-    if let Some(prefix) = pattern.strip_suffix('*') {
-        !prefix.is_empty() && channel.starts_with(prefix)
-    } else {
-        pattern == channel
-    }
-}
-
 fn is_safe_manifest_rel(raw: &str) -> bool {
     let trimmed = raw.trim().replace('\\', "/");
     let trimmed = trimmed.trim_end_matches('/');
@@ -604,28 +517,6 @@ fn is_safe_manifest_rel(raw: &str) -> bool {
     trimmed
         .split('/')
         .all(|part| !part.is_empty() && part != "." && part != ".." && !part.contains(':'))
-}
-
-fn valid_wit_interface(iface: &str) -> bool {
-    if iface.is_empty() || iface.contains('*') {
-        return false;
-    }
-    let Some((package, interface)) = iface.split_once('/') else {
-        return false;
-    };
-    if package.is_empty() || interface.is_empty() || interface.contains('/') {
-        return false;
-    }
-    let Some((namespace, name)) = package.split_once(':') else {
-        return false;
-    };
-    if namespace.is_empty() || name.is_empty() || name.contains(':') {
-        return false;
-    }
-    match interface.split_once('@') {
-        Some((base, version)) => !base.is_empty() && !version.is_empty(),
-        None => true,
-    }
 }
 
 /// Whether two WIT interface names are Semver-compatible.
@@ -682,6 +573,7 @@ pub struct BundleContext {
     pub sandbox_dir: std::path::PathBuf,
     pub assets_dir: Option<std::path::PathBuf>,
     pub permissions: BundlePermissions,
+    pub approved_channels: Vec<ChannelApproval>,
     pub client_auth: Option<crate::auth::ClientCredential>,
     pub paths: crate::host::RidePaths,
     pub allow_embedded_takeover: bool,
@@ -699,6 +591,7 @@ impl BundleContext {
             sandbox_dir: sandbox_dir.into(),
             assets_dir: None,
             permissions,
+            approved_channels: Vec::new(),
             client_auth: None,
             paths: crate::host::RidePaths::default(),
             allow_embedded_takeover: false,
@@ -722,6 +615,11 @@ impl BundleContext {
 
     pub fn with_client_auth(mut self, credential: crate::auth::ClientCredential) -> Self {
         self.client_auth = Some(credential);
+        self
+    }
+
+    pub fn with_approved_channels(mut self, channels: Vec<ChannelApproval>) -> Self {
+        self.approved_channels = channels;
         self
     }
 
@@ -779,14 +677,13 @@ mod tests {
             serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "../evil.wasm" }),
             serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "assets": "/abs/assets" }),
             serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "capabilities": [""] }),
-            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "listens": [{ "channel": "bad/chan", "role": "default" }] }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "listens": [{ "channel": "bad/chan" }] }),
             serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "requires": ["bad/req"] }),
             serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "provides": ["not-an-iface@0.1.0"] }),
-            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "listens": [{ "channel": "#ok", "role": "aspect", "before": ["bare"] }] }),
-            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "listens": [{ "channel": "host/kernel#egress", "role": "default" }] }),
-            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "listens": [{ "channel": "host/kernel#bundles", "role": "default" }] }),
-            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "listens": [{ "channel": "host/kernel#link/up", "role": "default" }] }),
-            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "emits": ["*"] }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "listens": [{ "channel": "#ok", "before": ["bare"] }] }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "listens": ["host/kernel#egress"] }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "listens": ["host/kernel#bundles"] }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "listens": ["host/kernel#link/*"] }),
         ] {
             let raw = bad.to_string();
             assert!(
@@ -797,33 +694,39 @@ mod tests {
     }
 
     #[test]
-    fn manifest_normalizes_relative_channels_and_allows_kernel_broadcast_projectors() {
+    fn manifest_normalizes_relative_channels_and_allows_kernel_broadcast_listeners() {
         let raw = r##"{
             "id": "GHCR.IO/alice/custom",
             "version": "0.1.0",
             "protocol": "0.4.0",
             "wasm": "m.wasm",
-            "emits": ["#*", "ghcr.io/sheason2019/ride-api/agent#ext/*"],
             "requires": ["#ready"],
             "listens": [
-                { "channel": "#ready", "role": "default" },
-                { "channel": "host/kernel#link/up", "role": "projector" },
-                { "channel": "host/kernel#ext/http", "role": "default" }
+                "#ready",
+                { "channel": "#svc", "visibility": "public" },
+                { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self", "visibility": "protect" },
+                "host/kernel#link/up",
+                "host/kernel#ext/http"
             ]
         }"##;
         let m = ModuleManifest::parse(raw).expect("valid normalized manifest");
         assert_eq!(m.id, "ghcr.io/alice/custom");
-        assert_eq!(
-            m.emits,
-            vec![
-                "ghcr.io/alice/custom#*",
-                "ghcr.io/sheason2019/ride-api/agent#ext/*"
-            ]
-        );
         assert_eq!(m.requires, vec!["ghcr.io/alice/custom#ready"]);
         assert_eq!(m.listens[0].channel, "ghcr.io/alice/custom#ready");
-        assert!(m.allows_emit_channel("ghcr.io/alice/custom#anything"));
-        assert!(!m.allows_emit_channel("ghcr.io/alice/custom-other#anything"));
+        assert_eq!(m.listens[0].visibility, ChannelVisibility::Private);
+        assert_eq!(m.listens[1].visibility, ChannelVisibility::Public);
+        assert_eq!(
+            m.listens[2].channel,
+            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/ghcr.io/alice/custom"
+        );
+        assert_eq!(m.listens[2].visibility, ChannelVisibility::Protect);
+        let parsed = ChannelApproval::parse_spec("GHCR.IO/sheason2019/ride-api/provider#stream/*")
+            .expect("valid approval spec");
+        assert_eq!(
+            parsed.format_spec(),
+            "ghcr.io/sheason2019/ride-api/provider#stream/*"
+        );
+        assert!(parsed.matches("ghcr.io/sheason2019/ride-api/provider#stream/chat"));
     }
 
     #[test]
@@ -831,48 +734,30 @@ mod tests {
         let m = ModuleManifest::new("ghcr.io/alice/custom")
             .with_listen(
                 "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest",
-                ListenRole::Aspect,
+                ChannelVisibility::Public,
             )
             .with_listen(
-                "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
-                ListenRole::Default,
+                "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self",
+                ChannelVisibility::Public,
             )
             .with_listen(
                 "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog",
-                ListenRole::Contributor,
-            )
-            .with_listen(
-                "ghcr.io/sheason2019/ride-api/agent#event",
-                ListenRole::Observer,
+                ChannelVisibility::Public,
             )
             .with_listen(
                 "ghcr.io/sheason2019/ride-api/provider#stream",
-                ListenRole::Aspect,
-            )
-            .with_listen(
-                "ghcr.io/sheason2019/ride-api/agent#ext/bash",
-                ListenRole::Override,
+                ChannelVisibility::Public,
             )
             .with_listen(
                 "ghcr.io/sheason2019/ride-api/agent#make-instruction",
-                ListenRole::Override,
+                ChannelVisibility::Public,
             );
 
         assert_eq!(
             m.required_channel_approvals(),
             vec![
-                ChannelApproval::new(
-                    "ghcr.io/sheason2019/ride-api/provider#stream",
-                    ListenRole::Aspect
-                ),
-                ChannelApproval::new(
-                    "ghcr.io/sheason2019/ride-api/agent#ext/bash",
-                    ListenRole::Override
-                ),
-                ChannelApproval::new(
-                    "ghcr.io/sheason2019/ride-api/agent#make-instruction",
-                    ListenRole::Override
-                ),
+                ChannelApproval::new("ghcr.io/sheason2019/ride-api/provider#stream"),
+                ChannelApproval::new("ghcr.io/sheason2019/ride-api/agent#make-instruction"),
             ]
         );
     }

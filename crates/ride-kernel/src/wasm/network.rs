@@ -35,9 +35,23 @@ pub struct ContributionData {
 }
 
 #[derive(Clone)]
+pub(crate) struct ModuleStep {
+    pub(crate) module: Arc<dyn BusModule>,
+    pub(crate) subscription: String,
+}
+
+#[derive(Clone)]
+pub(crate) struct GatherContributor {
+    pub(crate) key: ModuleKey,
+    pub(crate) module: Arc<dyn BusModule>,
+    pub(crate) subscription: String,
+    pub(crate) timeout: Option<Duration>,
+}
+
+#[derive(Clone)]
 pub(crate) enum FrameStep {
-    Module(Arc<dyn BusModule>),
-    GatherFanout(Vec<(ModuleKey, Arc<dyn BusModule>, Option<Duration>)>),
+    Module(ModuleStep),
+    GatherFanout(Vec<GatherContributor>),
 }
 
 #[derive(Clone)]
@@ -315,6 +329,7 @@ pub(crate) type ChainResult = (
 #[derive(Clone)]
 pub struct ListenerInvocation {
     pub channel: String,
+    pub subscription: String,
     pub chain_id: u64,
     pub frame_id: u64,
     pub step_index: usize,

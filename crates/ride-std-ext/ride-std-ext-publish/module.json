@@ -9,12 +9,8 @@
   "permissions": {
     "dangerous": []
   },
-  "emits": [
-    "ride:kernel/bus@0.4.0",
-    "host/kernel#bundle/publish"
-  ],
   "listens": [
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog", "role": "contributor" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute", "role": "default" }
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog", "visibility": "public" },
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self", "visibility": "public" }
   ]
 }

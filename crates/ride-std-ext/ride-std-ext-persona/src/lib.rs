@@ -60,7 +60,7 @@ pub struct AgentSelf {
 const PERSONA_CHANNELS: [&str; 5] = [
     "ghcr.io/sheason2019/ride-api/agent#ext/instruction",
     "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog",
-    "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
+    "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self",
     "host/kernel#ext/http",
     "host/kernel#module/rpc",
 ];

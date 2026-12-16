@@ -34,7 +34,9 @@ impl Guest for Listener {
             "local/test#refuse",
             "local/test#selfemit",
             "local/test#onion",
-            "local/test#undeclared",
+            "local/test#private-ch",
+            "local/test#protected-ch",
+            "local/test#call-target",
             "local/test#spoof",
             "#origin",
         ] {
@@ -103,8 +105,12 @@ async fn handle_delivery(channel: &str, ctx: &Context) -> Result<(), String> {
         ctx.next().await?;
         ctx.set_attr("post", b"after-next");
     }
-    if channel == "local/test#undeclared" {
-        bus::call("local/test#forbidden".to_string(), ctx, opts()).await?;
+    if channel == "local/test#call-target" {
+        let target_ch = ctx
+            .get_attr("target_ch")
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .unwrap_or_else(|| "local/test#probe".to_string());
+        bus::call(target_ch, ctx, opts()).await?;
     }
     if channel == "local/test#spoof" {
         let inner = Context::new();

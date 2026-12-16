@@ -498,12 +498,8 @@ impl ModuleLoader {
         }
         let approved_permissions =
             approved_permissions_for(manifest, existing.as_ref(), approve, inherit_approvals);
-        let approved_channels = approved_channels_for(
-            manifest,
-            existing.as_ref(),
-            approve_channels,
-            inherit_approvals,
-        );
+        let approved_channels =
+            approved_channels_for(existing.as_ref(), approve_channels, inherit_approvals);
         let disabled = existing.as_ref().is_some_and(|s| s.disabled);
 
         let mut provisional = BundleState::new(&manifest.id, &manifest.version);
@@ -518,7 +514,7 @@ impl ModuleLoader {
         let mut prepared_fp: Option<(Arc<dyn crate::wasm::BusModule>, String)> = None;
         if active && manifest.wasm.is_some() {
             let approved = module_approved_permissions(manifest, &provisional);
-            let ch_approved = module_approved_channel_approvals(manifest, &provisional);
+            let ch_approved = module_approved_channel_approvals(&provisional);
             let fp = match Self::module_fingerprint_full(staging, manifest, &approved, &ch_approved)
             {
                 Ok(fp) => fp,
@@ -528,7 +524,7 @@ impl ModuleLoader {
                 }
             };
             if !(self.has_matching_fingerprint(&manifest.id, &fp) && bus.is_mounted(&manifest.id)) {
-                match self.prepare_one_module(staging, manifest, &approved) {
+                match self.prepare_one_module(staging, manifest, &approved, &ch_approved) {
                     Ok(Some(prepared)) => {
                         prepared_fp = Some((prepared, fp));
                     }

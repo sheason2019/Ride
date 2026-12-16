@@ -66,10 +66,9 @@ fn write_oci_layout(
         "permissions": { "dangerous": ["host_fs"] },
         "wasm": "hello.wasm",
         "assets": "ui/hello",
-        "emits": ["local/hello-bundle#proof"],
         "listens": [
-            { "channel": "local/hello-bundle#hello", "role": "default" },
-            { "channel": "local/hello-bundle#proof", "role": "default" }
+            { "channel": "local/hello-bundle#hello", "visibility": "public" },
+            { "channel": "local/hello-bundle#ext/proof", "visibility": "public" }
         ]
     });
     let metadata_bytes = serde_json::to_vec_pretty(&metadata_json).unwrap();

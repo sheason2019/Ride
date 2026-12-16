@@ -44,10 +44,10 @@ pub use runtime::{
 
 pub use wasm::{
     BundleContext, BundlePermissions, Bus, BusModule, BusOrderConfig, BusTopology, CallOptions,
-    ChainOutcome, ChannelApproval, ChannelMode, ChannelTopology, DangerousPermission,
-    GatherOptions, HostExtension, KernelError, ListenRole, ListenSpec, ModuleKey, ModuleManifest,
-    NodeRole, Orchestrator, PROTOCOL_VERSION, SERVICE_CHANGED_CHANNEL, TopologyEntry,
-    WIT_DEFINITION, WaitingModule, WasmModule, WasmRuntime, bindings, wit_interface_matches,
+    ChainOutcome, ChannelApproval, ChannelTopology, ChannelVisibility, DangerousPermission,
+    GatherOptions, HostExtension, KernelError, ListenSpec, ModuleKey, ModuleManifest, NodeRole,
+    Orchestrator, PROTOCOL_VERSION, SERVICE_CHANGED_CHANNEL, TopologyEntry, WIT_DEFINITION,
+    WaitingModule, WasmModule, WasmRuntime, bindings, wit_interface_matches,
 };
 
 /// Install the `ring` provider as the process-wide rustls default. reqwest

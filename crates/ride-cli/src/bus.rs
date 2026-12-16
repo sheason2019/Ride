@@ -1,8 +1,8 @@
 //! `ride bus …`: inspect the daemon's resolved bus topology and manage explicit
-//! `(channel, role)` module ordering overrides.
+//! per-channel module ordering overrides.
 
 use clap::{Args, Subcommand};
-use ride_kernel::{BusTopology, ListenRole, RidePaths};
+use ride_kernel::{BusTopology, RidePaths};
 
 #[derive(Debug, Args)]
 pub struct BusArgs {
@@ -26,15 +26,13 @@ enum BusCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Set or clear explicit ordering for a `(channel, role)` stage
+    /// Set or clear explicit ordering for a channel
     Order {
         /// Channel name (e.g. `ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest`)
         channel: String,
-        /// Listen role (`aspect`, `override`, `default`, `contributor`, `projector`, `observer`)
-        role: String,
         /// Ordered canonical module IDs (e.g. `ghcr.io/org/mod` or `local/mod`)
         modules: Vec<String>,
-        /// Clear any saved override order for `(channel, role)`
+        /// Clear any saved override order for `channel`
         #[arg(long)]
         clear: bool,
     },
@@ -55,11 +53,9 @@ impl BusArgs {
             }
             BusCommand::Order {
                 channel,
-                role,
                 modules,
                 clear,
             } => {
-                let parsed_role = ListenRole::parse(&role)?;
                 let order_modules = if clear {
                     Vec::new()
                 } else {
@@ -69,13 +65,13 @@ impl BusArgs {
                     modules
                 };
                 let topo = client
-                    .bundles_set_bus_order(&channel, parsed_role, &order_modules)
+                    .bundles_set_bus_order(&channel, &order_modules)
                     .await?;
                 if clear {
-                    println!("cleared bus order override for `{channel}` ({role})");
+                    println!("cleared bus order override for `{channel}`");
                 } else {
                     println!(
-                        "set bus order for `{channel}` ({role}): {}",
+                        "set bus order for `{channel}`: {}",
                         order_modules.join(", ")
                     );
                 }
@@ -92,13 +88,13 @@ fn print_topology(topo: &BusTopology) {
         return;
     }
     for ch in &topo.channels {
-        println!("{} [{}]", ch.channel, ch.mode.as_str());
+        println!("{}", ch.channel);
         for step in &ch.steps {
             let state = if step.active { "active" } else { "inactive" };
             println!(
-                "  - {} (role={}, prio={}, {state})",
+                "  - {} (vis={}, prio={}, {state})",
                 step.id,
-                step.role.as_str(),
+                step.visibility.as_str(),
                 step.priority
             );
         }

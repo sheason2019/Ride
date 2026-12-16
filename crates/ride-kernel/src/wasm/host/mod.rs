@@ -703,7 +703,7 @@ impl bindings::ride::kernel::bus::HostModuleContextWithStore<HostState> for HasS
         let (channels, resolved) = accessor.with(|mut access| {
             let state = access.get();
             let caller = state.caller_key();
-            let resolved = crate::bundle::resolve_channel(&channel, &caller.0);
+            let resolved = crate::bundle::resolve_listen_channel(&channel, &caller.0);
             let allowed = resolved
                 .as_ref()
                 .is_ok_and(|ch| state.module_manifest.allows_listen_channel(ch));
@@ -834,10 +834,7 @@ fn prepare_bus_dispatch(
     let (bus, caller, resolved, chain_id, peer) = accessor.with(|mut access| {
         let state = access.get();
         let caller = state.caller_key();
-        let resolved = crate::bundle::resolve_channel(channel, &caller.0).map(|ch| {
-            let allowed = state.module_manifest.allows_emit_channel(&ch);
-            (ch, allowed)
-        });
+        let resolved = crate::bundle::resolve_channel(channel, &caller.0);
         let entry = state.table.get(&ctx).ok();
         let chain_id = entry.map(HostContextEntry::chain_id);
         let peer = entry
@@ -849,12 +846,7 @@ fn prepare_bus_dispatch(
         (state.bus.clone(), caller, resolved, chain_id, peer)
     });
     let chain_id = chain_id.ok_or_else(|| "invalid network context".to_string())?;
-    let (channel, allowed) = resolved?;
-    if !allowed {
-        return Err(format!(
-            "module `{caller}` is not permitted to emit on channel `{channel}`"
-        ));
-    }
+    let channel = resolved?;
     Ok((bus, caller, channel, chain_id, peer))
 }
 
@@ -911,18 +903,10 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
         let (bus, caller, resolved) = accessor.with(|mut access| {
             let state = access.get();
             let caller = state.caller_key();
-            let resolved = crate::bundle::resolve_channel(&channel, &caller.0).map(|ch| {
-                let allowed = state.module_manifest.allows_emit_channel(&ch);
-                (ch, allowed)
-            });
+            let resolved = crate::bundle::resolve_channel(&channel, &caller.0);
             (state.bus.clone(), caller, resolved)
         });
-        let (channel, allowed) = resolved?;
-        if !allowed {
-            return Err(format!(
-                "module `{caller}` is not permitted to emit on channel `{channel}`"
-            ));
-        }
+        let channel = resolved?;
         bus.publish_from(caller, None, &channel, payload, ordering_key)
             .await
     }

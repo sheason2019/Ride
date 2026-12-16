@@ -82,12 +82,7 @@ export type BundleSyncState =
       message: string;
     };
 
-export type ChannelApprovalRole = 'override' | 'aspect';
-
-export interface ChannelApprovalView {
-  channel: string;
-  role: ChannelApprovalRole;
-}
+export type ChannelApprovalView = string;
 
 export type PackageDependency =
   | {

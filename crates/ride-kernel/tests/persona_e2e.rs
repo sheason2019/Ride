@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex};
 use futures::future::BoxFuture;
 use ride_kernel::bundle::ModuleLoader;
 use ride_kernel::wasm::{Bus, BusModule, ListenerInvocation};
-use ride_kernel::{ListenRole, ModuleManifest, NodeRole, Orchestrator, RidePaths, WasmRuntime};
+use ride_kernel::{
+    ChannelVisibility, ModuleManifest, NodeRole, Orchestrator, RidePaths, WasmRuntime,
+};
 use serde::{Deserialize, Serialize};
 
 fn workspace_root() -> PathBuf {
@@ -98,19 +100,12 @@ fn persona_bundle_tar(version_override: Option<&str>) -> Vec<u8> {
             "topic:read:ride-std.active-agent",
             "ui.toast"
         ],
-        "emits": [
-            "ride:kernel/bus@0.4.0",
-            "ride:tauri/host@0.2.0",
-            "ride:ratatui/host@0.4.0",
-            "ride:ratatui/dom@0.4.0",
-            "ghcr.io/sheason2019/ride-api/agent#api"
-        ],
         "listens": [
-            { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/instruction", "role": "contributor" },
-            { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog", "role": "contributor" },
-            { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute", "role": "default" },
-            { "channel": "host/kernel#ext/http", "role": "default" },
-            { "channel": "host/kernel#module/rpc", "role": "default" }
+            { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/instruction", "visibility": "public" },
+            { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog", "visibility": "public" },
+            { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self", "visibility": "public" },
+            "host/kernel#ext/http",
+            "host/kernel#module/rpc"
         ]
     })
     .to_string();
@@ -191,7 +186,7 @@ impl BusModule for AgentApiStub {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new("local/agent-api-stub").with_listen(
             "ghcr.io/sheason2019/ride-api/agent#api",
-            ListenRole::Default,
+            ChannelVisibility::Public,
         )
     }
 

@@ -68,17 +68,27 @@ pub(super) enum NetworkBehavior {
 
 pub(super) struct TestListenerModule {
     name: &'static str,
-    role: ListenRole,
+    visibility: ChannelVisibility,
+    priority: i32,
     listens: Vec<String>,
     behavior: NetworkBehavior,
     visits: Arc<Mutex<Vec<String>>>,
+}
+
+impl TestListenerModule {
+    pub(super) fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
 }
 
 impl BusModule for TestListenerModule {
     fn manifest(&self) -> ModuleManifest {
         let mut manifest = ModuleManifest::new(self.name);
         for channel in &self.listens {
-            manifest = manifest.with_listen(channel, self.role);
+            manifest = manifest.with_listen_spec(
+                ListenSpec::new(channel, self.visibility).with_priority(self.priority),
+            );
         }
         manifest
     }
@@ -189,14 +199,15 @@ impl BusModule for TestListenerModule {
 
 pub(super) fn listener(
     name: &'static str,
-    role: ListenRole,
+    visibility: ChannelVisibility,
     listens: &[&str],
     behavior: NetworkBehavior,
     visits: Arc<Mutex<Vec<String>>>,
 ) -> TestListenerModule {
     TestListenerModule {
         name,
-        role,
+        visibility,
+        priority: 0,
         listens: listens.iter().map(|name| name.to_string()).collect(),
         behavior,
         visits,
@@ -218,7 +229,7 @@ async fn slice_call_returns_the_listeners_response() {
     let visits = Arc::new(Mutex::new(Vec::new()));
     let (bus, _) = network_bus(vec![listener(
         "echo-slice",
-        ListenRole::Default,
+        ChannelVisibility::Public,
         &["local/test#echo-slice"],
         NetworkBehavior::ReverseFrame,
         visits,
@@ -231,23 +242,24 @@ async fn slice_call_returns_the_listeners_response() {
 }
 
 #[tokio::test]
-async fn a_listener_chain_runs_in_stage_order_aspect_before_default() {
+async fn a_listener_chain_runs_in_priority_and_topological_order() {
     let visits = Arc::new(Mutex::new(Vec::new()));
     let (bus, network) = network_bus(vec![
         listener(
             "core",
-            ListenRole::Default,
+            ChannelVisibility::Public,
             &["local/test#dispatch"],
             NetworkBehavior::WriteAttrThenEnd("core", "1"),
             visits.clone(),
         ),
         listener(
             "intercept",
-            ListenRole::Aspect,
+            ChannelVisibility::Public,
             &["local/test#dispatch"],
             NetworkBehavior::WriteAttrThenNext("intercept", "1"),
             visits.clone(),
-        ),
+        )
+        .with_priority(-1),
     ]);
     let chain = network.open();
     bus.call_on_chain(
@@ -273,7 +285,7 @@ async fn a_delivered_frame_reaches_its_listener_with_the_peer() {
     let visits = Arc::new(Mutex::new(Vec::new()));
     let (bus, _network) = network_bus(vec![listener(
         "client",
-        ListenRole::Projector,
+        ChannelVisibility::Public,
         &[LINK_GONE_CHANNEL],
         NetworkBehavior::WriteAttrThenEnd("heard", "1"),
         visits.clone(),
@@ -293,14 +305,14 @@ async fn a_publish_reaches_every_listener_even_when_one_does_not_call_next() {
     let (bus, _network) = network_bus(vec![
         listener(
             "first",
-            ListenRole::Projector,
+            ChannelVisibility::Public,
             &[LINK_GONE_CHANNEL],
             NetworkBehavior::WriteAttrThenEnd("first", "1"),
             visits.clone(),
         ),
         listener(
             "second",
-            ListenRole::Projector,
+            ChannelVisibility::Public,
             &[LINK_GONE_CHANNEL],
             NetworkBehavior::WriteAttrThenEnd("second", "1"),
             visits.clone(),
@@ -309,9 +321,12 @@ async fn a_publish_reaches_every_listener_even_when_one_does_not_call_next() {
     bus.publish(LINK_GONE_CHANNEL, Some("machine@abc"), Vec::new(), None)
         .await
         .unwrap();
+    bus.flush_observers().await;
+    let mut recorded = visits.lock().unwrap().clone();
+    recorded.sort();
     assert_eq!(
-        visits.lock().unwrap().as_slice(),
-        &[
+        recorded,
+        vec![
             format!("first:{LINK_GONE_CHANNEL}"),
             format!("second:{LINK_GONE_CHANNEL}")
         ]
@@ -355,14 +370,15 @@ async fn a_listener_keeps_working_after_next_returns() {
     let (bus, network) = network_bus(vec![
         listener(
             "outer",
-            ListenRole::Aspect,
+            ChannelVisibility::Public,
             &["local/test#rpc"],
             NetworkBehavior::CatchThenNext("after"),
             visits,
-        ),
+        )
+        .with_priority(-1),
         listener(
             "inner",
-            ListenRole::Default,
+            ChannelVisibility::Public,
             &["local/test#rpc"],
             NetworkBehavior::WriteAttrThenEnd("inner", "seen"),
             Arc::new(Mutex::new(Vec::new())),
@@ -391,14 +407,14 @@ async fn a_listener_that_does_not_call_next_ends_the_chain() {
     let (bus, network) = network_bus(vec![
         listener(
             "first",
-            ListenRole::Aspect,
+            ChannelVisibility::Public,
             &["local/test#agents"],
             NetworkBehavior::WriteAttrThenEnd("stop", "here"),
             visits.clone(),
         ),
         listener(
             "second",
-            ListenRole::Default,
+            ChannelVisibility::Public,
             &["local/test#agents"],
             NetworkBehavior::WriteAttrThenEnd("unreachable", "no"),
             visits.clone(),
@@ -424,14 +440,15 @@ async fn a_failing_listener_fails_the_chain_and_an_outer_one_can_catch_it() {
     let (bus, network) = network_bus(vec![
         listener(
             "outer",
-            ListenRole::Aspect,
+            ChannelVisibility::Public,
             &["local/test#models"],
             NetworkBehavior::CatchThenNext("caught"),
             visits,
-        ),
+        )
+        .with_priority(-1),
         listener(
             "broken",
-            ListenRole::Default,
+            ChannelVisibility::Public,
             &["local/test#models"],
             NetworkBehavior::Fail("nope"),
             Arc::new(Mutex::new(Vec::new())),
@@ -457,7 +474,7 @@ async fn a_failing_listener_fails_the_chain_and_an_outer_one_can_catch_it() {
 async fn an_uncaught_failure_reaches_the_emitter() {
     let (bus, network) = network_bus(vec![listener(
         "broken",
-        ListenRole::Default,
+        ChannelVisibility::Public,
         &["local/test#models"],
         NetworkBehavior::Fail("kaboom"),
         Arc::new(Mutex::new(Vec::new())),
@@ -482,14 +499,14 @@ async fn a_listener_can_emit_a_chain_of_its_own() {
     let (bus, network) = network_bus(vec![
         listener(
             "outer",
-            ListenRole::Default,
+            ChannelVisibility::Public,
             &["local/test#agent-events"],
             NetworkBehavior::CallInnerThenNext("inner-outcome"),
             Arc::new(Mutex::new(Vec::new())),
         ),
         listener(
             "inner",
-            ListenRole::Default,
+            ChannelVisibility::Public,
             &["local/test#inner"],
             NetworkBehavior::WriteAttrThenEnd("inner-wrote", "yes"),
             Arc::new(Mutex::new(Vec::new())),
@@ -516,7 +533,7 @@ async fn two_chains_never_share_bytes() {
     let visits = Arc::new(Mutex::new(Vec::new()));
     let (bus, network) = network_bus(vec![listener(
         "writer",
-        ListenRole::Default,
+        ChannelVisibility::Public,
         &["local/test#rpc"],
         NetworkBehavior::WriteAttrThenEnd("k", "v"),
         visits,
@@ -554,7 +571,7 @@ async fn two_chains_never_share_bytes() {
 async fn a_channel_nobody_declares_is_refused() {
     let (bus, network) = network_bus(vec![listener(
         "only",
-        ListenRole::Default,
+        ChannelVisibility::Public,
         &["local/test#models"],
         NetworkBehavior::WriteAttrThenEnd("k", "v"),
         Arc::new(Mutex::new(Vec::new())),
@@ -578,7 +595,7 @@ async fn a_channel_nobody_declares_is_refused() {
 async fn a_retired_chain_keeps_its_bytes_for_the_emitter() {
     let (bus, network) = network_bus(vec![listener(
         "writer",
-        ListenRole::Default,
+        ChannelVisibility::Public,
         &["local/test#models"],
         NetworkBehavior::WriteAttrThenEnd("kept", "value"),
         Arc::new(Mutex::new(Vec::new())),
@@ -603,7 +620,7 @@ async fn a_retired_chain_keeps_its_bytes_for_the_emitter() {
 fn open_models_frame() -> (Bus, Arc<NetworkHub>, u64, u64) {
     let (bus, network) = network_bus(vec![listener(
         "writer",
-        ListenRole::Default,
+        ChannelVisibility::Public,
         &["local/test#models"],
         NetworkBehavior::WriteAttrThenEnd("k", "v"),
         Arc::new(Mutex::new(Vec::new())),
@@ -648,28 +665,29 @@ async fn a_nested_emit_walks_its_own_chain_and_returns_to_the_outer_one() {
     let (bus, network) = network_bus(vec![
         listener(
             "outer",
-            ListenRole::Aspect,
+            ChannelVisibility::Public,
             &["local/test#rpc"],
             NetworkBehavior::NestedThenContinue,
             Arc::new(Mutex::new(Vec::new())),
-        ),
+        )
+        .with_priority(-1),
         listener(
             "tail",
-            ListenRole::Default,
+            ChannelVisibility::Public,
             &["local/test#rpc"],
             NetworkBehavior::WriteAttrThenEnd("outer-tail", "ran"),
             Arc::new(Mutex::new(Vec::new())),
         ),
         listener(
             "inner-hop",
-            ListenRole::Aspect,
+            ChannelVisibility::Public,
             &["local/test#inner"],
             NetworkBehavior::WrapWriteAttr("inner-key", "inner-before", "inner-after"),
             Arc::new(Mutex::new(Vec::new())),
         ),
         listener(
             "inner-tail",
-            ListenRole::Default,
+            ChannelVisibility::Public,
             &["local/test#inner"],
             NetworkBehavior::WriteAttrThenEnd("inner-tail", "ran"),
             Arc::new(Mutex::new(Vec::new())),
@@ -696,14 +714,15 @@ async fn a_wrapped_listener_writes_before_and_after_next() {
     let (bus, network) = network_bus(vec![
         listener(
             "wrapper",
-            ListenRole::Aspect,
+            ChannelVisibility::Public,
             &["local/test#agent-events"],
             NetworkBehavior::WrapWriteAttr("key", "before", "after"),
             Arc::new(Mutex::new(Vec::new())),
-        ),
+        )
+        .with_priority(-1),
         listener(
             "middle",
-            ListenRole::Default,
+            ChannelVisibility::Public,
             &["local/test#agent-events"],
             NetworkBehavior::WriteAttrThenEnd("middle-saw", "ran"),
             Arc::new(Mutex::new(Vec::new())),
@@ -733,7 +752,7 @@ async fn a_wrapped_listener_writes_before_and_after_next() {
 async fn concurrent_chains_on_one_channel_keep_their_own_bytes() {
     let (bus, network) = network_bus(vec![listener(
         "writer",
-        ListenRole::Default,
+        ChannelVisibility::Public,
         &["local/test#dispatch"],
         NetworkBehavior::WriteChainId("who"),
         Arc::new(Mutex::new(Vec::new())),
@@ -773,7 +792,7 @@ async fn concurrent_chains_on_one_channel_keep_their_own_bytes() {
 async fn dropping_a_context_closes_its_chain() {
     let (bus, network) = network_bus(vec![listener(
         "writer",
-        ListenRole::Default,
+        ChannelVisibility::Public,
         &["local/test#models"],
         NetworkBehavior::WriteAttrThenEnd("k", "v"),
         Arc::new(Mutex::new(Vec::new())),

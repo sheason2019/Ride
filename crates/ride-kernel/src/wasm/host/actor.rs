@@ -283,6 +283,10 @@ impl BusModule for WasmModule {
         self.bundle_ctx.permissions.clone()
     }
 
+    fn approved_channels(&self) -> Vec<crate::wasm::ChannelApproval> {
+        self.bundle_ctx.approved_channels.clone()
+    }
+
     fn sandbox_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.bundle_ctx.sandbox_dir.clone())
     }
@@ -329,7 +333,7 @@ impl BusModule for WasmModule {
             .active_subs
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&invocation.channel)
+            .get(&invocation.subscription)
             .cloned();
         Box::pin(async move {
             if !invocation.allow_draining && draining {
@@ -338,7 +342,7 @@ impl BusModule for WasmModule {
             let Some(tx) = sub_tx else {
                 return Err(format!(
                     "module `{module_name}` is not subscribed to `{}`",
-                    invocation.channel
+                    invocation.subscription
                 ));
             };
             let (reply, rx) = tokio::sync::oneshot::channel();
@@ -352,7 +356,7 @@ impl BusModule for WasmModule {
             tx.send(msg).map_err(|_| {
                 format!(
                     "module `{module_name}` closed subscription `{}`",
-                    invocation.channel
+                    invocation.subscription
                 )
             })?;
             rx.await

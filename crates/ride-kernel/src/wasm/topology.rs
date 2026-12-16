@@ -1,4 +1,4 @@
-//! Deterministic channel routing topology (stage partitioning + priority Kahn
+//! Deterministic channel routing topology (ownership tiering + priority Kahn
 //! sort), host-side `bus-order.json` overrides, interface target expansion,
 //! and cross-module boot DAG.
 
@@ -9,9 +9,9 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::bundle::parse_interface_target;
+use crate::bundle::{channel_origin, is_ext_channel, is_wildcard_channel, parse_interface_target};
 
-use super::manifest::{ListenRole, ListenSpec, ModuleManifest};
+use super::manifest::{ChannelVisibility, ListenSpec, ModuleManifest};
 
 /// Unforgeable global module identifier (`CanonicalId` or `host/<name>`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -42,29 +42,11 @@ impl fmt::Display for ModuleKey {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChannelMode {
-    Call,
-    Gather,
-    Publish,
-}
-
-impl ChannelMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Call => "call",
-            Self::Gather => "gather",
-            Self::Publish => "publish",
-        }
-    }
-}
-
-/// Optional user-configured per-channel, per-role ordering stored in `<home>/bus-order.json`.
+/// Optional user-configured per-channel ordering stored in `<home>/bus-order.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct BusOrderConfig {
-    pub channels: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    pub channels: BTreeMap<String, Vec<String>>,
 }
 
 impl BusOrderConfig {
@@ -88,34 +70,23 @@ impl BusOrderConfig {
         Ok(())
     }
 
-    pub fn order_for(&self, channel: &str, role: ListenRole) -> Option<&[String]> {
-        self.channels
-            .get(channel)
-            .and_then(|roles| roles.get(role.as_str()))
-            .map(Vec::as_slice)
+    pub fn order_for(&self, channel: &str) -> Option<&[String]> {
+        self.channels.get(channel).map(Vec::as_slice)
     }
 
-    pub fn set_order(&mut self, channel: String, role: ListenRole, modules: Vec<String>) {
+    pub fn set_order(&mut self, channel: String, modules: Vec<String>) {
         if modules.is_empty() {
-            if let Some(roles) = self.channels.get_mut(&channel) {
-                roles.remove(role.as_str());
-                if roles.is_empty() {
-                    self.channels.remove(&channel);
-                }
-            }
+            self.channels.remove(&channel);
             return;
         }
-        self.channels
-            .entry(channel)
-            .or_default()
-            .insert(role.as_str().to_string(), modules);
+        self.channels.insert(channel, modules);
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopologyEntry {
     pub id: String,
-    pub role: ListenRole,
+    pub visibility: ChannelVisibility,
     pub priority: i32,
     pub active: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -127,7 +98,6 @@ pub struct TopologyEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelTopology {
     pub channel: String,
-    pub mode: ChannelMode,
     pub steps: Vec<TopologyEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
@@ -154,84 +124,45 @@ pub(crate) struct ResolvedSubscriber {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedChannel {
-    pub(crate) mode: ChannelMode,
-    pub(crate) has_default: bool,
     pub(crate) ordered: Vec<ResolvedSubscriber>,
     pub(crate) warnings: Vec<String>,
 }
 
-/// Validates and computes deterministic execution order for one channel's subscribers.
+/// Validates and computes deterministic execution order for one channel pattern's subscribers.
 ///
-/// Pure function of `(active/mounted module manifests, user_orders, provides_by_iface)`:
-/// independent of installation or hot-swap history.
+/// Cross-origin external subscribers run in Tier 0 (outer wrappers) and channel
+/// owners run in Tier 1 (inner handlers), with topological Kahn sorting within each tier.
 pub(crate) fn resolve_channel_route(
     channel: &str,
-    subscribers: &[(ModuleKey, ListenSpec)],
-    user_roles: Option<&BTreeMap<String, Vec<String>>>,
+    subscribers: &[(ModuleKey, ListenSpec, bool)],
+    user_order: Option<&[String]>,
     provides_by_iface: &HashMap<String, Vec<ModuleKey>>,
 ) -> Result<ResolvedChannel, String> {
-    let has_publish = subscribers.iter().any(|(_, spec)| spec.role.is_publish());
-    let has_request = subscribers.iter().any(|(_, spec)| !spec.role.is_publish());
-    if has_publish && has_request {
-        return Err(format!(
-            "channel `{channel}` mixes publish (`projector`/`observer`) and request (`aspect`/`override`/`default`/`contributor`) listeners"
-        ));
-    }
-    let has_default = subscribers
-        .iter()
-        .any(|(_, spec)| spec.role == ListenRole::Default);
-    let has_contributor = subscribers
-        .iter()
-        .any(|(_, spec)| spec.role == ListenRole::Contributor);
-    if has_default && has_contributor {
-        return Err(format!(
-            "channel `{channel}` mixes `default` and `contributor` listeners"
-        ));
+    let mut external: Vec<&(ModuleKey, ListenSpec, bool)> = Vec::new();
+    let mut owners: Vec<&(ModuleKey, ListenSpec, bool)> = Vec::new();
+    for item in subscribers {
+        if item.2 {
+            owners.push(item);
+        } else {
+            external.push(item);
+        }
     }
 
-    let mode = if has_publish {
-        ChannelMode::Publish
-    } else if has_contributor {
-        ChannelMode::Gather
-    } else {
-        ChannelMode::Call
-    };
-
-    let roles: &[ListenRole] = match mode {
-        ChannelMode::Call => &[
-            ListenRole::Aspect,
-            ListenRole::Override,
-            ListenRole::Default,
-        ],
-        ChannelMode::Gather => &[
-            ListenRole::Aspect,
-            ListenRole::Override,
-            ListenRole::Contributor,
-        ],
-        ChannelMode::Publish => &[ListenRole::Projector, ListenRole::Observer],
-    };
+    let mut warnings = Vec::new();
+    if external.len() >= 2 && user_order.is_none() && !is_ext_channel(channel) {
+        let names: Vec<String> = external.iter().map(|(k, _, _)| k.to_string()).collect();
+        warnings.push(format!(
+            "multiple cross-origin subscribers on `{channel}` ({}); order resolved deterministically unless pinned with `ride bus order`",
+            names.join(", ")
+        ));
+    }
 
     let mut ordered = Vec::with_capacity(subscribers.len());
-    let mut warnings = Vec::new();
-    for &role in roles {
-        let bucket: Vec<&(ModuleKey, ListenSpec)> = subscribers
-            .iter()
-            .filter(|(_, spec)| spec.role == role)
-            .collect();
+    for bucket in [&external, &owners] {
         if bucket.is_empty() {
             continue;
         }
-        let user_list = user_roles
-            .and_then(|map| map.get(role.as_str()))
-            .map(Vec::as_slice);
-        if role == ListenRole::Override && bucket.len() >= 2 && user_list.is_none() {
-            let names: Vec<String> = bucket.iter().map(|(k, _)| k.to_string()).collect();
-            warnings.push(format!(
-                "multiple overrides on `{channel}` ({}); order resolved deterministically unless pinned with `ride bus order`",
-                names.join(", ")
-            ));
-        }
-        let sorted = sort_role_bucket(channel, role, &bucket, user_list, provides_by_iface)?;
+        let sorted = sort_tier_bucket(channel, bucket, user_order, provides_by_iface)?;
         for item in sorted {
             ordered.push(ResolvedSubscriber {
                 key: item.0.clone(),
@@ -240,12 +171,7 @@ pub(crate) fn resolve_channel_route(
         }
     }
 
-    Ok(ResolvedChannel {
-        mode,
-        has_default,
-        ordered,
-        warnings,
-    })
+    Ok(ResolvedChannel { ordered, warnings })
 }
 
 fn expand_ordering_targets(
@@ -258,24 +184,22 @@ fn expand_ordering_targets(
     vec![ModuleKey::new(raw.trim())]
 }
 
-fn sort_role_bucket<'a>(
+fn sort_tier_bucket<'a>(
     channel: &str,
-    role: ListenRole,
-    bucket: &[&'a (ModuleKey, ListenSpec)],
+    bucket: &[&'a (ModuleKey, ListenSpec, bool)],
     user_order: Option<&[String]>,
     provides_by_iface: &HashMap<String, Vec<ModuleKey>>,
-) -> Result<Vec<&'a (ModuleKey, ListenSpec)>, String> {
+) -> Result<Vec<&'a (ModuleKey, ListenSpec, bool)>, String> {
     let n = bucket.len();
     if n <= 1 {
         return Ok(bucket.to_vec());
     }
 
     let mut key_to_idx = HashMap::with_capacity(n);
-    for (idx, (key, _)) in bucket.iter().enumerate() {
+    for (idx, (key, _, _)) in bucket.iter().enumerate() {
         key_to_idx.insert(key.clone(), idx);
     }
 
-    // Track user-enforced relative positions (present_user order).
     let mut user_pos: Vec<Option<usize>> = vec![None; n];
     let mut present_user: Vec<usize> = Vec::new();
     if let Some(order) = user_order {
@@ -299,7 +223,7 @@ fn sort_role_bucket<'a>(
         matches!((user_pos[src], user_pos[dst]), (Some(ps), Some(pd)) if ps > pd)
     };
 
-    for (idx_a, (_, spec_a)) in bucket.iter().enumerate() {
+    for (idx_a, (_, spec_a, _)) in bucket.iter().enumerate() {
         for target in &spec_a.before {
             for key_b in expand_ordering_targets(target, provides_by_iface) {
                 if let Some(&idx_b) = key_to_idx.get(&key_b)
@@ -329,11 +253,10 @@ fn sort_role_bucket<'a>(
         in_degree[v] += 1;
     }
 
-    // Priority queue keyed by (priority, id, index).
     let mut heap: BinaryHeap<Reverse<(i32, String, usize)>> = BinaryHeap::new();
     for idx in 0..n {
         if in_degree[idx] == 0 {
-            let (key, spec) = bucket[idx];
+            let (key, spec, _) = bucket[idx];
             heap.push(Reverse((spec.priority, key.0.clone(), idx)));
         }
     }
@@ -344,7 +267,7 @@ fn sort_role_bucket<'a>(
         for &v in &adj[u] {
             in_degree[v] -= 1;
             if in_degree[v] == 0 {
-                let (key, spec) = bucket[v];
+                let (key, spec, _) = bucket[v];
                 heap.push(Reverse((spec.priority, key.0.clone(), v)));
             }
         }
@@ -357,9 +280,8 @@ fn sort_role_bucket<'a>(
             .collect();
         stuck.sort();
         return Err(format!(
-            "ordering cycle detected on channel `{channel}` ({role}): {}",
-            stuck.join(" <-> "),
-            role = role.as_str()
+            "ordering cycle detected on channel `{channel}`: {}",
+            stuck.join(" <-> ")
         ));
     }
 
@@ -387,19 +309,22 @@ pub(crate) fn validate_table_routes(
     user_orders: &BusOrderConfig,
 ) -> Result<HashMap<String, ResolvedChannel>, String> {
     let provides_by_iface = build_provides_index(modules);
-    let mut by_channel: BTreeMap<String, Vec<(ModuleKey, ListenSpec)>> = BTreeMap::new();
+    let mut by_channel: BTreeMap<String, Vec<(ModuleKey, ListenSpec, bool)>> = BTreeMap::new();
     for (key, manifest) in modules {
         for spec in &manifest.listens {
-            by_channel
-                .entry(spec.channel.clone())
-                .or_default()
-                .push((key.clone(), spec.clone()));
+            let owns = channel_origin(&spec.channel)
+                .is_some_and(|orig| manifest.owns_channel_origin(orig));
+            by_channel.entry(spec.channel.clone()).or_default().push((
+                key.clone(),
+                spec.clone(),
+                owns,
+            ));
         }
     }
     let mut resolved = HashMap::with_capacity(by_channel.len());
     for (channel, subs) in by_channel {
-        let user_roles = user_orders.channels.get(&channel);
-        let route = resolve_channel_route(&channel, &subs, user_roles, &provides_by_iface)?;
+        let user_list = user_orders.order_for(&channel);
+        let route = resolve_channel_route(&channel, &subs, user_list, &provides_by_iface)?;
         resolved.insert(channel, route);
     }
     Ok(resolved)
@@ -420,7 +345,7 @@ pub(crate) fn resolve_boot_layers(
     let mut providers: HashMap<&str, Vec<usize>> = HashMap::new();
     for (idx, (_, manifest)) in modules.iter().enumerate() {
         for spec in &manifest.listens {
-            if matches!(spec.role, ListenRole::Default | ListenRole::Override) {
+            if !is_wildcard_channel(&spec.channel) {
                 providers
                     .entry(spec.channel.as_str())
                     .or_default()
@@ -541,50 +466,56 @@ pub(crate) fn resolve_boot_layers(
 mod tests {
     use super::*;
 
-    fn sub(id: &str, spec: ListenSpec) -> (ModuleKey, ListenSpec) {
-        (ModuleKey::new(id), spec)
+    fn sub(id: &str, spec: ListenSpec, owns: bool) -> (ModuleKey, ListenSpec, bool) {
+        (ModuleKey::new(id), spec, owns)
     }
 
     #[test]
-    fn kahn_routing_partitions_stages_and_respects_constraints() {
+    fn kahn_routing_partitions_ownership_tiers_and_respects_constraints() {
         let subs = vec![
             sub(
                 "ghcr.io/sheason2019/ride-std-dispatch",
                 ListenSpec::new(
                     "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
-                    ListenRole::Default,
+                    ChannelVisibility::Public,
                 ),
+                true,
             ),
             sub(
                 "ghcr.io/acme/redact",
                 ListenSpec::new(
                     "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
-                    ListenRole::Aspect,
+                    ChannelVisibility::Public,
                 )
                 .with_after("ghcr.io/sheason2019/ride-std-ext-time"),
+                false,
             ),
             sub(
                 "ghcr.io/sheason2019/ride-std-ext-time",
                 ListenSpec::new(
                     "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
-                    ListenRole::Aspect,
+                    ChannelVisibility::Public,
                 )
                 .with_priority(10),
+                false,
             ),
             sub(
                 "ghcr.io/acme/audit",
                 ListenSpec::new(
                     "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
-                    ListenRole::Aspect,
+                    ChannelVisibility::Public,
                 )
                 .with_priority(-100),
+                false,
             ),
             sub(
                 "ghcr.io/my/safe-bash",
                 ListenSpec::new(
                     "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
-                    ListenRole::Override,
-                ),
+                    ChannelVisibility::Public,
+                )
+                .with_priority(50),
+                false,
             ),
         ];
 
@@ -595,7 +526,6 @@ mod tests {
             &HashMap::new(),
         )
         .expect("valid topology");
-        assert_eq!(route.mode, ChannelMode::Call);
         let names: Vec<String> = route.ordered.iter().map(|s| s.key.to_string()).collect();
         assert_eq!(
             names,
@@ -618,7 +548,7 @@ mod tests {
                 .with_listen_spec(
                     ListenSpec::new(
                         "ghcr.io/sheason2019/ride-api/agent#event",
-                        ListenRole::Projector,
+                        ChannelVisibility::Public,
                     )
                     .with_priority(50),
                 ),
@@ -628,7 +558,7 @@ mod tests {
             ModuleManifest::new("ghcr.io/sheason2019/ride-std-workspace").with_listen_spec(
                 ListenSpec::new(
                     "ghcr.io/sheason2019/ride-api/agent#event",
-                    ListenRole::Projector,
+                    ChannelVisibility::Public,
                 )
                 .with_priority(-100)
                 .with_after("interface:ghcr.io/sheason2019/ride-api/persist"),
@@ -658,27 +588,25 @@ mod tests {
                 "ghcr.io/acme/audit",
                 ListenSpec::new(
                     "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
-                    ListenRole::Aspect,
+                    ChannelVisibility::Public,
                 )
                 .with_before("ghcr.io/acme/redact"),
+                false,
             ),
             sub(
                 "ghcr.io/acme/redact",
                 ListenSpec::new(
                     "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
-                    ListenRole::Aspect,
+                    ChannelVisibility::Public,
                 )
                 .with_priority(50),
+                false,
             ),
         ];
-        let mut user = BTreeMap::new();
-        user.insert(
-            "aspect".to_string(),
-            vec![
-                "ghcr.io/acme/redact".to_string(),
-                "ghcr.io/acme/audit".to_string(),
-            ],
-        );
+        let user = vec![
+            "ghcr.io/acme/redact".to_string(),
+            "ghcr.io/acme/audit".to_string(),
+        ];
         let route = resolve_channel_route(
             "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
             &subs,
@@ -691,54 +619,27 @@ mod tests {
     }
 
     #[test]
-    fn detects_cycles_and_mode_conflicts() {
+    fn detects_cycles_and_boot_dag_works() {
         let cyc = vec![
             sub(
                 "local/m1",
-                ListenSpec::new("local/test#ch", ListenRole::Aspect).with_before("local/m2"),
+                ListenSpec::new("local/test#ch", ChannelVisibility::Public).with_before("local/m2"),
+                false,
             ),
             sub(
                 "local/m2",
-                ListenSpec::new("local/test#ch", ListenRole::Aspect).with_before("local/m1"),
+                ListenSpec::new("local/test#ch", ChannelVisibility::Public).with_before("local/m1"),
+                false,
             ),
         ];
         let err = resolve_channel_route("local/test#ch", &cyc, None, &HashMap::new()).unwrap_err();
         assert!(err.contains("cycle"), "{err}");
 
-        let mix = vec![
-            sub(
-                "local/m1",
-                ListenSpec::new("local/test#ch", ListenRole::Projector),
-            ),
-            sub(
-                "local/m2",
-                ListenSpec::new("local/test#ch", ListenRole::Default),
-            ),
-        ];
-        let err = resolve_channel_route("local/test#ch", &mix, None, &HashMap::new()).unwrap_err();
-        assert!(err.contains("mixes publish"), "{err}");
-
-        let mix2 = vec![
-            sub(
-                "local/m1",
-                ListenSpec::new("local/test#ch", ListenRole::Default),
-            ),
-            sub(
-                "local/m2",
-                ListenSpec::new("local/test#ch", ListenRole::Contributor),
-            ),
-        ];
-        let err = resolve_channel_route("local/test#ch", &mix2, None, &HashMap::new()).unwrap_err();
-        assert!(err.contains("mixes `default` and `contributor`"), "{err}");
-    }
-
-    #[test]
-    fn boot_dag_layers_and_waiting_modules_work() {
         let storage =
-            ModuleManifest::new("local/storage").with_listen("#storage", ListenRole::Default);
+            ModuleManifest::new("local/storage").with_listen("#storage", ChannelVisibility::Public);
         let worker = ModuleManifest::new("local/worker")
             .with_require("local/storage#storage")
-            .with_listen("#worker", ListenRole::Default);
+            .with_listen("#worker", ChannelVisibility::Public);
         let observer =
             ModuleManifest::new("local/ext-consumer").with_require("local/worker#worker");
         let missing = ModuleManifest::new("local/orphan").with_require("local/missing#svc");

@@ -118,7 +118,6 @@ fn timestamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wasm::ListenRole;
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir =
@@ -141,7 +140,6 @@ mod tests {
         state.approved_permissions.push(DangerousPermission::HostFs);
         state.approved_channels.push(ChannelApproval::new(
             "ghcr.io/sheason2019/ride-api/provider#stream",
-            ListenRole::Override,
         ));
         state.save(&path).expect("state saves");
         let read = BundleState::load(&path)
