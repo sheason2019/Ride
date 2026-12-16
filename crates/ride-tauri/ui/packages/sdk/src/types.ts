@@ -82,8 +82,6 @@ export type BundleSyncState =
       message: string;
     };
 
-export type ChannelApprovalView = string;
-
 export type PackageDependency =
   | {
       interface: string;
@@ -111,9 +109,6 @@ export interface BundleView {
   declared_permissions?: string[];
   approved_permissions?: string[];
   pending_permissions?: string[];
-  declared_channel_approvals?: ChannelApprovalView[];
-  approved_channel_approvals?: ChannelApprovalView[];
-  pending_channel_approvals?: ChannelApprovalView[];
   has_wasm?: boolean;
   has_assets?: boolean;
   essential: boolean;
@@ -129,7 +124,6 @@ export interface BundleReport {
   installed?: boolean;
   enabled: boolean;
   pending?: string[];
-  pending_channel_approvals?: ChannelApprovalView[];
   warnings?: string[];
   last_error?: string | null;
 }
@@ -143,7 +137,6 @@ export interface RemoteBundlePreview {
   config_digest: string;
   provides?: string[];
   permissions?: string[];
-  channel_approvals?: ChannelApprovalView[];
   is_meta?: boolean;
   total_layer_bytes: number;
   missing_layer_bytes: number;

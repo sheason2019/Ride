@@ -3,7 +3,7 @@
 //! `ride-std::provider::catalog` / `models-changed`.
 
 use crate::config::{ModelEntry, ProvidersConfig, ProvidersConfigPatch, load_config, save_config};
-use crate::ride::kernel::bus::Context;
+use crate::ride::kernel::bus::Delivery;
 use crate::ride::std_provider::provider::CatalogResponse;
 use crate::ride::std_provider::rpc::{RpcOp, RpcOutcome, RpcReply, RpcRequest, RpcResponse};
 use crate::ride::std_provider::types::{
@@ -50,13 +50,17 @@ impl ProviderState {
         self.config.read().expect("config lock poisoned").clone()
     }
 
-    async fn reload(&self, config: ProvidersConfig) {
-        let catalog = config.to_catalog();
-        *self.config.write().expect("config lock poisoned") = Arc::new(config);
-        let _ = self.reloads.send(());
+    pub(crate) async fn publish_catalog(&self) {
+        let catalog = self.config().to_catalog();
         if let Ok(bytes) = serde_json::to_vec(&catalog) {
             let _ = crate::network::publish(MODELS_CHANGED_CHANNEL, bytes).await;
         }
+    }
+
+    async fn reload(&self, config: ProvidersConfig) {
+        *self.config.write().expect("config lock poisoned") = Arc::new(config);
+        let _ = self.reloads.send(());
+        self.publish_catalog().await;
     }
 }
 
@@ -99,12 +103,16 @@ pub(crate) async fn apply_config(
     Ok(ModelEntry::list(&ps.config()))
 }
 
-pub(crate) fn handle_catalog(ctx: &Context) -> Result<(), String> {
+pub(crate) async fn publish_models_changed() {
+    if let Ok(ps) = state() {
+        ps.publish_catalog().await;
+    }
+}
+
+pub(crate) fn handle_catalog() -> Result<Vec<u8>, String> {
     let cfg = state().map_err(|f| f.message)?.config();
     let catalog: CatalogResponse = cfg.to_catalog();
-    let bytes = serde_json::to_vec(&catalog).map_err(|err| err.to_string())?;
-    ctx.set_response(&bytes);
-    Ok(())
+    serde_json::to_vec(&catalog).map_err(|err| err.to_string())
 }
 
 pub(crate) async fn handle_rpc(peer: String, text: String) {
@@ -174,9 +182,9 @@ async fn apply_http_config(cfg: ProvidersConfig) -> (u16, Value) {
     }
 }
 
-pub(crate) async fn handle_ext_http(ctx: &Context) -> Result<(), String> {
+pub(crate) async fn handle_ext_http(d: &Delivery) -> Result<Vec<u8>, String> {
     let req: ExtHttpRequest =
-        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let method = req.method.to_ascii_uppercase();
     let (status, payload) = match (method.as_str(), req.path.as_str()) {
         ("GET", "/meta") => (200, meta_json()),
@@ -259,9 +267,7 @@ pub(crate) async fn handle_ext_http(ctx: &Context) -> Result<(), String> {
         content_type: "application/json".into(),
         body,
     };
-    let bytes = serde_json::to_vec(&reply).map_err(|err| err.to_string())?;
-    ctx.set_response(&bytes);
-    Ok(())
+    serde_json::to_vec(&reply).map_err(|err| err.to_string())
 }
 
 #[derive(Deserialize)]
@@ -278,9 +284,9 @@ enum ProviderModuleRpc {
     ImportSettings { raw: String },
 }
 
-pub(crate) async fn handle_module_rpc(ctx: &Context) -> Result<(), String> {
+pub(crate) async fn handle_module_rpc(d: &Delivery) -> Result<Vec<u8>, String> {
     let req: ProviderModuleRpc =
-        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let value: Value = match req {
         ProviderModuleRpc::Meta => meta_json(),
         ProviderModuleRpc::Models => {
@@ -331,9 +337,7 @@ pub(crate) async fn handle_module_rpc(ctx: &Context) -> Result<(), String> {
             json!({ "models": models })
         }
     };
-    let bytes = serde_json::to_vec(&value).map_err(|err| err.to_string())?;
-    ctx.set_response(&bytes);
-    Ok(())
+    serde_json::to_vec(&value).map_err(|err| err.to_string())
 }
 
 type StreamKey = (String, String);

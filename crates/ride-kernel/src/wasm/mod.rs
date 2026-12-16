@@ -1,13 +1,14 @@
-//! Declarative WASIp3 protocol `ride:kernel@0.4.0`: WIT-generated typed
-//! records, together with the host-side `module.json` model ([`ModuleManifest`],
-//! [`NodeRole`], [`ChannelVisibility`], [`ListenSpec`], [`ChannelApproval`],
-//! [`DangerousPermission`]), [`Bus`], [`Orchestrator`], [`BusModule`],
-//! [`HostExtension`], and the Wasmtime 51 Component Model runtime ([`WasmRuntime`]).
+//! Minimal WASIp3 protocol `ride:kernel@0.4.0`: WIT-generated typed
+//! records, Wasmtime 51 Component Model sandbox ([`WasmRuntime`]), and an
+//! in-memory NATS-Core-style message bus (`request` / `gather` / `publish`).
 
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
 pub use bindings::ride::kernel::{process, sys};
@@ -31,16 +32,13 @@ pub type InstanceTask = Box<
 /// Host extension injected into [`WasmRuntime`] outside `ride-kernel`
 /// (e.g. `ride:tauri@0.2.0` or `ride:ratatui@0.3.0`).
 pub trait HostExtension: Send + Sync + 'static {
-    /// Human-readable extension identifier (used for diagnostics).
     fn name(&self) -> &str;
 
-    /// Registers WIT interfaces onto the component `Linker`.
     fn add_to_linker(
         &self,
         linker: &mut wasmtime::component::Linker<HostState>,
     ) -> wasmtime::Result<()>;
 
-    /// Initializes any per-store state inside `HostState` before instantiation.
     fn on_store_init(&self, _state: &mut HostState) {}
 }
 
@@ -57,8 +55,76 @@ fn default_protocol() -> String {
 /// The WIT interface every isomorphic module implements as its entry point.
 pub const MODULE_GUEST_IFACE: &str = "ride:kernel/module-guest@0.4.0";
 
-/// Unified declarative module interface for strongly-typed WIT components
-/// and kernel-native modules.
+/// Grace window waiting for active deliveries during graceful retirement.
+pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// Grace window waiting for `start(ctx)` to return after teardown signal.
+pub const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub const EGRESS_CHANNEL: &str = "host/kernel#egress";
+pub const LINK_GONE_CHANNEL: &str = "host/kernel#link/gone";
+pub const LINK_ERROR_CHANNEL: &str = "host/kernel#link/error";
+pub const LINK_UP_CHANNEL: &str = "host/kernel#link/up";
+pub const MACHINE_JOIN_CHANNEL: &str = "host/kernel#machine/join";
+pub const MACHINE_LEAVE_CHANNEL: &str = "host/kernel#machine/leave";
+
+/// Unforgeable global module identifier (`CanonicalId` or `host/<name>`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ModuleKey(pub String);
+
+impl ModuleKey {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    pub fn host(name: impl AsRef<str>) -> Self {
+        Self(format!("host/{}", name.as_ref()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_host(&self) -> bool {
+        self.0.starts_with("host/") || self.0 == "host"
+    }
+}
+
+impl fmt::Display for ModuleKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryMeta {
+    pub channel: String,
+    pub caller: ModuleKey,
+    pub peer: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Delivery {
+    pub meta: DeliveryMeta,
+    pub subscription: String,
+    pub payload: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContributionData {
+    pub source: ModuleKey,
+    pub outcome: Result<Vec<u8>, String>,
+}
+
+/// Host options for `Bus::request_from` matching `ride:kernel/bus.request-options`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RequestOptions {
+    pub allow_draining: bool,
+    pub target: Option<ModuleKey>,
+    pub timeout_ms: Option<u64>,
+}
+
+/// Unified declarative module interface for WASM components and native stubs.
 pub trait BusModule: Send + Sync + 'static {
     fn manifest(&self) -> ModuleManifest;
 
@@ -66,50 +132,32 @@ pub trait BusModule: Send + Sync + 'static {
         BundlePermissions::default()
     }
 
-    /// Approved channels granting this module access to `protect`ed bus channels.
-    fn approved_channels(&self) -> Vec<ChannelApproval> {
-        Vec::new()
-    }
-
-    /// The host path a guest's `/bundle` mount maps to, when mounted from a bundle.
     fn sandbox_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
 
-    /// The host path a guest's `/assets` mount maps to, when `assets` are present.
     fn assets_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
 
-    /// Whether this module exports a given WIT interface (`ride:pkg/iface@ver`).
     fn exports_interface(&self, _iface: &str) -> bool {
         false
     }
 
-    /// Whether this module currently holds an active runtime subscription on `channel`.
-    /// Native modules statically follow `manifest().listens`.
-    fn is_subscribed(&self, channel: &str) -> bool {
-        self.manifest().listen_spec(channel).is_some()
-    }
-
-    /// Active runtime subscription channels held by this module.
-    fn active_subscriptions(&self) -> Vec<String> {
+    fn subscriptions(&self) -> Vec<String> {
         Vec::new()
     }
 
-    /// Start the module instance and await its readiness barrier (`ready()` or
-    /// clean dormant `Ok(())` return). Native modules start immediately.
+    fn is_subscribed(&self, channel: &str) -> bool {
+        self.subscriptions().iter().any(|ch| ch == channel)
+    }
+
     fn start(&self, _bus: &Bus) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async { Ok(()) })
     }
 
-    /// Deliver one chain invocation to this module.
-    fn deliver(
-        &self,
-        bus: &Bus,
-        invocation: ListenerInvocation,
-    ) -> BoxFuture<'_, Result<(), String>> {
-        let _ = (bus, invocation);
+    fn deliver(&self, bus: &Bus, delivery: Delivery) -> BoxFuture<'_, Result<Vec<u8>, String>> {
+        let _ = (bus, delivery);
         Box::pin(async {
             Err(format!(
                 "module `{}` cannot receive channel deliveries",
@@ -127,13 +175,10 @@ pub trait BusModule: Send + Sync + 'static {
         Box::pin(async { Err(KernelError::not_found("instance")) })
     }
 
-    /// Close business routing and wait (bounded by [`DRAIN_TIMEOUT`]) for this
-    /// module instance to finish active work and exit cleanly.
     fn drain(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
 
-    /// Finalize shutdown if still running and report `start` failure if any.
     fn teardown(&self) -> BoxFuture<'_, Option<Result<(), String>>> {
         Box::pin(async { None })
     }
@@ -144,28 +189,12 @@ pub(crate) mod dispatch;
 mod host;
 pub(crate) mod lifecycle;
 pub mod manifest;
-pub mod network;
-pub mod routing;
-pub mod topology;
 
-pub(crate) use bus::Lifecycle;
-pub(crate) use bus::place;
 pub use bus::{Bus, Orchestrator};
-pub use dispatch::{CallOptions, ChainOutcome, GatherOptions};
-pub(crate) use manifest::validate_module_patterns;
+pub(crate) use bus::{Lifecycle, place};
 pub use manifest::{
-    BundleContext, BundlePermissions, ChannelApproval, ChannelVisibility, DangerousPermission,
-    ListenSpec, ModuleManifest, NodeRole, wit_interface_matches,
-};
-pub(crate) use network::NetworkHub;
-pub use network::{
-    ATTR_BYTES, ATTR_CHANNEL, ATTR_INCLUDE_BYTES, ATTR_TO, ContributionData, DRAIN_TIMEOUT,
-    EGRESS_CHANNEL, LINK_ERROR_CHANNEL, LINK_GONE_CHANNEL, LINK_UP_CHANNEL, ListenerInvocation,
-    MACHINE_JOIN_CHANNEL, MACHINE_LEAVE_CHANNEL, MAX_CHAIN_DEPTH, SERVICE_CHANGED_CHANNEL,
-    TEARDOWN_TIMEOUT,
-};
-pub use topology::{
-    BusOrderConfig, BusTopology, ChannelTopology, ModuleKey, TopologyEntry, WaitingModule,
+    BundleContext, BundlePermissions, DangerousPermission, ModuleManifest, NodeRole,
+    wit_interface_matches,
 };
 
 #[cfg(test)]

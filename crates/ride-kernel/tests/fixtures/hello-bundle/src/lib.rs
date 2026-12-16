@@ -1,4 +1,4 @@
-//! A real code bundle fixture speaking `ride:kernel@0.3.0`.
+//! A real code bundle fixture speaking `ride:kernel@0.4.0`.
 
 #[allow(warnings, clippy::all)]
 mod bindings {
@@ -10,17 +10,16 @@ mod bindings {
 }
 
 use bindings::exports::ride::kernel::module_guest::Guest;
-use bindings::ride::kernel::bus::{self, CallOptions, Context, ModuleContext};
+use bindings::ride::kernel::bus::{self, Delivery, ModuleContext, RequestOptions};
 use futures::FutureExt;
 use futures::StreamExt;
 use wit_bindgen::rt::async_support::spawn_local;
 
 struct Component;
 
-fn call_opts(optional: bool) -> CallOptions {
-    CallOptions {
+fn req_opts() -> RequestOptions {
+    RequestOptions {
         allow_draining: false,
-        optional,
         target: None,
         timeout_ms: None,
     }
@@ -35,12 +34,11 @@ fn esc(s: &str) -> String {
 }
 
 async fn prove(key: &str, value: &str) {
-    let ctx = Context::new();
-    ctx.set_attr(key, value.as_bytes());
-    let _ = bus::call(
+    let payload = format!(r#"{{"{}":"{}"}}"#, esc(key), esc(value)).into_bytes();
+    let _ = bus::request(
         "local/hello-bundle#ext/proof".to_string(),
-        &ctx,
-        call_opts(false),
+        payload,
+        req_opts(),
     )
     .await;
 }
@@ -86,8 +84,9 @@ impl Guest for Component {
             let Some((channel, delivery)) = next_item else {
                 break;
             };
-            if let Err(err) = handle(&channel, &delivery).await {
-                delivery.fail(&err);
+            match handle(&channel, &delivery).await {
+                Ok(bytes) => delivery.reply(&bytes),
+                Err(err) => delivery.fail(&err),
             }
         }
 
@@ -96,70 +95,61 @@ impl Guest for Component {
     }
 }
 
-async fn handle(channel: &str, ctx: &Context) -> Result<(), String> {
+async fn handle(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
     let id = identity();
     match channel {
-        "local/hello-bundle#ext/proof" => {
-            ctx.set_attr("proof-seen", b"yes");
-            Ok(())
-        }
-        "local/hello-bundle#hello" => {
-            ctx.set_attr("who", id.as_bytes());
-            ctx.set_attr(&format!("done:{id}"), b"yes");
-            Ok(())
-        }
+        "local/hello-bundle#ext/proof" => Ok(br#"{"proof-seen":"yes"}"#.to_vec()),
+        "local/hello-bundle#hello" => Ok(
+            format!(r#"{{"who":"{}","done:{}":"yes"}}"#, esc(&id), esc(&id)).into_bytes(),
+        ),
         "host/kernel#flush" => {
             let _ = std::fs::write("/bundle/flushed", id.as_bytes());
-            ctx.set_attr("flushed", id.as_bytes());
-            Ok(())
+            Ok(id.into_bytes())
         }
         "host/kernel#ext/http" => {
-            let meta = ctx.meta();
-            let req = String::from_utf8(ctx.request()).unwrap_or_default();
+            let meta = d.meta();
+            let req = String::from_utf8(d.payload()).unwrap_or_default();
             let body = format!(
                 r#"{{"identity":"{}","caller":"{}","request":{}}}"#,
                 esc(&id),
                 esc(&meta.caller),
                 if req.is_empty() { "null" } else { &req }
             );
-            ctx.set_response(
-                br#"{"status":200,"content_type":"application/json","headers":[],"body":[]}"#,
+            let body_bytes: Vec<String> = body.as_bytes().iter().map(|b| b.to_string()).collect();
+            let reply = format!(
+                r#"{{"status":200,"content_type":"application/json","headers":[],"body":[{}]}}"#,
+                body_bytes.join(",")
             );
-            ctx.set_attr("bytes", body.as_bytes());
-            Ok(())
+            Ok(reply.into_bytes())
         }
         "host/kernel#module/rpc" => {
-            let meta = ctx.meta();
-            let req = String::from_utf8(ctx.request()).unwrap_or_default();
+            let meta = d.meta();
+            let req = String::from_utf8(d.payload()).unwrap_or_default();
             let resp = format!(
                 r#"{{"identity":"{}","caller":"{}","request":{}}}"#,
                 esc(&id),
                 esc(&meta.caller),
                 if req.is_empty() { "null" } else { &req }
             );
-            ctx.set_response(resp.as_bytes());
-            Ok(())
+            Ok(resp.into_bytes())
         }
         "#updates" => {
-            let meta = ctx.meta();
-            let req = String::from_utf8(ctx.request()).unwrap_or_default();
+            let meta = d.meta();
+            let req = String::from_utf8(d.payload()).unwrap_or_default();
             if req.contains("\"subscribe\"") {
-                let event_ctx = Context::new();
                 let event_json = format!(
                     r#"{{"channel":"{}","payload":{{"identity":"{}","kind":"initial"}}}}"#,
                     esc(&meta.channel),
                     esc(&id)
                 );
-                event_ctx.set_request(event_json.as_bytes());
-                let _ = bus::call(
+                let _ = bus::request(
                     "host/kernel#module/stream".to_string(),
-                    &event_ctx,
-                    call_opts(true),
+                    event_json.into_bytes(),
+                    req_opts(),
                 )
                 .await;
             }
-            ctx.set_response(br#"{"subscribed":true}"#);
-            Ok(())
+            Ok(br#"{"subscribed":true}"#.to_vec())
         }
         other => Err(format!("unknown channel {other}")),
     }

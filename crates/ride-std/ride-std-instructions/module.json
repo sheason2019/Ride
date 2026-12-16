@@ -12,8 +12,5 @@
       "host_fs",
       "host_env"
     ]
-  },
-  "listens": [
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#make-instruction", "visibility": "public" }
-  ]
+  }
 }

@@ -13,7 +13,7 @@ fn announce_skip(reason: String) {
     let _ = writeln!(
         std::io::stderr(),
         "\nSKIPPED a_real_component_listener_*: {reason}\n\
-         the cross-store borrow<context> path was NOT exercised by this run\n"
+         the cross-store delivery path was NOT exercised by this run\n"
     );
 }
 
@@ -68,15 +68,10 @@ fn build_listener_wasm() -> Option<Vec<u8>> {
     }
 }
 
-pub(super) fn listener_module(
-    runtime: &WasmRuntime,
-    id: &str,
-    visibility: ChannelVisibility,
-    channel: &str,
-) -> WasmModule {
+pub(super) fn listener_module(runtime: &WasmRuntime, id: &str) -> WasmModule {
     runtime
         .prepare_module(
-            ModuleManifest::new(id).with_listen(channel, visibility),
+            ModuleManifest::new(id),
             crate::wasm::BundleContext::new(id, std::env::temp_dir(), BundlePermissions::default()),
             listener_wasm().expect("the listener fixture built"),
         )
@@ -84,209 +79,97 @@ pub(super) fn listener_module(
 }
 
 #[tokio::test]
-async fn a_real_component_listener_reads_and_writes_the_chain() {
+async fn a_real_component_listener_reads_payload_and_replies() {
     let Some(_) = listener_wasm() else { return };
     let runtime = WasmRuntime::new().unwrap();
     let orch = Orchestrator::new();
-    orch.mount_and_start(Arc::new(listener_module(
-        &runtime,
-        "local/listener",
-        ChannelVisibility::Public,
-        "local/test#probe",
-    )))
-    .await
-    .unwrap();
+    orch.mount_and_start(Arc::new(listener_module(&runtime, "local/listener")))
+        .await
+        .unwrap();
     let bus = orch.bus();
-    let chain = bus.network.open();
-    bus.network
-        .set_attr(chain, "seed".into(), b"from-host".to_vec());
-    bus.call_on_chain(
-        chain,
-        ModuleKey::host("host"),
-        None,
-        "local/test#probe",
-        CallOptions::default(),
-    )
-    .await
-    .expect("the real guest listener ran");
+    let reply = bus
+        .deliver("local/test#probe", "peer", "from-host".to_string())
+        .await
+        .expect("the real guest listener ran");
     assert_eq!(
-        bus.network.get_attr(chain, "seen").as_deref(),
-        Some(&b"from-host"[..])
-    );
-    assert_eq!(
-        bus.network.get_attr(chain, "raw").as_deref(),
-        Some(&[0xff, 0x00, 0x80][..])
+        String::from_utf8(reply).unwrap(),
+        "caller=host/host;seed=from-host"
     );
 }
 
 #[tokio::test]
-async fn a_listener_can_reenter_itself_on_one_chain() {
+async fn a_listener_can_reenter_itself_on_the_bus() {
     let Some(_) = listener_wasm() else { return };
     let runtime = WasmRuntime::new().unwrap();
     let orch = Orchestrator::new();
-    orch.mount_and_start(Arc::new(listener_module(
-        &runtime,
-        "local/solo",
-        ChannelVisibility::Public,
-        "local/test#selfemit",
-    )))
-    .await
-    .unwrap();
+    orch.mount_and_start(Arc::new(listener_module(&runtime, "local/solo")))
+        .await
+        .unwrap();
     let bus = orch.bus();
-    let chain = bus.network.open();
-    let out = tokio::time::timeout(
+    let reply = tokio::time::timeout(
         std::time::Duration::from_secs(20),
-        bus.call_on_chain(
-            chain,
-            ModuleKey::host("host"),
-            None,
-            "local/test#selfemit",
-            CallOptions::default(),
-        ),
+        bus.deliver("local/test#selfemit", "peer", ":seed".to_string()),
     )
     .await
-    .expect("the reentrant call completes instead of hanging");
-    out.expect("the reentrant call succeeded");
+    .expect("the reentrant call completes instead of hanging")
+    .expect("the reentrant call succeeded");
     assert_eq!(
-        bus.network.get_attr(chain, "inner-saw").as_deref(),
-        Some(&b"outer"[..])
-    );
-    assert_eq!(
-        bus.network.get_attr(chain, "after").as_deref(),
-        Some(&b"outer-continued"[..])
+        String::from_utf8(reply).unwrap(),
+        "outer:seed;after=outer-continued"
     );
 }
 
 #[tokio::test]
-async fn a_real_component_listener_continues_the_chain_and_writes_after_next() {
+async fn dropping_delivery_without_reply_resolves_empty_ok() {
     let Some(_) = listener_wasm() else { return };
     let runtime = WasmRuntime::new().unwrap();
     let orch = Orchestrator::new();
-    let mut outer_manifest = ModuleManifest::new("local/outer").with_listen_spec(
-        ListenSpec::new("local/test#onion", ChannelVisibility::Public).with_before("local/inner"),
-    );
-    outer_manifest.id = "local/outer".to_string();
-    let outer = runtime
-        .prepare_module(
-            outer_manifest,
-            crate::wasm::BundleContext::new(
-                "local/outer",
-                std::env::temp_dir(),
-                BundlePermissions::default(),
-            ),
-            listener_wasm().expect("the listener fixture built"),
-        )
+    orch.mount_and_start(Arc::new(listener_module(&runtime, "local/drop-probe")))
+        .await
         .unwrap();
-    orch.mount_and_start(Arc::new(outer)).await.unwrap();
-    orch.mount_and_start(Arc::new(listener_module(
-        &runtime,
-        "local/inner",
-        ChannelVisibility::Public,
-        "local/test#onion",
-    )))
-    .await
-    .unwrap();
-    let bus = orch.bus();
-    let chain = bus.network.open();
-    bus.network
-        .set_attr(chain, "seed".into(), b"from-host".to_vec());
-    bus.call_on_chain(
-        chain,
-        ModuleKey::host("host"),
-        None,
-        "local/test#onion",
-        CallOptions::default(),
-    )
-    .await
-    .expect("both real guest listeners ran");
-    assert_eq!(
-        bus.network.get_attr(chain, "seen").as_deref(),
-        Some(&b"from-host"[..])
-    );
-    assert_eq!(
-        bus.network.get_attr(chain, "post").as_deref(),
-        Some(&b"after-next"[..])
-    );
+    let reply = orch
+        .bus()
+        .deliver("local/test#reply-drop", "peer", String::new())
+        .await
+        .expect("dropping Delivery resolves with empty Ok");
+    assert!(reply.is_empty());
 }
 
 #[tokio::test]
-async fn runtime_subscription_routing_ignores_declared_but_unsubscribed_channels() {
+async fn runtime_subscription_routing_ignores_unsubscribed_channels() {
     let Some(_) = listener_wasm() else { return };
     let runtime = WasmRuntime::new().unwrap();
     let orch = Orchestrator::new();
-    let module = runtime
-        .prepare_module(
-            ModuleManifest::new("local/partial-sub")
-                .with_listen("local/test#probe", ChannelVisibility::Public)
-                .with_listen("local/test#never-subscribed", ChannelVisibility::Public),
-            crate::wasm::BundleContext::new(
-                "local/partial-sub",
-                std::env::temp_dir(),
-                BundlePermissions::default(),
-            ),
-            listener_wasm().unwrap(),
-        )
-        .unwrap();
-    orch.mount_and_start(Arc::new(module)).await.unwrap();
-    let bus = orch.bus();
-    let chain = bus.network.open();
-    assert!(
-        bus.call_on_chain(
-            chain,
-            ModuleKey::host("host"),
-            None,
-            "local/test#probe",
-            CallOptions::default()
-        )
+    orch.mount_and_start(Arc::new(listener_module(&runtime, "local/partial-sub")))
         .await
-        .is_ok()
+        .unwrap();
+    let bus = orch.bus();
+    assert!(
+        bus.deliver("local/test#probe", "peer", String::new())
+            .await
+            .is_ok()
     );
     assert!(
-        bus.call_on_chain(
-            chain,
-            ModuleKey::host("host"),
-            None,
-            "local/test#never-subscribed",
-            CallOptions::default()
-        )
-        .await
-        .is_err()
+        bus.deliver("local/test#never-subscribed", "peer", String::new())
+            .await
+            .is_err()
     );
 }
 
 #[tokio::test]
 async fn real_component_exposes_host_origin_and_resolves_relative_channels() {
-    let Some(bytes) = listener_wasm() else { return };
+    let Some(_) = listener_wasm() else { return };
     let runtime = WasmRuntime::new().unwrap();
     let orch = Orchestrator::new();
-    let module = runtime
-        .prepare_module(
-            ModuleManifest::new("local/origin-probe")
-                .with_listen("#origin", ChannelVisibility::Public),
-            crate::wasm::BundleContext::new(
-                "local/origin-probe",
-                std::env::temp_dir(),
-                BundlePermissions::default(),
-            ),
-            bytes,
-        )
+    orch.mount_and_start(Arc::new(listener_module(&runtime, "local/origin-probe")))
+        .await
         .unwrap();
-    orch.mount_and_start(Arc::new(module)).await.unwrap();
-    let bus = orch.bus();
-    let chain = bus.network.open();
-    bus.call_on_chain(
-        chain,
-        ModuleKey::host("host"),
-        None,
-        "local/origin-probe#origin",
-        CallOptions::default(),
-    )
-    .await
-    .expect("relative #origin channel resolved and delivered");
-    assert_eq!(
-        bus.network.get_attr(chain, "origin").as_deref(),
-        Some(&b"local/origin-probe"[..])
-    );
+    let reply = orch
+        .bus()
+        .deliver("local/origin-probe#origin", "peer", String::new())
+        .await
+        .expect("relative #origin channel resolved and delivered");
+    assert_eq!(reply, b"local/origin-probe");
 }
 
 struct DummyExtension(&'static str);
@@ -318,70 +201,11 @@ async fn runtime_tracks_registered_host_extensions() {
     assert_eq!(runtime.extensions()[0].name(), "ride:test/ext@0.2.0");
 
     let orch = Orchestrator::new();
-    let module = runtime
-        .prepare_module(
-            ModuleManifest::new("local/ext-mod")
-                .with_listen("local/test#probe", ChannelVisibility::Public),
-            crate::wasm::BundleContext::new(
-                "local/ext-mod",
-                std::env::temp_dir(),
-                BundlePermissions::default(),
-            ),
-            listener_wasm().unwrap(),
-        )
+    orch.mount_and_start(Arc::new(listener_module(&runtime, "local/ext-mod")))
+        .await
         .unwrap();
-    orch.mount_and_start(Arc::new(module)).await.unwrap();
     assert!(
         orch.bus()
             .has_module_listener("local/ext-mod", "local/test#probe")
     );
-}
-
-#[tokio::test]
-async fn undeclared_own_origin_channel_subscribes_implicitly_as_private() {
-    let Some(bytes) = listener_wasm() else { return };
-    let runtime = WasmRuntime::new().unwrap();
-    let orch = Orchestrator::new();
-    let module = runtime
-        .prepare_module(
-            ModuleManifest::new("local/origin-probe"),
-            crate::wasm::BundleContext::new(
-                "local/origin-probe",
-                std::env::temp_dir(),
-                BundlePermissions::default(),
-            ),
-            bytes,
-        )
-        .unwrap();
-    orch.mount_and_start(Arc::new(module)).await.unwrap();
-    let bus = orch.bus();
-    assert!(bus.has_module_listener("local/origin-probe", "local/origin-probe#origin"));
-    assert!(!bus.has_module_listener("local/origin-probe", "local/test#probe"));
-
-    for caller in [
-        ModuleKey::host("host"),
-        ModuleKey::new("local/origin-probe"),
-    ] {
-        let chain = bus.network.open();
-        bus.call_on_chain(
-            chain,
-            caller,
-            None,
-            "local/origin-probe#origin",
-            CallOptions::default(),
-        )
-        .await
-        .unwrap();
-    }
-    let err = bus
-        .call_on_chain(
-            bus.network.open(),
-            ModuleKey::new("local/other-caller"),
-            None,
-            "local/origin-probe#origin",
-            CallOptions::default(),
-        )
-        .await
-        .unwrap_err();
-    assert!(err.contains("is private to `local/origin-probe`"), "{err}");
 }

@@ -2,7 +2,7 @@
 //! a Center (daemon, when `KernelConfig::remote_url` is `None`) or as a Peer
 //! (client, when `KernelConfig::remote_url` is `Some(url)`).
 
-mod cache;
+pub(crate) mod cache;
 mod center;
 mod peer;
 mod sync;
@@ -599,44 +599,25 @@ impl KernelRuntime {
         let _ = self.sync_bundles().await;
         Ok(value)
     }
-
-    pub async fn bus_topology(&self) -> Result<crate::wasm::BusTopology, KernelError> {
-        self.bundle_channel()?.topology().await
-    }
-
-    pub async fn set_bus_order(
-        &self,
-        channel: &str,
-        modules: Vec<String>,
-    ) -> Result<crate::wasm::BusTopology, KernelError> {
-        self.bundle_channel()?.set_bus_order(channel, modules).await
-    }
 }
 
 async fn flush_bus(bus: &crate::wasm::Bus) {
-    let chain = bus.network.open();
-    bus.network.set_request(chain, b"\"Flush\"".to_vec());
     let _ = bus
-        .gather_on_chain(
-            chain,
+        .gather_from(
             crate::wasm::ModuleKey::host("host"),
             Some("host".to_string()),
             KERNEL_FLUSH_CHANNEL,
-            crate::wasm::GatherOptions::default(),
+            b"\"Flush\"".to_vec(),
+            None,
         )
         .await;
-    bus.network.retire(chain);
-    bus.network.close(chain);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::module_channel::{MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL};
-    use crate::wasm::{
-        BundleContext, BundlePermissions, ChannelVisibility, ModuleManifest, WasmModule,
-        WasmRuntime,
-    };
+    use crate::wasm::{BundleContext, BundlePermissions, ModuleManifest, WasmModule, WasmRuntime};
     use std::path::Path;
 
     fn hello_fixture_wasm() -> Vec<u8> {
@@ -660,11 +641,7 @@ mod tests {
 
     fn prepare_center_notes_wasm(sandbox: &Path) -> Arc<WasmModule> {
         let runtime = WasmRuntime::new().expect("wasm runtime");
-        let manifest = ModuleManifest::new("local/notes-daemon")
-            .with_listen(MODULE_HTTP_CHANNEL, ChannelVisibility::Private)
-            .with_listen(MODULE_RPC_CHANNEL, ChannelVisibility::Private)
-            .with_listen("#updates", ChannelVisibility::Private)
-            .with_listen("local/hello-bundle#ext/proof", ChannelVisibility::Public);
+        let manifest = ModuleManifest::new("local/notes-daemon");
         let ctx = BundleContext::new(
             "local/notes-daemon",
             sandbox.to_path_buf(),

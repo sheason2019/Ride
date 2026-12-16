@@ -1,14 +1,9 @@
-//! The module table, the orchestrator that owns it, and the bus it hands out.
+//! The module table, orchestrator, and cloned `Bus` handle.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use super::dispatch::ObserverHub;
-use super::topology::{
-    BusOrderConfig, BusTopology, ChannelTopology, ModuleKey, ResolvedChannel, TopologyEntry,
-    WaitingModule, validate_table_routes,
-};
 use super::*;
 
 #[derive(Clone)]
@@ -25,63 +20,15 @@ pub(crate) enum Lifecycle {
     Draining,
 }
 
-#[derive(Clone)]
-pub(crate) struct WaitingEntry {
-    pub(super) module: Arc<dyn BusModule>,
-    pub(super) missing_requires: Vec<String>,
-}
-
 #[derive(Default)]
 pub(crate) struct RoutingTable {
     pub(super) role: NodeRole,
     pub(super) modules: Vec<ModuleEntry>,
     pub(super) lifecycle: HashMap<ModuleKey, Lifecycle>,
-    pub(super) started: HashSet<ModuleKey>,
-    pub(super) bus_orders: BusOrderConfig,
-    pub(super) bus_order_path: Option<PathBuf>,
-    pub(super) resolved: HashMap<String, ResolvedChannel>,
-    pub(super) waiting: BTreeMap<ModuleKey, WaitingEntry>,
 }
 
 pub(crate) fn module_key_of(module: &dyn BusModule) -> ModuleKey {
     ModuleKey::new(module.manifest().id)
-}
-
-pub(crate) fn effective_manifest(module: &dyn BusModule) -> ModuleManifest {
-    let mut manifest = module.manifest();
-    for ch in module.active_subscriptions() {
-        if manifest.listen_spec(&ch).is_none() {
-            manifest
-                .listens
-                .push(ListenSpec::new(ch, ChannelVisibility::Private));
-        }
-    }
-    manifest
-}
-
-impl RoutingTable {
-    pub(crate) fn resolve_routes(
-        &self,
-        override_entry: Option<(ModuleKey, ModuleManifest)>,
-        orders: &BusOrderConfig,
-    ) -> Result<HashMap<String, ResolvedChannel>, String> {
-        let mut pairs: Vec<(ModuleKey, ModuleManifest)> = self
-            .modules
-            .iter()
-            .filter(|e| override_entry.as_ref().is_none_or(|(k, _)| &e.key != k))
-            .map(|e| (e.key.clone(), effective_manifest(e.module.as_ref())))
-            .collect();
-        if let Some(pair) = override_entry {
-            pairs.push(pair);
-        }
-        validate_table_routes(&pairs, orders)
-    }
-
-    pub(crate) fn refresh(&mut self) {
-        if let Ok(resolved) = self.resolve_routes(None, &self.bus_orders) {
-            self.resolved = resolved;
-        }
-    }
 }
 
 pub(crate) fn place(
@@ -93,9 +40,6 @@ pub(crate) fn place(
     if table.modules.iter().any(|entry| entry.key == key) {
         return Err(format!("module `{key}` is already mounted"));
     }
-    let effective = effective_manifest(module.as_ref());
-    let resolved = table.resolve_routes(Some((key.clone(), effective)), &table.bus_orders)?;
-
     let permissions = module.permissions();
     table.modules.push(ModuleEntry {
         key: key.clone(),
@@ -103,22 +47,12 @@ pub(crate) fn place(
         manifest,
         permissions,
     });
-    table.resolved = resolved;
-    table.waiting.remove(&key);
     Ok(key)
 }
 
 impl Orchestrator {
     pub fn with_loader(mut self, loader: Arc<crate::bundle::ModuleLoader>) -> Self {
-        let order_path = loader.context().paths.root().join("bus-order.json");
-        let is_center = self.role() == NodeRole::Center;
         self.loader = Some(loader);
-        if is_center {
-            self.mount_module(Arc::new(crate::bundle::KernelBundleModule));
-        }
-        if let Err(err) = self.bus().load_bus_orders(order_path) {
-            eprintln!("warning: failed to load bus-order.json: {err}");
-        }
         self
     }
 
@@ -129,7 +63,7 @@ impl Orchestrator {
     }
 
     pub fn module_dispatch_channel(&self) -> Option<crate::module_channel::ModuleDispatchChannel> {
-        self.module_dispatch.as_ref().map(|state| {
+        self.client_dispatch.as_ref().map(|state| {
             crate::module_channel::ModuleDispatchChannel::new(self.bus(), Arc::clone(state))
         })
     }
@@ -144,98 +78,12 @@ impl Bus {
         self.table.read().expect("orchestrator lock").role
     }
 
-    pub(crate) fn refresh_routes(&self) {
-        self.table.write().expect("orchestrator lock").refresh();
-    }
-
-    pub(crate) fn load_bus_orders(&self, path: PathBuf) -> Result<(), String> {
-        let config = BusOrderConfig::load(&path)?;
-        let mut table = self.table.write().expect("orchestrator lock");
-        let resolved = table.resolve_routes(None, &config)?;
-        table.bus_order_path = Some(path);
-        table.bus_orders = config;
-        table.resolved = resolved;
-        Ok(())
-    }
-
-    pub fn set_channel_order(
-        &self,
-        channel: &str,
-        modules: Vec<String>,
-    ) -> Result<BusTopology, String> {
-        for raw in &modules {
-            if raw.trim().is_empty() || raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
-                return Err(format!("invalid module id `{raw}` in channel order"));
-            }
-        }
-        {
-            let mut table = self.table.write().expect("orchestrator lock");
-            let mut next_orders = table.bus_orders.clone();
-            next_orders.set_order(channel.to_string(), modules);
-            let resolved = table.resolve_routes(None, &next_orders)?;
-            if let Some(path) = &table.bus_order_path {
-                next_orders.save(path)?;
-            }
-            table.bus_orders = next_orders;
-            table.resolved = resolved;
-        }
-        Ok(self.topology())
-    }
-
-    pub fn topology(&self) -> BusTopology {
+    pub(crate) fn fits(&self, key: &ModuleKey) -> Result<(), String> {
         let table = self.table.read().expect("orchestrator lock");
-        let mut channels: Vec<ChannelTopology> = table
-            .resolved
-            .iter()
-            .map(|(channel, route)| {
-                let steps = route
-                    .ordered
-                    .iter()
-                    .map(|sub| {
-                        let active = table
-                            .modules
-                            .iter()
-                            .find(|e| e.key == sub.key)
-                            .is_some_and(|e| e.module.is_subscribed(channel));
-                        TopologyEntry {
-                            id: sub.key.0.clone(),
-                            visibility: sub.spec.visibility,
-                            priority: sub.spec.priority,
-                            active,
-                            before: sub.spec.before.clone(),
-                            after: sub.spec.after.clone(),
-                        }
-                    })
-                    .collect();
-                ChannelTopology {
-                    channel: channel.clone(),
-                    steps,
-                    warnings: route.warnings.clone(),
-                }
-            })
-            .collect();
-        channels.sort_by(|a, b| a.channel.cmp(&b.channel));
-        let waiting = table
-            .waiting
-            .iter()
-            .map(|(key, entry)| WaitingModule {
-                id: key.0.clone(),
-                missing_requires: entry.missing_requires.clone(),
-            })
-            .collect();
-        BusTopology { channels, waiting }
-    }
-
-    pub(crate) fn fits(&self, module: &Arc<dyn BusModule>) -> Result<(), String> {
-        let effective = effective_manifest(module.as_ref());
-        let key = ModuleKey::new(&effective.id);
-        let table = self.table.read().expect("orchestrator lock");
-        if table.modules.iter().any(|entry| entry.key == key) {
+        if table.modules.iter().any(|entry| entry.key == *key) {
             return Err(format!("module `{key}` is already mounted"));
         }
-        table
-            .resolve_routes(Some((key, effective)), &table.bus_orders)
-            .map(drop)
+        Ok(())
     }
 
     pub fn lifecycle_busy(&self, id: &str) -> bool {
@@ -297,105 +145,16 @@ impl Bus {
             .collect()
     }
 
-    pub(crate) fn mark_started(&self, key: &ModuleKey) {
-        self.table
-            .write()
-            .expect("orchestrator lock")
-            .started
-            .insert(key.clone());
-    }
-
-    pub(crate) fn missing_requires_for(
-        &self,
-        self_key: &ModuleKey,
-        requires: &[String],
-    ) -> Vec<String> {
-        if requires.is_empty() {
-            return Vec::new();
-        }
-        let table = self.table.read().expect("orchestrator lock");
-        requires
-            .iter()
-            .filter(|req| {
-                !table.modules.iter().any(|entry| {
-                    &entry.key != self_key
-                        && table.started.contains(&entry.key)
-                        && entry
-                            .manifest
-                            .listen_spec(req)
-                            .is_some_and(|spec| !crate::bundle::is_wildcard_channel(&spec.channel))
-                })
-            })
-            .cloned()
-            .collect()
-    }
-
-    pub(crate) fn register_waiting(
-        &self,
-        key: ModuleKey,
-        module: Arc<dyn BusModule>,
-        missing_requires: Vec<String>,
-    ) {
-        self.table
-            .write()
-            .expect("orchestrator lock")
-            .waiting
-            .insert(
-                key,
-                WaitingEntry {
-                    module,
-                    missing_requires,
-                },
-            );
-    }
-
-    pub(crate) fn move_to_waiting(&self, key: &ModuleKey, missing_requires: Vec<String>) {
-        let mut table = self.table.write().expect("orchestrator lock");
-        let Some(pos) = table.modules.iter().position(|e| e.key == *key) else {
-            return;
-        };
-        let entry = table.modules.remove(pos);
-        table.started.remove(key);
-        table.refresh();
-        table.waiting.insert(
-            key.clone(),
-            WaitingEntry {
-                module: entry.module,
-                missing_requires,
-            },
-        );
-    }
-
-    pub(crate) fn clear_module_waiting(&self, id: &str) {
-        self.table
-            .write()
-            .expect("orchestrator lock")
-            .waiting
-            .retain(|key, _| key.0 != id);
-    }
-
     pub(crate) fn remove_module_local(&self, id: &str) {
-        let mut table = self.table.write().expect("orchestrator lock");
-        table.modules.retain(|entry| entry.key.0 != id);
-        table.started.retain(|key| key.0 != id);
-        table.waiting.retain(|key, _| key.0 != id);
-        table.refresh();
+        self.table
+            .write()
+            .expect("orchestrator lock")
+            .modules
+            .retain(|entry| entry.key.0 != id);
     }
 
-    /// Synchronous mount for native modules or pre-probed entries.
+    /// Synchronous mount for native modules or test stubs.
     pub fn mount_local(&self, module: Arc<dyn BusModule>) -> Result<ModuleKey, String> {
-        let manifest = module.manifest();
-        let key = place(
-            &mut self.table.write().expect("orchestrator lock"),
-            module,
-            manifest,
-        )?;
-        self.mark_started(&key);
-        Ok(key)
-    }
-
-    /// Synchronous boot placement without marking started yet (cold boot runs DAG `start()`).
-    pub(crate) fn stage_boot_local(&self, module: Arc<dyn BusModule>) -> Result<ModuleKey, String> {
         let manifest = module.manifest();
         place(
             &mut self.table.write().expect("orchestrator lock"),
@@ -404,12 +163,15 @@ impl Bus {
         )
     }
 
+    pub(crate) fn stage_boot_local(&self, module: Arc<dyn BusModule>) -> Result<ModuleKey, String> {
+        self.mount_local(module)
+    }
+
     /// Mount `module` after running its `start(ctx)` readiness probe.
     pub async fn mount(&self, module: Arc<dyn BusModule>) -> Result<ModuleKey, String> {
         lifecycle::mount(self, module).await
     }
 
-    /// Run a not-yet-mounted module's `start(ctx)` as a health probe.
     pub(crate) async fn probe(&self, module: &Arc<dyn BusModule>) -> Result<(), String> {
         lifecycle::probe(self, module).await
     }
@@ -440,16 +202,71 @@ impl Bus {
         lifecycle::unmount(self, &key).await
     }
 
-    pub fn chain_request(&self, chain_id: u64) -> Vec<u8> {
-        self.network.request(chain_id)
+    pub(crate) async fn handle_bundles_ws_frame(
+        &self,
+        peer: &str,
+        value: &str,
+    ) -> Result<(), String> {
+        match self.role() {
+            NodeRole::Center => crate::bundle::channel::handle_ws_frame(self, peer, value).await,
+            NodeRole::Peer => {
+                if let Some(state) = &self.bundles {
+                    crate::bundle::channel_peer::handle_ws_frame(state, value);
+                }
+                Ok(())
+            }
+        }
     }
 
-    pub fn set_chain_response(&self, chain_id: u64, data: Vec<u8>) {
-        self.network.set_response(chain_id, data);
+    pub(crate) fn handle_modules_ws_frame(&self, peer: &str, value: &str) {
+        match self.role() {
+            NodeRole::Center => {
+                if let Some(dispatch) = &self.kernel_dispatch {
+                    dispatch.handle_ws_frame(self, peer, value);
+                }
+            }
+            NodeRole::Peer => {
+                if let Some(state) = &self.client_dispatch {
+                    crate::module_channel::client::handle_ws_frame(state, value);
+                }
+            }
+        }
     }
 
-    pub fn get_chain_attr(&self, chain_id: u64, key: &str) -> Option<Vec<u8>> {
-        self.network.get_attr(chain_id, key)
+    pub(crate) fn handle_module_stream_emit(&self, caller: &ModuleKey, payload: &[u8]) {
+        match self.role() {
+            NodeRole::Center => {
+                if let Some(dispatch) = &self.kernel_dispatch {
+                    dispatch.handle_stream_emit(self, caller, payload);
+                }
+            }
+            NodeRole::Peer => {
+                if let Some(state) = &self.client_dispatch {
+                    crate::module_channel::client::handle_local_stream(state, caller, payload);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn on_link_event(&self, channel: &str, peer: Option<&str>, payload: &[u8]) {
+        if let Some(state) = &self.bundles {
+            crate::bundle::channel_peer::on_link_event(self, state, channel, payload);
+        }
+        if let Some(state) = &self.client_dispatch {
+            crate::module_channel::client::on_link_event(state, channel);
+        }
+        if channel == LINK_GONE_CHANNEL
+            && let Some(peer) = peer
+            && let Some(dispatch) = &self.kernel_dispatch
+        {
+            dispatch.on_link_gone(peer);
+        }
+    }
+
+    pub(crate) fn notify_module_retired(&self, id: &str, reason: &str) {
+        if let Some(dispatch) = &self.kernel_dispatch {
+            dispatch.close_streams_for_module(self, id, reason);
+        }
     }
 }
 
@@ -457,11 +274,11 @@ impl Bus {
 pub struct Orchestrator {
     table: Arc<RwLock<RoutingTable>>,
     connections: Arc<std::sync::Mutex<Option<crate::hub::ConnectionHub>>>,
-    network: Arc<NetworkHub>,
     observers: Arc<ObserverHub>,
     loader: Option<Arc<crate::bundle::ModuleLoader>>,
     bundles: Option<Arc<crate::bundle::channel::BundleChannelState>>,
-    module_dispatch: Option<Arc<crate::module_channel::ModuleDispatchState>>,
+    kernel_dispatch: Option<Arc<crate::module_channel::KernelModuleDispatch>>,
+    client_dispatch: Option<Arc<crate::module_channel::ModuleDispatchState>>,
     draining: Arc<std::sync::Mutex<Vec<Arc<dyn BusModule>>>>,
 }
 
@@ -469,9 +286,11 @@ pub struct Orchestrator {
 pub struct Bus {
     pub(super) table: Arc<RwLock<RoutingTable>>,
     pub(super) connections: Arc<std::sync::Mutex<Option<crate::hub::ConnectionHub>>>,
-    pub(crate) network: Arc<NetworkHub>,
     pub(super) observers: Arc<ObserverHub>,
     pub(super) loader: Option<Arc<crate::bundle::ModuleLoader>>,
+    pub(super) bundles: Option<Arc<crate::bundle::channel::BundleChannelState>>,
+    pub(super) kernel_dispatch: Option<Arc<crate::module_channel::KernelModuleDispatch>>,
+    pub(super) client_dispatch: Option<Arc<crate::module_channel::ModuleDispatchState>>,
     pub(super) draining: Arc<std::sync::Mutex<Vec<Arc<dyn BusModule>>>>,
 }
 
@@ -481,40 +300,31 @@ impl Orchestrator {
     }
 
     pub fn for_role(role: NodeRole) -> Self {
-        let mut orchestrator = Self {
+        let (bundles, kernel_dispatch, client_dispatch) = match role {
+            NodeRole::Center => (
+                None,
+                Some(Arc::new(crate::module_channel::KernelModuleDispatch::new())),
+                None,
+            ),
+            NodeRole::Peer => (
+                Some(Arc::new(crate::bundle::channel::BundleChannelState::new())),
+                None,
+                Some(Arc::new(crate::module_channel::ModuleDispatchState::new())),
+            ),
+        };
+        Self {
             table: Arc::new(RwLock::new(RoutingTable {
                 role,
                 ..RoutingTable::default()
             })),
             connections: Arc::default(),
-            network: Arc::default(),
             observers: Arc::default(),
             loader: None,
-            bundles: None,
-            module_dispatch: None,
+            bundles,
+            kernel_dispatch,
+            client_dispatch,
             draining: Arc::default(),
-        };
-        orchestrator.mount_module(Arc::new(crate::transport::SocketTransport::new()));
-        match role {
-            NodeRole::Center => {
-                orchestrator
-                    .mount_module(Arc::new(crate::module_channel::KernelModuleDispatch::new()));
-            }
-            NodeRole::Peer => {
-                let state = Arc::new(crate::bundle::channel::BundleChannelState::new());
-                orchestrator.mount_module(Arc::new(crate::bundle::PeerBundleModule::new(
-                    Arc::clone(&state),
-                )));
-                orchestrator.bundles = Some(state);
-
-                let dispatch_state = Arc::new(crate::module_channel::ModuleDispatchState::new());
-                orchestrator.mount_module(Arc::new(
-                    crate::module_channel::ClientModuleDispatch::new(Arc::clone(&dispatch_state)),
-                ));
-                orchestrator.module_dispatch = Some(dispatch_state);
-            }
         }
-        orchestrator
     }
 
     pub fn role(&self) -> NodeRole {
@@ -534,15 +344,14 @@ impl Orchestrator {
 
     pub fn try_mount_module(&self, module: Arc<dyn BusModule>) -> Result<(), String> {
         let manifest = module.manifest();
-        let key = {
-            let mut table = self.table.write().expect("orchestrator lock");
-            place(&mut table, module, manifest)?
-        };
-        self.bus().mark_started(&key);
-        Ok(())
+        place(
+            &mut self.table.write().expect("orchestrator lock"),
+            module,
+            manifest,
+        )
+        .map(drop)
     }
 
-    /// Start and mount an asynchronous module (`WasmModule`).
     pub async fn mount_and_start(&self, module: Arc<dyn BusModule>) -> Result<ModuleKey, String> {
         self.bus().mount(module).await
     }
@@ -559,9 +368,11 @@ impl Orchestrator {
         Bus {
             table: Arc::clone(&self.table),
             connections: Arc::clone(&self.connections),
-            network: Arc::clone(&self.network),
             observers: Arc::clone(&self.observers),
             loader: self.loader.clone(),
+            bundles: self.bundles.clone(),
+            kernel_dispatch: self.kernel_dispatch.clone(),
+            client_dispatch: self.client_dispatch.clone(),
             draining: Arc::clone(&self.draining),
         }
     }
@@ -606,7 +417,6 @@ impl Bus {
         self.is_mounted(id)
     }
 
-    /// Whether `id` currently holds a live runtime subscription for `channel`.
     pub fn has_module_listener(&self, id: &str, channel: &str) -> bool {
         let key = ModuleKey::new(id);
         self.table
@@ -617,7 +427,7 @@ impl Bus {
             .any(|entry| entry.key == key && entry.module.is_subscribed(channel))
     }
 
-    /// Resolves an `interface:<url>` address to the single currently mounted active module providing it.
+    /// Resolves an `interface:<url>` address to the single currently mounted module providing it.
     pub fn resolve_interface_provider(&self, interface_id: &str) -> Result<ModuleKey, KernelError> {
         let table = self.table.read().expect("orchestrator lock");
         let matches: Vec<ModuleKey> = table

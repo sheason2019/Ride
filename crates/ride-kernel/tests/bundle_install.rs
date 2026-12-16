@@ -28,10 +28,10 @@ use oci_tar::{oci_tar_bytes, wasm_layer};
 
 use futures::future::BoxFuture;
 use ride_kernel::bundle::{BundleReport, ModuleLoader};
-use ride_kernel::wasm::{Bus, BusModule, ListenerInvocation};
+use ride_kernel::wasm::{Bus, BusModule, Delivery};
 use ride_kernel::{
-    ChannelVisibility, DangerousPermission, ModuleManifest, NodeRole, Orchestrator, RidePaths,
-    WasmRuntime, storage_key,
+    DangerousPermission, ModuleManifest, NodeRole, Orchestrator, RidePaths, WasmRuntime,
+    storage_key,
 };
 
 const HELLO: &str = "local/hello-bundle#hello";
@@ -85,10 +85,6 @@ fn manifest(version: &str, extra_permissions: &[DangerousPermission]) -> String 
         "protocol": "0.4.0",
         "permissions": { "dangerous": extra_permissions },
         "wasm": "hello_bundle.wasm",
-        "listens": [
-            { "channel": HELLO, "visibility": "public" },
-            { "channel": PROOF, "visibility": "public" }
-        ],
     })
     .to_string()
 }
@@ -201,36 +197,36 @@ struct ProofObserver {
 
 impl BusModule for ProofObserver {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("host/proof-observer").with_listen(PROOF, ChannelVisibility::Public)
+        ModuleManifest::new("host/proof-observer")
     }
 
-    fn deliver(
-        &self,
-        bus: &Bus,
-        invocation: ListenerInvocation,
-    ) -> BoxFuture<'_, Result<(), String>> {
-        for key in ["init", "teardown"] {
-            if let Some(bytes) = bus.get_chain_attr(invocation.chain_id, key) {
-                self.sink
-                    .lock()
-                    .unwrap()
-                    .push(String::from_utf8(bytes).expect("proof is utf-8"));
+    fn subscriptions(&self) -> Vec<String> {
+        vec![PROOF.to_string()]
+    }
+
+    fn deliver(&self, _bus: &Bus, delivery: Delivery) -> BoxFuture<'_, Result<Vec<u8>, String>> {
+        if let Ok(obj) = serde_json::from_slice::<serde_json::Value>(&delivery.payload) {
+            for key in ["init", "teardown"] {
+                if let Some(val) = obj.get(key).and_then(serde_json::Value::as_str) {
+                    self.sink.lock().unwrap().push(val.to_string());
+                }
             }
         }
-        Box::pin(async { Ok(()) })
+        Box::pin(async { Ok(Vec::new()) })
     }
 }
 
-fn text(bytes: Option<Vec<u8>>) -> String {
-    String::from_utf8(bytes.unwrap_or_default()).expect("chain bytes are utf-8")
+fn json_field(bytes: &[u8], key: &str) -> String {
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()
+        .and_then(|v| v.get(key)?.as_str().map(str::to_string))
+        .unwrap_or_default()
 }
 
 /// Deliver on `hello`: `Ok` when a listener answered, the bus error when
-/// nothing declares the channel (the table-level form of "this bundle is off").
-async fn hello(bus: &Bus) -> Result<std::collections::HashMap<String, Vec<u8>>, String> {
-    bus.deliver(HELLO, "peer", String::new())
-        .await
-        .map(|o| o.attrs)
+/// nothing subscribes to the channel (the table-level form of "this bundle is off").
+async fn hello(bus: &Bus) -> Result<Vec<u8>, String> {
+    bus.deliver(HELLO, "peer", String::new()).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -270,10 +266,10 @@ async fn installing_with_approval_mounts_and_answers_its_channel() {
 
     assert!(report.enabled, "an approved bundle mounts");
     assert!(report.pending.is_empty());
-    let kv = hello(&harness.bus)
+    let reply = hello(&harness.bus)
         .await
         .expect("the bundle answers `hello`");
-    assert_eq!(text(kv.get("who").cloned()), "unknown");
+    assert_eq!(json_field(&reply, "who"), "unknown");
     // The record remembers where the bundle landed, so a later disable/enable
     // can put it back there.
     let state = harness.state(HELLO_ID);
@@ -316,19 +312,12 @@ async fn disabling_unmounts_and_keeps_the_data() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn re_enabling_mounts_it_back_and_preserves_route_order() {
+async fn re_enabling_mounts_it_back() {
     let harness = Harness::new();
     harness
         .install(&bundle_tar("0.1.0", &[]), &[])
         .await
         .expect("install succeeds");
-    let topo_before = harness
-        .bus
-        .topology()
-        .channels
-        .into_iter()
-        .find(|c| c.channel == PROOF)
-        .expect("proof route before disable");
 
     harness
         .loader
@@ -343,17 +332,6 @@ async fn re_enabling_mounts_it_back_and_preserves_route_order() {
         .await
         .expect("enable succeeds");
     assert!(harness.bus.is_mounted(HELLO_ID));
-    let topo_after = harness
-        .bus
-        .topology()
-        .channels
-        .into_iter()
-        .find(|c| c.channel == PROOF)
-        .expect("proof route after enable");
-    assert_eq!(
-        topo_before.steps.iter().map(|s| &s.id).collect::<Vec<_>>(),
-        topo_after.steps.iter().map(|s| &s.id).collect::<Vec<_>>(),
-    );
     hello(&harness.bus).await.expect("the bundle answers again");
 }
 
@@ -588,8 +566,7 @@ async fn a_name_that_could_collide_with_a_sandbox_is_refused() {
             "id": bad_id,
             "version": "0.1.0",
             "protocol": "0.4.0",
-            "wasm": "hello_bundle.wasm",
-            "listens": [{ "channel": HELLO, "visibility": "public" }],
+            "wasm": "hello_bundle.wasm"
         })
         .to_string();
         let archive = oci_tar_bytes(&config, &[wasm_layer("hello_bundle.wasm", &fixture_wasm())]);
@@ -614,8 +591,7 @@ async fn a_manifest_that_disagrees_with_its_directory_name_is_refused() {
         "id": "local/other-name",
         "version": "0.1.0",
         "protocol": "0.4.0",
-        "wasm": "module.json",
-        "listens": [{ "channel": "#hello", "visibility": "public" }],
+        "wasm": "module.json"
     })
     .to_string();
     let archive = oci_tar_bytes(&config, &[wasm_layer("bundle.wasm", b"\0asm")]);
@@ -640,8 +616,7 @@ async fn any_bundle_may_be_switched_off_and_removed() {
         "id": "local/ride-std",
         "version": "0.1.0",
         "protocol": "0.4.0",
-        "wasm": "hello_bundle.wasm",
-        "listens": ["#ext/proof"],
+        "wasm": "hello_bundle.wasm"
     })
     .to_string();
     let archive = oci_tar_bytes(&config, &[wasm_layer("hello_bundle.wasm", &fixture_wasm())]);
@@ -875,15 +850,14 @@ mod fix_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_multi_module_bundle_keeps_deterministic_topology_across_a_restart() {
+    async fn a_multi_module_bundle_keeps_mounted_modules_across_a_restart() {
         let harness = Harness::new();
         for id in ["local/multi-first", "local/multi-second"] {
             let manifest = serde_json::json!({
                 "id": id,
                 "version": "0.1.0",
                 "protocol": "0.4.0",
-                "wasm": "hello_bundle.wasm",
-                "listens": [PROOF]
+                "wasm": "hello_bundle.wasm"
             })
             .to_string();
             let archive = oci_tar_bytes(
@@ -898,18 +872,13 @@ mod fix_tests {
 
         assert!(harness.bus.is_mounted("local/multi-first"));
         assert!(harness.bus.is_mounted("local/multi-second"));
-        let steps_before: Vec<String> = harness
+        let mut before: Vec<String> = harness
             .bus
-            .topology()
-            .channels
+            .mounted_modules()
             .into_iter()
-            .find(|c| c.channel == PROOF)
-            .unwrap()
-            .steps
-            .into_iter()
-            .filter(|s| s.id.starts_with("local/"))
-            .map(|s| s.id)
+            .filter(|id| id.starts_with("local/"))
             .collect();
+        before.sort();
 
         let (orchestrator, loader) = reboot(harness.home.path());
         loader
@@ -917,19 +886,14 @@ mod fix_tests {
             .expect("both modules mount after a restart");
         assert!(orchestrator.bus().is_mounted("local/multi-first"));
         assert!(orchestrator.bus().is_mounted("local/multi-second"));
-        let steps_after: Vec<String> = orchestrator
+        let mut after: Vec<String> = orchestrator
             .bus()
-            .topology()
-            .channels
+            .mounted_modules()
             .into_iter()
-            .find(|c| c.channel == PROOF)
-            .unwrap()
-            .steps
-            .into_iter()
-            .filter(|s| s.id.starts_with("local/"))
-            .map(|s| s.id)
+            .filter(|id| id.starts_with("local/"))
             .collect();
-        assert_eq!(steps_before, steps_after);
+        after.sort();
+        assert_eq!(before, after);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -942,11 +906,7 @@ mod fix_tests {
                 "protocol": "0.4.0",
                 "wasm": "hello_bundle.wasm",
                 "assets": "ui",
-                "capabilities": ["context.read"],
-                "listens": [
-                    { "channel": HELLO, "visibility": "public" },
-                    { "channel": PROOF, "visibility": "public" }
-                ],
+                "capabilities": ["context.read"]
             })
             .to_string();
             oci_tar_bytes(
@@ -1019,8 +979,7 @@ mod fix_tests {
             "id": "local/safe-mod",
             "version": "0.1.0",
             "protocol": "0.4.0",
-            "wasm": "hello_bundle.wasm",
-            "listens": [PROOF]
+            "wasm": "hello_bundle.wasm"
         })
         .to_string();
         let safe_tar = oci_tar_bytes(
@@ -1040,11 +999,7 @@ mod fix_tests {
             "version": "0.1.0",
             "protocol": "0.4.0",
             "permissions": { "dangerous": ["host_fs"] },
-            "wasm": "hello_bundle.wasm",
-            "listens": [
-                { "channel": HELLO, "visibility": "public" },
-                { "channel": PROOF, "visibility": "public" }
-            ]
+            "wasm": "hello_bundle.wasm"
         })
         .to_string();
         let risky_tar = oci_tar_bytes(
@@ -1072,73 +1027,5 @@ mod fix_tests {
         hello(&harness.bus)
             .await
             .expect("risky-mod now serves hello");
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn cross_bundle_override_and_core_aspect_require_channel_approval_while_ext_aspect_auto_enables()
-     {
-        let harness = Harness::new();
-        let ext_manifest = serde_json::json!({
-            "id": "local/ext-aspect",
-            "version": "0.1.0",
-            "protocol": "0.4.0",
-            "wasm": "hello_bundle.wasm",
-            "listens": [
-                "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest",
-                PROOF
-            ]
-        })
-        .to_string();
-        let ext_tar = oci_tar_bytes(
-            &ext_manifest,
-            &[wasm_layer("hello_bundle.wasm", &fixture_wasm())],
-        );
-        let ext_report = harness
-            .loader
-            .install(&harness.bus, &ext_tar, &[])
-            .await
-            .expect("install ext-aspect");
-        assert!(ext_report.enabled);
-        assert!(ext_report.pending_channel_approvals.is_empty());
-
-        let core_mod_manifest = serde_json::json!({
-            "id": "local/patch-mod",
-            "version": "0.1.0",
-            "protocol": "0.4.0",
-            "wasm": "hello_bundle.wasm",
-            "listens": [
-                "ghcr.io/sheason2019/ride-api/provider#stream",
-                "ghcr.io/sheason2019/ride-api/agent#cmd",
-                PROOF
-            ]
-        })
-        .to_string();
-        let core_tar = oci_tar_bytes(
-            &core_mod_manifest,
-            &[wasm_layer("hello_bundle.wasm", &fixture_wasm())],
-        );
-        let pending_report = harness
-            .loader
-            .install(&harness.bus, &core_tar, &[])
-            .await
-            .expect("install patch-mod without channel approvals");
-        assert!(!pending_report.enabled);
-        assert_eq!(pending_report.pending_channel_approvals.len(), 2);
-        assert!(!harness.bus.is_mounted("local/patch-mod"));
-
-        let enabled = harness
-            .loader
-            .set_enabled_with_channels(
-                &harness.bus,
-                "local/patch-mod",
-                true,
-                &[],
-                &pending_report.pending_channel_approvals,
-            )
-            .await
-            .expect("approve channels enables patch-mod");
-        assert!(enabled.enabled);
-        assert!(enabled.pending_channel_approvals.is_empty());
-        assert!(harness.bus.is_mounted("local/patch-mod"));
     }
 }

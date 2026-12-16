@@ -1,58 +1,8 @@
-//! Pure helpers for module installation/upgrade: boot-layer partitioning and
-//! permission / channel approval merging.
-
-use std::collections::HashMap;
-use std::sync::Arc;
+//! Helpers for module installation/upgrade: permission merging and OCI digests.
 
 use super::permission_name;
 use super::state::{BundleSource, BundleState};
-use crate::wasm::topology::{ModuleKey, resolve_boot_layers};
-use crate::wasm::{ChannelApproval, DangerousPermission, ModuleManifest};
-
-pub(super) type WaitingEntry = (ModuleKey, Arc<dyn crate::wasm::BusModule>, Vec<String>);
-pub(super) type PartitionedModules = (Vec<Arc<dyn crate::wasm::BusModule>>, Vec<WaitingEntry>);
-
-pub(super) fn partition_runnable_and_waiting(
-    bus: &crate::wasm::Bus,
-    staged: &[Arc<dyn crate::wasm::BusModule>],
-) -> PartitionedModules {
-    let mut all_candidates = Vec::new();
-    let mut staged_map: HashMap<ModuleKey, Arc<dyn crate::wasm::BusModule>> = HashMap::new();
-    for m in staged {
-        let key = ModuleKey::new(m.manifest().id);
-        staged_map.insert(key, Arc::clone(m));
-    }
-    for (key, m) in bus.running_module_keys() {
-        if !staged_map.contains_key(&key) {
-            all_candidates.push((key, m.manifest()));
-        }
-    }
-    for (key, m) in &staged_map {
-        all_candidates.push((key.clone(), m.manifest()));
-    }
-    let refs: Vec<(ModuleKey, &_)> = all_candidates.iter().map(|(k, m)| (k.clone(), m)).collect();
-    match resolve_boot_layers(&refs) {
-        Ok(plan) => {
-            let mut runnable = Vec::new();
-            for layer in plan.layers {
-                for key in layer {
-                    if let Some(m) = staged_map.remove(&key) {
-                        runnable.push(m);
-                    }
-                }
-            }
-            let mut waiting = Vec::new();
-            for w in plan.waiting {
-                let key = ModuleKey::new(&w.id);
-                if let Some(m) = staged_map.remove(&key) {
-                    waiting.push((key, m, w.missing_requires));
-                }
-            }
-            (runnable, waiting)
-        }
-        Err(_) => (staged.to_vec(), Vec::new()),
-    }
-}
+use crate::wasm::{DangerousPermission, ModuleManifest};
 
 pub(super) fn existing_oci_digest(existing: Option<&BundleState>) -> Option<String> {
     match existing.map(|state| &state.source) {
@@ -81,26 +31,6 @@ pub(super) fn approved_permissions_for(
     for permission in approve {
         if manifest.permissions.dangerous.contains(permission) && !approved.contains(permission) {
             approved.push(*permission);
-        }
-    }
-    approved
-}
-
-pub(super) fn approved_channels_for(
-    existing: Option<&BundleState>,
-    approve_channels: &[ChannelApproval],
-    inherit: bool,
-) -> Vec<ChannelApproval> {
-    let mut approved: Vec<ChannelApproval> = if inherit {
-        existing
-            .map(|state| state.approved_channels.clone())
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    for item in approve_channels {
-        if !approved.contains(item) {
-            approved.push(item.clone());
         }
     }
     approved

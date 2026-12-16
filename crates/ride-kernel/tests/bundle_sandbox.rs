@@ -14,7 +14,7 @@ fn hello_fixture_wasm() -> Vec<u8> {
     std::fs::read(&artifact).unwrap_or_else(|err| panic!("{}: {err}", artifact.display()))
 }
 
-fn write_module(dir: &Path, id: &str, permissions: &str, listens: &str) {
+fn write_module(dir: &Path, id: &str, permissions: &str) {
     std::fs::create_dir_all(dir).unwrap();
     let manifest = format!(
         r#"{{
@@ -22,8 +22,7 @@ fn write_module(dir: &Path, id: &str, permissions: &str, listens: &str) {
   "version": "0.4.0",
   "protocol": "{PROTOCOL_VERSION}",
   "wasm": "hello_bundle.wasm",
-  "permissions": {{ "dangerous": [{permissions}] }},
-  "listens": {listens}
+  "permissions": {{ "dangerous": [{permissions}] }}
 }}"#
     );
     std::fs::write(dir.join("module.json"), manifest).unwrap();
@@ -56,17 +55,11 @@ async fn module_manifest_isolates_sandbox_and_grants_only_declared_permissions()
     let paths = RidePaths::new(home.path());
     let dir_a = home.path().join("src/sandbox-a");
     let dir_b = home.path().join("src/sandbox-b");
-    write_module(
-        &dir_a,
-        "local/sandbox-a",
-        "",
-        r#"["local/hello-bundle#ext/proof"]"#,
-    );
+    write_module(&dir_a, "local/sandbox-a", "");
     write_module(
         &dir_b,
         "local/sandbox-b",
         r#""host_fs", "host_exec", "host_env", "host_net""#,
-        r#"["local/hello-bundle#ext/proof"]"#,
     );
 
     let runtime = WasmRuntime::new().expect("wasmtime runtime initializes");

@@ -137,7 +137,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     if (!shell.bundlesLoaded) return;
     const pending = shell.bundles.filter((b) => hasPendingApprovals(b));
     const signature = (b: (typeof pending)[number]) =>
-      `${b.version}:${(b.pending_permissions ?? []).join(',')}:${(b.pending_channel_approvals ?? []).join(',')}`;
+      `${b.version}:${(b.pending_permissions ?? []).join(',')}`;
     let seen = seenPendingBundlesRef.current;
     if (seen === null) {
       seen = new Map(pending.map((b) => [b.id, signature(b)]));

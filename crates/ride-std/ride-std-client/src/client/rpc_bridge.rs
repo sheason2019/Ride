@@ -23,7 +23,7 @@ use crate::exports::ride::std_client::view::{
 };
 use crate::protocol::config::{RideConfig, RideConfigPatch};
 use crate::protocol::wire::decode_bytes;
-use crate::ride::kernel::bus::{self, CallOptions, Context};
+use crate::ride::kernel::bus::{self, Delivery, RequestOptions};
 use crate::ride::std_provider::types::{ApiType, Effort};
 use crate::view::ModelEntry;
 use crate::view::slash::catalog;
@@ -655,15 +655,13 @@ async fn run_media_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value, S
     }
 }
 
-pub(crate) async fn handle_rpc(ctx: &Context) -> Result<(), String> {
-    let req: ClientRpc = serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+pub(crate) async fn handle_rpc(d: &Delivery) -> Result<Vec<u8>, String> {
+    let req: ClientRpc = serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let val = run_rpc(req).await?;
-    let bytes = serde_json::to_vec(&val).map_err(|err| err.to_string())?;
-    ctx.set_response(bytes.as_slice());
-    Ok(())
+    serde_json::to_vec(&val).map_err(|err| err.to_string())
 }
 
-pub(crate) async fn handle_ext_http(ctx: &Context) -> Result<(), String> {
+pub(crate) async fn handle_ext_http(d: &Delivery) -> Result<Vec<u8>, String> {
     #[derive(Deserialize)]
     struct HttpReq {
         method: String,
@@ -671,7 +669,7 @@ pub(crate) async fn handle_ext_http(ctx: &Context) -> Result<(), String> {
         #[serde(default)]
         body: Vec<u8>,
     }
-    let raw = ctx.request();
+    let raw = d.payload();
     let req: HttpReq = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     let method = req.method.to_ascii_uppercase();
     let (status, payload) = match (method.as_str(), req.path.as_str()) {
@@ -707,9 +705,7 @@ pub(crate) async fn handle_ext_http(ctx: &Context) -> Result<(), String> {
         "headers": [],
         "body": body,
     });
-    let bytes = serde_json::to_vec(&reply).map_err(|err| err.to_string())?;
-    ctx.set_response(bytes.as_slice());
-    Ok(())
+    serde_json::to_vec(&reply).map_err(|err| err.to_string())
 }
 
 #[derive(Deserialize)]
@@ -720,20 +716,17 @@ enum StreamControl {
 }
 
 async fn emit_stream_event(subscription_id: &str, payload: Value) {
-    let ctx = Context::new();
     let body = json!({
         "channel": STREAM_CHANNEL,
         "subscription_id": subscription_id,
         "payload": payload,
     });
     if let Ok(bytes) = serde_json::to_vec(&body) {
-        ctx.set_request(bytes.as_slice());
-        let _ = bus::call(
+        let _ = bus::request(
             KERNEL_STREAM_CHANNEL.to_string(),
-            &ctx,
-            CallOptions {
+            bytes,
+            RequestOptions {
                 allow_draining: true,
-                optional: true,
                 target: None,
                 timeout_ms: None,
             },
@@ -924,9 +917,9 @@ pub(crate) fn cancel_all_subscriptions() {
     }
 }
 
-pub(crate) async fn handle_stream(ctx: &Context) -> Result<(), String> {
+pub(crate) async fn handle_stream(d: &Delivery) -> Result<Vec<u8>, String> {
     let ctrl: StreamControl =
-        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     match ctrl {
         StreamControl::Subscribe { subscription_id } => {
             let handle = spawn_subscription(subscription_id.clone());
@@ -945,8 +938,7 @@ pub(crate) async fn handle_stream(ctx: &Context) -> Result<(), String> {
             }
         }
     }
-    ctx.set_response(br#"{"ok":true}"#.as_slice());
-    Ok(())
+    Ok(br#"{"ok":true}"#.to_vec())
 }
 
 fn resolve_slash_json(line: &str, selected: u32) -> Value {

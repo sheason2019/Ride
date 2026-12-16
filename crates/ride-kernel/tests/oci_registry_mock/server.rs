@@ -94,11 +94,7 @@ pub fn publish_module(
         "protocol": protocol,
         "permissions": { "dangerous": ["host_fs"] },
         "wasm": "hello.wasm",
-        "assets": "ui/hello",
-        "listens": [
-            { "channel": "local/hello-bundle#hello", "visibility": "public" },
-            { "channel": "local/hello-bundle#ext/proof", "visibility": "public" }
-        ]
+        "assets": "ui/hello"
     });
     let metadata_bytes = serde_json::to_vec(&metadata).unwrap();
     let wasm_hex = sha256_hex(&wasm);

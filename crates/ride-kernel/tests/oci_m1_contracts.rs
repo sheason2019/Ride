@@ -9,12 +9,9 @@ use std::sync::Arc;
 use ride_kernel::bundle::{
     ModuleLoader, OCI_INDEX_MEDIA_TYPE, WasmOciConfig, pack_module_dir_to_oci_tar,
 };
-use ride_kernel::module_channel::{
-    MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL, ModuleAddress, ScopedHttpRequest,
-};
+use ride_kernel::module_channel::{MODULE_RPC_CHANNEL, ModuleAddress, ScopedHttpRequest};
 use ride_kernel::wasm::{
-    BundleContext, BundlePermissions, ChannelVisibility, ModuleManifest, PROTOCOL_VERSION,
-    WasmModule, WasmRuntime,
+    BundleContext, BundlePermissions, ModuleManifest, PROTOCOL_VERSION, WasmModule, WasmRuntime,
 };
 use ride_kernel::{KernelConfig, KernelRuntime, NodeRole, Orchestrator, RidePaths};
 use serde_json::{Value, json};
@@ -38,8 +35,7 @@ fn wasm_oci_config_records_component_exports_and_imports_via_wasmparser() {
             "id": "local/component-meta",
             "version": "0.1.0",
             "protocol": PROTOCOL_VERSION,
-            "wasm": "hello.wasm",
-            "listens": ["local/hello-bundle#ext/proof"]
+            "wasm": "hello.wasm"
         })
         .to_string(),
     )
@@ -169,12 +165,7 @@ fn prepare_greeter_module(
     std::fs::create_dir_all(sandbox).unwrap();
     std::fs::write(sandbox.join("identity"), identity).unwrap();
     let runtime = WasmRuntime::new().unwrap();
-    let manifest = ModuleManifest::new(id)
-        .with_provides(provides)
-        .with_listen(MODULE_HTTP_CHANNEL, ChannelVisibility::Public)
-        .with_listen(MODULE_RPC_CHANNEL, ChannelVisibility::Public)
-        .with_listen("#updates", ChannelVisibility::Public)
-        .with_listen("local/hello-bundle#ext/proof", ChannelVisibility::Public);
+    let manifest = ModuleManifest::new(id).with_provides(provides);
     let ctx = BundleContext::new(id, sandbox.to_path_buf(), BundlePermissions::default());
     Arc::new(
         runtime

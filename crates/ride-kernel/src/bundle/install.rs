@@ -8,18 +8,14 @@ use std::sync::{Arc, Mutex};
 use super::archive;
 use super::cas::OciAssetIndex;
 use super::identity::storage_key;
-pub(super) use super::install_helpers::{
-    approved_channels_for, approved_permissions_for, existing_oci_digest, names,
-    partition_runnable_and_waiting,
-};
+pub(super) use super::install_helpers::{approved_permissions_for, existing_oci_digest, names};
 use super::lifecycle::unmount_module_id;
 use super::state::{BundleSource, BundleState};
 use super::{
-    BundleDirs, CanonicalId, LoaderContext, module_approved_channel_approvals,
-    module_approved_permissions, module_effectively_enabled, module_pending_channel_approvals,
-    module_pending_permissions, sha256_hex,
+    BundleDirs, CanonicalId, LoaderContext, module_approved_permissions,
+    module_effectively_enabled, module_pending_permissions, sha256_hex,
 };
-use crate::wasm::{ChannelApproval, DangerousPermission, ModuleManifest};
+use crate::wasm::{DangerousPermission, ModuleManifest};
 
 pub(super) struct CommitOptions<'a> {
     pub(super) source: BundleSource,
@@ -38,8 +34,6 @@ pub struct BundleReport {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<DangerousPermission>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pending_channel_approvals: Vec<ChannelApproval>,
     pub warnings: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
@@ -68,7 +62,6 @@ impl ModuleLoader {
         code: &Path,
         module: &ModuleManifest,
         module_approved: &[DangerousPermission],
-        channel_approved: &[ChannelApproval],
     ) -> Result<String, String> {
         let Some(wasm) = module.wasm.as_deref() else {
             return Ok(String::new());
@@ -93,17 +86,10 @@ impl ModuleLoader {
             .collect();
         perm_names.sort_unstable();
         perm_names.dedup();
-        let mut channels: Vec<String> = channel_approved
-            .iter()
-            .map(ChannelApproval::format_spec)
-            .collect();
-        channels.sort();
-        channels.dedup();
         let combined = serde_json::json!({
             "wasm": wasm_sha,
             "module": String::from_utf8_lossy(&mod_json),
             "perms": perm_names,
-            "channels": channels,
         });
         Ok(sha256_hex(combined.to_string().as_bytes()))
     }
@@ -153,18 +139,7 @@ impl ModuleLoader {
         archive: &[u8],
         approve: &[DangerousPermission],
     ) -> Result<BundleReport, String> {
-        self.install_with_channels(bus, archive, approve, &[]).await
-    }
-
-    pub async fn install_with_channels(
-        &self,
-        bus: &crate::wasm::Bus,
-        archive: &[u8],
-        approve: &[DangerousPermission],
-        approve_channels: &[ChannelApproval],
-    ) -> Result<BundleReport, String> {
-        self.install_archive(bus, archive, approve, approve_channels, true)
-            .await
+        self.install_archive(bus, archive, approve, true).await
     }
 
     /// Install an archive with no approvals and no inheritance (agent-publish door).
@@ -173,7 +148,7 @@ impl ModuleLoader {
         bus: &crate::wasm::Bus,
         archive: &[u8],
     ) -> Result<BundleReport, String> {
-        self.install_archive(bus, archive, &[], &[], false).await
+        self.install_archive(bus, archive, &[], false).await
     }
 
     async fn install_archive(
@@ -181,7 +156,6 @@ impl ModuleLoader {
         bus: &crate::wasm::Bus,
         archive: &[u8],
         approve: &[DangerousPermission],
-        approve_channels: &[ChannelApproval],
         inherit_approvals: bool,
     ) -> Result<BundleReport, String> {
         let pkg = super::layout::load_oci_tar_bytes(archive)?;
@@ -192,7 +166,6 @@ impl ModuleLoader {
             &pkg.manifest,
             &staging,
             approve,
-            approve_channels,
             CommitOptions {
                 source: BundleSource::Oci {
                     reference: String::new(),
@@ -238,17 +211,6 @@ impl ModuleLoader {
         spec: &str,
         approve: &[DangerousPermission],
     ) -> Result<BundleReport, String> {
-        self.install_remote_with_channels(bus, spec, approve, &[])
-            .await
-    }
-
-    pub async fn install_remote_with_channels(
-        &self,
-        bus: &crate::wasm::Bus,
-        spec: &str,
-        approve: &[DangerousPermission],
-        approve_channels: &[ChannelApproval],
-    ) -> Result<BundleReport, String> {
         let catalog = super::catalog::load_catalog(&self.context.paths, None);
         let resolved = super::catalog::resolve_bundle_alias(spec, &catalog);
         if !super::oci::is_oci_spec(&resolved) {
@@ -270,7 +232,6 @@ impl ModuleLoader {
             &pulled.manifest,
             &pulled.staging_dir,
             approve,
-            approve_channels,
             CommitOptions {
                 source,
                 expected_id: None,
@@ -287,16 +248,6 @@ impl ModuleLoader {
         id: &str,
         approve: &[DangerousPermission],
     ) -> Result<BundleReport, String> {
-        self.upgrade_with_channels(bus, id, approve, &[]).await
-    }
-
-    pub async fn upgrade_with_channels(
-        &self,
-        bus: &crate::wasm::Bus,
-        id: &str,
-        approve: &[DangerousPermission],
-        approve_channels: &[ChannelApproval],
-    ) -> Result<BundleReport, String> {
         let canonical = CanonicalId::parse(id)?;
         let id = canonical.as_str();
         let dirs = BundleDirs::new(&self.context.paths, id);
@@ -312,23 +263,18 @@ impl ModuleLoader {
                     let parsed = super::oci::parse_oci_reference(reference)?;
                     let healthy =
                         dirs.code().join(archive::MANIFEST).is_file() && state.last_error.is_none();
-                    if parsed.digest.is_some()
-                        && approve.is_empty()
-                        && approve_channels.is_empty()
-                        && healthy
-                    {
+                    if parsed.digest.is_some() && approve.is_empty() && healthy {
                         let manifest = self.installed_manifest(&dirs)?;
                         return Ok(self.report(
                             &manifest,
                             module_effectively_enabled(&manifest, &state),
                             module_pending_permissions(&manifest, &state),
-                            module_pending_channel_approvals(&manifest, &state),
                             vec![format!(
                                 "pinned to immutable digest {current_digest}; install a new tag or digest to change"
                             )],
                         ));
                     }
-                    if approve.is_empty() && approve_channels.is_empty() && healthy {
+                    if approve.is_empty() && healthy {
                         let remote_digest =
                             super::oci::check_remote_digest(&self.context.paths, reference).await?;
                         if remote_digest == *current_digest {
@@ -337,7 +283,6 @@ impl ModuleLoader {
                                 &manifest,
                                 module_effectively_enabled(&manifest, &state),
                                 module_pending_permissions(&manifest, &state),
-                                module_pending_channel_approvals(&manifest, &state),
                                 vec!["already up to date".into()],
                             ));
                         }
@@ -357,7 +302,6 @@ impl ModuleLoader {
                             &pulled.manifest,
                             &pulled.staging_dir,
                             approve,
-                            approve_channels,
                             CommitOptions {
                                 source,
                                 expected_id: Some(id),
@@ -374,9 +318,7 @@ impl ModuleLoader {
                 }
                 let path = Path::new(reference);
                 if super::layout::is_oci_layout_path(path) {
-                    return self
-                        .install_oci_layout_with_channels(bus, path, approve, approve_channels)
-                        .await;
+                    return self.install_oci_layout(bus, path, approve).await;
                 }
                 Err(format!(
                     "module `{id}` OCI source `{reference}` is not a valid remote ref or local layout path"
@@ -394,21 +336,8 @@ impl ModuleLoader {
         path: &Path,
         approve: &[DangerousPermission],
     ) -> Result<BundleReport, String> {
-        self.install_path_with_channels(bus, path, approve, &[])
-            .await
-    }
-
-    pub async fn install_path_with_channels(
-        &self,
-        bus: &crate::wasm::Bus,
-        path: &Path,
-        approve: &[DangerousPermission],
-        approve_channels: &[ChannelApproval],
-    ) -> Result<BundleReport, String> {
         if super::layout::is_oci_layout_path(path) {
-            return self
-                .install_oci_layout_with_channels(bus, path, approve, approve_channels)
-                .await;
+            return self.install_oci_layout(bus, path, approve).await;
         }
         Err(format!(
             "`{}` is not an OCI module package: expected an OCI layout directory or a .oci.tar / .oci.tar.gz file",
@@ -421,17 +350,6 @@ impl ModuleLoader {
         bus: &crate::wasm::Bus,
         path: &Path,
         approve: &[DangerousPermission],
-    ) -> Result<BundleReport, String> {
-        self.install_oci_layout_with_channels(bus, path, approve, &[])
-            .await
-    }
-
-    pub async fn install_oci_layout_with_channels(
-        &self,
-        bus: &crate::wasm::Bus,
-        path: &Path,
-        approve: &[DangerousPermission],
-        approve_channels: &[ChannelApproval],
     ) -> Result<BundleReport, String> {
         let pkg = super::layout::load_oci_layout(path)?;
         let _serialized = self.lock.lock().await;
@@ -448,7 +366,6 @@ impl ModuleLoader {
             &pkg.manifest,
             &staging,
             approve,
-            approve_channels,
             CommitOptions {
                 source,
                 expected_id: None,
@@ -465,7 +382,6 @@ impl ModuleLoader {
         manifest: &ModuleManifest,
         staging: &Path,
         approve: &[DangerousPermission],
-        approve_channels: &[ChannelApproval],
         opts: CommitOptions<'_>,
     ) -> Result<BundleReport, String> {
         let CommitOptions {
@@ -498,25 +414,19 @@ impl ModuleLoader {
         }
         let approved_permissions =
             approved_permissions_for(manifest, existing.as_ref(), approve, inherit_approvals);
-        let approved_channels =
-            approved_channels_for(existing.as_ref(), approve_channels, inherit_approvals);
         let disabled = existing.as_ref().is_some_and(|s| s.disabled);
 
         let mut provisional = BundleState::new(&manifest.id, &manifest.version);
         provisional.approved_permissions = approved_permissions.clone();
-        provisional.approved_channels = approved_channels.clone();
         provisional.disabled = disabled;
 
         let pending = module_pending_permissions(manifest, &provisional);
-        let pending_ch = module_pending_channel_approvals(manifest, &provisional);
         let active = module_effectively_enabled(manifest, &provisional);
 
         let mut prepared_fp: Option<(Arc<dyn crate::wasm::BusModule>, String)> = None;
         if active && manifest.wasm.is_some() {
             let approved = module_approved_permissions(manifest, &provisional);
-            let ch_approved = module_approved_channel_approvals(&provisional);
-            let fp = match Self::module_fingerprint_full(staging, manifest, &approved, &ch_approved)
-            {
+            let fp = match Self::module_fingerprint_full(staging, manifest, &approved) {
                 Ok(fp) => fp,
                 Err(err) => {
                     let _ = std::fs::remove_dir_all(staging);
@@ -524,7 +434,7 @@ impl ModuleLoader {
                 }
             };
             if !(self.has_matching_fingerprint(&manifest.id, &fp) && bus.is_mounted(&manifest.id)) {
-                match self.prepare_one_module(staging, manifest, &approved, &ch_approved) {
+                match self.prepare_one_module(staging, manifest, &approved) {
                     Ok(Some(prepared)) => {
                         prepared_fp = Some((prepared, fp));
                     }
@@ -541,8 +451,7 @@ impl ModuleLoader {
             .as_ref()
             .map(|(m, _)| vec![Arc::clone(m)])
             .unwrap_or_default();
-        let (runnable, waiting) = partition_runnable_and_waiting(bus, &staged_vec);
-        let probe = match self.probe_batch(bus, runnable).await {
+        let probe = match self.probe_batch(bus, staged_vec).await {
             Ok(probe) => probe,
             Err(err) => {
                 let _ = std::fs::remove_dir_all(staging);
@@ -555,7 +464,6 @@ impl ModuleLoader {
             &dirs,
             existing.as_ref(),
             &approved_permissions,
-            &approved_channels,
             disabled,
             source,
         )?;
@@ -564,13 +472,9 @@ impl ModuleLoader {
             let _ = unmount_module_id(bus, &manifest.id).await;
             self.clear_module_fingerprint(&manifest.id);
         }
-        bus.clear_module_waiting(&manifest.id);
-        for (key, module, missing) in waiting {
-            bus.register_waiting(key, module, missing);
-        }
 
         match self.mount_probed_batch(bus, probe).await {
-            Ok(warnings) => {
+            Ok(()) => {
                 if let Some((_, fp)) = prepared_fp
                     && bus.is_mounted(&manifest.id)
                 {
@@ -579,11 +483,10 @@ impl ModuleLoader {
                 state.last_error = None;
                 state.save(&dirs.state())?;
                 self.bump_generation();
-                Ok(self.report(manifest, active, pending, pending_ch, warnings))
+                Ok(self.report(manifest, active, pending, Vec::new()))
             }
             Err(err) => {
                 let _ = unmount_module_id(bus, &manifest.id).await;
-                bus.clear_module_waiting(&manifest.id);
                 self.clear_module_fingerprint(&manifest.id);
                 state.last_error = Some(err.clone());
                 state.save(&dirs.state())?;
@@ -609,17 +512,12 @@ impl ModuleLoader {
         Ok(modules)
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "atomic disk commit pairs manifest, staging dir, state fields, and origin source"
-    )]
     fn commit(
         &self,
         manifest: &ModuleManifest,
         dirs: &BundleDirs,
         existing: Option<&BundleState>,
         approved_permissions: &[DangerousPermission],
-        approved_channels: &[ChannelApproval],
         disabled: bool,
         source: BundleSource,
     ) -> Result<BundleState, String> {
@@ -644,7 +542,6 @@ impl ModuleLoader {
         }
         let mut state = BundleState::new(&manifest.id, &manifest.version);
         state.approved_permissions = approved_permissions.to_vec();
-        state.approved_channels = approved_channels.to_vec();
         state.disabled = disabled;
         state.source = source;
         if let Some(prev) = existing {
@@ -658,7 +555,7 @@ impl ModuleLoader {
         &self,
         bus: &crate::wasm::Bus,
         modules: Vec<Arc<dyn crate::wasm::BusModule>>,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<(), String> {
         for module in modules {
             let id = module.manifest().id;
             if bus.is_mounted(&id) {
@@ -667,13 +564,7 @@ impl ModuleLoader {
                 bus.mount_probed(module).await?;
             }
         }
-        let topology = bus.topology();
-        let warnings = topology
-            .channels
-            .into_iter()
-            .flat_map(|ch| ch.warnings)
-            .collect();
-        Ok(warnings)
+        Ok(())
     }
 
     pub(super) fn report(
@@ -681,7 +572,6 @@ impl ModuleLoader {
         manifest: &ModuleManifest,
         enabled: bool,
         pending: Vec<DangerousPermission>,
-        pending_channel_approvals: Vec<ChannelApproval>,
         warnings: Vec<String>,
     ) -> BundleReport {
         BundleReport {
@@ -690,7 +580,6 @@ impl ModuleLoader {
             installed: true,
             enabled,
             pending,
-            pending_channel_approvals,
             warnings,
             last_error: None,
         }

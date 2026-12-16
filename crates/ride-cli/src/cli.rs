@@ -31,8 +31,6 @@ enum Command {
     Reload,
     /// Install, switch, or remove code bundles
     Bundle(crate::bundle::BundleArgs),
-    /// Inspect bus topology and manage channel ordering overrides
-    Bus(crate::bus::BusArgs),
     /// Check that this daemon and its bundles are well, as a program reads it
     Doctor(crate::doctor::DoctorArgs),
 }
@@ -74,7 +72,6 @@ impl Cli {
             Command::Daemon(args) => Self::daemon(args).await,
             Command::Reload => Self::reload().await,
             Command::Bundle(args) => args.run().await,
-            Command::Bus(args) => args.run().await,
             Command::Doctor(args) => args.run().await,
         }
     }

@@ -1,7 +1,7 @@
 //! The `instructions` tool: the same host paragraphs the system prompt
 //! carries, read on demand for a directory the caller names.
 
-use crate::ride::kernel::bus::Context;
+use crate::ride::kernel::bus::Delivery;
 use crate::ride::std_agent::ext::{
     ToolCatalogRequest, ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
 };
@@ -38,18 +38,16 @@ fn spec() -> ToolSpec {
     }
 }
 
-pub(crate) async fn catalog(ctx: &Context) -> Result<(), String> {
+pub(crate) async fn catalog(d: &Delivery) -> Result<Vec<u8>, String> {
     let request: ToolCatalogRequest =
-        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     if request.subagent {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let response = ToolCatalogResponse {
         specs: vec![spec()],
     };
-    let encoded = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_response(encoded.as_slice());
-    Ok(())
+    serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
 fn tool_response(result: Result<String, String>) -> Result<ToolExecuteResponse, String> {
@@ -64,9 +62,9 @@ fn tool_response(result: Result<String, String>) -> Result<ToolExecuteResponse, 
     })
 }
 
-pub(crate) async fn execute(ctx: &Context) -> Result<(), String> {
+pub(crate) async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
     let request: ToolExecuteRequest =
-        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let result = if request.tool_name != NAME {
         Err(format!("unknown tool: {}", request.tool_name))
     } else {
@@ -76,9 +74,7 @@ pub(crate) async fn execute(ctx: &Context) -> Result<(), String> {
         }
     };
     let response = tool_response(result)?;
-    let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_response(bytes.as_slice());
-    Ok(())
+    serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
 fn text(cwd: Option<PathBuf>) -> Result<String, String> {

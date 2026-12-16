@@ -1,4 +1,4 @@
-//! A real WASIp3 module using `ride:kernel@0.3.0` (`start(ctx)`,
+//! A real WASIp3 module using `ride:kernel@0.4.0` (`start(ctx)`,
 //! `subscribe`, `ready`, `wait-teardown`), used by lifecycle tests.
 
 #[allow(warnings, clippy::all)]
@@ -11,7 +11,7 @@ mod bindings {
 }
 
 use bindings::exports::ride::kernel::module_guest::Guest;
-use bindings::ride::kernel::bus::{self, CallOptions, Context, ModuleContext};
+use bindings::ride::kernel::bus::{self, ModuleContext, RequestOptions};
 use futures::FutureExt;
 use futures::StreamExt;
 use wit_bindgen::rt::async_support::spawn_local;
@@ -23,14 +23,11 @@ fn identity() -> String {
 }
 
 async fn prove(key: &str, value: &str) {
-    let ctx = Context::new();
-    ctx.set_attr(key, value.as_bytes());
-    let _ = bus::call(
+    let _ = bus::request(
         "local/test#proof".to_string(),
-        &ctx,
-        CallOptions {
+        format!("{key}={value}").into_bytes(),
+        RequestOptions {
             allow_draining: false,
-            optional: false,
             target: None,
             timeout_ms: None,
         },
@@ -72,8 +69,9 @@ impl Guest for Component {
             let Some((channel, delivery)) = next_item else {
                 break;
             };
-            if let Err(err) = handle(&channel, &delivery).await {
-                delivery.fail(&err);
+            match handle(&channel).await {
+                Ok(bytes) => delivery.reply(&bytes),
+                Err(err) => delivery.fail(&err),
             }
         }
 
@@ -82,23 +80,14 @@ impl Guest for Component {
     }
 }
 
-async fn handle(channel: &str, ctx: &Context) -> Result<(), String> {
+async fn handle(channel: &str) -> Result<Vec<u8>, String> {
     let id = identity();
     match channel {
-        "local/test#proof" => {
-            ctx.set_attr("proof-seen", b"yes");
-            Ok(())
-        }
-        "local/test#work" => {
-            ctx.set_attr("who", id.as_bytes());
-            ctx.set_attr(&format!("done:{id}"), b"yes");
-            Ok(())
-        }
+        "local/test#proof" => Ok(b"proof-seen=yes".to_vec()),
+        "local/test#work" => Ok(format!(r#"{{"who":"{id}","done:{id}":"yes"}}"#).into_bytes()),
         "local/test#slow" => {
-            ctx.set_attr("started", id.as_bytes());
             tokio_sleep(400).await;
-            ctx.set_attr(&format!("done:{id}"), b"yes");
-            Ok(())
+            Ok(format!(r#"{{"started":"{id}","done:{id}":"yes"}}"#).into_bytes())
         }
         other => Err(format!("unknown channel {other}")),
     }

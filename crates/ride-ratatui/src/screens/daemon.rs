@@ -345,7 +345,7 @@ impl DaemonScreen {
             false,
             format!("{} v{} 需要权限审批", preview.id, preview.version),
         ));
-        let items = collect_pending_items(&preview.permissions, &preview.channel_approvals);
+        let items = collect_pending_items(&preview.permissions);
         let count = items.len();
         self.panel = Some(Panel::Approve {
             bundle: preview.id,
@@ -369,7 +369,7 @@ impl DaemonScreen {
             self.bundle_cursor = pos;
             self.detail_zone = DetailZone::Bundles;
         }
-        let items = collect_pending_items(&report.pending, &report.pending_channel_approvals);
+        let items = collect_pending_items(&report.pending);
         if !items.is_empty() {
             let names: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
             self.notice = Some((true, format!("{} 待审批：{}", report.id, names.join("、"))));

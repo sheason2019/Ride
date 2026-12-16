@@ -328,8 +328,7 @@ impl DaemonScreen {
         let Some(view) = self.selected_bundle().cloned() else {
             return DaemonAction::None;
         };
-        let has_pending =
-            !view.pending_permissions.is_empty() || !view.pending_channel_approvals.is_empty();
+        let has_pending = !view.pending_permissions.is_empty();
         if has_pending && !view.enabled {
             return self.open_approve_for_view(view);
         }
@@ -360,8 +359,7 @@ impl DaemonScreen {
     }
 
     fn toggle_bundle_view(&mut self, view: BundleView) -> DaemonAction {
-        let has_pending =
-            !view.pending_permissions.is_empty() || !view.pending_channel_approvals.is_empty();
+        let has_pending = !view.pending_permissions.is_empty();
         if has_pending && !view.enabled {
             return self.open_approve_for_view(view);
         }
@@ -393,8 +391,7 @@ impl DaemonScreen {
     }
 
     fn open_approve_for_view(&mut self, view: BundleView) -> DaemonAction {
-        let items =
-            collect_pending_items(&view.pending_permissions, &view.pending_channel_approvals);
+        let items = collect_pending_items(&view.pending_permissions);
         if items.is_empty() {
             self.notice = Some((false, format!("{} 无待审批权限", view.id)));
             return DaemonAction::None;

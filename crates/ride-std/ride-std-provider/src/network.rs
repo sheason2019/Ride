@@ -1,23 +1,23 @@
 //! Outbound `ride-network` frame emission and event publishing for `ride-std-provider`.
 
-use crate::ride::kernel::bus::{self, CallOptions, Context};
+use crate::ride::kernel::bus::{self, RequestOptions};
 
 pub(crate) const LINK_GONE: &str = "host/kernel#link/gone";
 pub(crate) const LINK_ERROR: &str = "host/kernel#link/error";
 
 pub(crate) async fn emit(channel: &str, to: Option<&str>, frame: String) -> bool {
-    let ctx = Context::new();
-    ctx.set_attr("channel", channel.as_bytes());
-    ctx.set_request(frame.as_bytes());
-    if let Some(to) = to {
-        ctx.set_attr("to", to.as_bytes());
-    }
-    bus::call(
+    let Ok(payload) = serde_json::to_vec(&serde_json::json!({
+        "channel": channel,
+        "to": to,
+        "body": frame,
+    })) else {
+        return false;
+    };
+    bus::request(
         "host/kernel#egress".to_string(),
-        &ctx,
-        CallOptions {
+        payload,
+        RequestOptions {
             allow_draining: false,
-            optional: false,
             target: None,
             timeout_ms: None,
         },

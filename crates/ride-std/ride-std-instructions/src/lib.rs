@@ -28,7 +28,7 @@ wit_bindgen::generate!({
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
 
-use crate::ride::kernel::bus::{self, Context, GatherOptions, ModuleContext};
+use crate::ride::kernel::bus::{self, Delivery, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_agent::ext::{
     InstructionRequest, InstructionResponse, InstructionSection, MakeInstructionRequest,
@@ -51,34 +51,31 @@ impl exports::ride::kernel::module_guest::Guest for InstructionsComponent {
         let mut sub_cat = ctx.subscribe(TOOL_CATALOG.to_string()).await?;
         let mut sub_exec = ctx.subscribe(TOOL_EXECUTE.to_string()).await?;
         spawn_local(async move {
-            while let Some(c) = sub_make.next().await {
+            while let Some(d) = sub_make.next().await {
                 spawn_local(async move {
-                    if let Err(err) = make_instruction(&c).await {
-                        c.fail(&err);
-                    } else {
-                        c.finish();
+                    match make_instruction(&d).await {
+                        Ok(bytes) => d.reply(&bytes),
+                        Err(err) => d.fail(&err),
                     }
                 });
             }
         });
         spawn_local(async move {
-            while let Some(c) = sub_cat.next().await {
+            while let Some(d) = sub_cat.next().await {
                 spawn_local(async move {
-                    if let Err(err) = tool::catalog(&c).await {
-                        c.fail(&err);
-                    } else {
-                        c.finish();
+                    match tool::catalog(&d).await {
+                        Ok(bytes) => d.reply(&bytes),
+                        Err(err) => d.fail(&err),
                     }
                 });
             }
         });
         spawn_local(async move {
-            while let Some(c) = sub_exec.next().await {
+            while let Some(d) = sub_exec.next().await {
                 spawn_local(async move {
-                    if let Err(err) = tool::execute(&c).await {
-                        c.fail(&err);
-                    } else {
-                        c.finish();
+                    match tool::execute(&d).await {
+                        Ok(bytes) => d.reply(&bytes),
+                        Err(err) => d.fail(&err),
                     }
                 });
             }
@@ -92,10 +89,10 @@ impl exports::ride::kernel::module_guest::Guest for InstructionsComponent {
 export!(InstructionsComponent);
 
 /// The one listener: gather what the bundles say, add the host's part,
-/// order, and answer. It does not call `next`: nothing is after it.
-async fn make_instruction(ctx: &Context) -> Result<(), String> {
+/// order, and answer.
+async fn make_instruction(d: &Delivery) -> Result<Vec<u8>, String> {
     let request: MakeInstructionRequest =
-        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let sections = contributed(&request.agent_id, request.subagent).await?;
     // A host that cannot be read does not fail a turn: the agent goes
     // without its rules, and the log says why.
@@ -107,12 +104,7 @@ async fn make_instruction(ctx: &Context) -> Result<(), String> {
         }
     };
     let (_, prompt) = assemble::finish(sections, host.as_ref(), request.context_window);
-    ctx.set_response(
-        serde_json::to_vec(&MakeInstructionResponse { prompt })
-            .map_err(|err| err.to_string())?
-            .as_slice(),
-    );
-    Ok(())
+    serde_json::to_vec(&MakeInstructionResponse { prompt }).map_err(|err| err.to_string())
 }
 
 /// What the bundles contribute to the system prompt on `ride-std::ext::instruction`.
@@ -121,16 +113,11 @@ async fn contributed(agent_id: &str, subagent: bool) -> Result<Vec<InstructionSe
         agent_id: agent_id.to_string(),
         subagent,
     };
-    let ctx = Context::new();
-    ctx.set_request(
-        serde_json::to_vec(&request)
-            .map_err(|err| err.to_string())?
-            .as_slice(),
-    );
+    let payload = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
     let contributions = bus::gather(
         "ghcr.io/sheason2019/ride-api/agent#ext/instruction".to_string(),
-        &ctx,
-        GatherOptions { timeout_ms: None },
+        payload,
+        None,
     )
     .await?;
     let mut sections = Vec::new();

@@ -23,7 +23,7 @@ wit_bindgen::generate!({
 });
 
 use exports::ride::kernel::module_guest::Guest;
-use ride::kernel::bus::{Context, ModuleContext};
+use ride::kernel::bus::{Delivery, ModuleContext};
 use ride::kernel::sys::NodeRole;
 use wit_bindgen::rt::async_support::spawn_local;
 
@@ -46,7 +46,6 @@ impl Guest for ProviderComponent {
             control::CATALOG_CHANNEL,
             streams::STREAM_CHANNEL,
             streams::CANCEL_CHANNEL,
-            streams::ONION_CHANNEL,
         ];
         let mut subs = Vec::with_capacity(channels.len());
         for ch in channels {
@@ -54,18 +53,18 @@ impl Guest for ProviderComponent {
         }
         for (ch, mut sub) in subs {
             spawn_local(async move {
-                while let Some(c) = sub.next().await {
+                while let Some(d) = sub.next().await {
                     spawn_local(async move {
-                        if let Err(err) = dispatch(ch, &c).await {
-                            c.fail(&err);
-                        } else {
-                            c.finish();
+                        match dispatch(ch, &d).await {
+                            Ok(bytes) => d.reply(&bytes),
+                            Err(err) => d.fail(&err),
                         }
                     });
                 }
             });
         }
         ctx.ready();
+        control::publish_models_changed().await;
         ctx.wait_teardown().await;
         control::retire().await;
         streams::cancel_all();
@@ -73,39 +72,39 @@ impl Guest for ProviderComponent {
     }
 }
 
-async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
+async fn dispatch(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
     match channel {
-        control::CATALOG_CHANNEL => control::handle_catalog(ctx),
-        control::EXT_HTTP_CHANNEL => control::handle_ext_http(ctx).await,
-        control::MODULE_RPC_CHANNEL => control::handle_module_rpc(ctx).await,
+        control::CATALOG_CHANNEL => control::handle_catalog(),
+        control::EXT_HTTP_CHANNEL => control::handle_ext_http(d).await,
+        control::MODULE_RPC_CHANNEL => control::handle_module_rpc(d).await,
         control::MODELS_STREAM => {
-            let peer = peer_of(ctx)?;
+            let peer = peer_of(d)?;
             control::open_models_stream(peer);
-            Ok(())
+            Ok(Vec::new())
         }
         control::RPC_CHANNEL => {
-            let peer = peer_of(ctx)?;
-            let text = String::from_utf8(ctx.request()).map_err(|err| err.to_string())?;
+            let peer = peer_of(d)?;
+            let text = String::from_utf8(d.payload()).map_err(|err| err.to_string())?;
             spawn_local(async move {
                 control::handle_rpc(peer, text).await;
             });
-            Ok(())
+            Ok(Vec::new())
         }
         network::LINK_GONE | network::LINK_ERROR => {
-            let peer = peer_of(ctx)?;
-            let text = String::from_utf8(ctx.request()).unwrap_or_default();
+            let peer = peer_of(d)?;
+            let text = String::from_utf8(d.payload()).unwrap_or_default();
             control::handle_link_event(channel, &peer, text).await;
-            Ok(())
+            Ok(Vec::new())
         }
-        other => streams::handle(other, ctx).await,
+        other => streams::handle(other, d).await,
     }
 }
 
-fn peer_of(ctx: &Context) -> Result<String, String> {
-    ctx.meta()
+fn peer_of(d: &Delivery) -> Result<String, String> {
+    d.meta()
         .peer
         .filter(|p| !p.is_empty())
-        .ok_or_else(|| "missing `peer` in context meta".to_string())
+        .ok_or_else(|| "missing `peer` in delivery meta".to_string())
 }
 
 export!(ProviderComponent);

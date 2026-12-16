@@ -22,7 +22,7 @@ mod server;
 mod tools;
 mod wire;
 
-use crate::ride::kernel::bus::{Context, ModuleContext};
+use crate::ride::kernel::bus::{Delivery, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_agent::ext::{ToolExecuteRequest, ToolExecuteResponse};
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
@@ -65,18 +65,18 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
             let mut sub = ctx.subscribe(ch.to_string()).await?;
             let concurrent = !matches!(ch, machines::JOIN | machines::LEAVE);
             spawn_local(async move {
-                while let Some(c) = sub.next().await {
+                while let Some(d) = sub.next().await {
                     if concurrent {
                         spawn_local(async move {
-                            match handle_channel(ch, &c).await {
-                                Ok(()) => c.finish(),
-                                Err(err) => c.fail(&err),
+                            match handle_channel(ch, &d).await {
+                                Ok(bytes) => d.reply(&bytes),
+                                Err(err) => d.fail(&err),
                             }
                         });
                     } else {
-                        match handle_channel(ch, &c).await {
-                            Ok(()) => c.finish(),
-                            Err(err) => c.fail(&err),
+                        match handle_channel(ch, &d).await {
+                            Ok(bytes) => d.reply(&bytes),
+                            Err(err) => d.fail(&err),
                         }
                     }
                 }
@@ -89,27 +89,27 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
     }
 }
 
-async fn handle_channel(channel: &str, ctx: &Context) -> Result<(), String> {
-    let request = || ctx.request();
-    let peer = || ctx.meta().peer.unwrap_or_default();
+async fn handle_channel(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
+    let payload = || d.payload();
+    let peer = || d.meta().peer.unwrap_or_default();
     match channel {
-        "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog" => server::catalog(ctx).await,
-        "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self" => server::execute(ctx).await,
-        "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts" => server::facts(ctx).await,
-        "ghcr.io/sheason2019/ride-api/agent#ext/instruction" => listing::instruction(ctx).await,
-        "host/kernel#ext/http" => listing::http(ctx).await,
-        "host/kernel#module/rpc" => listing::rpc(ctx),
+        "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog" => server::catalog(d).await,
+        "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self" => server::execute(d).await,
+        "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts" => server::facts(d).await,
+        "ghcr.io/sheason2019/ride-api/agent#ext/instruction" => listing::instruction().await,
+        "host/kernel#ext/http" => listing::http(d).await,
+        "host/kernel#module/rpc" => listing::rpc(),
         machines::JOIN => {
-            machines::joined(&peer(), &request());
-            Ok(())
+            machines::joined(&peer(), &payload());
+            Ok(Vec::new())
         }
         machines::LEAVE => {
             machines::left(&peer());
             server::fail_owed(&peer(), "the machine left");
-            Ok(())
+            Ok(Vec::new())
         }
-        "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest" => client::prompt_ingest(ctx).await,
-        wire::CHANNEL => server::serve(&peer(), ctx).await,
+        "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest" => client::prompt_ingest(d).await,
+        wire::CHANNEL => server::serve(&peer(), d).await.map(|()| Vec::new()),
         other => Err(format!("ride-std-dispatch does not listen on `{other}`")),
     }
 }

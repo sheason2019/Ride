@@ -13,8 +13,5 @@
       "host_exec",
       "host_env"
     ]
-  },
-  "listens": [
-    { "channel": "host/kernel#ext/http", "visibility": "public" }
-  ]
+  }
 }

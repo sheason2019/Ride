@@ -18,6 +18,5 @@
     "storage:self",
     "topic:read:ride-std.active-agent",
     "ui.toast"
-  ],
-  "listens": []
+  ]
 }

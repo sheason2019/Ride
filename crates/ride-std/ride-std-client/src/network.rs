@@ -4,7 +4,7 @@
 //! reader — a takeover replaces the link under a client, not the requests it
 //! has asked.
 
-use crate::ride::kernel::bus::{self, CallOptions, Context};
+use crate::ride::kernel::bus::{self, Delivery, RequestOptions};
 use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -23,18 +23,18 @@ pub(crate) fn link_up() -> Arc<Notify> {
 /// the socket transport answers with is whether the write was carried; a
 /// client that learns a link is gone asks again on the next one.
 pub(crate) async fn emit(channel: &str, to: Option<&str>, frame: String) -> bool {
-    let ctx = Context::new();
-    ctx.set_attr("channel", channel.as_bytes());
-    ctx.set_request(frame.as_bytes());
-    if let Some(target) = to {
-        ctx.set_attr("to", target.as_bytes());
-    }
-    bus::call(
+    let Ok(payload) = serde_json::to_vec(&serde_json::json!({
+        "channel": channel,
+        "to": to,
+        "body": frame,
+    })) else {
+        return false;
+    };
+    bus::request(
         "host/kernel#egress".to_string(),
-        &ctx,
-        CallOptions {
+        payload,
+        RequestOptions {
             allow_draining: false,
-            optional: false,
             target: None,
             timeout_ms: None,
         },
@@ -58,9 +58,9 @@ type Heard = std::collections::HashMap<String, Vec<UnboundedSender<String>>>;
 
 /// The `handle` every channel in `listens` arrives at: read the chain and
 /// route the frame.
-pub(crate) async fn handle(channel: &str, ctx: &Context) {
-    let text = String::from_utf8(ctx.request()).unwrap_or_default();
-    let peer = ctx.meta().peer.unwrap_or_default();
+pub(crate) async fn handle(channel: &str, d: &Delivery) {
+    let text = String::from_utf8(d.payload()).unwrap_or_default();
+    let peer = d.meta().peer.unwrap_or_default();
     route(channel, &peer, text).await;
 }
 

@@ -292,8 +292,7 @@ fn format_perm_list(perms: &[DangerousPermission]) -> String {
 }
 
 fn inspect_body(view: &BundleView, tui_count: usize, w: usize) -> Vec<h::HostVNode> {
-    let pending_items =
-        collect_pending_items(&view.pending_permissions, &view.pending_channel_approvals);
+    let pending_items = collect_pending_items(&view.pending_permissions);
     let has_pending = !pending_items.is_empty();
     let status = if has_pending {
         "待审批"

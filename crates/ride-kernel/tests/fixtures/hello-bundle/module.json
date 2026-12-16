@@ -2,9 +2,5 @@
   "id": "local/hello-bundle",
   "version": "0.4.0",
   "protocol": "0.4.0",
-  "wasm": "hello_bundle.wasm",
-  "listens": [
-    { "channel": "#hello", "visibility": "public" },
-    { "channel": "local/hello-bundle#ext/proof", "visibility": "public" }
-  ]
+  "wasm": "hello_bundle.wasm"
 }

@@ -1,4 +1,4 @@
-//! A real listener fixture exercising the `ride:kernel@0.3.0` stream bus.
+//! A real listener fixture exercising the `ride:kernel@0.4.0` stream bus.
 
 #[allow(warnings, clippy::all)]
 mod bindings {
@@ -10,17 +10,16 @@ mod bindings {
 }
 
 use bindings::exports::ride::kernel::module_guest::Guest;
-use bindings::ride::kernel::bus::{self, CallOptions, Context, ModuleContext};
+use bindings::ride::kernel::bus::{self, Delivery, ModuleContext, RequestOptions};
 use futures::FutureExt;
 use futures::StreamExt;
 use wit_bindgen::rt::async_support::spawn_local;
 
 struct Listener;
 
-fn opts() -> CallOptions {
-    CallOptions {
+fn opts() -> RequestOptions {
+    RequestOptions {
         allow_draining: false,
-        optional: false,
         target: None,
         timeout_ms: None,
     }
@@ -33,9 +32,7 @@ impl Guest for Listener {
             "local/test#probe",
             "local/test#refuse",
             "local/test#selfemit",
-            "local/test#onion",
-            "local/test#private-ch",
-            "local/test#protected-ch",
+            "local/test#reply-drop",
             "local/test#call-target",
             "local/test#spoof",
             "#origin",
@@ -56,13 +53,14 @@ impl Guest for Listener {
                     let orig = origin.clone();
                     drop(spawn_local(async move {
                         let res = if is_origin {
-                            d.set_attr("origin", orig.as_bytes());
-                            Ok(())
+                            Ok(Some(orig.into_bytes()))
                         } else {
                             handle_delivery(&ch, &d).await
                         };
-                        if let Err(err) = res {
-                            d.fail(&err);
+                        match res {
+                            Ok(Some(bytes)) => d.reply(&bytes),
+                            Ok(None) => {}
+                            Err(err) => d.fail(&err),
                         }
                     }));
                 }
@@ -80,48 +78,48 @@ impl Guest for Listener {
     }
 }
 
-async fn handle_delivery(channel: &str, ctx: &Context) -> Result<(), String> {
+async fn handle_delivery(channel: &str, d: &Delivery) -> Result<Option<Vec<u8>>, String> {
     if channel == "local/test#refuse" {
         return Err("refused by guest".into());
     }
-    let meta = ctx.meta();
-    let seed = ctx.get_attr("seed").unwrap_or_default();
-    ctx.set_attr("seen", &seed);
-    ctx.set_attr("raw", &[0xff, 0x00, 0x80]);
+    if channel == "local/test#reply-drop" {
+        return Ok(None);
+    }
     if channel == "local/test#probe" {
-        ctx.set_attr("observed_caller", meta.caller.as_bytes());
+        let meta = d.meta();
+        let seed = String::from_utf8(d.payload()).unwrap_or_default();
+        return Ok(Some(
+            format!("caller={};seed={seed}", meta.caller).into_bytes(),
+        ));
     }
     if channel == "local/test#selfemit" {
-        if ctx.get_attr("mark").is_none() {
-            ctx.set_attr("mark", b"outer");
-            bus::call("local/test#selfemit".to_string(), ctx, opts()).await?;
-            ctx.set_attr("after", b"outer-continued");
-        } else {
-            ctx.set_attr("inner-saw", &ctx.get_attr("mark").unwrap());
+        let payload = d.payload();
+        if let Some(rest) = payload.strip_prefix(b"inner:") {
+            return Ok(Some(rest.to_vec()));
         }
-        return Ok(());
-    }
-    if channel == "local/test#onion" {
-        ctx.next().await?;
-        ctx.set_attr("post", b"after-next");
+        let mut inner = b"inner:outer".to_vec();
+        inner.extend_from_slice(&payload);
+        let reply = bus::request("local/test#selfemit".to_string(), inner, opts()).await?;
+        let mut out = reply;
+        out.extend_from_slice(b";after=outer-continued");
+        return Ok(Some(out));
     }
     if channel == "local/test#call-target" {
-        let target_ch = ctx
-            .get_attr("target_ch")
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .unwrap_or_else(|| "local/test#probe".to_string());
-        bus::call(target_ch, ctx, opts()).await?;
+        let target_ch =
+            String::from_utf8(d.payload()).unwrap_or_else(|_| "local/test#probe".to_string());
+        let reply = bus::request(target_ch, b"from-call-target".to_vec(), opts()).await?;
+        return Ok(Some(reply));
     }
     if channel == "local/test#spoof" {
-        let inner = Context::new();
-        inner.set_attr("caller", b"evil-bundle/evil-mod");
-        inner.set_attr("seed", b"from-spoof");
-        bus::call("local/test#probe".to_string(), &inner, opts()).await?;
-        if let Some(caller) = inner.get_attr("observed_caller") {
-            ctx.set_attr("observed_caller", &caller);
-        }
+        let reply = bus::request(
+            "local/test#probe".to_string(),
+            b"from-spoof".to_vec(),
+            opts(),
+        )
+        .await?;
+        return Ok(Some(reply));
     }
-    Ok(())
+    Ok(Some(vec![0xff, 0x00, 0x80]))
 }
 
 bindings::export!(Listener with_types_in bindings);

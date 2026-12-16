@@ -23,7 +23,7 @@ use super::oci_contract::{
 use super::oci_verify::{load_trust_policy, verify_remote_signature};
 use super::sha256_hex;
 use crate::host::RidePaths;
-use crate::wasm::{ChannelApproval, DangerousPermission, ModuleManifest};
+use crate::wasm::{DangerousPermission, ModuleManifest};
 
 const LAYER_CONCURRENCY: usize = 4;
 const MAX_429_RETRIES: usize = 3;
@@ -40,8 +40,6 @@ pub struct RemoteBundlePreview {
     pub provides: Vec<String>,
     #[serde(default)]
     pub permissions: Vec<DangerousPermission>,
-    #[serde(default)]
-    pub channel_approvals: Vec<ChannelApproval>,
     pub is_meta: bool,
     pub total_layer_bytes: u64,
     pub missing_layer_bytes: u64,
@@ -329,7 +327,6 @@ pub async fn inspect_remote(paths: &RidePaths, spec: &str) -> Result<RemoteBundl
         config_digest: format!("sha256:{}", fetched.validated.config_digest),
         provides: fetched.manifest.provides.clone(),
         permissions: fetched.manifest.permissions.dangerous.clone(),
-        channel_approvals: fetched.manifest.required_channel_approvals(),
         is_meta: fetched.manifest.is_meta_package(),
         total_layer_bytes,
         missing_layer_bytes,

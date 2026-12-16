@@ -12,9 +12,7 @@ use oci_tar::{assets_layer, oci_tar_bytes, wasm_layer};
 use futures::future::BoxFuture;
 use ride_kernel::bundle::channel::BundleChangeNotice;
 use ride_kernel::module_channel::ModuleAddress;
-use ride_kernel::wasm::{
-    Bus, BusModule, ChannelVisibility, KernelError, ListenerInvocation, ModuleManifest,
-};
+use ride_kernel::wasm::{Bus, BusModule, Delivery, KernelError, ModuleManifest};
 use ride_kernel::{KernelConfig, KernelRuntime, RidePaths};
 use serde_json::json;
 use tempfile::TempDir;
@@ -72,22 +70,15 @@ struct StreamProducer {
 
 impl BusModule for StreamProducer {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new(&self.id).with_listen("#stream", ChannelVisibility::Public)
+        ModuleManifest::new(&self.id)
     }
 
-    fn deliver(
-        &self,
-        bus: &Bus,
-        invocation: ListenerInvocation,
-    ) -> BoxFuture<'_, Result<(), String>> {
-        let bus = bus.clone();
-        Box::pin(async move {
-            bus.set_chain_response(
-                invocation.chain_id,
-                serde_json::to_vec(&json!({ "subscribed": true })).unwrap(),
-            );
-            Ok(())
-        })
+    fn subscriptions(&self) -> Vec<String> {
+        vec![format!("{}#stream", self.id)]
+    }
+
+    fn deliver(&self, _bus: &Bus, _delivery: Delivery) -> BoxFuture<'_, Result<Vec<u8>, String>> {
+        Box::pin(async move { Ok(serde_json::to_vec(&json!({ "subscribed": true })).unwrap()) })
     }
 }
 

@@ -9,10 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
 use ride_kernel::bundle::ModuleLoader;
-use ride_kernel::wasm::{Bus, BusModule, ListenerInvocation};
-use ride_kernel::{
-    ChannelVisibility, ModuleManifest, NodeRole, Orchestrator, RidePaths, WasmRuntime,
-};
+use ride_kernel::wasm::{Bus, BusModule, Delivery};
+use ride_kernel::{ModuleManifest, NodeRole, Orchestrator, RidePaths, WasmRuntime};
 use serde::{Deserialize, Serialize};
 
 fn workspace_root() -> PathBuf {
@@ -99,13 +97,6 @@ fn persona_bundle_tar(version_override: Option<&str>) -> Vec<u8> {
             "storage:self",
             "topic:read:ride-std.active-agent",
             "ui.toast"
-        ],
-        "listens": [
-            { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/instruction", "visibility": "public" },
-            { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog", "visibility": "public" },
-            { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self", "visibility": "public" },
-            "host/kernel#ext/http",
-            "host/kernel#module/rpc"
         ]
     })
     .to_string();
@@ -184,19 +175,16 @@ struct AgentApiStub {
 
 impl BusModule for AgentApiStub {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("local/agent-api-stub").with_listen(
-            "ghcr.io/sheason2019/ride-api/agent#api",
-            ChannelVisibility::Public,
-        )
+        ModuleManifest::new("local/agent-api-stub")
     }
 
-    fn deliver(
-        &self,
-        bus: &Bus,
-        invocation: ListenerInvocation,
-    ) -> BoxFuture<'_, Result<(), String>> {
+    fn subscriptions(&self) -> Vec<String> {
+        vec!["ghcr.io/sheason2019/ride-api/agent#api".to_string()]
+    }
+
+    fn deliver(&self, _bus: &Bus, delivery: Delivery) -> BoxFuture<'_, Result<Vec<u8>, String>> {
         let store = Arc::clone(&self.store);
-        let bytes = bus.chain_request(invocation.chain_id);
+        let bytes = delivery.payload;
         let reply_res = if bytes.is_empty() {
             Err("missing request".to_string())
         } else {
@@ -262,10 +250,9 @@ impl BusModule for AgentApiStub {
                 }
             }
         });
-        if let Ok(reply) = &reply_res {
-            bus.set_chain_response(invocation.chain_id, serde_json::to_vec(reply).unwrap());
-        }
-        Box::pin(async move { reply_res.map(|_| ()) })
+        Box::pin(async move {
+            reply_res.and_then(|reply| serde_json::to_vec(&reply).map_err(|e| e.to_string()))
+        })
     }
 }
 
@@ -348,7 +335,7 @@ async fn call_persona_http(
         query: Vec::new(),
         body,
     };
-    let kv = bus
+    let raw = bus
         .deliver(
             "host/kernel#ext/http",
             "local",
@@ -356,8 +343,8 @@ async fn call_persona_http(
         )
         .await
         .expect("host/kernel#ext/http call succeeds");
-    let raw = kv.response.as_deref().expect("response bytes");
-    let resp: ExtHttpResponseWire = serde_json::from_slice(raw).expect("valid ExtHttpResponse");
+    assert!(!raw.is_empty(), "response bytes");
+    let resp: ExtHttpResponseWire = serde_json::from_slice(&raw).expect("valid ExtHttpResponse");
     assert_eq!(resp.content_type, "application/json");
     let json = serde_json::from_slice(&resp.body).expect("json body");
     (resp.status, json)

@@ -13,12 +13,9 @@ export interface ApprovalRequest {
 }
 
 export function hasPendingApprovals(
-  bundle?: { pending_permissions?: string[]; pending_channel_approvals?: unknown[] } | null,
+  bundle?: { pending_permissions?: string[] } | null,
 ): boolean {
-  return (
-    Boolean(bundle?.pending_permissions && bundle.pending_permissions.length > 0) ||
-    Boolean(bundle?.pending_channel_approvals && bundle.pending_channel_approvals.length > 0)
-  );
+  return Boolean(bundle?.pending_permissions && bundle.pending_permissions.length > 0);
 }
 
 export function bundleApprovedPermissions(bundle: BundleView): string[] {

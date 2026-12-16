@@ -500,28 +500,34 @@ async fn ingested(agent_id: &str, content: Vec<ContentBlock>) -> Vec<ContentBloc
     let Ok(request_bytes) = serde_json::to_vec(&request) else {
         return content;
     };
-    let ctx = crate::ride::kernel::bus::Context::new();
-    ctx.set_request(&request_bytes);
-    if crate::ride::kernel::bus::call(
+    let Ok(contributions) = crate::ride::kernel::bus::gather(
         "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest".to_string(),
-        &ctx,
-        crate::ride::kernel::bus::CallOptions {
-            allow_draining: false,
-            optional: true,
-            target: None,
-            timeout_ms: None,
-        },
+        request_bytes,
+        None,
     )
     .await
-    .is_err()
-    {
+    else {
         return content;
+    };
+    let mut prefix: Vec<ContentBlock> = Vec::new();
+    for c in contributions {
+        let Ok(raw) = c.outcome else { continue };
+        if raw.is_empty() {
+            continue;
+        }
+        let Ok(resp) =
+            serde_json::from_slice::<crate::ride::std_agent::ext::PromptIngestResponse>(&raw)
+        else {
+            continue;
+        };
+        for block in resp.content {
+            if !prefix.contains(&block) && !content.contains(&block) {
+                prefix.push(block);
+            }
+        }
     }
-    ctx.response()
-        .and_then(|raw| {
-            serde_json::from_slice::<crate::ride::std_agent::ext::PromptIngestResponse>(&raw).ok()
-        })
-        .map_or(content, |enriched| enriched.content)
+    prefix.extend(content);
+    prefix
 }
 
 /// Stage any inline `data:` attachments into `agent_id`'s media store; reject raw paths

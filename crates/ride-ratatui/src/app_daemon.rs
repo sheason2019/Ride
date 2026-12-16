@@ -326,9 +326,7 @@ pub(crate) async fn install_bundle_job(client: KernelRuntime, spec: String) -> D
             Err(err) => Err(err),
         };
         return match inspected {
-            Ok(preview)
-                if !preview.permissions.is_empty() || !preview.channel_approvals.is_empty() =>
-            {
+            Ok(preview) if !preview.permissions.is_empty() => {
                 DaemonJobResult::RemoteInspected { spec, preview }
             }
             Ok(_) => {

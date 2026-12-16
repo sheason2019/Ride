@@ -1,7 +1,8 @@
-//! The pure WASIp3 microkernel (`ride:kernel@0.3.0`): isomorphic
+//! The pure WASIp3 microkernel (`ride:kernel@0.4.0`): isomorphic
 //! [`KernelRuntime`] (Center or Peer via `KernelConfig::remote_url`),
-//! declarative [`BusModule`] / [`Orchestrator`] routing, Wasmtime 51 Component
-//! Model execution, and native host OS/HTTP/WebSocket capabilities ([`host`]).
+//! flat in-memory pub/sub/request/gather [`Bus`] / [`Orchestrator`], Wasmtime 51
+//! Component Model execution, and native host OS/HTTP/WebSocket capabilities
+//! ([`host`]).
 
 pub mod auth;
 mod auth_store;
@@ -43,11 +44,10 @@ pub use runtime::{
 };
 
 pub use wasm::{
-    BundleContext, BundlePermissions, Bus, BusModule, BusOrderConfig, BusTopology, CallOptions,
-    ChainOutcome, ChannelApproval, ChannelTopology, ChannelVisibility, DangerousPermission,
-    GatherOptions, HostExtension, KernelError, ListenSpec, ModuleKey, ModuleManifest, NodeRole,
-    Orchestrator, PROTOCOL_VERSION, SERVICE_CHANGED_CHANNEL, TopologyEntry, WIT_DEFINITION,
-    WaitingModule, WasmModule, WasmRuntime, bindings, wit_interface_matches,
+    BundleContext, BundlePermissions, Bus, BusModule, DangerousPermission, Delivery, DeliveryMeta,
+    HostExtension, KernelError, ModuleKey, ModuleManifest, NodeRole, Orchestrator,
+    PROTOCOL_VERSION, RequestOptions, WIT_DEFINITION, WasmModule, WasmRuntime, bindings,
+    wit_interface_matches,
 };
 
 /// Install the `ring` provider as the process-wide rustls default. reqwest

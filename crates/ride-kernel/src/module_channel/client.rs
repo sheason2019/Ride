@@ -3,20 +3,16 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::wasm::{
-    Bus, BusModule, ChannelVisibility, KernelError, LINK_GONE_CHANNEL, LINK_UP_CHANNEL,
-    ListenerInvocation, ModuleManifest, wasm_executor,
-};
+use crate::wasm::{Bus, KernelError, LINK_GONE_CHANNEL, LINK_UP_CHANNEL, ModuleKey, wasm_executor};
 
 use super::{
-    LINK_WAIT, MODULE_DISPATCH_CHANNEL, MODULE_HTTP_CHANNEL, MODULE_STREAM_CHANNEL, ModuleAddress,
-    ModuleDispatchMessage, ModuleDispatchOp, ModuleDispatchRequest, RPC_TIMEOUT, ScopedHttpReply,
-    ScopedHttpRequest, ScopedStreamEvent, error_from_reply, execute_scoped_http,
-    execute_scoped_rpc, parse_stream_emit,
+    LINK_WAIT, MODULE_DISPATCH_CHANNEL, MODULE_HTTP_CHANNEL, ModuleAddress, ModuleDispatchMessage,
+    ModuleDispatchOp, ModuleDispatchRequest, RPC_TIMEOUT, ScopedHttpReply, ScopedHttpRequest,
+    ScopedStreamEvent, error_from_reply, execute_scoped_http, execute_scoped_rpc,
+    parse_stream_emit,
 };
 
 struct ClientStreamEntry {
@@ -43,143 +39,115 @@ impl ModuleDispatchState {
     }
 }
 
-pub(crate) struct ClientModuleDispatch {
-    state: Arc<ModuleDispatchState>,
+pub(crate) fn handle_local_stream(
+    state: &Arc<ModuleDispatchState>,
+    caller: &ModuleKey,
+    payload: &[u8],
+) {
+    let Some((id, channel, sub_id, payload)) = parse_stream_emit(caller, payload) else {
+        return;
+    };
+    let mut guard = state.streams.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|sub_key, entry| {
+        if !entry.local || entry.target.as_str() != id || entry.channel != channel {
+            return true;
+        }
+        if sub_id
+            .as_deref()
+            .is_some_and(|want| want != sub_key.as_str())
+        {
+            return true;
+        }
+        entry
+            .tx
+            .send(ScopedStreamEvent {
+                subscription_id: sub_key.clone(),
+                id: id.clone(),
+                channel: channel.clone(),
+                payload: payload.clone(),
+            })
+            .is_ok()
+    });
 }
 
-impl ClientModuleDispatch {
-    pub(crate) fn new(state: Arc<ModuleDispatchState>) -> Self {
-        Self { state }
+pub(crate) fn on_link_event(state: &Arc<ModuleDispatchState>, channel: &str) {
+    match channel {
+        LINK_UP_CHANNEL => {
+            state.linked.send_replace(true);
+        }
+        LINK_GONE_CHANNEL => {
+            state.linked.send_replace(false);
+            state
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            state
+                .streams
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|_, entry| entry.local);
+        }
+        _ => {}
     }
+}
 
-    fn handle_local_stream(&self, bus: &Bus, chain_id: u64, frame_id: u64) {
-        let Some((id, channel, sub_id, payload)) = parse_stream_emit(bus, chain_id, frame_id)
-        else {
-            return;
-        };
-        let mut guard = self.state.streams.lock().unwrap_or_else(|e| e.into_inner());
-        guard.retain(|sub_key, entry| {
-            if !entry.local || entry.target.as_str() != id || entry.channel != channel {
-                return true;
+pub(crate) fn handle_ws_frame(state: &Arc<ModuleDispatchState>, text: &str) {
+    let Ok(msg) = serde_json::from_str::<ModuleDispatchMessage>(text) else {
+        return;
+    };
+    match msg {
+        ModuleDispatchMessage::Reply {
+            id,
+            ok,
+            status,
+            data,
+            error,
+        } => {
+            let waiter = state
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            if let Some(waiter) = waiter {
+                let res = if ok {
+                    Ok(data.unwrap_or(Value::Null))
+                } else {
+                    Err(error_from_reply(status, error))
+                };
+                let _ = waiter.send(res);
             }
-            if sub_id
-                .as_deref()
-                .is_some_and(|want| want != sub_key.as_str())
+        }
+        ModuleDispatchMessage::StreamEvent {
+            subscription_id,
+            id,
+            channel,
+            payload,
+        } => {
+            let mut guard = state.streams.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = guard.get(&subscription_id)
+                && entry
+                    .tx
+                    .send(ScopedStreamEvent {
+                        subscription_id: subscription_id.clone(),
+                        id,
+                        channel,
+                        payload,
+                    })
+                    .is_err()
             {
-                return true;
+                guard.remove(&subscription_id);
             }
-            entry
-                .tx
-                .send(ScopedStreamEvent {
-                    subscription_id: sub_key.clone(),
-                    id: id.clone(),
-                    channel: channel.clone(),
-                    payload: payload.clone(),
-                })
-                .is_ok()
-        });
-    }
-}
-
-impl BusModule for ClientModuleDispatch {
-    fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::host("client-modules")
-            .with_listen(MODULE_DISPATCH_CHANNEL, ChannelVisibility::Private)
-            .with_listen(MODULE_STREAM_CHANNEL, ChannelVisibility::Public)
-            .with_listen(LINK_UP_CHANNEL, ChannelVisibility::Private)
-            .with_listen(LINK_GONE_CHANNEL, ChannelVisibility::Private)
-    }
-
-    fn deliver(
-        &self,
-        bus: &Bus,
-        invocation: ListenerInvocation,
-    ) -> BoxFuture<'_, Result<(), String>> {
-        let bus = bus.clone();
-        let state = Arc::clone(&self.state);
-        Box::pin(async move {
-            match invocation.channel.as_str() {
-                LINK_UP_CHANNEL => {
-                    state.linked.send_replace(true);
-                }
-                LINK_GONE_CHANNEL => {
-                    state.linked.send_replace(false);
-                    state
-                        .pending
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clear();
-                    state
-                        .streams
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .retain(|_, entry| entry.local);
-                }
-                MODULE_STREAM_CHANNEL => {
-                    self.handle_local_stream(&bus, invocation.chain_id, invocation.frame_id);
-                }
-                _ => {
-                    let raw = bus.network.request(invocation.chain_id);
-                    let Ok(msg) = serde_json::from_slice::<ModuleDispatchMessage>(&raw) else {
-                        return Ok(());
-                    };
-                    match msg {
-                        ModuleDispatchMessage::Reply {
-                            id,
-                            ok,
-                            status,
-                            data,
-                            error,
-                        } => {
-                            let waiter = state
-                                .pending
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .remove(&id);
-                            if let Some(waiter) = waiter {
-                                let res = if ok {
-                                    Ok(data.unwrap_or(Value::Null))
-                                } else {
-                                    Err(error_from_reply(status, error))
-                                };
-                                let _ = waiter.send(res);
-                            }
-                        }
-                        ModuleDispatchMessage::StreamEvent {
-                            subscription_id,
-                            id,
-                            channel,
-                            payload,
-                        } => {
-                            let mut guard = state.streams.lock().unwrap_or_else(|e| e.into_inner());
-                            if let Some(entry) = guard.get(&subscription_id)
-                                && entry
-                                    .tx
-                                    .send(ScopedStreamEvent {
-                                        subscription_id: subscription_id.clone(),
-                                        id,
-                                        channel,
-                                        payload,
-                                    })
-                                    .is_err()
-                            {
-                                guard.remove(&subscription_id);
-                            }
-                        }
-                        ModuleDispatchMessage::StreamClosed {
-                            subscription_id, ..
-                        } => {
-                            state
-                                .streams
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .remove(&subscription_id);
-                        }
-                    }
-                }
-            }
-            Ok(())
-        })
+        }
+        ModuleDispatchMessage::StreamClosed {
+            subscription_id, ..
+        } => {
+            state
+                .streams
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&subscription_id);
+        }
     }
 }
 

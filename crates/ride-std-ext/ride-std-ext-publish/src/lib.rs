@@ -19,7 +19,7 @@ wit_bindgen::generate!({
 });
 
 use exports::ride::kernel::module_guest::Guest;
-use ride::kernel::bus::{self, CallOptions, Context, ModuleContext};
+use ride::kernel::bus::{self, ModuleContext, RequestOptions};
 use ride::kernel::sys::NodeRole;
 use ride::std_agent::ext::{ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse};
 use ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
@@ -186,23 +186,20 @@ async fn publish(arguments_json: &str) -> Result<String, String> {
         .map_err(|err| format!("invalid bundle_publish arguments: {err}"))?;
     let request = to_request(&input)?;
     let frame = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
-    let ctx = Context::new();
-    ctx.set_request(frame.as_slice());
-    bus::call(
+    let raw = bus::request(
         PUBLISH_CHANNEL.to_string(),
-        &ctx,
-        CallOptions {
+        frame,
+        RequestOptions {
             allow_draining: false,
-            optional: false,
             target: None,
             timeout_ms: None,
         },
     )
     .await
     .map_err(|err| format!("the kernel refused the publish: {err}"))?;
-    let raw = ctx
-        .response()
-        .ok_or_else(|| "the kernel returned no publish report".to_string())?;
+    if raw.is_empty() {
+        return Err("the kernel returned no publish report".to_string());
+    }
     let reply: PublishReply =
         serde_json::from_slice(&raw).map_err(|err| format!("unreadable publish report: {err}"))?;
     Ok(describe(&reply))
@@ -223,22 +220,21 @@ impl Guest for PublishComponent {
             .await?;
 
         spawn_local(async move {
-            while let Some(c) = cat_sub.next().await {
+            while let Some(d) = cat_sub.next().await {
                 let bytes = serde_json::to_vec(&ToolCatalogResponse {
                     specs: vec![spec()],
                 })
                 .unwrap_or_default();
-                c.set_response(bytes.as_slice());
-                c.finish();
+                d.reply(&bytes);
             }
         });
 
         spawn_local(async move {
-            while let Some(c) = exec_sub.next().await {
+            while let Some(d) = exec_sub.next().await {
                 spawn_local(async move {
                     let res = async {
                         let req: ToolExecuteRequest =
-                            serde_json::from_slice(&c.request()).map_err(|e| e.to_string())?;
+                            serde_json::from_slice(&d.payload()).map_err(|e| e.to_string())?;
                         if req.tool_name != TOOL_NAME {
                             return Err(format!("unknown tool `{}`", req.tool_name));
                         }
@@ -251,14 +247,12 @@ impl Guest for PublishComponent {
                                 .map_err(|e| e.to_string())?,
                             is_error,
                         };
-                        let bytes = serde_json::to_vec(&response).map_err(|e| e.to_string())?;
-                        c.set_response(bytes.as_slice());
-                        Ok::<(), String>(())
+                        serde_json::to_vec(&response).map_err(|e| e.to_string())
                     }
                     .await;
                     match res {
-                        Ok(()) => c.finish(),
-                        Err(err) => c.fail(&err),
+                        Ok(bytes) => d.reply(&bytes),
+                        Err(err) => d.fail(&err),
                     }
                 });
             }

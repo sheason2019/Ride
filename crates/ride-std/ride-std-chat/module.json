@@ -28,6 +28,5 @@
     "navigation",
     "slots:*",
     "layout.topbar"
-  ],
-  "listens": []
+  ]
 }

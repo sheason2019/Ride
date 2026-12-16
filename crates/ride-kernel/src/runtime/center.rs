@@ -16,9 +16,7 @@ use crate::auth::AuthGate;
 use crate::host::http::serve_orchestrator_http;
 use crate::host::lock::{acquire_exclusive_lock, is_file_locked};
 use crate::host::{DEFAULT_PORT, RidePaths, local_url};
-use crate::wasm::lifecycle::emit_service_changed;
-use crate::wasm::topology::resolve_boot_layers;
-use crate::wasm::{ModuleKey, ModuleManifest, NodeRole, Orchestrator, WasmRuntime};
+use crate::wasm::{ModuleKey, NodeRole, Orchestrator, WasmRuntime};
 
 #[derive(Serialize, Deserialize)]
 struct Holder {
@@ -44,12 +42,10 @@ pub(crate) fn global_wasm_runtime() -> Result<&'static WasmRuntime, String> {
         .map_err(Clone::clone)
 }
 
-/// Runs each cold-booted module's `start(ctx)` in cross-bundle `requires` DAG
-/// layer order (parallel within each layer). An error in a native module
-/// aborts the boot; an error in an installed disk bundle isolates only that
-/// bundle (unmounts its modules and records `last_error` when `persist_errors`
-/// is true). Modules whose `requires` cannot be satisfied enter `waiting`
-/// without crashing the daemon.
+/// Runs each cold-booted module's `start(ctx)` concurrently. An error in a
+/// native module aborts the boot; an error in an installed disk bundle isolates
+/// only that bundle (unmounts its modules and records `last_error` when
+/// `persist_errors` is true).
 pub(crate) async fn init_boot_modules(
     orchestrator: &Orchestrator,
     persist_errors: bool,
@@ -59,97 +55,35 @@ pub(crate) async fn init_boot_modules(
     let mut failed_bundles: HashSet<String> = HashSet::new();
     let mut ok_bundles: HashSet<String> = HashSet::new();
 
-    let plan = loop {
-        let running = bus.running_module_keys();
-        let manifests: Vec<(ModuleKey, ModuleManifest)> = running
-            .iter()
-            .map(|(k, m)| (k.clone(), m.manifest()))
-            .collect();
-        let refs: Vec<(ModuleKey, &ModuleManifest)> =
-            manifests.iter().map(|(k, m)| (k.clone(), m)).collect();
-        match resolve_boot_layers(&refs) {
-            Ok(plan) => break plan,
-            Err(cycle_err) => {
-                // Find the first non-native module referenced in the cycle and isolate it.
-                let offender = manifests.iter().find_map(|(key, _)| {
-                    (!key.is_host() && cycle_err.contains(key.as_str()))
-                        .then(|| key.as_str().to_string())
-                });
-                let Some(id) = offender else {
-                    return Err(cycle_err);
-                };
-                if !persist_errors {
-                    return Err(cycle_err);
+    let to_start: Vec<(ModuleKey, _)> = bus.running_module_keys();
+    let results = futures::future::join_all(to_start.into_iter().map(|(key, module)| {
+        let bus_ref = &bus;
+        async move {
+            let res = module.start(bus_ref).await;
+            (key, res)
+        }
+    }))
+    .await;
+
+    for (key, res) in results {
+        match res {
+            Ok(()) => {
+                if !key.is_host() && !failed_bundles.contains(key.as_str()) {
+                    ok_bundles.insert(key.as_str().to_string());
                 }
-                eprintln!("module `{id}` isolated during boot: {cycle_err}");
+            }
+            Err(err) => {
+                let msg = format!("module `{}` start failed: {err}", key.as_str());
+                if key.is_host() || !persist_errors {
+                    return Err(msg);
+                }
+                let id = key.as_str().to_string();
+                eprintln!("module `{id}` isolated during boot: {msg}");
                 failed_bundles.insert(id.clone());
+                ok_bundles.remove(&id);
                 let _ = bus.unmount(&id).await;
                 if let Some(loader) = &loader {
-                    loader.record_module_error(&id, Some(cycle_err));
-                }
-            }
-        }
-    };
-
-    for waiting in plan.waiting {
-        let key = ModuleKey::new(&waiting.id);
-        bus.move_to_waiting(&key, waiting.missing_requires);
-    }
-
-    for layer in plan.layers {
-        let mut to_start = Vec::new();
-        for key in layer {
-            if !key.is_host() && failed_bundles.contains(key.as_str()) {
-                continue;
-            }
-            let Some((_, module)) = bus
-                .running_module_keys()
-                .into_iter()
-                .find(|(k, _)| k == &key)
-            else {
-                continue;
-            };
-            let manifest = module.manifest();
-            let missing = bus.missing_requires_for(&key, &manifest.requires);
-            if !missing.is_empty() {
-                bus.move_to_waiting(&key, missing);
-                continue;
-            }
-            to_start.push((key, manifest, module));
-        }
-
-        let results =
-            futures::future::join_all(to_start.into_iter().map(|(key, manifest, module)| {
-                let bus_ref = &bus;
-                async move {
-                    let res = module.start(bus_ref).await;
-                    (key, manifest, res)
-                }
-            }))
-            .await;
-
-        for (key, manifest, res) in results {
-            match res {
-                Ok(()) => {
-                    bus.mark_started(&key);
-                    emit_service_changed(&bus, &key, &manifest, "ready").await;
-                    if !key.is_host() && !failed_bundles.contains(key.as_str()) {
-                        ok_bundles.insert(key.as_str().to_string());
-                    }
-                }
-                Err(err) => {
-                    let msg = format!("module `{}` start failed: {err}", key.as_str());
-                    if key.is_host() || !persist_errors {
-                        return Err(msg);
-                    }
-                    let id = key.as_str().to_string();
-                    eprintln!("module `{id}` isolated during boot: {msg}");
-                    failed_bundles.insert(id.clone());
-                    ok_bundles.remove(&id);
-                    let _ = bus.unmount(&id).await;
-                    if let Some(loader) = &loader {
-                        loader.record_module_error(&id, Some(msg));
-                    }
+                    loader.record_module_error(&id, Some(msg));
                 }
             }
         }

@@ -1,6 +1,6 @@
 //! Bus client for `ride-std::agent::api`.
 
-use crate::ride::kernel::bus::{self, CallOptions, Context};
+use crate::ride::kernel::bus::{self, RequestOptions};
 use crate::ride::std_agent::api::{
     AgentView, ApiReply, ApiRequest, ApiResponse, CreateRequest, GetRequest, PageRead, PostRequest,
     RecordByIdRead, SearchRead,
@@ -51,22 +51,19 @@ async fn call_raw<Req: Serialize, Resp: DeserializeOwned>(
     request: &Req,
 ) -> Result<Resp, String> {
     let frame = serde_json::to_vec(request).map_err(|err| err.to_string())?;
-    let ctx = Context::new();
-    ctx.set_request(&frame);
-    bus::call(
+    let answer = bus::request(
         channel.to_string(),
-        &ctx,
-        CallOptions {
+        frame,
+        RequestOptions {
             allow_draining: false,
-            optional: false,
             target: None,
             timeout_ms: None,
         },
     )
     .await?;
-    let answer = ctx
-        .response()
-        .ok_or_else(|| format!("nothing answered on `{channel}`"))?;
+    if answer.is_empty() {
+        return Err(format!("nothing answered on `{channel}`"));
+    }
     serde_json::from_slice(&answer).map_err(|err| err.to_string())
 }
 

@@ -301,9 +301,7 @@ fn detail_footer_items(screen: &DaemonScreen) -> &'static [(&'static str, &'stat
             let has_pending = screen
                 .filtered_bundles()
                 .get(screen.bundle_cursor)
-                .is_some_and(|(_, b)| {
-                    !b.pending_permissions.is_empty() || !b.pending_channel_approvals.is_empty()
-                });
+                .is_some_and(|(_, b)| !b.pending_permissions.is_empty());
             match (has_pending, no_routes) {
                 (true, true) => &[
                     ("↑↓", "选择"),

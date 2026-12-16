@@ -2,7 +2,7 @@
 //! are served by `ride-std-dispatch`.
 
 use crate::machines;
-use crate::ride::kernel::bus::Context;
+use crate::ride::kernel::bus::Delivery;
 use crate::ride::std_agent::ext::{InstructionResponse, InstructionSection};
 use crate::ride::std_provider::types::{ExtHttpRequest, ExtHttpResponse};
 use base64::Engine;
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 
 /// `ride-std::ext::instruction`: how the model names a machine.
-pub(crate) async fn instruction(ctx: &Context) -> Result<(), String> {
+pub(crate) async fn instruction() -> Result<Vec<u8>, String> {
     let response = InstructionResponse {
         sections: vec![InstructionSection {
             id: "machines".into(),
@@ -20,9 +20,7 @@ pub(crate) async fn instruction(ctx: &Context) -> Result<(), String> {
             content: "每次调用 bash、read、write、edit、grep、glob 都用 `machine` 写明在哪台机器的哪个目录执行；用 `machines` 查看可用机器。".into(),
         }],
     };
-    let encoded = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_response(encoded.as_slice());
-    Ok(())
+    serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
 fn workspace_context() -> (Option<String>, Option<String>) {
@@ -116,9 +114,9 @@ fn read_host_image(raw_path: &str, map_host: impl Fn(&str) -> String) -> (u16, V
 }
 
 /// `kernel::ext_http`: machines listing, workspace context metadata, and host image reading.
-pub(crate) async fn http(ctx: &Context) -> Result<(), String> {
+pub(crate) async fn http(d: &Delivery) -> Result<Vec<u8>, String> {
     let request: ExtHttpRequest =
-        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let method = request.method.to_ascii_uppercase();
     let (status, payload) = match (method.as_str(), request.path.as_str()) {
         ("GET", "/machines") | ("GET", "/") => (200, json!({ "machines": machines::list() })),
@@ -146,16 +144,11 @@ pub(crate) async fn http(ctx: &Context) -> Result<(), String> {
         content_type: "application/json".into(),
         body: serde_json::to_vec(&payload).map_err(|err| err.to_string())?,
     };
-    let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_response(bytes.as_slice());
-    Ok(())
+    serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
-pub(crate) fn rpc(ctx: &Context) -> Result<(), String> {
-    let bytes = serde_json::to_vec(&json!({ "machines": machines::list() }))
-        .map_err(|err| err.to_string())?;
-    ctx.set_response(bytes.as_slice());
-    Ok(())
+pub(crate) fn rpc() -> Result<Vec<u8>, String> {
+    serde_json::to_vec(&json!({ "machines": machines::list() })).map_err(|err| err.to_string())
 }
 
 #[cfg(test)]

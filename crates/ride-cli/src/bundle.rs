@@ -21,9 +21,7 @@ use ride_kernel::bundle::{
     prepare_local_install, resolve_bundle_alias,
 };
 use ride_kernel::http_client::KernelHttpClient;
-use ride_kernel::{
-    ChannelApproval, DangerousPermission, ModuleManifest, PackageDependency, RidePaths, storage_key,
-};
+use ride_kernel::{DangerousPermission, ModuleManifest, PackageDependency, RidePaths, storage_key};
 use serde_json::Value;
 
 const DEFAULT_CATALOG_JSON: &str = include_str!("../../../config/bundle-catalog.default.json");
@@ -52,7 +50,7 @@ enum BundleCommand {
     Install {
         /// Package alias, OCI reference (`ghcr.io/org/mod`, `owner/repo[@tag]`), local OCI layout directory, plain module directory with `module.json` (packed automatically), or `.oci.tar` / `.oci.tar.gz` file
         source: String,
-        /// Approve dangerous permissions or channel accesses (`host_fs`, `<origin>#<path>`, comma-separated allowed); repeatable
+        /// Approve dangerous permissions (`host_fs`, comma-separated allowed); repeatable
         #[arg(long = "approve", value_parser = parse_approve_specs)]
         approve: Vec<Vec<String>>,
         /// Approve everything the module declares. Only with a non-interactive
@@ -67,7 +65,7 @@ enum BundleCommand {
     Dev {
         /// Local OCI layout directory, plain module directory (`module.json`), or `.oci.tar` / `.oci.tar.gz` archive
         source: String,
-        /// Approve dangerous permissions or channel overrides (comma-separated allowed); repeatable
+        /// Approve dangerous permissions (comma-separated allowed); repeatable
         #[arg(long = "approve", value_parser = parse_approve_specs)]
         approve: Vec<Vec<String>>,
         /// Approve everything the module declares on initial install (non-interactive stdin only)
@@ -89,7 +87,7 @@ enum BundleCommand {
     Upgrade {
         /// Canonical module ID (`local/<name>` or `<registry>/<repo>`) or catalog alias
         id: String,
-        /// Approve dangerous permissions or channel overrides (comma-separated allowed); repeatable
+        /// Approve dangerous permissions (comma-separated allowed); repeatable
         #[arg(long = "approve", value_parser = parse_approve_specs)]
         approve: Vec<Vec<String>>,
         /// Approve every newly declared permission (non-interactive stdin only)
@@ -155,11 +153,7 @@ enum MirrorCommand {
 }
 
 fn parse_approval_token(raw: &str) -> Result<String, String> {
-    if raw.contains('#') {
-        Ok(ChannelApproval::parse_spec(raw)?.format_spec())
-    } else {
-        Ok(permission_name(parse_permission(raw)?).to_string())
-    }
+    Ok(permission_name(parse_permission(raw)?).to_string())
 }
 
 fn parse_approve_specs(spec: &str) -> Result<Vec<String>, String> {
@@ -465,8 +459,7 @@ async fn install(
     } else if is_oci_spec(&resolved_remote) && interactive && ask_or_auto {
         let preview = client.bundles_inspect_remote(&resolved_remote).await?;
         print_preview(&preview);
-        let pending_tokens =
-            approval_tokens_from_pending(&preview.permissions, &preview.channel_approvals);
+        let pending_tokens = approval_tokens_from_pending(&preview.permissions);
         if !pending_tokens.is_empty() {
             let Some(preapproved) = prompt_approvals(
                 "Download and grant permissions? [y=all, N=cancel] ",
@@ -616,16 +609,11 @@ async fn upgrade(
     finish_approval(client, report, interactive, ask_or_auto, yes).await
 }
 
-fn approval_tokens_from_pending(
-    pending: &[DangerousPermission],
-    pending_channels: &[ChannelApproval],
-) -> Vec<String> {
-    let mut tokens: Vec<String> = pending
+fn approval_tokens_from_pending(pending: &[DangerousPermission]) -> Vec<String> {
+    pending
         .iter()
         .map(|p| permission_name(*p).to_string())
-        .collect();
-    tokens.extend(pending_channels.iter().map(ChannelApproval::format_spec));
-    tokens
+        .collect()
 }
 
 fn prompt_approvals(
@@ -642,7 +630,7 @@ fn prompt_approvals(
     }
 }
 
-fn print_pending(pending: &[DangerousPermission], pending_channels: &[ChannelApproval]) {
+fn print_pending(pending: &[DangerousPermission]) {
     if !pending.is_empty() {
         let names: Vec<&str> = pending.iter().map(|p| permission_name(*p)).collect();
         println!("    permissions: {}", names.join(", "));
@@ -653,13 +641,6 @@ fn print_pending(pending: &[DangerousPermission], pending_channels: &[ChannelApp
                 describe_permission(*permission)
             );
         }
-    }
-    if !pending_channels.is_empty() {
-        let specs: Vec<String> = pending_channels
-            .iter()
-            .map(ChannelApproval::format_spec)
-            .collect();
-        println!("    channels: {}", specs.join(", "));
     }
 }
 
@@ -680,14 +661,14 @@ async fn finish_approval(
     ask_or_auto: bool,
     yes: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if (report.pending.is_empty() && report.pending_channel_approvals.is_empty()) || !ask_or_auto {
+    if report.pending.is_empty() || !ask_or_auto {
         print_report(&report);
         return Ok(());
     }
-    let all = approval_tokens_from_pending(&report.pending, &report.pending_channel_approvals);
+    let all = approval_tokens_from_pending(&report.pending);
     if interactive {
         println!("{} {} has pending approvals:", report.id, report.version);
-        print_pending(&report.pending, &report.pending_channel_approvals);
+        print_pending(&report.pending);
         let Some(selected) =
             prompt_approvals("Grant these? Unapproved modules stay off. [y/N] ", &all)?
         else {
@@ -734,9 +715,9 @@ fn print_preview(preview: &RemoteBundlePreview) {
         preview.missing_layer_count,
         preview.missing_layer_bytes
     );
-    if !preview.permissions.is_empty() || !preview.channel_approvals.is_empty() {
+    if !preview.permissions.is_empty() {
         println!("  declared approvals:");
-        print_pending(&preview.permissions, &preview.channel_approvals);
+        print_pending(&preview.permissions);
     }
 }
 
@@ -753,20 +734,10 @@ fn print_report(report: &BundleReport) {
             "installed, not running".to_string()
         }
     );
-    if !report.pending.is_empty() || !report.pending_channel_approvals.is_empty() {
+    if !report.pending.is_empty() {
         println!("  waiting for approval:");
-        print_pending(&report.pending, &report.pending_channel_approvals);
-        let hint = report
-            .pending
-            .first()
-            .map(|p| permission_name(*p).to_string())
-            .or_else(|| {
-                report
-                    .pending_channel_approvals
-                    .first()
-                    .map(ChannelApproval::format_spec)
-            });
-        if let Some(token) = hint {
+        print_pending(&report.pending);
+        if let Some(token) = report.pending.first().map(|p| permission_name(*p)) {
             println!("  `ride bundle enable {} --approve {token}`", report.id);
         }
     }
@@ -813,9 +784,7 @@ fn print_bundles(bundles: &[BundleView]) {
             } else {
                 "enabled"
             }
-        } else if !bundle.pending_permissions.is_empty()
-            || !bundle.pending_channel_approvals.is_empty()
-        {
+        } else if !bundle.pending_permissions.is_empty() {
             "pending"
         } else {
             "disabled"
@@ -835,12 +804,9 @@ fn print_bundles(bundles: &[BundleView]) {
                 format_perms(&bundle.pending_permissions)
             );
         }
-        if !bundle.pending_permissions.is_empty() || !bundle.pending_channel_approvals.is_empty() {
+        if !bundle.pending_permissions.is_empty() {
             println!("  waiting for approval:");
-            print_pending(
-                &bundle.pending_permissions,
-                &bundle.pending_channel_approvals,
-            );
+            print_pending(&bundle.pending_permissions);
         }
         match &bundle.source {
             BundleSource::Oci {
@@ -883,17 +849,10 @@ mod tests {
         }
         assert!(parse_approve_specs("").is_err());
         assert!(parse_approve_specs("host_disk").is_err());
-
-        let ch = parse_approve_specs("ghcr.io/sheason2019/ride-api/provider#stream")
-            .expect("channel approval");
-        assert_eq!(ch, vec!["ghcr.io/sheason2019/ride-api/provider#stream"]);
+        assert!(parse_approve_specs("ghcr.io/sheason2019/ride-api/provider#stream").is_err());
         assert_eq!(
-            parse_approve_specs("ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest,host_fs")
-                .expect("multi"),
-            vec![
-                "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest",
-                "host_fs"
-            ]
+            parse_approve_specs("host_fs,host_net").expect("multi"),
+            vec!["host_fs", "host_net"]
         );
     }
 

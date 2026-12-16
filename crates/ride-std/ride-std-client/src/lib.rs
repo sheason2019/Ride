@@ -30,7 +30,7 @@ pub use crate::exports::ride::std_client::view::{
     ToolPart, ToolStatus, VideoPart,
 };
 
-use crate::ride::kernel::bus::{Context, ModuleContext};
+use crate::ride::kernel::bus::{Delivery, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
 use wit_bindgen::rt::async_support::spawn_local;
 
@@ -65,13 +65,13 @@ impl exports::ride::kernel::module_guest::Guest for ClientComponent {
                     | client::rpc_bridge::STREAM_CHANNEL
             );
             spawn_local(async move {
-                while let Some(c) = sub.next().await {
+                while let Some(d) = sub.next().await {
                     if concurrent {
                         spawn_local(async move {
-                            finish_channel(dispatch_channel(ch, &c).await, &c);
+                            finish_channel(dispatch_channel(ch, &d).await, &d);
                         });
                     } else {
-                        finish_channel(dispatch_channel(ch, &c).await, &c);
+                        finish_channel(dispatch_channel(ch, &d).await, &d);
                     }
                 }
             });
@@ -84,21 +84,21 @@ impl exports::ride::kernel::module_guest::Guest for ClientComponent {
     }
 }
 
-fn finish_channel(res: Result<(), String>, ctx: &Context) {
+fn finish_channel(res: Result<Vec<u8>, String>, d: &Delivery) {
     match res {
-        Ok(()) => ctx.finish(),
-        Err(err) => ctx.fail(&err),
+        Ok(bytes) => d.reply(&bytes),
+        Err(err) => d.fail(&err),
     }
 }
 
-async fn dispatch_channel(channel: &str, ctx: &Context) -> Result<(), String> {
+async fn dispatch_channel(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
     match channel {
-        "host/kernel#module/rpc" => client::rpc_bridge::handle_rpc(ctx).await,
-        "host/kernel#ext/http" => client::rpc_bridge::handle_ext_http(ctx).await,
-        client::rpc_bridge::STREAM_CHANNEL => client::rpc_bridge::handle_stream(ctx).await,
+        "host/kernel#module/rpc" => client::rpc_bridge::handle_rpc(d).await,
+        "host/kernel#ext/http" => client::rpc_bridge::handle_ext_http(d).await,
+        client::rpc_bridge::STREAM_CHANNEL => client::rpc_bridge::handle_stream(d).await,
         _ => {
-            network::handle(channel, ctx).await;
-            Ok(())
+            network::handle(channel, d).await;
+            Ok(Vec::new())
         }
     }
 }

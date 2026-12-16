@@ -13,15 +13,13 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::host::RidePaths;
-use crate::wasm::{
-    BundlePermissions, ChannelApproval, DangerousPermission, ModuleManifest, NodeRole, WasmRuntime,
-};
+use crate::wasm::{BundlePermissions, DangerousPermission, ModuleManifest, NodeRole, WasmRuntime};
 
 mod archive;
 pub mod cas;
 pub mod catalog;
 pub mod channel;
-mod channel_peer;
+pub(crate) mod channel_peer;
 mod distribute;
 pub mod identity;
 mod install;
@@ -40,7 +38,7 @@ pub use archive::{MAX_BUNDLE_ARTIFACT_BYTES, safe_relative};
 pub use catalog::{BundleCatalogConfig, BundleCatalogEntry, load_catalog, resolve_bundle_alias};
 pub use channel::{
     BUNDLE_PUBLISH_CHANNEL, BUNDLES_CHANNEL, BundleChangeNotice, BundlePublishFile,
-    BundlePublishReply, BundlePublishRequest, KernelBundleModule, PeerBundleModule,
+    BundlePublishReply, BundlePublishRequest,
 };
 pub use identity::{
     CanonicalId, InterfaceId, KERNEL_ORIGIN, PackageDependency, ProvidedInterface, SemVer,
@@ -130,12 +128,6 @@ pub struct BundleView {
     pub approved_permissions: Vec<DangerousPermission>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_permissions: Vec<DangerousPermission>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub declared_channel_approvals: Vec<ChannelApproval>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub approved_channel_approvals: Vec<ChannelApproval>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pending_channel_approvals: Vec<ChannelApproval>,
     #[serde(default)]
     pub has_wasm: bool,
     #[serde(default)]
@@ -244,7 +236,6 @@ pub fn seed_bundle_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> 
     std::fs::rename(&staging, &code).map_err(|err| err.to_string())?;
     let mut state = BundleState::new(&manifest.id, &manifest.version);
     state.approved_permissions = manifest.permissions.dangerous.clone();
-    state.approved_channels = manifest.required_channel_approvals();
     state.save(&dirs.state())
 }
 
@@ -360,27 +351,10 @@ pub fn module_pending_permissions(
     pending_permissions(&module.permissions, &state.approved_permissions)
 }
 
-pub fn module_approved_channel_approvals(state: &BundleState) -> Vec<ChannelApproval> {
-    state.approved_channels.clone()
-}
-
-pub fn module_pending_channel_approvals(
-    module: &ModuleManifest,
-    state: &BundleState,
-) -> Vec<ChannelApproval> {
-    module
-        .required_channel_approvals()
-        .into_iter()
-        .filter(|item| !state.approved_channels.contains(item))
-        .collect()
-}
-
-/// Whether the module package is effectively active: not disabled, all
-/// declared dangerous permissions approved, and all required channel hooks approved.
+/// Whether the module package is effectively active: not disabled and all
+/// declared dangerous permissions approved.
 pub fn module_effectively_enabled(module: &ModuleManifest, state: &BundleState) -> bool {
-    !state.disabled
-        && module_pending_permissions(module, state).is_empty()
-        && module_pending_channel_approvals(module, state).is_empty()
+    !state.disabled && module_pending_permissions(module, state).is_empty()
 }
 
 /// Directories of one installed OCI module package under `<home>/modules/<storage_key>/`.

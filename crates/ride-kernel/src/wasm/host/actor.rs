@@ -4,8 +4,8 @@
 
 use super::{ActorChannels, HostModuleContext, HostState, PendingDelivery, WasmRuntime};
 use crate::wasm::{
-    BundleContext, BundlePermissions, Bus, BusModule, InstanceTask, KernelError,
-    ListenerInvocation, ModuleManifest, wit_interface_matches,
+    BundleContext, BundlePermissions, Bus, BusModule, Delivery, InstanceTask, KernelError,
+    ModuleManifest, wit_interface_matches,
 };
 use futures::future::BoxFuture;
 use std::collections::HashMap;
@@ -283,10 +283,6 @@ impl BusModule for WasmModule {
         self.bundle_ctx.permissions.clone()
     }
 
-    fn approved_channels(&self) -> Vec<crate::wasm::ChannelApproval> {
-        self.bundle_ctx.approved_channels.clone()
-    }
-
     fn sandbox_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.bundle_ctx.sandbox_dir.clone())
     }
@@ -301,15 +297,7 @@ impl BusModule for WasmModule {
             .any(|exported| wit_interface_matches(exported, iface))
     }
 
-    fn is_subscribed(&self, channel: &str) -> bool {
-        self.active_subs
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(channel)
-            .is_some_and(|tx| !tx.is_closed())
-    }
-
-    fn active_subscriptions(&self) -> Vec<String> {
+    fn subscriptions(&self) -> Vec<String> {
         self.active_subs
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -317,6 +305,14 @@ impl BusModule for WasmModule {
             .filter(|(_, tx)| !tx.is_closed())
             .map(|(ch, _)| ch.clone())
             .collect()
+    }
+
+    fn is_subscribed(&self, channel: &str) -> bool {
+        self.active_subs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(channel)
+            .is_some_and(|tx| !tx.is_closed())
     }
 
     fn start(&self, bus: &Bus) -> BoxFuture<'_, Result<(), String>> {
@@ -332,41 +328,35 @@ impl BusModule for WasmModule {
         })
     }
 
-    fn deliver(
-        &self,
-        _bus: &Bus,
-        invocation: ListenerInvocation,
-    ) -> BoxFuture<'_, Result<(), String>> {
+    fn deliver(&self, _bus: &Bus, delivery: Delivery) -> BoxFuture<'_, Result<Vec<u8>, String>> {
         let draining = self.draining.load(Ordering::Acquire);
         let module_name = self.manifest.id.clone();
         let sub_tx = self
             .active_subs
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&invocation.subscription)
+            .get(&delivery.subscription)
             .cloned();
         Box::pin(async move {
-            if !invocation.allow_draining && draining {
-                return Err("wasm module is draining".to_string());
+            if draining && self.teardown_flag.load(Ordering::Acquire) {
+                return Err("wasm module is tearing down".to_string());
             }
             let Some(tx) = sub_tx else {
                 return Err(format!(
                     "module `{module_name}` is not subscribed to `{}`",
-                    invocation.subscription
+                    delivery.subscription
                 ));
             };
             let (reply, rx) = tokio::sync::oneshot::channel();
             let msg = PendingDelivery {
-                chain_id: invocation.chain_id,
-                frame_id: invocation.frame_id,
-                next_index: invocation.step_index + 1,
-                allow_next: invocation.allow_next,
+                meta: delivery.meta,
+                payload: delivery.payload,
                 reply,
             };
             tx.send(msg).map_err(|_| {
                 format!(
                     "module `{module_name}` closed subscription `{}`",
-                    invocation.subscription
+                    delivery.subscription
                 )
             })?;
             rx.await

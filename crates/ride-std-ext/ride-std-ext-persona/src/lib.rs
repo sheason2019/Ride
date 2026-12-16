@@ -5,7 +5,7 @@
 
 mod tui;
 
-use crate::ride::kernel::bus::{self, CallOptions, Context, ModuleContext};
+use crate::ride::kernel::bus::{self, Delivery, ModuleContext, RequestOptions};
 use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_agent::api::{
     AgentView, ApiReply, ApiRequest, ApiResponse, ExtStateKey, ExtStateWrite, FieldPatch,
@@ -72,27 +72,27 @@ impl exports::ride::kernel::module_guest::Guest for PersonaComponent {
                 for ch in PERSONA_CHANNELS {
                     let mut sub = ctx.subscribe(ch.to_string()).await?;
                     spawn_local(async move {
-                        while let Some(c) = sub.next().await {
+                        while let Some(d) = sub.next().await {
                             spawn_local(async move {
                                 let res = match ch {
                                     "ghcr.io/sheason2019/ride-api/agent#ext/instruction" => {
-                                        instruction(&c).await
+                                        instruction(&d).await
                                     }
                                     "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog" => {
-                                        catalog(&c).await
+                                        catalog(&d).await
                                     }
-                                    "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute" => {
-                                        execute(&c).await
+                                    "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self" => {
+                                        execute(&d).await
                                     }
-                                    "host/kernel#ext/http" => http(&c).await,
-                                    "host/kernel#module/rpc" => rpc(&c).await,
+                                    "host/kernel#ext/http" => http(&d).await,
+                                    "host/kernel#module/rpc" => rpc(&d).await,
                                     other => Err(format!(
                                         "ride-std-ext-persona does not listen on `{other}`"
                                     )),
                                 };
                                 match res {
-                                    Ok(()) => c.finish(),
-                                    Err(err) => c.fail(&err),
+                                    Ok(bytes) => d.reply(&bytes),
+                                    Err(err) => d.fail(&err),
                                 }
                             });
                         }
@@ -185,23 +185,20 @@ async fn call_raw<Req: serde::Serialize, Resp: DeserializeOwned>(
     channel: &str,
     request: &Req,
 ) -> Result<Resp, String> {
-    let ctx = Context::new();
     let frame = serde_json::to_vec(request).map_err(|err| err.to_string())?;
-    ctx.set_request(frame.as_slice());
-    bus::call(
+    let answer = bus::request(
         channel.to_string(),
-        &ctx,
-        CallOptions {
+        frame,
+        RequestOptions {
             allow_draining: false,
-            optional: false,
             target: None,
             timeout_ms: None,
         },
     )
     .await?;
-    let answer = ctx
-        .response()
-        .ok_or_else(|| format!("nothing answered on `{channel}`"))?;
+    if answer.is_empty() {
+        return Err(format!("nothing answered on `{channel}`"));
+    }
     serde_json::from_slice(&answer).map_err(|err| err.to_string())
 }
 
@@ -397,14 +394,14 @@ fn persona_spec() -> ToolSpec {
     }
 }
 
-async fn instruction(ctx: &Context) -> Result<(), String> {
+async fn instruction(d: &Delivery) -> Result<Vec<u8>, String> {
     let request: InstructionRequest =
-        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     if request.subagent {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let Some(text) = persona_of(&request.agent_id).await.map(|state| state.text) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let response = InstructionResponse {
         sections: vec![InstructionSection {
@@ -413,28 +410,24 @@ async fn instruction(ctx: &Context) -> Result<(), String> {
             content: format!("## 你的自我定义\n{text}"),
         }],
     };
-    let wire_bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_response(wire_bytes.as_slice());
-    Ok(())
+    serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
-async fn catalog(ctx: &Context) -> Result<(), String> {
+async fn catalog(d: &Delivery) -> Result<Vec<u8>, String> {
     let request: ToolCatalogRequest =
-        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     if request.subagent {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let response = ToolCatalogResponse {
         specs: vec![persona_spec()],
     };
-    let wire_bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_response(wire_bytes.as_slice());
-    Ok(())
+    serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
-async fn execute(ctx: &Context) -> Result<(), String> {
+async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
     let request: ToolExecuteRequest =
-        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     if request.tool_name != PERSONA_TOOL {
         return Err(format!("unknown persona tool: {}", request.tool_name));
     }
@@ -493,9 +486,7 @@ async fn execute(ctx: &Context) -> Result<(), String> {
             .map_err(|e| e.to_string())?,
         is_error,
     };
-    let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_response(bytes.as_slice());
-    Ok(())
+    serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -549,9 +540,9 @@ async fn update_agent_self(agent_id: &str, body: UpdateSelfBody) -> Result<Agent
     Ok(agent_self_from(view, persona))
 }
 
-async fn http(ctx: &Context) -> Result<(), String> {
+async fn http(d: &Delivery) -> Result<Vec<u8>, String> {
     let request: ExtHttpRequest =
-        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let is_get = request.method.eq_ignore_ascii_case("GET");
     let is_put = request.method.eq_ignore_ascii_case("PUT");
     let module_ok = request.module == "ride-std-ext-persona" || request.module == "persona";
@@ -560,8 +551,7 @@ async fn http(ctx: &Context) -> Result<(), String> {
         || !request.path.starts_with("/agents/")
         || !request.path.ends_with("/self")
     {
-        return write_json_http(
-            ctx,
+        return json_http(
             404,
             &serde_json::json!({ "error": "persona route not found" }),
         );
@@ -582,25 +572,19 @@ async fn http(ctx: &Context) -> Result<(), String> {
         }
     };
     match answer {
-        Ok(current) => write_json_http(ctx, status, &current),
-        Err(err) => write_json_http(ctx, status, &serde_json::json!({ "error": err })),
+        Ok(current) => json_http(status, &current),
+        Err(err) => json_http(status, &serde_json::json!({ "error": err })),
     }
 }
 
-fn write_json_http<T: serde::Serialize>(
-    ctx: &Context,
-    status: u16,
-    value: &T,
-) -> Result<(), String> {
+fn json_http<T: serde::Serialize>(status: u16, value: &T) -> Result<Vec<u8>, String> {
     let body = serde_json::to_vec(value).map_err(|err| err.to_string())?;
     let response = ExtHttpResponse {
         status,
         content_type: "application/json".into(),
         body,
     };
-    let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_response(bytes.as_slice());
-    Ok(())
+    serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
 #[derive(Deserialize)]
@@ -616,8 +600,8 @@ enum PersonaRpc {
     },
 }
 
-async fn rpc(ctx: &Context) -> Result<(), String> {
-    let req: PersonaRpc = serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+async fn rpc(d: &Delivery) -> Result<Vec<u8>, String> {
+    let req: PersonaRpc = serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let out = match req {
         PersonaRpc::GetSelf { agent_id } => agent_self(&agent_id)
             .await
@@ -626,14 +610,12 @@ async fn rpc(ctx: &Context) -> Result<(), String> {
             .await
             .and_then(|v| serde_json::to_vec(&v).map_err(|e| e.to_string())),
     };
-    let bytes = match out {
-        Ok(bytes) => bytes,
+    match out {
+        Ok(bytes) => Ok(bytes),
         Err(err) => {
-            serde_json::to_vec(&serde_json::json!({ "error": err })).map_err(|e| e.to_string())?
+            serde_json::to_vec(&serde_json::json!({ "error": err })).map_err(|e| e.to_string())
         }
-    };
-    ctx.set_response(bytes.as_slice());
-    Ok(())
+    }
 }
 
 #[cfg(test)]

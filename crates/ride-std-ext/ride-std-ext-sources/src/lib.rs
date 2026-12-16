@@ -31,7 +31,7 @@ pub struct SourcesComponent;
 const SOURCES_TOOL: &str = "sources";
 const AGENT_API: &str = "ghcr.io/sheason2019/ride-api/agent#api";
 
-use crate::ride::kernel::bus::{self, CallOptions, Context, ModuleContext};
+use crate::ride::kernel::bus::{self, Delivery, ModuleContext, RequestOptions};
 use crate::ride::kernel::sys::NodeRole;
 use wit_bindgen::rt::async_support::spawn_local;
 
@@ -57,29 +57,31 @@ impl exports::ride::kernel::module_guest::Guest for SourcesComponent {
         }
         for (ch, mut sub) in subs {
             spawn_local(async move {
-                while let Some(c) = sub.next().await {
+                while let Some(d) = sub.next().await {
                     spawn_local(async move {
                         let res = match ch {
                             "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog" => {
-                                catalog(&c).await
+                                catalog(&d).await
                             }
-                            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute" => {
-                                execute(&c).await
+                            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self" => {
+                                execute(&d).await
                             }
                             "ghcr.io/sheason2019/ride-api/agent#ext/instruction" => {
-                                instruction(&c).await
+                                instruction(&d).await
                             }
                             "ghcr.io/sheason2019/ride-api/agent#event" => {
-                                supervisor::on_agent_event(&c.request()).await
+                                supervisor::on_agent_event(&d.payload())
+                                    .await
+                                    .map(|()| Vec::new())
                             }
-                            "host/kernel#ext/http" => http(&c),
+                            "host/kernel#ext/http" => http(&d),
                             other => {
                                 Err(format!("ride-std-ext-sources does not listen on `{other}`"))
                             }
                         };
                         match res {
-                            Ok(()) => c.finish(),
-                            Err(err) => c.fail(&err),
+                            Ok(bytes) => d.reply(&bytes),
+                            Err(err) => d.fail(&err),
                         }
                     });
                 }
@@ -98,22 +100,19 @@ export!(SourcesComponent);
 pub(crate) async fn post_to_agent(request: PostRequest) -> Result<String, String> {
     let channel = AGENT_API;
     let frame = serde_json::to_vec(&ApiRequest::Post(request)).map_err(|err| err.to_string())?;
-    let ctx = Context::new();
-    ctx.set_request(&frame);
-    bus::call(
+    let raw_frame = bus::request(
         channel.to_string(),
-        &ctx,
-        CallOptions {
+        frame,
+        RequestOptions {
             allow_draining: false,
-            optional: false,
             target: None,
             timeout_ms: None,
         },
     )
     .await?;
-    let raw_frame = ctx
-        .response()
-        .ok_or_else(|| format!("channel `{channel}` wrote no response"))?;
+    if raw_frame.is_empty() {
+        return Err(format!("channel `{channel}` wrote no response"));
+    }
     match serde_json::from_slice::<ApiResponse>(&raw_frame).map_err(|err| err.to_string())? {
         ApiResponse::Ok(ApiReply::ItemId(id)) => Ok(id),
         ApiResponse::Ok(_) => Err(format!("unexpected reply from `{channel}`")),
@@ -124,21 +123,20 @@ pub(crate) async fn post_to_agent(request: PostRequest) -> Result<String, String
 pub(crate) async fn history_last_answer(agent_id: &str) -> Option<String> {
     let channel = AGENT_API;
     let frame = serde_json::to_vec(&ApiRequest::LastAnswer(agent_id.to_string())).ok()?;
-    let ctx = Context::new();
-    ctx.set_request(&frame);
-    bus::call(
+    let raw_frame = bus::request(
         channel.to_string(),
-        &ctx,
-        CallOptions {
+        frame,
+        RequestOptions {
             allow_draining: false,
-            optional: false,
             target: None,
             timeout_ms: None,
         },
     )
     .await
     .ok()?;
-    let raw_frame = ctx.response()?;
+    if raw_frame.is_empty() {
+        return None;
+    }
     match serde_json::from_slice::<ApiResponse>(&raw_frame).ok()? {
         ApiResponse::Ok(ApiReply::Text(text)) => text,
         ApiResponse::Ok(_) | ApiResponse::Err(_) => None,
@@ -199,23 +197,21 @@ fn sources_spec() -> ToolSpec {
     }
 }
 
-async fn catalog(ctx: &Context) -> Result<(), String> {
+async fn catalog(d: &Delivery) -> Result<Vec<u8>, String> {
     let request: ToolCatalogRequest =
-        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     if request.subagent {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let response = ToolCatalogResponse {
         specs: vec![sources_spec()],
     };
-    let response_bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_response(response_bytes.as_slice());
-    Ok(())
+    serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
-async fn execute(ctx: &Context) -> Result<(), String> {
+async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
     let request: ToolExecuteRequest =
-        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     if request.tool_name != SOURCES_TOOL {
         return Err(format!("unknown sources tool: {}", request.tool_name));
     }
@@ -231,9 +227,7 @@ async fn execute(ctx: &Context) -> Result<(), String> {
             .map_err(|err| err.to_string())?,
         is_error,
     };
-    let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_response(bytes.as_slice());
-    Ok(())
+    serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
 async fn apply(input: SourcesInput) -> Result<String, String> {
@@ -307,34 +301,28 @@ async fn apply(input: SourcesInput) -> Result<String, String> {
     serde_json::to_string_pretty(&json!({ "sources": entries })).map_err(|e| e.to_string())
 }
 
-fn write_json_http<T: serde::Serialize>(
-    ctx: &Context,
-    status: u16,
-    value: &T,
-) -> Result<(), String> {
+fn json_http<T: serde::Serialize>(status: u16, value: &T) -> Result<Vec<u8>, String> {
     let body = serde_json::to_vec(value).map_err(|err| err.to_string())?;
     let response = ExtHttpResponse {
         status,
         content_type: "application/json".into(),
         body,
     };
-    let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_response(bytes.as_slice());
-    Ok(())
+    serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
-fn http(ctx: &Context) -> Result<(), String> {
+fn http(d: &Delivery) -> Result<Vec<u8>, String> {
     let request: ExtHttpRequest =
-        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let path = request.path.trim_end_matches('/');
     let valid_path = path.is_empty() || path == "/config" || path == "/sources";
     if !valid_path {
-        return write_json_http(ctx, 404, &json!({ "error": "sources route not found" }));
+        return json_http(404, &json!({ "error": "sources route not found" }));
     }
     if request.method.eq_ignore_ascii_case("GET") {
         return match config::load() {
-            Ok(sources) => write_json_http(ctx, 200, &json!({ "sources": sources })),
-            Err(err) => write_json_http(ctx, 500, &json!({ "error": err })),
+            Ok(sources) => json_http(200, &json!({ "sources": sources })),
+            Err(err) => json_http(500, &json!({ "error": err })),
         };
     }
     if request.method.eq_ignore_ascii_case("PUT") {
@@ -342,23 +330,22 @@ fn http(ctx: &Context) -> Result<(), String> {
             match serde_json::from_slice(&request.body) {
                 Ok(parsed) => parsed,
                 Err(err) => {
-                    return write_json_http(
-                        ctx,
+                    return json_http(
                         400,
                         &json!({ "error": format!("invalid sources JSON: {err}") }),
                     );
                 }
             };
         if let Err(err) = config::save(&parsed) {
-            return write_json_http(ctx, 400, &json!({ "error": err }));
+            return json_http(400, &json!({ "error": err }));
         }
         supervisor::reconcile(parsed.clone());
-        return write_json_http(ctx, 200, &json!({ "sources": parsed }));
+        return json_http(200, &json!({ "sources": parsed }));
     }
-    write_json_http(ctx, 405, &json!({ "error": "method not allowed" }))
+    json_http(405, &json!({ "error": "method not allowed" }))
 }
 
-async fn instruction(ctx: &Context) -> Result<(), String> {
+async fn instruction(_d: &Delivery) -> Result<Vec<u8>, String> {
     let response = InstructionResponse {
         sections: vec![InstructionSection {
             id: "sources".into(),
@@ -366,7 +353,5 @@ async fn instruction(ctx: &Context) -> Result<(), String> {
             content: "外部消息来源由 `sources` 配置；来自来源的消息会带有 `source` 元数据。".into(),
         }],
     };
-    let response_bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_response(response_bytes.as_slice());
-    Ok(())
+    serde_json::to_vec(&response).map_err(|err| err.to_string())
 }

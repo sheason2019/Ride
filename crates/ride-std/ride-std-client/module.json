@@ -12,15 +12,5 @@
   },
   "capabilities": [
     "media:serve"
-  ],
-  "listens": [
-    { "channel": "ghcr.io/sheason2019/ride-api/provider#models", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#agents", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/provider#rpc", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#rpc", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#events", "visibility": "public" },
-    { "channel": "host/kernel#module/rpc", "visibility": "public" },
-    { "channel": "host/kernel#ext/http", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/client#stream", "visibility": "public" }
   ]
 }

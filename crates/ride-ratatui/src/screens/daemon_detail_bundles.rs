@@ -129,7 +129,7 @@ fn build_bundle_card(
     w: usize,
 ) -> Vec<h::HostVNode> {
     let tui_n = screen.tui_counts_by_bundle.get(&b.id).copied().unwrap_or(0);
-    let pending_items = collect_pending_items(&b.pending_permissions, &b.pending_channel_approvals);
+    let pending_items = collect_pending_items(&b.pending_permissions);
     let has_pending = !pending_items.is_empty();
     let (tone, badge) = if has_pending {
         (BadgeTone::Warn, "待审批")

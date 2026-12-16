@@ -1,25 +1,23 @@
-//! Draining-instance isolation under `call` (`allow_draining`) and `publish`
+//! Draining-instance isolation under `request` (`allow_draining`) and `publish`
 //! (`ride:kernel@0.4.0`).
 
 use super::super::*;
-use super::{NetworkBehavior, listener, network_bus};
+use super::{TestBehavior, listener, test_bus};
 use std::sync::{Arc, Mutex};
 
 #[tokio::test]
-async fn a_drain_hears_publishes_and_nothing_else_by_default() {
+async fn a_drain_hears_publishes_and_ignores_default_requests() {
     let visits = Arc::new(Mutex::new(Vec::new()));
-    let (bus, network) = network_bus(vec![listener(
-        "core",
-        ChannelVisibility::Public,
+    let bus = test_bus(vec![listener(
+        "local/core",
         &["local/test#turn"],
-        NetworkBehavior::WriteAttrThenEnd("core", "1"),
+        TestBehavior::Reply("core"),
         visits.clone(),
     )]);
     let retired = Arc::new(listener(
-        "core-old",
-        ChannelVisibility::Public,
+        "local/core-old",
         &["local/test#turn"],
-        NetworkBehavior::WriteAttrThenEnd("retired", "1"),
+        TestBehavior::Reply("retired"),
         visits.clone(),
     ));
     bus.draining
@@ -36,67 +34,47 @@ async fn a_drain_hears_publishes_and_nothing_else_by_default() {
     assert_eq!(
         seen,
         vec![
-            "core-old:local/test#turn".to_string(),
-            "core:local/test#turn".to_string(),
+            "local/core-old:local/test#turn".to_string(),
+            "local/core:local/test#turn".to_string(),
         ],
         "publish events still reach draining stream owners"
     );
 
-    let (call_bus, call_net) = network_bus(vec![listener(
-        "handler",
-        ChannelVisibility::Public,
-        &["local/test#work"],
-        NetworkBehavior::WriteAttrThenEnd("cur", "1"),
-        visits.clone(),
-    )]);
+    let call_bus = test_bus(Vec::new());
     call_bus
         .draining
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .push(Arc::new(listener(
-            "handler-old",
-            ChannelVisibility::Public,
+            "local/handler-old",
             &["local/test#work"],
-            NetworkBehavior::WriteAttrThenEnd("old", "1"),
+            TestBehavior::Reply("old"),
             visits.clone(),
         )));
 
     visits.lock().unwrap().clear();
-    let chain = call_net.open();
-    call_bus
-        .call_on_chain(
-            chain,
+    let err = call_bus
+        .request_from(
             ModuleKey::host("host"),
             None,
             "local/test#work",
-            CallOptions::default(),
+            Vec::new(),
+            RequestOptions::default(),
         )
         .await
-        .unwrap();
-    assert_eq!(
-        visits.lock().unwrap().as_slice(),
-        &["handler:local/test#work"]
-    );
-    call_net.retire(chain);
-    call_net.close(chain);
-    let _ = network;
+        .expect_err("draining instance must not handle non-allow_draining request");
+    assert!(err.contains("no listener"), "{err}");
+    assert!(visits.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn allow_draining_call_reaches_the_draining_instance_and_is_answered() {
+async fn allow_draining_request_reaches_the_draining_instance_and_is_answered() {
     let visits = Arc::new(Mutex::new(Vec::new()));
-    let (bus, network) = network_bus(vec![listener(
-        "workspace",
-        ChannelVisibility::Public,
-        &["local/test#history"],
-        NetworkBehavior::WriteAttrThenNext("passed-on", "1"),
-        visits.clone(),
-    )]);
+    let bus = test_bus(Vec::new());
     let retired = Arc::new(listener(
-        "workspace-old",
-        ChannelVisibility::Public,
+        "local/workspace-old",
         &["local/test#history"],
-        NetworkBehavior::WriteResponse("\"kept\""),
+        TestBehavior::Reply("\"kept\""),
         visits.clone(),
     ));
     bus.draining
@@ -104,47 +82,34 @@ async fn allow_draining_call_reaches_the_draining_instance_and_is_answered() {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .push(retired);
 
-    visits.lock().unwrap().clear();
-    let plain = network.open();
-    bus.call_on_chain(
-        plain,
-        ModuleKey::host("host"),
-        None,
-        "local/test#history",
-        CallOptions::default(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        visits.lock().unwrap().as_slice(),
-        &["workspace:local/test#history".to_string()]
-    );
-    assert!(bus.network.response(plain).is_none());
-    network.retire(plain);
-    network.close(plain);
+    let err = bus
+        .request_from(
+            ModuleKey::host("host"),
+            None,
+            "local/test#history",
+            Vec::new(),
+            RequestOptions::default(),
+        )
+        .await
+        .expect_err("allow_draining=false skips draining");
+    assert!(err.contains("no listener"), "{err}");
 
-    visits.lock().unwrap().clear();
-    let cont = network.open();
-    bus.call_on_chain(
-        cont,
-        ModuleKey::host("host"),
-        None,
-        "local/test#history",
-        CallOptions {
-            allow_draining: true,
-            ..CallOptions::default()
-        },
-    )
-    .await
-    .unwrap();
+    let reply = bus
+        .request_from(
+            ModuleKey::host("host"),
+            None,
+            "local/test#history",
+            Vec::new(),
+            RequestOptions {
+                allow_draining: true,
+                ..RequestOptions::default()
+            },
+        )
+        .await
+        .expect("allow_draining=true reaches draining instance");
+    assert_eq!(reply, b"\"kept\"");
     assert_eq!(
         visits.lock().unwrap().as_slice(),
-        &[
-            "workspace:local/test#history".to_string(),
-            "workspace-old:local/test#history".to_string(),
-        ]
+        &["local/workspace-old:local/test#history".to_string()]
     );
-    assert_eq!(bus.network.response(cont), Some(b"\"kept\"".to_vec()));
-    network.retire(cont);
-    network.close(cont);
 }

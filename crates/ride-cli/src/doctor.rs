@@ -267,20 +267,13 @@ fn bundle_checks(version: &Value) -> Vec<Check> {
             ));
             continue;
         }
-        let mut pending: Vec<String> = bundle["pending_permissions"]
+        let pending: Vec<String> = bundle["pending_permissions"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
             .map(str::to_string)
             .collect();
-        if let Some(ch_list) = bundle["pending_channel_approvals"].as_array() {
-            for ch in ch_list {
-                if let (Some(role), Some(channel)) = (ch["role"].as_str(), ch["channel"].as_str()) {
-                    pending.push(format!("{role}:{channel}"));
-                }
-            }
-        }
         if !pending.is_empty() {
             checks.push(Check::warn(
                 "bundles",

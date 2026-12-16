@@ -158,7 +158,6 @@ impl KernelHttpClient {
         self.rpc_typed(BundleOp::Install {
             archive_base64: base64::engine::general_purpose::STANDARD.encode(archive),
             approve: approve.to_vec(),
-            approve_channels: Vec::new(),
         })
         .await
     }
@@ -181,7 +180,6 @@ impl KernelHttpClient {
         self.rpc_typed(BundleOp::InstallUrl {
             spec: spec.to_string(),
             approve: approve.to_vec(),
-            approve_channels: Vec::new(),
         })
         .await
     }
@@ -194,7 +192,6 @@ impl KernelHttpClient {
         self.rpc_typed(BundleOp::InstallPath {
             path: path.to_string(),
             approve: approve.to_vec(),
-            approve_channels: Vec::new(),
         })
         .await
     }
@@ -208,7 +205,6 @@ impl KernelHttpClient {
         self.rpc_typed(BundleOp::Upgrade {
             package_id: canonical.as_str().to_string(),
             approve: approve.to_vec(),
-            approve_channels: Vec::new(),
         })
         .await
     }
@@ -236,7 +232,6 @@ impl KernelHttpClient {
             BundleOp::Enable {
                 package_id: canonical.as_str().to_string(),
                 approve: approve.to_vec(),
-                approve_channels: Vec::new(),
             }
         } else {
             BundleOp::Disable {
@@ -251,22 +246,6 @@ impl KernelHttpClient {
         self.rpc(BundleOp::Remove {
             package_id: canonical.as_str().to_string(),
             purge,
-        })
-        .await
-    }
-
-    pub async fn bundles_topology(&self) -> Result<crate::BusTopology, KernelError> {
-        self.rpc_typed(BundleOp::Topology).await
-    }
-
-    pub async fn bundles_set_bus_order(
-        &self,
-        channel: &str,
-        modules: &[String],
-    ) -> Result<crate::BusTopology, KernelError> {
-        self.rpc_typed(BundleOp::SetBusOrder {
-            channel: channel.to_string(),
-            modules: modules.to_vec(),
         })
         .await
     }

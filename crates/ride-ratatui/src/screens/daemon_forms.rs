@@ -2,8 +2,8 @@
 
 use crate::engine::widgets::editor::Editor;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ride_kernel::DangerousPermission;
 use ride_kernel::bundle::{BundleView, permission_name};
-use ride_kernel::{ChannelApproval, DangerousPermission};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingApprovalItem {
@@ -21,25 +21,14 @@ fn describe_permission_zh(perm: DangerousPermission) -> &'static str {
     }
 }
 
-pub(super) fn collect_pending_items(
-    perms: &[DangerousPermission],
-    channels: &[ChannelApproval],
-) -> Vec<PendingApprovalItem> {
-    let mut items = Vec::with_capacity(perms.len() + channels.len());
+pub(super) fn collect_pending_items(perms: &[DangerousPermission]) -> Vec<PendingApprovalItem> {
+    let mut items = Vec::with_capacity(perms.len());
     for perm in perms {
         let name = permission_name(*perm).to_string();
         items.push(PendingApprovalItem {
             label: name.clone(),
             token: name,
             hint: describe_permission_zh(*perm),
-        });
-    }
-    for ch in channels {
-        let spec = ch.format_spec();
-        items.push(PendingApprovalItem {
-            label: spec.clone(),
-            token: spec,
-            hint: "跨包路由或受保护通道授权",
         });
     }
     items
@@ -277,8 +266,7 @@ fn handle_add_daemon_key(
 }
 
 fn handle_inspect_key(view: &BundleView, key: KeyEvent) -> PanelOutcome {
-    let has_pending =
-        !view.pending_permissions.is_empty() || !view.pending_channel_approvals.is_empty();
+    let has_pending = !view.pending_permissions.is_empty();
     match key.code {
         KeyCode::Esc | KeyCode::Char('v' | 'V' | 'q' | 'Q') => PanelOutcome::Close,
         KeyCode::Enter | KeyCode::Char(' ' | 'p' | 'P') if has_pending => {

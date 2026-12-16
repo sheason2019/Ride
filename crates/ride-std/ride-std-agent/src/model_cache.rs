@@ -3,7 +3,7 @@
 
 use crate::entities::error::AgentError;
 use crate::entities::store::AgentRecord;
-use crate::ride::kernel::bus::{self, CallOptions, Context};
+use crate::ride::kernel::bus::{self, RequestOptions};
 use crate::ride::std_provider::provider::{CatalogResponse, PublicModel};
 use crate::ride::std_provider::types::Effort;
 use std::sync::{LazyLock, RwLock};
@@ -42,17 +42,13 @@ pub(crate) fn apply_changed(bytes: &[u8]) {
 }
 
 pub(crate) async fn refresh() {
-    let ctx = Context::new();
-    let opts = CallOptions {
+    let opts = RequestOptions {
         allow_draining: false,
-        optional: true,
         target: None,
         timeout_ms: None,
     };
-    if bus::call(CATALOG_CHANNEL.to_string(), &ctx, opts)
-        .await
-        .is_ok()
-        && let Some(raw) = ctx.response()
+    if let Ok(raw) = bus::request(CATALOG_CHANNEL.to_string(), Vec::new(), opts).await
+        && !raw.is_empty()
         && let Ok(catalog) = serde_json::from_slice::<CatalogResponse>(&raw)
     {
         update(catalog);

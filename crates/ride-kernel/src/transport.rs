@@ -1,85 +1,57 @@
-//! The host's end of every socket, as a network listener.
-//!
-//! A guest emits a request into `egress` and this module writes it to the peer
-//! its `to` names, so what used to be a `target` argument on `emit` is a chain
-//! value now and no guest touches a connection. Every `Orchestrator` mounts it,
-//! because the host owns the sockets in either subject; it writes through the
-//! hub that orchestrator holds, which is the one an upgraded socket registered
-//! on.
+//! Host egress transport: writes guest `egress` requests directly to the wire
+//! through the `Orchestrator`'s `ConnectionHub`.
 
-use crate::wasm::{
-    ATTR_CHANNEL, ATTR_TO, Bus, BusModule, ChannelVisibility, EGRESS_CHANNEL, KernelError,
-    LINK_ERROR_CHANNEL, ListenerInvocation, ModuleManifest,
-};
-use futures::future::BoxFuture;
+use serde::Deserialize;
 
-/// The listener on `egress`: writes a guest's requests to the wire.
-#[derive(Default)]
-pub struct SocketTransport;
+use crate::wasm::{Bus, KernelError, LINK_ERROR_CHANNEL, ModuleKey};
 
-impl SocketTransport {
-    pub fn new() -> Self {
-        Self
-    }
+#[derive(Deserialize)]
+struct EgressPayload {
+    channel: String,
+    #[serde(default)]
+    to: Option<String>,
+    body: String,
 }
 
-impl BusModule for SocketTransport {
-    fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::host("socket-transport")
-            .with_listen(EGRESS_CHANNEL, ChannelVisibility::Public)
-    }
-
-    fn deliver(
-        &self,
-        bus: &Bus,
-        invocation: ListenerInvocation,
-    ) -> BoxFuture<'_, Result<(), String>> {
-        let caller = bus
-            .network
-            .frame_meta(invocation.chain_id, invocation.frame_id)
-            .map(|m| m.caller.0)
-            .unwrap_or_default();
-        let written = match egress_request(bus, invocation.chain_id) {
-            Some((channel, to, request)) => {
-                let resolved = if caller.is_empty() {
-                    crate::bundle::canonicalize_channel(&channel)
-                } else {
-                    crate::bundle::resolve_channel(&channel, &caller)
-                };
-                match resolved {
-                    Ok(resolved) => match bus.connections() {
-                        Some(hub) => hub.deliver(to.as_deref(), &resolved, request),
-                        None => Err(KernelError::Unavailable(
-                            "no socket hub on this host".to_string(),
-                        )),
-                    },
-                    Err(err) => Err(KernelError::Invalid(err)),
-                }
-            }
-            None => Err(KernelError::internal("an egress chain carries no request")),
-        };
-        let refusal = match &written {
-            Err(err) if err.status().is_some() => bus.connections().and_then(|hub| {
-                let err = hub.last_error()?;
-                Some((hub.connect_id().to_string(), link_error_frame(&err)))
-            }),
-            _ => None,
-        };
-        let bus = bus.clone();
-        Box::pin(async move {
-            if let Some((peer, frame)) = refusal {
-                let _ = bus
-                    .publish(
-                        LINK_ERROR_CHANNEL,
-                        Some(&peer),
-                        frame.into_bytes(),
-                        Some(&peer),
-                    )
-                    .await;
-            }
-            written.map_err(|err| err.reason())
+pub(crate) async fn handle_egress(
+    bus: &Bus,
+    caller: &ModuleKey,
+    payload: &[u8],
+) -> Result<(), String> {
+    let req: EgressPayload =
+        serde_json::from_slice(payload).map_err(|err| format!("invalid egress payload: {err}"))?;
+    let caller_id = caller.as_str();
+    let resolved = if caller_id.is_empty() {
+        crate::bundle::canonicalize_channel(&req.channel)
+    } else {
+        crate::bundle::resolve_channel(&req.channel, caller_id)
+    };
+    let written = match resolved {
+        Ok(resolved) => match bus.connections() {
+            Some(hub) => hub.deliver(req.to.as_deref(), &resolved, req.body),
+            None => Err(KernelError::Unavailable(
+                "no socket hub on this host".to_string(),
+            )),
+        },
+        Err(err) => Err(KernelError::Invalid(err)),
+    };
+    if let Err(err) = &written
+        && err.status().is_some()
+        && let Some((peer, frame)) = bus.connections().and_then(|hub| {
+            let err = hub.last_error()?;
+            Some((hub.connect_id().to_string(), link_error_frame(&err)))
         })
+    {
+        let _ = bus
+            .publish(
+                LINK_ERROR_CHANNEL,
+                Some(&peer),
+                frame.into_bytes(),
+                Some(&peer),
+            )
+            .await;
     }
+    written.map_err(|err| err.reason())
 }
 
 /// The frame a refused link sends: a `SyncFrame::Error` with the stable code,
@@ -95,18 +67,6 @@ pub(crate) fn link_error_frame(err: &KernelError) -> String {
         },
     })
     .to_string()
-}
-
-/// The channel, receiver, and text an egress chain carries, as text.
-fn egress_request(bus: &Bus, chain: u64) -> Option<(String, Option<String>, String)> {
-    let attr = |key: &str| {
-        bus.network
-            .get_attr(chain, key)
-            .and_then(|value| String::from_utf8(value).ok())
-    };
-    let channel = attr(ATTR_CHANNEL)?;
-    let request = String::from_utf8(bus.network.request(chain)).ok()?;
-    Some((channel, attr(ATTR_TO), request))
 }
 
 #[cfg(test)]

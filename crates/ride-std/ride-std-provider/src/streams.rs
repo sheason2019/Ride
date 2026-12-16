@@ -23,20 +23,17 @@ use std::task::Poll;
 
 use crate::http::HttpSseRequest;
 use crate::protocol::{Protocol, ToolCalls};
-use crate::ride::kernel::bus::{self, CallOptions, Context};
+use crate::ride::kernel::bus::{self, Delivery, RequestOptions};
 
-/// One provider turn: onion, HTTP, and a stream of delta packets.
+/// One provider turn: HTTP and a stream of delta packets.
 pub(crate) const STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#stream";
 /// A consumer gives a stream up: set its flag, the loop hears it.
 pub(crate) const CANCEL_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#cancel";
-/// The request onion's default terminus: the pass-through every interceptor
-/// on the bus wraps.
-pub(crate) const ONION_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#ext/request";
 
 /// A channel's request decoded into its typed record: bare JSON, the same
 /// encoding the bus slice channels use.
-fn typed_request<T: DeserializeOwned>(ctx: &Context) -> Result<T, String> {
-    let request = ctx.request();
+fn typed_request<T: DeserializeOwned>(d: &Delivery) -> Result<T, String> {
+    let request = d.payload();
     serde_json::from_slice(&request).map_err(|err| err.to_string())
 }
 
@@ -83,29 +80,19 @@ impl CancelFlag {
 static CANCELS: LazyLock<Mutex<HashMap<String, Arc<CancelFlag>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// The one entry point: every channel in this bundle's `listens`.
-pub(crate) async fn handle(channel: &str, ctx: &Context) -> Result<(), String> {
+/// The one entry point for provider stream/cancel channels.
+pub(crate) async fn handle(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
     match channel {
-        STREAM_CHANNEL => stream(ctx).await,
-        CANCEL_CHANNEL => cancel(ctx),
-        ONION_CHANNEL => terminus(ctx),
+        STREAM_CHANNEL => stream(d).await,
+        CANCEL_CHANNEL => cancel(d).map(|()| Vec::new()),
         other => Err(format!("the provider module does not listen on `{other}`")),
     }
 }
 
-/// The onion terminus: write the request back as the response. An
-/// interceptor that called `next` now has something to wrap; one that
-/// short-circuited never gets here.
-fn terminus(ctx: &Context) -> Result<(), String> {
-    let request = ctx.request();
-    ctx.set_response(request.as_slice());
-    Ok(())
-}
-
 /// Set one stream's cancel flag. An unknown stream id is not an error: the
 /// stream it named already ended, which is the state a cancel wants.
-fn cancel(ctx: &Context) -> Result<(), String> {
-    let request: ProviderCancelRequest = typed_request(ctx)?;
+fn cancel(d: &Delivery) -> Result<(), String> {
+    let request: ProviderCancelRequest = typed_request(d)?;
     if let Some(flag) = CANCELS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -132,8 +119,8 @@ pub(crate) fn cancel_all() {
 
 /// One provider turn, whole: the handler runs until the stream ends, which
 /// is what makes the emitter's `emit` the stream's EOF.
-async fn stream(ctx: &Context) -> Result<(), String> {
-    let request: ProviderStreamRequest = typed_request(ctx)?;
+async fn stream(d: &Delivery) -> Result<Vec<u8>, String> {
+    let request: ProviderStreamRequest = typed_request(d)?;
     if request.sink_channel.is_empty() {
         return Err("a provider stream must name its sink channel".to_string());
     }
@@ -151,16 +138,11 @@ async fn stream(ctx: &Context) -> Result<(), String> {
     // The stream is over — completed, failed, or cancelled: the reader has
     // heard every packet there is. The marker is the end of the ride, not a
     // claim that nothing went wrong; failures traveled on the sink.
-    ctx.set_response(
-        serde_json::to_vec(&serde_json::json!({ "ok": true }))
-            .map_err(|err| err.to_string())?
-            .as_slice(),
-    );
-    Ok(())
+    serde_json::to_vec(&serde_json::json!({ "ok": true })).map_err(|err| err.to_string())
 }
 
 /// The turn itself: resolve the named model from the provider's in-memory
-/// config, run the request through the onion, stream the reply, and push every
+/// config, send the HTTP request, stream the reply, and push every
 /// delta onto the sink. Errors leave the same way the deltas do — an envelope
 /// carrying the refusal — so a consumer reads one channel for both.
 async fn run_stream(request: ProviderStreamRequest, flag: Arc<CancelFlag>) {
@@ -173,18 +155,19 @@ async fn run_stream(request: ProviderStreamRequest, flag: Arc<CancelFlag>) {
             }
         };
     let protocol = Protocol::new(&provider_cfg);
-    let (url, headers, body) = protocol.http_spec(
+    let (url, headers, body_json) = protocol.http_spec(
         &model_cfg,
         &request.session_id,
         &request.prompts,
         &request.tools,
         request.disable_tools,
     );
-    let Some((url, headers, body)) = onion_pass(&request, url, headers, body).await else {
-        return;
-    };
     let mut calls = ToolCalls::default();
-    let sse = crate::http::sse_stream(HttpSseRequest { url, headers, body });
+    let sse = crate::http::sse_stream(HttpSseRequest {
+        url,
+        headers,
+        body: body_json.into_bytes(),
+    });
     let Ok(mut seq) = pump_frames(&protocol, &request, &flag, &mut calls, sse, 0).await else {
         // A stream that was cancelled or could not be read has already said
         // why on the sink — or owed no goodbye at all, because its reader
@@ -282,73 +265,6 @@ async fn pump_frames(
     }
 }
 
-/// The `ride-std::ext::provider-request` record: what an interceptor on the
-/// onion reads and may rewrite, with the request body kept as JSON text. It
-/// is a typed record rather than a `serde_json::Value` so the body is built
-/// once, by the protocol, and handed to the transport as the bytes it already
-/// is — never parsed into a DOM here to be written back out again.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct ProviderHttpRequest {
-    session_id: String,
-    url: String,
-    headers: Vec<(String, String)>,
-    body_json: String,
-}
-
-/// Run the built request through the `provider-request` onion, and read the
-/// (possibly patched) request back. `None` means the turn is over — the
-/// refusal already left on the sink.
-async fn onion_pass(
-    request: &ProviderStreamRequest,
-    url: String,
-    headers: Vec<(String, String)>,
-    body_json: String,
-) -> Option<(String, Vec<(String, String)>, Vec<u8>)> {
-    let http = ProviderHttpRequest {
-        session_id: request.session_id.clone(),
-        url,
-        headers,
-        body_json,
-    };
-    let ctx = Context::new();
-    ctx.set_request(serde_json::to_vec(&http).unwrap_or_default().as_slice());
-    if let Err(message) = bus::call(
-        ONION_CHANNEL.to_string(),
-        &ctx,
-        CallOptions {
-            allow_draining: false,
-            optional: false,
-            target: None,
-            timeout_ms: None,
-        },
-    )
-    .await
-    {
-        refused(request, ProviderError::Refused(message)).await;
-        return None;
-    }
-    let Some(patched) = ctx.response() else {
-        refused(
-            request,
-            ProviderError::Internal("provider-request interceptor produced no response".into()),
-        )
-        .await;
-        return None;
-    };
-    let patched: ProviderHttpRequest = match serde_json::from_slice(&patched) {
-        Ok(patched) => patched,
-        Err(err) => {
-            refused(
-                request,
-                ProviderError::Internal(format!("invalid provider-request response: {err}")),
-            )
-            .await;
-            return None;
-        }
-    };
-    Some((patched.url, patched.headers, patched.body_json.into_bytes()))
-}
-
 /// The channel this request's packets go to.
 fn sink_of(request: &ProviderStreamRequest) -> &str {
     &request.sink_channel
@@ -387,23 +303,17 @@ async fn refused(request: &ProviderStreamRequest, error: ProviderError) {
     emit_event(&event, sink_of(request)).await;
 }
 
-/// Push one stream event onto `sink` as bare JSON, marked `callback` so the
-/// host keeps routing it to the instance whose stream it belongs to — a
-/// draining instance across a swap, not the new one. The event gets its own
-/// context: the inbound chain's request is not ours to overwrite.
+/// Push one stream event onto `sink` as bare JSON with `allow_draining` set
+/// so the host keeps routing it to the draining instance whose stream it belongs to.
 async fn emit_event(event: &ProviderStreamEvent, sink: &str) -> bool {
-    let request = match serde_json::to_vec(event) {
-        Ok(request) => request,
-        Err(_) => return false,
+    let Ok(request) = serde_json::to_vec(event) else {
+        return false;
     };
-    let ctx = Context::new();
-    ctx.set_request(&request);
-    bus::call(
+    bus::request(
         sink.to_string(),
-        &ctx,
-        CallOptions {
+        request,
+        RequestOptions {
             allow_draining: true,
-            optional: false,
             target: None,
             timeout_ms: None,
         },

@@ -5,7 +5,7 @@
 //! response completes. Who owes what — the server's table of calls out to a
 //! machine — is the server's; what travels is here.
 
-use crate::ride::kernel::bus::{self, CallOptions, Context};
+use crate::ride::kernel::bus::{self, RequestOptions};
 use crate::ride::std_agent::ext::{ToolExecuteRequest, ToolExecuteResponse, ToolOutputEvent};
 
 /// The channel a dispatch travels on, in both directions.
@@ -34,16 +34,21 @@ pub enum DispatchMessage {
 
 /// Send `message` to `to` on the dispatch channel; whether a wire took it.
 pub async fn send(to: &str, message: &DispatchMessage) -> bool {
-    let ctx = Context::new();
-    ctx.set_attr("channel", CHANNEL.as_bytes());
-    ctx.set_attr("to", to.as_bytes());
-    ctx.set_request(serde_json::to_vec(message).unwrap_or_default().as_slice());
-    bus::call(
+    let Ok(body) = serde_json::to_string(message) else {
+        return false;
+    };
+    let Ok(payload) = serde_json::to_vec(&serde_json::json!({
+        "channel": CHANNEL,
+        "to": to,
+        "body": body,
+    })) else {
+        return false;
+    };
+    bus::request(
         "host/kernel#egress".to_string(),
-        &ctx,
-        CallOptions {
+        payload,
+        RequestOptions {
             allow_draining: false,
-            optional: false,
             target: None,
             timeout_ms: None,
         },

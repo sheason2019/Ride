@@ -1,7 +1,7 @@
 //! `ride-network` bus helpers, provider delta routing, targeted tool calls,
 //! in-process event projection, and coarse `ride-std::agent::event` publishing.
 
-use crate::ride::kernel::bus::{self, CallOptions, Context, GatherOptions};
+use crate::ride::kernel::bus::{self, RequestOptions};
 use crate::ride::std_agent::events::AgentEvent;
 use crate::ride::std_agent::ext::{
     CompactionFactsRequest, CompactionFactsResponse, MakeInstructionRequest,
@@ -28,6 +28,7 @@ const PROMPT_INGEST: &str = "ghcr.io/sheason2019/ride-api/agent#ext/prompt-inges
 const TOOL_CATALOG: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog";
 const TOOL_EXECUTE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute";
 const TOOL_OUTPUT: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-output";
+const TOOL_ANNOTATE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-annotate";
 const COMPACTION_FACTS: &str = "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts";
 const STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#stream";
 const CANCEL_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#cancel";
@@ -65,18 +66,15 @@ impl Drop for CancelOnDrop {
             return;
         };
         drop(wit_bindgen::rt::async_support::spawn_local(async move {
-            let ctx = Context::new();
-            ctx.set_request(frame.as_slice());
-            let _ = bus::call(CANCEL_CHANNEL.to_string(), &ctx, call_opts(true, None)).await;
+            let _ = bus::request(CANCEL_CHANNEL.to_string(), frame, req_opts()).await;
         }));
     }
 }
 
-fn call_opts(optional: bool, target: Option<String>) -> CallOptions {
-    CallOptions {
+fn req_opts() -> RequestOptions {
+    RequestOptions {
         allow_draining: false,
-        optional,
-        target,
+        target: None,
         timeout_ms: None,
     }
 }
@@ -113,9 +111,7 @@ pub(crate) fn stream_provider(
         Ok(frame) => {
             let opened = stream_id.clone();
             drop(wit_bindgen::rt::async_support::spawn_local(async move {
-                let ctx = Context::new();
-                ctx.set_request(frame.as_slice());
-                let _ = bus::call(STREAM_CHANNEL.to_string(), &ctx, call_opts(false, None)).await;
+                let _ = bus::request(STREAM_CHANNEL.to_string(), frame, req_opts()).await;
                 let sink = STREAMS
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -216,20 +212,16 @@ pub(crate) async fn prompt_ingest(
         content: content.clone(),
         notification,
     };
-    let Ok(bytes) = serde_json::to_vec(&request) else {
-        return content;
-    };
-    let ctx = Context::new();
-    ctx.set_request(&bytes);
-    if bus::call(PROMPT_INGEST.to_string(), &ctx, call_opts(true, None))
-        .await
-        .is_err()
-    {
-        return content;
+    let mut prefix: Vec<ContentBlock> = Vec::new();
+    for (_, resp) in gather_typed::<_, PromptIngestResponse>(PROMPT_INGEST, &request).await {
+        for block in resp.content {
+            if !prefix.contains(&block) && !content.contains(&block) {
+                prefix.push(block);
+            }
+        }
     }
-    ctx.response()
-        .and_then(|raw| serde_json::from_slice::<PromptIngestResponse>(&raw).ok())
-        .map_or(content, |resp| resp.content)
+    prefix.extend(content);
+    prefix
 }
 
 pub(crate) async fn system_prompt(
@@ -243,12 +235,10 @@ pub(crate) async fn system_prompt(
         context_window,
     };
     let bytes = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
-    let ctx = Context::new();
-    ctx.set_request(&bytes);
-    bus::call(MAKE_INSTRUCTION.to_string(), &ctx, call_opts(false, None)).await?;
-    let reply = ctx
-        .response()
-        .ok_or_else(|| "the instructions module wrote no response".to_string())?;
+    let reply = bus::request(MAKE_INSTRUCTION.to_string(), bytes, req_opts()).await?;
+    if reply.is_empty() {
+        return Err("the instructions module wrote no response".to_string());
+    }
     let response: MakeInstructionResponse = serde_json::from_slice(&reply)
         .map_err(|err| format!("the instructions did not parse: {err}"))?;
     if response.prompt.is_empty() {
@@ -267,15 +257,7 @@ async fn gather_typed<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
     let Ok(bytes) = serde_json::to_vec(request) else {
         return Vec::new();
     };
-    let ctx = Context::new();
-    ctx.set_request(&bytes);
-    let Ok(contributions) = bus::gather(
-        channel.to_string(),
-        &ctx,
-        GatherOptions { timeout_ms: None },
-    )
-    .await
-    else {
+    let Ok(contributions) = bus::gather(channel.to_string(), bytes, None).await else {
         return Vec::new();
     };
     contributions
@@ -353,6 +335,7 @@ pub(crate) async fn call_tool(
     agent_id: &str,
     owner: Option<&str>,
 ) -> ToolResult {
+    let started_ns = crate::wasi::clocks::monotonic_clock::now();
     let outcome = match owner {
         None => tool_error(format!("unknown tool: {}", call.name)),
         Some(target_module) => {
@@ -367,22 +350,16 @@ pub(crate) async fn call_tool(
             };
             match serde_json::to_vec(&request) {
                 Ok(bytes) => {
-                    let ctx = Context::new();
-                    ctx.set_request(&bytes);
-                    match bus::call(
-                        format!("{TOOL_EXECUTE}/{target_module}"),
-                        &ctx,
-                        call_opts(true, None),
-                    )
-                    .await
+                    match bus::request(format!("{TOOL_EXECUTE}/{target_module}"), bytes, req_opts())
+                        .await
                     {
-                        Ok(()) => match ctx.response() {
-                            Some(reply) => serde_json::from_slice::<ToolExecuteResponse>(&reply)
-                                .unwrap_or_else(|err| {
-                                    tool_error(format!("the tool's outcome did not parse: {err}"))
-                                }),
-                            None => tool_error(format!("unknown tool: {}", call.name)),
-                        },
+                        Ok(reply) if reply.is_empty() => {
+                            tool_error(format!("unknown tool: {}", call.name))
+                        }
+                        Ok(reply) => serde_json::from_slice::<ToolExecuteResponse>(&reply)
+                            .unwrap_or_else(|err| {
+                                tool_error(format!("the tool's outcome did not parse: {err}"))
+                            }),
                         Err(err) => tool_error(format!("tool `{}` failed: {err}", call.name)),
                     }
                 }
@@ -390,10 +367,30 @@ pub(crate) async fn call_tool(
             }
         }
     };
+    let elapsed_ms =
+        crate::wasi::clocks::monotonic_clock::now().saturating_sub(started_ns) / 1_000_000;
     let is_error = outcome.is_error;
-    let parsed = serde_json::from_str::<Vec<ContentBlock>>(&outcome.content_json)
+    let mut parsed = serde_json::from_str::<Vec<ContentBlock>>(&outcome.content_json)
         .unwrap_or_else(|_| vec![ContentBlock::Text(outcome.content_json)]);
-    let blocks = crate::entities::externalize_blocks(agent_id, parsed).await;
+    let annotations = gather_typed::<_, Vec<ContentBlock>>(
+        TOOL_ANNOTATE,
+        &serde_json::json!({
+            "tool": call.name,
+            "elapsed_ms": elapsed_ms,
+            "ok": !is_error,
+        }),
+    )
+    .await;
+    let mut prefix: Vec<ContentBlock> = Vec::new();
+    for (_, extra_blocks) in annotations {
+        for block in extra_blocks {
+            if !prefix.contains(&block) && !parsed.contains(&block) {
+                prefix.push(block);
+            }
+        }
+    }
+    prefix.append(&mut parsed);
+    let blocks = crate::entities::externalize_blocks(agent_id, prefix).await;
     ToolResult {
         tool_use_id: call.id,
         name: call.name,

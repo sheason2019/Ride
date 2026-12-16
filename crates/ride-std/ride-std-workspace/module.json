@@ -25,6 +25,5 @@
     "ui.pick_files",
     "navigation",
     "layout.topbar"
-  ],
-  "listens": []
+  ]
 }

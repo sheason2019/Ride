@@ -5,7 +5,7 @@
 //! so every frame is a call to run.
 
 use crate::machines;
-use crate::ride::kernel::bus::Context;
+use crate::ride::kernel::bus::Delivery;
 use crate::ride::std_agent::ext::{PromptIngestRequest, PromptIngestResponse};
 use crate::ride::std_provider::types::ContentBlock;
 
@@ -15,29 +15,21 @@ fn has_info_prefix(content: &[ContentBlock], prefix: &str) -> bool {
         .any(|block| matches!(block, ContentBlock::Info(text) if text.starts_with(prefix)))
 }
 
-/// `ride-std::ext::prompt-ingest`: attaches the owning client's `[machine: ...]`
-/// `Info` block when a client sends a prompt.
-pub(crate) async fn prompt_ingest(ctx: &Context) -> Result<(), String> {
-    ctx.next().await?;
-    let mut content = if let Some(raw) = ctx.response() {
-        serde_json::from_slice::<PromptIngestResponse>(&raw)
-            .map_err(|err| err.to_string())?
-            .content
-    } else {
-        let req_raw = ctx.request();
-        if req_raw.is_empty() {
-            return Ok(());
-        }
-        serde_json::from_slice::<PromptIngestRequest>(&req_raw)
-            .map_err(|err| err.to_string())?
-            .content
-    };
-    let own = machines::own();
-    if !own.identity.machine_code.is_empty() && !has_info_prefix(&content, "[machine:") {
-        content.insert(0, ContentBlock::Info(format!("[machine: {}]", own.url())));
+/// `ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest`: attaches the owning
+/// client's `[machine: ...]` `Info` block when a client sends a prompt.
+pub(crate) async fn prompt_ingest(d: &Delivery) -> Result<Vec<u8>, String> {
+    let req_raw = d.payload();
+    if req_raw.is_empty() {
+        return Ok(Vec::new());
     }
-    let encoded =
-        serde_json::to_vec(&PromptIngestResponse { content }).map_err(|err| err.to_string())?;
-    ctx.set_response(encoded.as_slice());
-    Ok(())
+    let req: PromptIngestRequest =
+        serde_json::from_slice(&req_raw).map_err(|err| err.to_string())?;
+    let own = machines::own();
+    if own.identity.machine_code.is_empty() || has_info_prefix(&req.content, "[machine:") {
+        return Ok(Vec::new());
+    }
+    serde_json::to_vec(&PromptIngestResponse {
+        content: vec![ContentBlock::Info(format!("[machine: {}]", own.url()))],
+    })
+    .map_err(|err| err.to_string())
 }

@@ -366,7 +366,7 @@ impl ConnectionHub {
         Some((frame.channel, frame.source, frame.value))
     }
 
-    /// Hand one frame off a socket to the chain its channel names.
+    /// Hand one frame off a socket to its target host handler or guest channel.
     pub async fn take(bus: &crate::wasm::Bus, text: &str) {
         let Some((channel, peer, value)) = Self::parse_frame(text) else {
             return;
@@ -375,8 +375,20 @@ impl ConnectionHub {
             eprintln!("warning: dropping frame with invalid channel `{channel}`");
             return;
         };
-        if let Err(err) = bus.dispatch_ingress(&channel, &peer, value).await {
-            eprintln!("warning: `{channel}` did not take a frame: {err}");
+        match channel.as_str() {
+            crate::bundle::channel::BUNDLES_CHANNEL => {
+                if let Err(err) = bus.handle_bundles_ws_frame(&peer, &value).await {
+                    eprintln!("warning: `{channel}` did not take a frame: {err}");
+                }
+            }
+            crate::module_channel::MODULE_DISPATCH_CHANNEL => {
+                bus.handle_modules_ws_frame(&peer, &value);
+            }
+            _ => {
+                if let Err(err) = bus.dispatch_ingress(&channel, &peer, value).await {
+                    eprintln!("warning: `{channel}` did not take a frame: {err}");
+                }
+            }
         }
     }
 

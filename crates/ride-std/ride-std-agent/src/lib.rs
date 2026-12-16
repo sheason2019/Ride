@@ -25,7 +25,7 @@ wit_bindgen::generate!({
     ],
 });
 
-use crate::ride::kernel::bus::{Context, ModuleContext};
+use crate::ride::kernel::bus::{Delivery, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_agent::events::{AgentEvent, ToolOutputEvent};
 use crate::ride::std_agent::ext::{ToolOutputDelta, ToolOutputEvent as ExtToolOutput};
@@ -152,13 +152,13 @@ impl exports::ride::kernel::module_guest::Guest for AgentComponent {
                 API_CHANNEL | entities::api::AGENT_RPC | network::AGENT_EVENTS
             );
             spawn_local(async move {
-                while let Some(c) = sub.next().await {
+                while let Some(d) = sub.next().await {
                     if concurrent {
                         spawn_local(async move {
-                            finish_route(route(ch, &c).await, &c);
+                            finish_route(route(ch, &d).await, &d);
                         });
                     } else {
-                        finish_route(route(ch, &c).await, &c);
+                        finish_route(route(ch, &d).await, &d);
                     }
                 }
             });
@@ -176,33 +176,31 @@ impl exports::ride::kernel::module_guest::Guest for AgentComponent {
     }
 }
 
-fn finish_route(res: Result<(), String>, ctx: &Context) {
+fn finish_route(res: Result<Vec<u8>, String>, d: &Delivery) {
     match res {
-        Ok(()) => ctx.finish(),
-        Err(err) => ctx.fail(&err),
+        Ok(bytes) => d.reply(&bytes),
+        Err(err) => d.fail(&err),
     }
 }
 
-async fn route(channel: &str, ctx: &Context) -> Result<(), String> {
+async fn route(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
     match channel {
         API_CHANNEL => {
-            let caller = ctx.meta().caller;
-            let request = ctx.request();
-            let answer = entities::api::handle_api(&caller, &request).await;
-            ctx.set_response(&answer);
-            Ok(())
+            let caller = d.meta().caller;
+            let request = d.payload();
+            Ok(entities::api::handle_api(&caller, &request).await)
         }
         PROVIDER_DELTA_CHANNEL => {
-            bus::provider_delta(&ctx.request());
-            Ok(())
+            bus::provider_delta(&d.payload());
+            Ok(Vec::new())
         }
         model_cache::MODELS_CHANGED_CHANNEL => {
-            model_cache::apply_changed(&ctx.request());
-            Ok(())
+            model_cache::apply_changed(&d.payload());
+            Ok(Vec::new())
         }
         TOOL_OUTPUT_CHANNEL => {
-            let Ok(ev) = serde_json::from_slice::<ExtToolOutput>(&ctx.request()) else {
-                return Ok(());
+            let Ok(ev) = serde_json::from_slice::<ExtToolOutput>(&d.payload()) else {
+                return Ok(Vec::new());
             };
             let chunk = match ev.delta {
                 ToolOutputDelta::Stdout(chunk) | ToolOutputDelta::Stderr(chunk) => chunk,
@@ -213,36 +211,36 @@ async fn route(channel: &str, ctx: &Context) -> Result<(), String> {
                 chunk,
             }))
             .await;
-            Ok(())
+            Ok(Vec::new())
         }
         entities::api::AGENT_RPC => {
-            let peer = network::peer_of(ctx);
-            let frame = network::frame_of(ctx);
+            let peer = network::peer_of(d);
+            let frame = network::frame_of(d);
             entities::api::handle_rpc(peer, frame).await;
-            Ok(())
+            Ok(Vec::new())
         }
         entities::api::AGENTS_STREAM => {
-            let peer = network::peer_of(ctx);
+            let peer = network::peer_of(d);
             entities::api::open_agents_stream(peer);
-            Ok(())
+            Ok(Vec::new())
         }
         network::AGENT_EVENTS => {
-            let peer = network::peer_of(ctx);
-            let frame = network::frame_of(ctx);
+            let peer = network::peer_of(d);
+            let frame = network::frame_of(d);
             storage::handle_agent_events(peer, frame).await;
-            Ok(())
+            Ok(Vec::new())
         }
         network::LINK_GONE => {
-            let peer = network::peer_of(ctx);
+            let peer = network::peer_of(d);
             storage::drop_peer(&peer);
             entities::api::drop_peer_streams(&peer);
-            Ok(())
+            Ok(Vec::new())
         }
         network::LINK_ERROR => {
-            let peer = network::peer_of(ctx);
-            let text = network::frame_of(ctx);
+            let peer = network::peer_of(d);
+            let text = network::frame_of(d);
             eprintln!("warning: link {peer} refused a write: {text}");
-            Ok(())
+            Ok(Vec::new())
         }
         other => Err(format!("ride-std-agent does not listen on `{other}`")),
     }

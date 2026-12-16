@@ -43,17 +43,15 @@ impl<D, T: Send + Sync + Unpin + 'static> StreamProducer<D> for TypedProducer<T>
 }
 
 pub struct PendingDelivery {
-    pub(super) chain_id: u64,
-    pub(super) frame_id: u64,
-    pub(super) next_index: usize,
-    pub(super) allow_next: bool,
-    pub(super) reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+    pub(super) meta: DeliveryMeta,
+    pub(super) payload: Vec<u8>,
+    pub(super) reply: tokio::sync::oneshot::Sender<Result<Vec<u8>, String>>,
 }
 
-/// Pushes incoming channel deliveries into a guest's `stream<context>`,
-/// allocating each `HostContextEntry` in `HostState::table` only when the
+/// Pushes incoming channel deliveries into a guest's `stream<delivery>`,
+/// allocating each `HostDelivery` in `HostState::table` only when the
 /// guest issues a non-zero-length read.
-pub(super) struct ContextStreamProducer {
+pub(super) struct DeliveryStreamProducer {
     pub(super) rx: UnboundedReceiver<PendingDelivery>,
     pub(super) peeked: Option<PendingDelivery>,
     pub(super) active: Arc<AtomicUsize>,
@@ -61,9 +59,9 @@ pub(super) struct ContextStreamProducer {
     pub(super) draining: Arc<AtomicBool>,
 }
 
-impl StreamProducer<HostState> for ContextStreamProducer {
-    type Item = Resource<HostContextEntry>;
-    type Buffer = Option<Resource<HostContextEntry>>;
+impl StreamProducer<HostState> for DeliveryStreamProducer {
+    type Item = Resource<HostDelivery>;
+    type Buffer = Option<Resource<HostDelivery>>;
 
     fn poll_produce<'a>(
         self: Pin<&mut Self>,
@@ -90,13 +88,11 @@ impl StreamProducer<HostState> for ContextStreamProducer {
             return Poll::Ready(Ok(StreamResult::Completed));
         }
         let guard = ActiveDeliveryGuard::enter(&this.active, &this.retired, &this.draining);
-        let entry = HostContextEntry::Delivery {
-            chain_id: delivery.chain_id,
-            frame_id: delivery.frame_id,
-            next_index: delivery.next_index,
-            allow_next: delivery.allow_next,
-            _active: Some(guard),
+        let entry = HostDelivery {
+            meta: delivery.meta,
+            payload: delivery.payload,
             reply: Some(delivery.reply),
+            _active: Some(guard),
         };
         let resource = store.data_mut().table.push(entry)?;
         dst.set_buffer(Some(resource));

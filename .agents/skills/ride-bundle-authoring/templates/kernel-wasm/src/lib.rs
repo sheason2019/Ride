@@ -1,7 +1,6 @@
 //! Minimal kernel/client WASM guest: lifecycle hooks plus the two host
-//! service channels (`kernel::module_rpc`, `kernel::ext_http`) echoing the
-//! caller's stamped identity back as JSON. Copy the shape, rename the
-//! channels in `bundle.json`, and replace the echo with real work.
+//! service channels (`host/kernel#module/rpc`, `host/kernel#ext/http`) echoing
+//! the caller's stamped identity back as JSON.
 //!
 //! The guest's private sandbox is `/bundle` (`identity` is written there by
 //! the host). No dangerous permission is needed for sandbox + bus access.
@@ -10,16 +9,17 @@
 mod bindings {
     wit_bindgen::generate!({
         path: "wit",
-        world: "kernel-module",
+        world: "ride-module",
         generate_all,
     });
 }
 
-use bindings::exports::ride::kernel::ride_module_guest::Guest as LifecycleGuest;
-use bindings::exports::ride::kernel::ride_network_guest::Guest as NetworkGuest;
-use bindings::ride::kernel::ride_network_host::Context;
+use bindings::exports::ride::kernel::module_guest::Guest;
+use bindings::ride::kernel::bus::{Delivery, ModuleContext};
+use futures::StreamExt;
+use wit_bindgen::rt::async_support::spawn_local;
 
-struct Guest;
+struct Module;
 
 fn identity() -> String {
     std::fs::read_to_string("/bundle/identity")
@@ -27,60 +27,50 @@ fn identity() -> String {
         .unwrap_or_else(|_| "unknown".into())
 }
 
-fn read_str(ctx: &Context, key: &str) -> String {
-    ctx.get_value(key)
-        .and_then(|v| String::from_utf8(v).ok())
-        .unwrap_or_default()
-}
-
 fn esc(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-impl LifecycleGuest for Guest {
-    async fn init() -> Result<(), String> {
-        // Failing init refuses the mount/swap and keeps the old instance
-        // serving; keep real health checks behind this hook.
-        Ok(())
-    }
-
-    async fn teardown() -> Result<(), String> {
-        Ok(())
-    }
-}
-
-impl NetworkGuest for Guest {
-    async fn handle(channel: String, ctx: &Context) -> Result<(), String> {
-        match channel.as_str() {
-            "kernel::module_rpc" => {
-                let body = format!(
-                    r#"{{"identity":"{}","caller_bundle":"{}","caller_module":"{}","request":{}}}"#,
-                    esc(&identity()),
-                    esc(&read_str(ctx, "caller_bundle")),
-                    esc(&read_str(ctx, "caller_module")),
-                    { let req = read_str(ctx, "request"); if req.is_empty() { "null".to_string() } else { req } },
-                );
-                ctx.set_value("response", body.as_bytes());
-                Ok(())
-            }
-            "kernel::ext_http" => {
-                let body = format!(
-                    r#"{{"identity":"{}","caller_bundle":"{}","caller_module":"{}","request":{}}}"#,
-                    esc(&identity()),
-                    esc(&read_str(ctx, "caller_bundle")),
-                    esc(&read_str(ctx, "caller_module")),
-                    { let req = read_str(ctx, "request"); if req.is_empty() { "null".to_string() } else { req } },
-                );
-                ctx.set_value(
-                    "response",
-                    br#"{"status":200,"content_type":"application/json","headers":[],"body":[]}"#,
-                );
-                ctx.set_value("bytes", body.as_bytes());
-                Ok(())
-            }
-            other => Err(format!("unknown channel {other}")),
+fn handle(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
+    let meta = d.meta();
+    let req = String::from_utf8(d.payload()).unwrap_or_default();
+    let body = format!(
+        r#"{{"identity":"{}","caller":"{}","request":{}}}"#,
+        esc(&identity()),
+        esc(&meta.caller),
+        if req.is_empty() { "null" } else { &req },
+    );
+    match channel {
+        "host/kernel#module/rpc" => Ok(body.into_bytes()),
+        "host/kernel#ext/http" => {
+            let bytes: Vec<String> = body.as_bytes().iter().map(|b| b.to_string()).collect();
+            Ok(format!(
+                r#"{{"status":200,"content_type":"application/json","headers":[],"body":[{}]}}"#,
+                bytes.join(",")
+            )
+            .into_bytes())
         }
+        other => Err(format!("unknown channel {other}")),
     }
 }
 
-bindings::export!(Guest with_types_in bindings);
+impl Guest for Module {
+    async fn start(ctx: ModuleContext) -> Result<(), String> {
+        for ch in ["host/kernel#module/rpc", "host/kernel#ext/http"] {
+            let mut sub = ctx.subscribe(ch.to_string()).await?;
+            spawn_local(async move {
+                while let Some(d) = sub.next().await {
+                    match handle(ch, &d) {
+                        Ok(bytes) => d.reply(&bytes),
+                        Err(err) => d.fail(&err),
+                    }
+                }
+            });
+        }
+        ctx.ready();
+        ctx.wait_teardown().await;
+        Ok(())
+    }
+}
+
+bindings::export!(Module with_types_in bindings);

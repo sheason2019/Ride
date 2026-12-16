@@ -1,15 +1,14 @@
 //! Zero-permission `ride-std-ext-time` extension module.
 //!
 //! Attaches write-time `[time: ...]` `ContentBlock::Info` annotations to:
-//! - Incoming messages on `ride-std::ext::prompt-ingest` (before persistence)
-//! - Tool results on `ride-std::ext::tool-execute` (onion `intercept`, before
-//!   `ToolFinished` persists them)
+//! - Incoming messages on `ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest`
+//! - Tool results on `ghcr.io/sheason2019/ride-api/agent#ext/tool-annotate`
 
-use crate::ride::kernel::bus::{Context, ModuleContext};
+use crate::ride::kernel::bus::{Delivery, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
-use crate::ride::std_agent::ext::{PromptIngestRequest, PromptIngestResponse, ToolExecuteResponse};
+use crate::ride::std_agent::ext::{PromptIngestRequest, PromptIngestResponse};
 use crate::ride::std_provider::types::ContentBlock;
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use wit_bindgen::rt::async_support::spawn_local;
 
 wit_bindgen::generate!({
@@ -21,7 +20,12 @@ wit_bindgen::generate!({
 });
 
 const PROMPT_INGEST: &str = "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest";
-const TOOL_EXECUTE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/*";
+const TOOL_ANNOTATE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-annotate";
+
+#[derive(serde::Deserialize)]
+struct ToolAnnotatePayload {
+    elapsed_ms: u64,
+}
 
 pub struct TimeComponent;
 
@@ -35,6 +39,7 @@ fn has_time_info(blocks: &[ContentBlock]) -> bool {
         .any(|block| matches!(block, ContentBlock::Info(text) if text.starts_with("[time:")))
 }
 
+#[cfg(test)]
 fn annotate_ingest(mut content: Vec<ContentBlock>, now: DateTime<Utc>) -> Vec<ContentBlock> {
     if !has_time_info(&content) {
         content.insert(
@@ -45,25 +50,29 @@ fn annotate_ingest(mut content: Vec<ContentBlock>, now: DateTime<Utc>) -> Vec<Co
     content
 }
 
+fn time_tool_block(started: DateTime<Utc>, ended: DateTime<Utc>) -> ContentBlock {
+    let elapsed_ms = ended
+        .signed_duration_since(started)
+        .num_milliseconds()
+        .max(0);
+    ContentBlock::Info(format!(
+        "[time: started={} ended={} elapsed={}ms]",
+        format_rfc3339(started),
+        format_rfc3339(ended),
+        elapsed_ms
+    ))
+}
+
+#[cfg(test)]
 fn annotate_tool_response(
-    mut response: ToolExecuteResponse,
+    mut response: crate::ride::std_agent::ext::ToolExecuteResponse,
     started: DateTime<Utc>,
     ended: DateTime<Utc>,
-) -> ToolExecuteResponse {
+) -> crate::ride::std_agent::ext::ToolExecuteResponse {
     let mut blocks: Vec<ContentBlock> = serde_json::from_str(&response.content_json)
         .unwrap_or_else(|_| vec![ContentBlock::Text(response.content_json.clone())]);
     if !has_time_info(&blocks) {
-        let elapsed_ms = ended
-            .signed_duration_since(started)
-            .num_milliseconds()
-            .max(0);
-        let tag = format!(
-            "[time: started={} ended={} elapsed={}ms]",
-            format_rfc3339(started),
-            format_rfc3339(ended),
-            elapsed_ms
-        );
-        blocks.insert(0, ContentBlock::Info(tag));
+        blocks.insert(0, time_tool_block(started, ended));
         if let Ok(encoded) = serde_json::to_string(&blocks) {
             response.content_json = encoded;
         }
@@ -71,46 +80,36 @@ fn annotate_tool_response(
     response
 }
 
-async fn handle_ingest(ctx: &Context) -> Result<(), String> {
-    ctx.next().await?;
-    let content = match ctx.response() {
-        Some(raw) => {
-            serde_json::from_slice::<PromptIngestResponse>(&raw)
-                .map_err(|err| err.to_string())?
-                .content
-        }
-        None => {
-            let req_raw = ctx.request();
-            if req_raw.is_empty() {
-                return Ok(());
-            }
-            serde_json::from_slice::<PromptIngestRequest>(&req_raw)
-                .map_err(|err| err.to_string())?
-                .content
-        }
+fn handle_ingest(d: &Delivery) -> Result<Vec<u8>, String> {
+    let req_raw = d.payload();
+    if req_raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    let req: PromptIngestRequest =
+        serde_json::from_slice(&req_raw).map_err(|err| err.to_string())?;
+    if has_time_info(&req.content) {
+        return Ok(Vec::new());
+    }
+    let reply = PromptIngestResponse {
+        content: vec![ContentBlock::Info(format!(
+            "[time: {}]",
+            format_rfc3339(Utc::now())
+        ))],
     };
-    let updated = PromptIngestResponse {
-        content: annotate_ingest(content, Utc::now()),
-    };
-    let encoded = serde_json::to_vec(&updated).map_err(|err| err.to_string())?;
-    ctx.set_response(&encoded);
-    Ok(())
+    serde_json::to_vec(&reply).map_err(|err| err.to_string())
 }
 
-async fn handle_tool_execute(ctx: &Context) -> Result<(), String> {
-    let started = Utc::now();
-    ctx.next().await?;
-    let Some(raw) = ctx.response() else {
-        return Ok(());
-    };
+fn handle_tool_annotate(d: &Delivery) -> Result<Vec<u8>, String> {
+    let raw = d.payload();
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    let info: ToolAnnotatePayload = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     let ended = Utc::now();
-    let Ok(response) = serde_json::from_slice::<ToolExecuteResponse>(&raw) else {
-        return Ok(());
-    };
-    let updated = annotate_tool_response(response, started, ended);
-    let encoded = serde_json::to_vec(&updated).map_err(|err| err.to_string())?;
-    ctx.set_response(&encoded);
-    Ok(())
+    let elapsed = i64::try_from(info.elapsed_ms).unwrap_or(i64::MAX);
+    let started = ended - Duration::milliseconds(elapsed);
+    let blocks = vec![time_tool_block(started, ended)];
+    serde_json::to_vec(&blocks).map_err(|err| err.to_string())
 }
 
 impl exports::ride::kernel::module_guest::Guest for TimeComponent {
@@ -119,25 +118,21 @@ impl exports::ride::kernel::module_guest::Guest for TimeComponent {
             return Ok(());
         }
         let mut ingest_sub = ctx.subscribe(PROMPT_INGEST.to_string()).await?;
-        let mut tool_sub = ctx.subscribe(TOOL_EXECUTE.to_string()).await?;
+        let mut tool_sub = ctx.subscribe(TOOL_ANNOTATE.to_string()).await?;
         spawn_local(async move {
-            while let Some(c) = ingest_sub.next().await {
-                spawn_local(async move {
-                    match handle_ingest(&c).await {
-                        Ok(()) => c.finish(),
-                        Err(err) => c.fail(&err),
-                    }
-                });
+            while let Some(d) = ingest_sub.next().await {
+                match handle_ingest(&d) {
+                    Ok(bytes) => d.reply(&bytes),
+                    Err(err) => d.fail(&err),
+                }
             }
         });
         spawn_local(async move {
-            while let Some(c) = tool_sub.next().await {
-                spawn_local(async move {
-                    match handle_tool_execute(&c).await {
-                        Ok(()) => c.finish(),
-                        Err(err) => c.fail(&err),
-                    }
-                });
+            while let Some(d) = tool_sub.next().await {
+                match handle_tool_annotate(&d) {
+                    Ok(bytes) => d.reply(&bytes),
+                    Err(err) => d.fail(&err),
+                }
             }
         });
         ctx.ready();
@@ -151,6 +146,7 @@ export!(TimeComponent);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ride::std_agent::ext::ToolExecuteResponse;
 
     #[test]
     fn ingest_adds_time_info_and_preserves_existing_time_block() {

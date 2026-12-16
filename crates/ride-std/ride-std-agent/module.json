@@ -9,18 +9,5 @@
   ],
   "permissions": {
     "dangerous": []
-  },
-  "requires": [
-    "ghcr.io/sheason2019/ride-api/provider#stream",
-    "ghcr.io/sheason2019/ride-api/provider#catalog",
-    "ghcr.io/sheason2019/ride-api/agent#make-instruction"
-  ],
-  "listens": [
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#rpc", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#agents", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#events", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#api", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#provider-delta", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-output", "visibility": "public" }
-  ]
+  }
 }

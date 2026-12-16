@@ -3,7 +3,7 @@
 use super::sqlite::{PeerDb, ReplicaMeta};
 use super::{
     MovedEvent, PatchData, PersistEvent, PersistStatus, Record, RowMove, SnapshotData, State,
-    is_visible_row,
+    db_file_for, is_visible_row,
 };
 use crate::network::sleep;
 use crate::protocol::wire::Failure;
@@ -13,7 +13,7 @@ use crate::ride::std_provider::types::{
 };
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
@@ -23,48 +23,13 @@ const CLIENT_FLUSH_CAP: Duration = Duration::from_secs(30);
 const CLIENT_MAX_WAIT: Duration = Duration::from_secs(15);
 const MAX_NAMED_MOVES: usize = 1024;
 
-static ROOT: LazyLock<RwLock<Option<PathBuf>>> = LazyLock::new(|| RwLock::new(None));
 static REPLICAS: LazyLock<RwLock<HashMap<String, Arc<HeldReplica>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 static SELECTED: LazyLock<RwLock<Option<String>>> = LazyLock::new(|| RwLock::new(None));
 
-pub(crate) fn init_root(root: &str) -> Result<(), Failure> {
-    let path = Path::new(root.trim());
-    if !path.is_absolute()
-        || path
-            .components()
-            .any(|p| matches!(p, std::path::Component::ParentDir))
-    {
-        return Err(Failure::new(
-            "invalid_request",
-            format!("cache root must be an absolute path, got `{root}`"),
-        ));
-    }
-    std::fs::create_dir_all(path)
-        .map_err(|err| Failure::new("io", format!("{}: {err}", path.display())))?;
-    *ROOT.write().unwrap_or_else(|e| e.into_inner()) = Some(path.to_path_buf());
+pub(crate) fn clear_replicas() {
     REPLICAS.write().unwrap_or_else(|e| e.into_inner()).clear();
     *SELECTED.write().unwrap_or_else(|e| e.into_inner()) = None;
-    Ok(())
-}
-
-fn db_file_for(agent_id: &str) -> Result<PathBuf, Failure> {
-    let mut parts = Path::new(agent_id).components();
-    if !matches!(parts.next(), Some(std::path::Component::Normal(_))) || parts.next().is_some() {
-        return Err(Failure::new(
-            "invalid_request",
-            format!("`{agent_id}` is not a valid agent id"),
-        ));
-    }
-    let root = ROOT
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-        .ok_or_else(|| Failure::new("uninitialized", "client cache has no root yet"))?;
-    Ok(root
-        .join(agent_id)
-        .join("conversation")
-        .join("conversation.db"))
 }
 
 pub(crate) fn get_held(agent_id: &str) -> Result<Arc<HeldReplica>, Failure> {

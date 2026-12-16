@@ -4,7 +4,7 @@
 mod api;
 mod tools;
 
-use crate::ride::kernel::bus::{Context, ModuleContext};
+use crate::ride::kernel::bus::{Delivery, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_agent::events::{AgentEvent, Status};
 use crate::ride::std_agent::ext::{
@@ -55,30 +55,30 @@ impl exports::ride::kernel::module_guest::Guest for SubagentsComponent {
         }
         for (ch, mut sub) in subs {
             spawn_local(async move {
-                while let Some(c) = sub.next().await {
+                while let Some(d) = sub.next().await {
                     spawn_local(async move {
                         let out = match ch {
                             "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog" => {
-                                tool_catalog(&c).await
+                                tool_catalog(&d).await
                             }
-                            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute" => {
-                                tool_execute(&c).await
+                            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self" => {
+                                tool_execute(&d).await
                             }
                             "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts" => {
-                                compaction_facts(&c).await
+                                compaction_facts(&d).await
                             }
                             "ghcr.io/sheason2019/ride-api/agent#event" => {
-                                let frame = c.request();
+                                let frame = d.payload();
                                 on_agent_event(&frame).await;
-                                Ok(())
+                                Ok(Vec::new())
                             }
                             other => Err(format!(
                                 "ride-std-ext-subagents does not listen on `{other}`"
                             )),
                         };
                         match out {
-                            Ok(()) => c.finish(),
-                            Err(err) => c.fail(&err),
+                            Ok(bytes) => d.reply(&bytes),
+                            Err(err) => d.fail(&err),
                         }
                     });
                 }
@@ -92,24 +92,20 @@ impl exports::ride::kernel::module_guest::Guest for SubagentsComponent {
 
 export!(SubagentsComponent);
 
-async fn tool_catalog(ctx: &Context) -> Result<(), String> {
+async fn tool_catalog(d: &Delivery) -> Result<Vec<u8>, String> {
     let request: ToolCatalogRequest =
-        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let response = ToolCatalogResponse {
         specs: tools::specs(request.subagent),
     };
-    let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_response(bytes.as_slice());
-    Ok(())
+    serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
-async fn tool_execute(ctx: &Context) -> Result<(), String> {
+async fn tool_execute(d: &Delivery) -> Result<Vec<u8>, String> {
     let request: ToolExecuteRequest =
-        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let response: ToolExecuteResponse = tools::execute(&request).await?;
-    let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_response(bytes.as_slice());
-    Ok(())
+    serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
 pub(crate) async fn watch_task(agent_id: &str, item_id: &str) {
@@ -256,9 +252,9 @@ fn collect_subagent_facts(entries: &[Prompt]) -> (Vec<String>, usize) {
     (agents, delegations)
 }
 
-async fn compaction_facts(ctx: &Context) -> Result<(), String> {
+async fn compaction_facts(d: &Delivery) -> Result<Vec<u8>, String> {
     let request: CompactionFactsRequest =
-        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let mut facts = Vec::new();
     let (agents, delegations) = collect_subagent_facts(&request.entries);
     if !agents.is_empty() {
@@ -268,12 +264,10 @@ async fn compaction_facts(ctx: &Context) -> Result<(), String> {
     if delegations > 0 {
         facts.push(format!("本次对话委派了 {delegations} 次子 agent 任务。"));
     }
-    if !facts.is_empty() {
-        let bytes = serde_json::to_vec(&CompactionFactsResponse { facts })
-            .map_err(|err| err.to_string())?;
-        ctx.set_response(bytes.as_slice());
+    if facts.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(())
+    serde_json::to_vec(&CompactionFactsResponse { facts }).map_err(|err| err.to_string())
 }
 
 #[cfg(test)]

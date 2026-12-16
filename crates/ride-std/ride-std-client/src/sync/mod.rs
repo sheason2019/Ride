@@ -12,7 +12,8 @@ pub(crate) use crate::ride::std_agent::events::{
 };
 use crate::ride::std_provider::types::Role;
 use serde::{Deserialize, Serialize};
-use std::sync::LazyLock;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, RwLock};
 
 pub(crate) const AGENT_EVENTS: &str = "ghcr.io/sheason2019/ride-api/agent#events";
 pub(crate) const FETCH_PAGE_SIZE: u32 = 100;
@@ -155,6 +156,44 @@ static ROOT: LazyLock<std::sync::Mutex<Option<String>>> =
     LazyLock::new(|| std::sync::Mutex::new(None));
 static READY: LazyLock<std::sync::Mutex<Option<String>>> =
     LazyLock::new(|| std::sync::Mutex::new(None));
+static CACHE_ROOT: LazyLock<RwLock<Option<PathBuf>>> = LazyLock::new(|| RwLock::new(None));
+
+pub(super) fn db_file_for(agent_id: &str) -> Result<PathBuf, Failure> {
+    let mut parts = Path::new(agent_id).components();
+    if !matches!(parts.next(), Some(std::path::Component::Normal(_))) || parts.next().is_some() {
+        return Err(Failure::new(
+            "invalid_request",
+            format!("`{agent_id}` is not a valid agent id"),
+        ));
+    }
+    let root = CACHE_ROOT
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .ok_or_else(|| Failure::new("uninitialized", "client cache has no root yet"))?;
+    Ok(root
+        .join(agent_id)
+        .join("conversation")
+        .join("conversation.db"))
+}
+
+fn set_cache_root(root: &str) -> Result<(), Failure> {
+    let path = Path::new(root.trim());
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|p| matches!(p, std::path::Component::ParentDir))
+    {
+        return Err(Failure::new(
+            "invalid_request",
+            format!("cache root must be an absolute path, got `{root}`"),
+        ));
+    }
+    std::fs::create_dir_all(path)
+        .map_err(|err| Failure::new("io", format!("{}: {err}", path.display())))?;
+    *CACHE_ROOT.write().unwrap_or_else(|e| e.into_inner()) = Some(path.to_path_buf());
+    Ok(())
+}
 
 pub(crate) fn point_at(cache_root: String) {
     *ROOT.lock().unwrap_or_else(|e| e.into_inner()) = Some(cache_root);
@@ -170,7 +209,8 @@ fn ensure_ready() -> Result<(), ApiError> {
     if opened.as_deref() == Some(root.as_str()) {
         return Ok(());
     }
-    replica::init_root(&root).map_err(ApiError::from)?;
+    set_cache_root(&root).map_err(ApiError::from)?;
+    replica::clear_replicas();
     *opened = Some(root);
     Ok(())
 }

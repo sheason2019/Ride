@@ -8,9 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::archive;
 use super::cas::{BlobCas, OciAssetIndex};
-use super::install::{
-    BundleReport, CommitOptions, ModuleLoader, names, partition_runnable_and_waiting,
-};
+use super::install::{BundleReport, CommitOptions, ModuleLoader, names};
 use super::layout::stage_from_cas;
 use super::oci_contract::{
     MAX_CONFIG_BYTES, OciLayerRole, parse_and_validate_manifest, parse_sha256_digest,
@@ -18,14 +16,12 @@ use super::oci_contract::{
 };
 use super::state::{BundleSource, BundleState};
 use super::{
-    BundleDirs, BundleView, CanonicalId, module_approved_channel_approvals,
-    module_approved_permissions, module_effectively_enabled, module_pending_channel_approvals,
+    BundleDirs, BundleView, CanonicalId, module_approved_permissions, module_effectively_enabled,
     module_pending_permissions, storage_key,
 };
-use crate::wasm::topology::ModuleKey;
 
 type PreparedModuleWithFp = (Arc<dyn crate::wasm::BusModule>, String);
-use crate::wasm::{ChannelApproval, DangerousPermission, ModuleManifest};
+use crate::wasm::{DangerousPermission, ModuleManifest};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GcReport {
@@ -42,18 +38,6 @@ impl ModuleLoader {
         id: &str,
         enabled: bool,
         approve: &[DangerousPermission],
-    ) -> Result<BundleReport, String> {
-        self.set_enabled_with_channels(bus, id, enabled, approve, &[])
-            .await
-    }
-
-    pub async fn set_enabled_with_channels(
-        &self,
-        bus: &crate::wasm::Bus,
-        id: &str,
-        enabled: bool,
-        approve: &[DangerousPermission],
-        approve_channels: &[ChannelApproval],
     ) -> Result<BundleReport, String> {
         let _serialized = self.lock.lock().await;
         let canonical = CanonicalId::parse(id)?;
@@ -78,23 +62,23 @@ impl ModuleLoader {
                     installed: true,
                     enabled: true,
                     pending: Vec::new(),
-                    pending_channel_approvals: Vec::new(),
                     warnings: Vec::new(),
                     last_error: Some(err),
                 });
             }
         };
 
-        let mut state_changed = grant_permissions(&mut state, &manifest, approve)
-            | grant_channel_approvals(&mut state, approve_channels);
+        let mut state_changed = grant_permissions(&mut state, &manifest, approve);
         let pending = module_pending_permissions(&manifest, &state);
-        let pending_ch = module_pending_channel_approvals(&manifest, &state);
-        if !pending.is_empty() || !pending_ch.is_empty() {
+        if !pending.is_empty() {
             if state_changed {
                 state.save(&dirs.state())?;
                 self.bump_generation();
             }
-            return Err(format_pending_error(id, &pending, &pending_ch));
+            return Err(format!(
+                "module `{id}` declares permissions nobody approved (permissions: {})",
+                names(&pending).join(", ")
+            ));
         }
         if state.disabled {
             state.disabled = false;
@@ -107,38 +91,28 @@ impl ModuleLoader {
         let mut prepared_fp = None;
         if manifest.wasm.is_some() {
             let approved = module_approved_permissions(&manifest, &state);
-            let ch_approved = module_approved_channel_approvals(&state);
-            let fp =
-                Self::module_fingerprint_full(&dirs.code(), &manifest, &approved, &ch_approved)?;
+            let fp = Self::module_fingerprint_full(&dirs.code(), &manifest, &approved)?;
             if !(self.has_matching_fingerprint(id, &fp) && bus.is_mounted(id))
                 && let Some(prepared) =
-                    self.prepare_one_module(&dirs.code(), &manifest, &approved, &ch_approved)?
+                    self.prepare_one_module(&dirs.code(), &manifest, &approved)?
             {
                 prepared_fp = Some((prepared, fp));
             }
         }
 
         let activation = match prepared_fp {
-            Some((prepared, fp)) => {
-                let (runnable, waiting) = partition_runnable_and_waiting(bus, &[prepared]);
-                match self.probe_batch(bus, runnable).await {
-                    Ok(probed) => {
-                        bus.clear_module_waiting(id);
-                        for (key, module, missing) in waiting {
-                            bus.register_waiting(key, module, missing);
-                        }
-                        self.mount_probed_batch(bus, probed)
-                            .await
-                            .map(|warnings| (warnings, Some(fp)))
-                    }
-                    Err(err) => Err(err),
-                }
-            }
-            None => Ok((Vec::new(), None)),
+            Some((prepared, fp)) => match self.probe_batch(bus, vec![prepared]).await {
+                Ok(probed) => self
+                    .mount_probed_batch(bus, probed)
+                    .await
+                    .map(|()| Some(fp)),
+                Err(err) => Err(err),
+            },
+            None => Ok(None),
         };
 
         match activation {
-            Ok((warnings, fp)) => {
+            Ok(fp) => {
                 if let Some(fp) = fp
                     && bus.is_mounted(id)
                 {
@@ -147,16 +121,15 @@ impl ModuleLoader {
                 state.last_error = None;
                 state.save(&dirs.state())?;
                 self.bump_generation();
-                Ok(self.report(&manifest, true, pending, pending_ch, warnings))
+                Ok(self.report(&manifest, true, pending, Vec::new()))
             }
             Err(err) => {
                 let _ = unmount_module_id(bus, id).await;
-                bus.clear_module_waiting(id);
                 self.clear_module_fingerprint(id);
                 state.last_error = Some(err.clone());
                 state.save(&dirs.state())?;
                 self.bump_generation();
-                let mut report = self.report(&manifest, false, pending, pending_ch, Vec::new());
+                let mut report = self.report(&manifest, false, pending, Vec::new());
                 report.last_error = Some(err);
                 Ok(report)
             }
@@ -172,7 +145,6 @@ impl ModuleLoader {
         manifest: Result<ModuleManifest, String>,
     ) -> Result<BundleReport, String> {
         unmount_module_id(bus, id).await?;
-        bus.clear_module_waiting(id);
         self.clear_module_fingerprint(id);
         state.disabled = true;
         state.last_error = None;
@@ -183,7 +155,6 @@ impl ModuleLoader {
                 manifest,
                 false,
                 module_pending_permissions(manifest, &state),
-                module_pending_channel_approvals(manifest, &state),
                 Vec::new(),
             ),
             Err(_) => BundleReport {
@@ -192,7 +163,6 @@ impl ModuleLoader {
                 installed: true,
                 enabled: false,
                 pending: Vec::new(),
-                pending_channel_approvals: Vec::new(),
                 warnings: Vec::new(),
                 last_error: None,
             },
@@ -215,7 +185,6 @@ impl ModuleLoader {
             return Err(format!("module package `{id}` is not installed"));
         }
         unmount_module_id(bus, id).await?;
-        bus.clear_module_waiting(id);
         self.clear_module_fingerprint(id);
         let _ = std::fs::remove_dir_all(&dirs.root);
         if purge {
@@ -291,13 +260,10 @@ impl ModuleLoader {
             return Ok(None);
         }
         let approved = module_approved_permissions(&manifest, state);
-        let ch_approved = module_approved_channel_approvals(state);
-        let Some(prepared) =
-            self.prepare_one_module(&dirs.code(), &manifest, &approved, &ch_approved)?
-        else {
+        let Some(prepared) = self.prepare_one_module(&dirs.code(), &manifest, &approved)? else {
             return Ok(None);
         };
-        let fp = Self::module_fingerprint_full(&dirs.code(), &manifest, &approved, &ch_approved)?;
+        let fp = Self::module_fingerprint_full(&dirs.code(), &manifest, &approved)?;
         Ok(Some((prepared, fp)))
     }
 
@@ -306,20 +272,31 @@ impl ModuleLoader {
         code: &std::path::Path,
         module: &ModuleManifest,
         module_approved: &[DangerousPermission],
-        channel_approved: &[ChannelApproval],
     ) -> Result<Option<Arc<dyn crate::wasm::BusModule>>, String> {
         let Some(wasm) = module.wasm.as_deref() else {
             return Ok(None);
         };
-        let assets_dir = module
-            .normalized_assets()
-            .map(|rel| code.join(rel))
-            .filter(|dir| dir.is_dir());
+        let assets_dir = if let Some(blob) =
+            OciAssetIndex::load(code).and_then(|idx| idx.assets_layer)
+            && let Some(bytes) =
+                BlobCas::new(self.context.paths.blob_cache()).read_verified(&blob.sha256)?
+        {
+            let root = self.context.paths.root().join("blobs").join("assets");
+            Some(crate::runtime::cache::write_cached_assets(
+                &root,
+                &blob.sha256,
+                &bytes,
+            )?)
+        } else {
+            module
+                .normalized_assets()
+                .map(|rel| code.join(rel))
+                .filter(|dir| dir.is_dir())
+        };
         let perms = module.effective_permissions(module_approved);
         let context = self
             .context
-            .bundle_context(&module.id, assets_dir, &perms.dangerous)
-            .with_approved_channels(channel_approved.to_vec());
+            .bundle_context(&module.id, assets_dir, &perms.dangerous);
         let path = code.join(wasm);
         let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
         Ok(Some(Arc::new(
@@ -411,9 +388,6 @@ impl ModuleLoader {
             declared_permissions: Vec::new(),
             approved_permissions: Vec::new(),
             pending_permissions: Vec::new(),
-            declared_channel_approvals: Vec::new(),
-            approved_channel_approvals: Vec::new(),
-            pending_channel_approvals: Vec::new(),
             has_wasm: false,
             has_assets: false,
             essential: false,
@@ -439,9 +413,6 @@ impl ModuleLoader {
                 declared_permissions: manifest.permissions.dangerous.clone(),
                 approved_permissions: module_approved_permissions(&manifest, &state),
                 pending_permissions: module_pending_permissions(&manifest, &state),
-                declared_channel_approvals: manifest.required_channel_approvals(),
-                approved_channel_approvals: module_approved_channel_approvals(&state),
-                pending_channel_approvals: module_pending_channel_approvals(&manifest, &state),
                 has_wasm: manifest.wasm.is_some(),
                 has_assets: manifest.assets.is_some(),
                 essential: manifest.essential,
@@ -462,9 +433,6 @@ impl ModuleLoader {
                 declared_permissions: Vec::new(),
                 approved_permissions: state.approved_permissions.clone(),
                 pending_permissions: Vec::new(),
-                declared_channel_approvals: Vec::new(),
-                approved_channel_approvals: state.approved_channels.clone(),
-                pending_channel_approvals: Vec::new(),
                 has_wasm: false,
                 has_assets: false,
                 essential: false,
@@ -553,7 +521,6 @@ impl ModuleLoader {
             &manifest,
             &staging,
             &[],
-            &[],
             CommitOptions {
                 source,
                 expected_id: Some(id),
@@ -618,7 +585,6 @@ pub(super) async fn unmount_module_id(bus: &crate::wasm::Bus, id: &str) -> Resul
     if bus.is_mounted(id) {
         bus.unmount(id).await?;
     }
-    let _ = ModuleKey::new(id);
     Ok(())
 }
 
@@ -637,39 +603,6 @@ fn grant_permissions(
         }
     }
     changed
-}
-
-fn grant_channel_approvals(state: &mut BundleState, approvals: &[ChannelApproval]) -> bool {
-    let mut changed = false;
-    for item in approvals {
-        if !state.approved_channels.contains(item) {
-            state.approved_channels.push(item.clone());
-            changed = true;
-        }
-    }
-    changed
-}
-
-fn format_pending_error(
-    id: &str,
-    pending: &[DangerousPermission],
-    pending_ch: &[ChannelApproval],
-) -> String {
-    let mut parts = Vec::new();
-    if !pending.is_empty() {
-        parts.push(format!("permissions: {}", names(pending).join(", ")));
-    }
-    if !pending_ch.is_empty() {
-        let ch: Vec<String> = pending_ch
-            .iter()
-            .map(ChannelApproval::format_spec)
-            .collect();
-        parts.push(format!("channels: {}", ch.join(", ")));
-    }
-    format!(
-        "module `{id}` declares permissions or hooks nobody approved ({})",
-        parts.join("; ")
-    )
 }
 
 fn read_json_string_field(path: &std::path::Path, key: &str) -> Option<String> {

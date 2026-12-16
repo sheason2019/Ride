@@ -71,7 +71,7 @@ impl Agents {
     }
 
     pub async fn ext_http(&self, req: crate::ExtHttpCall) -> Result<crate::ExtHttpReply, ApiError> {
-        use crate::ride::kernel::bus::{self, CallOptions, Context};
+        use crate::ride::kernel::bus::{self, RequestOptions};
         let payload = serde_json::to_vec(&ExtHttpRequest {
             module: req.module.clone(),
             method: req.method,
@@ -79,23 +79,20 @@ impl Agents {
             query: req.query,
             body: req.body,
         })?;
-        let ctx = Context::new();
-        ctx.set_request(&payload);
-        bus::call(
+        let raw = bus::request(
             "host/kernel#ext/http".to_string(),
-            &ctx,
-            CallOptions {
+            payload,
+            RequestOptions {
                 allow_draining: false,
-                optional: false,
                 target: Some(req.module),
                 timeout_ms: None,
             },
         )
         .await
         .map_err(ApiError::Other)?;
-        let raw = ctx
-            .response()
-            .ok_or_else(|| ApiError::Other("no response from ext_http target".into()))?;
+        if raw.is_empty() {
+            return Err(ApiError::Other("no response from ext_http target".into()));
+        }
         let resp: ExtHttpResponse = serde_json::from_slice(&raw)?;
         Ok(crate::ExtHttpReply {
             status: resp.status,

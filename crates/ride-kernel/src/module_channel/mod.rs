@@ -6,27 +6,22 @@
 //! (`kernel::module_stream`) addressed by `(bundle, module)` without depending on
 //! any specific bundle's WIT contract.
 
-mod client;
-pub(crate) use client::{ClientModuleDispatch, ModuleDispatchState};
+pub(crate) mod client;
+pub(crate) use client::ModuleDispatchState;
 pub use client::{ModuleDispatchChannel, ModuleStreamSubscription};
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::wasm::{
-    ATTR_BYTES, Bus, BusModule, ChannelVisibility, KernelError, LINK_GONE_CHANNEL,
-    ListenerInvocation, ModuleManifest, wasm_executor,
-};
+use crate::wasm::{Bus, KernelError, ModuleKey, wasm_executor};
 
 pub const MODULE_DISPATCH_CHANNEL: &str = "host/kernel#modules";
 pub const MODULE_HTTP_CHANNEL: &str = "host/kernel#ext/http";
 pub const MODULE_RPC_CHANNEL: &str = "host/kernel#module/rpc";
 pub const MODULE_STREAM_CHANNEL: &str = "host/kernel#module/stream";
-pub(crate) const MODULE_RETIRED_CHANNEL: &str = "host/kernel#module/retired";
 
 pub(crate) const RPC_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const LINK_WAIT: Duration = Duration::from_secs(15);
@@ -187,28 +182,22 @@ async fn execute_scoped_http(
         "body": request.body,
     }))
     .map_err(|err| KernelError::internal(err.to_string()))?;
-    let mut outcome = bus
+    let raw = bus
         .deliver_scoped(
             caller.as_str(),
             target.as_str(),
             MODULE_HTTP_CHANNEL,
             peer,
-            encoded,
-            Some(request.body),
+            encoded.into_bytes(),
         )
         .await
         .map_err(KernelError::Refused)?;
-    let raw = outcome
-        .response
-        .ok_or_else(|| KernelError::internal("target module wrote no HTTP response"))?;
-    let mut reply: ScopedHttpReply =
-        serde_json::from_slice(&raw).map_err(|err| KernelError::internal(err.to_string()))?;
-    if reply.body.is_empty()
-        && let Some(bytes) = outcome.attrs.remove(ATTR_BYTES)
-    {
-        reply.body = bytes;
+    if raw.is_empty() {
+        return Err(KernelError::internal(
+            "target module wrote no HTTP response",
+        ));
     }
-    Ok(reply)
+    serde_json::from_slice(&raw).map_err(|err| KernelError::internal(err.to_string()))
 }
 
 async fn execute_scoped_rpc(
@@ -222,20 +211,19 @@ async fn execute_scoped_rpc(
     ensure_listener(bus, target, channel)?;
     let encoded =
         serde_json::to_string(&request).map_err(|err| KernelError::internal(err.to_string()))?;
-    let outcome = bus
+    let raw = bus
         .deliver_scoped(
             caller.as_str(),
             target.as_str(),
             channel,
             peer,
-            encoded,
-            None,
+            encoded.into_bytes(),
         )
         .await
         .map_err(KernelError::Refused)?;
-    let Some(raw) = outcome.response else {
+    if raw.is_empty() {
         return Ok(Value::Null);
-    };
+    }
     Ok(serde_json::from_slice(&raw)
         .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&raw).into_owned())))
 }
@@ -404,9 +392,20 @@ impl KernelModuleDispatch {
         Self::send_to_peer(&bus, &peer, &reply);
     }
 
-    fn handle_stream_emit(&self, bus: &Bus, chain_id: u64, frame_id: u64) {
-        let Some((id, channel, sub_id, payload)) = parse_stream_emit(bus, chain_id, frame_id)
-        else {
+    pub(crate) fn handle_ws_frame(&self, bus: &Bus, peer: &str, text: &str) {
+        let Ok(req) = serde_json::from_str::<ModuleDispatchRequest>(text) else {
+            return;
+        };
+        wasm_executor().spawn(Self::handle_request(
+            bus.clone(),
+            Arc::clone(&self.subscriptions),
+            peer.to_string(),
+            req,
+        ));
+    }
+
+    pub(crate) fn handle_stream_emit(&self, bus: &Bus, caller: &ModuleKey, payload: &[u8]) {
+        let Some((id, channel, sub_id, payload)) = parse_stream_emit(caller, payload) else {
             return;
         };
         let matching: Vec<DaemonStreamSubscription> = self
@@ -437,18 +436,15 @@ impl KernelModuleDispatch {
         }
     }
 
-    fn handle_module_retired(&self, bus: &Bus, chain_id: u64) {
-        let raw = bus.network.request(chain_id);
-        let Ok(val) = serde_json::from_slice::<Value>(&raw) else {
-            return;
-        };
-        let Some(id) = val.get("id").and_then(|v| v.as_str()) else {
-            return;
-        };
-        let reason = val
-            .get("reason")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
+    pub(crate) fn on_link_gone(&self, peer: &str) {
+        self.subscriptions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|sub| sub.peer != peer);
+    }
+
+    pub(crate) fn close_streams_for_module(&self, bus: &Bus, id: &str, reason: &str) {
+        let reason = (!reason.is_empty()).then(|| reason.to_string());
         let removed: Vec<DaemonStreamSubscription> = {
             let mut guard = self.subscriptions.lock().unwrap_or_else(|e| e.into_inner());
             let mut drained = Vec::new();
@@ -472,62 +468,6 @@ impl KernelModuleDispatch {
                 },
             );
         }
-    }
-}
-
-impl BusModule for KernelModuleDispatch {
-    fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::host("kernel-modules")
-            .with_listen(MODULE_DISPATCH_CHANNEL, ChannelVisibility::Private)
-            .with_listen(MODULE_STREAM_CHANNEL, ChannelVisibility::Public)
-            .with_listen(MODULE_RETIRED_CHANNEL, ChannelVisibility::Private)
-            .with_listen(LINK_GONE_CHANNEL, ChannelVisibility::Private)
-    }
-
-    fn deliver(
-        &self,
-        bus: &Bus,
-        invocation: ListenerInvocation,
-    ) -> BoxFuture<'_, Result<(), String>> {
-        let bus = bus.clone();
-        let subscriptions = Arc::clone(&self.subscriptions);
-        Box::pin(async move {
-            match invocation.channel.as_str() {
-                LINK_GONE_CHANNEL => {
-                    if let Some(peer) = bus
-                        .network
-                        .frame_meta(invocation.chain_id, invocation.frame_id)
-                        .and_then(|meta| meta.peer)
-                    {
-                        subscriptions
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .retain(|sub| sub.peer != peer);
-                    }
-                }
-                MODULE_STREAM_CHANNEL => {
-                    self.handle_stream_emit(&bus, invocation.chain_id, invocation.frame_id);
-                }
-                MODULE_RETIRED_CHANNEL => {
-                    self.handle_module_retired(&bus, invocation.chain_id);
-                }
-                _ => {
-                    let Some(peer) = bus
-                        .network
-                        .frame_meta(invocation.chain_id, invocation.frame_id)
-                        .and_then(|meta| meta.peer)
-                    else {
-                        return Ok(());
-                    };
-                    let raw = bus.network.request(invocation.chain_id);
-                    let Ok(req) = serde_json::from_slice::<ModuleDispatchRequest>(&raw) else {
-                        return Ok(());
-                    };
-                    wasm_executor().spawn(Self::handle_request(bus, subscriptions, peer, req));
-                }
-            }
-            Ok(())
-        })
     }
 }
 
@@ -556,13 +496,10 @@ pub(crate) fn error_from_reply(status: Option<u16>, error: Option<String>) -> Ke
 }
 
 pub(crate) fn parse_stream_emit(
-    bus: &Bus,
-    chain_id: u64,
-    frame_id: u64,
+    caller: &ModuleKey,
+    raw: &[u8],
 ) -> Option<(String, String, Option<String>, Value)> {
-    let meta = bus.network.frame_meta(chain_id, frame_id)?;
-    let raw = bus.network.request(chain_id);
-    let val: Value = serde_json::from_slice(&raw).ok()?;
+    let val: Value = serde_json::from_slice(raw).ok()?;
     let channel = val
         .get("channel")
         .and_then(Value::as_str)
@@ -573,7 +510,7 @@ pub(crate) fn parse_stream_emit(
         .and_then(Value::as_str)
         .map(str::to_string);
     let payload = val.get("payload").cloned().unwrap_or(val);
-    Some((meta.caller.0, channel, sub_id, payload))
+    Some((caller.as_str().to_string(), channel, sub_id, payload))
 }
 
 fn provided_interface_matches(provides: &[String], interface_id: &str) -> bool {

@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::wasm::{ChannelApproval, DangerousPermission};
+use crate::wasm::DangerousPermission;
 
 /// The `format` this module reads and writes. A file with another number is
 /// from a future or legacy daemon: refused rather than guessed at.
@@ -50,9 +50,6 @@ pub struct BundleState {
     /// Dangerous permissions approved by the user for this module.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approved_permissions: Vec<DangerousPermission>,
-    /// Approved `override` or non-`::ext::` `aspect` subscriptions.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub approved_channels: Vec<ChannelApproval>,
     #[serde(default)]
     pub source: BundleSource,
     #[serde(default)]
@@ -70,7 +67,6 @@ impl BundleState {
             version: version.into(),
             disabled: false,
             approved_permissions: Vec::new(),
-            approved_channels: Vec::new(),
             source: BundleSource::default(),
             installed_at: timestamp(),
             last_error: None,
@@ -138,9 +134,6 @@ mod tests {
         );
         let mut state = BundleState::new("local/hello-bundle", "0.4.0");
         state.approved_permissions.push(DangerousPermission::HostFs);
-        state.approved_channels.push(ChannelApproval::new(
-            "ghcr.io/sheason2019/ride-api/provider#stream",
-        ));
         state.save(&path).expect("state saves");
         let read = BundleState::load(&path)
             .expect("state loads")
@@ -158,12 +151,10 @@ mod tests {
         state.save(&path).expect("state saves");
         let raw = std::fs::read_to_string(&path).expect("state reads");
         assert!(!raw.contains("approved_permissions"), "{raw}");
-        assert!(!raw.contains("approved_channels"), "{raw}");
         let read = BundleState::load(&path)
             .expect("state loads")
             .expect("state exists");
         assert!(read.approved_permissions.is_empty());
-        assert!(read.approved_channels.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
