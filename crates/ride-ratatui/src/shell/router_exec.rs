@@ -31,6 +31,9 @@ impl Router {
             height: size.height.max(1),
         };
         let wasm = registry.mount_view(&route.entry);
+        if let Ok(mut dom) = wasm.session.dom.lock() {
+            dom.viewport = Rect::new(0, 0, size.width, size.height);
+        }
         let mut slot = RouteSlot {
             route: route.clone(),
             mode,

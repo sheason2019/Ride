@@ -4,9 +4,7 @@
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 
-use super::dom::{
-    CollapsibleProps, InputProps, ModalProps, NodeId, NodeKind, SurfaceDom, VirtualListProps,
-};
+use super::dom::{CollapsibleProps, InputProps, ModalProps, NodeId, NodeKind, SurfaceDom};
 use super::layout::SurfaceLayout;
 use super::render::paint_surface;
 use super::style::{Style, TextAlign, TextSpan, TextWrap, Tone};
@@ -131,15 +129,6 @@ pub fn list(
             selected,
             empty_text,
         },
-        style,
-        children: Vec::new(),
-        focused: false,
-    }
-}
-
-pub fn virtual_list(props: VirtualListProps, style: Style) -> HostVNode {
-    HostVNode {
-        kind: NodeKind::VirtualList(props),
         style,
         children: Vec::new(),
         focused: false,

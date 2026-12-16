@@ -330,3 +330,92 @@ pub fn tildify(path: &str) -> String {
     }
     path.to_string()
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlashRouteDecision {
+    Unknown,
+    Help,
+    Bundles,
+    Exit,
+    Reload,
+    NewAgent { name: String },
+    OpenModelsModal,
+    SetModel { model: String },
+    NeedsAgent(String),
+    RunOnAgent(String),
+}
+
+pub fn route_slash_answer(
+    answer: Option<&SlashAnswer>,
+    has_active_agent: bool,
+) -> SlashRouteDecision {
+    let Some(ans) = answer else {
+        return SlashRouteDecision::Unknown;
+    };
+    if ans.scope.is_none() {
+        return SlashRouteDecision::Unknown;
+    }
+    match ans.action {
+        CommandAction::Help => SlashRouteDecision::Help,
+        CommandAction::Bundles => SlashRouteDecision::Bundles,
+        CommandAction::Exit => SlashRouteDecision::Exit,
+        CommandAction::Reload => SlashRouteDecision::Reload,
+        CommandAction::NewAgent => SlashRouteDecision::NewAgent {
+            name: ans.args.trim().to_string(),
+        },
+        CommandAction::Models if ans.args.trim().is_empty() => SlashRouteDecision::OpenModelsModal,
+        CommandAction::Models => {
+            let model = ans
+                .args
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_string();
+            if model.is_empty() {
+                SlashRouteDecision::OpenModelsModal
+            } else {
+                SlashRouteDecision::SetModel { model }
+            }
+        }
+        CommandAction::Agent => {
+            if has_active_agent {
+                SlashRouteDecision::RunOnAgent(ans.line.clone())
+            } else {
+                SlashRouteDecision::NeedsAgent(ans.name.clone())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_slash_answer_distinguishes_local_model_and_agent_actions() {
+        assert_eq!(route_slash_answer(None, true), SlashRouteDecision::Unknown);
+        let help = SlashAnswer {
+            name: "help".into(),
+            scope: Some(CommandScope::Local),
+            action: CommandAction::Help,
+            ..Default::default()
+        };
+        assert_eq!(
+            route_slash_answer(Some(&help), false),
+            SlashRouteDecision::Help
+        );
+        let models = SlashAnswer {
+            name: "models".into(),
+            args: "gpt-5".into(),
+            scope: Some(CommandScope::Local),
+            action: CommandAction::Models,
+            ..Default::default()
+        };
+        assert_eq!(
+            route_slash_answer(Some(&models), false),
+            SlashRouteDecision::SetModel {
+                model: "gpt-5".into()
+            }
+        );
+    }
+}

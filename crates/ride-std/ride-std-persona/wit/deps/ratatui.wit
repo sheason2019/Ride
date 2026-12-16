@@ -51,6 +51,7 @@ interface types {
     }
 
     enum border-style { none, plain, rounded, double, thick }
+    enum overflow { visible, hidden }
     enum text-wrap { wrap, no-wrap, truncate }
     enum text-align { left, center, right }
 
@@ -75,6 +76,7 @@ interface types {
         fg: tone,
         bg: surface-tone,
         bold: bool,
+        overflow: overflow,
         id: option<string>,
     }
 
@@ -107,13 +109,6 @@ interface types {
         disabled: bool,
     }
 
-    record virtual-list-props {
-        total-count: u32,
-        estimated-item-height: u16,
-        stick-to-bottom: bool,
-        overscan: u16,
-    }
-
     record collapsible-props {
         header: string,
         summary: option<string>,
@@ -139,13 +134,6 @@ interface types {
         size: size,
     }
 
-    record viewport-range {
-        id: string,
-        start: u32,
-        end: u32,
-        total: u32,
-    }
-
     record key-event {
         code: string,
         modifiers: u8,
@@ -157,6 +145,7 @@ interface types {
         x: u16,
         y: u16,
         modifiers: u8,
+        target: option<string>,
     }
 
     variant ui-event {
@@ -172,7 +161,6 @@ interface types {
         select(tuple<string, u32>),
         activate-item(tuple<string, u32>),
         toggle(tuple<string, bool>),
-        viewport-changed(viewport-range),
         stream-data(tuple<u64, string>),
         topic-changed(tuple<string, string>),
     }
@@ -197,8 +185,8 @@ interface types {
 
 interface dom {
     use types.{
-        collapsible-props, host-action, input-props, list-item, log-level, modal-props, style,
-        text-align, text-span, text-wrap, tone, ui-event, virtual-list-props,
+        collapsible-props, host-action, input-props, list-item, log-level, modal-props, size,
+        style, text-align, text-span, text-wrap, tone, ui-event,
     };
 
     resource node {
@@ -211,11 +199,9 @@ interface dom {
         set-input-value: func(value: string);
         get-input-value: func() -> string;
         set-list: func(items: list<list-item>, selected: option<u32>, empty-text: option<string>);
-        set-virtual-list: func(props: virtual-list-props);
-        set-virtual-slot: func(index: u32, child: borrow<node>);
-        remove-virtual-slot: func(index: u32);
-        scroll-to-bottom: func();
-        scroll-by: func(delta: s32);
+        set-scroll-offset: func(x: s32, y: s32);
+        measure: func(max-width: u16) -> size;
+        client-size: func() -> size;
         set-collapsible: func(props: collapsible-props);
         set-modal: func(props: modal-props);
         set-spinner: func(label: option<string>, tone: tone);
@@ -233,7 +219,6 @@ interface dom {
         create-markdown: func(content: string, streaming: bool, dimmed: bool, s: style) -> node;
         create-input: func(props: input-props, s: style) -> node;
         create-list: func(items: list<list-item>, selected: option<u32>, empty-text: option<string>, s: style) -> node;
-        create-virtual-list: func(props: virtual-list-props, s: style) -> node;
         create-collapsible: func(props: collapsible-props, s: style) -> node;
         create-modal: func(props: modal-props, s: style) -> node;
         create-spinner: func(label: option<string>, tone: tone, s: style) -> node;

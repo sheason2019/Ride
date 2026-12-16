@@ -1,13 +1,15 @@
 //! Double-buffered declarative Terminal DOM (`DomStore` / `SurfaceDom`) with
 //! persistent native widget state and reference-counted subtree eviction.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
+
+use ratatui::layout::Rect;
 
 use super::style::{Style, TextAlign, TextSpan, TextWrap, Tone};
+use super::theme::SurfaceTheme;
 use super::widgets::editor::Editor;
 use super::widgets::list::{ListItemData, ListState};
 use super::widgets::markdown::stream::StreamMarkdownCache;
-use super::widgets::virtual_list::VirtualListState;
 
 pub type NodeId = u32;
 
@@ -32,25 +34,6 @@ impl Default for InputProps {
             submit_on_enter: true,
             password: false,
             intercept_keys: Vec::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VirtualListProps {
-    pub total_count: u32,
-    pub estimated_item_height: u16,
-    pub stick_to_bottom: bool,
-    pub overscan: u16,
-}
-
-impl Default for VirtualListProps {
-    fn default() -> Self {
-        Self {
-            total_count: 0,
-            estimated_item_height: 3,
-            stick_to_bottom: true,
-            overscan: 3,
         }
     }
 }
@@ -109,7 +92,6 @@ pub enum NodeKind {
         selected: Option<u32>,
         empty_text: Option<String>,
     },
-    VirtualList(VirtualListProps),
     Collapsible(CollapsibleProps),
     Modal(ModalProps),
     Spinner {
@@ -126,16 +108,15 @@ pub enum NodeKind {
 pub struct NodeEntry {
     pub kind: NodeKind,
     pub style: Style,
+    pub scroll_offset: (i32, i32),
     pub children: Vec<NodeId>,
-    pub virtual_slots: BTreeMap<u32, NodeId>,
     pub parent: Option<NodeId>,
-    pub virtual_parent: Option<(NodeId, u32)>,
     pub handle_count: u32,
 }
 
 impl NodeEntry {
     pub fn in_tree(&self) -> bool {
-        self.parent.is_some() || self.virtual_parent.is_some()
+        self.parent.is_some()
     }
 }
 
@@ -152,6 +133,7 @@ pub enum DomUiEvent {
         x: u16,
         y: u16,
         modifiers: u8,
+        target: Option<String>,
     },
     Change {
         id: String,
@@ -173,12 +155,6 @@ pub enum DomUiEvent {
         id: String,
         collapsed: bool,
     },
-    ViewportChanged {
-        id: String,
-        start: u32,
-        end: u32,
-        total: u32,
-    },
 }
 
 #[derive(Default)]
@@ -186,8 +162,6 @@ pub struct WidgetRuntimeState {
     pub editors: HashMap<NodeId, Editor>,
     pub markdown_caches: HashMap<NodeId, StreamMarkdownCache>,
     pub list_states: HashMap<NodeId, ListState>,
-    pub vlist_states: HashMap<NodeId, VirtualListState>,
-    pub scroll_offsets: HashMap<NodeId, usize>,
 }
 
 #[derive(Default)]
@@ -204,6 +178,8 @@ pub struct SurfaceDom {
     pub staging: DomSnapshot,
     pub committed: DomSnapshot,
     pub widgets: WidgetRuntimeState,
+    pub viewport: Rect,
+    pub theme: SurfaceTheme,
     pub commit_seq: u64,
 }
 
@@ -220,6 +196,8 @@ impl SurfaceDom {
             staging: DomSnapshot::default(),
             committed: DomSnapshot::default(),
             widgets: WidgetRuntimeState::default(),
+            viewport: Rect::new(0, 0, 80, 24),
+            theme: SurfaceTheme::dark(None),
             commit_seq: 0,
         }
     }
@@ -237,10 +215,9 @@ impl SurfaceDom {
             NodeEntry {
                 kind,
                 style,
+                scroll_offset: (0, 0),
                 children: Vec::new(),
-                virtual_slots: BTreeMap::new(),
                 parent: None,
-                virtual_parent: None,
                 handle_count: 1,
             },
         );
@@ -275,15 +252,13 @@ impl SurfaceDom {
                 continue;
             }
             let children = entry.children.clone();
-            let slots: Vec<NodeId> = entry.virtual_slots.values().copied().collect();
             self.staging.nodes.remove(&cur);
             if self.staging.focused == Some(cur) {
                 self.staging.focused = None;
             }
-            for c in children.into_iter().chain(slots) {
+            for c in children {
                 if let Some(child) = self.staging.nodes.get_mut(&c) {
                     child.parent = None;
-                    child.virtual_parent = None;
                     if child.handle_count == 0 {
                         stack.push(c);
                     }
@@ -320,25 +295,13 @@ impl SurfaceDom {
 
     pub fn detach_from_parent(&mut self, child_id: NodeId) {
         let prev_parent = self.staging.nodes.get(&child_id).and_then(|n| n.parent);
-        let prev_vparent = self
-            .staging
-            .nodes
-            .get(&child_id)
-            .and_then(|n| n.virtual_parent);
         if let Some(pid) = prev_parent
             && let Some(parent) = self.staging.nodes.get_mut(&pid)
         {
             parent.children.retain(|&c| c != child_id);
         }
-        if let Some((pid, idx)) = prev_vparent
-            && let Some(parent) = self.staging.nodes.get_mut(&pid)
-            && parent.virtual_slots.get(&idx) == Some(&child_id)
-        {
-            parent.virtual_slots.remove(&idx);
-        }
         if let Some(child) = self.staging.nodes.get_mut(&child_id) {
             child.parent = None;
-            child.virtual_parent = None;
         }
     }
 
@@ -404,50 +367,9 @@ impl SurfaceDom {
         }
     }
 
-    pub fn set_virtual_slot(&mut self, vlist_id: NodeId, index: u32, child_id: NodeId) {
-        if !self.staging.nodes.contains_key(&vlist_id) {
-            return;
-        }
-        self.detach_from_parent(child_id);
-        let replaced = self
-            .staging
-            .nodes
-            .get_mut(&vlist_id)
-            .and_then(|p| p.virtual_slots.insert(index, child_id));
-        if let Some(old_id) = replaced
-            && old_id != child_id
-            && let Some(old) = self.staging.nodes.get_mut(&old_id)
-        {
-            old.virtual_parent = None;
-            if old.handle_count == 0 && self.staging.root != Some(old_id) {
-                self.evict_staging_subtree(old_id);
-            }
-        }
-        if let Some(child) = self.staging.nodes.get_mut(&child_id) {
-            child.virtual_parent = Some((vlist_id, index));
-        }
-        if let Some(vst) = self.widgets.vlist_states.get_mut(&vlist_id) {
-            vst.slots.insert(index, child_id);
-        }
-    }
-
-    pub fn remove_virtual_slot(&mut self, vlist_id: NodeId, index: u32) {
-        let removed = self
-            .staging
-            .nodes
-            .get_mut(&vlist_id)
-            .and_then(|p| p.virtual_slots.remove(&index));
-        if let Some(vst) = self.widgets.vlist_states.get_mut(&vlist_id) {
-            vst.slots.remove(&index);
-            vst.measured_heights.remove(&index);
-        }
-        if let Some(old_id) = removed
-            && let Some(old) = self.staging.nodes.get_mut(&old_id)
-        {
-            old.virtual_parent = None;
-            if old.handle_count == 0 && self.staging.root != Some(old_id) {
-                self.evict_staging_subtree(old_id);
-            }
+    pub fn set_scroll_offset(&mut self, id: NodeId, x: i32, y: i32) {
+        if let Some(entry) = self.staging.nodes.get_mut(&id) {
+            entry.scroll_offset = (x, y);
         }
     }
 
@@ -504,13 +426,6 @@ impl SurfaceDom {
         self.committed.root = self.staging.root;
         self.committed.focused = self.staging.focused;
 
-        // Sync virtual list slot index maps and drop orphaned widget caches.
-        for (&id, entry) in &self.committed.nodes {
-            if let NodeKind::VirtualList(_) = &entry.kind {
-                let st = self.widgets.vlist_states.entry(id).or_default();
-                st.slots = entry.virtual_slots.clone();
-            }
-        }
         self.widgets.editors.retain(|id, _| {
             self.staging.nodes.contains_key(id) || self.committed.nodes.contains_key(id)
         });
@@ -518,12 +433,6 @@ impl SurfaceDom {
             self.staging.nodes.contains_key(id) || self.committed.nodes.contains_key(id)
         });
         self.widgets.list_states.retain(|id, _| {
-            self.staging.nodes.contains_key(id) || self.committed.nodes.contains_key(id)
-        });
-        self.widgets.vlist_states.retain(|id, _| {
-            self.staging.nodes.contains_key(id) || self.committed.nodes.contains_key(id)
-        });
-        self.widgets.scroll_offsets.retain(|id, _| {
             self.staging.nodes.contains_key(id) || self.committed.nodes.contains_key(id)
         });
 

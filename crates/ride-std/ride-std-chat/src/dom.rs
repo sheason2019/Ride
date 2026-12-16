@@ -5,7 +5,7 @@ use crate::help_card::{self, HelpCard};
 use crate::inbox;
 use crate::model::InboxItem;
 use crate::ride::ratatui::dom::{Node, Surface};
-use crate::ride::ratatui::types::{ModalProps, SurfaceTone, VirtualListProps};
+use crate::ride::ratatui::types::{ModalProps, Overflow, SurfaceTone};
 use crate::status_bar::{StatusBarInput, StatusBarNodes};
 use crate::ui;
 use crate::view::ChatView;
@@ -13,8 +13,7 @@ use crate::view::ChatView;
 pub struct ChatDom {
     pub root: Node,
     pub main_slot: Node,
-    pub history_list: Option<Node>,
-    last_vlist: Option<(u32, bool)>,
+    pub history_box: Option<Node>,
     last_help: Option<HelpCard>,
     pub inbox_slot: Node,
     last_inbox: Option<Vec<InboxItem>>,
@@ -34,6 +33,7 @@ impl ChatDom {
         let mut main_s = ui::col();
         main_s.flex_grow = 1.0;
         main_s.bg = SurfaceTone::Canvas;
+        main_s.overflow = Overflow::Hidden;
         let main_slot = surface.create_box(&main_s);
 
         let inbox_slot = surface.create_box(&ui::col());
@@ -51,8 +51,7 @@ impl ChatDom {
         Self {
             root,
             main_slot,
-            history_list: None,
-            last_vlist: None,
+            history_box: None,
             last_help: None,
             inbox_slot,
             last_inbox: None,
@@ -63,54 +62,27 @@ impl ChatDom {
         }
     }
 
-    pub fn ensure_history_list(&mut self, surface: &Surface, total: u32, stick: bool) -> &Node {
-        if let Some(ref list) = self.history_list {
-            if self.last_vlist != Some((total, stick)) {
-                list.set_virtual_list(VirtualListProps {
-                    total_count: total,
-                    estimated_item_height: 4,
-                    stick_to_bottom: stick,
-                    overscan: 3,
-                });
-                self.last_vlist = Some((total, stick));
-            }
-        } else {
+    pub fn ensure_history_box(&mut self, surface: &Surface) -> &Node {
+        if self.history_box.is_none() {
             self.main_slot.clear_children();
             self.last_help = None;
             let mut s = ui::col();
             s.flex_grow = 1.0;
             s.bg = SurfaceTone::Canvas;
+            s.overflow = Overflow::Hidden;
             s.id = Some("history".into());
-            let list = surface.create_virtual_list(
-                VirtualListProps {
-                    total_count: total,
-                    estimated_item_height: 4,
-                    stick_to_bottom: stick,
-                    overscan: 3,
-                },
-                &s,
-            );
+            let list = surface.create_box(&s);
             self.main_slot.append_child(&list);
-            self.history_list = Some(list);
-            self.last_vlist = Some((total, stick));
+            self.history_box = Some(list);
         }
-        self.history_list
-            .as_ref()
-            .expect("history list just created")
+        self.history_box.as_ref().expect("history box just created")
     }
 
     pub fn sync_chrome(&mut self, surface: &Surface, view: &ChatView) {
         if view.history.row_count > 0 {
-            self.ensure_history_list(
-                surface,
-                view.history.row_count as u32,
-                view.history.following_tail,
-            );
+            self.ensure_history_box(surface);
         } else {
-            let switched = self.history_list.take().is_some();
-            if switched {
-                self.last_vlist = None;
-            }
+            let switched = self.history_box.take().is_some();
             let card = view.help_card_data();
             if switched || self.last_help.as_ref() != Some(&card) {
                 self.main_slot.clear_children();
@@ -143,7 +115,7 @@ impl ChatDom {
             pending_model: view.pending_model.as_deref(),
             last_error: view.last_error.as_deref(),
             busy_sub_agents: view.sub_agents.busy_count(),
-            following_tail: view.history.following_tail,
+            following_tail: view.history.following_tail(),
         });
     }
 

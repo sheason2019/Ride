@@ -178,7 +178,9 @@ fn draw_slot(
             if *last_area != viewport {
                 *last_area = viewport;
             }
-            let _ = layout.layout_if_needed(&mut dom, viewport, theme);
+            dom.viewport = viewport;
+            dom.theme = *theme;
+            layout.layout_if_needed(&mut dom, viewport, theme);
             let out = paint_surface(
                 &mut dom,
                 layout,

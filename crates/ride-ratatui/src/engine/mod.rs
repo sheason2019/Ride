@@ -5,14 +5,15 @@ pub mod dom;
 pub mod focus;
 pub mod layout;
 pub mod render;
+pub mod render_card;
 pub mod style;
 pub mod theme;
 pub mod vnode;
 pub mod widgets;
 
-pub use dom::{DomUiEvent, InputProps, ModalProps, NodeId, NodeKind, SurfaceDom, VirtualListProps};
+pub use dom::{DomUiEvent, InputProps, ModalProps, NodeId, NodeKind, SurfaceDom};
 pub use focus::{FocusResult, handle_key_event, handle_mouse_event, handle_paste_event};
-pub use layout::{SurfaceLayout, ViewportChange};
+pub use layout::{LayoutRect, SurfaceLayout, measure_client_size, measure_node};
 pub use render::{
     RenderOutput, apply_backdrop_scrim, blit_safe, guard_rect_edges, guard_wide_glyph_at,
     paint_card_shadow, paint_surface, paint_two_tone_card,
@@ -26,32 +27,32 @@ pub use vnode::{HostVNode, render_vnode};
 
 #[cfg(test)]
 mod tests {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::layout::{Position, Rect};
     use unicode_width::UnicodeWidthStr;
 
-    use super::dom::{CollapsibleProps, InputProps, NodeKind, SurfaceDom, VirtualListProps};
-    use super::focus::{FocusResult, handle_key_event};
-    use super::layout::SurfaceLayout;
+    use super::dom::{CollapsibleProps, InputProps, NodeKind, SurfaceDom};
+    use super::focus::{FocusResult, handle_key_event, handle_mouse_event};
+    use super::layout::{SurfaceLayout, measure_client_size, measure_node};
     use super::render::paint_surface;
-    use super::style::{Style, SurfaceTone, TextAlign, TextWrap, Tone};
+    use super::style::{Overflow, Style, SurfaceTone, TextAlign, TextWrap, Tone};
     use super::theme::SurfaceTheme;
     use super::vnode::{col, text};
 
     #[test]
-    fn engine_layout_focus_input_cjk_and_virtual_list_contract() {
+    fn engine_layout_focus_input_cjk_and_scroll_clip_contract() {
         let mut dom = SurfaceDom::new();
+        dom.viewport = Rect::new(0, 0, 25, 10);
         let root = dom.create_node(NodeKind::Box, Style::col().w(25).h(10));
-        let vlist = dom.create_node(
-            NodeKind::VirtualList(VirtualListProps {
-                total_count: 100,
-                estimated_item_height: 1,
-                stick_to_bottom: true,
-                overscan: 2,
-            }),
-            Style::col().grow(1.0).with_id("history"),
+        let main_slot = dom.create_node(NodeKind::Box, Style::col().grow(1.0));
+        let scroll_box = dom.create_node(
+            NodeKind::Box,
+            Style::col()
+                .grow(1.0)
+                .overflow(Overflow::Hidden)
+                .with_id("history"),
         );
         let input_id = dom.create_node(
             NodeKind::Input(InputProps {
@@ -62,34 +63,36 @@ mod tests {
             }),
             Style::default().h(1).with_id("composer"),
         );
-        dom.append_child(root, vlist);
+        for i in 0..12 {
+            let line = dom.create_node(
+                NodeKind::Text {
+                    content: format!("msg-{i}"),
+                    wrap: TextWrap::NoWrap,
+                    align: TextAlign::Left,
+                },
+                Style::default().h(1),
+            );
+            dom.append_child(scroll_box, line);
+        }
+        dom.append_child(main_slot, scroll_box);
+        dom.append_child(root, main_slot);
         dom.append_child(root, input_id);
         dom.set_root(root);
         dom.focus(input_id);
+
+        // Staging client_size must return exact inner viewport (25x9) without pushing footer off.
+        assert_eq!(measure_client_size(&mut dom, scroll_box), (25, 9));
+        // Scroll to bottom: 12 items in 9-row viewport => offset 3 shows msg-3..msg-11.
+        dom.set_scroll_offset(scroll_box, 0, 3);
         dom.commit();
         assert!(dom.is_input_focused());
 
         let theme = SurfaceTheme::dark(None);
         let area = Rect::new(0, 0, 25, 10);
         let mut layout = SurfaceLayout::default();
-        let changes = layout.layout_if_needed(&mut dom, area, &theme);
-        assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].semantic_id, "history");
-        assert_eq!(changes[0].end, 100);
-        assert!(changes[0].start <= 91);
-
-        // Mount one visible slot and verify it paints cleanly.
-        let slot_node = dom.create_node(
-            NodeKind::Text {
-                content: "bottom-msg".into(),
-                wrap: TextWrap::NoWrap,
-                align: TextAlign::Left,
-            },
-            Style::default().h(1),
-        );
-        dom.set_virtual_slot(vlist, 99, slot_node);
-        dom.commit();
         layout.layout_if_needed(&mut dom, area, &theme);
+        assert_eq!(layout.rects[&input_id], Rect::new(0, 9, 25, 1));
+        assert_eq!(layout.rects[&scroll_box], Rect::new(0, 0, 25, 9));
 
         let backend = TestBackend::new(25, 10);
         let mut term = Terminal::new(backend).unwrap();
@@ -100,11 +103,14 @@ mod tests {
                 f.set_cursor_position(Position::new(4, 9));
             })
             .unwrap();
+        let row0: String = (0..25).map(|x| completed.buffer[(x, 0)].symbol()).collect();
+        let row8: String = (0..25).map(|x| completed.buffer[(x, 8)].symbol()).collect();
         let last_row: String = (0..25).map(|x| completed.buffer[(x, 9)].symbol()).collect();
+        assert!(row0.starts_with("msg-3"), "{row0:?}");
+        assert!(row8.starts_with("msg-11"), "{row8:?}");
         assert!(last_row.contains("你 好"), "{last_row:?}");
         assert!(completed.buffer[(24, 9)].symbol().width() <= 1);
 
-        // Intercepted Up passes through; regular char mutates locally & emits Change.
         let res_up = handle_key_event(
             &mut dom,
             &layout,
@@ -125,6 +131,95 @@ mod tests {
         );
         assert!(
             matches!(res_char, FocusResult::Events(ref e) if matches!(&e[0], super::DomUiEvent::Change { id, value } if id == "composer" && value == "你好a"))
+        );
+    }
+
+    #[test]
+    fn overflow_hidden_clips_partial_multiline_text_and_resolves_mouse_target() {
+        let mut dom = SurfaceDom::new();
+        dom.viewport = Rect::new(0, 0, 20, 4);
+        let root = dom.create_node(
+            NodeKind::Box,
+            Style::col()
+                .w(20)
+                .h(4)
+                .overflow(Overflow::Hidden)
+                .with_id("history"),
+        );
+        let msg = dom.create_node(
+            NodeKind::Text {
+                content: "L0\nL1\nL2\nL3\nL4\nL5".into(),
+                wrap: TextWrap::Wrap,
+                align: TextAlign::Left,
+            },
+            Style::default(),
+        );
+        let coll = dom.create_node(
+            NodeKind::Collapsible(CollapsibleProps {
+                header: "Tool".into(),
+                summary: None,
+                badge: None,
+                badge_tone: Tone::Default,
+                collapsed: true,
+            }),
+            Style::col().with_id("tool-row"),
+        );
+        assert_eq!(measure_node(&mut dom, msg, 20), (2, 6));
+        dom.append_child(root, msg);
+        dom.append_child(root, coll);
+        dom.set_root(root);
+        // Scroll down 3 rows: visible rows are L3, L4, L5, and `coll` at y=3.
+        dom.set_scroll_offset(root, 0, 3);
+        dom.commit();
+
+        let theme = SurfaceTheme::dark(None);
+        let area = Rect::new(0, 0, 20, 4);
+        let mut layout = SurfaceLayout::default();
+        layout.layout_if_needed(&mut dom, area, &theme);
+
+        let backend = TestBackend::new(20, 4);
+        let mut term = Terminal::new(backend).unwrap();
+        let completed = term
+            .draw(|f| {
+                let _ = paint_surface(&mut dom, &layout, &theme, f.buffer_mut(), area, 0);
+            })
+            .unwrap();
+        let lines: Vec<String> = (0..4)
+            .map(|y| {
+                (0..20)
+                    .map(|x| completed.buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(lines[0], "L3");
+        assert_eq!(lines[1], "L4");
+        assert_eq!(lines[2], "L5");
+        assert!(lines[3].contains("▸ Tool"), "{:?}", lines[3]);
+
+        // Scroll wheel over collapsible bubbles up to overflow:hidden ancestor "history".
+        let wheel = MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 2,
+            row: 3,
+            modifiers: KeyModifiers::NONE,
+        };
+        let res_wheel = handle_mouse_event(&mut dom, &layout, &wheel, 2, 3, 0);
+        assert!(
+            matches!(res_wheel, FocusResult::Events(ref e) if matches!(&e[0], super::DomUiEvent::Mouse { kind, target: Some(t), .. } if kind == "scroll-up" && t == "history"))
+        );
+
+        // Left-click over collapsible resolves to "tool-row" and toggles it.
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: 2,
+            row: 3,
+            modifiers: KeyModifiers::NONE,
+        };
+        let res_click = handle_mouse_event(&mut dom, &layout, &click, 2, 3, 0);
+        assert!(
+            matches!(res_click, FocusResult::Events(ref e) if matches!(&e[0], super::DomUiEvent::Toggle { id, .. } if id == "tool-row") && matches!(&e[1], super::DomUiEvent::Mouse { target: Some(t), .. } if t == "tool-row"))
         );
     }
 

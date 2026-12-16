@@ -117,7 +117,6 @@ pub enum Overflow {
     #[default]
     Visible,
     Hidden,
-    Scroll,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]

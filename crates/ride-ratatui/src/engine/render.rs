@@ -3,14 +3,19 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style as RStyle};
+use ratatui::symbols::border;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Widget};
+use ratatui::widgets::{Clear, Paragraph, Widget};
 use unicode_width::UnicodeWidthStr;
 
 use super::dom::{NodeId, NodeKind, SurfaceDom};
-use super::layout::SurfaceLayout;
+use super::layout::{LayoutRect, SurfaceLayout};
+pub use super::render_card::{
+    apply_backdrop_scrim, guard_rect_edges, guard_wide_glyph_at, paint_card_shadow,
+    paint_two_tone_card, resolve_rgb,
+};
 use super::style::{BorderStyle, Style, SurfaceTone, TextAlign, TextWrap};
-use super::theme::{SurfaceTheme, ThemeBrightness, lerp_tuple};
+use super::theme::SurfaceTheme;
 use super::widgets::editor::{all_wrapped_rows, cursor_visual_pos};
 use super::widgets::markdown::render_lines_at;
 use super::widgets::text::{CONTENT_PAD, clip_display_width, fit_ellipsis, wrap_chunks};
@@ -78,19 +83,21 @@ fn paint_node(
         ctx.deferred_modals.push(id);
         return;
     }
-    let Some(rect) = ctx.layout.rects.get(&id).copied() else {
+    let Some(lrect) = ctx.layout.layout_rects.get(&id).copied() else {
         return;
     };
-    let clipped = rect.intersection(clip).intersection(ctx.buf.area);
-    if clipped.width == 0 || clipped.height == 0 {
+    let clip_bounds = clip.intersection(ctx.buf.area);
+    let Some(clipped) = lrect.intersect_rect(clip_bounds) else {
         return;
-    }
+    };
 
     let bg = ctx.theme.resolve_bg(entry.style.bg).unwrap_or(inherited_bg);
-    let inner = paint_box_frame(ctx.buf, clipped, &entry.style, bg, ctx.theme);
-    if inner.width == 0 || inner.height == 0 {
+    let (inner_lrect, Some(inner)) =
+        paint_box_frame_clipped(ctx.buf, lrect, clipped, &entry.style, bg, ctx.theme)
+    else {
         return;
-    }
+    };
+    let skip_top = (inner.y as i32 - inner_lrect.y).max(0) as usize;
     let is_focused = ctx.focused == Some(id);
 
     match &entry.kind {
@@ -105,24 +112,37 @@ fn paint_node(
             align,
         } => {
             let rstyle = to_ratatui_style(&entry.style, bg, ctx.theme);
-            paint_text(ctx.buf, inner, content, *wrap, *align, rstyle, bg);
+            paint_text(
+                ctx.buf,
+                inner,
+                inner_lrect.width as usize,
+                skip_top,
+                content,
+                *wrap,
+                *align,
+                rstyle,
+                bg,
+            );
         }
         NodeKind::RichText { spans, wrap, align } => {
-            paint_rich_text(ctx.buf, inner, spans, *wrap, *align, bg, ctx.theme);
+            if skip_top == 0 {
+                paint_rich_text(ctx.buf, inner, spans, *wrap, *align, bg, ctx.theme);
+            }
         }
         NodeKind::Markdown {
             content, dimmed, ..
         } => {
             let md_theme = ctx.theme.markdown_theme(Some(bg), *dimmed);
+            let layout_w = inner_lrect.width.max(1) as usize;
             let lines = dom
                 .widgets
                 .markdown_caches
                 .get_mut(&id)
-                .map(|c| c.render(content, inner.width as usize, md_theme, CONTENT_PAD, false))
-                .unwrap_or_else(|| {
-                    render_lines_at(content, inner.width as usize, md_theme, CONTENT_PAD)
-                });
-            paint_lines_safe(ctx.buf, inner, &lines, bg);
+                .map(|c| c.render(content, layout_w, md_theme, CONTENT_PAD, false))
+                .unwrap_or_else(|| render_lines_at(content, layout_w, md_theme, CONTENT_PAD));
+            let start = skip_top.min(lines.len());
+            let end = (start + inner.height as usize).min(lines.len());
+            paint_lines_safe(ctx.buf, inner, &lines[start..end], bg);
         }
         NodeKind::Input(props) => {
             paint_input(
@@ -156,42 +176,42 @@ fn paint_node(
                 is_focused,
             );
         }
-        NodeKind::VirtualList(props) => {
-            if let Some(st) = dom.widgets.vlist_states.get(&id).cloned() {
-                let (req_start, req_end) = st
-                    .last_reported_range
-                    .map(|(s, e, _)| (s, e))
-                    .unwrap_or((0, props.total_count.min(32)));
-                for idx in req_start..req_end {
-                    if let Some(&slot_id) = entry.virtual_slots.get(&idx) {
-                        paint_node(dom, ctx, inner, slot_id, bg);
-                    }
-                }
-            }
-        }
         NodeKind::Collapsible(props) => {
-            paint_collapsible(dom, ctx, inner, props, &entry.children, bg);
+            paint_collapsible(
+                dom,
+                ctx,
+                inner_lrect,
+                inner,
+                clip_bounds,
+                props,
+                &entry.children,
+                bg,
+            );
         }
         NodeKind::Spinner { label, tone } => {
-            let frame_idx = ((ctx.tick_ms / 80) as usize) % SPINNER_FRAMES.len();
-            let sym = SPINNER_FRAMES[frame_idx];
-            let fg = ctx.theme.resolve_fg(*tone);
-            let mut spans = vec![Span::styled(sym, RStyle::new().fg(fg).bg(bg).bold())];
-            if let Some(lbl) = label {
-                spans.push(Span::styled(format!(" {lbl}"), RStyle::new().fg(fg).bg(bg)));
+            if skip_top == 0 {
+                let frame_idx = ((ctx.tick_ms / 80) as usize) % SPINNER_FRAMES.len();
+                let sym = SPINNER_FRAMES[frame_idx];
+                let fg = ctx.theme.resolve_fg(*tone);
+                let mut spans = vec![Span::styled(sym, RStyle::new().fg(fg).bg(bg).bold())];
+                if let Some(lbl) = label {
+                    spans.push(Span::styled(format!(" {lbl}"), RStyle::new().fg(fg).bg(bg)));
+                }
+                paint_lines_safe(ctx.buf, inner, &[Line::from(spans)], bg);
             }
-            paint_lines_safe(ctx.buf, inner, &[Line::from(spans)], bg);
         }
         NodeKind::Divider { label, vertical } => {
-            paint_divider(
-                ctx.buf,
-                inner,
-                label.as_deref(),
-                *vertical,
-                &entry.style,
-                bg,
-                ctx.theme,
-            );
+            if *vertical || skip_top == 0 {
+                paint_divider(
+                    ctx.buf,
+                    inner,
+                    label.as_deref(),
+                    *vertical,
+                    &entry.style,
+                    bg,
+                    ctx.theme,
+                );
+            }
         }
         NodeKind::Modal(_) => {}
     }
@@ -274,71 +294,129 @@ fn paint_modal_node(
     }
 }
 
-fn paint_box_frame(
+fn paint_box_frame_clipped(
     buf: &mut Buffer,
-    area: Rect,
+    lrect: LayoutRect,
+    clipped: Rect,
     style: &Style,
     bg: Color,
     theme: &SurfaceTheme,
-) -> Rect {
-    guard_rect_edges(buf, area);
-    if style.shadow {
-        paint_card_shadow(buf, area, theme);
+) -> (LayoutRect, Option<Rect>) {
+    guard_rect_edges(buf, clipped);
+    let unclipped = clipped.x as i32 == lrect.x
+        && clipped.y as i32 == lrect.y
+        && clipped.width == lrect.width
+        && clipped.height == lrect.height;
+    if style.shadow && unclipped {
+        paint_card_shadow(buf, clipped, theme);
     }
     if style.bg != SurfaceTone::Transparent {
-        Clear.render(area, buf);
-        for y in area.top()..area.bottom() {
-            for x in area.left()..area.right() {
+        Clear.render(clipped, buf);
+        for y in clipped.top()..clipped.bottom() {
+            for x in clipped.left()..clipped.right() {
                 if let Some(cell) = buf.cell_mut((x, y)) {
                     cell.set_bg(bg);
                 }
             }
         }
     }
-    let mut block = Block::default().style(RStyle::new().bg(bg));
-    if style.border != BorderStyle::None {
-        let btype = match style.border {
-            BorderStyle::Plain | BorderStyle::None => BorderType::Plain,
-            BorderStyle::Rounded => BorderType::Rounded,
-            BorderStyle::Double => BorderType::Double,
-            BorderStyle::Thick => BorderType::Thick,
+    if style.border != BorderStyle::None && lrect.width >= 2 && lrect.height >= 2 {
+        let set = match style.border {
+            BorderStyle::Plain | BorderStyle::None => border::PLAIN,
+            BorderStyle::Rounded => border::ROUNDED,
+            BorderStyle::Double => border::DOUBLE,
+            BorderStyle::Thick => border::THICK,
         };
-        block = block
-            .borders(Borders::ALL)
-            .border_type(btype)
-            .border_style(RStyle::new().fg(theme.resolve_fg(style.border_tone)).bg(bg));
-        if let Some(t) = &style.border_title {
-            block = block.title(format!(" {t} "));
+        let bstyle = RStyle::new().fg(theme.resolve_fg(style.border_tone)).bg(bg);
+        let lx = lrect.x;
+        let rx = lrect.x + lrect.width as i32 - 1;
+        let ty = lrect.y;
+        let by = lrect.y + lrect.height as i32 - 1;
+        let (cl, cr) = (clipped.left() as i32, clipped.right() as i32);
+        let (ct, cb) = (clipped.top() as i32, clipped.bottom() as i32);
+        let set_cell = |buf: &mut Buffer, x: i32, y: i32, sym: &str| {
+            if let Some(cell) = buf.cell_mut((x as u16, y as u16)) {
+                cell.set_symbol(sym).set_style(bstyle);
+            }
+        };
+        if ty >= ct && ty < cb {
+            for x in cl.max(lx)..cr.min(rx + 1) {
+                let sym = if x == lx {
+                    set.top_left
+                } else if x == rx {
+                    set.top_right
+                } else {
+                    set.horizontal_top
+                };
+                set_cell(buf, x, ty, sym);
+            }
+            if let Some(t) = &style.border_title {
+                let title = format!(" {t} ");
+                let mut tx = lx + 2;
+                for ch in title.chars() {
+                    let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) as i32;
+                    if cw == 0 {
+                        continue;
+                    }
+                    if tx + cw > rx {
+                        break;
+                    }
+                    if tx >= cl && tx + cw <= cr {
+                        let mut s = [0u8; 4];
+                        set_cell(buf, tx, ty, ch.encode_utf8(&mut s));
+                    }
+                    tx += cw;
+                }
+            }
+        }
+        if by > ty && by >= ct && by < cb {
+            for x in cl.max(lx)..cr.min(rx + 1) {
+                let sym = if x == lx {
+                    set.bottom_left
+                } else if x == rx {
+                    set.bottom_right
+                } else {
+                    set.horizontal_bottom
+                };
+                set_cell(buf, x, by, sym);
+            }
+        }
+        if lx >= cl && lx < cr {
+            for y in ct.max(ty + 1)..cb.min(by) {
+                set_cell(buf, lx, y, set.vertical_left);
+            }
+        }
+        if rx > lx && rx >= cl && rx < cr {
+            for y in ct.max(ty + 1)..cb.min(by) {
+                set_cell(buf, rx, y, set.vertical_right);
+            }
         }
     }
-    let inner = block.inner(area);
-    block.render(area, buf);
-    Rect::new(
-        inner.x + style.padding.left,
-        inner.y + style.padding.top,
-        inner
-            .width
-            .saturating_sub(style.padding.left + style.padding.right),
-        inner
-            .height
-            .saturating_sub(style.padding.top + style.padding.bottom),
-    )
+    let inner_lrect = lrect.inset(style);
+    let inner_clip = inner_lrect.intersect_rect(clipped);
+    (inner_lrect, inner_clip)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "text painter supports clipped top offset and full layout width"
+)]
 fn paint_text(
     buf: &mut Buffer,
     area: Rect,
+    layout_w: usize,
+    skip_top: usize,
     content: &str,
     wrap: TextWrap,
     align: TextAlign,
     rstyle: RStyle,
     bg: Color,
 ) {
-    let w = area.width as usize;
+    let w = layout_w.max(1);
     let lines: Vec<Line<'static>> = match wrap {
         TextWrap::Wrap => content
             .split('\n')
-            .flat_map(|hard| wrap_chunks(hard, w.max(1)))
+            .flat_map(|hard| wrap_chunks(hard, w))
             .map(|chunk| Line::from(Span::styled(chunk, rstyle)))
             .collect(),
         TextWrap::Truncate => content
@@ -350,13 +428,18 @@ fn paint_text(
             .map(|hard| Line::from(Span::styled(clip_display_width(hard, w), rstyle)))
             .collect(),
     };
+    let visible: Vec<Line<'static>> = lines
+        .into_iter()
+        .skip(skip_top)
+        .take(area.height as usize)
+        .collect();
     let alignment = match align {
         TextAlign::Left => Alignment::Left,
         TextAlign::Center => Alignment::Center,
         TextAlign::Right => Alignment::Right,
     };
     let mut temp = Buffer::empty(Rect::new(0, 0, area.width, area.height));
-    Paragraph::new(lines)
+    Paragraph::new(visible)
         .alignment(alignment)
         .style(RStyle::new().bg(bg))
         .render(temp.area, &mut temp);
@@ -446,6 +529,8 @@ fn paint_input(
         paint_text(
             buf,
             area,
+            w,
+            0,
             &props.placeholder,
             TextWrap::Truncate,
             TextAlign::Left,
@@ -502,6 +587,8 @@ fn paint_list(
         paint_text(
             buf,
             area,
+            w,
+            0,
             msg,
             TextWrap::Truncate,
             TextAlign::Left,
@@ -554,45 +641,60 @@ fn paint_list(
     paint_lines_safe(buf, area, &lines, bg);
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "collapsible painter tracks DOM, layout, clip bounds, header/body rects, and bg"
+)]
 fn paint_collapsible(
     dom: &mut SurfaceDom,
     ctx: &mut PaintCtx<'_>,
+    inner_lrect: LayoutRect,
     inner: Rect,
+    clip_bounds: Rect,
     props: &super::dom::CollapsibleProps,
     children: &[NodeId],
     bg: Color,
 ) {
     let w = inner.width as usize;
-    let arrow = if props.collapsed { "▸ " } else { "▾ " };
-    let mut left = vec![
-        Span::styled(arrow, RStyle::new().fg(ctx.theme.accent).bg(bg).bold()),
-        Span::styled(
-            props.header.clone(),
-            RStyle::new().fg(ctx.theme.fg_primary).bg(bg).bold(),
-        ),
-    ];
-    if let Some(sum) = &props.summary {
-        left.push(Span::styled(
-            format!("  {sum}"),
-            RStyle::new().fg(ctx.theme.fg_muted).bg(bg),
-        ));
+    if inner_lrect.y >= clip_bounds.top() as i32 && inner_lrect.y < clip_bounds.bottom() as i32 {
+        let arrow = if props.collapsed { "▸ " } else { "▾ " };
+        let mut left = vec![
+            Span::styled(arrow, RStyle::new().fg(ctx.theme.accent).bg(bg).bold()),
+            Span::styled(
+                props.header.clone(),
+                RStyle::new().fg(ctx.theme.fg_primary).bg(bg).bold(),
+            ),
+        ];
+        if let Some(sum) = &props.summary {
+            left.push(Span::styled(
+                format!("  {sum}"),
+                RStyle::new().fg(ctx.theme.fg_muted).bg(bg),
+            ));
+        }
+        let right = match &props.badge {
+            Some(b) => vec![Span::styled(
+                b.clone(),
+                RStyle::new()
+                    .fg(ctx.theme.resolve_fg(props.badge_tone))
+                    .bg(bg),
+            )],
+            None => Vec::new(),
+        };
+        let hdr_rect = Rect::new(inner.x, inner_lrect.y as u16, inner.width, 1);
+        paint_lines_safe(ctx.buf, hdr_rect, &[row_lr_line(left, right, w, bg)], bg);
     }
-    let right = match &props.badge {
-        Some(b) => vec![Span::styled(
-            b.clone(),
-            RStyle::new()
-                .fg(ctx.theme.resolve_fg(props.badge_tone))
-                .bg(bg),
-        )],
-        None => Vec::new(),
-    };
-    let hdr_rect = Rect::new(inner.x, inner.y, inner.width, 1);
-    paint_lines_safe(ctx.buf, hdr_rect, &[row_lr_line(left, right, w, bg)], bg);
 
-    if !props.collapsed && inner.height > 1 {
-        let body = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1);
-        for &cid in children {
-            paint_node(dom, ctx, body, cid, bg);
+    if !props.collapsed {
+        let body_lrect = LayoutRect {
+            x: inner_lrect.x,
+            y: inner_lrect.y + 1,
+            width: inner_lrect.width,
+            height: inner_lrect.height.saturating_sub(1),
+        };
+        if let Some(body) = body_lrect.intersect_rect(clip_bounds) {
+            for &cid in children {
+                paint_node(dom, ctx, body, cid, bg);
+            }
         }
     }
 }
@@ -745,173 +847,4 @@ fn to_ratatui_style(style: &Style, bg: Color, theme: &SurfaceTheme) -> RStyle {
         st = st.add_modifier(Modifier::UNDERLINED);
     }
     st
-}
-
-pub fn guard_wide_glyph_at(buf: &mut Buffer, x: u16, y: u16, bounds: Rect) {
-    if x <= bounds.left() || y < bounds.top() || y >= bounds.bottom() {
-        return;
-    }
-    if let Some(prev) = buf.cell((x - 1, y))
-        && prev.symbol().width() >= 2
-        && let Some(prev_mut) = buf.cell_mut((x - 1, y))
-    {
-        prev_mut.set_symbol(" ");
-    }
-}
-
-pub fn guard_rect_edges(buf: &mut Buffer, rect: Rect) {
-    let bounds = buf.area;
-    let left = rect.left().max(bounds.left());
-    let top = rect.top().max(bounds.top());
-    let bottom = rect.bottom().min(bounds.bottom());
-    for y in top..bottom {
-        guard_wide_glyph_at(buf, left, y, bounds);
-    }
-}
-
-pub fn apply_backdrop_scrim(buf: &mut Buffer, area: Rect, theme: &SurfaceTheme) {
-    let bounds = buf.area;
-    let clipped = area.intersection(bounds);
-    let fg_fallback = match theme.brightness {
-        ThemeBrightness::Light => (24, 24, 27),
-        ThemeBrightness::Dark => (228, 228, 231),
-    };
-    for y in clipped.top()..clipped.bottom() {
-        for x in clipped.left()..clipped.right() {
-            let Some(cell) = buf.cell_mut((x, y)) else {
-                continue;
-            };
-            let fg = resolve_rgb(cell.fg, fg_fallback);
-            let bg = resolve_rgb(cell.bg, theme.canvas_bg_rgb);
-            let (fr, fg_c, fb) = lerp_tuple(fg, theme.scrim_target, theme.scrim_alpha);
-            let (br, bg_c, bb) = lerp_tuple(bg, theme.scrim_target, theme.scrim_alpha);
-            cell.fg = Color::Rgb(fr, fg_c, fb);
-            cell.bg = Color::Rgb(br, bg_c, bb);
-        }
-    }
-}
-
-pub fn paint_card_shadow(buf: &mut Buffer, card_area: Rect, theme: &SurfaceTheme) {
-    if card_area.width == 0 || card_area.height == 0 {
-        return;
-    }
-    let bounds = buf.area;
-    let shadow = theme.shadow_color();
-    for col_offset in 0..2u16 {
-        let x = card_area.right().saturating_add(col_offset);
-        if x >= bounds.right() {
-            break;
-        }
-        let y_start = card_area.top().saturating_add(1).max(bounds.top());
-        let y_end = card_area.bottom().min(bounds.bottom());
-        for y in y_start..y_end {
-            if let Some(cell) = buf.cell_mut((x, y)) {
-                cell.bg = shadow;
-                cell.fg = shadow;
-            }
-        }
-    }
-    let bottom_y = card_area.bottom();
-    if bottom_y < bounds.bottom() && bottom_y >= bounds.top() {
-        let start_x = card_area.left().saturating_add(1).max(bounds.left());
-        let end_x = card_area.right().saturating_add(2).min(bounds.right());
-        for x in start_x..end_x {
-            guard_wide_glyph_at(buf, x, bottom_y, bounds);
-            if let Some(cell) = buf.cell_mut((x, bottom_y)) {
-                let underlying_bg = resolve_rgb(cell.bg, theme.canvas_bg_rgb);
-                let preserved_bg = match cell.bg {
-                    Color::Reset => Color::Reset,
-                    _ => Color::Rgb(underlying_bg.0, underlying_bg.1, underlying_bg.2),
-                };
-                cell.set_symbol("▀").set_fg(shadow).set_bg(preserved_bg);
-                cell.modifier = Modifier::empty();
-            }
-        }
-    }
-}
-
-pub fn paint_two_tone_card(
-    buf: &mut Buffer,
-    area: Rect,
-    header_outer_h: u16,
-    body_bg: Color,
-    theme: &SurfaceTheme,
-) -> (Rect, Rect) {
-    let clipped = area.intersection(buf.area);
-    if clipped.width == 0 || clipped.height == 0 {
-        return (Rect::ZERO, Rect::ZERO);
-    }
-    guard_rect_edges(buf, clipped);
-    paint_card_shadow(buf, clipped, theme);
-    Clear.render(clipped, buf);
-
-    let h_pad = if clipped.width >= 30 {
-        2
-    } else if clipped.width >= 12 {
-        1
-    } else {
-        0
-    };
-    let v_pad = u16::from(clipped.height >= 8);
-    let header_h = header_outer_h.min(clipped.height);
-    let header_rect = Rect::new(clipped.x, clipped.y, clipped.width, header_h);
-    let body_rect = Rect::new(
-        clipped.x,
-        clipped.y + header_h,
-        clipped.width,
-        clipped.height.saturating_sub(header_h),
-    );
-    if header_rect.height > 0 {
-        Block::default()
-            .borders(Borders::NONE)
-            .style(RStyle::new().bg(theme.card_header_bg).fg(theme.fg_primary))
-            .render(header_rect, buf);
-    }
-    if body_rect.height > 0 {
-        Block::default()
-            .borders(Borders::NONE)
-            .style(RStyle::new().bg(body_bg).fg(theme.fg_primary))
-            .render(body_rect, buf);
-    }
-    let hp = h_pad.min(clipped.width.saturating_sub(1) / 2);
-    let top_pad = v_pad.min(header_rect.height.saturating_sub(1));
-    let bot_pad = v_pad.min(body_rect.height.saturating_sub(1));
-    let inner_w = clipped.width.saturating_sub(2 * hp).max(1);
-    (
-        Rect::new(
-            header_rect.x + hp,
-            header_rect.y + top_pad,
-            inner_w,
-            header_rect.height.saturating_sub(top_pad),
-        ),
-        Rect::new(
-            body_rect.x + hp,
-            body_rect.y,
-            inner_w,
-            body_rect.height.saturating_sub(bot_pad),
-        ),
-    )
-}
-
-pub fn resolve_rgb(color: Color, fallback: (u8, u8, u8)) -> (u8, u8, u8) {
-    match color {
-        Color::Rgb(r, g, b) => (r, g, b),
-        Color::Black => (0, 0, 0),
-        Color::Red => (205, 49, 49),
-        Color::Green => (13, 188, 121),
-        Color::Yellow => (229, 229, 16),
-        Color::Blue => (36, 114, 200),
-        Color::Magenta => (188, 63, 188),
-        Color::Cyan => (17, 168, 205),
-        Color::Gray => (204, 204, 204),
-        Color::DarkGray => (118, 118, 118),
-        Color::LightRed => (241, 76, 76),
-        Color::LightGreen => (35, 209, 139),
-        Color::LightYellow => (245, 245, 67),
-        Color::LightBlue => (59, 142, 234),
-        Color::LightMagenta => (214, 112, 214),
-        Color::LightCyan => (41, 184, 219),
-        Color::White => (255, 255, 255),
-        Color::Reset | Color::Indexed(_) => fallback,
-    }
 }

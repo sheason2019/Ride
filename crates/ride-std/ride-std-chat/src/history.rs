@@ -1,4 +1,4 @@
-//! Viewport-scoped lazy history state backed directly by WIT `VirtualList` and `Node::append_markdown`.
+//! Viewport-scoped lazy history state backed by Guest [`VirtualScroll`] and `Node::append_markdown`.
 
 use std::collections::HashMap;
 
@@ -10,178 +10,237 @@ use crate::model::{
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::row_render::{build_prompt_row, part_key};
 use crate::ui;
-
-const TAIL_PREFETCH: u32 = 16;
+use crate::virtual_list::{VirtualDom, VirtualScroll};
 
 struct SlotEntry {
+    node: Node,
     view: PromptView,
     md_nodes: HashMap<usize, Node>,
+}
+
+struct WitVirtualDom<'a> {
+    surface: &'a Surface,
+    container: &'a Node,
+    agent_id: Option<&'a str>,
+    open_activity: &'a HashMap<String, bool>,
+}
+
+impl VirtualDom<SlotEntry> for WitVirtualDom<'_> {
+    fn mount_item(&mut self, idx: usize) -> Option<SlotEntry> {
+        let view = self.agent_id.and_then(|id| fetch_prompt_at(id, idx))?;
+        let (node, md_nodes) = build_prompt_row(self.surface, &view, self.open_activity);
+        Some(SlotEntry {
+            node,
+            view,
+            md_nodes,
+        })
+    }
+
+    fn measure_height(&mut self, item: &SlotEntry, width: u16) -> u16 {
+        item.node.measure(width.max(1)).height.max(1)
+    }
+
+    fn insert_before(&mut self, item: &SlotEntry, next: Option<&SlotEntry>) {
+        match next {
+            Some(n) => self.container.insert_before(&item.node, &n.node),
+            None => self.container.append_child(&item.node),
+        }
+    }
+
+    fn remove(&mut self, item: &SlotEntry) {
+        self.container.remove_child(&item.node);
+    }
+
+    fn set_scroll_y(&mut self, y: i32) {
+        self.container.set_scroll_offset(0, y);
+    }
 }
 
 #[derive(Default)]
 pub struct HistoryState {
     pub row_count: usize,
-    slots: HashMap<u32, SlotEntry>,
-    visible_range: (u32, u32),
+    scroll: VirtualScroll<SlotEntry>,
     pub open_activity: HashMap<String, bool>,
-    pub following_tail: bool,
 }
 
 impl HistoryState {
+    pub fn following_tail(&self) -> bool {
+        self.scroll.stick_to_bottom
+    }
+
     pub fn reset(
         &mut self,
         surface: &Surface,
-        vlist: Option<&Node>,
+        container: Option<&Node>,
         agent_id: Option<&str>,
         row_count: usize,
     ) {
-        if let Some(list) = vlist {
-            let keys: Vec<u32> = self.slots.keys().copied().collect();
-            for idx in keys {
-                list.remove_virtual_slot(idx);
-            }
-        }
-        self.slots.clear();
         self.row_count = row_count;
-        self.following_tail = true;
-        let total = row_count as u32;
-        let start = total.saturating_sub(TAIL_PREFETCH);
-        self.visible_range = (start, total);
-        let Some(list) = vlist else {
-            return;
-        };
-        for idx in start..total {
-            if let Some(view) = agent_id.and_then(|id| fetch_prompt_at(id, idx as usize)) {
-                let (node, md_nodes) = build_prompt_row(surface, &view, &self.open_activity);
-                list.set_virtual_slot(idx, &node);
-                self.slots.insert(idx, SlotEntry { view, md_nodes });
-            }
+        if let Some(box_node) = container {
+            let sz = box_node.client_size();
+            let mut dom = WitVirtualDom {
+                surface,
+                container: box_node,
+                agent_id,
+                open_activity: &self.open_activity,
+            };
+            self.scroll.reset(row_count, true, &mut dom);
+            self.scroll.sync(sz.width, sz.height, &mut dom);
+        } else {
+            self.scroll.mounted.clear();
+            self.scroll.total = row_count;
+            self.scroll.stick_to_bottom = true;
+            self.scroll.anchor_index = 0;
+            self.scroll.anchor_offset = 0;
         }
-        list.scroll_to_bottom();
     }
 
     pub fn sync_viewport(
         &mut self,
         surface: &Surface,
-        vlist: Option<&Node>,
+        container: Option<&Node>,
         agent_id: Option<&str>,
-        start: u32,
-        end: u32,
-        total: u32,
     ) {
-        self.row_count = total as usize;
-        self.visible_range = (start, end);
-        self.following_tail = total == 0 || end >= total;
-
-        let stale: Vec<u32> = self
-            .slots
-            .keys()
-            .copied()
-            .filter(|&k| k < start || k >= end)
-            .collect();
-        for idx in stale {
-            self.slots.remove(&idx);
-            if let Some(list) = vlist {
-                list.remove_virtual_slot(idx);
-            }
-        }
-
-        let Some(list) = vlist else {
+        let Some(box_node) = container else {
             return;
         };
-        for idx in start..end {
-            if !self.slots.contains_key(&idx)
-                && let Some(view) = agent_id.and_then(|id| fetch_prompt_at(id, idx as usize))
-            {
-                let (node, md_nodes) = build_prompt_row(surface, &view, &self.open_activity);
-                list.set_virtual_slot(idx, &node);
-                self.slots.insert(idx, SlotEntry { view, md_nodes });
-            }
-        }
+        let sz = box_node.client_size();
+        let mut dom = WitVirtualDom {
+            surface,
+            container: box_node,
+            agent_id,
+            open_activity: &self.open_activity,
+        };
+        self.scroll.sync(sz.width, sz.height, &mut dom);
+    }
+
+    pub fn scroll_by(
+        &mut self,
+        surface: &Surface,
+        container: Option<&Node>,
+        agent_id: Option<&str>,
+        delta: i32,
+    ) {
+        let Some(box_node) = container else {
+            return;
+        };
+        let sz = box_node.client_size();
+        let mut dom = WitVirtualDom {
+            surface,
+            container: box_node,
+            agent_id,
+            open_activity: &self.open_activity,
+        };
+        self.scroll.scroll_by(delta, sz.width, sz.height, &mut dom);
+    }
+
+    pub fn scroll_to_bottom(
+        &mut self,
+        surface: &Surface,
+        container: Option<&Node>,
+        agent_id: Option<&str>,
+    ) {
+        let Some(box_node) = container else {
+            return;
+        };
+        let sz = box_node.client_size();
+        let mut dom = WitVirtualDom {
+            surface,
+            container: box_node,
+            agent_id,
+            open_activity: &self.open_activity,
+        };
+        self.scroll.scroll_to_bottom(sz.width, sz.height, &mut dom);
     }
 
     pub fn apply_step(
         &mut self,
         surface: &Surface,
-        vlist: Option<&Node>,
+        container: Option<&Node>,
         agent_id: Option<&str>,
         row_count: usize,
         step: &StepMove,
     ) -> bool {
         match step {
             StepMove::Whole => {
-                self.reset(surface, vlist, agent_id, row_count);
+                self.reset(surface, container, agent_id, row_count);
                 true
             }
             StepMove::Live => {
                 let count_changed = self.row_count != row_count;
                 self.row_count = row_count;
+                if let Some(box_node) = container {
+                    let sz = box_node.client_size();
+                    let mut dom = WitVirtualDom {
+                        surface,
+                        container: box_node,
+                        agent_id,
+                        open_activity: &self.open_activity,
+                    };
+                    self.scroll.set_total(row_count, &mut dom);
+                    if count_changed {
+                        self.scroll.sync(sz.width, sz.height, &mut dom);
+                    }
+                } else {
+                    self.scroll.total = row_count;
+                }
                 count_changed
             }
             StepMove::Moved { data } => {
                 let count_changed = self.row_count != row_count;
                 self.row_count = row_count;
+                let Some(box_node) = container else {
+                    self.scroll.total = row_count;
+                    return count_changed;
+                };
+                let sz = box_node.client_size();
+                let mut dom = WitVirtualDom {
+                    surface,
+                    container: box_node,
+                    agent_id,
+                    open_activity: &self.open_activity,
+                };
+                self.scroll.set_total(row_count, &mut dom);
 
-                let oob: Vec<u32> = self
-                    .slots
-                    .keys()
-                    .copied()
-                    .filter(|&k| (k as usize) >= row_count)
-                    .collect();
-                for idx in oob {
-                    self.slots.remove(&idx);
-                    if let Some(list) = vlist {
-                        list.remove_virtual_slot(idx);
+                let mut indices: Vec<usize> =
+                    data.changed.iter().copied().chain(data.listing).collect();
+                indices.sort_unstable();
+                indices.dedup();
+
+                let mut mutated = false;
+                for idx in indices {
+                    if idx >= row_count || !self.scroll.mounted.contains_key(&idx) {
+                        continue;
                     }
+                    let Some(fresh) = agent_id.and_then(|id| fetch_prompt_at(id, idx)) else {
+                        continue;
+                    };
+                    if let Some(slot) = self.scroll.mounted.get_mut(&idx)
+                        && let Some((part_idx, delta)) =
+                            streaming_text_delta(&slot.item.view, &fresh)
+                        && let Some(md) = slot.item.md_nodes.get(&part_idx)
+                    {
+                        md.append_markdown(delta);
+                        slot.item.view = fresh;
+                        slot.height = slot.item.node.measure(sz.width.max(1)).height.max(1);
+                        mutated = true;
+                        continue;
+                    }
+                    let (node, md_nodes) = build_prompt_row(surface, &fresh, &self.open_activity);
+                    self.scroll.replace_mounted(
+                        idx,
+                        SlotEntry {
+                            node,
+                            view: fresh,
+                            md_nodes,
+                        },
+                        sz.width,
+                        &mut dom,
+                    );
+                    mutated = true;
                 }
-
-                if let Some(list) = vlist {
-                    let mut indices: Vec<u32> = data
-                        .changed
-                        .iter()
-                        .copied()
-                        .chain(data.listing)
-                        .map(|i| i as u32)
-                        .collect();
-                    indices.sort_unstable();
-                    indices.dedup();
-
-                    let (vis_start, mut vis_end) = self.visible_range;
-                    if self.following_tail {
-                        vis_end = row_count as u32;
-                    }
-
-                    for idx in indices {
-                        if (idx as usize) >= row_count || idx < vis_start || idx >= vis_end {
-                            continue;
-                        }
-                        let Some(fresh) = agent_id.and_then(|id| fetch_prompt_at(id, idx as usize))
-                        else {
-                            continue;
-                        };
-                        if let Some(entry) = self.slots.get_mut(&idx)
-                            && let Some((part_idx, delta)) =
-                                streaming_text_delta(&entry.view, &fresh)
-                            && let Some(md) = entry.md_nodes.get(&part_idx)
-                        {
-                            md.append_markdown(delta);
-                            entry.view = fresh;
-                            continue;
-                        }
-                        let (node, md_nodes) =
-                            build_prompt_row(surface, &fresh, &self.open_activity);
-                        list.set_virtual_slot(idx, &node);
-                        self.slots.insert(
-                            idx,
-                            SlotEntry {
-                                view: fresh,
-                                md_nodes,
-                            },
-                        );
-                    }
-                    if count_changed && self.following_tail {
-                        list.scroll_to_bottom();
-                    }
+                if count_changed || mutated {
+                    self.scroll.sync(sz.width, sz.height, &mut dom);
                 }
                 count_changed
             }
@@ -191,41 +250,64 @@ impl HistoryState {
     pub fn set_activity_open(
         &mut self,
         surface: &Surface,
-        vlist: Option<&Node>,
+        container: Option<&Node>,
+        agent_id: Option<&str>,
         key: &str,
         collapsed: bool,
     ) -> bool {
         let open = !collapsed;
         self.open_activity.insert(key.to_string(), open);
         let row_id = key.split(':').next().unwrap_or("");
-        let Some(list) = vlist else {
+        let Some(box_node) = container else {
             return true;
         };
-        let affected: Vec<u32> = self
-            .slots
+        let sz = box_node.client_size();
+        let affected: Vec<usize> = self
+            .scroll
+            .mounted
             .iter()
-            .filter(|(_, e)| e.view.id == row_id)
+            .filter(|(_, s)| s.item.view.id == row_id)
             .map(|(&idx, _)| idx)
             .collect();
+        let mut dom = WitVirtualDom {
+            surface,
+            container: box_node,
+            agent_id,
+            open_activity: &self.open_activity,
+        };
         for idx in affected {
-            if let Some(entry) = self.slots.get_mut(&idx) {
-                let (node, md_nodes) = build_prompt_row(surface, &entry.view, &self.open_activity);
-                list.set_virtual_slot(idx, &node);
-                entry.md_nodes = md_nodes;
+            if let Some(slot) = self.scroll.mounted.get(&idx) {
+                let view = slot.item.view.clone();
+                let (node, md_nodes) = build_prompt_row(surface, &view, &self.open_activity);
+                self.scroll.replace_mounted(
+                    idx,
+                    SlotEntry {
+                        node,
+                        view,
+                        md_nodes,
+                    },
+                    sz.width,
+                    &mut dom,
+                );
             }
         }
+        self.scroll.sync(sz.width, sz.height, &mut dom);
         true
     }
 
-    pub fn toggle_latest_visible(&mut self, surface: &Surface, vlist: Option<&Node>) -> bool {
-        let mut keys_rev: Vec<u32> = self.slots.keys().copied().collect();
-        keys_rev.sort_by_key(|a| std::cmp::Reverse(*a));
+    pub fn toggle_latest_visible(
+        &mut self,
+        surface: &Surface,
+        container: Option<&Node>,
+        agent_id: Option<&str>,
+    ) -> bool {
+        let keys_rev: Vec<usize> = self.scroll.mounted.keys().copied().rev().collect();
         for idx in keys_rev {
             let key = {
-                let Some(entry) = self.slots.get(&idx) else {
+                let Some(slot) = self.scroll.mounted.get(&idx) else {
                     continue;
                 };
-                let view = &entry.view;
+                let view = &slot.item.view;
                 match view.role {
                     PromptRole::Report => Some(format!("{}:report", view.id)),
                     PromptRole::Assistant => view
@@ -240,11 +322,29 @@ impl HistoryState {
             if let Some(k) = key {
                 let next_open = !self.open_activity.get(&k).copied().unwrap_or(false);
                 self.open_activity.insert(k, next_open);
-                if let (Some(list), Some(entry)) = (vlist, self.slots.get_mut(&idx)) {
-                    let (node, md_nodes) =
-                        build_prompt_row(surface, &entry.view, &self.open_activity);
-                    list.set_virtual_slot(idx, &node);
-                    entry.md_nodes = md_nodes;
+                if let Some(box_node) = container
+                    && let Some(slot) = self.scroll.mounted.get(&idx)
+                {
+                    let sz = box_node.client_size();
+                    let view = slot.item.view.clone();
+                    let (node, md_nodes) = build_prompt_row(surface, &view, &self.open_activity);
+                    let mut dom = WitVirtualDom {
+                        surface,
+                        container: box_node,
+                        agent_id,
+                        open_activity: &self.open_activity,
+                    };
+                    self.scroll.replace_mounted(
+                        idx,
+                        SlotEntry {
+                            node,
+                            view,
+                            md_nodes,
+                        },
+                        sz.width,
+                        &mut dom,
+                    );
+                    self.scroll.sync(sz.width, sz.height, &mut dom);
                 }
                 return true;
             }

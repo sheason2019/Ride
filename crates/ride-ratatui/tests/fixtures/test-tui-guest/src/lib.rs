@@ -18,8 +18,8 @@ use kernel_bindings::ride::ratatui::dom::{Node, Surface};
 use kernel_bindings::ride::ratatui::host;
 use kernel_bindings::ride::ratatui::types::{
     Align, Dimension, FlexDirection, HostAction, InputProps, Justify, KeyEvent, LogLevel,
-    Presentation, RouteMode, RoutePlacement, RouteSpec, Spacing, Style, SurfaceTone, TextAlign,
-    TextWrap, Tone, UiEvent,
+    Overflow, Presentation, RouteMode, RoutePlacement, RouteSpec, Spacing, Style, SurfaceTone,
+    TextAlign, TextWrap, Tone, UiEvent,
 };
 
 #[derive(Deserialize)]
@@ -194,6 +194,7 @@ fn base_style() -> Style {
         fg: Tone::Default,
         bg: SurfaceTone::Transparent,
         bold: false,
+        overflow: Overflow::Visible,
         id: None,
     }
 }
@@ -516,7 +517,6 @@ impl TestGuestView {
             | UiEvent::Select(_)
             | UiEvent::ActivateItem(_)
             | UiEvent::Toggle(_)
-            | UiEvent::ViewportChanged(_)
             | UiEvent::StreamData(_) => true,
             UiEvent::Deactivate => false,
         };

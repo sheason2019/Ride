@@ -8,8 +8,8 @@ use wit_bindgen::rt::async_support::spawn_local;
 
 use crate::ride::ratatui::host;
 use crate::ride::ratatui::types::{
-    Align, BorderStyle, BoxBorder, CommandSpec, Dimension, FlexDirection, Justify, Presentation,
-    RoutePlacement, RouteSpec, Spacing, Style, SurfaceTone, Tone,
+    Align, BorderStyle, BoxBorder, CommandSpec, Dimension, FlexDirection, Justify, Overflow,
+    Presentation, RoutePlacement, RouteSpec, Spacing, Style, SurfaceTone, Tone,
 };
 
 pub(crate) async fn mount_tui() -> Result<(), String> {
@@ -58,6 +58,7 @@ pub(super) fn ui_style(dir: FlexDirection) -> Style {
         fg: Tone::Default,
         bg: SurfaceTone::Transparent,
         bold: false,
+        overflow: Overflow::Visible,
         id: None,
     }
 }

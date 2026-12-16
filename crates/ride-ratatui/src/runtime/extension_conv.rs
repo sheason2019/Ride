@@ -12,10 +12,10 @@ use tokio::sync::mpsc;
 use wasmtime::StoreContextMut;
 use wasmtime::component::{Destination, Resource, StreamProducer, StreamResult};
 
-use crate::engine::dom::{CollapsibleProps, InputProps, ModalProps, VirtualListProps};
+use crate::engine::dom::{CollapsibleProps, InputProps, ModalProps};
 use crate::engine::style::{
-    Align, BorderStyle, Dimension, FlexDirection, Justify, Spacing, Style, SurfaceTone, TextAlign,
-    TextSpan, TextWrap, Tone,
+    Align, BorderStyle, Dimension, FlexDirection, Justify, Overflow, Spacing, Style, SurfaceTone,
+    TextAlign, TextSpan, TextWrap, Tone,
 };
 use crate::engine::widgets::list::ListItemData;
 
@@ -128,18 +128,13 @@ pub(super) fn to_wit_event(ev: UiEvent) -> wit::UiEvent {
             x: m.x,
             y: m.y,
             modifiers: m.modifiers,
+            target: m.target,
         }),
         UiEvent::Change { id, value } => wit::UiEvent::Change((id, value)),
         UiEvent::Submit { id, value } => wit::UiEvent::Submit((id, value)),
         UiEvent::Select { id, index } => wit::UiEvent::Select((id, index)),
         UiEvent::ActivateItem { id, index } => wit::UiEvent::ActivateItem((id, index)),
         UiEvent::Toggle { id, collapsed } => wit::UiEvent::Toggle((id, collapsed)),
-        UiEvent::ViewportChanged(vr) => wit::UiEvent::ViewportChanged(wit::ViewportRange {
-            id: vr.id,
-            start: vr.start,
-            end: vr.end,
-            total: vr.total,
-        }),
         UiEvent::StreamData {
             sub_id,
             payload_json,
@@ -287,6 +282,10 @@ pub(super) fn from_wit_style(s: wit::Style) -> Style {
         fg: from_wit_tone(s.fg),
         bg: from_wit_surface_tone(s.bg),
         bold: s.bold,
+        overflow: match s.overflow {
+            wit::Overflow::Visible => Overflow::Visible,
+            wit::Overflow::Hidden => Overflow::Hidden,
+        },
         id: s.id,
         ..Style::default()
     }
@@ -340,15 +339,6 @@ pub(super) fn from_wit_list_item(i: wit::ListItem) -> ListItemData {
         badge: i.badge,
         badge_tone: from_wit_tone(i.badge_tone),
         disabled: i.disabled,
-    }
-}
-
-pub(super) fn from_wit_vlist(p: wit::VirtualListProps) -> VirtualListProps {
-    VirtualListProps {
-        total_count: p.total_count,
-        estimated_item_height: p.estimated_item_height,
-        stick_to_bottom: p.stick_to_bottom,
-        overscan: p.overscan,
     }
 }
 

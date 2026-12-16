@@ -10,8 +10,8 @@ use wit_bindgen::rt::async_support::spawn_local;
 use crate::ride::ratatui::dom::Surface;
 use crate::ride::ratatui::host;
 use crate::ride::ratatui::types::{
-    Align, CommandSpec, Dimension, FlexDirection, Justify, Presentation, RoutePlacement, RouteSpec,
-    Spacing, Style, SurfaceTone, Tone,
+    Align, CommandSpec, Dimension, FlexDirection, Justify, Overflow, Presentation, RoutePlacement,
+    RouteSpec, Spacing, Style, SurfaceTone, Tone,
 };
 
 pub(crate) async fn mount_tui() -> Result<(), String> {
@@ -94,6 +94,7 @@ pub(super) fn box_style(direction: FlexDirection) -> Style {
         fg: Tone::Default,
         bg: SurfaceTone::Transparent,
         bold: false,
+        overflow: Overflow::Visible,
         id: None,
     }
 }

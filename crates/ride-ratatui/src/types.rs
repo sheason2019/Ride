@@ -61,14 +61,6 @@ pub struct MountInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ViewportRange {
-    pub id: String,
-    pub start: u32,
-    pub end: u32,
-    pub total: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyEvent {
     pub code: String,
     pub modifiers: u8,
@@ -81,6 +73,7 @@ pub struct MouseEvent {
     pub x: u16,
     pub y: u16,
     pub modifiers: u8,
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,7 +90,6 @@ pub enum UiEvent {
     Select { id: String, index: u32 },
     ActivateItem { id: String, index: u32 },
     Toggle { id: String, collapsed: bool },
-    ViewportChanged(ViewportRange),
     StreamData { sub_id: u64, payload_json: String },
     TopicChanged { topic: String, payload_json: String },
 }

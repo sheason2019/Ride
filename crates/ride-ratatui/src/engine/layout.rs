@@ -1,5 +1,5 @@
 //! Flexbox layout engine powered by `taffy`, with CJK-aware text/markdown
-//! leaf measurement and $O(\text{viewport})$ `VirtualList` slot layout.
+//! leaf measurement, `overflow: hidden` clipping, and synchronous DOM measurement.
 
 use std::collections::HashMap;
 
@@ -10,28 +10,55 @@ use taffy::style_helpers::{length, percent};
 use unicode_width::UnicodeWidthStr;
 
 use super::dom::{NodeEntry, NodeId, NodeKind, SurfaceDom, WidgetRuntimeState};
-use super::style::{Align, Dimension, FlexDirection, Justify, Spacing, Style, TextWrap};
+use super::style::{Align, Dimension, FlexDirection, Justify, Overflow, Spacing, Style, TextWrap};
 use super::theme::SurfaceTheme;
 use super::widgets::editor::all_wrapped_rows;
 use super::widgets::markdown::render_lines_at;
 use super::widgets::text::{CONTENT_PAD, visual_row_count};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ViewportChange {
-    pub node_id: NodeId,
-    pub semantic_id: String,
-    pub start: u32,
-    pub end: u32,
-    pub total: u32,
+/// Signed layout rectangle before viewport/overflow clipping.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LayoutRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl LayoutRect {
+    pub fn intersect_rect(self, clip: Rect) -> Option<Rect> {
+        let left = self.x.max(clip.left() as i32);
+        let top = self.y.max(clip.top() as i32);
+        let right = (self.x + self.width as i32).min(clip.right() as i32);
+        let bottom = (self.y + self.height as i32).min(clip.bottom() as i32);
+        if right <= left || bottom <= top {
+            None
+        } else {
+            Some(Rect::new(
+                left as u16,
+                top as u16,
+                (right - left) as u16,
+                (bottom - top) as u16,
+            ))
+        }
+    }
+
+    pub fn inset(self, style: &Style) -> Self {
+        let b = style.border_inset() as i32;
+        Self {
+            x: self.x + b + style.padding.left as i32,
+            y: self.y + b + style.padding.top as i32,
+            width: self.width.saturating_sub(style.inset_x()),
+            height: self.height.saturating_sub(style.inset_y()),
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone)]
 pub struct SurfaceLayout {
     pub rects: HashMap<NodeId, Rect>,
-    pub virtual_scroll_tops: HashMap<NodeId, usize>,
-    pub virtual_inners: HashMap<NodeId, Rect>,
+    pub layout_rects: HashMap<NodeId, LayoutRect>,
     pub modal_cards: HashMap<NodeId, (Rect, Rect, Rect)>,
-    pub viewport_changes: Vec<ViewportChange>,
     pub hit_order: Vec<NodeId>,
     last_key: Option<(u64, Rect)>,
 }
@@ -41,27 +68,19 @@ impl SurfaceLayout {
         self.last_key = None;
     }
 
-    pub fn layout_if_needed(
-        &mut self,
-        dom: &mut SurfaceDom,
-        viewport: Rect,
-        theme: &SurfaceTheme,
-    ) -> Vec<ViewportChange> {
+    pub fn layout_if_needed(&mut self, dom: &mut SurfaceDom, viewport: Rect, theme: &SurfaceTheme) {
         let key = (dom.commit_seq, viewport);
         if self.last_key == Some(key) {
-            return Vec::new();
+            return;
         }
         self.recompute(dom, viewport, theme);
         self.last_key = Some(key);
-        std::mem::take(&mut self.viewport_changes)
     }
 
     pub fn recompute(&mut self, dom: &mut SurfaceDom, viewport: Rect, theme: &SurfaceTheme) {
         self.rects.clear();
-        self.virtual_scroll_tops.clear();
-        self.virtual_inners.clear();
+        self.layout_rects.clear();
         self.modal_cards.clear();
-        self.viewport_changes.clear();
         self.hit_order.clear();
 
         let Some(root_id) = dom.committed.root else {
@@ -72,14 +91,16 @@ impl SurfaceLayout {
         }
 
         let mut tree: TaffyTree<NodeId> = TaffyTree::new();
-        let mut taffy_to_dom = HashMap::new();
+        let mut dom_to_taffy = HashMap::new();
         let mut modals = Vec::new();
         if let Some(root_tid) = build_taffy_subtree(
             &dom.committed.nodes,
             root_id,
             &mut tree,
-            &mut taffy_to_dom,
+            &mut dom_to_taffy,
             &mut modals,
+            false,
+            None,
         ) {
             let avail = Size {
                 width: AvailableSpace::Definite(viewport.width as f32),
@@ -98,32 +119,16 @@ impl SurfaceLayout {
                 root_tid,
                 viewport.x as i32,
                 viewport.y as i32,
+                viewport,
                 &dom.committed.nodes,
                 &mut self.rects,
+                &mut self.layout_rects,
                 &mut self.hit_order,
             );
         }
 
         for modal_id in modals {
             self.layout_modal_overlay(dom, modal_id, viewport, theme);
-        }
-
-        let vlist_ids: Vec<NodeId> = self
-            .rects
-            .keys()
-            .copied()
-            .filter(|id| {
-                matches!(
-                    dom.committed.nodes.get(id),
-                    Some(NodeEntry {
-                        kind: NodeKind::VirtualList(_),
-                        ..
-                    })
-                )
-            })
-            .collect();
-        for vid in vlist_ids {
-            self.layout_virtual_list(dom, vid, theme);
         }
     }
 
@@ -172,6 +177,8 @@ impl SurfaceLayout {
                 &mut tree,
                 &mut map,
                 &mut nested_modals,
+                false,
+                None,
             ) {
                 child_tids.push(tid);
             }
@@ -188,7 +195,8 @@ impl SurfaceLayout {
                     .min(avail_h as u32) as u16
             }
             _ => {
-                let wrap_st = taffy_style(&Style::col().w(inner_w).gap(entry.style.gap), false);
+                let wrap_st =
+                    taffy_style(&Style::col().w(inner_w).gap(entry.style.gap), false, false);
                 let content_h = if let Ok(probe_root) = tree.new_with_children(wrap_st, &child_tids)
                 {
                     let _ = compute_taffy_with_measure(
@@ -232,6 +240,15 @@ impl SurfaceLayout {
                 .max(1),
         );
         self.rects.insert(modal_id, viewport);
+        self.layout_rects.insert(
+            modal_id,
+            LayoutRect {
+                x: viewport.x as i32,
+                y: viewport.y as i32,
+                width: viewport.width,
+                height: viewport.height,
+            },
+        );
         self.modal_cards
             .insert(modal_id, (outer, header_inner, body_inner));
 
@@ -243,6 +260,7 @@ impl SurfaceLayout {
                 .w(body_inner.width)
                 .h(body_inner.height)
                 .gap(entry.style.gap),
+            false,
             false,
         );
         let Ok(root_tid) = tree.new_with_children(wrapper_style, &child_tids) else {
@@ -266,170 +284,119 @@ impl SurfaceLayout {
                 ctid,
                 body_inner.x as i32,
                 body_inner.y as i32,
+                body_inner,
                 &dom.committed.nodes,
                 &mut self.rects,
+                &mut self.layout_rects,
                 &mut self.hit_order,
             );
         }
     }
+}
 
-    fn layout_virtual_list(&mut self, dom: &mut SurfaceDom, vid: NodeId, theme: &SurfaceTheme) {
-        let Some(outer_rect) = self.rects.get(&vid).copied() else {
-            return;
-        };
-        let Some(entry) = dom.committed.nodes.get(&vid).cloned() else {
-            return;
-        };
-        let NodeKind::VirtualList(props) = &entry.kind else {
-            return;
-        };
-        let inset = entry.style.border_inset();
-        let inner = Rect::new(
-            outer_rect.x + inset + entry.style.padding.left,
-            outer_rect.y + inset + entry.style.padding.top,
-            outer_rect.width.saturating_sub(entry.style.inset_x()),
-            outer_rect.height.saturating_sub(entry.style.inset_y()),
-        );
-        self.virtual_inners.insert(vid, inner);
-        if inner.width == 0 || inner.height == 0 {
-            return;
-        }
-
-        let sem_id = dom.node_semantic_id(vid);
-        let (req_start, req_end, mut scroll_top_row) = {
-            let st = dom.widgets.vlist_states.entry(vid).or_default();
-            let (rs, re, top_row) = st.visible_range(
-                props.total_count,
-                props.estimated_item_height,
-                props.stick_to_bottom,
-                props.overscan,
-                inner.height,
-            );
-            let tuple = (rs, re, props.total_count);
-            if st.last_reported_range != Some(tuple) {
-                st.last_reported_range = Some(tuple);
-                self.viewport_changes.push(ViewportChange {
-                    node_id: vid,
-                    semantic_id: sem_id,
-                    start: rs,
-                    end: re,
-                    total: props.total_count,
-                });
-            }
-            (rs, re, top_row)
-        };
-
-        for idx in req_start..req_end {
-            let Some(&slot_id) = entry.virtual_slots.get(&idx) else {
-                continue;
-            };
-            let mut tree: TaffyTree<NodeId> = TaffyTree::new();
-            let mut map = HashMap::new();
-            let mut nested = Vec::new();
-            let Some(tid) = build_taffy_subtree(
-                &dom.committed.nodes,
-                slot_id,
-                &mut tree,
-                &mut map,
-                &mut nested,
-            ) else {
-                continue;
-            };
-            let avail = Size {
-                width: AvailableSpace::Definite(inner.width as f32),
-                height: AvailableSpace::MaxContent,
-            };
-            let _ = compute_taffy_with_measure(
-                &mut tree,
-                tid,
-                avail,
-                &dom.committed.nodes,
-                &mut dom.widgets,
-                theme,
-            );
-            if let Ok(tl) = tree.layout(tid) {
-                let h = (tl.size.height.ceil() as u16).max(1);
-                if let Some(st) = dom.widgets.vlist_states.get_mut(&vid) {
-                    st.measured_heights.insert(idx, h);
-                }
-            }
-        }
-
-        if props.stick_to_bottom
-            && let Some(st) = dom.widgets.vlist_states.get_mut(&vid)
-        {
-            let total_rows = st.total_rows(props.total_count, props.estimated_item_height);
-            scroll_top_row = total_rows.saturating_sub(inner.height as usize);
-            st.scroll_from_top_rows = scroll_top_row;
-        }
-        self.virtual_scroll_tops.insert(vid, scroll_top_row);
-
-        // Second pass positions mounted visible slots cleanly using measured heights.
-        let inner_bot = (inner.y + inner.height) as isize;
-        let inner_top = inner.y as isize;
-        for idx in req_start..req_end {
-            let Some(&slot_id) = entry.virtual_slots.get(&idx) else {
-                continue;
-            };
-            let item_top_abs = dom
-                .widgets
-                .vlist_states
-                .get(&vid)
-                .map(|st| st.item_top_offset(idx, props.estimated_item_height))
-                .unwrap_or(0);
-            let rel_y = (item_top_abs as isize) - (scroll_top_row as isize);
-            let screen_y = inner_top + rel_y;
-            let item_h = dom
-                .widgets
-                .vlist_states
-                .get(&vid)
-                .map(|st| st.item_height(idx, props.estimated_item_height))
-                .unwrap_or(1);
-            if screen_y + (item_h as isize) <= inner_top || screen_y >= inner_bot {
-                continue;
-            }
-            let mut tree: TaffyTree<NodeId> = TaffyTree::new();
-            let mut map = HashMap::new();
-            let mut nested = Vec::new();
-            if let Some(tid) = build_taffy_subtree(
-                &dom.committed.nodes,
-                slot_id,
-                &mut tree,
-                &mut map,
-                &mut nested,
-            ) {
-                let avail = Size {
-                    width: AvailableSpace::Definite(inner.width as f32),
-                    height: AvailableSpace::MaxContent,
-                };
-                let _ = compute_taffy_with_measure(
-                    &mut tree,
-                    tid,
-                    avail,
-                    &dom.committed.nodes,
-                    &mut dom.widgets,
-                    theme,
-                );
-                collect_screen_rects(
-                    &tree,
-                    tid,
-                    inner.x as i32,
-                    screen_y as i32,
-                    &dom.committed.nodes,
-                    &mut self.rects,
-                    &mut self.hit_order,
-                );
-            }
-        }
+/// Synchronously measures the natural `(width, height)` of staging node `id` at `max_width`.
+pub fn measure_node(dom: &mut SurfaceDom, id: NodeId, max_width: u16) -> (u16, u16) {
+    if !dom.staging.nodes.contains_key(&id) {
+        return (0, 0);
     }
+    let mut tree: TaffyTree<NodeId> = TaffyTree::new();
+    let mut dom_to_taffy = HashMap::new();
+    let mut modals = Vec::new();
+    let Some(root_tid) = build_taffy_subtree(
+        &dom.staging.nodes,
+        id,
+        &mut tree,
+        &mut dom_to_taffy,
+        &mut modals,
+        false,
+        None,
+    ) else {
+        return (0, 0);
+    };
+    let avail = Size {
+        width: AvailableSpace::Definite(max_width.max(1) as f32),
+        height: AvailableSpace::MaxContent,
+    };
+    let _ = compute_taffy_with_measure(
+        &mut tree,
+        root_tid,
+        avail,
+        &dom.staging.nodes,
+        &mut dom.widgets,
+        &dom.theme,
+    );
+    tree.layout(root_tid)
+        .map(|tl| {
+            (
+                tl.size.width.ceil().max(0.0) as u16,
+                tl.size.height.ceil().max(0.0) as u16,
+            )
+        })
+        .unwrap_or((0, 0))
+}
+
+/// Synchronously computes the laid-out inner `(width, height)` of staging node `id`
+/// against the surface's current viewport.
+pub fn measure_client_size(dom: &mut SurfaceDom, id: NodeId) -> (u16, u16) {
+    let Some(root_id) = dom.staging.root else {
+        return (0, 0);
+    };
+    let Some(entry) = dom.staging.nodes.get(&id).cloned() else {
+        return (0, 0);
+    };
+    if dom.viewport.width == 0 || dom.viewport.height == 0 {
+        return (0, 0);
+    }
+    let stop_at = (entry.style.overflow == Overflow::Hidden).then_some(id);
+    let mut tree: TaffyTree<NodeId> = TaffyTree::new();
+    let mut dom_to_taffy = HashMap::new();
+    let mut modals = Vec::new();
+    let Some(root_tid) = build_taffy_subtree(
+        &dom.staging.nodes,
+        root_id,
+        &mut tree,
+        &mut dom_to_taffy,
+        &mut modals,
+        false,
+        stop_at,
+    ) else {
+        return (0, 0);
+    };
+    let avail = Size {
+        width: AvailableSpace::Definite(dom.viewport.width as f32),
+        height: AvailableSpace::Definite(dom.viewport.height as f32),
+    };
+    let _ = compute_taffy_with_measure(
+        &mut tree,
+        root_tid,
+        avail,
+        &dom.staging.nodes,
+        &mut dom.widgets,
+        &dom.theme,
+    );
+    let Some(&tid) = dom_to_taffy.get(&id) else {
+        return (0, 0);
+    };
+    tree.layout(tid)
+        .map(|tl| {
+            let w = tl.size.width.round().max(0.0) as u16;
+            let h = tl.size.height.round().max(0.0) as u16;
+            (
+                w.saturating_sub(entry.style.inset_x()),
+                h.saturating_sub(entry.style.inset_y()),
+            )
+        })
+        .unwrap_or((0, 0))
 }
 
 fn build_taffy_subtree(
     nodes: &HashMap<NodeId, NodeEntry>,
     id: NodeId,
     tree: &mut TaffyTree<NodeId>,
-    taffy_to_dom: &mut HashMap<taffy::NodeId, NodeId>,
+    dom_to_taffy: &mut HashMap<NodeId, taffy::NodeId>,
     modals: &mut Vec<NodeId>,
+    parent_clips: bool,
+    stop_children_at: Option<NodeId>,
 ) -> Option<taffy::NodeId> {
     let entry = nodes.get(&id)?;
     if matches!(entry.kind, NodeKind::Modal(_)) {
@@ -437,11 +404,21 @@ fn build_taffy_subtree(
         return tree.new_leaf(taffy::Style::default()).ok();
     }
 
+    let clips = entry.style.overflow == Overflow::Hidden;
     let collapsed = matches!(&entry.kind, NodeKind::Collapsible(p) if p.collapsed);
+    let skip_children = collapsed || stop_children_at == Some(id);
     let mut child_tids = Vec::new();
-    if !collapsed && !matches!(entry.kind, NodeKind::VirtualList(_)) {
+    if !skip_children {
         for &cid in &entry.children {
-            if let Some(ctid) = build_taffy_subtree(nodes, cid, tree, taffy_to_dom, modals) {
+            if let Some(ctid) = build_taffy_subtree(
+                nodes,
+                cid,
+                tree,
+                dom_to_taffy,
+                modals,
+                clips,
+                stop_children_at,
+            ) {
                 child_tids.push(ctid);
             }
         }
@@ -449,7 +426,7 @@ fn build_taffy_subtree(
 
     let expanded_collapsible =
         matches!(&entry.kind, NodeKind::Collapsible(p) if !p.collapsed && !child_tids.is_empty());
-    let style = taffy_style(&entry.style, expanded_collapsible);
+    let style = taffy_style(&entry.style, expanded_collapsible, parent_clips);
     let tid = if child_tids.is_empty() {
         tree.new_leaf_with_context(style, id).ok()?
     } else {
@@ -457,7 +434,7 @@ fn build_taffy_subtree(
         let _ = tree.set_node_context(tid, Some(id));
         tid
     };
-    taffy_to_dom.insert(tid, id);
+    dom_to_taffy.insert(id, tid);
     Some(tid)
 }
 
@@ -480,12 +457,14 @@ fn compute_taffy_with_measure(
             inputs,
             style,
             |_, _| 0.0,
-            |known, avail_space| measure_node(dom_id, entry, known, avail_space, widgets, theme),
+            |known, avail_space| {
+                measure_leaf_node(dom_id, entry, known, avail_space, widgets, theme)
+            },
         )
     })
 }
 
-fn measure_node(
+fn measure_leaf_node(
     dom_id: NodeId,
     entry: &NodeEntry,
     known: Size<Option<f32>>,
@@ -562,7 +541,7 @@ fn measure_node(
                 (inner_w, 1)
             }
         }
-        NodeKind::Box | NodeKind::VirtualList(_) | NodeKind::Modal(_) => (0, 0),
+        NodeKind::Box | NodeKind::Modal(_) => (0, 0),
     };
     Size {
         width: known.width.unwrap_or(w as f32),
@@ -570,13 +549,19 @@ fn measure_node(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "screen rect collector tracks taffy tree, signed origin, clip bounds, and dual rect maps"
+)]
 fn collect_screen_rects(
     tree: &TaffyTree<NodeId>,
     tid: taffy::NodeId,
     origin_x: i32,
     origin_y: i32,
+    clip: Rect,
     nodes: &HashMap<NodeId, NodeEntry>,
     rects: &mut HashMap<NodeId, Rect>,
+    layout_rects: &mut HashMap<NodeId, LayoutRect>,
     hit_order: &mut Vec<NodeId>,
 ) {
     let Ok(tl) = tree.layout(tid) else {
@@ -586,35 +571,79 @@ fn collect_screen_rects(
     let abs_y = origin_y + tl.location.y.round() as i32;
     let w = tl.size.width.round().max(0.0) as u16;
     let h = tl.size.height.round().max(0.0) as u16;
-    let rect = Rect::new(abs_x.max(0) as u16, abs_y.max(0) as u16, w, h);
+    let lrect = LayoutRect {
+        x: abs_x,
+        y: abs_y,
+        width: w,
+        height: h,
+    };
+
+    let mut child_origin_x = abs_x;
+    let mut child_origin_y = abs_y;
+    let mut child_clip = clip;
+    let mut recurse = true;
 
     if let Some(&dom_id) = tree.get_node_context(tid)
-        && !matches!(
-            nodes.get(&dom_id).map(|e| &e.kind),
-            Some(NodeKind::Modal(_))
-        )
+        && let Some(entry) = nodes.get(&dom_id)
+        && !matches!(entry.kind, NodeKind::Modal(_))
     {
-        rects.insert(dom_id, rect);
-        hit_order.push(dom_id);
+        layout_rects.insert(dom_id, lrect);
+        if let Some(vis) = lrect.intersect_rect(clip) {
+            rects.insert(dom_id, vis);
+            hit_order.push(dom_id);
+        }
+        if entry.style.overflow == Overflow::Hidden {
+            child_origin_x -= entry.scroll_offset.0;
+            child_origin_y -= entry.scroll_offset.1;
+            if let Some(ic) = lrect.inset(&entry.style).intersect_rect(clip) {
+                child_clip = ic;
+            } else {
+                recurse = false;
+            }
+        }
     }
-    if let Ok(children) = tree.children(tid) {
+    if recurse && let Ok(children) = tree.children(tid) {
         for ctid in children {
-            collect_screen_rects(tree, ctid, abs_x, abs_y, nodes, rects, hit_order);
+            collect_screen_rects(
+                tree,
+                ctid,
+                child_origin_x,
+                child_origin_y,
+                child_clip,
+                nodes,
+                rects,
+                layout_rects,
+                hit_order,
+            );
         }
     }
 }
 
-fn taffy_style(s: &Style, is_expanded_collapsible: bool) -> taffy::Style {
+fn taffy_style(s: &Style, is_expanded_collapsible: bool, parent_clips: bool) -> taffy::Style {
     let border_v = s.border_inset() as f32;
     let extra_top = if is_expanded_collapsible { 1.0 } else { 0.0 };
     let extra_left = if is_expanded_collapsible { 2.0 } else { 0.0 };
+    let clips = s.overflow == Overflow::Hidden;
+    let zero_min = clips || s.flex_grow > 0.0;
     taffy::Style {
         flex_direction: match s.direction {
             FlexDirection::Row => taffy::FlexDirection::Row,
             FlexDirection::Column => taffy::FlexDirection::Column,
         },
         flex_grow: s.flex_grow,
-        flex_shrink: s.flex_shrink,
+        flex_shrink: if parent_clips && s.flex_grow == 0.0 {
+            0.0
+        } else {
+            s.flex_shrink
+        },
+        overflow: if clips {
+            taffy::Point {
+                x: taffy::Overflow::Hidden,
+                y: taffy::Overflow::Hidden,
+            }
+        } else {
+            taffy::Point::default()
+        },
         align_items: match s.align_items {
             Align::Start => AlignItems::START,
             Align::Center => AlignItems::CENTER,
@@ -633,8 +662,14 @@ fn taffy_style(s: &Style, is_expanded_collapsible: bool) -> taffy::Style {
             height: to_taffy_dim(s.height),
         },
         min_size: Size {
-            width: s.min_width.map(|v| length(v as f32)).unwrap_or_else(auto),
-            height: s.min_height.map(|v| length(v as f32)).unwrap_or_else(auto),
+            width: s
+                .min_width
+                .map(|v| length(v as f32))
+                .unwrap_or_else(|| if zero_min { length(0.0) } else { auto() }),
+            height: s
+                .min_height
+                .map(|v| length(v as f32))
+                .unwrap_or_else(|| if zero_min { length(0.0) } else { auto() }),
         },
         max_size: Size {
             width: s.max_width.map(|v| length(v as f32)).unwrap_or_else(auto),

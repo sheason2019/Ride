@@ -5,6 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKin
 
 use super::dom::{DomUiEvent, NodeEntry, NodeId, NodeKind, SurfaceDom};
 use super::layout::SurfaceLayout;
+use super::style::Overflow;
 use super::widgets::editor::EditorKeyAction;
 use super::widgets::list::ListKeyOutcome;
 
@@ -114,30 +115,6 @@ pub fn handle_key_event(
                     }]);
                 }
             }
-            NodeKind::VirtualList(props) => {
-                let page_h = layout
-                    .virtual_inners
-                    .get(&fid)
-                    .map(|r| r.height.max(1) as i32)
-                    .unwrap_or(10);
-                let delta = match key.code {
-                    KeyCode::PageUp => -(page_h.saturating_sub(1).max(1)),
-                    KeyCode::PageDown => page_h.saturating_sub(1).max(1),
-                    _ => 0,
-                };
-                if delta != 0 {
-                    scroll_virtual_list(
-                        dom,
-                        fid,
-                        props.total_count,
-                        props.estimated_item_height,
-                        page_h as u16,
-                        delta,
-                    );
-                    dom.commit_seq = dom.commit_seq.wrapping_add(1);
-                    return FocusResult::ConsumedNoEvent;
-                }
-            }
             _ => {}
         }
     }
@@ -190,46 +167,20 @@ pub fn handle_mouse_event(
     modifiers: u8,
 ) -> FocusResult {
     let (kind_str, btn_str) = mouse_names(mouse);
-    if matches!(
+    let is_scroll = matches!(
         mouse.kind,
-        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
-    ) {
-        let delta = if mouse.kind == MouseEventKind::ScrollUp {
-            -3
-        } else {
-            3
-        };
-        if let Some(vid) = layout.hit_order.iter().rev().copied().find(|id| {
-            layout
-                .rects
-                .get(id)
-                .is_some_and(|r| r.contains((rel_x, rel_y).into()))
-                && matches!(
-                    dom.committed.nodes.get(id).map(|e| &e.kind),
-                    Some(NodeKind::VirtualList(_))
-                )
-        }) && let Some(NodeEntry {
-            kind: NodeKind::VirtualList(props),
-            ..
-        }) = dom.committed.nodes.get(&vid).cloned()
-        {
-            let vh = layout
-                .virtual_inners
-                .get(&vid)
-                .map(|r| r.height)
-                .unwrap_or(10);
-            scroll_virtual_list(
-                dom,
-                vid,
-                props.total_count,
-                props.estimated_item_height,
-                vh,
-                delta,
-            );
-            dom.commit_seq = dom.commit_seq.wrapping_add(1);
-            return FocusResult::ConsumedNoEvent;
-        }
-    }
+        MouseEventKind::ScrollUp
+            | MouseEventKind::ScrollDown
+            | MouseEventKind::ScrollLeft
+            | MouseEventKind::ScrollRight
+    );
+    let deepest_hit = layout.hit_order.iter().rev().copied().find(|id| {
+        layout
+            .rects
+            .get(id)
+            .is_some_and(|r| r.contains((rel_x, rel_y).into()))
+    });
+    let target = resolve_mouse_target(dom, deepest_hit, is_scroll);
 
     if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
         && let Some(hit_id) = layout.hit_order.iter().rev().copied().find(|id| {
@@ -245,8 +196,10 @@ pub fn handle_mouse_event(
         if matches!(
             dom.committed.nodes.get(&hit_id).map(|e| &e.kind),
             Some(NodeKind::Collapsible(_))
-        ) && let Some(rect) = layout.rects.get(&hit_id)
-            && rel_y == rect.y
+        ) && layout
+            .layout_rects
+            .get(&hit_id)
+            .is_some_and(|lr| rel_y as i32 == lr.y)
             && let Some(collapsed) = toggle_collapsible(dom, hit_id)
         {
             let id = dom.node_semantic_id(hit_id);
@@ -258,6 +211,7 @@ pub fn handle_mouse_event(
                     x: rel_x,
                     y: rel_y,
                     modifiers,
+                    target,
                 },
             ]);
         }
@@ -269,7 +223,33 @@ pub fn handle_mouse_event(
         x: rel_x,
         y: rel_y,
         modifiers,
+        target,
     }])
+}
+
+fn resolve_mouse_target(
+    dom: &SurfaceDom,
+    deepest: Option<NodeId>,
+    is_scroll: bool,
+) -> Option<String> {
+    let mut fallback: Option<String> = None;
+    let mut cur = deepest;
+    while let Some(id) = cur {
+        let entry = dom.committed.nodes.get(&id)?;
+        if let Some(sem_id) = &entry.style.id {
+            if !is_scroll {
+                return Some(sem_id.clone());
+            }
+            if entry.style.overflow == Overflow::Hidden {
+                return Some(sem_id.clone());
+            }
+            if fallback.is_none() {
+                fallback = Some(sem_id.clone());
+            }
+        }
+        cur = entry.parent;
+    }
+    fallback
 }
 
 fn mouse_names(mouse: &MouseEvent) -> (&'static str, &'static str) {
@@ -296,10 +276,7 @@ fn is_node_interactive(entry: &NodeEntry) -> bool {
     entry.style.focusable
         || matches!(
             entry.kind,
-            NodeKind::Input(_)
-                | NodeKind::List { .. }
-                | NodeKind::Collapsible(_)
-                | NodeKind::VirtualList(_)
+            NodeKind::Input(_) | NodeKind::List { .. } | NodeKind::Collapsible(_)
         )
 }
 
@@ -393,30 +370,4 @@ fn toggle_collapsible(dom: &mut SurfaceDom, id: NodeId) -> Option<bool> {
         props.collapsed = v;
     }
     next_val
-}
-
-pub fn scroll_virtual_list(
-    dom: &mut SurfaceDom,
-    vid: NodeId,
-    total_count: u32,
-    est: u16,
-    viewport_h: u16,
-    delta: i32,
-) {
-    let st = dom.widgets.vlist_states.entry(vid).or_default();
-    let total_rows = st.total_rows(total_count, est);
-    let max_scroll = total_rows.saturating_sub(viewport_h.max(1) as usize);
-    let cur = st.scroll_from_top_rows as isize;
-    let next = (cur + delta as isize).clamp(0, max_scroll as isize) as usize;
-    st.scroll_from_top_rows = next;
-    let at_bottom = next >= max_scroll;
-    for nodes in [&mut dom.committed.nodes, &mut dom.staging.nodes] {
-        if let Some(NodeEntry {
-            kind: NodeKind::VirtualList(props),
-            ..
-        }) = nodes.get_mut(&vid)
-        {
-            props.stick_to_bottom = at_bottom;
-        }
-    }
 }

@@ -8,9 +8,9 @@ use crate::help_card::HelpCard;
 use crate::history::HistoryState;
 use crate::model::{
     AgentInfo, CLIENT_BUNDLE, CLIENT_MODULE, CLIENT_STREAM, ClientSnapshot, ClientStreamEvent,
-    CommandAction, LiveState, ROUTE_MODELS, ROUTE_PERSONA, ROUTE_WORKSPACE, SlashAnswer,
-    SlashCommandItem, StepMove, TOPIC_ACTIVE_AGENT, TOPIC_PENDING_MODEL, WORKSPACE_BUNDLE,
-    WORKSPACE_MODULE, WithdrawReply, WorkspaceMeta,
+    LiveState, ROUTE_MODELS, ROUTE_PERSONA, ROUTE_WORKSPACE, SlashAnswer, SlashCommandItem,
+    SlashRouteDecision, StepMove, TOPIC_ACTIVE_AGENT, TOPIC_PENDING_MODEL, WORKSPACE_BUNDLE,
+    WORKSPACE_MODULE, WithdrawReply, WorkspaceMeta, route_slash_answer,
 };
 use crate::ride::ratatui::dom::Surface;
 use crate::ride::ratatui::host;
@@ -19,62 +19,6 @@ use crate::sub_agent_panel::{SubAgentAction, SubAgentPanel};
 use crate::ui;
 
 const MOD_CTRL: u8 = 1 << 1;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SlashRouteDecision {
-    Unknown,
-    Help,
-    Bundles,
-    Exit,
-    Reload,
-    NewAgent { name: String },
-    OpenModelsModal,
-    SetModel { model: String },
-    NeedsAgent(String),
-    RunOnAgent(String),
-}
-
-pub fn route_slash_answer(
-    answer: Option<&SlashAnswer>,
-    has_active_agent: bool,
-) -> SlashRouteDecision {
-    let Some(ans) = answer else {
-        return SlashRouteDecision::Unknown;
-    };
-    if ans.scope.is_none() {
-        return SlashRouteDecision::Unknown;
-    }
-    match ans.action {
-        CommandAction::Help => SlashRouteDecision::Help,
-        CommandAction::Bundles => SlashRouteDecision::Bundles,
-        CommandAction::Exit => SlashRouteDecision::Exit,
-        CommandAction::Reload => SlashRouteDecision::Reload,
-        CommandAction::NewAgent => SlashRouteDecision::NewAgent {
-            name: ans.args.trim().to_string(),
-        },
-        CommandAction::Models if ans.args.trim().is_empty() => SlashRouteDecision::OpenModelsModal,
-        CommandAction::Models => {
-            let model = ans
-                .args
-                .split_whitespace()
-                .next()
-                .unwrap_or_default()
-                .to_string();
-            if model.is_empty() {
-                SlashRouteDecision::OpenModelsModal
-            } else {
-                SlashRouteDecision::SetModel { model }
-            }
-        }
-        CommandAction::Agent => {
-            if has_active_agent {
-                SlashRouteDecision::RunOnAgent(ans.line.clone())
-            } else {
-                SlashRouteDecision::NeedsAgent(ans.name.clone())
-            }
-        }
-    }
-}
 
 #[derive(Default)]
 pub struct ChatView {
@@ -110,14 +54,14 @@ impl ChatView {
         match event {
             UiEvent::Mount(_) => {
                 self.init_session(surface, dom);
-                dom.sync_chrome(surface, self);
+                self.sync_all(surface, dom);
                 surface.focus(&dom.composer.input);
                 true
             }
             UiEvent::Activate(_) => {
                 self.sync_topics(surface, dom);
                 self.fetch_workspace_meta();
-                dom.sync_chrome(surface, self);
+                self.sync_all(surface, dom);
                 if self.composer.focused && !self.sub_agents.is_focused() {
                     surface.focus(&dom.composer.input);
                 }
@@ -126,7 +70,7 @@ impl ChatView {
             UiEvent::TopicChanged((topic, payload_json)) => {
                 let changed = self.on_topic_changed(surface, dom, &topic, &payload_json);
                 if changed {
-                    dom.sync_chrome(surface, self);
+                    self.sync_all(surface, dom);
                 }
                 changed
             }
@@ -134,25 +78,34 @@ impl ChatView {
                 Some(sub_id) == self.stream_sub
                     && self.apply_stream_payload(surface, dom, &payload_json)
             }
-            UiEvent::ViewportChanged(vr) => {
-                if vr.id == "history" {
-                    self.history.sync_viewport(
-                        surface,
-                        dom.history_list.as_ref(),
-                        self.active_agent_id.as_deref(),
-                        vr.start,
-                        vr.end,
-                        vr.total,
-                    );
-                    dom.sync_status(self);
-                    return true;
+            UiEvent::Mouse(m) => {
+                if self.show_help {
+                    return false;
                 }
-                false
+                let delta = match m.kind.as_str() {
+                    "scroll-up" => -3,
+                    "scroll-down" => 3,
+                    _ => return false,
+                };
+                if m.target.as_deref() != Some("history") {
+                    return false;
+                }
+                self.history.scroll_by(
+                    surface,
+                    dom.history_box.as_ref(),
+                    self.active_agent_id.as_deref(),
+                    delta,
+                );
+                dom.sync_status(self);
+                true
             }
-            UiEvent::Toggle((id, collapsed)) => {
-                self.history
-                    .set_activity_open(surface, dom.history_list.as_ref(), &id, collapsed)
-            }
+            UiEvent::Toggle((id, collapsed)) => self.history.set_activity_open(
+                surface,
+                dom.history_box.as_ref(),
+                self.active_agent_id.as_deref(),
+                &id,
+                collapsed,
+            ),
             UiEvent::Select((id, index)) => {
                 if id == "slash-menu" {
                     self.composer.slash_selected = index as usize;
@@ -194,7 +147,7 @@ impl ChatView {
                     self.esc_armed = false;
                     self.composer.apply_input_change(value, &self.commands);
                     self.submit_composer(surface, dom);
-                    dom.sync_chrome(surface, self);
+                    self.sync_all(surface, dom);
                     return true;
                 }
                 false
@@ -202,20 +155,38 @@ impl ChatView {
             UiEvent::Key(key) => {
                 let h = self.on_key(surface, dom, &key);
                 if h {
-                    dom.sync_chrome(surface, self);
+                    self.sync_all(surface, dom);
                 }
                 h
             }
             UiEvent::Paste(text) => {
                 let h = self.on_paste(surface, dom, &text);
                 if h {
-                    dom.sync_chrome(surface, self);
+                    self.sync_all(surface, dom);
                 }
                 h
             }
-            UiEvent::Resize(_) => true,
+            UiEvent::Resize(_) => {
+                self.history.sync_viewport(
+                    surface,
+                    dom.history_box.as_ref(),
+                    self.active_agent_id.as_deref(),
+                );
+                dom.sync_status(self);
+                true
+            }
             _ => false,
         }
+    }
+
+    fn sync_all(&mut self, surface: &Surface, dom: &mut ChatDom) {
+        dom.sync_chrome(surface, self);
+        self.history.sync_viewport(
+            surface,
+            dom.history_box.as_ref(),
+            self.active_agent_id.as_deref(),
+        );
+        dom.sync_status(self);
     }
 
     fn init_session(&mut self, surface: &Surface, dom: &mut ChatDom) {
@@ -245,9 +216,13 @@ impl ChatView {
         let count = self.live_state.row_count;
         self.history.row_count = count;
         if count > 0 {
-            let list = dom.ensure_history_list(surface, count as u32, true);
-            self.history
-                .reset(surface, Some(list), self.active_agent_id.as_deref(), count);
+            let box_node = dom.ensure_history_box(surface);
+            self.history.reset(
+                surface,
+                Some(box_node),
+                self.active_agent_id.as_deref(),
+                count,
+            );
         } else {
             self.history
                 .reset(surface, None, self.active_agent_id.as_deref(), 0);
@@ -395,31 +370,30 @@ impl ChatView {
                     self.active_agent_id = selected;
                     self.reset_history_with_list(surface, dom);
                     self.sync_sub_agents();
-                    dom.sync_chrome(surface, self);
+                    self.sync_all(surface, dom);
                     return true;
                 }
                 let count = self.live_state.row_count;
-                if count > 0 && dom.history_list.is_none() {
-                    let _ =
-                        dom.ensure_history_list(surface, count as u32, self.history.following_tail);
+                if count > 0 && dom.history_box.is_none() {
+                    let box_node = dom.ensure_history_box(surface);
                     self.history.reset(
                         surface,
-                        dom.history_list.as_ref(),
+                        Some(box_node),
                         self.active_agent_id.as_deref(),
                         count,
                     );
-                    dom.sync_chrome(surface, self);
+                    self.sync_all(surface, dom);
                     return true;
                 }
                 let count_changed = self.history.apply_step(
                     surface,
-                    dom.history_list.as_ref(),
+                    dom.history_box.as_ref(),
                     self.active_agent_id.as_deref(),
                     count,
                     &step,
                 );
                 if live_changed || count_changed {
-                    dom.sync_chrome(surface, self);
+                    self.sync_all(surface, dom);
                 }
                 true
             }
@@ -501,23 +475,25 @@ impl ChatView {
                 }
                 return true;
             }
-            "PageUp" => {
-                if let Some(list) = dom.history_list.as_ref() {
-                    list.scroll_by(-12);
-                }
-                self.history.following_tail = false;
-                return true;
-            }
-            "PageDown" => {
-                if let Some(list) = dom.history_list.as_ref() {
-                    list.scroll_by(12);
+            "PageUp" | "PageDown" => {
+                if let Some(box_node) = dom.history_box.as_ref() {
+                    let page = box_node.client_size().height.saturating_sub(1).max(1) as i32;
+                    let delta = if key.code == "PageUp" { -page } else { page };
+                    self.history.scroll_by(
+                        surface,
+                        Some(box_node),
+                        self.active_agent_id.as_deref(),
+                        delta,
+                    );
                 }
                 return true;
             }
             "t" if key.modifiers & MOD_CTRL != 0 => {
-                return self
-                    .history
-                    .toggle_latest_visible(surface, dom.history_list.as_ref());
+                return self.history.toggle_latest_visible(
+                    surface,
+                    dom.history_box.as_ref(),
+                    self.active_agent_id.as_deref(),
+                );
             }
             "n" if key.modifiers & MOD_CTRL != 0 => {
                 self.start_fresh_view(surface, dom);
@@ -533,21 +509,28 @@ impl ChatView {
         if !self.composer.focused {
             return match key.code.as_str() {
                 "Up" | "k" => {
-                    if let Some(list) = dom.history_list.as_ref() {
-                        list.scroll_by(-3);
-                    }
-                    self.history.following_tail = false;
+                    self.history.scroll_by(
+                        surface,
+                        dom.history_box.as_ref(),
+                        self.active_agent_id.as_deref(),
+                        -3,
+                    );
                     true
                 }
                 "Down" | "j" => {
-                    if let Some(list) = dom.history_list.as_ref() {
-                        list.scroll_by(3);
-                    }
+                    self.history.scroll_by(
+                        surface,
+                        dom.history_box.as_ref(),
+                        self.active_agent_id.as_deref(),
+                        3,
+                    );
                     true
                 }
-                "Enter" | " " => self
-                    .history
-                    .toggle_latest_visible(surface, dom.history_list.as_ref()),
+                "Enter" | " " => self.history.toggle_latest_visible(
+                    surface,
+                    dom.history_box.as_ref(),
+                    self.active_agent_id.as_deref(),
+                ),
                 "i" | "Esc" => {
                     self.composer.focused = true;
                     surface.focus(&dom.composer.input);
@@ -643,15 +626,21 @@ impl ChatView {
                 true
             }
             SubAgentAction::ScrollUp => {
-                if let Some(list) = dom.history_list.as_ref() {
-                    list.scroll_by(-12);
-                }
+                self.history.scroll_by(
+                    surface,
+                    dom.history_box.as_ref(),
+                    self.active_agent_id.as_deref(),
+                    -12,
+                );
                 true
             }
             SubAgentAction::ScrollDown => {
-                if let Some(list) = dom.history_list.as_ref() {
-                    list.scroll_by(12);
-                }
+                self.history.scroll_by(
+                    surface,
+                    dom.history_box.as_ref(),
+                    self.active_agent_id.as_deref(),
+                    12,
+                );
                 true
             }
         }
@@ -682,10 +671,11 @@ impl ChatView {
         };
         dom.composer.set_value("");
         self.last_error = None;
-        if let Some(list) = dom.history_list.as_ref() {
-            list.scroll_to_bottom();
-        }
-        self.history.following_tail = true;
+        self.history.scroll_to_bottom(
+            surface,
+            dom.history_box.as_ref(),
+            self.active_agent_id.as_deref(),
+        );
 
         if text.trim_start().starts_with('/') && staged.is_empty() {
             self.dispatch_slash(surface, dom, &text, slash_sel);
@@ -720,10 +710,10 @@ impl ChatView {
             }
             self.refresh_live_state();
             let count = self.live_state.row_count;
-            let list = dom.ensure_history_list(surface, count as u32, true);
+            let box_node = dom.ensure_history_box(surface);
             self.history.apply_step(
                 surface,
-                Some(list),
+                Some(box_node),
                 self.active_agent_id.as_deref(),
                 count,
                 &StepMove::Live,
@@ -955,35 +945,6 @@ impl ChatView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::CommandScope;
-
-    #[test]
-    fn route_slash_answer_distinguishes_local_model_and_agent_actions() {
-        assert_eq!(route_slash_answer(None, true), SlashRouteDecision::Unknown);
-        let help = SlashAnswer {
-            name: "help".into(),
-            scope: Some(CommandScope::Local),
-            action: CommandAction::Help,
-            ..Default::default()
-        };
-        assert_eq!(
-            route_slash_answer(Some(&help), false),
-            SlashRouteDecision::Help
-        );
-        let models = SlashAnswer {
-            name: "models".into(),
-            args: "gpt-5".into(),
-            scope: Some(CommandScope::Local),
-            action: CommandAction::Models,
-            ..Default::default()
-        };
-        assert_eq!(
-            route_slash_answer(Some(&models), false),
-            SlashRouteDecision::SetModel {
-                model: "gpt-5".into()
-            }
-        );
-    }
 
     #[test]
     fn help_card_data_and_composer_meta_reflect_session_state() {

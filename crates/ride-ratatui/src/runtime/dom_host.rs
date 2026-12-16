@@ -5,13 +5,13 @@ use std::sync::Arc;
 use ride_kernel::wasm::HostState;
 use wasmtime::component::{Accessor, HasSelf, Resource, StreamReader};
 
-use crate::engine::dom::{NodeEntry, NodeId, NodeKind};
+use crate::engine::dom::{NodeId, NodeKind};
 
 use super::extension::{SurfaceSession, bindings};
 use super::extension_conv::{
     UiEventProducer, from_wit_action, from_wit_align_t, from_wit_collapsible, from_wit_input,
     from_wit_level, from_wit_list_item, from_wit_modal, from_wit_span, from_wit_style,
-    from_wit_tone, from_wit_vlist, from_wit_wrap,
+    from_wit_tone, from_wit_wrap,
 };
 use super::proxy::{RouterCommand, check_topic_cap};
 
@@ -193,94 +193,46 @@ impl bindings::ride::ratatui::dom::HostNode for HostState {
         }
     }
 
-    fn set_virtual_list(&mut self, self_: Resource<HostNode>, props: wit::VirtualListProps) {
+    fn set_scroll_offset(&mut self, self_: Resource<HostNode>, x: i32, y: i32) {
         if let Some((session, id)) = get_node(self, &self_)
             && let Ok(mut dom) = session.dom.lock()
-            && let Some(entry) = dom.staging.nodes.get_mut(&id)
         {
-            entry.kind = NodeKind::VirtualList(from_wit_vlist(props));
+            dom.set_scroll_offset(id, x, y);
         }
     }
 
-    fn set_virtual_slot(
-        &mut self,
-        self_: Resource<HostNode>,
-        index: u32,
-        child: Resource<HostNode>,
-    ) {
-        if let (Some((session, vid)), Some((_, cid))) =
-            (get_node(self, &self_), get_node(self, &child))
-            && let Ok(mut dom) = session.dom.lock()
-        {
-            dom.set_virtual_slot(vid, index, cid);
-        }
-    }
-
-    fn remove_virtual_slot(&mut self, self_: Resource<HostNode>, index: u32) {
-        if let Some((session, vid)) = get_node(self, &self_)
-            && let Ok(mut dom) = session.dom.lock()
-        {
-            dom.remove_virtual_slot(vid, index);
-        }
-    }
-
-    fn scroll_to_bottom(&mut self, self_: Resource<HostNode>) {
-        if let Some((session, vid)) = get_node(self, &self_)
-            && let Ok(mut dom) = session.dom.lock()
-        {
-            let est = match dom.staging.nodes.get(&vid) {
-                Some(NodeEntry {
-                    kind: NodeKind::VirtualList(p),
-                    ..
-                }) => p.estimated_item_height,
-                _ => return,
+    fn measure(&mut self, self_: Resource<HostNode>, max_width: u16) -> wit::Size {
+        let Some((session, id)) = get_node(self, &self_) else {
+            return wit::Size {
+                width: 0,
+                height: 0,
             };
-            let total = dom
-                .widgets
-                .vlist_states
-                .get(&vid)
-                .map(|st| st.total_rows(u32::MAX, est))
-                .unwrap_or(0);
-            let _ = total;
-            if let Some(NodeEntry {
-                kind: NodeKind::VirtualList(props),
-                ..
-            }) = dom.staging.nodes.get_mut(&vid)
-            {
-                props.stick_to_bottom = true;
-            }
-            if let Some(NodeEntry {
-                kind: NodeKind::VirtualList(props),
-                ..
-            }) = dom.committed.nodes.get_mut(&vid)
-            {
-                props.stick_to_bottom = true;
-            }
-            dom.commit_seq = dom.commit_seq.wrapping_add(1);
-        }
+        };
+        let Ok(mut dom) = session.dom.lock() else {
+            return wit::Size {
+                width: 0,
+                height: 0,
+            };
+        };
+        let (width, height) = crate::engine::measure_node(&mut dom, id, max_width);
+        wit::Size { width, height }
     }
 
-    fn scroll_by(&mut self, self_: Resource<HostNode>, delta: i32) {
-        if let Some((session, vid)) = get_node(self, &self_)
-            && let Ok(mut dom) = session.dom.lock()
-        {
-            let props = match dom.committed.nodes.get(&vid) {
-                Some(NodeEntry {
-                    kind: NodeKind::VirtualList(p),
-                    ..
-                }) => p.clone(),
-                _ => return,
+    fn client_size(&mut self, self_: Resource<HostNode>) -> wit::Size {
+        let Some((session, id)) = get_node(self, &self_) else {
+            return wit::Size {
+                width: 0,
+                height: 0,
             };
-            crate::engine::focus::scroll_virtual_list(
-                &mut dom,
-                vid,
-                props.total_count,
-                props.estimated_item_height,
-                16,
-                delta,
-            );
-            dom.commit_seq = dom.commit_seq.wrapping_add(1);
-        }
+        };
+        let Ok(mut dom) = session.dom.lock() else {
+            return wit::Size {
+                width: 0,
+                height: 0,
+            };
+        };
+        let (width, height) = crate::engine::measure_client_size(&mut dom, id);
+        wit::Size { width, height }
     }
 
     fn set_collapsible(&mut self, self_: Resource<HostNode>, props: wit::CollapsibleProps) {
@@ -460,20 +412,6 @@ impl bindings::ride::ratatui::dom::HostSurface for HostState {
                 selected,
                 empty_text,
             },
-            s,
-        )
-    }
-
-    fn create_virtual_list(
-        &mut self,
-        self_: Resource<HostSurface>,
-        props: wit::VirtualListProps,
-        s: wit::Style,
-    ) -> Resource<HostNode> {
-        push_node(
-            self,
-            &self_,
-            NodeKind::VirtualList(from_wit_vlist(props)),
             s,
         )
     }

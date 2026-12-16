@@ -11,6 +11,7 @@ mod status_bar;
 mod sub_agent_panel;
 mod ui;
 mod view;
+mod virtual_list;
 
 wit_bindgen::generate!({
     path: "wit",

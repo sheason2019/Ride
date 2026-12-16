@@ -5,8 +5,8 @@ use serde::{Serialize, de::DeserializeOwned};
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::host;
 use crate::ride::ratatui::types::{
-    Align, BorderStyle, BoxBorder, Dimension, FlexDirection, Justify, Spacing, Style, SurfaceTone,
-    TextAlign, TextSpan, TextWrap, Tone,
+    Align, BorderStyle, BoxBorder, Dimension, FlexDirection, Justify, Overflow, Spacing, Style,
+    SurfaceTone, TextAlign, TextSpan, TextWrap, Tone,
 };
 
 pub fn style(direction: FlexDirection) -> Style {
@@ -29,6 +29,7 @@ pub fn style(direction: FlexDirection) -> Style {
         fg: Tone::Default,
         bg: SurfaceTone::Transparent,
         bold: false,
+        overflow: Overflow::Visible,
         id: None,
     }
 }

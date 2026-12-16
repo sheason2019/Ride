@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::types::{LogLevel, MouseEvent as SdkMouseEvent, Size, UiEvent, ViewportRange};
+use crate::types::{LogLevel, MouseEvent as SdkMouseEvent, Size, UiEvent};
 use crossterm::event::{KeyCode, KeyEvent, MouseEvent};
 use ratatui::layout::Rect;
 
@@ -249,9 +249,20 @@ async fn dispatch_focus_result(
     let mut all_cmds = Vec::new();
     for dev in dom_events {
         let ev = match dev {
-            DomUiEvent::Mouse { .. } => match &mouse_override {
-                Some(m) => UiEvent::Mouse(m.clone()),
-                None => dom_event_to_ui_event(dev),
+            DomUiEvent::Mouse { target, .. } => match &mouse_override {
+                Some(m) => {
+                    let mut m = m.clone();
+                    m.target = target;
+                    UiEvent::Mouse(m)
+                }
+                None => dom_event_to_ui_event(DomUiEvent::Mouse {
+                    kind: String::new(),
+                    button: String::new(),
+                    x: 0,
+                    y: 0,
+                    modifiers: 0,
+                    target,
+                }),
             },
             other => dom_event_to_ui_event(other),
         };
@@ -285,29 +296,20 @@ fn dom_event_to_ui_event(ev: DomUiEvent) -> UiEvent {
             x,
             y,
             modifiers,
+            target,
         } => UiEvent::Mouse(SdkMouseEvent {
             kind,
             button,
             x,
             y,
             modifiers,
+            target,
         }),
         DomUiEvent::Change { id, value } => UiEvent::Change { id, value },
         DomUiEvent::Submit { id, value } => UiEvent::Submit { id, value },
         DomUiEvent::Select { id, index } => UiEvent::Select { id, index },
         DomUiEvent::ActivateItem { id, index } => UiEvent::ActivateItem { id, index },
         DomUiEvent::Toggle { id, collapsed } => UiEvent::Toggle { id, collapsed },
-        DomUiEvent::ViewportChanged {
-            id,
-            start,
-            end,
-            total,
-        } => UiEvent::ViewportChanged(ViewportRange {
-            id,
-            start,
-            end,
-            total,
-        }),
     }
 }
 
@@ -317,6 +319,13 @@ pub(super) async fn prepare_slot_layout(
     theme: &SurfaceTheme,
     deferred: bool,
 ) -> Vec<RouterCommand> {
+    if let SlotState::Running { wasm, .. } = &mut slot.state
+        && let Ok(mut dom) = wasm.session.dom.lock()
+    {
+        dom.viewport = rect;
+        dom.theme = *theme;
+    }
+
     let size = Size {
         width: rect.width.max(1),
         height: rect.height.max(1),
@@ -328,55 +337,19 @@ pub(super) async fn prepare_slot_layout(
         cmds.extend(resize_cmds);
     }
 
-    let vp_changes = {
-        let SlotState::Running {
-            wasm,
-            layout,
-            last_area,
-            ..
-        } = &mut slot.state
-        else {
-            return cmds;
-        };
-        *last_area = rect;
-        let Ok(mut dom) = wasm.session.dom.lock() else {
-            return cmds;
-        };
-        let changes = layout.layout_if_needed(&mut dom, rect, theme);
-        if deferred && wasm.is_closed() {
-            return cmds;
-        }
-        changes
-    };
-
-    if vp_changes.is_empty() {
-        return cmds;
-    }
-
-    for vc in vp_changes {
-        let ev = UiEvent::ViewportChanged(ViewportRange {
-            id: vc.semantic_id,
-            start: vc.start,
-            end: vc.end,
-            total: vc.total,
-        });
-        let res = match &slot.state {
-            SlotState::Running { wasm, .. } => wasm.handle_event(ev).await,
-            SlotState::Faulted { .. } => break,
-        };
-        match res {
-            Ok((_, vp_cmds)) => cmds.extend(vp_cmds),
-            Err(err) => {
-                slot.state = SlotState::Faulted { message: err };
-                return cmds;
-            }
-        }
-    }
-
-    if let SlotState::Running { wasm, layout, .. } = &mut slot.state
-        && let Ok(mut dom) = wasm.session.dom.lock()
+    if let SlotState::Running {
+        wasm,
+        layout,
+        last_area,
+        ..
+    } = &mut slot.state
     {
-        let _ = layout.layout_if_needed(&mut dom, rect, theme);
+        *last_area = rect;
+        if let Ok(mut dom) = wasm.session.dom.lock() {
+            dom.viewport = rect;
+            dom.theme = *theme;
+            layout.layout_if_needed(&mut dom, rect, theme);
+        }
     }
     cmds
 }

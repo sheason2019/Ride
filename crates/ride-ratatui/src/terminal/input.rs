@@ -82,6 +82,7 @@ pub fn to_sdk_mouse(mouse: &CtMouseEvent, rel_x: u16, rel_y: u16) -> Option<SdkM
         x: rel_x,
         y: rel_y,
         modifiers: encode_modifiers(mouse.modifiers),
+        target: None,
     })
 }
 
