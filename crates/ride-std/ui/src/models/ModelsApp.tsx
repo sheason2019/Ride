@@ -179,6 +179,8 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
   const [importText, setImportText] = useState('');
   const [importIssues, setImportIssues] = useState<string[]>([]);
 
+const PROVIDER_TARGET = 'interface:ghcr.io/sheason2019/ride-api/provider';
+
   const httpSelf = useCallback(
     async <Res = unknown,>(
       method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
@@ -186,7 +188,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
       body?: unknown,
     ): Promise<Res> => {
       const reply = await sdk.ext.http<Res & { error?: string }>({
-        target: 'self',
+        target: PROVIDER_TARGET,
         method,
         path,
         body,

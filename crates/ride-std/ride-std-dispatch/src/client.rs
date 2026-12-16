@@ -6,8 +6,8 @@
 
 use crate::machines;
 use crate::ride::kernel::bus::Context;
+use crate::ride::std_agent::ext::{PromptIngestRequest, PromptIngestResponse};
 use crate::ride::std_provider::types::ContentBlock;
-use crate::ride::std_workspace::ext::{PromptIngestRequest, PromptIngestResponse};
 
 fn has_info_prefix(content: &[ContentBlock], prefix: &str) -> bool {
     content

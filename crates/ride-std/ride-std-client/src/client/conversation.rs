@@ -8,10 +8,8 @@
 use crate::MessageDraft;
 use crate::client::api_error::ApiError;
 use crate::client::media::MediaCache;
-use crate::protocol::persist::{
-    ClientReply, ClientRequest, InboxEntry, PersistStatus, RowsReply, RowsRequest,
-};
 use crate::ride::std_provider::types::Role;
+use crate::sync::{self, InboxEntry, PersistStatus, RowsReply};
 use crate::view::row::{PromptView, media_paths};
 
 /// What the persistence module answered a snapshot with, as this side keeps
@@ -65,32 +63,20 @@ pub(crate) fn take_back(entry: &InboxEntry) -> MessageDraft {
 
 /// The rows of the conversation at `index`, as one ask.
 pub(crate) async fn rows(agent_id: &str, index: usize) -> Result<RowsReply, ApiError> {
-    match crate::protocol::persist::call(&ClientRequest::Rows(RowsRequest {
-        agent_id: agent_id.to_string(),
-        index: index as u64,
-    }))
-    .await?
-    {
-        ClientReply::Rows(reply) => Ok(reply),
-        _ => Err(ApiError::Other("unexpected persist reply for rows".into())),
-    }
+    sync::rows(agent_id, index as u64)
 }
 
 /// The conversation as it stands and its live stamp, as one ask.
 pub(crate) async fn snapshot(agent_id: &str) -> Result<(Snapshot, Option<String>), ApiError> {
-    match crate::protocol::persist::call(&ClientRequest::Snapshot(agent_id.to_string())).await? {
-        ClientReply::Snapshot(snap) => Ok((
-            Snapshot {
-                agent_id: agent_id.to_string(),
-                doc_id: snap.doc_id,
-                row_count: snap.row_count as usize,
-                inbox: snap.inbox,
-                status: snap.status,
-            },
-            Some(snap.stamp),
-        )),
-        _ => Err(ApiError::Other(
-            "unexpected persist reply for snapshot".into(),
-        )),
-    }
+    let snap = sync::snapshot(agent_id)?;
+    Ok((
+        Snapshot {
+            agent_id: agent_id.to_string(),
+            doc_id: snap.doc_id,
+            row_count: snap.row_count as usize,
+            inbox: snap.inbox,
+            status: snap.status,
+        },
+        Some(snap.stamp),
+    ))
 }

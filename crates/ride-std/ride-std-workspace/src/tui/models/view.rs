@@ -14,8 +14,8 @@ use super::super::{
     topic_set_json,
 };
 use super::model::{
-    ActiveAgentModel, CLIENT_TARGET, ConfigView, ModelRecord, TOPIC_ACTIVE_AGENT,
-    TOPIC_PENDING_MODEL, WORKSPACE_TARGET, WorkspaceMeta,
+    ActiveAgentModel, CLIENT_TARGET, ConfigView, ModelRecord, PROVIDER_TARGET, TOPIC_ACTIVE_AGENT,
+    TOPIC_PENDING_MODEL, WorkspaceMeta,
 };
 
 pub struct ModelsState {
@@ -355,19 +355,19 @@ impl ModelsState {
     }
 
     fn load_all(&mut self) {
-        if let Ok((status, body)) = host::ext_http(WORKSPACE_TARGET, "GET", "/models", &[], &[])
+        if let Ok((status, body)) = host::ext_http(PROVIDER_TARGET, "GET", "/models", &[], &[])
             && (200..300).contains(&status)
             && let Ok(models) = serde_json::from_slice::<Vec<ModelRecord>>(&body)
         {
             self.models = models;
         }
-        if let Ok((status, body)) = host::ext_http(WORKSPACE_TARGET, "GET", "/config", &[], &[])
+        if let Ok((status, body)) = host::ext_http(PROVIDER_TARGET, "GET", "/config", &[], &[])
             && (200..300).contains(&status)
             && let Ok(cfg) = serde_json::from_slice::<ConfigView>(&body)
         {
             self.config = cfg;
         }
-        if let Ok((status, body)) = host::ext_http(WORKSPACE_TARGET, "GET", "/meta", &[], &[])
+        if let Ok((status, body)) = host::ext_http(PROVIDER_TARGET, "GET", "/meta", &[], &[])
             && (200..300).contains(&status)
             && let Ok(meta) = serde_json::from_slice::<WorkspaceMeta>(&body)
         {
@@ -464,7 +464,7 @@ impl ModelsState {
     }
 
     fn reload_config(&mut self, surface: &Surface) {
-        match host::ext_http(WORKSPACE_TARGET, "POST", "/config/reload", &[], &[]) {
+        match host::ext_http(PROVIDER_TARGET, "POST", "/config/reload", &[], &[]) {
             Ok((status, _)) if (200..300).contains(&status) => {
                 self.load_all();
                 surface.toast(LogLevel::Info, "已重新加载 config.json");

@@ -25,7 +25,7 @@ pub struct Session {
 }
 
 enum RpcAnswer {
-    Workspace(Box<crate::ride::std_workspace::rpc::RpcOutcome>),
+    Provider(Box<crate::ride::std_provider::rpc::RpcOutcome>),
     Agent(Box<crate::ride::std_agent::api::ApiResponse>),
     Transport(Failure),
 }
@@ -54,7 +54,7 @@ impl Session {
         drop(wit_bindgen::rt::async_support::spawn_local(async move {
             use crate::protocol::wire::{AGENT_RPC_CHANNEL, RPC_CHANNEL};
             use crate::ride::std_agent::api::AgentRpcResponse;
-            use crate::ride::std_workspace::rpc::RpcResponse;
+            use crate::ride::std_provider::rpc::RpcResponse;
             let mut answers_ws = crate::network::read(RPC_CHANNEL);
             let mut answers_agent = crate::network::read(AGENT_RPC_CHANNEL);
             // The link coming back is what un-refuses this session: a refusal
@@ -120,7 +120,7 @@ impl Session {
                                 .unwrap_or_else(|e| e.into_inner())
                                 .remove(&resp.id)
                             {
-                                let _ = tx.send(RpcAnswer::Workspace(Box::new(resp.outcome)));
+                                let _ = tx.send(RpcAnswer::Provider(Box::new(resp.outcome)));
                             }
                         }
                     }
@@ -239,28 +239,28 @@ impl Session {
                 ApiResponse::Err(failure) => Err(ApiError::from(failure)),
             },
             RpcAnswer::Transport(failure) => Err(ApiError::from(failure)),
-            RpcAnswer::Workspace(_) => Err(ApiError::Other(
-                "unexpected workspace response on agent rpc".into(),
+            RpcAnswer::Provider(_) => Err(ApiError::Other(
+                "unexpected provider response on agent rpc".into(),
             )),
         }
     }
 
-    pub(crate) async fn workspace_call(
+    pub(crate) async fn provider_call(
         &self,
-        op: crate::ride::std_workspace::rpc::RpcOp,
-    ) -> Result<crate::ride::std_workspace::rpc::RpcReply, ApiError> {
+        op: crate::ride::std_provider::rpc::RpcOp,
+    ) -> Result<crate::ride::std_provider::rpc::RpcReply, ApiError> {
         use crate::protocol::wire::RPC_CHANNEL;
-        use crate::ride::std_workspace::rpc::{RpcOutcome, RpcRequest};
+        use crate::ride::std_provider::rpc::{RpcOutcome, RpcRequest};
         let id = Uuid::new_v4().to_string();
         let frame = serde_json::to_string(&RpcRequest { id: id.clone(), op })?;
         match self.ask(RPC_CHANNEL, id, frame).await? {
-            RpcAnswer::Workspace(outcome) => match *outcome {
+            RpcAnswer::Provider(outcome) => match *outcome {
                 RpcOutcome::Ok(reply) => Ok(reply),
                 RpcOutcome::Err(failure) => Err(ApiError::from(failure)),
             },
             RpcAnswer::Transport(failure) => Err(ApiError::from(failure)),
             RpcAnswer::Agent(_) => Err(ApiError::Other(
-                "unexpected agent response on workspace rpc".into(),
+                "unexpected agent response on provider rpc".into(),
             )),
         }
     }

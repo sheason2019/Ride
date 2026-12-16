@@ -2,10 +2,10 @@
 //! carries, read on demand for a directory the caller names.
 
 use crate::ride::kernel::bus::Context;
-use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
-use crate::ride::std_workspace::ext::{
+use crate::ride::std_agent::ext::{
     ToolCatalogRequest, ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
 };
+use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use serde::Deserialize;
 use std::path::PathBuf;
 
@@ -67,13 +67,13 @@ fn tool_response(result: Result<String, String>) -> Result<ToolExecuteResponse, 
 pub(crate) async fn execute(ctx: &Context) -> Result<(), String> {
     let request: ToolExecuteRequest =
         serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
-    if request.tool_name != NAME {
-        // Not ours: the next listener owns it. Never claim the whole chain.
-        return ctx.next().await;
-    }
-    let result = match serde_json::from_str::<InstructionsInput>(&request.arguments_json) {
-        Ok(input) => text(input.cwd.map(PathBuf::from)),
-        Err(err) => Err(format!("invalid instructions arguments: {err}")),
+    let result = if request.tool_name != NAME {
+        Err(format!("unknown tool: {}", request.tool_name))
+    } else {
+        match serde_json::from_str::<InstructionsInput>(&request.arguments_json) {
+            Ok(input) => text(input.cwd.map(PathBuf::from)),
+            Err(err) => Err(format!("invalid instructions arguments: {err}")),
+        }
     };
     let response = tool_response(result)?;
     let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;

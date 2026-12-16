@@ -5,7 +5,7 @@
 //! semantic projection, `/slash` command resolution, and client-side tool
 //! dispatch without any native linkage in TUI (`ride-ratatui`) or GUI
 //! (`ride-tauri`). The conversation itself is the persistence module's copy,
-//! asked for over `ride-std::persist::client`. A screen drives all of it
+//! The Peer conversation replica lives in `crate::sync`. A screen drives all of it
 //! through the typed `ride:std-client/{session,api,view}` interfaces — no JSON
 //! envelope, no slice channel.
 
@@ -492,7 +492,7 @@ async fn chat(
 /// Offers the outgoing client turn to `ride-std::ext::prompt-ingest` so client
 /// extensions (such as `ride-std-dispatch`) can attach `info` blocks before sending.
 async fn ingested(agent_id: &str, content: Vec<ContentBlock>) -> Vec<ContentBlock> {
-    let request = crate::ride::std_workspace::ext::PromptIngestRequest {
+    let request = crate::ride::std_agent::ext::PromptIngestRequest {
         agent_id: agent_id.to_string(),
         content: content.clone(),
         notification: false,
@@ -519,8 +519,7 @@ async fn ingested(agent_id: &str, content: Vec<ContentBlock>) -> Vec<ContentBloc
     }
     ctx.response()
         .and_then(|raw| {
-            serde_json::from_slice::<crate::ride::std_workspace::ext::PromptIngestResponse>(&raw)
-                .ok()
+            serde_json::from_slice::<crate::ride::std_agent::ext::PromptIngestResponse>(&raw).ok()
         })
         .map_or(content, |enriched| enriched.content)
 }

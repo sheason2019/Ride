@@ -4755,13 +4755,19 @@ dependencies = [
 name = "ride-std-agent"
 version = "0.1.1"
 dependencies = [
+ "async-stream",
+ "base64 0.23.1",
  "chrono",
  "futures",
+ "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.18",
  "tokio",
  "uuid",
  "wit-bindgen 0.64.0",
+ "zip",
 ]
 
 [[package]]
@@ -4784,6 +4790,7 @@ dependencies = [
  "chrono",
  "futures",
  "image",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -4815,6 +4822,15 @@ version = "0.1.1"
 dependencies = [
  "chrono",
  "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "wit-bindgen 0.64.0",
+]
+
+[[package]]
+name = "ride-std-ext-publish"
+version = "0.1.1"
+dependencies = [
  "serde",
  "serde_json",
  "wit-bindgen 0.64.0",
@@ -4866,20 +4882,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ride-std-persist"
-version = "0.1.1"
-dependencies = [
- "base64 0.23.1",
- "chrono",
- "rusqlite",
- "serde",
- "serde_json",
- "tokio",
- "uuid",
- "wit-bindgen 0.64.0",
-]
-
-[[package]]
 name = "ride-std-provider"
 version = "0.1.1"
 dependencies = [
@@ -4888,6 +4890,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.18",
+ "tokio",
  "wit-bindgen 0.64.0",
 ]
 
@@ -4895,18 +4898,9 @@ dependencies = [
 name = "ride-std-workspace"
 version = "0.1.1"
 dependencies = [
- "async-stream",
- "base64 0.23.1",
- "chrono",
- "futures",
  "serde",
  "serde_json",
- "sha2 0.11.3",
- "thiserror 2.0.18",
- "tokio",
- "uuid",
  "wit-bindgen 0.64.0",
- "zip",
 ]
 
 [[package]]

@@ -159,14 +159,22 @@ async fn stream(ctx: &Context) -> Result<(), String> {
     Ok(())
 }
 
-/// The turn itself: build the request, run it through the onion, stream the
-/// reply, and push every delta onto the sink. Errors leave the same way the
-/// deltas do — an envelope carrying the refusal — so a consumer reads one
-/// channel for both.
+/// The turn itself: resolve the named model from the provider's in-memory
+/// config, run the request through the onion, stream the reply, and push every
+/// delta onto the sink. Errors leave the same way the deltas do — an envelope
+/// carrying the refusal — so a consumer reads one channel for both.
 async fn run_stream(request: ProviderStreamRequest, flag: Arc<CancelFlag>) {
-    let protocol = Protocol::new(&request.provider);
+    let (provider_cfg, model_cfg) =
+        match crate::control::resolve_stream_model(&request.model, request.effort) {
+            Ok(resolved) => resolved,
+            Err(err) => {
+                refused(&request, ProviderError::Refused(err)).await;
+                return;
+            }
+        };
+    let protocol = Protocol::new(&provider_cfg);
     let (url, headers, body) = protocol.http_spec(
-        &request.model,
+        &model_cfg,
         &request.session_id,
         &request.prompts,
         &request.tools,

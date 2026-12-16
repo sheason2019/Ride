@@ -3,7 +3,6 @@
 //! `ride:std-provider/types`.
 
 pub mod config;
-pub mod persist;
 pub mod status;
 pub mod types_ext;
 pub mod wire;

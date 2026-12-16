@@ -15,11 +15,6 @@ import { parseArgs } from "node:util";
 import { gzipSync } from "node:zlib";
 
 export const MODULE_CONFIGS = {
-  "ride-std-persist": {
-    group: "ride-std",
-    manifestPath: "crates/ride-std/ride-std-persist/module.json",
-    description: "Ride persistent conversation store over SQLite",
-  },
   "ride-std-instructions": {
     group: "ride-std",
     manifestPath: "crates/ride-std/ride-std-instructions/module.json",
@@ -79,6 +74,11 @@ export const MODULE_CONFIGS = {
     group: "ride-std-ext",
     manifestPath: "crates/ride-std-ext/ride-std-ext-time/module.json",
     description: "Ride optional timestamp annotation aspect module",
+  },
+  "ride-std-ext-publish": {
+    group: "ride-std-ext",
+    manifestPath: "crates/ride-std-ext/ride-std-ext-publish/module.json",
+    description: "Ride optional in-session bundle build and install module",
   },
 };
 

@@ -4,8 +4,8 @@
 mod tools_bash;
 mod tools_files;
 
+use crate::ride::std_agent::ext::{ToolExecuteRequest, ToolExecuteResponse};
 use crate::ride::std_provider::types::{Base64Image, ContentBlock, ImageSource, ToolSpec};
-use crate::ride::std_workspace::ext::{ToolExecuteRequest, ToolExecuteResponse};
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 use serde::de::DeserializeOwned;

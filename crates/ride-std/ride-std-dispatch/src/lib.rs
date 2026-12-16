@@ -24,8 +24,8 @@ mod wire;
 
 use crate::ride::kernel::bus::{Context, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
+use crate::ride::std_agent::ext::{ToolExecuteRequest, ToolExecuteResponse};
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
-use crate::ride::std_workspace::ext::{ToolExecuteRequest, ToolExecuteResponse};
 use wit_bindgen::rt::async_support::spawn_local;
 
 wit_bindgen::generate!({
@@ -49,7 +49,6 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
                     "ride-std::ext::tool-execute",
                     "ride-std::ext::compaction-facts",
                     "ride-std::ext::instruction",
-                    "ride-std::ext::http",
                     "kernel::ext_http",
                     "kernel::module_rpc",
                     machines::JOIN,
@@ -95,8 +94,7 @@ async fn handle_channel(channel: &str, ctx: &Context) -> Result<(), String> {
         "ride-std::ext::tool-execute" => server::execute(ctx).await,
         "ride-std::ext::compaction-facts" => server::facts(ctx).await,
         "ride-std::ext::instruction" => listing::instruction(ctx).await,
-        "ride-std::ext::http" => listing::http(ctx, false).await,
-        "kernel::ext_http" => listing::http(ctx, true).await,
+        "kernel::ext_http" => listing::http(ctx).await,
         "kernel::module_rpc" => listing::rpc(ctx),
         machines::JOIN => {
             machines::joined(&peer(), &request());

@@ -22,6 +22,7 @@ impl Bus {
         allow_draining: bool,
         target: Option<&ModuleKey>,
     ) -> Result<Vec<Arc<dyn BusModule>>, String> {
+        let mut matched_target = false;
         let mut steps: Vec<Arc<dyn BusModule>> = {
             let table = self.table.read().expect("orchestrator lock");
             let mut active = Vec::new();
@@ -35,17 +36,21 @@ impl Bus {
                     }
                     ChannelMode::Publish => {
                         return Err(format!(
-                            "channel `{channel}` is a `publish` topic and cannot be called with `call`"
+                            "channel `{channel}` is a `publish` topic and cannot be invoked with `publish`"
                         ));
                     }
                 }
                 for sub in &route.ordered {
-                    if target.is_some_and(|t| t != &sub.key) {
+                    if target.is_some_and(|t| t != &sub.key && sub.spec.role != ListenRole::Aspect)
+                    {
                         continue;
                     }
                     if let Some(entry) = table.modules.iter().find(|e| e.key == sub.key)
                         && entry.module.is_subscribed(channel)
                     {
+                        if target.is_some_and(|t| t == &sub.key) {
+                            matched_target = true;
+                        }
                         active.push(Arc::clone(&entry.module));
                     }
                 }
@@ -65,14 +70,17 @@ impl Bus {
                 }
                 let manifest = module.manifest();
                 let key = ModuleKey::new(&manifest.id);
-                if target.is_some_and(|t| t != &key) {
-                    continue;
-                }
                 let Some(spec) = manifest.listen_spec(channel) else {
                     continue;
                 };
                 if spec.role.is_publish() || spec.role == ListenRole::Contributor {
                     continue;
+                }
+                if target.is_some_and(|t| t != &key && spec.role != ListenRole::Aspect) {
+                    continue;
+                }
+                if target.is_some_and(|t| t == &key) {
+                    matched_target = true;
                 }
                 draining_steps.push((
                     spec.role.stage_rank(),
@@ -83,6 +91,10 @@ impl Bus {
             }
             draining_steps.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
             steps.extend(draining_steps.into_iter().map(|(_, _, _, m)| m));
+        }
+
+        if target.is_some() && !matched_target {
+            return Ok(Vec::new());
         }
 
         Ok(steps)

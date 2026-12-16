@@ -11,26 +11,32 @@
     "dangerous": []
   },
   "requires": [
-    "ride-std::persist::server",
     "ride-std::provider::stream",
+    "ride-std::provider::catalog",
     "ride-std::agent::make-instruction"
   ],
   "emits": [
     "ride:kernel/bus@0.4.0",
+    "egress",
     "ride-std::agent::event",
     "ride-std::agent::make-instruction",
-    "ride-std::agent::resolve-context",
-    "ride-std::agent::resolve-media",
-    "ride-std::agent::externalize-media",
+    "ride-std::ext::prompt-ingest",
     "ride-std::ext::tool-catalog",
     "ride-std::ext::tool-execute",
-    "ride-std::ext::tool-output",
     "ride-std::ext::compaction-facts",
+    "ride-std::provider::catalog",
     "ride-std::provider::stream",
     "ride-std::provider::cancel"
   ],
   "listens": [
-    { "channel": "ride-std::agent::cmd", "role": "default" },
-    { "channel": "ride-std::agent::provider-delta", "role": "default" }
+    { "channel": "agent-rpc", "role": "default" },
+    { "channel": "agents", "role": "default" },
+    { "channel": "agent-events", "role": "default" },
+    { "channel": "link-gone", "role": "projector" },
+    { "channel": "link-error", "role": "projector" },
+    { "channel": "ride-std::agent::api", "role": "default" },
+    { "channel": "ride-std::agent::provider-delta", "role": "default" },
+    { "channel": "ride-std::provider::models-changed", "role": "projector" },
+    { "channel": "ride-std::ext::tool-output", "role": "projector" }
   ]
 }

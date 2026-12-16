@@ -7,9 +7,9 @@ use crate::dom::ChatDom;
 use crate::help_card::HelpCard;
 use crate::history::HistoryState;
 use crate::model::{
-    AgentInfo, CLIENT_STREAM, CLIENT_TARGET, ClientSnapshot, ClientStreamEvent, LiveState,
-    ROUTE_MODELS, ROUTE_WORKSPACE, SlashAnswer, SlashCommandItem, SlashRouteDecision, StepMove,
-    TOPIC_ACTIVE_AGENT, TOPIC_PENDING_MODEL, WORKSPACE_TARGET, WithdrawReply, WorkspaceMeta,
+    AgentInfo, CLIENT_STREAM, CLIENT_TARGET, ClientSnapshot, ClientStreamEvent, DISPATCH_TARGET,
+    LiveState, ROUTE_MODELS, ROUTE_WORKSPACE, SlashAnswer, SlashCommandItem, SlashRouteDecision,
+    StepMove, TOPIC_ACTIVE_AGENT, TOPIC_PENDING_MODEL, WithdrawReply, WorkspaceMeta,
     route_slash_answer,
 };
 use crate::ride::ratatui::dom::Surface;
@@ -227,7 +227,7 @@ impl ChatView {
     }
 
     fn fetch_workspace_meta(&mut self) {
-        if let Ok((200, body)) = host::ext_http(WORKSPACE_TARGET, "GET", "/meta", &[], &[])
+        if let Ok((200, body)) = host::ext_http(DISPATCH_TARGET, "GET", "/meta", &[], &[])
             && let Ok(meta) = serde_json::from_slice::<WorkspaceMeta>(&body)
         {
             self.workspace_meta = meta;
@@ -409,7 +409,7 @@ impl ChatView {
         self.esc_armed = false;
         if let Some(path) = detect_image_path(text)
             && let Ok((200, body)) = host::ext_http(
-                WORKSPACE_TARGET,
+                DISPATCH_TARGET,
                 "POST",
                 "/read_image",
                 &[],

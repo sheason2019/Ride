@@ -691,44 +691,25 @@ mod tests {
 
     #[test]
     fn boot_dag_layers_and_waiting_modules_work() {
-        let persist = ModuleManifest::new("ghcr.io/sheason2019/ride-std-persist")
-            .with_listen("ride-std::persist::server", ListenRole::Default);
-        let workspace = ModuleManifest::new("ghcr.io/sheason2019/ride-std-workspace")
-            .with_require("ride-std::persist::server")
-            .with_listen("ride-std::core::ext-config", ListenRole::Default);
-        let sources = ModuleManifest::new("ghcr.io/sheason2019/ride-std-ext-sources")
-            .with_require("ride-std::core::ext-config");
+        let storage =
+            ModuleManifest::new("local/storage").with_listen("svc::storage", ListenRole::Default);
+        let worker = ModuleManifest::new("local/worker")
+            .with_require("svc::storage")
+            .with_listen("svc::worker", ListenRole::Default);
+        let observer = ModuleManifest::new("local/ext-consumer").with_require("svc::worker");
         let missing = ModuleManifest::new("local/orphan").with_require("nonexistent::svc");
 
         let mods = vec![
-            (
-                ModuleKey::new("ghcr.io/sheason2019/ride-std-ext-sources"),
-                &sources,
-            ),
+            (ModuleKey::new("local/ext-consumer"), &observer),
             (ModuleKey::new("local/orphan"), &missing),
-            (
-                ModuleKey::new("ghcr.io/sheason2019/ride-std-workspace"),
-                &workspace,
-            ),
-            (
-                ModuleKey::new("ghcr.io/sheason2019/ride-std-persist"),
-                &persist,
-            ),
+            (ModuleKey::new("local/worker"), &worker),
+            (ModuleKey::new("local/storage"), &storage),
         ];
         let plan = resolve_boot_layers(&mods).expect("acyclic dag");
         assert_eq!(plan.layers.len(), 3);
-        assert_eq!(
-            plan.layers[0],
-            vec![ModuleKey::new("ghcr.io/sheason2019/ride-std-persist")]
-        );
-        assert_eq!(
-            plan.layers[1],
-            vec![ModuleKey::new("ghcr.io/sheason2019/ride-std-workspace")]
-        );
-        assert_eq!(
-            plan.layers[2],
-            vec![ModuleKey::new("ghcr.io/sheason2019/ride-std-ext-sources")]
-        );
+        assert_eq!(plan.layers[0], vec![ModuleKey::new("local/storage")]);
+        assert_eq!(plan.layers[1], vec![ModuleKey::new("local/worker")]);
+        assert_eq!(plan.layers[2], vec![ModuleKey::new("local/ext-consumer")]);
         assert_eq!(plan.waiting.len(), 1);
         assert_eq!(plan.waiting[0].id, "local/orphan");
     }

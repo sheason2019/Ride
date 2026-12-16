@@ -14,10 +14,19 @@
   },
   "emits": [
     "ride:kernel/bus@0.4.0",
+    "egress",
     "ride-std::ext::provider-request",
-    "ride-std::agent::provider-delta"
+    "ride-std::agent::provider-delta",
+    "ride-std::provider::models-changed"
   ],
   "listens": [
+    { "channel": "models", "role": "default" },
+    { "channel": "rpc", "role": "default" },
+    { "channel": "link-gone", "role": "projector" },
+    { "channel": "link-error", "role": "projector" },
+    { "channel": "kernel::ext_http", "role": "default" },
+    { "channel": "kernel::module_rpc", "role": "default" },
+    { "channel": "ride-std::provider::catalog", "role": "default" },
     { "channel": "ride-std::provider::stream", "role": "default" },
     { "channel": "ride-std::provider::cancel", "role": "default" },
     { "channel": "ride-std::ext::provider-request", "role": "default" }

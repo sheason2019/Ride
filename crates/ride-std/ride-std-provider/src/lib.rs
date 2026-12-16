@@ -1,27 +1,11 @@
-//! The provider module: the wire protocols (`openai_chat_complete`,
-//! `openai_responses`, `anthropic_messages`) and the WASI HTTP SSE client,
-//! as their own wasm component.
-//!
-//! Three channels, all declared in this bundle's `listens`:
-//!
-//! * `ride-std::provider::stream` — one provider turn. The request goes
-//!   through the `ride-std::ext::provider-request` onion first, so
-//!   interceptors patch it on the bus where every module sees the patch;
-//!   then the reply streams over WASI HTTP, and every delta leaves on the
-//!   caller-named sink channel as a bare-JSON `ProviderDeltaPacket`. A request
-//!   with no sink is refused — the caller must say where its stream goes. This handler returns only when the
-//!   stream ends — for the emitter, `emit` returning is the stream's EOF —
-//!   and writes `{"ok":true}` as the chain's reply either way.
-//! * `ride-std::provider::cancel` — set one stream's cancel flag; the
-//!   streaming loop hears it between frames and stops.
-//! * `ride-std::ext::provider-request` — the onion's default terminus: a
-//!   pass-through that writes the request back as the response the
-//!   interceptors wrap.
-//!
-//! `init` has nothing to rebuild; `teardown` cancels every stream still in
-//! flight.
+//! The provider module: config ownership (`/bundle/providers.json`),
+//! catalog & live `models` stream, wire protocols (`openai_chat_complete`,
+//! `openai_responses`, `anthropic_messages`), and the WASI HTTP SSE client.
 
+mod config;
+mod control;
 mod http;
+mod network;
 mod protocol;
 mod streams;
 mod types_ext;
@@ -39,7 +23,7 @@ wit_bindgen::generate!({
 });
 
 use exports::ride::kernel::module_guest::Guest;
-use ride::kernel::bus::ModuleContext;
+use ride::kernel::bus::{Context, ModuleContext};
 use ride::kernel::sys::NodeRole;
 use wit_bindgen::rt::async_support::spawn_local;
 
@@ -50,7 +34,16 @@ impl Guest for ProviderComponent {
         if ctx.node_info().role != NodeRole::Center {
             return Ok(());
         }
+        control::open_provider()?;
+
         let channels = [
+            control::MODELS_STREAM,
+            control::RPC_CHANNEL,
+            network::LINK_GONE,
+            network::LINK_ERROR,
+            control::EXT_HTTP_CHANNEL,
+            control::MODULE_RPC_CHANNEL,
+            control::CATALOG_CHANNEL,
             streams::STREAM_CHANNEL,
             streams::CANCEL_CHANNEL,
             streams::ONION_CHANNEL,
@@ -63,7 +56,7 @@ impl Guest for ProviderComponent {
             spawn_local(async move {
                 while let Some(c) = sub.next().await {
                     spawn_local(async move {
-                        if let Err(err) = streams::handle(ch, &c).await {
+                        if let Err(err) = dispatch(ch, &c).await {
                             c.fail(&err);
                         } else {
                             c.finish();
@@ -74,9 +67,45 @@ impl Guest for ProviderComponent {
         }
         ctx.ready();
         ctx.wait_teardown().await;
+        control::retire().await;
         streams::cancel_all();
         Ok(())
     }
+}
+
+async fn dispatch(channel: &str, ctx: &Context) -> Result<(), String> {
+    match channel {
+        control::CATALOG_CHANNEL => control::handle_catalog(ctx),
+        control::EXT_HTTP_CHANNEL => control::handle_ext_http(ctx).await,
+        control::MODULE_RPC_CHANNEL => control::handle_module_rpc(ctx).await,
+        control::MODELS_STREAM => {
+            let peer = peer_of(ctx)?;
+            control::open_models_stream(peer);
+            Ok(())
+        }
+        control::RPC_CHANNEL => {
+            let peer = peer_of(ctx)?;
+            let text = String::from_utf8(ctx.request()).map_err(|err| err.to_string())?;
+            spawn_local(async move {
+                control::handle_rpc(peer, text).await;
+            });
+            Ok(())
+        }
+        network::LINK_GONE | network::LINK_ERROR => {
+            let peer = peer_of(ctx)?;
+            let text = String::from_utf8(ctx.request()).unwrap_or_default();
+            control::handle_link_event(channel, &peer, text).await;
+            Ok(())
+        }
+        other => streams::handle(other, ctx).await,
+    }
+}
+
+fn peer_of(ctx: &Context) -> Result<String, String> {
+    ctx.meta()
+        .peer
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| "missing `peer` in context meta".to_string())
 }
 
 export!(ProviderComponent);

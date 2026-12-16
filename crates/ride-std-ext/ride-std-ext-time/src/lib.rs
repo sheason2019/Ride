@@ -7,10 +7,8 @@
 
 use crate::ride::kernel::bus::{Context, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
+use crate::ride::std_agent::ext::{PromptIngestRequest, PromptIngestResponse, ToolExecuteResponse};
 use crate::ride::std_provider::types::ContentBlock;
-use crate::ride::std_workspace::ext::{
-    PromptIngestRequest, PromptIngestResponse, ToolExecuteResponse,
-};
 use chrono::{DateTime, SecondsFormat, Utc};
 use wit_bindgen::rt::async_support::spawn_local;
 

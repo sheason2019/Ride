@@ -1,12 +1,17 @@
-//! The pure live agent wasm module: live multi-round turn loop and stateless
-//! history compaction over `ride-network`, with zero disk or registry coupling.
+//! The `ride-std-agent` microservice: agent entities, durable SQLite conversation
+//! storage, `agent-events` / `agents` / `agent-rpc` WS endpoints, multi-round
+//! turn loop, and history compaction.
 
 mod bus;
 mod cancel;
 mod compact;
 mod compact_policy;
+mod entities;
+mod model_cache;
+mod network;
 mod runner;
 mod runtime;
+mod storage;
 
 wit_bindgen::generate!({
     path: "wit",
@@ -20,16 +25,19 @@ wit_bindgen::generate!({
     ],
 });
 
-use crate::ride::kernel::bus::ModuleContext;
+use crate::ride::kernel::bus::{Context, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
+use crate::ride::std_agent::events::{AgentEvent, ToolOutputEvent};
+use crate::ride::std_agent::ext::{ToolOutputDelta, ToolOutputEvent as ExtToolOutput};
 use crate::ride::std_provider::types::{ContentBlock, Prompt, PromptDelta, Role, Usage};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wit_bindgen::rt::async_support::spawn_local;
 
-const CMD_CHANNEL: &str = "ride-std::agent::cmd";
+const API_CHANNEL: &str = "ride-std::agent::api";
 const PROVIDER_DELTA_CHANNEL: &str = "ride-std::agent::provider-delta";
+const TOOL_OUTPUT_CHANNEL: &str = "ride-std::ext::tool-output";
 
 static RETIRING: AtomicBool = AtomicBool::new(false);
 
@@ -118,37 +126,125 @@ impl exports::ride::kernel::module_guest::Guest for AgentComponent {
         if ctx.node_info().role != NodeRole::Center {
             return Ok(());
         }
-        let mut cmd_sub = ctx.subscribe(CMD_CHANNEL.to_string()).await?;
-        let mut delta_sub = ctx.subscribe(PROVIDER_DELTA_CHANNEL.to_string()).await?;
+        entities::init()?;
 
-        spawn_local(async move {
-            while let Some(c) = cmd_sub.next().await {
-                spawn_local(async move {
-                    let request = c.request();
-                    match runtime::handle_cmd(&request).await {
-                        Ok(answer) => {
-                            c.set_response(answer.as_slice());
-                            c.finish();
-                        }
-                        Err(err) => c.fail(&err),
+        let channels: &[&str] = &[
+            entities::api::AGENT_RPC,
+            entities::api::AGENTS_STREAM,
+            network::AGENT_EVENTS,
+            network::LINK_GONE,
+            network::LINK_ERROR,
+            API_CHANNEL,
+            PROVIDER_DELTA_CHANNEL,
+            model_cache::MODELS_CHANGED_CHANNEL,
+            TOOL_OUTPUT_CHANNEL,
+        ];
+        let mut subs = Vec::with_capacity(channels.len());
+        for &ch in channels {
+            subs.push((ch, ctx.subscribe(ch.to_string()).await?));
+        }
+
+        model_cache::refresh().await;
+
+        for (ch, mut sub) in subs {
+            let concurrent = matches!(
+                ch,
+                API_CHANNEL | entities::api::AGENT_RPC | network::AGENT_EVENTS
+            );
+            spawn_local(async move {
+                while let Some(c) = sub.next().await {
+                    if concurrent {
+                        spawn_local(async move {
+                            finish_route(route(ch, &c).await, &c);
+                        });
+                    } else {
+                        finish_route(route(ch, &c).await, &c);
                     }
-                });
-            }
-        });
-
-        spawn_local(async move {
-            while let Some(c) = delta_sub.next().await {
-                let request = c.request();
-                bus::provider_delta(&request);
-                c.finish();
-            }
-        });
+                }
+            });
+        }
 
         ctx.ready();
+        entities::recover_on_boot().await;
         ctx.wait_teardown().await;
+
         RETIRING.store(true, Ordering::Release);
         runtime::teardown().await;
+        storage::teardown().await;
+        entities::teardown().await;
         Ok(())
+    }
+}
+
+fn finish_route(res: Result<(), String>, ctx: &Context) {
+    match res {
+        Ok(()) => ctx.finish(),
+        Err(err) => ctx.fail(&err),
+    }
+}
+
+async fn route(channel: &str, ctx: &Context) -> Result<(), String> {
+    match channel {
+        API_CHANNEL => {
+            let caller = ctx.meta().caller;
+            let request = ctx.request();
+            let answer = entities::api::handle_api(&caller, &request).await;
+            ctx.set_response(&answer);
+            Ok(())
+        }
+        PROVIDER_DELTA_CHANNEL => {
+            bus::provider_delta(&ctx.request());
+            Ok(())
+        }
+        model_cache::MODELS_CHANGED_CHANNEL => {
+            model_cache::apply_changed(&ctx.request());
+            Ok(())
+        }
+        TOOL_OUTPUT_CHANNEL => {
+            let Ok(ev) = serde_json::from_slice::<ExtToolOutput>(&ctx.request()) else {
+                return Ok(());
+            };
+            let chunk = match ev.delta {
+                ToolOutputDelta::Stdout(chunk) | ToolOutputDelta::Stderr(chunk) => chunk,
+            };
+            let _ = storage::project(&AgentEvent::ToolOutput(ToolOutputEvent {
+                agent_id: ev.agent_id,
+                call_id: ev.call_id,
+                chunk,
+            }))
+            .await;
+            Ok(())
+        }
+        entities::api::AGENT_RPC => {
+            let peer = network::peer_of(ctx);
+            let frame = network::frame_of(ctx);
+            entities::api::handle_rpc(peer, frame).await;
+            Ok(())
+        }
+        entities::api::AGENTS_STREAM => {
+            let peer = network::peer_of(ctx);
+            entities::api::open_agents_stream(peer);
+            Ok(())
+        }
+        network::AGENT_EVENTS => {
+            let peer = network::peer_of(ctx);
+            let frame = network::frame_of(ctx);
+            storage::handle_agent_events(peer, frame).await;
+            Ok(())
+        }
+        network::LINK_GONE => {
+            let peer = network::peer_of(ctx);
+            storage::drop_peer(&peer);
+            entities::api::drop_peer_streams(&peer);
+            Ok(())
+        }
+        network::LINK_ERROR => {
+            let peer = network::peer_of(ctx);
+            let text = network::frame_of(ctx);
+            eprintln!("warning: link {peer} refused a write: {text}");
+            Ok(())
+        }
+        other => Err(format!("ride-std-agent does not listen on `{other}`")),
     }
 }
 

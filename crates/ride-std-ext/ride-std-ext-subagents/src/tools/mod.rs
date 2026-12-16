@@ -5,17 +5,10 @@ mod report;
 mod sub_agent;
 mod sub_agents;
 
+use crate::ride::std_agent::ext::{ToolExecuteRequest, ToolExecuteResponse};
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
-use crate::ride::std_workspace::ext::{ToolExecuteRequest, ToolExecuteResponse};
 
 pub(crate) use report::ended_line;
-
-pub(crate) fn owns(name: &str) -> bool {
-    matches!(
-        name,
-        sub_agent::NAME | sub_agents::NAME | audit::NAME | report::NAME
-    )
-}
 
 pub(crate) fn specs(subagent: bool) -> Vec<ToolSpec> {
     let mut all = vec![sub_agent::spec(), sub_agents::spec(), audit::spec()];

@@ -7,11 +7,11 @@ mod tools;
 use crate::ride::kernel::bus::{Context, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_agent::events::{AgentEvent, Status};
-use crate::ride::std_provider::types::{ContentBlock, Prompt};
-use crate::ride::std_workspace::ext::{
+use crate::ride::std_agent::ext::{
     CompactionFactsRequest, CompactionFactsResponse, ToolCatalogRequest, ToolCatalogResponse,
     ToolExecuteRequest, ToolExecuteResponse,
 };
+use crate::ride::std_provider::types::{ContentBlock, Prompt};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::sync::{LazyLock, Mutex};
@@ -100,9 +100,6 @@ async fn tool_catalog(ctx: &Context) -> Result<(), String> {
 async fn tool_execute(ctx: &Context) -> Result<(), String> {
     let request: ToolExecuteRequest =
         serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
-    if !tools::owns(&request.tool_name) {
-        return ctx.next().await;
-    }
     let response: ToolExecuteResponse = tools::execute(&request).await?;
     let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
     ctx.set_response(bytes.as_slice());

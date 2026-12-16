@@ -1,6 +1,6 @@
 //! End-to-end lifecycle & `ext_http` test for the real `ride-std-ext-persona`
 //! WASM + UI OCI tar bundle: compile/pack -> install -> `client_manifest` /
-//! `client_blob` -> `GET` & `PUT /agents/:id/self` over `ride-std::ext::http` ->
+//! `client_blob` -> `GET` & `PUT /agents/:id/self` over `kernel::ext_http` ->
 //! upgrade -> disable/enable -> uninstall.
 
 use std::collections::BTreeMap;
@@ -33,6 +33,8 @@ fn persona_wasm() -> Vec<u8> {
         src_dir.join("Cargo.toml"),
         src_dir.join("wit/guest.wit"),
         src_dir.join("wit/deps/ratatui.wit"),
+        src_dir.join("wit/deps/agent.wit"),
+        src_dir.join("wit/deps/provider.wit"),
     ];
     let stale = match std::fs::metadata(&artifact) {
         Ok(meta) => {
@@ -91,7 +93,7 @@ fn persona_bundle_tar(version_override: Option<&str>) -> Vec<u8> {
             "context.read",
             "ext_http:self",
             "module_rpc:self",
-            "module_rpc:ghcr.io/sheason2019/ride-std-client",
+            "module_rpc:interface:ghcr.io/sheason2019/ride-api/client",
             "storage:self",
             "topic:read:ride-std.active-agent",
             "ui.toast"
@@ -99,17 +101,14 @@ fn persona_bundle_tar(version_override: Option<&str>) -> Vec<u8> {
         "emits": [
             "ride:kernel/bus@0.4.0",
             "ride:tauri/host@0.2.0",
-            "ride:ratatui/host@0.3.0",
-            "ride:ratatui/dom@0.3.0",
-            "ride-std::agent::api",
-            "ride-std::core::ext-state",
-            "ride-std::persist::server"
+            "ride:ratatui/host@0.4.0",
+            "ride:ratatui/dom@0.4.0",
+            "ride-std::agent::api"
         ],
         "listens": [
             { "channel": "ride-std::ext::instruction", "role": "contributor" },
             { "channel": "ride-std::ext::tool-catalog", "role": "contributor" },
             { "channel": "ride-std::ext::tool-execute", "role": "default" },
-            { "channel": "ride-std::ext::http", "role": "default" },
             { "channel": "kernel::ext_http", "role": "default" },
             { "channel": "kernel::module_rpc", "role": "default" }
         ]
@@ -167,6 +166,8 @@ struct StubPutRequest {
 enum StubApiRequest {
     Get(StubGetRequest),
     Put(StubPutRequest),
+    ExtStateGet(StubExtStateKey),
+    ExtStateSet(StubExtStateWrite),
 }
 
 #[derive(Deserialize)]
@@ -180,13 +181,6 @@ struct StubExtStateWrite {
     agent_id: String,
     namespace: String,
     value_json: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-enum StubExtStateRequest {
-    Get(StubExtStateKey),
-    Set(StubExtStateWrite),
 }
 
 struct AgentApiStub {
@@ -214,17 +208,20 @@ impl BusModule for AgentApiStub {
         }
         .map(|req| {
             let mut guard = store.lock().unwrap();
-            let record = match req {
-                StubApiRequest::Get(get) => guard
-                    .agents
-                    .entry(get.id.clone())
-                    .or_insert_with(|| AgentRecord {
-                        id: get.id,
-                        name: "Default Agent".into(),
-                        description: None,
-                        avatar: None,
-                    })
-                    .clone(),
+            match req {
+                StubApiRequest::Get(get) => {
+                    let record = guard
+                        .agents
+                        .entry(get.id.clone())
+                        .or_insert_with(|| AgentRecord {
+                            id: get.id,
+                            name: "Default Agent".into(),
+                            description: None,
+                            avatar: None,
+                        })
+                        .clone();
+                    agent_view_reply(&record)
+                }
                 StubApiRequest::Put(put) => {
                     let entry = guard
                         .agents
@@ -253,96 +250,65 @@ impl BusModule for AgentApiStub {
                     if let Some(data_url) = put.avatar_data_url {
                         entry.avatar = Some(data_url);
                     }
-                    entry.clone()
+                    let record = entry.clone();
+                    agent_view_reply(&record)
                 }
-            };
-            serde_json::json!({
-                "Ok": {
-                    "View": {
-                        "meta": {
-                            "id": record.id,
-                            "name": record.name,
-                            "model": null,
-                            "effort": null,
-                            "created_at": "2026-01-01T00:00:00Z",
-                            "parent_id": null,
-                            "description": record.description,
-                            "avatar": record.avatar,
-                            "media_owner": null,
-                            "subagent": false,
-                            "cached_spent": {
-                                "input_tokens": null,
-                                "output_tokens": null,
-                                "cache_read_tokens": null,
-                                "cache_write_tokens": null
-                            },
-                            "last_active_at": null
-                        },
-                        "status": "Idle",
-                        "seen_at": "2026-01-01T00:00:00Z",
-                        "spent": {
-                            "input_tokens": null,
-                            "output_tokens": null,
-                            "cache_read_tokens": null,
-                            "cache_write_tokens": null
-                        },
-                        "context": null,
-                        "window": null,
-                        "is_open": false
-                    }
+                StubApiRequest::ExtStateGet(key) => {
+                    let value_json = guard.ext_state.get(&(key.agent_id, key.namespace)).cloned();
+                    serde_json::json!({ "Ok": { "Text": value_json } })
                 }
-            })
-        });
-        if let Ok(reply) = &reply_res {
-            bus.set_chain_response(invocation.chain_id, serde_json::to_vec(reply).unwrap());
-        }
-        Box::pin(async move { reply_res.map(|_| ()) })
-    }
-}
-
-struct ExtStateStub {
-    store: Arc<Mutex<StubStore>>,
-}
-
-impl BusModule for ExtStateStub {
-    fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("ext-state-stub")
-            .with_listen("ride-std::core::ext-state", ListenRole::Default)
-    }
-
-    fn deliver(
-        &self,
-        bus: &Bus,
-        invocation: ListenerInvocation,
-    ) -> BoxFuture<'_, Result<(), String>> {
-        let store = Arc::clone(&self.store);
-        let bytes = bus.chain_request(invocation.chain_id);
-        let reply_res = if bytes.is_empty() {
-            Err("missing ext-state request".to_string())
-        } else {
-            serde_json::from_slice::<StubExtStateRequest>(&bytes)
-                .map_err(|e| format!("bad ext-state request: {e}"))
-        }
-        .map(|req| {
-            let mut guard = store.lock().unwrap();
-            let value_json = match req {
-                StubExtStateRequest::Get(key) => {
-                    guard.ext_state.get(&(key.agent_id, key.namespace)).cloned()
-                }
-                StubExtStateRequest::Set(write) => {
+                StubApiRequest::ExtStateSet(write) => {
                     guard
                         .ext_state
-                        .insert((write.agent_id, write.namespace), write.value_json.clone());
-                    Some(write.value_json)
+                        .insert((write.agent_id, write.namespace), write.value_json);
+                    serde_json::json!({ "Ok": "Done" })
                 }
-            };
-            serde_json::json!({ "value_json": value_json })
+            }
         });
         if let Ok(reply) = &reply_res {
             bus.set_chain_response(invocation.chain_id, serde_json::to_vec(reply).unwrap());
         }
         Box::pin(async move { reply_res.map(|_| ()) })
     }
+}
+
+fn agent_view_reply(record: &AgentRecord) -> serde_json::Value {
+    serde_json::json!({
+        "Ok": {
+            "View": {
+                "meta": {
+                    "id": record.id,
+                    "name": record.name,
+                    "model": null,
+                    "effort": null,
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "parent_id": null,
+                    "description": record.description,
+                    "avatar": record.avatar,
+                    "media_owner": null,
+                    "subagent": false,
+                    "cached_spent": {
+                        "input_tokens": null,
+                        "output_tokens": null,
+                        "cache_read_tokens": null,
+                        "cache_write_tokens": null
+                    },
+                    "last_active_at": null
+                },
+                "status": "Idle",
+                "seen_at": "2026-01-01T00:00:00Z",
+                "spent": {
+                    "input_tokens": null,
+                    "output_tokens": null,
+                    "cache_read_tokens": null,
+                    "cache_write_tokens": null
+                },
+                "context": null,
+                "window": null,
+                "is_open": false
+            }
+        }
+    })
 }
 
 async fn settled(bus: &Bus, id: &str) {
@@ -387,12 +353,12 @@ async fn call_persona_http(
     };
     let kv = bus
         .deliver(
-            "ride-std::ext::http",
+            "kernel::ext_http",
             "local",
             serde_json::to_string(&req).unwrap(),
         )
         .await
-        .expect("ext::http call succeeds");
+        .expect("kernel::ext_http call succeeds");
     let raw = kv.response.as_deref().expect("response bytes");
     let resp: ExtHttpResponseWire = serde_json::from_slice(raw).expect("valid ExtHttpResponse");
     assert_eq!(resp.content_type, "application/json");
@@ -419,11 +385,6 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
     }))
     .await
     .expect("mount agent stub");
-    orch.mount_and_start(Arc::new(ExtStateStub {
-        store: Arc::clone(&store),
-    }))
-    .await
-    .expect("mount ext state stub");
 
     // 1. Install real v0.1.0 persona bundle (WASM config + UI layer).
     let archive_v1 = persona_bundle_tar(None);
@@ -467,7 +428,7 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
     .unwrap();
     assert_eq!(unpacked_entry, source_entry);
 
-    // 3. Round-trip GET -> PUT -> GET over real WASM `ride-std::ext::http`.
+    // 3. Round-trip GET -> PUT -> GET over real WASM `kernel::ext_http`.
     let (status, initial) = call_persona_http(&bus, "GET", "/agents/agent-e2e/self", vec![]).await;
     assert_eq!(status, 200);
     assert_eq!(initial["agent_id"], "agent-e2e");

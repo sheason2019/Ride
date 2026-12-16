@@ -14,8 +14,7 @@ use super::compact_policy::{
     prune_tool_results, split_tail, strip_heavy, total_tokens,
 };
 use crate::ride::std_provider::types::{
-    ContentBlock, FinishReason, ModelConfig, Prompt, PromptDelta, ProviderConfig, Role, ToolSpec,
-    Usage,
+    ContentBlock, Effort, FinishReason, Prompt, PromptDelta, Role, ToolSpec, Usage,
 };
 use futures::FutureExt;
 use serde_json::Value;
@@ -57,8 +56,9 @@ pub(crate) struct CompactRequest {
     pub(crate) run_id: String,
     pub(crate) agent_id: String,
     pub(crate) subagent: bool,
-    pub(crate) provider: ProviderConfig,
-    pub(crate) model: ModelConfig,
+    pub(crate) model: String,
+    pub(crate) effort: Option<Effort>,
+    pub(crate) max_output_tokens: u32,
     pub(crate) prompts: Vec<Prompt>,
     pub(crate) whole: bool,
     pub(crate) answer_due: bool,
@@ -211,7 +211,7 @@ async fn fold(
     let instructions = compaction_instructions(&request.instructions, split.kept_message_count);
     let budget = Budget {
         window: u64::from(request.context_window.unwrap_or(DEFAULT_WINDOW)),
-        output_room: u64::from(request.model.max_output_tokens),
+        output_room: u64::from(request.max_output_tokens),
         system_tokens: total_tokens(&system),
         instr_tokens: estimate_text_tokens(&instructions) + 8,
     };
@@ -355,8 +355,8 @@ async fn stream_once(
     cancel: &mut watch::Receiver<CancelReason>,
 ) -> Result<(String, Usage), Stopped> {
     let mut stream = crate::bus::stream_provider(
-        &request.provider,
         &request.model,
+        request.effort,
         &request.agent_id,
         &prompts,
         &tools,

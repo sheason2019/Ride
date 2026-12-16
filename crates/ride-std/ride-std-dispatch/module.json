@@ -26,7 +26,6 @@
     { "channel": "ride-std::ext::tool-execute", "role": "default" },
     { "channel": "ride-std::ext::compaction-facts", "role": "contributor" },
     { "channel": "ride-std::ext::instruction", "role": "contributor" },
-    { "channel": "ride-std::ext::http", "role": "default" },
     { "channel": "kernel::ext_http", "role": "default" },
     { "channel": "kernel::module_rpc", "role": "default" },
     { "channel": "ride-kernel::machine::join", "role": "projector" },

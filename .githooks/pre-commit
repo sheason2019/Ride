@@ -35,12 +35,13 @@ if ! out=$(cargo clippy --tests --message-format short -- -D warnings 2>&1); the
     exit 1
 fi
 
-# ---- Rust: 8 ride-std + 4 ride-std-ext wasm crates --------------------------
+# ---- Rust: 7 ride-std + 5 ride-std-ext wasm crates --------------------------
 # Single invocation unifies dependency features once and checks all 12 crates in parallel.
 if ! out=$(cargo clippy \
     -p ride-std-agent -p ride-std-instructions -p ride-std-provider -p ride-std-workspace \
-    -p ride-std-client -p ride-std-dispatch -p ride-std-persist -p ride-std-chat \
-    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time \
+    -p ride-std-client -p ride-std-dispatch -p ride-std-chat \
+    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources \
+    -p ride-std-ext-time -p ride-std-ext-publish \
     --target wasm32-wasip2 --tests --message-format short -- -D warnings 2>&1); then
     printf '%s\n' "$out" | grep -E ': (error|warning)' | head -25 >&2
     echo "" >&2
@@ -58,10 +59,11 @@ if command -v jscpd >/dev/null 2>&1; then
             crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
             crates/ride-std/ride-std-instructions/src crates/ride-std/ride-std-dispatch/src \
             crates/ride-std/ride-std-workspace/src \
-            crates/ride-std/ride-std-client/src crates/ride-std/ride-std-persist/src \
+            crates/ride-std/ride-std-client/src \
             crates/ride-std/ride-std-chat/src \
             crates/ride-std-ext/ride-std-ext-subagents/src crates/ride-std-ext/ride-std-ext-persona/src \
             crates/ride-std-ext/ride-std-ext-sources/src crates/ride-std-ext/ride-std-ext-time/src \
+            crates/ride-std-ext/ride-std-ext-publish/src \
             crates/ride-ratatui/src \
             crates/ride-cli/src crates/ride-tauri/src \
             crates/ride-tauri/ui/apps/shell/src \
@@ -130,8 +132,6 @@ wit_source() {
         kernel.wit)    echo crates/ride-kernel/wit/kernel.wit ;;
         provider.wit)  echo crates/ride-std/ride-std-provider/wit/provider.wit ;;
         agent.wit)     echo crates/ride-std/ride-std-agent/wit/agent.wit ;;
-        persist.wit)   echo crates/ride-std/ride-std-persist/wit/persist.wit ;;
-        workspace.wit) echo crates/ride-std/ride-std-workspace/wit/workspace.wit ;;
         client.wit)    echo crates/ride-std/ride-std-client/wit/client.wit ;;
         ratatui.wit)   echo crates/ride-ratatui/wit/ratatui.wit ;;
         tauri.wit)     echo crates/ride-tauri/wit/tauri.wit ;;

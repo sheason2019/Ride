@@ -2,7 +2,7 @@
 
 use super::display;
 use crate::api;
-use crate::ride::std_persist::types::{RecordEntry, State};
+use crate::ride::std_agent::events::{RecordEntry, State};
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayStyle, ToolResultBlock, ToolSpec};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

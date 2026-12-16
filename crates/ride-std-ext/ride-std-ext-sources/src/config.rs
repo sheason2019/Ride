@@ -1,11 +1,11 @@
-//! The `extensions.sources` shape and its controlled config access. The same
-//! `SourceConfig` the workspace used, now owned by this bundle.
+//! `/bundle/sources.json` ownership: schema, validation, and atomic disk
+//! persistence inside `ride-std-ext-sources`.
 
-use crate::ride::std_workspace::ext::{ExtConfigPatch, ExtConfigRequest, ExtConfigResponse};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::Path;
 
-pub(crate) const NAMESPACE: &str = "sources";
+const SOURCES_FILE: &str = "/bundle/sources.json";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SourceConfig {
@@ -26,66 +26,65 @@ fn yes() -> bool {
     true
 }
 
-async fn call(
-    request: ExtConfigRequest,
-    optional: bool,
-) -> Result<Option<ExtConfigResponse>, String> {
-    let channel = "ride-std::core::ext-config";
-    let wire = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
-    let chain = crate::ride::kernel::bus::Context::new();
-    chain.set_request(&wire);
-    crate::ride::kernel::bus::call(
-        channel.to_string(),
-        &chain,
-        crate::ride::kernel::bus::CallOptions {
-            allow_draining: false,
-            optional,
-            target: None,
-            timeout_ms: None,
-        },
-    )
-    .await?;
-    let Some(answer_bytes) = chain.response() else {
-        if optional {
-            return Ok(None);
+pub(crate) fn validate(sources: &BTreeMap<String, SourceConfig>) -> Result<(), String> {
+    for (name, source) in sources {
+        if source.command.trim().is_empty() {
+            return Err(format!("source `{name}` needs a command"));
         }
-        return Err(format!("channel `{channel}` wrote no response"));
-    };
-    serde_json::from_slice(&answer_bytes)
-        .map(Some)
-        .map_err(|err| err.to_string())
-}
-
-pub(crate) async fn try_load() -> Result<Option<BTreeMap<String, SourceConfig>>, String> {
-    let Some(answer) = call(ExtConfigRequest::Get(NAMESPACE.into()), true).await? else {
-        return Ok(None);
-    };
-    match answer.value_json {
-        Some(text) => serde_json::from_str(&text)
-            .map(Some)
-            .map_err(|err| err.to_string()),
-        None => Ok(Some(BTreeMap::new())),
+        if source.subscribers.iter().all(|sub| sub.trim().is_empty()) {
+            return Err(format!("source `{name}` needs at least one subscriber"));
+        }
     }
-}
-
-pub(crate) async fn load() -> Result<BTreeMap<String, SourceConfig>, String> {
-    let answer = call(ExtConfigRequest::Get(NAMESPACE.into()), false)
-        .await?
-        .expect("non-optional call returns response or error");
-    match answer.value_json {
-        Some(text) => serde_json::from_str(&text).map_err(|err| err.to_string()),
-        None => Ok(BTreeMap::new()),
-    }
-}
-
-pub(crate) async fn save(sources: &BTreeMap<String, SourceConfig>) -> Result<(), String> {
-    call(
-        ExtConfigRequest::Patch(ExtConfigPatch {
-            namespace: NAMESPACE.into(),
-            value_json: serde_json::to_string(sources).map_err(|err| err.to_string())?,
-        }),
-        false,
-    )
-    .await?;
     Ok(())
+}
+
+pub(crate) fn load() -> Result<BTreeMap<String, SourceConfig>, String> {
+    let path = Path::new(SOURCES_FILE);
+    if !path.exists() {
+        return Ok(BTreeMap::new());
+    }
+    let raw = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
+    let stripped = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    if stripped.trim().is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    serde_json::from_str(stripped).map_err(|err| err.to_string())
+}
+
+pub(crate) fn save(sources: &BTreeMap<String, SourceConfig>) -> Result<(), String> {
+    validate(sources)?;
+    let path = Path::new(SOURCES_FILE);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    let mut body = serde_json::to_string_pretty(sources).map_err(|err| err.to_string())?;
+    body.push('\n');
+    std::fs::write(path, body).map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_requires_command_and_subscriber() {
+        let mut bad = BTreeMap::new();
+        bad.insert(
+            "im".into(),
+            SourceConfig {
+                enabled: true,
+                subscribers: vec![],
+                tips: None,
+                command: "node".into(),
+                args: vec![],
+                env: BTreeMap::new(),
+            },
+        );
+        assert!(validate(&bad).is_err());
+        bad.get_mut("im")
+            .unwrap()
+            .subscribers
+            .push("agent-1".into());
+        assert!(validate(&bad).is_ok());
+    }
 }

@@ -1,20 +1,40 @@
-//! In-memory command queue, turn driver, and teardown detach coordinator.
+//! In-memory per-agent task queue, turn driver, and teardown detach coordinator.
 
 use crate::bus;
 use crate::cancel;
 use crate::compact::{self, CompactRequest, Fold};
-use crate::ride::std_agent::agent::{
-    AgentCommand, AgentCommandReply, CompactCmd, EnqueueCmd, ResumeCmd, RunConfig,
-};
+use crate::model_cache::RunConfig;
 use crate::ride::std_agent::events::{
     AgentEvent, CompactedEvent, NoticeAppendedEvent, Status, StatusChangedEvent, UserPromptEvent,
 };
 use crate::ride::std_provider::types::Prompt;
 use crate::runner::{self, RunOutcome, RunRequest};
 use std::collections::{HashMap, VecDeque};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::watch;
 use uuid::Uuid;
+
+#[derive(Clone)]
+pub(crate) struct EnqueueCmd {
+    pub(crate) agent_id: String,
+    pub(crate) item_id: String,
+    pub(crate) prompt: Prompt,
+    pub(crate) created_at: String,
+    pub(crate) notification: bool,
+    pub(crate) config: RunConfig,
+}
+
+#[derive(Clone)]
+pub(crate) struct CompactCmd {
+    pub(crate) agent_id: String,
+    pub(crate) config: RunConfig,
+}
+
+#[derive(Clone)]
+pub(crate) struct ResumeCmd {
+    pub(crate) agent_id: String,
+    pub(crate) config: RunConfig,
+}
 
 enum QueuedTask {
     Enqueue(EnqueueCmd),
@@ -57,34 +77,16 @@ struct AgentSlot {
 static AGENTS: LazyLock<Mutex<HashMap<String, AgentSlot>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-pub(crate) async fn handle_cmd(frame: &[u8]) -> Result<Vec<u8>, String> {
-    let cmd: AgentCommand = serde_json::from_slice(frame).map_err(|err| err.to_string())?;
-    let reply = match cmd {
-        AgentCommand::Enqueue(c) => {
-            enqueue_task(QueuedTask::Enqueue(c));
-            AgentCommandReply { withdrawn_id: None }
-        }
-        AgentCommand::Compact(c) => {
-            enqueue_task(QueuedTask::Compact(c));
-            AgentCommandReply { withdrawn_id: None }
-        }
-        AgentCommand::Resume(c) => {
-            enqueue_task(QueuedTask::Resume(c));
-            AgentCommandReply { withdrawn_id: None }
-        }
-        AgentCommand::Interrupt(agent_id) => {
-            interrupt_agent(&agent_id).await;
-            AgentCommandReply { withdrawn_id: None }
-        }
-        AgentCommand::Withdraw(agent_id) => AgentCommandReply {
-            withdrawn_id: withdraw_task(&agent_id),
-        },
-        AgentCommand::Close(agent_id) => {
-            close_agent(&agent_id);
-            AgentCommandReply { withdrawn_id: None }
-        }
-    };
-    serde_json::to_vec(&reply).map_err(|err| err.to_string())
+pub(crate) fn enqueue(cmd: EnqueueCmd) {
+    enqueue_task(QueuedTask::Enqueue(cmd));
+}
+
+pub(crate) fn compact(cmd: CompactCmd) {
+    enqueue_task(QueuedTask::Compact(cmd));
+}
+
+pub(crate) fn resume(cmd: ResumeCmd) {
+    enqueue_task(QueuedTask::Resume(cmd));
 }
 
 fn enqueue_task(task: QueuedTask) {
@@ -117,7 +119,7 @@ fn enqueue_task(task: QueuedTask) {
     }
 }
 
-async fn interrupt_agent(agent_id: &str) {
+pub(crate) async fn interrupt(agent_id: &str) {
     let active = {
         let mut map = AGENTS.lock().unwrap_or_else(|e| e.into_inner());
         map.get_mut(agent_id).and_then(|slot| {
@@ -133,7 +135,7 @@ async fn interrupt_agent(agent_id: &str) {
     }
 }
 
-fn withdraw_task(agent_id: &str) -> Option<String> {
+pub(crate) fn withdraw(agent_id: &str) -> Option<String> {
     let mut map = AGENTS.lock().unwrap_or_else(|e| e.into_inner());
     let slot = map.get_mut(agent_id)?;
     let pos = slot
@@ -145,7 +147,7 @@ fn withdraw_task(agent_id: &str) -> Option<String> {
         .and_then(|t| t.item_id().map(str::to_string))
 }
 
-fn close_agent(agent_id: &str) {
+pub(crate) fn close(agent_id: &str) {
     let active_id = {
         let mut map = AGENTS.lock().unwrap_or_else(|e| e.into_inner());
         map.remove(agent_id)
@@ -302,30 +304,32 @@ async fn run_turn(
     if crate::is_retiring() {
         return RunOutcome::Detached;
     }
-    let (ids, raw_prompts): (Vec<String>, Vec<Prompt>) = match bus::resolve_context(agent_id).await
-    {
-        Some(ctx) => ctx.into_iter().map(|m| (m.id, m.prompt)).unzip(),
-        None => match fallback {
-            Some((id, prompt)) => (vec![id], vec![prompt]),
-            None => (Vec::new(), Vec::new()),
-        },
-    };
+    let (ids, raw_prompts): (Vec<String>, Vec<Prompt>) =
+        match crate::storage::context(agent_id).await {
+            Some(ctx) => ctx.into_iter().map(|m| (m.id, m.prompt)).unzip(),
+            None => match fallback {
+                Some((id, prompt)) => (vec![id], vec![prompt]),
+                None => (Vec::new(), Vec::new()),
+            },
+        };
     let vision = config.vision;
     let messages = runner::prepare_prompts(raw_prompts, agent_id, vision).await;
-    let tools = bus::extend_catalog(agent_id, vision, config.subagent).await;
+    let (tools, owners) = bus::extend_catalog(agent_id, vision, config.subagent).await;
     if crate::is_retiring() {
         return RunOutcome::Detached;
     }
     runner::run(RunRequest {
         run_id: run_id.to_string(),
         agent_id: agent_id.to_string(),
-        provider: config.provider,
         model: config.model,
+        effort: config.effort,
+        max_output_tokens: config.max_output_tokens,
         subagent: config.subagent,
         vision,
         context_window: config.context_window,
         compact_effort: config.compact_effort,
         tools,
+        tool_owners: Arc::new(owners),
         ids,
         messages,
     })
@@ -336,7 +340,7 @@ async fn compact_turn(run_id: &str, agent_id: &str, config: RunConfig) -> RunOut
     if crate::is_retiring() {
         return RunOutcome::Detached;
     }
-    let ctx = bus::resolve_context(agent_id).await.unwrap_or_default();
+    let ctx = crate::storage::context(agent_id).await.unwrap_or_default();
     let (ids, raw_prompts): (Vec<String>, Vec<Prompt>) =
         ctx.into_iter().map(|m| (m.id, m.prompt)).unzip();
     let substantive = raw_prompts
@@ -348,18 +352,17 @@ async fn compact_turn(run_id: &str, agent_id: &str, config: RunConfig) -> RunOut
     emit_status(agent_id, Status::Compacting, None).await;
     let vision = config.vision;
     let prompts = runner::prepare_prompts(raw_prompts.clone(), agent_id, vision).await;
-    let tools = bus::extend_catalog(agent_id, vision, config.subagent).await;
+    let (tools, _) = bus::extend_catalog(agent_id, vision, config.subagent).await;
     if crate::is_retiring() {
         return RunOutcome::Detached;
     }
-    let mut model = config.model;
-    model.effort = config.compact_effort;
     match compact::compact(CompactRequest {
         run_id: run_id.to_string(),
         agent_id: agent_id.to_string(),
         subagent: config.subagent,
-        provider: config.provider,
-        model,
+        model: config.model,
+        effort: config.compact_effort,
+        max_output_tokens: config.max_output_tokens,
         prompts,
         whole: false,
         answer_due: false,

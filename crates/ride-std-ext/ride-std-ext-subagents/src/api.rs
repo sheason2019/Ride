@@ -1,13 +1,11 @@
-//! Bus clients for `ride-std::agent::api` and `ride-std::persist::server`.
+//! Bus client for `ride-std::agent::api`.
 
 use crate::ride::kernel::bus::{self, CallOptions, Context};
 use crate::ride::std_agent::api::{
-    AgentView, ApiReply, ApiRequest, ApiResponse, CreateRequest, GetRequest, PostRequest,
+    AgentView, ApiReply, ApiRequest, ApiResponse, CreateRequest, GetRequest, PageRead, PostRequest,
+    RecordByIdRead, SearchRead,
 };
-use crate::ride::std_agent::events::Status as WireStatus;
-use crate::ride::std_persist::types::{
-    PageRead, RecordByIdRead, RecordEntry, SearchRead, ServerReply, ServerRequest, ServerResponse,
-};
+use crate::ride::std_agent::events::{RecordEntry, Status as WireStatus};
 use crate::ride::std_provider::types::ContentBlock;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -15,7 +13,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use uuid::Uuid;
 
 const AGENT_API: &str = "ride-std::agent::api";
-const PERSIST_SERVER: &str = "ride-std::persist::server";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -77,13 +74,6 @@ async fn call_agent(request: &ApiRequest) -> Result<ApiReply, String> {
     match call_raw::<_, ApiResponse>(AGENT_API, request).await? {
         ApiResponse::Ok(reply) => Ok(reply),
         ApiResponse::Err(failure) => Err(failure.message),
-    }
-}
-
-async fn call_persist(request: &ServerRequest) -> Result<ServerReply, String> {
-    match call_raw::<_, ServerResponse>(PERSIST_SERVER, request).await? {
-        ServerResponse::Ok(reply) => Ok(reply),
-        ServerResponse::Err(failure) => Err(failure.message),
     }
 }
 
@@ -152,11 +142,11 @@ pub(crate) async fn post(
 }
 
 pub(crate) async fn last_answer(agent_id: &str) -> Option<String> {
-    match call_persist(&ServerRequest::LastAnswer(agent_id.to_string()))
+    match call_agent(&ApiRequest::LastAnswer(agent_id.to_string()))
         .await
         .ok()?
     {
-        ServerReply::Text(text) => text,
+        ApiReply::Text(text) => text,
         _ => None,
     }
 }
@@ -224,28 +214,28 @@ pub(crate) async fn history_page(
     before: Option<Uuid>,
     limit: u32,
 ) -> Result<Vec<RecordEntry>, String> {
-    match call_persist(&ServerRequest::Page(PageRead {
+    match call_agent(&ApiRequest::Page(PageRead {
         agent_id: agent_id.to_string(),
         before: before.map(|id| id.to_string()),
         limit,
     }))
     .await?
     {
-        ServerReply::Records(records) => Ok(records),
-        _ => Err("unexpected persist reply for page".to_string()),
+        ApiReply::Records(records) => Ok(records),
+        _ => Err("the agent answered page with something else".to_string()),
     }
 }
 
 pub(crate) async fn history_record(agent_id: &str, record_id: Uuid) -> Result<RecordEntry, String> {
-    match call_persist(&ServerRequest::RecordById(RecordByIdRead {
+    match call_agent(&ApiRequest::RecordById(RecordByIdRead {
         agent_id: agent_id.to_string(),
         id: record_id.to_string(),
     }))
     .await?
     {
-        ServerReply::Entry(Some(entry)) => Ok(entry),
-        ServerReply::Entry(None) => Err("record not found".to_string()),
-        _ => Err("unexpected persist reply for record".to_string()),
+        ApiReply::Entry(Some(entry)) => Ok(entry),
+        ApiReply::Entry(None) => Err("record not found".to_string()),
+        _ => Err("the agent answered record with something else".to_string()),
     }
 }
 
@@ -254,14 +244,14 @@ pub(crate) async fn search_history(
     query: &str,
     limit: u32,
 ) -> Result<Vec<RecordEntry>, String> {
-    match call_persist(&ServerRequest::Search(SearchRead {
+    match call_agent(&ApiRequest::Search(SearchRead {
         agent_id: agent_id.to_string(),
         query: query.to_string(),
         limit,
     }))
     .await?
     {
-        ServerReply::Records(records) => Ok(records),
-        _ => Err("unexpected persist reply for search".to_string()),
+        ApiReply::Records(records) => Ok(records),
+        _ => Err("the agent answered search with something else".to_string()),
     }
 }

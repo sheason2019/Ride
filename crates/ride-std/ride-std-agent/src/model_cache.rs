@@ -1,0 +1,175 @@
+//! Secret-free model catalog cache inside `ride-std-agent`, populated from
+//! `ride-std::provider::catalog` and kept fresh by `ride-std::provider::models-changed`.
+
+use crate::entities::error::AgentError;
+use crate::entities::store::AgentRecord;
+use crate::ride::kernel::bus::{self, CallOptions, Context};
+use crate::ride::std_provider::provider::{CatalogResponse, PublicModel};
+use crate::ride::std_provider::types::Effort;
+use std::sync::{LazyLock, RwLock};
+
+const CATALOG_CHANNEL: &str = "ride-std::provider::catalog";
+pub(crate) const MODELS_CHANGED_CHANNEL: &str = "ride-std::provider::models-changed";
+const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8192;
+
+#[derive(Clone, Debug)]
+pub(crate) struct RunConfig {
+    pub(crate) model: String,
+    pub(crate) effort: Option<Effort>,
+    pub(crate) max_output_tokens: u32,
+    pub(crate) compact_effort: Option<Effort>,
+    pub(crate) context_window: Option<u32>,
+    pub(crate) vision: bool,
+    pub(crate) subagent: bool,
+}
+
+static CATALOG: LazyLock<RwLock<CatalogResponse>> = LazyLock::new(|| {
+    RwLock::new(CatalogResponse {
+        default_model: None,
+        models: Vec::new(),
+    })
+});
+
+pub(crate) fn update(catalog: CatalogResponse) {
+    *CATALOG.write().unwrap_or_else(|e| e.into_inner()) = catalog;
+}
+
+pub(crate) fn apply_changed(bytes: &[u8]) {
+    if let Ok(catalog) = serde_json::from_slice::<CatalogResponse>(bytes) {
+        update(catalog);
+    }
+}
+
+pub(crate) async fn refresh() {
+    let ctx = Context::new();
+    let opts = CallOptions {
+        allow_draining: false,
+        optional: true,
+        target: None,
+        timeout_ms: None,
+    };
+    if bus::call(CATALOG_CHANNEL.to_string(), &ctx, opts)
+        .await
+        .is_ok()
+        && let Some(raw) = ctx.response()
+        && let Ok(catalog) = serde_json::from_slice::<CatalogResponse>(&raw)
+    {
+        update(catalog);
+    }
+}
+
+pub(crate) fn model_entry(name: &str) -> Option<PublicModel> {
+    CATALOG
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .models
+        .iter()
+        .find(|m| m.name == name)
+        .cloned()
+}
+
+pub(crate) fn default_model() -> Option<String> {
+    CATALOG
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .default_model
+        .clone()
+}
+
+pub(crate) fn context_window_of(model: Option<&str>) -> Option<u32> {
+    model.and_then(model_entry).and_then(|m| m.context_length)
+}
+
+pub(crate) fn check_model_effort(
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<Option<Effort>, AgentError> {
+    let resolved = match model {
+        Some(name) => Some(model_entry(name).ok_or_else(|| {
+            AgentError::agent("unknown_model", format!("unknown model `{name}`"), 400)
+        })?),
+        None => None,
+    };
+    let Some(effort) = effort else {
+        return Ok(None);
+    };
+    let parsed = effort_from_name(effort).ok_or_else(|| AgentError::Usage {
+        usage: format!("unknown effort `{effort}`; use low, medium, high, xhigh, or max"),
+    })?;
+    let accepted = resolved.map(|m| m.efforts).unwrap_or_default();
+    if accepted.is_empty() {
+        return Err(AgentError::Usage {
+            usage: format!(
+                "model `{}` has no thinking effort to set",
+                model.unwrap_or("none")
+            ),
+        });
+    }
+    if !accepted.contains(&parsed) {
+        let accepted_names = accepted
+            .iter()
+            .map(|e| effort_name(*e))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(AgentError::Usage {
+            usage: format!(
+                "model `{}` accepts effort {accepted_names}, not `{}`",
+                model.unwrap_or("none"),
+                effort_name(parsed)
+            ),
+        });
+    }
+    Ok(Some(parsed))
+}
+
+pub(crate) fn resolve_run_config(row: &AgentRecord) -> Result<RunConfig, AgentError> {
+    let model_name = row.model.clone().ok_or_else(|| {
+        AgentError::agent("no_model", format!("agent `{}` has no model", row.id), 400)
+    })?;
+    let entry = model_entry(&model_name).ok_or_else(|| {
+        AgentError::agent(
+            "unknown_model",
+            format!("unknown model `{model_name}`"),
+            400,
+        )
+    })?;
+    let effort = row
+        .effort
+        .as_deref()
+        .and_then(effort_from_name)
+        .filter(|e| entry.efforts.contains(e));
+    Ok(RunConfig {
+        model: model_name,
+        effort,
+        max_output_tokens: if entry.max_output_tokens == 0 {
+            DEFAULT_MAX_OUTPUT_TOKENS
+        } else {
+            entry.max_output_tokens
+        },
+        compact_effort: entry.compact_effort,
+        context_window: entry.context_length,
+        vision: entry.vision,
+        subagent: row.subagent,
+    })
+}
+
+pub(crate) fn effort_name(effort: Effort) -> &'static str {
+    match effort {
+        Effort::Low => "low",
+        Effort::Medium => "medium",
+        Effort::High => "high",
+        Effort::Xhigh => "xhigh",
+        Effort::Max => "max",
+    }
+}
+
+pub(crate) fn effort_from_name(name: &str) -> Option<Effort> {
+    Some(match name {
+        "low" => Effort::Low,
+        "medium" => Effort::Medium,
+        "high" => Effort::High,
+        "xhigh" => Effort::Xhigh,
+        "max" => Effort::Max,
+        _ => return None,
+    })
+}

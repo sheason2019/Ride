@@ -7,6 +7,5 @@ world subagents-guest {
     import ride:std-provider/types@0.1.0;
     import ride:std-agent/events@0.1.0;
     import ride:std-agent/api@0.1.0;
-    import ride:std-persist/types@0.1.0;
-    import ride:std-workspace/ext@0.1.0;
+    import ride:std-agent/ext@0.1.0;
 }

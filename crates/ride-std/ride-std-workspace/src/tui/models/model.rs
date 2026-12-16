@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-pub const WORKSPACE_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/workspace";
+pub const PROVIDER_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/provider";
 pub const CLIENT_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/client";
 pub const TOPIC_ACTIVE_AGENT: &str = "ride-std.active-agent";
 pub const TOPIC_PENDING_MODEL: &str = "ride-std.pending-model";

@@ -7,6 +7,7 @@
 pub mod client;
 pub mod network;
 mod protocol;
+pub(crate) mod sync;
 pub mod view;
 
 wit_bindgen::generate!({
@@ -53,7 +54,7 @@ impl exports::ride::kernel::module_guest::Guest for ClientComponent {
             "kernel::module_rpc",
             "kernel::ext_http",
             client::rpc_bridge::STREAM_CHANNEL,
-            "ride-std::persist::event",
+            sync::AGENT_EVENTS,
         ];
         for ch in channels {
             let mut sub = ctx.subscribe(ch.to_string()).await?;
@@ -76,6 +77,7 @@ impl exports::ride::kernel::module_guest::Guest for ClientComponent {
         ctx.ready();
         ctx.wait_teardown().await;
         client::rpc_bridge::cancel_all_subscriptions();
+        sync::teardown().await;
         Ok(())
     }
 }

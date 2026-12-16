@@ -1,23 +1,21 @@
-//! `ride-network` bus helpers and provider delta routing for `ride-std-agent`.
+//! `ride-network` bus helpers, provider delta routing, targeted tool calls,
+//! in-process event projection, and coarse `ride-std::agent::event` publishing.
 
 use crate::ride::kernel::bus::{self, CallOptions, Context, GatherOptions};
-use crate::ride::std_agent::agent::{
-    MakeInstructionRequest, MakeInstructionResponse, MediaExternalizeRequest,
-    MediaExternalizeResponse, MediaResolveRequest, MediaResolveResponse, ResolveContextRequest,
-    ResolveContextResponse,
+use crate::ride::std_agent::events::AgentEvent;
+use crate::ride::std_agent::ext::{
+    CompactionFactsRequest, CompactionFactsResponse, MakeInstructionRequest,
+    MakeInstructionResponse, PromptIngestRequest, PromptIngestResponse, ToolCatalogRequest,
+    ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
 };
-use crate::ride::std_agent::events::{AgentEvent, ContextMessage};
 use crate::ride::std_provider::provider::{
-    ProviderCancelRequest, ProviderError, ProviderStreamEvent,
+    ProviderCancelRequest, ProviderError, ProviderStreamEvent, ProviderStreamRequest,
 };
 use crate::ride::std_provider::types::{
-    ContentBlock, ModelConfig, Prompt, PromptDelta, ProviderConfig, Role, ToolCall, ToolResult,
-    ToolResultBlock, ToolSpec,
+    ContentBlock, Effort, Prompt, PromptDelta, Role, ToolCall, ToolResult, ToolResultBlock,
+    ToolSpec,
 };
-use crate::ride::std_workspace::ext::{
-    CompactionFactsRequest, CompactionFactsResponse, ToolCatalogRequest, ToolCatalogResponse,
-    ToolExecuteRequest, ToolExecuteResponse,
-};
+use crate::storage::types::{event_agent_id, is_coarse_event};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -26,9 +24,7 @@ use uuid::Uuid;
 
 const AGENT_EVENT: &str = "ride-std::agent::event";
 const MAKE_INSTRUCTION: &str = "ride-std::agent::make-instruction";
-const RESOLVE_CONTEXT: &str = "ride-std::agent::resolve-context";
-const RESOLVE_MEDIA: &str = "ride-std::agent::resolve-media";
-const EXTERNALIZE_MEDIA: &str = "ride-std::agent::externalize-media";
+const PROMPT_INGEST: &str = "ride-std::ext::prompt-ingest";
 const TOOL_CATALOG: &str = "ride-std::ext::tool-catalog";
 const TOOL_EXECUTE: &str = "ride-std::ext::tool-execute";
 const TOOL_OUTPUT: &str = "ride-std::ext::tool-output";
@@ -71,35 +67,23 @@ impl Drop for CancelOnDrop {
         drop(wit_bindgen::rt::async_support::spawn_local(async move {
             let ctx = Context::new();
             ctx.set_request(frame.as_slice());
-            let _ = bus::call(CANCEL_CHANNEL.to_string(), &ctx, call_opts(true)).await;
+            let _ = bus::call(CANCEL_CHANNEL.to_string(), &ctx, call_opts(true, None)).await;
         }));
     }
 }
 
-fn call_opts(optional: bool) -> CallOptions {
+fn call_opts(optional: bool, target: Option<String>) -> CallOptions {
     CallOptions {
         allow_draining: false,
         optional,
-        target: None,
+        target,
         timeout_ms: None,
     }
 }
 
-#[derive(serde::Serialize)]
-struct StreamRequest<'a> {
-    stream_id: &'a str,
-    session_id: &'a str,
-    provider: &'a ProviderConfig,
-    model: &'a ModelConfig,
-    prompts: &'a [Prompt],
-    tools: &'a [ToolSpec],
-    disable_tools: bool,
-    sink_channel: &'a str,
-}
-
 pub(crate) fn stream_provider(
-    provider: &ProviderConfig,
-    model: &ModelConfig,
+    model: &str,
+    effort: Option<Effort>,
     agent_id: &str,
     prompts: &[Prompt],
     tools: &[ToolSpec],
@@ -115,15 +99,15 @@ pub(crate) fn stream_provider(
             done: done.clone(),
         },
     );
-    let request = StreamRequest {
-        stream_id: &stream_id,
-        session_id: agent_id,
-        provider,
-        model,
-        prompts,
-        tools,
+    let request = ProviderStreamRequest {
+        stream_id: stream_id.clone(),
+        session_id: agent_id.to_string(),
+        model: model.to_string(),
+        effort,
+        prompts: prompts.to_vec(),
+        tools: tools.to_vec(),
         disable_tools,
-        sink_channel: DELTA_CHANNEL,
+        sink_channel: DELTA_CHANNEL.to_string(),
     };
     match serde_json::to_vec(&request) {
         Ok(frame) => {
@@ -131,7 +115,7 @@ pub(crate) fn stream_provider(
             drop(wit_bindgen::rt::async_support::spawn_local(async move {
                 let ctx = Context::new();
                 ctx.set_request(frame.as_slice());
-                let _ = bus::call(STREAM_CHANNEL.to_string(), &ctx, call_opts(false)).await;
+                let _ = bus::call(STREAM_CHANNEL.to_string(), &ctx, call_opts(false, None)).await;
                 let sink = STREAMS
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -207,37 +191,14 @@ fn provider_error_message(error: ProviderError) -> String {
     }
 }
 
-fn event_agent_id(event: &AgentEvent) -> &str {
-    macro_rules! field_agent_id {
-        ($ev:expr, $($variant:ident),+ $(,)?) => {
-            match $ev {
-                $(AgentEvent::$variant(inner) => &inner.agent_id,)+
-                AgentEvent::AgentDeleted(id) | AgentEvent::TurnDetached(id) => id,
-            }
-        };
-    }
-    field_agent_id!(
-        event,
-        UserPrompt,
-        AssistantStarted,
-        DraftDelta,
-        ThinkingMarked,
-        AssistantFinished,
-        ToolStarted,
-        ToolOutput,
-        ToolFinished,
-        Compacted,
-        NoticeAppended,
-        RecordCut,
-        OwedToolResults,
-        RecoveryPrompted,
-        StatusChanged,
-        InboxQueued,
-        InboxRemoved,
-    )
-}
-
+/// Projects `event` in-process onto `storage` and `entities` immediately, then
+/// publishes coarse lifecycle events onto `ride-std::agent::event`.
 pub(crate) async fn emit_event(event: &AgentEvent) {
+    let _ = crate::storage::project(event).await;
+    crate::entities::apply_event(event).await;
+    if !is_coarse_event(event) {
+        return;
+    }
     let Ok(bytes) = serde_json::to_vec(event) else {
         return;
     };
@@ -245,91 +206,30 @@ pub(crate) async fn emit_event(event: &AgentEvent) {
     let _ = bus::publish(AGENT_EVENT.to_string(), bytes, Some(key)).await;
 }
 
-async fn call_optional<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
-    channel: &str,
-    request: &Req,
-) -> Result<Option<Resp>, String> {
-    let bytes = serde_json::to_vec(request).map_err(|err| err.to_string())?;
+pub(crate) async fn prompt_ingest(
+    agent_id: &str,
+    content: Vec<ContentBlock>,
+    notification: bool,
+) -> Vec<ContentBlock> {
+    let request = PromptIngestRequest {
+        agent_id: agent_id.to_string(),
+        content: content.clone(),
+        notification,
+    };
+    let Ok(bytes) = serde_json::to_vec(&request) else {
+        return content;
+    };
     let ctx = Context::new();
     ctx.set_request(&bytes);
-    bus::call(channel.to_string(), &ctx, call_opts(true)).await?;
-    match ctx.response() {
-        Some(raw) => serde_json::from_slice(&raw)
-            .map(Some)
-            .map_err(|err| err.to_string()),
-        None => Ok(None),
-    }
-}
-
-pub(crate) async fn resolve_context(agent_id: &str) -> Option<Vec<ContextMessage>> {
-    match call_optional::<_, ResolveContextResponse>(
-        RESOLVE_CONTEXT,
-        &ResolveContextRequest {
-            agent_id: agent_id.to_string(),
-        },
-    )
-    .await
+    if bus::call(PROMPT_INGEST.to_string(), &ctx, call_opts(true, None))
+        .await
+        .is_err()
     {
-        Ok(Some(response)) => Some(response.messages),
-        _ => None,
+        return content;
     }
-}
-
-pub(crate) async fn resolve_media(
-    agent_id: &str,
-    prompts: Vec<Prompt>,
-    vision: bool,
-) -> Vec<Prompt> {
-    if !has_images(&prompts) {
-        return prompts;
-    }
-    match call_optional::<_, MediaResolveResponse>(
-        RESOLVE_MEDIA,
-        &MediaResolveRequest {
-            agent_id: agent_id.to_string(),
-            prompts: prompts.clone(),
-            vision,
-        },
-    )
-    .await
-    {
-        Ok(Some(response)) => response.prompts,
-        _ => prompts,
-    }
-}
-
-pub(crate) async fn externalize_media(
-    agent_id: &str,
-    blocks: Vec<ContentBlock>,
-) -> Vec<ContentBlock> {
-    if !blocks.iter().any(|b| matches!(b, ContentBlock::Image(_))) {
-        return blocks;
-    }
-    match call_optional::<_, MediaExternalizeResponse>(
-        EXTERNALIZE_MEDIA,
-        &MediaExternalizeRequest {
-            agent_id: agent_id.to_string(),
-            blocks: blocks.clone(),
-        },
-    )
-    .await
-    {
-        Ok(Some(response)) => response.blocks,
-        _ => blocks,
-    }
-}
-
-fn has_images(prompts: &[Prompt]) -> bool {
-    prompts.iter().any(|p| {
-        p.content.iter().any(|b| match b {
-            ContentBlock::Image(_) => true,
-            ContentBlock::ToolResult(r) => r
-                .content
-                .iter()
-                .any(|rb| matches!(rb, ToolResultBlock::Image(_))),
-            _ => false,
-        })
-    })
+    ctx.response()
+        .and_then(|raw| serde_json::from_slice::<PromptIngestResponse>(&raw).ok())
+        .map_or(content, |resp| resp.content)
 }
 
 pub(crate) async fn system_prompt(
@@ -345,7 +245,7 @@ pub(crate) async fn system_prompt(
     let bytes = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
     let ctx = Context::new();
     ctx.set_request(&bytes);
-    bus::call(MAKE_INSTRUCTION.to_string(), &ctx, call_opts(false)).await?;
+    bus::call(MAKE_INSTRUCTION.to_string(), &ctx, call_opts(false, None)).await?;
     let reply = ctx
         .response()
         .ok_or_else(|| "the instructions module wrote no response".to_string())?;
@@ -363,7 +263,7 @@ pub(crate) async fn system_prompt(
 async fn gather_typed<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
     channel: &str,
     request: &Req,
-) -> Vec<Resp> {
+) -> Vec<(String, Resp)> {
     let Ok(bytes) = serde_json::to_vec(request) else {
         return Vec::new();
     };
@@ -382,14 +282,16 @@ async fn gather_typed<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
         .into_iter()
         .filter_map(|c| match c.outcome {
             Ok(raw) if raw.is_empty() => None,
-            Ok(raw) => serde_json::from_slice::<Resp>(&raw)
-                .map_err(|err| {
+            Ok(raw) => match serde_json::from_slice::<Resp>(&raw) {
+                Ok(parsed) => Some((c.source, parsed)),
+                Err(err) => {
                     eprintln!(
                         "warning: failed to parse `{channel}` from `{}`: {err}",
                         c.source
                     );
-                })
-                .ok(),
+                    None
+                }
+            },
             Err(err) => {
                 eprintln!(
                     "warning: `{channel}` contributor `{}` failed: {err}",
@@ -401,21 +303,27 @@ async fn gather_typed<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
         .collect()
 }
 
-pub(crate) async fn extend_catalog(agent_id: &str, vision: bool, subagent: bool) -> Vec<ToolSpec> {
+pub(crate) async fn extend_catalog(
+    agent_id: &str,
+    vision: bool,
+    subagent: bool,
+) -> (Vec<ToolSpec>, HashMap<String, String>) {
     let request = ToolCatalogRequest {
         agent_id: agent_id.to_string(),
         vision,
         subagent,
     };
     let mut specs: Vec<ToolSpec> = Vec::new();
-    for resp in gather_typed::<_, ToolCatalogResponse>(TOOL_CATALOG, &request).await {
+    let mut owners: HashMap<String, String> = HashMap::new();
+    for (source, resp) in gather_typed::<_, ToolCatalogResponse>(TOOL_CATALOG, &request).await {
         for spec in resp.specs {
-            if !specs.iter().any(|held| held.name == spec.name) {
+            if !owners.contains_key(&spec.name) {
+                owners.insert(spec.name.clone(), source.clone());
                 specs.push(spec);
             }
         }
     }
-    specs
+    (specs, owners)
 }
 
 pub(crate) async fn compaction_facts(agent_id: &str, entries: Vec<Prompt>) -> Vec<String> {
@@ -426,7 +334,7 @@ pub(crate) async fn compaction_facts(agent_id: &str, entries: Vec<Prompt>) -> Ve
     gather_typed::<_, CompactionFactsResponse>(COMPACTION_FACTS, &request)
         .await
         .into_iter()
-        .flat_map(|resp| resp.facts)
+        .flat_map(|(_, resp)| resp.facts)
         .collect()
 }
 
@@ -443,37 +351,49 @@ pub(crate) async fn call_tool(
     vision: bool,
     subagent: bool,
     agent_id: &str,
+    owner: Option<&str>,
 ) -> ToolResult {
-    let request = ToolExecuteRequest {
-        agent_id: agent_id.to_string(),
-        call_id: call.id.clone(),
-        tool_name: call.name.clone(),
-        arguments_json: call.input_json.clone(),
-        vision,
-        subagent,
-        output_sink: Some(TOOL_OUTPUT.to_string()),
-    };
-    let outcome = match serde_json::to_vec(&request) {
-        Ok(bytes) => {
-            let ctx = Context::new();
-            ctx.set_request(&bytes);
-            match bus::call(TOOL_EXECUTE.to_string(), &ctx, call_opts(true)).await {
-                Ok(()) => match ctx.response() {
-                    Some(reply) => serde_json::from_slice::<ToolExecuteResponse>(&reply)
-                        .unwrap_or_else(|err| {
-                            tool_error(format!("the tool's outcome did not parse: {err}"))
-                        }),
-                    None => tool_error(format!("unknown tool: {}", call.name)),
-                },
-                Err(_) => tool_error("the tool chain was not reached"),
+    let outcome = match owner {
+        None => tool_error(format!("unknown tool: {}", call.name)),
+        Some(target_module) => {
+            let request = ToolExecuteRequest {
+                agent_id: agent_id.to_string(),
+                call_id: call.id.clone(),
+                tool_name: call.name.clone(),
+                arguments_json: call.input_json.clone(),
+                vision,
+                subagent,
+                output_sink: Some(TOOL_OUTPUT.to_string()),
+            };
+            match serde_json::to_vec(&request) {
+                Ok(bytes) => {
+                    let ctx = Context::new();
+                    ctx.set_request(&bytes);
+                    match bus::call(
+                        TOOL_EXECUTE.to_string(),
+                        &ctx,
+                        call_opts(true, Some(target_module.to_string())),
+                    )
+                    .await
+                    {
+                        Ok(()) => match ctx.response() {
+                            Some(reply) => serde_json::from_slice::<ToolExecuteResponse>(&reply)
+                                .unwrap_or_else(|err| {
+                                    tool_error(format!("the tool's outcome did not parse: {err}"))
+                                }),
+                            None => tool_error(format!("unknown tool: {}", call.name)),
+                        },
+                        Err(err) => tool_error(format!("tool `{}` failed: {err}", call.name)),
+                    }
+                }
+                Err(_) => tool_error("the tool request did not encode"),
             }
         }
-        Err(_) => tool_error("the tool request did not encode"),
     };
     let is_error = outcome.is_error;
     let parsed = serde_json::from_str::<Vec<ContentBlock>>(&outcome.content_json)
         .unwrap_or_else(|_| vec![ContentBlock::Text(outcome.content_json)]);
-    let blocks = externalize_media(agent_id, parsed).await;
+    let blocks = crate::entities::externalize_blocks(agent_id, parsed).await;
     ToolResult {
         tool_use_id: call.id,
         name: call.name,

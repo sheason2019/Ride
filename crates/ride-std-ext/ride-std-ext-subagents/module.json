@@ -11,8 +11,7 @@
   },
   "emits": [
     "ride:kernel/bus@0.4.0",
-    "ride-std::agent::api",
-    "ride-std::persist::server"
+    "ride-std::agent::api"
   ],
   "listens": [
     { "channel": "ride-std::ext::tool-catalog", "role": "contributor" },

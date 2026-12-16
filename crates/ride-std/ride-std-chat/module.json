@@ -15,6 +15,7 @@
     "module_rpc:interface:ghcr.io/sheason2019/ride-api/client",
     "module_stream:interface:ghcr.io/sheason2019/ride-api/client",
     "ext_http:interface:ghcr.io/sheason2019/ride-api/client",
+    "ext_http:interface:ghcr.io/sheason2019/ride-api/dispatch",
     "ext_http:interface:ghcr.io/sheason2019/ride-api/workspace",
     "storage:self",
     "topic:read:ride-std.*",

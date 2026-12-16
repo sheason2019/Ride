@@ -30,9 +30,9 @@ wit_bindgen::generate!({
 
 use crate::ride::kernel::bus::{self, Context, GatherOptions, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
-use crate::ride::std_agent::agent::{MakeInstructionRequest, MakeInstructionResponse};
-use crate::ride::std_workspace::ext::{
-    InstructionRequest, InstructionResponse, InstructionSection,
+use crate::ride::std_agent::ext::{
+    InstructionRequest, InstructionResponse, InstructionSection, MakeInstructionRequest,
+    MakeInstructionResponse,
 };
 use wit_bindgen::rt::async_support::spawn_local;
 

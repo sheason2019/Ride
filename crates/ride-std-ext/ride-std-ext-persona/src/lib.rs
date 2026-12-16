@@ -1,25 +1,24 @@
 //! The persona extension: validation, `PersonaInput` schema, image picking
 //! from the latest user message, and the `AgentSelf` HTTP answer. State lives
-//! in `ride-std-workspace` (`ride-std::agent::api`) and `ride-std-persist`
-//! (`CORE_EXT_STATE` / `PERSIST_SERVER`), keeping this module zero-permission.
+//! in `ride-std-agent` (`ride-std::agent::api`), keeping this module
+//! zero-permission.
 
 mod tui;
 
 use crate::ride::kernel::bus::{self, CallOptions, Context, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_agent::api::{
-    AgentView, ApiReply, ApiRequest, ApiResponse, FieldPatch, GetRequest, PutRequest,
+    AgentView, ApiReply, ApiRequest, ApiResponse, ExtStateKey, ExtStateWrite, FieldPatch,
+    GetRequest, PageRead, PutRequest,
 };
-use crate::ride::std_persist::types::{
-    ExtStateKey, ExtStateRequest, ExtStateResponse, ExtStateWrite, PageRead, RecordEntry,
-    ServerReply, ServerRequest, ServerResponse,
+use crate::ride::std_agent::events::RecordEntry;
+use crate::ride::std_agent::ext::{
+    InstructionRequest, InstructionResponse, InstructionSection, ToolCatalogRequest,
+    ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
 };
 use crate::ride::std_provider::types::{
-    ContentBlock, ImageSource, Role, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
-};
-use crate::ride::std_workspace::ext::{
-    ExtHttpRequest, ExtHttpResponse, InstructionRequest, InstructionResponse, InstructionSection,
-    ToolCatalogRequest, ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
+    ContentBlock, ExtHttpRequest, ExtHttpResponse, ImageSource, Role, ToolDisplayMeta,
+    ToolDisplayStyle, ToolSpec,
 };
 use crate::ride::tauri::host as tauri_host;
 use crate::ride::tauri::types::{
@@ -48,7 +47,7 @@ pub struct PersonaState {
 }
 
 /// The `GET /agents/<id>/self` answer: the public profile and the persona,
-/// served on `ride-std::ext::http` (`module = "persona"`).
+/// served on `kernel::ext_http` and `kernel::module_rpc`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AgentSelf {
     pub agent_id: String,
@@ -58,11 +57,10 @@ pub struct AgentSelf {
     pub persona: Option<PersonaState>,
 }
 
-const PERSONA_CHANNELS: [&str; 6] = [
+const PERSONA_CHANNELS: [&str; 5] = [
     "ride-std::ext::instruction",
     "ride-std::ext::tool-catalog",
     "ride-std::ext::tool-execute",
-    "ride-std::ext::http",
     "kernel::ext_http",
     "kernel::module_rpc",
 ];
@@ -80,8 +78,7 @@ impl exports::ride::kernel::module_guest::Guest for PersonaComponent {
                                     "ride-std::ext::instruction" => instruction(&c).await,
                                     "ride-std::ext::tool-catalog" => catalog(&c).await,
                                     "ride-std::ext::tool-execute" => execute(&c).await,
-                                    "ride-std::ext::http" => http(&c, false).await,
-                                    "kernel::ext_http" => http(&c, true).await,
+                                    "kernel::ext_http" => http(&c).await,
                                     "kernel::module_rpc" => rpc(&c).await,
                                     other => Err(format!(
                                         "ride-std-ext-persona does not listen on `{other}`"
@@ -174,10 +171,8 @@ const DESCRIPTION: &str = "获取或更新你对自己的定义。`name`/`descri
     `avatar_asset` 用最近用户图片的索引或 `asset:<路径>` 设置展示头像（1:1 脸部特写）。传入\
     字段会更新，未传保持不变；返回当前资料、人设与头像。名字、简介和头像全局；人设随分支。";
 
-/// Controlled core channels this bundle calls.
+/// Controlled core channel this bundle calls.
 const AGENT_API: &str = "ride-std::agent::api";
-const CORE_EXT_STATE: &str = "ride-std::core::ext-state";
-const PERSIST_SERVER: &str = "ride-std::persist::server";
 
 /// One typed request/response round-trip over a core bus channel.
 async fn call_raw<Req: serde::Serialize, Resp: DeserializeOwned>(
@@ -219,18 +214,19 @@ fn given(field: Option<String>) -> Option<String> {
 }
 
 async fn persona_of(agent_id: &str) -> Option<PersonaState> {
-    let answer: ExtStateResponse = call_raw(
-        CORE_EXT_STATE,
-        &ExtStateRequest::Get(ExtStateKey {
+    let ApiResponse::Ok(ApiReply::Text(value_json)) = call_raw(
+        AGENT_API,
+        &ApiRequest::ExtStateGet(ExtStateKey {
             agent_id: agent_id.to_string(),
             namespace: "persona".into(),
         }),
     )
     .await
-    .ok()?;
-    answer
-        .value_json
-        .and_then(|text| serde_json::from_str(&text).ok())
+    .ok()?
+    else {
+        return None;
+    };
+    value_json.and_then(|text| serde_json::from_str(&text).ok())
 }
 
 fn agent_self_from(view: AgentView, persona: Option<PersonaState>) -> AgentSelf {
@@ -255,9 +251,9 @@ async fn agent_self(agent_id: &str) -> Result<AgentSelf, String> {
 /// The image URLs of the most recent user message that carried any, as the
 /// original tool read them — newest page first.
 async fn latest_images(agent_id: &str) -> Result<Vec<String>, String> {
-    let reply = match call_raw::<_, ServerResponse>(
-        PERSIST_SERVER,
-        &ServerRequest::Page(PageRead {
+    let reply = match call_raw::<_, ApiResponse>(
+        AGENT_API,
+        &ApiRequest::Page(PageRead {
             agent_id: agent_id.to_string(),
             before: None,
             limit: LATEST_IMAGES_PAGE,
@@ -265,12 +261,12 @@ async fn latest_images(agent_id: &str) -> Result<Vec<String>, String> {
     )
     .await?
     {
-        ServerResponse::Ok(reply) => reply,
-        ServerResponse::Err(failure) => return Err(failure.message),
+        ApiResponse::Ok(reply) => reply,
+        ApiResponse::Err(failure) => return Err(failure.message),
     };
     let rows: Vec<RecordEntry> = match reply {
-        ServerReply::Records(rows) => rows,
-        _ => return Err("unexpected persist reply for page".into()),
+        ApiReply::Records(rows) => rows,
+        _ => return Err("unexpected agent reply for page".into()),
     };
     Ok(images_from_rows(rows))
 }
@@ -364,16 +360,19 @@ async fn set_persona(agent_id: &str, text: &str) -> Result<PersonaState, String>
         updated_at: chrono::Utc::now().to_rfc3339(),
     };
     let value_json = serde_json::to_string(&state).map_err(|err| err.to_string())?;
-    let _: ExtStateResponse = call_raw(
-        CORE_EXT_STATE,
-        &ExtStateRequest::Set(ExtStateWrite {
+    match call_raw::<_, ApiResponse>(
+        AGENT_API,
+        &ApiRequest::ExtStateSet(ExtStateWrite {
             agent_id: agent_id.to_string(),
             namespace: "persona".into(),
             value_json,
         }),
     )
-    .await?;
-    Ok(state)
+    .await?
+    {
+        ApiResponse::Ok(_) => Ok(state),
+        ApiResponse::Err(failure) => Err(failure.message),
+    }
 }
 
 fn persona_spec() -> ToolSpec {
@@ -431,8 +430,7 @@ async fn execute(ctx: &Context) -> Result<(), String> {
     let request: ToolExecuteRequest =
         serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
     if request.tool_name != PERSONA_TOOL {
-        // Not ours: the next listener owns it.
-        return ctx.next().await;
+        return Err(format!("unknown persona tool: {}", request.tool_name));
     }
     let (text, is_error) = match serde_json::from_str::<PersonaInput>(&request.arguments_json) {
         Err(err) => (format!("invalid persona arguments: {err}"), true),
@@ -545,30 +543,22 @@ async fn update_agent_self(agent_id: &str, body: UpdateSelfBody) -> Result<Agent
     Ok(agent_self_from(view, persona))
 }
 
-async fn http(ctx: &Context, point_to_point: bool) -> Result<(), String> {
+async fn http(ctx: &Context) -> Result<(), String> {
     let request: ExtHttpRequest =
         serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
     let is_get = request.method.eq_ignore_ascii_case("GET");
     let is_put = request.method.eq_ignore_ascii_case("PUT");
-    let module_ok = if point_to_point {
-        request.module == "ride-std-ext-persona" || request.module == "persona"
-    } else {
-        request.module == "persona"
-    };
+    let module_ok = request.module == "ride-std-ext-persona" || request.module == "persona";
     if !module_ok
         || (!is_get && !is_put)
         || !request.path.starts_with("/agents/")
         || !request.path.ends_with("/self")
     {
-        if point_to_point {
-            return write_json_http(
-                ctx,
-                404,
-                &serde_json::json!({ "error": "persona route not found" }),
-            );
-        }
-        // Not this bundle's route: let the next extension try.
-        return ctx.next().await;
+        return write_json_http(
+            ctx,
+            404,
+            &serde_json::json!({ "error": "persona route not found" }),
+        );
     }
     let id = request.path[8..request.path.len() - 5].trim_matches('/');
     let (status, answer) = if is_get {
@@ -643,7 +633,7 @@ async fn rpc(ctx: &Context) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_persist::types::State;
+    use crate::ride::std_agent::events::State;
     use crate::ride::std_provider::types::Prompt;
 
     #[test]

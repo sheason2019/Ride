@@ -2,7 +2,7 @@
 //! the ones the host supplies and joins them, without reading a file or
 //! calling the bus. Lengths are characters, not bytes.
 
-use crate::ride::std_workspace::ext::InstructionSection;
+use crate::ride::std_agent::ext::InstructionSection;
 use crate::rules::Read;
 use crate::skills::{self, Skill};
 use std::path::PathBuf;
@@ -221,7 +221,7 @@ fn catalog(skills: &[Skill], left_out: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Host, IDENTITY};
-    use crate::ride::std_workspace::ext::InstructionSection;
+    use crate::ride::std_agent::ext::InstructionSection;
     use crate::rules::Read;
     use crate::skills::{self, Skill};
     use std::path::PathBuf;

@@ -11,23 +11,16 @@
       "host_exec"
     ]
   },
-  "requires": [
-    "ride-std::core::ext-config"
-  ],
   "emits": [
     "ride:kernel/process@0.4.0",
     "ride:kernel/bus@0.4.0",
-    "ride-std::agent::api",
-    "ride-std::core::ext-config",
-    "ride-std::persist::server"
+    "ride-std::agent::api"
   ],
   "listens": [
     { "channel": "ride-std::ext::tool-catalog", "role": "contributor" },
     { "channel": "ride-std::ext::tool-execute", "role": "default" },
-    { "channel": "ride-std::ext::config-validate", "role": "contributor" },
-    { "channel": "ride-std::ext::config-reloaded", "role": "observer" },
     { "channel": "ride-std::ext::instruction", "role": "contributor" },
     { "channel": "ride-std::agent::event", "role": "observer" },
-    { "channel": "kernel::service::changed", "role": "observer" }
+    { "channel": "kernel::ext_http", "role": "default" }
   ]
 }

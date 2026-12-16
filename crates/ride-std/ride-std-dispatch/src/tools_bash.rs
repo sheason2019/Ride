@@ -2,8 +2,8 @@
 //! capability, forwarding real-time stdout/stderr increments and exit/cut status.
 
 use crate::ride::kernel::process;
+use crate::ride::std_agent::ext::{ToolOutputDelta, ToolOutputEvent};
 use crate::ride::std_provider::types::ContentBlock;
-use crate::ride::std_workspace::ext::{ToolOutputDelta, ToolOutputEvent};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;

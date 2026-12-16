@@ -24,15 +24,12 @@
     "ride:tauri/host@0.2.0",
     "ride:ratatui/host@0.4.0",
     "ride:ratatui/dom@0.4.0",
-    "ride-std::agent::api",
-    "ride-std::core::ext-state",
-    "ride-std::persist::server"
+    "ride-std::agent::api"
   ],
   "listens": [
     { "channel": "ride-std::ext::instruction", "role": "contributor" },
     { "channel": "ride-std::ext::tool-catalog", "role": "contributor" },
     { "channel": "ride-std::ext::tool-execute", "role": "default" },
-    { "channel": "ride-std::ext::http", "role": "default" },
     { "channel": "kernel::ext_http", "role": "default" },
     { "channel": "kernel::module_rpc", "role": "default" }
   ]

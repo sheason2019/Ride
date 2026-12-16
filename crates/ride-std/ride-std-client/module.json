@@ -17,7 +17,7 @@
     "ride:kernel/bus@0.4.0",
     "egress",
     "kernel::module_stream",
-    "ride-std::persist::client",
+    "kernel::ext_http",
     "ride-std::ext::prompt-ingest"
   ],
   "listens": [
@@ -25,12 +25,12 @@
     { "channel": "agents", "role": "default" },
     { "channel": "rpc", "role": "default" },
     { "channel": "agent-rpc", "role": "default" },
+    { "channel": "agent-events", "role": "default" },
     { "channel": "link-gone", "role": "projector" },
     { "channel": "link-error", "role": "projector" },
     { "channel": "link-up", "role": "projector" },
     { "channel": "kernel::module_rpc", "role": "default" },
     { "channel": "kernel::ext_http", "role": "default" },
-    { "channel": "ride-std::client::stream", "role": "default" },
-    { "channel": "ride-std::persist::event", "role": "projector" }
+    { "channel": "ride-std::client::stream", "role": "default" }
   ]
 }

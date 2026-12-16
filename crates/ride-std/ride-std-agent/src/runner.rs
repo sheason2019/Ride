@@ -7,23 +7,26 @@ use crate::ride::std_agent::events::{
     ThinkingMarkedEvent, ToolFinishedEvent, ToolStartedEvent,
 };
 use crate::ride::std_provider::types::{
-    ContentBlock, Effort, ModelConfig, Prompt, PromptDelta, ProviderConfig, Role, ToolCall,
-    ToolSpec, Usage,
+    ContentBlock, Effort, Prompt, PromptDelta, Role, ToolCall, ToolSpec, Usage,
 };
 use futures::FutureExt;
+use std::collections::HashMap;
+use std::sync::Arc;
 use tokio::sync::watch;
 use uuid::Uuid;
 
 pub(crate) struct RunRequest {
     pub(crate) run_id: String,
     pub(crate) agent_id: String,
-    pub(crate) provider: ProviderConfig,
-    pub(crate) model: ModelConfig,
+    pub(crate) model: String,
+    pub(crate) effort: Option<Effort>,
+    pub(crate) max_output_tokens: u32,
     pub(crate) subagent: bool,
     pub(crate) vision: bool,
     pub(crate) context_window: Option<u32>,
     pub(crate) compact_effort: Option<Effort>,
     pub(crate) tools: Vec<ToolSpec>,
+    pub(crate) tool_owners: Arc<HashMap<String, String>>,
     pub(crate) ids: Vec<String>,
     pub(crate) messages: Vec<Prompt>,
 }
@@ -59,7 +62,7 @@ pub(crate) async fn prepare_prompts(
         }
         out.push(prompt);
     }
-    crate::bus::resolve_media(agent_id, out, vision).await
+    crate::entities::resolve_prompts(agent_id, out, vision).await
 }
 
 pub(crate) async fn run(request: RunRequest) -> RunOutcome {
@@ -78,13 +81,15 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
     let RunRequest {
         run_id,
         agent_id,
-        provider,
         model,
+        effort,
+        max_output_tokens,
         subagent,
         vision,
         context_window,
         compact_effort,
         tools,
+        tool_owners,
         mut ids,
         mut messages,
     } = request;
@@ -101,7 +106,7 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
             return stopped(reason);
         }
         let mut stream =
-            crate::bus::stream_provider(&provider, &model, &agent_id, &messages, &tools, false);
+            crate::bus::stream_provider(&model, effort, &agent_id, &messages, &tools, false);
         let mut peek = cancel.clone();
 
         let mut answer: Vec<ContentBlock> = Vec::new();
@@ -136,15 +141,14 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
                                     );
                                 }
                                 folds += 1;
-                                let mut fold_model = model.clone();
-                                fold_model.effort = compact_effort;
                                 let pre_history = messages.get(1..).unwrap_or(&[]).to_vec();
                                 let compact_req = CompactRequest {
                                     run_id: run_id.clone(),
                                     agent_id: agent_id.clone(),
                                     subagent,
-                                    provider: provider.clone(),
-                                    model: fold_model,
+                                    model: model.clone(),
+                                    effort: compact_effort,
+                                    max_output_tokens,
                                     prompts: Vec::new(),
                                     whole: folds == 2,
                                     answer_due: true,
@@ -303,7 +307,11 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
 
         let running_calls = starts.into_iter().map(|call| {
             let session = agent_id.clone();
-            async move { crate::bus::call_tool(call, vision, subagent, &session).await }
+            let owners = Arc::clone(&tool_owners);
+            async move {
+                let owner = owners.get(&call.name).map(String::as_str);
+                crate::bus::call_tool(call, vision, subagent, &session, owner).await
+            }
         });
         let mut running = Box::pin(futures::future::join_all(running_calls).fuse());
         let mut changed = Box::pin(cancel.changed().fuse());

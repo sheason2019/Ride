@@ -20,8 +20,8 @@ use crate::client::media::MediaCache;
 use crate::client::session::Session;
 use crate::exports::ride::std_client::view::{ConversationMove, RowsMove};
 use crate::network::sleep;
-use crate::protocol::persist::{ClientRequest, MovedEvent, PersistEvent, SyncFailedEvent};
 use crate::protocol::wire::Failure;
+use crate::sync::{self, MovedEvent, PersistEvent, SyncFailedEvent};
 use crate::view::{AgentChange, AgentInfo, ModelEntry};
 use wit_bindgen::rt::async_support::{JoinHandle, spawn_local};
 
@@ -62,7 +62,7 @@ impl DaemonClient {
         let session = Arc::new(Session::new(base_url));
         let url = session.base_url().to_string();
         let cache = Cache::of(&url);
-        crate::protocol::persist::point_at(cache.root().display().to_string());
+        crate::sync::point_at(cache.root().display().to_string());
         let (agents, media) = (
             Agents::new(session.clone()),
             Media::new(session.clone(), cache.clone()),
@@ -128,12 +128,7 @@ impl DaemonClient {
             return Ok(());
         }
         self.running.state.select(Some(agent_id));
-        let opened =
-            crate::protocol::persist::call(&ClientRequest::Select(agent_id.to_string())).await;
-        if let Err(err) = opened {
-            // No conversation stands here: the selection goes with the copy
-            // that would not open, or a screen would draw rows of an agent
-            // this side never read.
+        if let Err(err) = sync::select(agent_id) {
             self.running.state.select(None);
             return Err(err);
         }
@@ -143,7 +138,7 @@ impl DaemonClient {
 
     pub async fn unselect(&self) -> Result<(), ApiError> {
         self.running.state.select(None);
-        crate::protocol::persist::call(&ClientRequest::Unselect).await?;
+        sync::unselect();
         Ok(())
     }
 
@@ -152,7 +147,7 @@ impl DaemonClient {
         if lock(&self.running.state.selected).as_deref() == Some(agent_id) {
             self.running.state.select(None);
         }
-        let _ = crate::protocol::persist::call(&ClientRequest::Forget(agent_id.to_string())).await;
+        sync::forget(agent_id);
         self.running.state.forget_row(agent_id);
     }
 
@@ -168,11 +163,8 @@ impl DaemonClient {
 static HEARD: LazyLock<Mutex<Option<mpsc::UnboundedSender<PersistEvent>>>> =
     LazyLock::new(|| Mutex::new(None));
 
-/// A frame the persistence module announced on the event channel.
-pub(crate) fn on_event(text: String) {
-    let Ok(event) = serde_json::from_str::<PersistEvent>(&text) else {
-        return;
-    };
+/// An event announced by the local Peer conversation replica.
+pub(crate) fn on_persist_event(event: PersistEvent) {
     if let Some(heard) = lock(&HEARD).as_ref() {
         let _ = heard.send(event);
     }
@@ -509,8 +501,8 @@ fn read_row<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::persist::{InboxEntry, PersistStatus};
     use crate::ride::std_provider::types::{ContentBlock, Role};
+    use crate::sync::{InboxEntry, PersistStatus};
 
     fn snapshot_of(agent_id: &str, rows: usize) -> Snapshot {
         Snapshot {

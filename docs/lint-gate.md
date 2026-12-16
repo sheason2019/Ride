@@ -22,10 +22,10 @@
 | 5 | 漂移的 `wit/deps/*.wit` 拷贝 | pre-commit 内对每个拷贝 `cmp` 它的唯一源 | 列出漂移的拷贝与源，拒 commit |
 | 6 | 前端 TypeScript 类型与单测 | `pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck && test` | 打印错误，拒 commit |
 
-第 2 道覆盖**十二个**目标 `wasm32-wasip2` 的 crate：8 个 `ride-std` 核心模块（`ride-std-agent`、
+第 2 道覆盖**十二个**目标 `wasm32-wasip2` 的 crate：7 个 `ride-std` 核心模块（`ride-std-agent`、
 `ride-std-instructions`、`ride-std-provider`、`ride-std-workspace`、`ride-std-client`、
-`ride-std-dispatch`、`ride-std-persist`、`ride-std-chat`）与 4 个 `ride-std-ext` 可选扩展模块（`ride-std-ext-subagents`、`ride-std-ext-persona`、`ride-std-ext-sources`、`ride-std-ext-time`）。
-核心 8 个 wasm crate 由 `crates/ride-std/bundle.json` 声明，扩展 4 个 wasm crate 由 `crates/ride-std-ext/bundle.json` 声明（TUI 与 GUI 视图已收敛到对应同构模块自身的 Peer 入口中，不再拆分独立 `*-tui` 模块）。
+`ride-std-dispatch`、`ride-std-chat`）与 5 个 `ride-std-ext` 可选扩展模块（`ride-std-ext-subagents`、`ride-std-ext-persona`、`ride-std-ext-sources`、`ride-std-ext-time`、`ride-std-ext-publish`）。
+核心 7 个 wasm crate 由 `crates/ride-std/bundle.json` 声明，扩展 5 个 wasm crate 由 `crates/ride-std-ext/bundle.json` 声明（TUI 与 GUI 视图已收敛到对应同构模块自身的 Peer 入口中，不再拆分独立 `*-tui` 模块）。
 `ride-std-*` 被 `default-members` 排除（只对 `wasm32-wasip2` 编译）；`ride-ratatui` 则回归纯原生 Host（`default-members` 之一），TUI Guest 侧不再有 Rust SDK Cargo 依赖，而是直接 vendor `wit/deps/ratatui.wit` 调用 WIT `ride:ratatui@0.3.0`。
 
 只读文档、脚本的提交可以 `git commit --no-verify`。代码改动不许跳过。
@@ -208,9 +208,9 @@ EOF」这个前提已经不成立，结论却仍然成立，因为前提本身�
 
 **引擎客户端已纯化并收拢进 `ride-kernel`。** 原先的 `crates/ride-client` 已合并进 `crates/ride-kernel`（`runtime` 与 `storage`），TUI（`ride-ratatui`）与 GUI（`ride-tauri`）均直接依赖 `ride_kernel`。
 
-**独立 wasm 模块之间的协议边界有两份（`workspace` ↔ `persist` ↔ `client` / `agent`）。** 共用的 `ride-std-conversation` rlib 取消之后，每个 `ride-std-*` crate 都是零内部 Rust 依赖的独立 wasm 模块：`ride-std-persist` 持有 Loro 文档与 schema，`ride-std-workspace`（`src/doc/`）持有服务端会话读写与状态机，`ride-std-client`（`src/protocol/`）只保留客户端请求/回复镜像与 wire 类型，`ride-std-agent`（`src/types_ext.rs`）只保留 turn 所需的最小 WIT 辅助。它们通过同一份 Loro 文档 schema、同一套 RPC/HTTP wire DTO 与同一份 `ride:std-provider/types` WIT 记录协作，天然存在协议/wire 边界拼写重复（`PromptRecord` / `Record` 字段、`Status` / `InboxEntry`、`config` / `time_at` 文档读取、`RideConfig` / `Provider` / `Model`、`Effort` / `ApiType` 名称映射、RPC/Frame wire 编解码）。这是取消共享 rlib 后的有意重复，已接受进基线；`ride-std-client/src/client/` 内部自己的重复**不**接受，必须复用一个函数。
+**独立 wasm 模块之间的协议边界收敛在 `agent` ↔ `client` ↔ `provider`。** 共用的 `ride-std-conversation` rlib 取消之后，每个 `ride-std-*` crate 都是零内部 Rust 依赖的独立 wasm 模块：`ride-std-agent` 统一持有权威会话 SQLite 存储、状态机与事件流，`ride-std-provider` 独立持有模型配置（`/bundle/providers.json`）与流式网关，`ride-std-client` 持有客户端只读副本缓存与 RPC 门面，`ride-std-workspace` 为纯 Peer UI 模块。它们通过 `ride:std-provider/types`、`ride:std-agent/{events,api,ext}` 等 WIT 记录与 RPC/WS 线协议协作。这是取消共享 rlib 后的有意边界重复，已接受进基线；`ride-std-client/src/client/` 内部自己的重复**不**接受，必须复用一个函数。
 
-移除 `crates/ride-flutter` 并切到 `rust,typescript,tsx` 扫描时，`.jscpd-baseline.json` 同步移除了 21 条已废弃条目，同时收齐了 `main` 上既有独立 wasm 模块与 `ride-client` 测试夹具的 8 条边界指纹（`crates/ride-tauri` 自身 Rust 与 TypeScript/TSX 均保持 **0 clone**）。
+移除 `crates/ride-flutter` 并切到 `rust,typescript,tsx` 扫描时，`.jscpd-baseline.json` 同步移除了 21 条已废弃条目，同时收齐了 `main` 上既有独立 wasm 模块与 `ride-client` 测试夹具的 8 条边界指纹（`crates/ride-tauri` 自身 Rust 与 TypeScript/TSX 均保持 **0 clone**）。在后续微服务拆分中（撤销 `ride-std-persist` 并将服务端收敛进 `ride-std-agent`、`ride-std-provider` 与 `ride-std-client`），基线同步刷新为 **10 条**跨独立 wasm crate 的协议/投影/HTTP 辅助边界指纹（`agent` ↔ `client`、`agent` ↔ `provider`、`ext-persona` ↔ `ext-sources`、`chat` ↔ `workspace`；单 crate 内及 TS/TSX 均为 **0 clone**）。
 
 刷新命令（目录清单必须与 `.githooks/pre-commit` 里的一致，否则基线与门禁各说各话）：
 
@@ -222,10 +222,11 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
   crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
   crates/ride-std/ride-std-instructions/src crates/ride-std/ride-std-dispatch/src \
   crates/ride-std/ride-std-workspace/src \
-  crates/ride-std/ride-std-client/src crates/ride-std/ride-std-persist/src \
+  crates/ride-std/ride-std-client/src \
   crates/ride-std/ride-std-chat/src \
   crates/ride-std-ext/ride-std-ext-subagents/src crates/ride-std-ext/ride-std-ext-persona/src \
   crates/ride-std-ext/ride-std-ext-sources/src crates/ride-std-ext/ride-std-ext-time/src \
+  crates/ride-std-ext/ride-std-ext-publish/src \
   crates/ride-ratatui/src \
   crates/ride-cli/src crates/ride-tauri/src \
   crates/ride-tauri/ui/apps/shell/src \
@@ -398,8 +399,8 @@ sh .githooks/pre-commit
 # 单独跑某一道
 cargo clippy --tests -- -D warnings
 for c in ride-std-agent ride-std-instructions ride-std-provider ride-std-workspace \
-         ride-std-dispatch ride-std-client ride-std-persist ride-std-chat \
-         ride-std-ext-subagents ride-std-ext-persona ride-std-ext-sources ride-std-ext-time; do
+         ride-std-dispatch ride-std-client ride-std-chat \
+         ride-std-ext-subagents ride-std-ext-persona ride-std-ext-sources ride-std-ext-time ride-std-ext-publish; do
   cargo clippy -p "$c" --target wasm32-wasip2 --tests -- -D warnings
 done
 jscpd --min-tokens 100 --format rust,typescript,tsx --baseline .jscpd-baseline.json \
@@ -420,9 +421,9 @@ cargo fmt
 
 ```sh
 cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
-    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    -p ride-std-chat \
-    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time \
+    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-chat \
+    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources \
+    -p ride-std-ext-time -p ride-std-ext-publish \
     --target wasm32-wasip2
 node scripts/package-ride-std.mjs --bundle all --stage-only
 ```

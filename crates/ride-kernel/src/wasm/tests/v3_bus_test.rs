@@ -358,3 +358,91 @@ async fn waiting_modules_activate_and_emit_service_changed() {
         "expected service changed event for db::ready, got {events:?}"
     );
 }
+
+#[tokio::test]
+async fn targeted_call_runs_outer_aspect_skips_sibling_defaults_and_rejects_missing_target() {
+    let visits = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+    let orch = Orchestrator::new();
+
+    let v_aspect = Arc::clone(&visits);
+    orch.mount_module(Arc::new(CustomFnModule::new(
+        "local/time-aspect",
+        ListenSpec::new("ext::tool-execute", ListenRole::Aspect),
+        move |bus, inv| {
+            let v = Arc::clone(&v_aspect);
+            Box::pin(async move {
+                v.lock().unwrap().push("aspect:before");
+                bus.run_network_frame(inv.chain_id, inv.frame_id, inv.step_index + 1)
+                    .await?;
+                v.lock().unwrap().push("aspect:after");
+                Ok(())
+            })
+        },
+    )));
+
+    let v_a = Arc::clone(&visits);
+    orch.mount_module(Arc::new(CustomFnModule::new(
+        "local/tool-a",
+        ListenSpec::new("ext::tool-execute", ListenRole::Default),
+        move |_bus, _inv| {
+            let v = Arc::clone(&v_a);
+            Box::pin(async move {
+                v.lock().unwrap().push("default:a");
+                Ok(())
+            })
+        },
+    )));
+
+    let v_b = Arc::clone(&visits);
+    orch.mount_module(Arc::new(CustomFnModule::new(
+        "local/tool-b",
+        ListenSpec::new("ext::tool-execute", ListenRole::Default),
+        move |bus, inv| {
+            let v = Arc::clone(&v_b);
+            Box::pin(async move {
+                v.lock().unwrap().push("default:b");
+                bus.network
+                    .set_response(inv.chain_id, b"ok-from-b".to_vec());
+                Ok(())
+            })
+        },
+    )));
+
+    let bus = orch.bus();
+    let chain = bus.network.open();
+    bus.call_on_chain(
+        chain,
+        ModuleKey::host("host"),
+        None,
+        "ext::tool-execute",
+        CallOptions {
+            target: Some(ModuleKey::new("local/tool-b")),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("targeted call succeeds");
+    assert_eq!(bus.network.response(chain), Some(b"ok-from-b".to_vec()));
+    assert_eq!(
+        visits.lock().unwrap().as_slice(),
+        &["aspect:before", "default:b", "aspect:after"]
+    );
+
+    // Unknown target must fail cleanly instead of letting aspects finish with no terminal handler.
+    let err_chain = bus.network.open();
+    let err = bus
+        .call_on_chain(
+            err_chain,
+            ModuleKey::host("host"),
+            None,
+            "ext::tool-execute",
+            CallOptions {
+                target: Some(ModuleKey::new("local/missing")),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("missing target must error");
+    assert!(err.contains("does not listen"), "{err}");
+    assert_eq!(visits.lock().unwrap().len(), 3);
+}

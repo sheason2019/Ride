@@ -1,0 +1,357 @@
+//! Provider config `/bundle/providers.json`: schema, validation, patch
+//! semantics, model resolution, `CatalogResponse`, and `ModelEntry` projection.
+
+use crate::ride::std_provider::provider::{CatalogResponse, PublicModel};
+use crate::ride::std_provider::types::{ApiType, AuthStyle, Effort, ModelConfig, ProviderConfig};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+
+const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8192;
+const PROVIDERS_FILE: &str = "/bundle/providers.json";
+
+/// `/bundle/providers.json`, owning endpoints and their models inside the
+/// provider module's isolated `/bundle` sandbox.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProvidersConfig {
+    #[serde(default)]
+    pub providers: BTreeMap<String, Value>,
+}
+
+impl ProvidersConfig {
+    pub fn default_model(&self) -> Option<&str> {
+        self.models().next().map(|(name, _)| name)
+    }
+
+    pub fn models(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.providers.values().flat_map(|provider| {
+            provider
+                .get("models")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .map(|(name, model)| (name.as_str(), model))
+        })
+    }
+
+    pub fn resolve_model(&self, name: &str) -> Result<ResolvedModel, String> {
+        let (provider_name, model) = self
+            .providers
+            .iter()
+            .find_map(|(pn, provider)| {
+                provider
+                    .get("models")
+                    .and_then(Value::as_object)
+                    .and_then(|m| m.get(name))
+                    .map(|m| (pn.as_str(), m))
+            })
+            .ok_or_else(|| format!("unknown model `{name}`"))?;
+        let provider = self
+            .providers
+            .get(provider_name)
+            .ok_or_else(|| format!("unknown model `{name}`"))?;
+        let ep = endpoint(provider)?;
+        Ok(ResolvedModel {
+            endpoint: ep,
+            id: model
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or(name)
+                .to_string(),
+            max_output_tokens: model
+                .get("max_output_tokens")
+                .and_then(Value::as_u64)
+                .and_then(|count| u32::try_from(count).ok())
+                .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
+            efforts: model_efforts(model),
+        })
+    }
+
+    pub fn to_catalog(&self) -> CatalogResponse {
+        let default_model = self.default_model().map(str::to_string);
+        let mut models = Vec::new();
+        for (provider_name, provider) in &self.providers {
+            let Some(entries) = provider.get("models").and_then(Value::as_object) else {
+                continue;
+            };
+            for (model_name, model) in entries {
+                let efforts = model_efforts(model);
+                let compact_effort = efforts.contains(&Effort::Low).then_some(Effort::Low);
+                let max_output_tokens = model
+                    .get("max_output_tokens")
+                    .and_then(Value::as_u64)
+                    .and_then(|count| u32::try_from(count).ok())
+                    .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS);
+                let context_length = model
+                    .get("context_length")
+                    .and_then(Value::as_u64)
+                    .and_then(|count| u32::try_from(count).ok());
+                let vision = model
+                    .get("input")
+                    .and_then(Value::as_array)
+                    .is_some_and(|inputs| inputs.iter().any(|input| input == "image"));
+                let id = model
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or(model_name)
+                    .to_string();
+                models.push(PublicModel {
+                    name: model_name.clone(),
+                    provider: provider_name.clone(),
+                    id,
+                    is_default: default_model.as_deref() == Some(model_name.as_str()),
+                    context_length,
+                    max_output_tokens,
+                    efforts,
+                    compact_effort,
+                    vision,
+                });
+            }
+        }
+        CatalogResponse {
+            default_model,
+            models,
+        }
+    }
+
+    pub fn issues(&self) -> Vec<ConfigIssue> {
+        let mut issues = Vec::new();
+        let mut seen = HashSet::new();
+        for (provider_name, provider) in &self.providers {
+            if provider_name.trim().is_empty() {
+                issues.push(ConfigIssue::ProviderNameEmpty);
+            }
+            let endpoint = provider
+                .get("base_url")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if endpoint.trim().is_empty() {
+                issues.push(ConfigIssue::ProviderBaseUrlEmpty {
+                    provider: provider_name.clone(),
+                });
+            }
+            let models = provider.get("models").and_then(Value::as_object);
+            for model_name in models.into_iter().flat_map(Map::keys) {
+                if model_name.trim().is_empty() {
+                    issues.push(ConfigIssue::ModelNameEmpty {
+                        provider: provider_name.clone(),
+                    });
+                }
+                if !seen.insert(model_name.as_str()) {
+                    issues.push(ConfigIssue::ModelNameDuplicate {
+                        model: model_name.clone(),
+                    });
+                }
+            }
+        }
+        issues
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedModel {
+    pub endpoint: ProviderConfig,
+    pub id: String,
+    pub max_output_tokens: u32,
+    pub efforts: Vec<Effort>,
+}
+
+impl ResolvedModel {
+    pub fn model_config(&self, effort: Option<Effort>) -> ModelConfig {
+        ModelConfig {
+            id: self.id.clone(),
+            max_output_tokens: self.max_output_tokens,
+            effort: effort.filter(|e| self.efforts.contains(e)),
+        }
+    }
+}
+
+fn endpoint(provider: &Value) -> Result<ProviderConfig, String> {
+    let field = |name: &str| {
+        provider
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    let api_type = match field("apiType") {
+        "openai_chat_complete" => ApiType::OpenaiChatComplete,
+        "openai_responses" => ApiType::OpenaiResponses,
+        "anthropic_messages" => ApiType::AnthropicMessages,
+        other => return Err(format!("unknown apiType `{other}`")),
+    };
+    let auth_style = match provider.get("authHeader").and_then(Value::as_str) {
+        None | Some("x_api_key") => AuthStyle::XApiKey,
+        Some("bearer") => AuthStyle::Bearer,
+        Some(other) => return Err(format!("unknown authHeader `{other}`")),
+    };
+    Ok(ProviderConfig {
+        api_type,
+        base_url: field("base_url").to_string(),
+        api_key: field("api_key").to_string(),
+        auth_style,
+    })
+}
+
+fn model_efforts(model: &Value) -> Vec<Effort> {
+    model
+        .get("effort")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(effort_from_name)
+        .collect()
+}
+
+pub fn effort_from_name(name: &str) -> Option<Effort> {
+    Some(match name {
+        "low" => Effort::Low,
+        "medium" => Effort::Medium,
+        "high" => Effort::High,
+        "xhigh" => Effort::Xhigh,
+        "max" => Effort::Max,
+        _ => return None,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigIssue {
+    ProviderNameEmpty,
+    ProviderBaseUrlEmpty { provider: String },
+    ModelNameEmpty { provider: String },
+    ModelNameDuplicate { model: String },
+}
+
+impl ConfigIssue {
+    pub fn message(&self) -> String {
+        match self {
+            Self::ProviderNameEmpty => "a provider needs a name".into(),
+            Self::ProviderBaseUrlEmpty { provider } => {
+                format!("provider `{provider}` has an empty base_url")
+            }
+            Self::ModelNameEmpty { provider } => {
+                format!("a model of provider `{provider}` needs a name")
+            }
+            Self::ModelNameDuplicate { model } => {
+                format!("duplicate model name `{model}` across providers")
+            }
+        }
+    }
+}
+
+/// Partial config update: replaces `providers` when present.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProvidersConfigPatch {
+    #[serde(default)]
+    pub providers: Option<BTreeMap<String, Value>>,
+}
+
+impl ProvidersConfigPatch {
+    pub fn apply(self, base: &mut ProvidersConfig) {
+        if let Some(providers) = self.providers {
+            base.providers = providers;
+        }
+    }
+}
+
+/// One model entry exposed on the `models` stream and `GET /models`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelEntry {
+    pub name: String,
+    pub provider: String,
+    #[serde(default)]
+    pub default: bool,
+    #[serde(flatten)]
+    pub model: Value,
+}
+
+impl ModelEntry {
+    pub fn list(config: &ProvidersConfig) -> Vec<Self> {
+        let default = config.default_model().unwrap_or_default();
+        config
+            .providers
+            .iter()
+            .flat_map(|(provider, entry)| {
+                entry
+                    .get("models")
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                    .map(move |(name, model)| (provider, name, model))
+            })
+            .map(|(provider, name, model)| Self {
+                name: name.clone(),
+                provider: provider.clone(),
+                default: name == default,
+                model: model.clone(),
+            })
+            .collect()
+    }
+}
+
+pub(crate) fn load_config() -> Result<ProvidersConfig, String> {
+    let path = Path::new(PROVIDERS_FILE);
+    if !path.exists() {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        std::fs::write(path, "{\n  \"providers\": {}\n}\n").map_err(|err| err.to_string())?;
+    }
+    let raw = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
+    let stripped = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    serde_json::from_str(stripped).map_err(|err| err.to_string())
+}
+
+pub(crate) fn save_config(config: &ProvidersConfig) -> Result<(), String> {
+    let path = Path::new(PROVIDERS_FILE);
+    let mut body = serde_json::to_string_pretty(config).map_err(|err| err.to_string())?;
+    body.push('\n');
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    std::fs::write(path, body).map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_model_and_strips_secrets_from_catalog() {
+        let raw = r#"{
+            "providers": {
+                "stub": {
+                    "apiType": "openai_chat_complete",
+                    "base_url": "http://localhost:1234",
+                    "api_key": "super-secret-key",
+                    "models": {
+                        "small": {
+                            "id": "gpt-small",
+                            "effort": ["low", "xhigh"],
+                            "context_length": 128000,
+                            "input": ["text", "image"]
+                        }
+                    }
+                }
+            }
+        }"#;
+        let cfg: ProvidersConfig = serde_json::from_str(raw).unwrap();
+        let resolved = cfg.resolve_model("small").unwrap();
+        assert_eq!(resolved.endpoint.api_key, "super-secret-key");
+        assert_eq!(
+            resolved.model_config(Some(Effort::Low)).effort,
+            Some(Effort::Low)
+        );
+        assert_eq!(resolved.model_config(Some(Effort::Max)).effort, None);
+
+        let catalog = cfg.to_catalog();
+        assert_eq!(catalog.default_model.as_deref(), Some("small"));
+        assert_eq!(catalog.models.len(), 1);
+        assert_eq!(catalog.models[0].compact_effort, Some(Effort::Low));
+        assert!(catalog.models[0].vision);
+        let serialized = serde_json::to_string(&catalog).unwrap();
+        assert!(!serialized.contains("super-secret-key"));
+        assert!(!serialized.contains("http://localhost:1234"));
+    }
+}

@@ -5,15 +5,16 @@ use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
 use crate::client::session::{LiveStream, Session};
 use crate::protocol::config::{RideConfig, RideConfigPatch, SettingsFile};
-use crate::protocol::persist::InboxEntry;
 use crate::protocol::wire::{content_path, decode_bytes, encode_bytes};
 use crate::ride::std_agent::api::{
     ApiReply, ApiRequest, CreateRequest, FieldPatch, GetRequest, MediaReadRequest,
     MediaWriteRequest, PostRequest, PutRequest,
 };
-use crate::ride::std_provider::types::{ContentBlock, ImageSource};
-use crate::ride::std_workspace::ext::ExtHttpRequest;
-use crate::ride::std_workspace::rpc::{RpcOp, RpcReply};
+use crate::ride::std_provider::rpc::{RpcOp, RpcReply};
+use crate::ride::std_provider::types::{
+    ContentBlock, ExtHttpRequest, ExtHttpResponse, ImageSource,
+};
+use crate::sync::InboxEntry;
 use crate::view::{AgentChange, AgentInfo, ModelEntry};
 use base64::Engine;
 use std::path::PathBuf;
@@ -67,19 +68,32 @@ impl Agents {
     }
 
     pub async fn ext_http(&self, req: crate::ExtHttpCall) -> Result<crate::ExtHttpReply, ApiError> {
-        let RpcReply::ExtHttp(resp) = self
-            .session
-            .workspace_call(RpcOp::ExtHttp(ExtHttpRequest {
-                module: req.module,
-                method: req.method,
-                path: req.path,
-                query: req.query,
-                body: req.body,
-            }))
-            .await?
-        else {
-            return Err(ApiError::Other("unexpected reply to ext_http".into()));
-        };
+        use crate::ride::kernel::bus::{self, CallOptions, Context};
+        let payload = serde_json::to_vec(&ExtHttpRequest {
+            module: req.module.clone(),
+            method: req.method,
+            path: req.path,
+            query: req.query,
+            body: req.body,
+        })?;
+        let ctx = Context::new();
+        ctx.set_request(&payload);
+        bus::call(
+            "kernel::ext_http".to_string(),
+            &ctx,
+            CallOptions {
+                allow_draining: false,
+                optional: false,
+                target: Some(req.module),
+                timeout_ms: None,
+            },
+        )
+        .await
+        .map_err(ApiError::Other)?;
+        let raw = ctx
+            .response()
+            .ok_or_else(|| ApiError::Other("no response from ext_http target".into()))?;
+        let resp: ExtHttpResponse = serde_json::from_slice(&raw)?;
         Ok(crate::ExtHttpReply {
             status: resp.status,
             content_type: resp.content_type,
@@ -99,9 +113,9 @@ impl Agents {
     }
 
     pub async fn export(&self, agent_id: &str) -> Result<Vec<u8>, ApiError> {
-        let RpcReply::Bytes(encoded) = self
+        let ApiReply::Bytes(encoded) = self
             .session
-            .workspace_call(RpcOp::ExportAgent(agent_id.to_string()))
+            .agent_call(ApiRequest::ExportAgent(agent_id.to_string()))
             .await?
         else {
             return Err(ApiError::Other("unexpected reply to agent export".into()));
@@ -197,9 +211,7 @@ impl Agents {
     }
 
     pub async fn config(&self) -> Result<RideConfig, ApiError> {
-        let RpcReply::Json(json) = self.session.workspace_call(RpcOp::GetConfig).await? else {
-            return Err(ApiError::Other("unexpected reply to get_config".into()));
-        };
+        let RpcReply::Json(json) = self.session.provider_call(RpcOp::GetConfig).await?;
         Ok(serde_json::from_str(&json)?)
     }
 
@@ -215,41 +227,39 @@ impl Agents {
 
     pub async fn replace_config(&self, config: &RideConfig) -> Result<Vec<ModelEntry>, ApiError> {
         let json = serde_json::to_string(config)?;
-        let RpcReply::Json(reply) = self.session.workspace_call(RpcOp::PutConfig(json)).await?
-        else {
-            return Err(ApiError::Other("unexpected reply to replace_config".into()));
-        };
+        let RpcReply::Json(reply) = self.session.provider_call(RpcOp::PutConfig(json)).await?;
         Ok(serde_json::from_str(&reply)?)
     }
 
     pub async fn save_config(&self, patch: &RideConfigPatch) -> Result<Vec<ModelEntry>, ApiError> {
         let json = serde_json::to_string(patch)?;
-        let RpcReply::Json(reply) = self
-            .session
-            .workspace_call(RpcOp::PatchConfig(json))
-            .await?
-        else {
-            return Err(ApiError::Other("unexpected reply to save_config".into()));
-        };
+        let RpcReply::Json(reply) = self.session.provider_call(RpcOp::PatchConfig(json)).await?;
         Ok(serde_json::from_str(&reply)?)
     }
 
     pub async fn reload(&self) -> Result<Vec<ModelEntry>, ApiError> {
-        let RpcReply::Json(reply) = self.session.workspace_call(RpcOp::ReloadConfig).await? else {
-            return Err(ApiError::Other("unexpected reply to reload".into()));
-        };
+        let RpcReply::Json(reply) = self.session.provider_call(RpcOp::ReloadConfig).await?;
         Ok(serde_json::from_str(&reply)?)
     }
 
     pub async fn import_bundle(&self, bytes: Vec<u8>) -> Result<ImportSummary, ApiError> {
-        let RpcReply::Json(reply) = self
+        let ApiReply::Imported(summary) = self
             .session
-            .workspace_call(RpcOp::ImportBundle(encode_bytes(&bytes)))
+            .agent_call(ApiRequest::ImportBundle(encode_bytes(&bytes)))
             .await?
         else {
             return Err(ApiError::Other("unexpected reply to import_bundle".into()));
         };
-        Ok(serde_json::from_str(&reply)?)
+        Ok(ImportSummary {
+            kind: "agent".into(),
+            agent: summary.created.first().map(|root| crate::ImportedAgent {
+                id: root.id.clone(),
+                name: root.name.clone(),
+                agents: summary.created.len() as u32,
+            }),
+            media_files: 0,
+            warnings: summary.skipped,
+        })
     }
 }
 

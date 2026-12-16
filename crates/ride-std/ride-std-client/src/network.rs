@@ -68,10 +68,8 @@ pub(crate) async fn handle(channel: &str, ctx: &Context) {
 /// client this instance holds, every other frame to the readers the session
 /// keeps for it. A client instance reads frames; nothing here serves them.
 pub(crate) async fn route(channel: &str, _peer: &str, text: String) {
-    // What the persistence module says a document did: the one reader is the
-    // client's own, and it turns the frame into the move a screen applies.
-    if channel == crate::protocol::persist::EVENT_CHANNEL {
-        crate::client::daemon_client::on_event(text);
+    if channel == crate::sync::AGENT_EVENTS {
+        crate::sync::stream::deliver_frame(text);
         return;
     }
     let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
@@ -88,6 +86,7 @@ pub(crate) async fn route(channel: &str, _peer: &str, text: String) {
         link_up().notify_waiters();
     }
     if channel == LINK_GONE {
+        crate::sync::stream::drop_reader();
         for (name, readers) in heard.iter_mut() {
             if name != crate::protocol::wire::RPC_CHANNEL
                 && name != crate::protocol::wire::AGENT_RPC_CHANNEL
@@ -111,6 +110,7 @@ pub(crate) async fn route(channel: &str, _peer: &str, text: String) {
         return;
     }
     if channel == LINK_ERROR {
+        crate::sync::stream::deliver_frame(text.clone());
         if let Some(readers) = heard.get_mut(crate::protocol::wire::RPC_CHANNEL) {
             readers.retain(|reader| reader.send(text.clone()).is_ok());
         }

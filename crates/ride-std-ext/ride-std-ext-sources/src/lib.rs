@@ -1,17 +1,17 @@
-//! The external-sources extension: real stdio JSON-RPC supervision, moved from
-//! `workspace/sources/*` and `workspace/tools/sources.rs`. Its settings live in
-//! `config.extensions.sources`; its inbound messages reach agents directly over
-//! `ride-std::agent::api`.
+//! The external-sources extension: real stdio JSON-RPC supervision and
+//! `/bundle/sources.json` ownership. Its inbound messages reach agents directly
+//! over `ride-std::agent::api`.
 
 mod config;
 mod supervisor;
 
 use crate::ride::std_agent::api::{ApiReply, ApiRequest, ApiResponse, PostRequest};
-use crate::ride::std_persist::types::{ServerReply, ServerRequest, ServerResponse};
-use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
-use crate::ride::std_workspace::ext::{
-    ConfigValidateRequest, ConfigValidateResponse, InstructionResponse, InstructionSection,
-    ToolCatalogRequest, ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
+use crate::ride::std_agent::ext::{
+    InstructionResponse, InstructionSection, ToolCatalogRequest, ToolCatalogResponse,
+    ToolExecuteRequest, ToolExecuteResponse,
+};
+use crate::ride::std_provider::types::{
+    ContentBlock, ExtHttpRequest, ExtHttpResponse, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -42,19 +42,16 @@ impl exports::ride::kernel::module_guest::Guest for SourcesComponent {
         let channels = [
             "ride-std::ext::tool-catalog",
             "ride-std::ext::tool-execute",
-            "ride-std::ext::config-validate",
-            "ride-std::ext::config-reloaded",
             "ride-std::ext::instruction",
             "ride-std::agent::event",
-            "kernel::service::changed",
+            "kernel::ext_http",
         ];
         let mut subs = Vec::with_capacity(channels.len());
         for ch in channels {
             subs.push((ch, ctx.subscribe(ch.to_string()).await?));
         }
-        match config::try_load().await {
-            Ok(Some(sources)) => supervisor::reconcile(sources),
-            Ok(None) => {}
+        match config::load() {
+            Ok(sources) => supervisor::reconcile(sources),
             Err(err) => eprintln!("sources: init config load failed: {err}"),
         }
         for (ch, mut sub) in subs {
@@ -64,16 +61,11 @@ impl exports::ride::kernel::module_guest::Guest for SourcesComponent {
                         let res = match ch {
                             "ride-std::ext::tool-catalog" => catalog(&c).await,
                             "ride-std::ext::tool-execute" => execute(&c).await,
-                            "ride-std::ext::config-validate" => validate(&c).await,
-                            "ride-std::ext::config-reloaded" => {
-                                reconcile_reloaded(&c.request());
-                                Ok(())
-                            }
                             "ride-std::ext::instruction" => instruction(&c).await,
                             "ride-std::agent::event" => {
                                 supervisor::on_agent_event(&c.request()).await
                             }
-                            "kernel::service::changed" => on_service_changed(&c.request()).await,
+                            "kernel::ext_http" => http(&c),
                             other => {
                                 Err(format!("ride-std-ext-sources does not listen on `{other}`"))
                             }
@@ -94,19 +86,6 @@ impl exports::ride::kernel::module_guest::Guest for SourcesComponent {
 }
 
 export!(SourcesComponent);
-
-async fn on_service_changed(raw: &[u8]) -> Result<(), String> {
-    let Ok(payload) = serde_json::from_slice::<Value>(raw) else {
-        return Ok(());
-    };
-    if payload.get("channel").and_then(|v| v.as_str()) == Some("ride-std::core::ext-config")
-        && payload.get("status").and_then(|v| v.as_str()) == Some("ready")
-        && let Ok(Some(sources)) = config::try_load().await
-    {
-        supervisor::reconcile(sources);
-    }
-    Ok(())
-}
 
 /// Post one inbound source message to an agent over `ride-std::agent::api`.
 pub(crate) async fn post_to_agent(request: PostRequest) -> Result<String, String> {
@@ -136,8 +115,8 @@ pub(crate) async fn post_to_agent(request: PostRequest) -> Result<String, String
 }
 
 pub(crate) async fn history_last_answer(agent_id: &str) -> Option<String> {
-    let channel = "ride-std::persist::server";
-    let frame = serde_json::to_vec(&ServerRequest::LastAnswer(agent_id.to_string())).ok()?;
+    let channel = "ride-std::agent::api";
+    let frame = serde_json::to_vec(&ApiRequest::LastAnswer(agent_id.to_string())).ok()?;
     let ctx = Context::new();
     ctx.set_request(&frame);
     bus::call(
@@ -153,9 +132,9 @@ pub(crate) async fn history_last_answer(agent_id: &str) -> Option<String> {
     .await
     .ok()?;
     let raw_frame = ctx.response()?;
-    match serde_json::from_slice::<ServerResponse>(&raw_frame).ok()? {
-        ServerResponse::Ok(ServerReply::Text(text)) => text,
-        ServerResponse::Ok(_) | ServerResponse::Err(_) => None,
+    match serde_json::from_slice::<ApiResponse>(&raw_frame).ok()? {
+        ApiResponse::Ok(ApiReply::Text(text)) => text,
+        ApiResponse::Ok(_) | ApiResponse::Err(_) => None,
     }
 }
 
@@ -194,7 +173,7 @@ const DESCRIPTION: &str = "读取、增加/修改或删除工作区的外部信�
     `action=list` 列出当前来源（env 只给键名）；`action=set` 加或改一个来源，只有你给出的字段会变（env 按 key \
     合并，不会清掉已有的），必须最终有 `command` 和至少一个 `subscribers`；`tips` 是给 agent 的回信说明\
     （例如用哪个命令回信、注意事项），会随该来源的每条消息写进它的 info line；`action=remove` 按名字删除。\
-    修改会写回 config.json 并立即 reload 生效，supervisor 会据此启动/停止对应进程。除非用户明确要接入或调整\
+    修改会写回 sources.json 并立即生效，supervisor 会据此启动/停止对应进程。除非用户明确要接入或调整\
     信息源，否则不要改。注意：`command`/`args` 会被当成进程执行。";
 
 fn sources_spec() -> ToolSpec {
@@ -231,7 +210,7 @@ async fn execute(ctx: &Context) -> Result<(), String> {
     let request: ToolExecuteRequest =
         serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
     if request.tool_name != SOURCES_TOOL {
-        return ctx.next().await;
+        return Err(format!("unknown sources tool: {}", request.tool_name));
     }
     let (text, is_error) = match serde_json::from_str::<SourcesInput>(&request.arguments_json) {
         Err(err) => (format!("invalid sources arguments: {err}"), true),
@@ -251,7 +230,7 @@ async fn execute(ctx: &Context) -> Result<(), String> {
 }
 
 async fn apply(input: SourcesInput) -> Result<String, String> {
-    let mut sources = config::load().await?;
+    let mut sources = config::load()?;
     match input.action {
         SourcesAction::List => {}
         SourcesAction::Remove => {
@@ -301,7 +280,8 @@ async fn apply(input: SourcesInput) -> Result<String, String> {
         }
     }
     if !matches!(input.action, SourcesAction::List) {
-        config::save(&sources).await?;
+        config::save(&sources)?;
+        supervisor::reconcile(sources.clone());
     }
     let entries: Vec<Value> = sources
         .iter()
@@ -320,51 +300,55 @@ async fn apply(input: SourcesInput) -> Result<String, String> {
     serde_json::to_string_pretty(&json!({ "sources": entries })).map_err(|e| e.to_string())
 }
 
-fn reconcile_reloaded(frame: &[u8]) {
-    let Ok(payload) = serde_json::from_slice::<ConfigValidateRequest>(frame) else {
-        return;
+fn write_json_http<T: serde::Serialize>(
+    ctx: &Context,
+    status: u16,
+    value: &T,
+) -> Result<(), String> {
+    let body = serde_json::to_vec(value).map_err(|err| err.to_string())?;
+    let response = ExtHttpResponse {
+        status,
+        content_type: "application/json".into(),
+        body,
     };
-    let extensions: BTreeMap<String, Value> =
-        serde_json::from_str(&payload.extensions_json).unwrap_or_default();
-    let sources: BTreeMap<String, config::SourceConfig> = extensions
-        .get(config::NAMESPACE)
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default();
-    supervisor::reconcile(sources);
+    let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
+    ctx.set_response(bytes.as_slice());
+    Ok(())
 }
 
-async fn validate(ctx: &Context) -> Result<(), String> {
-    let request: ConfigValidateRequest =
+fn http(ctx: &Context) -> Result<(), String> {
+    let request: ExtHttpRequest =
         serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
-    let mut issues = Vec::new();
-    let extensions: BTreeMap<String, Value> =
-        serde_json::from_str(&request.extensions_json).unwrap_or_default();
-    if let Some(sources) = extensions.get("sources").and_then(|v| v.as_object()) {
-        for (name, value) in sources {
-            if value
-                .get("command")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .is_empty()
-            {
-                issues.push(format!("source `{name}` needs a command"));
-            }
-            if !value
-                .get("subscribers")
-                .and_then(|v| v.as_array())
-                .is_some_and(|list| !list.is_empty())
-            {
-                issues.push(format!("source `{name}` needs at least one subscriber"));
-            }
+    let path = request.path.trim_end_matches('/');
+    let valid_path = path.is_empty() || path == "/config" || path == "/sources";
+    if !valid_path {
+        return write_json_http(ctx, 404, &json!({ "error": "sources route not found" }));
+    }
+    if request.method.eq_ignore_ascii_case("GET") {
+        return match config::load() {
+            Ok(sources) => write_json_http(ctx, 200, &json!({ "sources": sources })),
+            Err(err) => write_json_http(ctx, 500, &json!({ "error": err })),
+        };
+    }
+    if request.method.eq_ignore_ascii_case("PUT") {
+        let parsed: BTreeMap<String, config::SourceConfig> =
+            match serde_json::from_slice(&request.body) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    return write_json_http(
+                        ctx,
+                        400,
+                        &json!({ "error": format!("invalid sources JSON: {err}") }),
+                    );
+                }
+            };
+        if let Err(err) = config::save(&parsed) {
+            return write_json_http(ctx, 400, &json!({ "error": err }));
         }
+        supervisor::reconcile(parsed.clone());
+        return write_json_http(ctx, 200, &json!({ "sources": parsed }));
     }
-    if !issues.is_empty() {
-        let response_bytes = serde_json::to_vec(&ConfigValidateResponse { issues })
-            .map_err(|err| err.to_string())?;
-        ctx.set_response(response_bytes.as_slice());
-    }
-    Ok(())
+    write_json_http(ctx, 405, &json!({ "error": "method not allowed" }))
 }
 
 async fn instruction(ctx: &Context) -> Result<(), String> {

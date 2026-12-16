@@ -1,7 +1,7 @@
 package ride:std-agent@0.1.0;
 
-/// Domain events and shared status/inbox/failure vocabulary emitted by
-/// `ride-std-agent` and `ride-std-workspace` on `ride-std::agent::event`.
+/// Domain events, stored record shapes, and shared status/inbox/failure
+/// vocabulary owned by `ride-std-agent`.
 /// Type-only — no functions, no resources.
 interface events {
     use ride:std-provider/types@0.1.0.{
@@ -37,6 +37,26 @@ interface events {
     record context-message {
         id: string,
         prompt: core-prompt,
+    }
+
+    enum state {
+        done,
+        writing,
+        cut,
+    }
+
+    record record-entry {
+        id: string,
+        parent-id: option<string>,
+        created-at: string,
+        prompt: core-prompt,
+        input-tokens: option<u32>,
+        output-tokens: option<u32>,
+        cache-read-tokens: option<u32>,
+        cache-write-tokens: option<u32>,
+        state: state,
+        thinking-started-at: option<string>,
+        thinking-ended-at: option<string>,
     }
 
     record user-prompt-event {
@@ -168,17 +188,26 @@ interface events {
         status-changed(status-changed-event),
         inbox-queued(inbox-queued-event),
         inbox-removed(inbox-removed-event),
+        agent-created(string),
         agent-deleted(string),
         turn-detached(string),
     }
 }
 
-/// Commands and optional hooks for the pure live agent loop (`ride-std-agent`).
-interface agent {
-    use ride:std-provider/types@0.1.0.{
-        content-block, effort, model-config, prompt, provider-config,
-    };
-    use events.{context-message};
+/// Extension-point contracts hosted by `ride-std-agent` and implemented by
+/// tool/instruction/ingest extensions.
+interface ext {
+    use ride:std-provider/types@0.1.0.{content-block, prompt, tool-spec};
+
+    /// One paragraph of the system prompt. `priority` says where it stands
+    /// among the others, ties going by `id`: 0-9 who the agent is, 10-19 who
+    /// it says it is, 20-29 what the host tells it, 30-39 the skills it can
+    /// reach, 40 and up what to know about a tool.
+    record instruction-section {
+        id: string,
+        priority: s32,
+        content: string,
+    }
 
     record make-instruction-request {
         agent-id: string,
@@ -190,80 +219,78 @@ interface agent {
         prompt: string,
     }
 
-    record run-config {
-        provider: provider-config,
-        model: model-config,
+    record instruction-request {
+        agent-id: string,
         subagent: bool,
-        vision: bool,
-        context-window: option<u32>,
-        compact-effort: option<effort>,
     }
 
-    record enqueue-cmd {
+    record instruction-response {
+        sections: list<instruction-section>,
+    }
+
+    record tool-catalog-request {
         agent-id: string,
-        item-id: string,
-        prompt: prompt,
-        created-at: string,
+        vision: bool,
+        subagent: bool,
+    }
+
+    record tool-catalog-response {
+        specs: list<tool-spec>,
+    }
+
+    record tool-execute-request {
+        agent-id: string,
+        call-id: string,
+        tool-name: string,
+        arguments-json: string,
+        vision: bool,
+        subagent: bool,
+        output-sink: option<string>,
+    }
+
+    record tool-execute-response {
+        content-json: string,
+        is-error: bool,
+    }
+
+    variant tool-output-delta {
+        stdout(string),
+        stderr(string),
+    }
+
+    record tool-output-event {
+        agent-id: string,
+        call-id: string,
+        delta: tool-output-delta,
+    }
+
+    record compaction-facts-request {
+        agent-id: string,
+        entries: list<prompt>,
+    }
+
+    record compaction-facts-response {
+        facts: list<string>,
+    }
+
+    /// Write-time ingress hook: lets extensions attach LLM-facing `info` blocks
+    /// to an incoming message before persistence.
+    record prompt-ingest-request {
+        agent-id: string,
+        content: list<content-block>,
         notification: bool,
-        config: run-config,
     }
 
-    record compact-cmd {
-        agent-id: string,
-        config: run-config,
-    }
-
-    record resume-cmd {
-        agent-id: string,
-        config: run-config,
-    }
-
-    variant agent-command {
-        enqueue(enqueue-cmd),
-        compact(compact-cmd),
-        resume(resume-cmd),
-        interrupt(string),
-        withdraw(string),
-        close(string),
-    }
-
-    record agent-command-reply {
-        withdrawn-id: option<string>,
-    }
-
-    record resolve-context-request {
-        agent-id: string,
-    }
-
-    record resolve-context-response {
-        messages: list<context-message>,
-    }
-
-    record media-resolve-request {
-        agent-id: string,
-        prompts: list<prompt>,
-        vision: bool,
-    }
-
-    record media-resolve-response {
-        prompts: list<prompt>,
-    }
-
-    record media-externalize-request {
-        agent-id: string,
-        blocks: list<content-block>,
-    }
-
-    record media-externalize-response {
-        blocks: list<content-block>,
+    record prompt-ingest-response {
+        content: list<content-block>,
     }
 }
 
 /// Request/response DTOs exchanged on `ride-std::agent::api`, `agent-rpc`, and
-/// `agents` between the workspace registry and clients / subagents.
+/// `agents` between the `ride-std-agent` microservice and clients / extensions.
 interface api {
     use ride:std-provider/types@0.1.0.{content-block, usage};
-    use events.{failure, inbox-entry, spent, status};
+    use events.{failure, inbox-entry, record-entry, spent, status};
 
     variant field-patch {
         clear,
@@ -314,6 +341,34 @@ interface api {
         relative: string,
     }
 
+    record page-read {
+        agent-id: string,
+        before: option<string>,
+        limit: u32,
+    }
+
+    record record-by-id-read {
+        agent-id: string,
+        id: string,
+    }
+
+    record search-read {
+        agent-id: string,
+        query: string,
+        limit: u32,
+    }
+
+    record ext-state-key {
+        agent-id: string,
+        namespace: string,
+    }
+
+    record ext-state-write {
+        agent-id: string,
+        namespace: string,
+        value-json: string,
+    }
+
     variant api-request {
         create(create-request),
         get(get-request),
@@ -326,6 +381,14 @@ interface api {
         withdraw(string),
         media-write(media-write-request),
         media-read(media-read-request),
+        export-agent(string),
+        import-bundle(string),
+        last-answer(string),
+        page(page-read),
+        record-by-id(record-by-id-read),
+        search(search-read),
+        ext-state-get(ext-state-key),
+        ext-state-set(ext-state-write),
     }
 
     record agent-meta {
@@ -353,6 +416,11 @@ interface api {
         is-open: bool,
     }
 
+    record bundle-import-summary {
+        created: list<agent-meta>,
+        skipped: list<string>,
+    }
+
     variant api-reply {
         views(list<agent-view>),
         view(agent-view),
@@ -361,6 +429,10 @@ interface api {
         deleted(list<string>),
         bytes(string),
         done,
+        text(option<string>),
+        records(list<record-entry>),
+        entry(option<record-entry>),
+        imported(bundle-import-summary),
     }
 
     variant api-response {

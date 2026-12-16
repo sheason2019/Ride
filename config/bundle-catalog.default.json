@@ -1,7 +1,6 @@
 {
   "aliases": {
     "ride-std-instructions": "ghcr.io/sheason2019/ride-std-instructions",
-    "ride-std-persist": "ghcr.io/sheason2019/ride-std-persist",
     "ride-std-workspace": "ghcr.io/sheason2019/ride-std-workspace",
     "ride-std-agent": "ghcr.io/sheason2019/ride-std-agent",
     "ride-std-client": "ghcr.io/sheason2019/ride-std-client",
@@ -11,7 +10,8 @@
     "ride-std-ext-subagents": "ghcr.io/sheason2019/ride-std-ext-subagents",
     "ride-std-ext-persona": "ghcr.io/sheason2019/ride-std-ext-persona",
     "ride-std-ext-sources": "ghcr.io/sheason2019/ride-std-ext-sources",
-    "ride-std-ext-time": "ghcr.io/sheason2019/ride-std-ext-time"
+    "ride-std-ext-time": "ghcr.io/sheason2019/ride-std-ext-time",
+    "ride-std-ext-publish": "ghcr.io/sheason2019/ride-std-ext-publish"
   },
   "catalog": [
     {
@@ -24,29 +24,22 @@
     {
       "id": "ride-std-workspace",
       "title": "Ride 工作区与设置",
-      "description": "工作区管理、模型供应商配置与主题/媒体管理",
+      "description": "工作区管理、模型供应商设置界面与偏好管理",
       "reference": "ghcr.io/sheason2019/ride-std-workspace",
       "official": true
     },
     {
       "id": "ride-std-client",
       "title": "Ride 客户端会话桥接",
-      "description": "对话同步、流式投影与客户端 RPC 门面",
+      "description": "对话同步、本地只读副本与客户端 RPC 门面",
       "reference": "ghcr.io/sheason2019/ride-std-client",
       "official": true
     },
     {
       "id": "ride-std-agent",
-      "title": "Ride Agent 循环引擎",
-      "description": "核心对话轮次、工具调用环与流式驱动",
+      "title": "Ride Agent 微服务与持久化引擎",
+      "description": "权威会话 SQLite 存储、实时事件流、对话轮次与工具调用循环",
       "reference": "ghcr.io/sheason2019/ride-std-agent",
-      "official": true
-    },
-    {
-      "id": "ride-std-persist",
-      "title": "Ride 会话持久化",
-      "description": "基于 SQLite 的权威 Conversation snapshot 存储",
-      "reference": "ghcr.io/sheason2019/ride-std-persist",
       "official": true
     },
     {
@@ -96,6 +89,13 @@
       "title": "Ride 时间戳切面",
       "description": "可选增强模块：消息与工具调用时间戳注解",
       "reference": "ghcr.io/sheason2019/ride-std-ext-time",
+      "official": true
+    },
+    {
+      "id": "ride-std-ext-publish",
+      "title": "Ride 模块打包与发布",
+      "description": "可选增强模块：从工作区一键构建并安装自定义模块",
+      "reference": "ghcr.io/sheason2019/ride-std-ext-publish",
       "official": true
     }
   ]

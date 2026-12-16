@@ -4,11 +4,11 @@
 //! which this machine's own end completes and serves.
 
 use crate::ride::kernel::bus::Context;
-use crate::ride::std_provider::types::ContentBlock;
-use crate::ride::std_workspace::ext::{
+use crate::ride::std_agent::ext::{
     CompactionFactsRequest, CompactionFactsResponse, ToolCatalogRequest, ToolCatalogResponse,
     ToolExecuteRequest, ToolExecuteResponse,
 };
+use crate::ride::std_provider::types::ContentBlock;
 use crate::wire::DispatchMessage;
 use crate::{answered, wire};
 use futures::channel::oneshot::{self, Sender};
@@ -164,10 +164,11 @@ pub(crate) async fn execute(ctx: &Context) -> Result<(), String> {
             )])),
         );
     }
-    // Never claim a tool this module does not own: the rest of the onion has
-    // persona, sub-agent and sources tools to run.
     if !crate::CLAIMED.contains(&request.tool_name.as_str()) {
-        return ctx.next().await;
+        return write(
+            ctx,
+            answered(Err(format!("unknown tool: {}", request.tool_name))),
+        );
     }
     // The place a call runs is written in the call, as its one machine URL.
     let mut input: Value = serde_json::from_str(&request.arguments_json).unwrap_or(Value::Null);

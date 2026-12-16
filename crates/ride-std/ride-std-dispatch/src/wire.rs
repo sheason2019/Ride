@@ -6,7 +6,7 @@
 //! machine — is the server's; what travels is here.
 
 use crate::ride::kernel::bus::{self, CallOptions, Context};
-use crate::ride::std_workspace::ext::{ToolExecuteRequest, ToolExecuteResponse, ToolOutputEvent};
+use crate::ride::std_agent::ext::{ToolExecuteRequest, ToolExecuteResponse, ToolOutputEvent};
 
 /// The channel a dispatch travels on, in both directions.
 pub const CHANNEL: &str = "dispatch";
@@ -71,7 +71,7 @@ pub async fn answer_call(peer: &str, request: ToolExecuteRequest, cwd: Option<St
 #[cfg(test)]
 mod tests {
     use super::DispatchMessage;
-    use crate::ride::std_workspace::ext::{ToolExecuteRequest, ToolExecuteResponse};
+    use crate::ride::std_agent::ext::{ToolExecuteRequest, ToolExecuteResponse};
 
     fn request() -> ToolExecuteRequest {
         ToolExecuteRequest {

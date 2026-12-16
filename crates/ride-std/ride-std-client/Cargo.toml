@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "The ride client wasm module: the daemon client a screen drives — the conversation it reads through the persistence module, the slash commands it resolves, and the session streams it subscribes to."
+description = "The ride client wasm module: the daemon client a screen drives, local SQLite replica sync, slash commands, display formatting, and session streams."
 
 [lib]
 crate-type = ["cdylib"]
@@ -22,6 +22,9 @@ thiserror = "2"
 tokio = { version = "1", default-features = false, features = ["sync", "macros"] }
 uuid = { version = "1", features = ["serde", "v4", "v7"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rusqlite = { workspace = true }
 
 [lints]
 workspace = true

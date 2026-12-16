@@ -148,7 +148,7 @@ async fn diagnose(client: &KernelHttpClient, paths: &RidePaths) -> Value {
         checks.extend(protocol_checks(version));
         checks.extend(bundle_checks(version));
     }
-    checks.push(config_check(paths));
+    checks.extend(config_checks(paths));
     let failed = checks.iter().any(|check| check.level == Level::Fail);
     let warned = checks.iter().any(|check| check.level == Level::Warn);
     json!({
@@ -317,41 +317,86 @@ fn bundle_checks(version: &Value) -> Vec<Check> {
     checks
 }
 
-/// Can this home's config be read, and does it name anything to talk to? Read
-/// from disk on purpose: a daemon serving a broken config would answer for
-/// itself, and the point of checking the file is to catch what the next boot
-/// will find.
-fn config_check(paths: &RidePaths) -> Check {
-    let path = paths.config();
-    let raw = match std::fs::read_to_string(&path) {
+/// Can `<home>/config.json` (optional host settings) and
+/// `<provider sandbox>/providers.json` be read, and does `providers.json`
+/// configure at least one provider? Read from disk on purpose to catch what the
+/// next boot will find.
+fn config_checks(paths: &RidePaths) -> Vec<Check> {
+    let mut checks = Vec::new();
+    let config_path = paths.config();
+    if config_path.exists() {
+        match std::fs::read_to_string(&config_path) {
+            Ok(raw) => {
+                if let Err(err) = serde_json::from_str::<Value>(&raw) {
+                    checks.push(Check::fail(
+                        "config",
+                        format!("{} is not JSON: {err}", config_path.display()),
+                        "fix the JSON in config.json",
+                    ));
+                } else {
+                    checks.push(Check::ok("config", "config.json is valid JSON"));
+                }
+            }
+            Err(err) => {
+                checks.push(Check::fail(
+                    "config",
+                    format!("{}: {err}", config_path.display()),
+                    "check file permissions on config.json",
+                ));
+            }
+        }
+    }
+
+    let providers_path = paths
+        .module_sandbox("ghcr.io/sheason2019/ride-std-provider")
+        .join("providers.json");
+    let raw = match std::fs::read_to_string(&providers_path) {
         Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            checks.push(Check::warn(
+                "providers",
+                format!(
+                    "no providers.json found at {}; no turn can run until a provider is added",
+                    providers_path.display()
+                ),
+                "add a provider from the /models UI or write providers.json",
+            ));
+            return checks;
+        }
         Err(err) => {
-            return Check::fail(
-                "config",
-                format!("{}: {err}", path.display()),
-                "write a config.json, or start the daemon once so it creates one",
-            );
+            checks.push(Check::fail(
+                "providers",
+                format!("{}: {err}", providers_path.display()),
+                "check file permissions on providers.json",
+            ));
+            return checks;
         }
     };
-    let parsed: Value = match serde_json::from_str(&raw) {
+    let parsed: Value = match serde_json::from_str(raw.strip_prefix('\u{feff}').unwrap_or(&raw)) {
         Ok(parsed) => parsed,
         Err(err) => {
-            return Check::fail(
-                "config",
-                format!("{} is not JSON: {err}", path.display()),
-                "fix the JSON; the next restart will not start without it",
-            );
+            checks.push(Check::fail(
+                "providers",
+                format!("{} is not JSON: {err}", providers_path.display()),
+                "fix the JSON in providers.json",
+            ));
+            return checks;
         }
     };
     let providers = parsed["providers"].as_object().map_or(0, |map| map.len());
     if providers == 0 {
-        return Check::warn(
-            "config",
-            "no providers are configured, so no turn can run",
-            "add a provider under `providers` in config.json",
-        );
+        checks.push(Check::warn(
+            "providers",
+            "no providers are configured in providers.json, so no turn can run",
+            "add a provider under `providers` in providers.json",
+        ));
+    } else {
+        checks.push(Check::ok(
+            "providers",
+            format!("{providers} provider(s) configured"),
+        ));
     }
-    Check::ok("config", format!("{providers} provider(s) configured"))
+    checks
 }
 
 fn print_human(report: &Value) {
@@ -444,5 +489,30 @@ mod tests {
         assert_eq!(checks[0].level, Level::Ok);
         assert!(checks[0].detail.contains("serving"));
         assert!(checks[0].next.is_none());
+    }
+
+    #[test]
+    fn providers_check_reads_provider_sandbox_providers_json() {
+        let dir = std::env::temp_dir().join(format!("ride-doctor-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = RidePaths::new(dir.clone());
+        let missing = config_checks(&paths);
+        assert!(
+            missing
+                .iter()
+                .any(|c| c.id == "providers" && c.level == Level::Warn)
+        );
+        let pfile = paths
+            .module_sandbox("ghcr.io/sheason2019/ride-std-provider")
+            .join("providers.json");
+        std::fs::create_dir_all(pfile.parent().unwrap()).unwrap();
+        std::fs::write(&pfile, r#"{"providers":{"stub":{"models":{}}}}"#).unwrap();
+        let ok = config_checks(&paths);
+        assert!(
+            ok.iter()
+                .any(|c| c.id == "providers" && c.level == Level::Ok)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

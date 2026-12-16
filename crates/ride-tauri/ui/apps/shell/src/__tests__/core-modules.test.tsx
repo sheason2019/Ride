@@ -496,7 +496,11 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await user.click(screen.getByTestId('save-config-btn'));
     await waitFor(() => {
       expect(modelsHttp).toHaveBeenCalledWith(
-        expect.objectContaining({ target: 'self', method: 'PUT', path: '/config' }),
+        expect.objectContaining({
+          target: 'interface:ghcr.io/sheason2019/ride-api/provider',
+          method: 'PUT',
+          path: '/config',
+        }),
       );
     });
   });

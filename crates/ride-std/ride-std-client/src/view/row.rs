@@ -12,11 +12,11 @@ use serde_json::Value;
 pub use super::markdown::MediaStat;
 use super::markdown::{file_name, media_kind, media_path, place_markdown};
 
-use crate::protocol::persist::{InboxEntry, Record, State};
 use crate::ride::std_provider::types::{
     ContentBlock, ImageSource, Role as CoreRole, ToolDisplayStyle as CoreDisplayStyle, ToolResult,
     ToolResultBlock,
 };
+use crate::sync::{InboxEntry, Record, State};
 
 pub use crate::{
     ChatPart, ContentPart, FilePart, ImageAttachment, ImageDimension, MessageDraft, NoticePart,

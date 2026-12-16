@@ -4,24 +4,15 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "The ride workspace wasm module: control-plane config ownership, models live stream, portable bundles, and extension host channels."
+description = "The ride workspace Peer UI module (/workspace and /models)."
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
 wit-bindgen = { version = "0.64", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
-chrono = { workspace = true }
-async-stream = "0.3"
-futures = "0.3"
-tokio = { version = "1", default-features = false, features = ["sync", "macros"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-thiserror = "2"
-base64 = "0.23"
-sha2 = "0.11"
-uuid = { version = "1", features = ["v4", "v7", "serde"] }
-zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [lints]
 workspace = true
