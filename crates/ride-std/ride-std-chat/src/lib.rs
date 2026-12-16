@@ -21,13 +21,13 @@ wit_bindgen::generate!({
 use exports::ride::kernel::module_guest::Guest;
 use ride::kernel::bus::ModuleContext;
 use ride::kernel::sys::NodeRole;
+use ride::ratatui::host as ratatui_host;
+use ride::ratatui::types::{CommandSpec, Presentation, RoutePlacement, RouteSpec};
 use ride::tauri::host as tauri_host;
 use ride::tauri::types::{
     I18nEntry, RenderMode, RoutePlacement as TauriPlacement, RouteSpec as TauriRouteSpec,
     TrustLevel,
 };
-use ride::tui::host as tui_host;
-use ride::tui::types::{CommandSpec, Presentation, RoutePlacement, RouteSpec};
 use wit_bindgen::rt::async_support::spawn_local;
 
 pub struct ChatComponent;
@@ -38,7 +38,7 @@ impl Guest for ChatComponent {
             return Ok(());
         }
         let has_tauri = ctx.has_extension("ride:tauri@0.2.0");
-        let has_tui = ctx.has_extension("ride:tui@0.3.0");
+        let has_tui = ctx.has_extension("ride:ratatui@0.3.0");
         if !has_tauri && !has_tui {
             return Ok(());
         }
@@ -70,17 +70,17 @@ impl Guest for ChatComponent {
 }
 
 async fn mount_tui() -> Result<(), String> {
-    tui_host::register_topics(&[
+    ratatui_host::register_topics(&[
         "ride-std.active-agent".to_string(),
         "ride-std.pending-model".to_string(),
     ])?;
-    tui_host::register_command(&CommandSpec {
+    ratatui_host::register_command(&CommandSpec {
         id: "chat.open".into(),
         label: "对话：打开会话".into(),
         route_path: "/chat".into(),
         presentation: Presentation::Page,
     })?;
-    let mut rx = tui_host::register_route(RouteSpec {
+    let mut rx = ratatui_host::register_route(RouteSpec {
         path: "/chat".into(),
         label: "对话".into(),
         placement: RoutePlacement::TopBar,

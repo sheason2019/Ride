@@ -1,4 +1,4 @@
-//! Pure WIT `ride:tui@0.3.0` registration and shared helpers for
+//! Pure WIT `ride:ratatui@0.3.0` registration and shared helpers for
 //! `ride-std-workspace` (`/workspace` and `/models`).
 
 mod models;
@@ -7,9 +7,9 @@ mod workspace;
 use serde::{Serialize, de::DeserializeOwned};
 use wit_bindgen::rt::async_support::spawn_local;
 
-use crate::ride::tui::dom::Surface;
-use crate::ride::tui::host;
-use crate::ride::tui::types::{
+use crate::ride::ratatui::dom::Surface;
+use crate::ride::ratatui::host;
+use crate::ride::ratatui::types::{
     Align, CommandSpec, Dimension, FlexDirection, Justify, Presentation, RoutePlacement, RouteSpec,
     Spacing, Style, SurfaceTone, Tone,
 };

@@ -1,8 +1,8 @@
-//! Adaptive Stained Glass welcome & shortcut help card rendered via WIT `ride:tui@0.3.0`.
+//! Adaptive Stained Glass welcome & shortcut help card rendered via WIT `ride:ratatui@0.3.0`.
 
 use crate::model::tildify;
-use crate::ride::tui::dom::{Node, Surface};
-use crate::ride::tui::types::{Dimension, SurfaceTone, Tone};
+use crate::ride::ratatui::dom::{Node, Surface};
+use crate::ride::ratatui::types::{Dimension, SurfaceTone, Tone};
 use crate::ui;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,8 +54,8 @@ pub fn build(surface: &Surface, data: &HelpCard) -> Node {
     hdr_s.bold = true;
     banner.append_child(&surface.create_text(
         &lines[0],
-        crate::ride::tui::types::TextWrap::Wrap,
-        crate::ride::tui::types::TextAlign::Left,
+        crate::ride::ratatui::types::TextWrap::Wrap,
+        crate::ride::ratatui::types::TextAlign::Left,
         &hdr_s,
     ));
     banner.append_child(&ui::text(surface, &lines[1], Tone::Muted));
@@ -85,8 +85,8 @@ pub fn build(surface: &Surface, data: &HelpCard) -> Node {
             us.width = Dimension::Cells(20);
             row.append_child(&surface.create_text(
                 usage,
-                crate::ride::tui::types::TextWrap::Wrap,
-                crate::ride::tui::types::TextAlign::Left,
+                crate::ride::ratatui::types::TextWrap::Wrap,
+                crate::ride::ratatui::types::TextAlign::Left,
                 &us,
             ));
             row.append_child(&ui::text(surface, desc, Tone::Muted));

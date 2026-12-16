@@ -21,7 +21,7 @@ Copy a starter from `templates/` next to this file, rename the bundle and module
 | **ESM UI** (`mode: "esm"`) | `wasm` registers a `mode: "esm"` route via `ride:tauri/host@0.2.0`, paired with `assets: "ui"` | Desktop GUI, remote Linux daemon, **Android embedded daemon** | None for plain JS/CSS UI assets + tiny guest WASM |
 | **iframe UI** (`mode: "iframe"`) | `wasm` registers a `mode: "iframe"` route via `ride:tauri/host@0.2.0`, paired with `assets: "ui"` | Same as ESM UI | None for static HTML/JS; Node + Vite only if you choose a framework build |
 | **Isomorphic WASM** | `wasm: "*.wasm"`, optional `assets`, plus `listens` / `emits` / `capabilities` | Runs on Center (`NodeRole::Center`) and Peer (`NodeRole::Peer`) nodes from one component via `module-guest::start(ctx)` + `stream<context>` subscriptions | Rust + `wasm32-wasip2` target, built on a desktop/Linux machine |
-| **TUI view** | Guest WASM imports `ride:tui/host@0.3.0` and `ride:tui/dom@0.3.0` when `ctx.has_extension("ride:tui@0.3.0")` on `NodeRole::Peer` | Desktop and remote Linux daemons with a TUI client | Rust + `wasm32-wasip2`, vendoring `wit/deps/tui.wit` from `crates/ride-tui/wit/tui.wit` (no Cargo dependency on `ride-tui`) |
+| **Ratatui view** | Guest WASM imports `ride:ratatui/host@0.3.0` and `ride:ratatui/dom@0.3.0` when `ctx.has_extension("ride:ratatui@0.3.0")` on `NodeRole::Peer` | Desktop and remote Linux daemons with a Ratatui client | Rust + `wasm32-wasip2`, vendoring `wit/deps/ratatui.wit` from `crates/ride-ratatui/wit/ratatui.wit` (no Cargo dependency on `ride-ratatui`) |
 
 Boundary rules:
 
@@ -62,10 +62,10 @@ Per module:
 - `wasm` — bundle-relative `.wasm` path (required in `0.2.0`).
 - `assets` — optional bundle-relative asset directory unpacked to `/assets` in the sandbox and served under `ride-mod://<bundle>/<module>/...`.
 - `listens` — inbound bus channels this module may subscribe to (`kernel::module_rpc`, `kernel::ext_http`, your own `my.channel`, …). Checked at runtime on `ctx.subscribe(channel)`.
-- `emits` — outbound channels / WIT interfaces it may emit onto (`ride:kernel/bus@0.2.0`, `ride:tauri/host@0.2.0`, `ride:tui/host@0.3.0`, `ride:tui/dom@0.3.0`, channel patterns); exact names or trailing `*` prefix.
+- `emits` — outbound channels / WIT interfaces it may emit onto (`ride:kernel/bus@0.2.0`, `ride:tauri/host@0.2.0`, `ride:ratatui/host@0.3.0`, `ride:ratatui/dom@0.3.0`, channel patterns); exact names or trailing `*` prefix.
 - `permissions.dangerous` (optional, default `[]`) — subset of `host_fs` / `host_exec` / `host_env` / `host_net` required by this module. Declare the minimum per module; an empty/omitted list needs no approval and activates immediately.
 - `capabilities` (optional) — flat list of host/shell capabilities declared by this module (e.g. `media:serve`, `ext_http:self`, `module_rpc:self`, `ui.toast`, `topic:read:...`).
-- **Dynamic UI/TUI registration**: UI routes (`ride:tauri/host@0.2.0` -> `register-route`, `register-slot`, `register-topics`) and TUI routes (`ride:tui/host@0.3.0`) are registered dynamically inside `module-guest::start(ctx)` when `ctx.node-info().role == peer` and `ctx.has-extension(...)` is true, rather than declared statically in `bundle.json`.
+- **Dynamic UI/TUI registration**: UI routes (`ride:tauri/host@0.2.0` -> `register-route`, `register-slot`, `register-topics`) and Ratatui routes (`ride:ratatui/host@0.3.0`) are registered dynamically inside `module-guest::start(ctx)` when `ctx.node-info().role == peer` and `ctx.has-extension(...)` is true, rather than declared statically in `bundle.json`.
 
 A module's `/bundle` sandbox directory is private and needs no dangerous permission: pure-UI bundles and WASM modules that only use their sandbox plus the bus run with `"dangerous": []`.
 

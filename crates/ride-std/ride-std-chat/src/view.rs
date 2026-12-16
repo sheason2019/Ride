@@ -1,4 +1,4 @@
-//! Pure WIT `ride:tui@0.3.0` view controller for `ride-std-chat` (`/chat`).
+//! Pure WIT `ride:ratatui@0.3.0` view controller for `ride-std-chat` (`/chat`).
 
 use serde_json::{Value, json};
 
@@ -12,9 +12,9 @@ use crate::model::{
     SlashCommandItem, StepMove, TOPIC_ACTIVE_AGENT, TOPIC_PENDING_MODEL, WORKSPACE_BUNDLE,
     WORKSPACE_MODULE, WithdrawReply, WorkspaceMeta,
 };
-use crate::ride::tui::dom::Surface;
-use crate::ride::tui::host;
-use crate::ride::tui::types::{HostAction, KeyEvent, LogLevel, Tone, UiEvent};
+use crate::ride::ratatui::dom::Surface;
+use crate::ride::ratatui::host;
+use crate::ride::ratatui::types::{HostAction, KeyEvent, LogLevel, Tone, UiEvent};
 use crate::sub_agent_panel::{SubAgentAction, SubAgentPanel};
 use crate::ui;
 

@@ -26,7 +26,7 @@
 `ride-std-instructions`、`ride-std-provider`、`ride-std-workspace`、`ride-std-client`、
 `ride-std-dispatch`、`ride-std-persist`、`ride-std-subagents`、`ride-std-persona`、`ride-std-sources`、`ride-std-time`、`ride-std-chat`）。
 全部十二个 `ride-std` wasm crate 均由 `crates/ride-std/bundle.json` 声明为十二个同构模块（TUI 与 GUI 视图已收敛到对应同构模块自身的 Peer 入口中，不再拆分独立 `*-tui` 模块）。
-`ride-std-*` 被 `default-members` 排除（只对 `wasm32-wasip2` 编译）；`ride-tui` 则回归纯原生 Host（`default-members` 之一），TUI Guest 侧不再有 Rust SDK Cargo 依赖，而是直接 vendor `wit/deps/tui.wit` 调用 WIT `ride:tui@0.3.0`。
+`ride-std-*` 被 `default-members` 排除（只对 `wasm32-wasip2` 编译）；`ride-ratatui` 则回归纯原生 Host（`default-members` 之一），TUI Guest 侧不再有 Rust SDK Cargo 依赖，而是直接 vendor `wit/deps/ratatui.wit` 调用 WIT `ride:ratatui@0.3.0`。
 
 只读文档、脚本的提交可以 `git commit --no-verify`。代码改动不许跳过。
 
@@ -46,13 +46,13 @@
   `path: "wit"` 一个条目，依赖清单就是这个目录本身。
 - 契约的源在 owner 自己的 `wit/`：`kernel.wit` 在 `ride-kernel`，
   `provider.wit` / `agent.wit` / `persist.wit` / `workspace.wit` / `client.wit` 各在
-  `ride-std-<name>`，`tui.wit` 在 `crates/ride-tui/wit/tui.wit`（需要声明式 TUI 的模块在 `wit/deps/tui.wit` vendor 并受第 5 道 `cmp` 门禁守卫），`tauri.wit` 在 `crates/ride-tauri/wit/tauri.wit`。WASI 0.3 两份的源在 `ride-std-provider/wit/deps/`——
+  `ride-std-<name>`，`ratatui.wit` 在 `crates/ride-ratatui/wit/ratatui.wit`（需要声明式 Ratatui TUI 的模块在 `wit/deps/ratatui.wit` vendor 并受第 5 道 `cmp` 门禁守卫），`tauri.wit` 在 `crates/ride-tauri/wit/tauri.wit`。WASI 0.3 两份的源在 `ride-std-provider/wit/deps/`——
   它按需保留 `clocks.wit` 与 `http.wit`（已裁去未用的 `service`/`middleware` world
   及 `cli`/`filesystem`/`random`/`sockets`），其余需要时钟的模块只保留 `clocks.wit`。
 - 契约与 world 分文件，是为了消费方 vendor 契约时不被 owner 的 world 拖进
   自己不用的 wasi：instructions 与扩展模块需要 `workspace.wit` 的 `ext`
   接口，不需要 workspace 自己 world 里的 `wasi:clocks`。
-- host shell（`ride-tui` / `ride-tauri`）不是 bundle，不拷贝：`ride-kernel` 自身同构提供 Center 与 Peer 运行时，各端直接依赖 `ride-kernel`。
+- host shell（`ride-ratatui` / `ride-tauri`）不是 bundle，不拷贝：`ride-kernel` 自身同构提供 Center 与 Peer 运行时，各端直接依赖 `ride-kernel`。
 - 所有 `crates/ride-std/ride-std-*` 都是独立 wasm `cdylib` 模块，不再保留任何
   跨模块共享的原生 rlib（原 `ride-std-core`、`ride-std-conversation` 均已删除）。
 
@@ -70,9 +70,9 @@
 
 ## 重复代码扫描覆盖哪些目录（第 3 道）
 
-`crates/ride-kernel/src`、十二个 `ride-std` wasm crate 的 `src`，加上 `crates/ride-tui/src`、
+`crates/ride-kernel/src`、十二个 `ride-std` wasm crate 的 `src`，加上 `crates/ride-ratatui/src`、
 `crates/ride-cli/src`、`crates/ride-tauri/src`、`crates/ride-tauri/ui/{apps/shell,packages/sdk,packages/ui}/src`。
-`ride-std-core`、`ride-std-conversation`、`ride-ratatui`、`ride-std-client-adapter` 与已下线的 `crates/ride-flutter` 均已删除，不再扫描。
+`ride-std-core`、`ride-std-conversation`、`ride-std-client-adapter` 与已下线的 `crates/ride-flutter` 均已删除，不再扫描。
 
 历史上把共享 rlib 补进扫描范围时抓到过一处真实重复，说明「只扫 wasm crate 的 src」在存在共享 rlib 时是漏的：
 
@@ -206,7 +206,7 @@ EOF」这个前提已经不成立，结论却仍然成立，因为前提本身�
 - 修掉一处重复后，规范做法是**降低**基线（重跑 `--update-baseline`，count 变少）
   或什么都不做——旧指纹留着不会误报，只是账上有条死记录。
 
-**引擎客户端已纯化并收拢进 `ride-kernel`。** 原先的 `crates/ride-client` 已合并进 `crates/ride-kernel`（`runtime` 与 `storage`），TUI（`ride-tui`）与 GUI（`ride-tauri`）均直接依赖 `ride_kernel`。
+**引擎客户端已纯化并收拢进 `ride-kernel`。** 原先的 `crates/ride-client` 已合并进 `crates/ride-kernel`（`runtime` 与 `storage`），TUI（`ride-ratatui`）与 GUI（`ride-tauri`）均直接依赖 `ride_kernel`。
 
 **独立 wasm 模块之间的协议边界有两份（`workspace` ↔ `persist` ↔ `client` / `agent`）。** 共用的 `ride-std-conversation` rlib 取消之后，每个 `ride-std-*` crate 都是零内部 Rust 依赖的独立 wasm 模块：`ride-std-persist` 持有 Loro 文档与 schema，`ride-std-workspace`（`src/doc/`）持有服务端会话读写与状态机，`ride-std-client`（`src/protocol/`）只保留客户端请求/回复镜像与 wire 类型，`ride-std-agent`（`src/types_ext.rs`）只保留 turn 所需的最小 WIT 辅助。它们通过同一份 Loro 文档 schema、同一套 RPC/HTTP wire DTO 与同一份 `ride:std-provider/types` WIT 记录协作，天然存在协议/wire 边界拼写重复（`PromptRecord` / `Record` 字段、`Status` / `InboxEntry`、`config` / `time_at` 文档读取、`RideConfig` / `Provider` / `Model`、`Effort` / `ApiType` 名称映射、RPC/Frame wire 编解码）。这是取消共享 rlib 后的有意重复，已接受进基线；`ride-std-client/src/client/` 内部自己的重复**不**接受，必须复用一个函数。
 
@@ -225,7 +225,7 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
   crates/ride-std/ride-std-client/src crates/ride-std/ride-std-persist/src \
   crates/ride-std/ride-std-subagents/src crates/ride-std/ride-std-persona/src \
   crates/ride-std/ride-std-sources/src crates/ride-std/ride-std-time/src \
-  crates/ride-tui/src \
+  crates/ride-ratatui/src \
   crates/ride-cli/src crates/ride-tauri/src \
   crates/ride-tauri/ui/apps/shell/src \
   crates/ride-tauri/ui/packages/sdk/src \
@@ -295,7 +295,7 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
 | ~~`ride-std-conversation/src/engine.rs`（`Busy`）~~ | ~~`dead_code`~~ | 随 crate 删除，迁入 `ride-std-workspace` |
 | ~~`ride-std-core/src/engine.rs`（`Busy`）~~ | ~~`dead_code`~~ | 随 crate 删除，此豁免已不存在 |
 | `ride-std-workspace/src/workspace/conversation/drive.rs`（×2） | `too_many_arguments` | 推进一轮需要的上下文就是这些，收成 struct 只是给同样这些字段起名字 |
-| `crates/ride-tui/src/engine/widgets/markdown/renderer.rs` | `too_many_lines` | **DEBT**：markdown 事件表 |
+| `crates/ride-ratatui/src/engine/widgets/markdown/renderer.rs` | `too_many_lines` | **DEBT**：markdown 事件表 |
 | `ride-kernel/tests/*.rs`（×3） | `too_many_lines` | 端到端场景，每一步就是测试本身 |
 
 拆分把 `ride-std/src/platform/rt.rs` 一条变成了三份（machine、workspace、
@@ -398,12 +398,11 @@ sh .githooks/pre-commit
 cargo clippy --tests -- -D warnings
 for c in ride-std-agent ride-std-instructions ride-std-provider ride-std-workspace \
          ride-std-dispatch ride-std-client ride-std-persist ride-std-subagents \
-         ride-std-persona ride-std-sources ride-std-time ride-std-chat \
-         ride-tui; do
+         ride-std-persona ride-std-sources ride-std-time ride-std-chat; do
   cargo clippy -p "$c" --target wasm32-wasip2 --tests -- -D warnings
 done
 jscpd --min-tokens 100 --format rust,typescript,tsx --baseline .jscpd-baseline.json \
-      --fail-on-new-clones 0 crates/ride-kernel/src crates/ride-std/ride-std-*/src crates/ride-tui/src crates/ride-cli/src crates/ride-tauri/src crates/ride-tauri/ui/apps/shell/src crates/ride-tauri/ui/packages/sdk/src crates/ride-tauri/ui/packages/ui/src
+      --fail-on-new-clones 0 crates/ride-kernel/src crates/ride-std/ride-std-*/src crates/ride-ratatui/src crates/ride-cli/src crates/ride-tauri/src crates/ride-tauri/ui/apps/shell/src crates/ride-tauri/ui/packages/sdk/src crates/ride-tauri/ui/packages/ui/src
 pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck
 pnpm --dir crates/ride-tauri/ui --filter @ride/shell test
 

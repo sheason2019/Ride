@@ -13,7 +13,7 @@ members = [
     "crates/ride-std/ride-std-sources",
     "crates/ride-std/ride-std-time",
     "crates/ride-std/ride-std-chat",
-    "crates/ride-tui",
+    "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-tauri",
 ]
@@ -22,7 +22,7 @@ resolver = "2"
 # exercised through ride-kernel integration tests.
 default-members = [
     "crates/ride-kernel",
-    "crates/ride-tui",
+    "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-tauri",
 ]

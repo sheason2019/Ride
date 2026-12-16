@@ -1,11 +1,11 @@
-//! Persistent live WIT `ride:tui@0.3.0` DOM handles for `/chat`.
+//! Persistent live WIT `ride:ratatui@0.3.0` DOM handles for `/chat`.
 
 use crate::composer::ComposerNodes;
 use crate::help_card::{self, HelpCard};
 use crate::inbox;
 use crate::model::InboxItem;
-use crate::ride::tui::dom::{Node, Surface};
-use crate::ride::tui::types::{ModalProps, SurfaceTone, VirtualListProps};
+use crate::ride::ratatui::dom::{Node, Surface};
+use crate::ride::ratatui::types::{ModalProps, SurfaceTone, VirtualListProps};
 use crate::status_bar::{StatusBarInput, StatusBarNodes};
 use crate::ui;
 use crate::view::ChatView;

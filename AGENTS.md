@@ -26,7 +26,7 @@
 2. **追通道（How does it travel?）**：它走的是 `Conversation` 文档、`agent-events` WebSocket 还是内存 Channel？
 3. **追消费（Who reads/subscribes?）**：谁订阅了这个变化？
    - **警惕自激/重放风暴**：不要把状态回写动作再触发成新的 `AgentEvent` 广播，否则订阅端会无限循环。
-4. **追上下游展示（How is it viewed?）**：`crates/ride-std/ride-std-client/src/view/row.rs` 的 `row` 是如何把记录转换成 `PromptView` / `ChatPart` 的？TUI（`ride-tui` + `ride-std-chat`）和 GUI（`ride-tauri`）是否都只经各自引擎通道读这些类型？
+4. **追上下游展示（How is it viewed?）**：`crates/ride-std/ride-std-client/src/view/row.rs` 的 `row` 是如何把记录转换成 `PromptView` / `ChatPart` 的？TUI（`ride-ratatui` + `ride-std-chat`）和 GUI（`ride-tauri`）是否都只经各自引擎通道读这些类型？
 
 ### Step 3：减法优先编码（Subtraction Over Addition）
 写代码前先问自己：**“能不能通过删除冗余代码、合并状态、复用现有函数解决这个问题？”**
@@ -45,7 +45,7 @@
 - **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，它跑的不是「能不能编译」，而是「这份代码配不配 commit」：
   1. `cargo clippy --tests -- -D warnings`（native crates，含 `ride-tauri`）
   2. 十二个 `ride-std` wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip2 --tests -- -D warnings`（合并依赖 features 并行检查）
-     （`ride-std-agent` / `ride-std-instructions` / `ride-std-provider` / `ride-std-workspace` / `ride-std-client` / `ride-std-dispatch` / `ride-std-persist` / `ride-std-subagents` / `ride-std-persona` / `ride-std-sources` / `ride-std-time` / `ride-std-chat`；TUI guest 仅通过 `wit/deps/tui.wit` 与纯原生 Host `ride-tui` 解耦，不依赖 `ride-tui` Cargo 包）
+     （`ride-std-agent` / `ride-std-instructions` / `ride-std-provider` / `ride-std-workspace` / `ride-std-client` / `ride-std-dispatch` / `ride-std-persist` / `ride-std-subagents` / `ride-std-persona` / `ride-std-sources` / `ride-std-time` / `ride-std-chat`；TUI guest 仅通过 `wit/deps/ratatui.wit` 与纯原生 Host `ride-ratatui` 解耦，不依赖 `ride-ratatui` Cargo 包）
   3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust 与 `crates/ride-tauri/ui` TypeScript/TSX）
   4. 文件生产行数 ≤ 1000（超标存量文件冻结，只准缩）
   5. 每个 `wit/deps/*.wit` 与其唯一源逐字节相同（各模块只 vendor 自己需要的契约，拷贝不许漂移）
@@ -105,7 +105,7 @@
   - WebSocket 底层已内置 10 秒心跳（`PING_EVERY`）与 30 秒超时断连（`QUIET_AFTER`）以及自动重连退避。
   - **严禁**添加 HTTP `/ping` 路由、手动 `last_seen` 定时清扫协程（sweeper）或 SSE（`eventsource-stream`）流。
 - **视图语义统一在 wasm 侧 `crates/ride-std/ride-std-client/src/view/row.rs` 计算**：
-  - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_client::view::row::row` 决定，结果以 WIT/RPC 记录交给两端。TUI（`ride-tui` / `ride-std-chat`）和 GUI（`ride-tauri`）只负责把 `PromptView` 画出来，**严禁在客户端各自解析工具 JSON 参数去猜视图状态**。
+  - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_client::view::row::row` 决定，结果以 WIT/RPC 记录交给两端。TUI（`ride-ratatui` / `ride-std-chat`）和 GUI（`ride-tauri`）只负责把 `PromptView` 画出来，**严禁在客户端各自解析工具 JSON 参数去猜视图状态**。
 
 ---
 

@@ -1,4 +1,4 @@
-//! Pure WIT `ride:tui@0.3.0` TUI registration and runner for
+//! Pure WIT `ride:ratatui@0.3.0` TUI registration and runner for
 //! `ride-std-persona` (`/persona`).
 
 mod model;
@@ -6,8 +6,8 @@ mod view;
 
 use wit_bindgen::rt::async_support::spawn_local;
 
-use crate::ride::tui::host;
-use crate::ride::tui::types::{
+use crate::ride::ratatui::host;
+use crate::ride::ratatui::types::{
     Align, BorderStyle, BoxBorder, CommandSpec, Dimension, FlexDirection, Justify, Presentation,
     RoutePlacement, RouteSpec, Spacing, Style, SurfaceTone, Tone,
 };

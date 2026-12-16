@@ -4681,7 +4681,7 @@ version = "0.1.1"
 dependencies = [
  "clap",
  "ride-kernel",
- "ride-tui",
+ "ride-ratatui",
  "rpassword",
  "serde_json",
  "tokio",
@@ -4724,6 +4724,30 @@ dependencies = [
  "wasmtime-wasi",
  "wasmtime-wasi-http",
  "webpki-root-certs",
+]
+
+[[package]]
+name = "ride-ratatui"
+version = "0.1.1"
+dependencies = [
+ "arboard",
+ "crossterm",
+ "flate2",
+ "futures",
+ "png",
+ "pulldown-cmark",
+ "ratatui",
+ "ride-kernel",
+ "serde",
+ "serde_json",
+ "taffy",
+ "tar",
+ "tempfile",
+ "terminal-colorsaurus",
+ "thiserror 2.0.18",
+ "tokio",
+ "unicode-width",
+ "wasmtime",
 ]
 
 [[package]]
@@ -4900,30 +4924,6 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
- "wasmtime",
-]
-
-[[package]]
-name = "ride-tui"
-version = "0.1.1"
-dependencies = [
- "arboard",
- "crossterm",
- "flate2",
- "futures",
- "png",
- "pulldown-cmark",
- "ratatui",
- "ride-kernel",
- "serde",
- "serde_json",
- "taffy",
- "tar",
- "tempfile",
- "terminal-colorsaurus",
- "thiserror 2.0.18",
- "tokio",
- "unicode-width",
  "wasmtime",
 ]
 

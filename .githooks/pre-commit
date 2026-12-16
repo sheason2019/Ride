@@ -10,7 +10,7 @@
 # The six gates, and what each one is for:
 #
 #   1. `cargo clippy --tests -- -D warnings` on the native crates (`ride-kernel`,
-#      `ride-tui`, `ride-cli`, `ride-tauri`).
+#      `ride-ratatui`, `ride-cli`, `ride-tauri`).
 #   2. The same on the 12 wasm crates of `ride-std` (`wasm32-wasip2`).
 #   3. Copy-paste, via `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`
 #      across Rust and TypeScript/TSX sources.
@@ -62,7 +62,7 @@ if command -v jscpd >/dev/null 2>&1; then
             crates/ride-std/ride-std-subagents/src crates/ride-std/ride-std-persona/src \
             crates/ride-std/ride-std-sources/src crates/ride-std/ride-std-time/src \
             crates/ride-std/ride-std-chat/src \
-            crates/ride-tui/src \
+            crates/ride-ratatui/src \
             crates/ride-cli/src crates/ride-tauri/src \
             crates/ride-tauri/ui/apps/shell/src \
             crates/ride-tauri/ui/packages/sdk/src \
@@ -133,7 +133,7 @@ wit_source() {
         persist.wit)   echo crates/ride-std/ride-std-persist/wit/persist.wit ;;
         workspace.wit) echo crates/ride-std/ride-std-workspace/wit/workspace.wit ;;
         client.wit)    echo crates/ride-std/ride-std-client/wit/client.wit ;;
-        tui.wit)       echo crates/ride-tui/wit/tui.wit ;;
+        ratatui.wit)   echo crates/ride-ratatui/wit/ratatui.wit ;;
         tauri.wit)     echo crates/ride-tauri/wit/tauri.wit ;;
         clocks.wit|http.wit)
                        echo "crates/ride-std/ride-std-provider/wit/deps/$1" ;;

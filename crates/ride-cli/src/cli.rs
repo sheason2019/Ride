@@ -164,7 +164,7 @@ impl Cli {
         {
             initial_topics.push(("ride-std.active-agent".to_string(), json));
         }
-        ride_tui::run_connect(url, token, &initial_topics).await
+        ride_ratatui::run_connect(url, token, &initial_topics).await
     }
 
     async fn daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> {

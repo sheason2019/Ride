@@ -13,6 +13,6 @@ world workspace-guest {
     import rpc;
     import wasi:clocks/monotonic-clock@0.3.0;
     include ride:kernel/ride-module@0.2.0;
-    include ride:tui/tui-host@0.3.0;
+    include ride:ratatui/ratatui-host@0.3.0;
     import ride:tauri/host@0.2.0;
 }

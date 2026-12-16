@@ -101,7 +101,7 @@ impl exports::ride::kernel::module_guest::Guest for PersonaComponent {
             }
             NodeRole::Peer => {
                 let has_tauri = ctx.has_extension("ride:tauri@0.2.0");
-                let has_tui = ctx.has_extension("ride:tui@0.3.0");
+                let has_tui = ctx.has_extension("ride:ratatui@0.3.0");
                 if !has_tauri && !has_tui {
                     return Ok(());
                 }

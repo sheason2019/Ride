@@ -1,8 +1,8 @@
-//! Queued inbox items rendered above the composer in muted `◆` style via WIT `ride:tui@0.3.0`.
+//! Queued inbox items rendered above the composer in muted `◆` style via WIT `ride:ratatui@0.3.0`.
 
 use crate::model::InboxItem;
-use crate::ride::tui::dom::{Node, Surface};
-use crate::ride::tui::types::{Justify, SurfaceTone, Tone};
+use crate::ride::ratatui::dom::{Node, Surface};
+use crate::ride::ratatui::types::{Justify, SurfaceTone, Tone};
 use crate::ui;
 
 const MAX_VISIBLE_ITEMS: usize = 3;
@@ -65,8 +65,8 @@ pub fn sync_slot(surface: &Surface, slot: &Node, items: &[InboxItem]) {
                 bs.flex_grow = 1.0;
                 row.append_child(&surface.create_text(
                     &body,
-                    crate::ride::tui::types::TextWrap::Wrap,
-                    crate::ride::tui::types::TextAlign::Left,
+                    crate::ride::ratatui::types::TextWrap::Wrap,
+                    crate::ride::ratatui::types::TextAlign::Left,
                     &bs,
                 ));
                 row.append_child(&ui::text(surface, HINT, Tone::Muted));

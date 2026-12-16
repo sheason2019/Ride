@@ -1016,7 +1016,7 @@ mod tests {
                         name: "bash".into(),
                         verb: Some("Run".into()),
                         summary: Some("cargo test".into()),
-                        location: Some("crates/ride-tui".into()),
+                        location: Some("crates/ride-ratatui".into()),
                         display_style: ToolDisplayStyle::Code,
                         tail_preview: false,
                         arguments: Some("{\"cmd\":\"cargo test\"}".into()),

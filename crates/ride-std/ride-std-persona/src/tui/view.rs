@@ -1,10 +1,10 @@
-//! Pure WIT `ride:tui@0.3.0` view controller for `ride-std-persona` (`/persona`).
+//! Pure WIT `ride:ratatui@0.3.0` view controller for `ride-std-persona` (`/persona`).
 
 use serde_json::{Value, json};
 
-use crate::ride::tui::dom::{Node, Surface};
-use crate::ride::tui::host;
-use crate::ride::tui::types::{
+use crate::ride::ratatui::dom::{Node, Surface};
+use crate::ride::ratatui::host;
+use crate::ride::ratatui::types::{
     Align, Dimension, FlexDirection, InputProps, KeyEvent, ListItem, LogLevel, RouteMode, Spacing,
     SurfaceTone, TextAlign, TextSpan, TextWrap, Tone, UiEvent,
 };

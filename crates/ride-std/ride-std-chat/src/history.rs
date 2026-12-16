@@ -7,7 +7,7 @@ use serde_json::json;
 use crate::model::{
     CLIENT_BUNDLE, CLIENT_MODULE, ChatPart, PromptRole, PromptStatus, PromptView, StepMove,
 };
-use crate::ride::tui::dom::{Node, Surface};
+use crate::ride::ratatui::dom::{Node, Surface};
 use crate::row_render::{build_prompt_row, part_key};
 use crate::ui;
 

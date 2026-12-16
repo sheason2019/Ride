@@ -26,5 +26,5 @@ crates/ride-tauri/gen/apple/
 /crates/ride-kernel/tests/fixtures/lifecycle-module/target
 # So is the code-bundle fixture: a real bundle whose wasm the tests zip.
 /crates/ride-kernel/tests/fixtures/hello-bundle/target
-/crates/ride-tui/tests/fixtures/test-tui-guest/target
-/crates/ride-tui/tests/fixtures/test-tui-guest/Cargo.lock
+/crates/ride-ratatui/tests/fixtures/test-tui-guest/target
+/crates/ride-ratatui/tests/fixtures/test-tui-guest/Cargo.lock

@@ -1,12 +1,12 @@
-//! Conditional sub-agent tree panel below the status bar (`MAX_ROWS = 5`) via WIT `ride:tui@0.3.0`.
+//! Conditional sub-agent tree panel below the status bar (`MAX_ROWS = 5`) via WIT `ride:ratatui@0.3.0`.
 
 use std::collections::HashMap;
 
 use crate::model::{
     AgentInfo, format_elapsed, now_utc_ms, parse_rfc3339_ms, translate_agent_status,
 };
-use crate::ride::tui::dom::{Node, Surface};
-use crate::ride::tui::types::{Dimension, Justify, KeyEvent, SurfaceTone, Tone};
+use crate::ride::ratatui::dom::{Node, Surface};
+use crate::ride::ratatui::types::{Dimension, Justify, KeyEvent, SurfaceTone, Tone};
 use crate::ui;
 
 pub const MAX_ROWS: usize = 5;

@@ -1,8 +1,8 @@
-//! Two-row subtle status bar below the composer via WIT `ride:tui@0.3.0`.
+//! Two-row subtle status bar below the composer via WIT `ride:ratatui@0.3.0`.
 
 use crate::model::{AgentInfo, WorkspaceMeta, tildify, translate_agent_status};
-use crate::ride::tui::dom::{Node, Surface};
-use crate::ride::tui::types::{Dimension, Justify, SurfaceTone, TextAlign, TextWrap, Tone};
+use crate::ride::ratatui::dom::{Node, Surface};
+use crate::ride::ratatui::types::{Dimension, Justify, SurfaceTone, TextAlign, TextWrap, Tone};
 use crate::ui;
 
 pub struct StatusBarInput<'a> {

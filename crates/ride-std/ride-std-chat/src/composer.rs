@@ -1,10 +1,10 @@
-//! Direct WIT `ride:tui@0.3.0` composer state, slash completion, history recall, and attachments.
+//! Direct WIT `ride:ratatui@0.3.0` composer state, slash completion, history recall, and attachments.
 
 use base64::Engine;
 
 use crate::model::SlashCommandItem;
-use crate::ride::tui::dom::{Node, Surface};
-use crate::ride::tui::types::{Dimension, InputProps, KeyEvent, ListItem, SurfaceTone, Tone};
+use crate::ride::ratatui::dom::{Node, Surface};
+use crate::ride::ratatui::types::{Dimension, InputProps, KeyEvent, ListItem, SurfaceTone, Tone};
 use crate::ui;
 
 const HISTORY_LIMIT: usize = 64;

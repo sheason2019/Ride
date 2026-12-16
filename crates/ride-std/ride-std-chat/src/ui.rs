@@ -1,10 +1,10 @@
-//! Thin local helpers over generated `ride:tui@0.3.0` WIT bindings for `ride-std-chat`.
+//! Thin local helpers over generated `ride:ratatui@0.3.0` WIT bindings for `ride-std-chat`.
 
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::ride::tui::dom::{Node, Surface};
-use crate::ride::tui::host;
-use crate::ride::tui::types::{
+use crate::ride::ratatui::dom::{Node, Surface};
+use crate::ride::ratatui::host;
+use crate::ride::ratatui::types::{
     Align, BorderStyle, BoxBorder, Dimension, FlexDirection, Justify, Spacing, Style, SurfaceTone,
     TextAlign, TextSpan, TextWrap, Tone,
 };

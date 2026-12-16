@@ -1,4 +1,4 @@
-//! Direct WIT `ride:tui@0.3.0` node builders for `PromptView` rows inside `/chat`.
+//! Direct WIT `ride:ratatui@0.3.0` node builders for `PromptView` rows inside `/chat`.
 
 use std::collections::HashMap;
 
@@ -6,8 +6,8 @@ use crate::model::{
     ChatPart, NoticePart, PromptRole, PromptStatus, PromptView, ThinkingPart, ToolDisplayStyle,
     ToolPart, ToolStatus, format_elapsed, format_local_time, now_utc_ms, parse_rfc3339_ms, tildify,
 };
-use crate::ride::tui::dom::{Node, Surface};
-use crate::ride::tui::types::{CollapsibleProps, Tone};
+use crate::ride::ratatui::dom::{Node, Surface};
+use crate::ride::ratatui::types::{CollapsibleProps, Tone};
 use crate::ui;
 
 pub const TOOL_PREVIEW_LINES: usize = 16;
@@ -61,8 +61,8 @@ fn build_user_row(surface: &Surface, row: &PromptView) -> Node {
         ts.flex_grow = 1.0;
         msg_row.append_child(&surface.create_text(
             trimmed,
-            crate::ride::tui::types::TextWrap::Wrap,
-            crate::ride::tui::types::TextAlign::Left,
+            crate::ride::ratatui::types::TextWrap::Wrap,
+            crate::ride::ratatui::types::TextAlign::Left,
             &ts,
         ));
         root.append_child(&msg_row);
@@ -412,8 +412,8 @@ fn build_notice_row(surface: &Surface, row: &PromptView) -> Node {
                 ts.padding = ui::pad(2, 0);
                 root.append_child(&surface.create_text(
                     &format!("  · {}", c.text),
-                    crate::ride::tui::types::TextWrap::Wrap,
-                    crate::ride::tui::types::TextAlign::Left,
+                    crate::ride::ratatui::types::TextWrap::Wrap,
+                    crate::ride::ratatui::types::TextAlign::Left,
                     &ts,
                 ));
             }
@@ -432,8 +432,8 @@ fn build_notice_part(surface: &Surface, notice: &NoticePart) -> Node {
     s.padding = ui::pad(2, 0);
     surface.create_rich_text(
         &[ui::span_bold(&text, tone)],
-        crate::ride::tui::types::TextWrap::Truncate,
-        crate::ride::tui::types::TextAlign::Left,
+        crate::ride::ratatui::types::TextWrap::Truncate,
+        crate::ride::ratatui::types::TextAlign::Left,
         &s,
     )
 }
