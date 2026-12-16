@@ -4745,12 +4745,8 @@ version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "chrono",
- "ratatui",
- "ride-tui-sdk",
- "ride-tui-widgets",
  "serde",
  "serde_json",
- "unicode-width",
  "wit-bindgen 0.64.0",
 ]
 
@@ -4818,13 +4814,9 @@ name = "ride-std-persona"
 version = "0.1.1"
 dependencies = [
  "chrono",
- "ratatui",
- "ride-tui-sdk",
- "ride-tui-widgets",
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "unicode-width",
  "wit-bindgen 0.64.0",
 ]
 
@@ -4882,15 +4874,11 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "futures",
- "ratatui",
- "ride-tui-sdk",
- "ride-tui-widgets",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "thiserror 2.0.18",
  "tokio",
- "unicode-width",
  "uuid",
  "wit-bindgen 0.64.0",
  "zip",
@@ -4924,12 +4912,12 @@ dependencies = [
  "flate2",
  "futures",
  "png",
+ "pulldown-cmark",
  "ratatui",
  "ride-kernel",
- "ride-tui-sdk",
- "ride-tui-widgets",
  "serde",
  "serde_json",
+ "taffy",
  "tar",
  "tempfile",
  "terminal-colorsaurus",
@@ -4937,27 +4925,6 @@ dependencies = [
  "tokio",
  "unicode-width",
  "wasmtime",
-]
-
-[[package]]
-name = "ride-tui-sdk"
-version = "0.1.1"
-dependencies = [
- "ratatui",
- "serde",
- "serde_json",
- "unicode-width",
- "wit-bindgen 0.64.0",
-]
-
-[[package]]
-name = "ride-tui-widgets"
-version = "0.1.1"
-dependencies = [
- "pulldown-cmark",
- "ratatui",
- "ride-tui-sdk",
- "unicode-width",
 ]
 
 [[package]]
@@ -5602,6 +5569,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
+name = "slotmap"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdd58c3c93c3d278ca835519292445cb4b0d4dc59ccfdf7ceadaab3f8aeb4038"
+dependencies = [
+ "version_check",
+]
+
+[[package]]
 name = "smallvec"
 version = "1.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5859,6 +5835,17 @@ dependencies = [
  "pkg-config",
  "toml",
  "version-compare",
+]
+
+[[package]]
+name = "taffy"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0540afe6467b1fe9ac55f748212d517f3ae349e77c00aaafb3e57095576c2c8b"
+dependencies = [
+ "rustc-hash",
+ "serde",
+ "slotmap",
 ]
 
 [[package]]

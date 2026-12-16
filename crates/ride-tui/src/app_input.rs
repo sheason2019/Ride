@@ -1,12 +1,11 @@
 //! Input dispatch, L0/L1/L2 routing, mouse hit-testing, and palette actions for [`TuiAppHost`].
 
-use ride_tui_sdk::types::{Size, TuiEvent};
+use crate::types::Size;
 
 use crate::screens::EmptyAction;
 use crate::shell::{
     L0Action, L1HostShortcut, PaletteAction, ShellRects, match_l0, match_l1_shortcut,
 };
-use crate::terminal::input::{to_sdk_key, to_sdk_mouse};
 
 use super::TuiAppHost;
 
@@ -37,16 +36,16 @@ impl TuiAppHost {
         if !target_rect.contains((col, row).into()) {
             return;
         }
-        if let Some(sdk_mouse) = to_sdk_mouse(&mouse, col - target_rect.x, row - target_rect.y) {
-            self.router
-                .dispatch_focused_event(
-                    &self.registry,
-                    &self.services,
-                    TuiEvent::Mouse(sdk_mouse),
-                    content_size,
-                )
-                .await;
-        }
+        self.router
+            .dispatch_focused_mouse(
+                &self.registry,
+                &self.services,
+                &mouse,
+                col - target_rect.x,
+                row - target_rect.y,
+                content_size,
+            )
+            .await;
     }
 
     pub(crate) async fn handle_key(
@@ -132,16 +131,9 @@ impl TuiAppHost {
             return false;
         }
 
-        if let Some(sdk_key) = to_sdk_key(&key) {
-            self.router
-                .dispatch_focused_event(
-                    &self.registry,
-                    &self.services,
-                    TuiEvent::Key(sdk_key),
-                    content_size,
-                )
-                .await;
-        }
+        self.router
+            .dispatch_focused_key(&self.registry, &self.services, &key, content_size)
+            .await;
         false
     }
 
@@ -216,18 +208,15 @@ impl TuiAppHost {
                 }
                 if !self.router.modal_stack.is_empty() {
                     let depth_before = self.router.modal_stack.len();
-                    let handled = if let Some(sdk_key) = to_sdk_key(&raw_key) {
-                        self.router
-                            .dispatch_focused_event(
-                                &self.registry,
-                                &self.services,
-                                TuiEvent::Key(sdk_key),
-                                content_size,
-                            )
-                            .await
-                    } else {
-                        false
-                    };
+                    let handled = self
+                        .router
+                        .dispatch_focused_key(
+                            &self.registry,
+                            &self.services,
+                            &raw_key,
+                            content_size,
+                        )
+                        .await;
                     if !handled && self.router.modal_stack.len() == depth_before {
                         self.router.close_modal();
                     }
@@ -237,14 +226,12 @@ impl TuiAppHost {
                     self.open_daemon_screen();
                     return false;
                 }
-                if self.router.has_modules()
-                    && let Some(sdk_key) = to_sdk_key(&raw_key)
-                {
+                if self.router.has_modules() {
                     self.router
-                        .dispatch_focused_event(
+                        .dispatch_focused_key(
                             &self.registry,
                             &self.services,
-                            TuiEvent::Key(sdk_key),
+                            &raw_key,
                             content_size,
                         )
                         .await;

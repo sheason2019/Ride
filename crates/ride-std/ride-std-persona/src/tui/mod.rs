@@ -1,20 +1,25 @@
-//! Ratatui TUI registration and stream runner for `ride-std-persona` (`/persona`).
+//! Pure WIT `ride:tui@0.3.0` TUI registration and runner for
+//! `ride-std-persona` (`/persona`).
 
-mod editor_pane;
 mod model;
 mod view;
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) async fn mount_ratatui() -> Result<(), String> {
-    use ride_tui_sdk::types::{CommandSpec, Presentation, RoutePlacement, RouteSpec};
+use wit_bindgen::rt::async_support::spawn_local;
 
-    ride_tui_sdk::register_command(&CommandSpec {
+use crate::ride::tui::host;
+use crate::ride::tui::types::{
+    Align, BorderStyle, BoxBorder, CommandSpec, Dimension, FlexDirection, Justify, Presentation,
+    RoutePlacement, RouteSpec, Spacing, Style, SurfaceTone, Tone,
+};
+
+pub(crate) async fn mount_tui() -> Result<(), String> {
+    host::register_command(&CommandSpec {
         id: "persona.manage".into(),
         label: "管理人设".into(),
         route_path: "/persona".into(),
         presentation: Presentation::Modal,
     })?;
-    let rx = ride_tui_sdk::register_route(&RouteSpec {
+    let mut rx = host::register_route(RouteSpec {
         path: "/persona".into(),
         label: "人设".into(),
         placement: RoutePlacement::TopBar,
@@ -24,12 +29,44 @@ pub(crate) async fn mount_ratatui() -> Result<(), String> {
         hide_chrome: false,
     })
     .await?;
-    ride_tui_sdk::register_topics(&["ride-std.active-agent"])?;
-    ride_tui_sdk::spawn_local(ride_tui_sdk::run_route_stream::<view::PersonaView>(rx));
+    host::register_topics(&["ride-std.active-agent".to_string()])?;
+    spawn_local(async move {
+        while let Some(surface) = rx.next().await {
+            spawn_local(view::run_surface(surface));
+        }
+    });
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) async fn mount_ratatui() -> Result<(), String> {
-    Ok(())
+pub(super) fn ui_style(dir: FlexDirection) -> Style {
+    Style {
+        direction: dir,
+        flex_grow: 0.0,
+        width: Dimension::Auto,
+        height: Dimension::Auto,
+        max_width: None,
+        gap: 0,
+        padding: Spacing {
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+        },
+        align_items: Align::Stretch,
+        justify_content: Justify::Start,
+        border: None,
+        fg: Tone::Default,
+        bg: SurfaceTone::Transparent,
+        bold: false,
+        id: None,
+    }
+}
+
+pub(super) fn rounded_border(tone: Tone) -> BoxBorder {
+    BoxBorder {
+        style: BorderStyle::Rounded,
+        tone,
+        title: None,
+        shadow: false,
+    }
 }

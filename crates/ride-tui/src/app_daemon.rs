@@ -9,7 +9,6 @@ use ratatui::layout::Rect;
 use ride_kernel::bundle::{BundleReport, BundleView};
 use ride_kernel::http_client::{login, probe};
 use ride_kernel::{KernelConfig, KernelRuntime};
-use ride_tui_sdk::types::{Size, TuiEvent};
 
 use crate::runtime::{HostServices, SandboxLimits, TuiRouteRegistry, create_tui_extension};
 use crate::screens::{DaemonAction, DaemonProbeStatus, SurfaceTheme};
@@ -528,7 +527,6 @@ pub async fn run_connect(
     let mut inputs = Box::pin(crossterm_inputs());
     let mut burst = PasteBurst::default();
     let mut tick = tokio::time::interval(Duration::from_millis(50));
-    let started = Instant::now();
 
     loop {
         let (w, h) = crossterm::terminal::size().unwrap_or((80, 24));
@@ -553,24 +551,7 @@ pub async fn run_connect(
                 host.deliver_stream_wake(wake, area).await;
                 false
             }
-            _ = tick.tick() => {
-                if !host.is_layer1_active() && host.router.has_modules() {
-                    let rects = host.shell_rects(area);
-                    let content_size = Size {
-                        width: rects.content.width.max(1),
-                        height: rects.content.height.max(1),
-                    };
-                    host.router.dispatch_focused_event(
-                        &host.registry,
-                        &host.services,
-                        TuiEvent::Tick(started.elapsed().as_millis() as u64),
-                        content_size,
-                    ).await;
-                    host.drain_host_actions()
-                } else {
-                    false
-                }
-            }
+            _ = tick.tick() => false,
             _ = async {
                 match deadline {
                     Some(dl) => tokio::time::sleep_until(tokio::time::Instant::from_std(dl)).await,

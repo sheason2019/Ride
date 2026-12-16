@@ -3,10 +3,11 @@
 
 use std::collections::HashMap;
 
-use ratatui::buffer::Buffer;
+use crate::types::{Presentation, RouteMode, Size};
+use ratatui::layout::Rect;
 use ride_kernel::SyncedModule;
-use ride_tui_sdk::types::{Presentation, RouteMode, Size, ThemePalette};
 
+use crate::engine::SurfaceLayout;
 use crate::runtime::{RegisteredCommandEntry, RegisteredRouteEntry, RouteHandle, TuiRouteRegistry};
 
 use super::overlays::{PaletteAction, PaletteEntry};
@@ -49,10 +50,9 @@ pub struct RegisteredCommand {
 pub enum SlotState {
     Running {
         wasm: RouteHandle,
-        buffer: Buffer,
+        layout: Box<SurfaceLayout>,
         cursor: Option<(u16, u16)>,
-        capturing_text_input: bool,
-        dirty: bool,
+        last_area: Rect,
     },
     Faulted {
         message: String,
@@ -74,13 +74,7 @@ impl RouteSlot {
     }
 
     pub fn is_capturing_text(&self) -> bool {
-        matches!(
-            self.state,
-            SlotState::Running {
-                capturing_text_input: true,
-                ..
-            }
-        )
+        matches!(&self.state, SlotState::Running { wasm, .. } if wasm.is_capturing_text())
     }
 
     pub fn cursor(&self) -> Option<(u16, u16)> {
@@ -108,20 +102,12 @@ pub struct Router {
     pub split: Option<SplitView>,
     pub modal_stack: Vec<RouteSlot>,
     pub history: Vec<RouteId>,
-    pub theme: ThemePalette,
-    pub theme_dirty: bool,
-    pub pending_toasts: Vec<(ride_tui_sdk::types::LogLevel, String)>,
-    pub pending_host_actions: Vec<ride_tui_sdk::types::HostAction>,
+    pub pending_toasts: Vec<(crate::types::LogLevel, String)>,
+    pub pending_host_actions: Vec<crate::types::HostAction>,
     pub(crate) deferred_upgrades: HashMap<RouteId, RegisteredRoute>,
 }
 
 impl Router {
-    pub fn set_theme(&mut self, palette: ThemePalette) {
-        if self.theme != palette {
-            self.theme = palette;
-            self.theme_dirty = true;
-        }
-    }
     pub fn has_modules(&self) -> bool {
         !self.routes.is_empty()
     }
@@ -175,10 +161,10 @@ impl Router {
         Some(first.clone())
     }
 
-    /// Synchronizes route & command catalogs from live `ride:ratatui@0.2.0`
+    /// Synchronizes route & command catalogs from live `ride:tui@0.3.0`
     /// host registrations matched against active synchronized peer modules.
     pub fn sync_routes(&mut self, registry: &TuiRouteRegistry, synced: &[SyncedModule]) {
-        use ride_tui_sdk::types::LogLevel;
+        use crate::types::LogLevel;
 
         let mut new_routes = Vec::new();
         for entry in registry.snapshot_routes() {

@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
+use crate::engine::widgets::editor::Editor;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ride_kernel::DangerousPermission;
 use ride_kernel::bundle::{BundleView, ModuleApprovalMap, permission_name};
-use ride_tui_widgets::editor::Editor;
 
 #[derive(Debug, Clone)]
 pub enum Panel {

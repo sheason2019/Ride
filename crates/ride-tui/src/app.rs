@@ -10,13 +10,13 @@ mod render;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::types::{HostAction, LogLevel, Size, UiEvent};
 use futures::stream::{FuturesUnordered, StreamExt};
 use ratatui::layout::Rect;
 use ride_kernel::bundle::{BundleCatalogConfig, BundleView, load_catalog};
 use ride_kernel::{
     BundleModulesUpdated, BundleSyncState, ConnectionState, KernelRuntime, SyncReason, SyncedModule,
 };
-use ride_tui_sdk::types::{HostAction, LogLevel, Size, TuiEvent};
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::platform::ClipboardProvider;
@@ -86,10 +86,7 @@ impl TuiAppHost {
             Some(include_str!("../../../config/bundle-catalog.default.json")),
         );
         let theme = SurfaceTheme::from_env();
-        let router = Router {
-            theme: theme.to_wit_palette(),
-            ..Router::default()
-        };
+        let router = Router::default();
         let mut host = Self {
             client,
             services,
@@ -131,7 +128,6 @@ impl TuiAppHost {
 
     pub fn set_theme(&mut self, theme: SurfaceTheme) {
         self.theme = theme;
-        self.router.set_theme(theme.to_wit_palette());
     }
 
     pub fn is_layer1_active(&self) -> bool {
@@ -267,7 +263,7 @@ impl TuiAppHost {
         if !self.is_layer1_active() && self.router.has_modules() {
             let rects = self.shell_rects(area);
             self.router
-                .prepare_frame(&self.registry, &self.services, rects)
+                .prepare_frame(&self.registry, &self.services, rects, &self.theme)
                 .await;
             let _ = self.drain_host_actions();
         }
@@ -327,7 +323,7 @@ impl TuiAppHost {
                         .dispatch_focused_event(
                             &self.registry,
                             &self.services,
-                            TuiEvent::Resize(sz),
+                            UiEvent::Resize(sz),
                             sz,
                         )
                         .await;
@@ -341,12 +337,7 @@ impl TuiAppHost {
                     self.palette.paste(&text);
                 } else if self.router.has_modules() {
                     self.router
-                        .dispatch_focused_event(
-                            &self.registry,
-                            &self.services,
-                            TuiEvent::Paste(text),
-                            content_size,
-                        )
+                        .dispatch_focused_paste(&self.registry, &self.services, text, content_size)
                         .await;
                 }
                 false

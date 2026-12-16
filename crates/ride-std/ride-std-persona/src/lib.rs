@@ -101,8 +101,8 @@ impl exports::ride::kernel::module_guest::Guest for PersonaComponent {
             }
             NodeRole::Peer => {
                 let has_tauri = ctx.has_extension("ride:tauri@0.2.0");
-                let has_ratatui = ctx.has_extension("ride:ratatui@0.2.0");
-                if !has_tauri && !has_ratatui {
+                let has_tui = ctx.has_extension("ride:tui@0.3.0");
+                if !has_tauri && !has_tui {
                     return Ok(());
                 }
                 if has_tauri {
@@ -132,8 +132,8 @@ impl exports::ride::kernel::module_guest::Guest for PersonaComponent {
                     })?;
                     tauri_host::register_topics(&["ride-std.active-agent".into()])?;
                 }
-                if has_ratatui {
-                    tui::mount_ratatui().await?;
+                if has_tui {
+                    tui::mount_tui().await?;
                 }
                 ctx.ready();
                 ctx.wait_teardown().await;

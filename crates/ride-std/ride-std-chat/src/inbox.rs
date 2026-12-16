@@ -1,100 +1,92 @@
-//! Queued inbox items rendered above the composer in muted `◆` style.
-
-use ratatui::style::Style;
-use ratatui::text::{Line, Span};
-use ride_tui_widgets::text::{CONTENT_PAD, LEAD, blank_line_bg, lead_span, with_lead, wrapped};
-use ride_tui_widgets::theme::WidgetTheme;
-use unicode_width::UnicodeWidthStr;
+//! Queued inbox items rendered above the composer in muted `◆` style via WIT `ride:tui@0.3.0`.
 
 use crate::model::InboxItem;
+use crate::ride::tui::dom::{Node, Surface};
+use crate::ride::tui::types::{Justify, SurfaceTone, Tone};
+use crate::ui;
 
 const MAX_VISIBLE_ITEMS: usize = 3;
-const HINT: &str = "  ↑ 编辑";
+const HINT: &str = "↑ 编辑";
 
-pub fn lines(items: &[InboxItem], width: usize, theme: &WidgetTheme) -> Vec<Line<'static>> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboxLine {
+    Summary(String),
+    Item { body: String, show_hint: bool },
+}
+
+pub fn format_inbox_lines(items: &[InboxItem]) -> Vec<InboxLine> {
     if items.is_empty() {
         return Vec::new();
     }
-    let width = width.max(1);
-    let body_w = width.saturating_sub(CONTENT_PAD + LEAD).max(1);
     let earlier = items.len().saturating_sub(MAX_VISIBLE_ITEMS);
-    let mut out = Vec::new();
+    let mut lines = Vec::new();
     if earlier > 0 {
-        let muted = Style::new().fg(theme.muted).bg(theme.bg);
-        out.extend(with_lead(
-            wrapped(&format!("… 还有 {earlier} 条更早排队"), body_w, muted, 0),
-            Some(("↳", muted)),
-            theme.bg,
-        ));
+        lines.push(InboxLine::Summary(format!("↳ … 还有 {earlier} 条更早排队")));
     }
     for (i, item) in items.iter().enumerate().skip(earlier) {
-        let hint = if i + 1 == items.len() { HINT } else { "" };
-        out.extend(render_item(item, hint, width, body_w, theme));
+        let is_last = i + 1 == items.len();
+        let text = item.text.trim();
+        let body = if text.is_empty() && !item.media.is_empty() {
+            format!("◆ [{} 张图片]", item.media.len())
+        } else if item.media.is_empty() {
+            format!("◆ {text}")
+        } else {
+            format!("◆ {text} [{} 张图片]", item.media.len())
+        };
+        lines.push(InboxLine::Item {
+            body,
+            show_hint: is_last,
+        });
     }
-    out.push(blank_line_bg(width, theme.bg));
-    out
+    lines
 }
 
-fn render_item(
-    item: &InboxItem,
-    hint: &str,
-    width: usize,
-    body_w: usize,
-    theme: &WidgetTheme,
-) -> Vec<Line<'static>> {
-    let waiting = Style::new().fg(theme.fg_secondary).bg(theme.bg);
-    let muted = Style::new().fg(theme.muted).bg(theme.bg);
-    let text = item.text.trim();
-    let mut out = if text.is_empty() && !item.media.is_empty() {
-        vec![Line::from(vec![
-            lead_span(Some(("◆", waiting)), theme.bg),
-            Span::styled(format!("[{} 张图片]", item.media.len()), waiting),
-        ])]
-    } else {
-        let mut body = with_lead(
-            wrapped(text, body_w, waiting, 0),
-            Some(("◆", waiting)),
-            theme.bg,
-        );
-        for _ in 0..item.media.len() {
-            body.push(Line::from(vec![
-                lead_span(None, theme.bg),
-                Span::styled("[图片]", muted),
-            ]));
-        }
-        body
-    };
-
-    if !hint.is_empty()
-        && let Some(last) = out.last_mut()
-    {
-        let used: usize = last
-            .spans
-            .iter()
-            .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-            .sum();
-        let hint_w = UnicodeWidthStr::width(hint);
-        let pad = width.saturating_sub(used + hint_w);
-        if pad > 0 {
-            last.spans
-                .push(Span::styled(" ".repeat(pad), Style::new().bg(theme.bg)));
-        }
-        last.spans.push(Span::styled(hint.to_string(), muted));
+pub fn sync_slot(surface: &Surface, slot: &Node, items: &[InboxItem]) {
+    slot.clear_children();
+    let lines = format_inbox_lines(items);
+    if lines.is_empty() {
+        return;
     }
-    out
+    let mut box_s = ui::col();
+    box_s.padding = ui::pad(2, 0);
+    box_s.bg = SurfaceTone::Canvas;
+    let wrapper = surface.create_box(&box_s);
+    for line in lines {
+        match line {
+            InboxLine::Summary(txt) => {
+                wrapper.append_child(&ui::text_trunc(surface, &txt, Tone::Muted))
+            }
+            InboxLine::Item { body, show_hint } if show_hint => {
+                let mut rs = ui::row();
+                rs.justify_content = Justify::SpaceBetween;
+                let row = surface.create_box(&rs);
+                let mut bs = ui::col();
+                bs.fg = Tone::Secondary;
+                bs.flex_grow = 1.0;
+                row.append_child(&surface.create_text(
+                    &body,
+                    crate::ride::tui::types::TextWrap::Wrap,
+                    crate::ride::tui::types::TextAlign::Left,
+                    &bs,
+                ));
+                row.append_child(&ui::text(surface, HINT, Tone::Muted));
+                wrapper.append_child(&row);
+            }
+            InboxLine::Item { body, .. } => {
+                wrapper.append_child(&ui::text(surface, &body, Tone::Secondary));
+            }
+        }
+    }
+    slot.append_child(&wrapper);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn line_text(line: &Line<'_>) -> String {
-        line.spans.iter().map(|s| s.content.as_ref()).collect()
-    }
-
     #[test]
-    fn empty_inbox_has_zero_height() {
-        assert!(lines(&[], 80, &WidgetTheme::DARK_DEFAULT).is_empty());
+    fn empty_inbox_renders_none() {
+        assert!(format_inbox_lines(&[]).is_empty());
     }
 
     #[test]
@@ -117,15 +109,14 @@ mod tests {
                 media: vec![],
             },
         ];
-        let rendered = lines(&items, 48, &WidgetTheme::LIGHT_DEFAULT);
-        let joined: Vec<String> = rendered.iter().map(line_text).collect();
-        assert!(joined[0].contains("↳") && joined[0].contains("1 条更早"));
-        assert!(joined.iter().any(|l| l.contains("◆ latest")));
-        assert!(
-            joined
-                .iter()
-                .any(|l| l.contains("◆ latest") && l.ends_with("↑ 编辑"))
+        let lines = format_inbox_lines(&items);
+        assert_eq!(lines[0], InboxLine::Summary("↳ … 还有 1 条更早排队".into()));
+        assert_eq!(
+            lines.last(),
+            Some(&InboxLine::Item {
+                body: "◆ latest".into(),
+                show_hint: true,
+            })
         );
-        assert!(joined.last().unwrap().trim().is_empty());
     }
 }

@@ -1,293 +1,452 @@
-//! Minimalist Stained Glass cell/line formatting for `PromptView`.
+//! Direct WIT `ride:tui@0.3.0` node builders for `PromptView` rows inside `/chat`.
 
 use std::collections::HashMap;
-use std::sync::Arc;
-
-use ratatui::style::Style;
-use ratatui::text::{Line, Span};
-use ride_tui_widgets::markdown::render_lines_at;
-use ride_tui_widgets::markdown::stream::StreamMarkdownCache;
-use ride_tui_widgets::text::{
-    CONTENT_PAD, LEAD, blank_line_bg, clip_display_width, format_elapsed, lead_span, tildify,
-    with_lead, wrap_chunks, wrapped,
-};
-use ride_tui_widgets::theme::WidgetTheme;
-use unicode_width::UnicodeWidthStr;
 
 use crate::model::{
     ChatPart, NoticePart, PromptRole, PromptStatus, PromptView, ThinkingPart, ToolDisplayStyle,
-    ToolPart, ToolStatus, format_local_time, parse_rfc3339_ms, spinner_frame,
+    ToolPart, ToolStatus, format_elapsed, format_local_time, now_utc_ms, parse_rfc3339_ms, tildify,
 };
+use crate::ride::tui::dom::{Node, Surface};
+use crate::ride::tui::types::{CollapsibleProps, Tone};
+use crate::ui;
 
 pub const TOOL_PREVIEW_LINES: usize = 16;
 pub const TOOL_TAIL_LINES: usize = 3;
 
-#[derive(Debug, Clone)]
-pub struct ToggleSpan {
-    pub local_line: usize,
-    pub key: String,
-}
-
-#[derive(Clone)]
-pub struct CachedPart {
-    pub part: ChatPart,
-    pub opened: bool,
-    pub is_lead: bool,
-    pub streaming: bool,
-    pub lines: Arc<[Line<'static>]>,
-    pub stream: StreamMarkdownCache,
-}
-
-#[derive(Clone)]
-pub struct RenderedRow {
-    pub lines: Arc<[Line<'static>]>,
-    pub toggles: Vec<ToggleSpan>,
-}
-
-pub struct RenderCtx<'a> {
-    pub width: u16,
-    pub theme: &'a WidgetTheme,
-    pub open_activity: &'a HashMap<String, bool>,
-    pub tick_ms: u64,
-    pub now_ms: i64,
-    pub clocks_only: bool,
-}
-
-pub fn part_has_live_clock(part: &ChatPart, streaming: bool) -> bool {
+pub fn part_key(row_id: &str, idx: usize, part: &ChatPart) -> Option<String> {
     match part {
-        ChatPart::Tool(tool) => tool.status == ToolStatus::Running,
-        ChatPart::Thinking(t) => streaming && !t.ended && t.started_at.is_some(),
-        _ => false,
+        ChatPart::Thinking(_) => Some(format!("{row_id}:t:{idx}")),
+        ChatPart::Tool(_) => Some(format!("{row_id}:tool:{idx}")),
+        _ => None,
     }
 }
 
-pub fn render_prompt_row(
+pub fn build_prompt_row(
+    surface: &Surface,
     row: &PromptView,
-    ctx: &RenderCtx<'_>,
-    cached: &mut Vec<CachedPart>,
-) -> RenderedRow {
-    let w = (ctx.width as usize).max(16);
-    let mut lines = Vec::new();
-    let mut toggles = Vec::new();
-
+    open_activity: &HashMap<String, bool>,
+) -> (Node, HashMap<usize, Node>) {
+    let now_ms = now_utc_ms();
     match row.role {
-        PromptRole::User => render_user_row(row, w, ctx.theme, &mut lines),
-        PromptRole::Assistant => {
-            render_assistant_row(row, w, ctx, cached, &mut lines, &mut toggles);
-        }
-        PromptRole::Report => render_report_row(row, w, ctx, &mut lines, &mut toggles),
-        PromptRole::Compaction => render_compaction_row(row, w, ctx.theme, &mut lines),
-        PromptRole::Notice | PromptRole::Other => render_notice_row(row, w, ctx.theme, &mut lines),
-    }
-
-    RenderedRow {
-        lines: Arc::from(lines),
-        toggles,
+        PromptRole::User => (build_user_row(surface, row), HashMap::new()),
+        PromptRole::Assistant => build_assistant_row(surface, row, open_activity, now_ms),
+        PromptRole::Report => (
+            build_report_row(surface, row, open_activity),
+            HashMap::new(),
+        ),
+        PromptRole::Compaction => (build_compaction_row(surface, row), HashMap::new()),
+        PromptRole::Notice | PromptRole::Other => (build_notice_row(surface, row), HashMap::new()),
     }
 }
 
-fn render_user_row(row: &PromptView, w: usize, theme: &WidgetTheme, out: &mut Vec<Line<'static>>) {
-    let user_style = Style::new().fg(theme.user_fg).bg(theme.bg);
-    let muted = Style::new().fg(theme.muted).bg(theme.bg);
+fn build_user_row(surface: &Surface, row: &PromptView) -> Node {
+    let root = surface.create_box(&ui::col());
     if let Some(sender) = &row.sender {
         let label = match sender.sent_at.as_deref().and_then(format_local_time) {
             Some(at) => format!("{} · {at}", sender.label),
             None => sender.label.clone(),
         };
-        out.push(Line::from(vec![
-            lead_span(None, theme.bg),
-            Span::styled(label, user_style),
-        ]));
+        root.append_child(&ui::text(surface, &format!("  {label}"), Tone::User));
     }
-    let body_w = w.saturating_sub(CONTENT_PAD + LEAD).max(1);
-    let text = row
-        .parts
+    let text = collect_content_text(row);
+    let trimmed = text.trim();
+    if !trimmed.is_empty() {
+        let mut rs = ui::row();
+        rs.gap = 1;
+        rs.padding = ui::pad(2, 0);
+        let msg_row = surface.create_box(&rs);
+        msg_row.append_child(&ui::text(surface, "◆", Tone::User));
+        let mut ts = ui::col();
+        ts.fg = Tone::User;
+        ts.flex_grow = 1.0;
+        msg_row.append_child(&surface.create_text(
+            trimmed,
+            crate::ride::tui::types::TextWrap::Wrap,
+            crate::ride::tui::types::TextAlign::Left,
+            &ts,
+        ));
+        root.append_child(&msg_row);
+    }
+    for idx in 0..row.images.len() {
+        let mark = if trimmed.is_empty() && idx == 0 {
+            "◆ "
+        } else {
+            "  "
+        };
+        root.append_child(&ui::text(surface, &format!("  {mark}[图片]"), Tone::Muted));
+    }
+    root
+}
+
+fn build_assistant_row(
+    surface: &Surface,
+    row: &PromptView,
+    open_activity: &HashMap<String, bool>,
+    now_ms: i64,
+) -> (Node, HashMap<usize, Node>) {
+    let streaming = row.status == PromptStatus::Streaming;
+    let mut marked_reply = false;
+    let mut root_s = ui::col();
+    root_s.gap = 1;
+    let root = surface.create_box(&root_s);
+    let mut md_nodes = HashMap::new();
+
+    for (idx, part) in row.parts.iter().enumerate() {
+        let key = part_key(&row.id, idx, part);
+        let opened = key
+            .as_deref()
+            .is_some_and(|k| open_activity.get(k).copied().unwrap_or(false));
+        let has_text = matches!(part, ChatPart::Content(c) if !c.text.trim().is_empty());
+        let is_lead = has_text && !marked_reply;
+        marked_reply |= has_text;
+
+        let node = match part {
+            ChatPart::Content(c) => {
+                let mut md_s = ui::col();
+                md_s.flex_grow = 1.0;
+                let md = surface.create_markdown(&c.text, streaming, false, &md_s);
+                md_nodes.insert(idx, md);
+                let md_ref = md_nodes.get(&idx).expect("just inserted");
+                if is_lead {
+                    let mut rs = ui::row();
+                    rs.gap = 1;
+                    rs.padding = ui::pad(2, 0);
+                    let wrapper = surface.create_box(&rs);
+                    wrapper.append_child(&ui::text(surface, "●", Tone::Default));
+                    wrapper.append_child(md_ref);
+                    wrapper
+                } else {
+                    let mut cs = ui::col();
+                    cs.padding = ui::pad(2, 0);
+                    let wrapper = surface.create_box(&cs);
+                    wrapper.append_child(md_ref);
+                    wrapper
+                }
+            }
+            ChatPart::Thinking(t) => {
+                build_thinking_node(surface, t, key.unwrap(), opened, streaming, now_ms)
+            }
+            ChatPart::Tool(tool) => build_tool_node(surface, tool, key.unwrap(), opened, now_ms),
+            ChatPart::Video(v) => ui::text(
+                surface,
+                &format!("    [视频] {} ({})", v.alt, v.url),
+                Tone::Accent,
+            ),
+            ChatPart::File(f) => ui::text(
+                surface,
+                &format!("    [文件] {} ({})", f.name, f.url),
+                Tone::Accent,
+            ),
+            ChatPart::Notice(n) => build_notice_part(surface, n),
+        };
+        root.append_child(&node);
+    }
+
+    if row.status == PromptStatus::Interrupted {
+        root.append_child(&ui::text(surface, "    [已中断]", Tone::Warning));
+    }
+    if streaming {
+        let mut sp_s = ui::col();
+        sp_s.padding = ui::pad(2, 0);
+        root.append_child(&surface.create_spinner(Some("回复中…"), Tone::Accent, &sp_s));
+    }
+    (root, md_nodes)
+}
+
+fn build_thinking_node(
+    surface: &Surface,
+    t: &ThinkingPart,
+    key: String,
+    open: bool,
+    streaming: bool,
+    now_ms: i64,
+) -> Node {
+    let badge = thinking_elapsed_label(t, streaming, now_ms);
+    let mut cs = ui::col();
+    cs.padding = ui::pad(2, 0);
+    cs.id = Some(key);
+    let card = surface.create_collapsible(
+        &CollapsibleProps {
+            header: "思考".to_string(),
+            summary: None,
+            badge,
+            badge_tone: Tone::Muted,
+            collapsed: !open,
+        },
+        &cs,
+    );
+    if !t.text.trim().is_empty() {
+        let md = surface.create_markdown(&t.text, streaming && !t.ended, true, &ui::col());
+        card.append_child(&md);
+    }
+    card
+}
+
+fn tool_headline_and_target(tool: &ToolPart) -> (String, Option<String>) {
+    let headline = tool
+        .verb
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if tool.name.is_empty() {
+            "工具"
+        } else {
+            tool.name.as_str()
+        })
+        .to_string();
+    let target = tool
+        .summary
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or_else(|| tool.location.as_deref().filter(|s| !s.is_empty()))
+        .map(|raw| {
+            if tool.display_style == ToolDisplayStyle::Path {
+                tildify(raw)
+            } else {
+                raw.to_string()
+            }
+        });
+    (headline, target)
+}
+
+fn build_tool_node(
+    surface: &Surface,
+    tool: &ToolPart,
+    key: String,
+    open: bool,
+    now_ms: i64,
+) -> Node {
+    let (headline, target) = tool_headline_and_target(tool);
+    let (badge, badge_tone) = tool_verdict(tool, now_ms);
+
+    let mut cs = ui::col();
+    cs.padding = ui::pad(2, 0);
+    cs.id = Some(key);
+    let card = surface.create_collapsible(
+        &CollapsibleProps {
+            header: headline,
+            summary: target.clone(),
+            badge,
+            badge_tone,
+            collapsed: !open,
+        },
+        &cs,
+    );
+
+    let title = match (tool.verb.as_deref().unwrap_or_default(), target.as_deref()) {
+        ("delegate", Some(t)) => format!("子任务：{t}"),
+        (_, Some(t)) => t.to_string(),
+        (_, None) => tool.arguments.clone().unwrap_or_default(),
+    };
+    if !title.is_empty() {
+        card.append_child(&ui::text(surface, &title, Tone::Secondary));
+    }
+    if !tool.media.is_empty() {
+        card.append_child(&ui::text(
+            surface,
+            &format!("[{} 张参考图片]", tool.media.len()),
+            Tone::Secondary,
+        ));
+    }
+    let stdout = tool.output.as_deref().unwrap_or_default().trim_end();
+    let stderr = tool.stderr.as_deref().unwrap_or_default().trim_end();
+    if !stdout.is_empty() {
+        let tone = if tool.status == ToolStatus::Failed {
+            Tone::Warning
+        } else {
+            Tone::Secondary
+        };
+        for line in preview_lines(stdout, tool.tail_preview) {
+            card.append_child(&ui::text(surface, &line, tone));
+        }
+    }
+    if !stderr.is_empty() {
+        for line in preview_lines(stderr, tool.tail_preview) {
+            card.append_child(&ui::text(surface, &line, Tone::Error));
+        }
+    }
+    if tool.status == ToolStatus::Unfinished {
+        card.append_child(&ui::text(surface, "未完成", Tone::Warning));
+    }
+
+    if !open && tool.status == ToolStatus::Running && (!stdout.is_empty() || !stderr.is_empty()) {
+        let wrapper = surface.create_box(&ui::col());
+        wrapper.append_child(&card);
+        for raw in [stdout, stderr] {
+            for line in tool_tail_lines(raw) {
+                wrapper.append_child(&ui::text_trunc(surface, &line, Tone::Secondary));
+            }
+        }
+        wrapper
+    } else {
+        card
+    }
+}
+
+pub fn tool_verdict(tool: &ToolPart, now_ms: i64) -> (Option<String>, Tone) {
+    let mut parts = Vec::new();
+    let live_ms = if tool.status == ToolStatus::Running {
+        tool.started_at
+            .as_deref()
+            .and_then(parse_rfc3339_ms)
+            .map(|since| now_ms - since)
+    } else {
+        None
+    };
+    let settled_ms = tool.elapsed_ms.map(|m| m as i64).filter(|m| *m > 0);
+    if let Some(ms) = live_ms.or(settled_ms).filter(|ms| *ms > 0) {
+        parts.push(format_elapsed(ms));
+    }
+    let (suffix, tone) = match tool.status {
+        ToolStatus::Failed => (Some("✗"), Tone::Error),
+        ToolStatus::TimedOut => (Some("已超时"), Tone::Warning),
+        ToolStatus::Unfinished => (Some("未完成"), Tone::Warning),
+        ToolStatus::Succeeded => (Some("✓"), Tone::Success),
+        ToolStatus::Running => (None, Tone::Accent),
+    };
+    if let Some(s) = suffix {
+        parts.push(s.to_string());
+    }
+    if !tool.media.is_empty() {
+        parts.push(format!("{} 张图片", tool.media.len()));
+    }
+    if parts.is_empty() {
+        (None, tone)
+    } else {
+        (Some(parts.join(" · ")), tone)
+    }
+}
+
+pub fn preview_lines(text: &str, newest: bool) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let hidden = lines.len().saturating_sub(TOOL_PREVIEW_LINES);
+    let mut rows = Vec::with_capacity(TOOL_PREVIEW_LINES + 2);
+    if newest && hidden > 0 {
+        rows.push(format!("… +{hidden} 条更早"));
+    }
+    let slice = if newest {
+        &lines[hidden..]
+    } else {
+        &lines[..lines.len().min(TOOL_PREVIEW_LINES)]
+    };
+    rows.extend(slice.iter().map(|l| (*l).to_string()));
+    if !newest && hidden > 0 {
+        rows.push(format!("… +{hidden} 条更多"));
+    }
+    rows
+}
+
+pub fn tool_tail_lines(text: &str) -> Vec<String> {
+    let whole = text.strip_suffix('\n').unwrap_or(text);
+    if whole.is_empty() {
+        return Vec::new();
+    }
+    let mut rows: Vec<&str> = whole
+        .rsplit('\n')
+        .take(TOOL_TAIL_LINES)
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
+    rows.reverse();
+    rows.into_iter().map(|r| format!("    {r}")).collect()
+}
+
+fn build_report_row(
+    surface: &Surface,
+    row: &PromptView,
+    open_activity: &HashMap<String, bool>,
+) -> Node {
+    let key = format!("{}:report", row.id);
+    let open = open_activity.get(&key).copied().unwrap_or(false);
+    let name = row
+        .sender
+        .as_ref()
+        .map(|s| s.label.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("子任务");
+    let mut cs = ui::col();
+    cs.padding = ui::pad(2, 0);
+    cs.id = Some(key);
+    let card = surface.create_collapsible(
+        &CollapsibleProps {
+            header: "新进度汇报".to_string(),
+            summary: Some(name.to_string()),
+            badge: None,
+            badge_tone: Tone::Muted,
+            collapsed: !open,
+        },
+        &cs,
+    );
+    let text = collect_content_text(row);
+    if !text.trim().is_empty() {
+        card.append_child(&ui::text(surface, &text, Tone::Muted));
+    }
+    card
+}
+
+fn build_compaction_row(surface: &Surface, row: &PromptView) -> Node {
+    let mut cs = ui::col();
+    cs.gap = 1;
+    let root = surface.create_box(&cs);
+    let mut ds = ui::col();
+    ds.fg = Tone::Accent;
+    root.append_child(&surface.create_divider(Some("上下文压缩开始"), false, &ds));
+    let text = collect_content_text(row);
+    if !text.trim().is_empty() {
+        let mut ms = ui::col();
+        ms.padding = ui::pad(2, 0);
+        root.append_child(&surface.create_markdown(&text, false, false, &ms));
+    }
+    if row.status == PromptStatus::Complete {
+        root.append_child(&surface.create_divider(Some("上下文压缩完成"), false, &ds));
+    }
+    root
+}
+
+fn build_notice_row(surface: &Surface, row: &PromptView) -> Node {
+    let root = surface.create_box(&ui::col());
+    for part in &row.parts {
+        match part {
+            ChatPart::Notice(n) => root.append_child(&build_notice_part(surface, n)),
+            ChatPart::Content(c) => {
+                let mut ts = ui::col();
+                ts.fg = Tone::Muted;
+                ts.padding = ui::pad(2, 0);
+                root.append_child(&surface.create_text(
+                    &format!("  · {}", c.text),
+                    crate::ride::tui::types::TextWrap::Wrap,
+                    crate::ride::tui::types::TextAlign::Left,
+                    &ts,
+                ));
+            }
+            _ => {}
+        }
+    }
+    root
+}
+
+fn build_notice_part(surface: &Surface, notice: &NoticePart) -> Node {
+    let (text, tone) = match notice {
+        NoticePart::Interrupted => ("! 运行已中断".to_string(), Tone::Warning),
+        NoticePart::Failed(err) => (format!("! 错误：{err}"), Tone::Error),
+    };
+    let mut s = ui::col();
+    s.padding = ui::pad(2, 0);
+    surface.create_rich_text(
+        &[ui::span_bold(&text, tone)],
+        crate::ride::tui::types::TextWrap::Truncate,
+        crate::ride::tui::types::TextAlign::Left,
+        &s,
+    )
+}
+
+fn collect_content_text(row: &PromptView) -> String {
+    row.parts
         .iter()
         .filter_map(|p| match p {
             ChatPart::Content(c) => Some(c.text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()
-        .join("\n");
-    let trimmed = text.trim();
-    if !trimmed.is_empty() {
-        out.extend(with_lead(
-            wrapped(trimmed, body_w, user_style, 0),
-            Some(("◆", user_style)),
-            theme.bg,
-        ));
-    }
-    for idx in 0..row.images.len() {
-        let mark = (trimmed.is_empty() && idx == 0).then_some(("◆", user_style));
-        out.push(Line::from(vec![
-            lead_span(mark, theme.bg),
-            Span::styled("[图片]", muted),
-        ]));
-    }
-}
-
-fn render_assistant_row(
-    row: &PromptView,
-    w: usize,
-    ctx: &RenderCtx<'_>,
-    cached: &mut Vec<CachedPart>,
-    out: &mut Vec<Line<'static>>,
-    toggles: &mut Vec<ToggleSpan>,
-) {
-    let streaming = row.status == PromptStatus::Streaming;
-    let mut marked_reply = false;
-    let mut first = true;
-    let mut prev_cache = std::mem::take(cached);
-
-    for (idx, part) in row.parts.iter().enumerate() {
-        let key = match part {
-            ChatPart::Thinking(_) => format!("{}:t:{idx}", row.id),
-            ChatPart::Tool(_) => format!("{}:tool:{idx}", row.id),
-            _ => String::new(),
-        };
-        let opened = !key.is_empty() && ctx.open_activity.get(&key).copied().unwrap_or(false);
-        let has_text = matches!(part, ChatPart::Content(c) if !c.text.trim().is_empty());
-        let is_lead = has_text && !marked_reply;
-        marked_reply |= has_text;
-        let live_clock = part_has_live_clock(part, streaming);
-
-        let hit = prev_cache.get(idx).is_some_and(|prev| {
-            prev.part == *part
-                && prev.opened == opened
-                && prev.is_lead == is_lead
-                && prev.streaming == streaming
-                && (!live_clock || (ctx.clocks_only && matches!(part, ChatPart::Thinking(_))))
-        });
-
-        let part_lines: Arc<[Line<'static>]> = if hit {
-            let mut lines = prev_cache[idx].lines.clone();
-            if ctx.clocks_only
-                && live_clock
-                && let ChatPart::Thinking(t) = part
-            {
-                let mut refreshed = Vec::with_capacity(lines.len().max(1));
-                refreshed.push(thinking_header_line(
-                    t, opened, streaming, ctx.now_ms, ctx.theme,
-                ));
-                if let Some(rest) = lines.get(1..) {
-                    refreshed.extend_from_slice(rest);
-                }
-                lines = Arc::from(refreshed);
-                prev_cache[idx].lines = lines.clone();
-            }
-            lines
-        } else {
-            let mut stream = prev_cache
-                .get_mut(idx)
-                .map_or_else(StreamMarkdownCache::default, |s| {
-                    std::mem::take(&mut s.stream)
-                });
-            let fresh: Arc<[Line<'static>]> = match part {
-                ChatPart::Content(c) => {
-                    let md_theme = ctx.theme.markdown_normal();
-                    let lines = if streaming {
-                        stream.render(&c.text, w, md_theme, CONTENT_PAD + LEAD, is_lead)
-                    } else {
-                        markdown_lines(&c.text, w, md_theme, is_lead)
-                    };
-                    lines.into()
-                }
-                ChatPart::Thinking(t) => {
-                    render_thinking_part(t, w, opened, streaming, ctx.now_ms, ctx.theme).into()
-                }
-                ChatPart::Tool(tool) => {
-                    render_tool_part(tool, w, opened, ctx.tick_ms, ctx.now_ms, ctx.theme).into()
-                }
-                ChatPart::Video(v) => vec![Line::from(vec![
-                    lead_span(None, ctx.theme.bg),
-                    Span::styled(
-                        format!("[视频] {} ({})", v.alt, v.url),
-                        Style::new().fg(ctx.theme.link_fg).bg(ctx.theme.bg),
-                    ),
-                ])]
-                .into(),
-                ChatPart::File(f) => vec![Line::from(vec![
-                    lead_span(None, ctx.theme.bg),
-                    Span::styled(
-                        format!("[文件] {} ({})", f.name, f.url),
-                        Style::new().fg(ctx.theme.link_fg).bg(ctx.theme.bg),
-                    ),
-                ])]
-                .into(),
-                ChatPart::Notice(n) => render_notice_part(n, w, ctx.theme).into(),
-            };
-            let entry = CachedPart {
-                part: part.clone(),
-                opened,
-                is_lead,
-                streaming,
-                lines: fresh.clone(),
-                stream: stream.keep_while_streaming(streaming),
-            };
-            if idx < prev_cache.len() {
-                prev_cache[idx] = entry;
-            } else {
-                prev_cache.push(entry);
-            }
-            fresh
-        };
-
-        if part_lines.is_empty() {
-            continue;
-        }
-        if !first {
-            out.push(blank_line_bg(w, ctx.theme.bg));
-        }
-        first = false;
-        if !key.is_empty() {
-            toggles.push(ToggleSpan {
-                local_line: out.len(),
-                key,
-            });
-        }
-        out.extend(part_lines.iter().cloned());
-    }
-
-    prev_cache.truncate(row.parts.len());
-    *cached = prev_cache;
-
-    if row.status == PromptStatus::Interrupted {
-        if !out.is_empty() {
-            out.push(blank_line_bg(w, ctx.theme.bg));
-        }
-        out.extend(with_lead(
-            vec![Line::from(Span::styled(
-                "[已中断]",
-                Style::new().fg(ctx.theme.warning).bg(ctx.theme.bg),
-            ))],
-            None,
-            ctx.theme.bg,
-        ));
-    }
-}
-
-fn markdown_lines(
-    text: &str,
-    w: usize,
-    md_theme: ride_tui_widgets::theme::MarkdownTheme,
-    lead: bool,
-) -> Vec<Line<'static>> {
-    let indent = CONTENT_PAD + LEAD;
-    let mut lines = render_lines_at(text, w, md_theme, indent);
-    lines.retain(|l| !l.spans.is_empty());
-    if lines.is_empty() {
-        lines.push(Line::from(""));
-        return lines;
-    }
-    if lead
-        && let Some(first) = lines.first_mut()
-        && let Some(span) = first.spans.first_mut()
-        && span.content.trim().is_empty()
-        && span.content.len() == indent
-    {
-        *span = lead_span(Some(("●", Style::new().fg(md_theme.text_fg))), md_theme.bg);
-    }
-    lines
+        .join("\n")
 }
 
 fn thinking_elapsed_label(t: &ThinkingPart, writing: bool, now_ms: i64) -> Option<String> {
@@ -301,436 +460,18 @@ fn thinking_elapsed_label(t: &ThinkingPart, writing: bool, now_ms: i64) -> Optio
     (ms > 0).then(|| format_elapsed(ms))
 }
 
-fn thinking_header_line(
-    t: &ThinkingPart,
-    open: bool,
-    writing: bool,
-    now_ms: i64,
-    theme: &WidgetTheme,
-) -> Line<'static> {
-    let arrow = if open { "▾ " } else { "▸ " };
-    let label = match thinking_elapsed_label(t, writing, now_ms) {
-        Some(elapsed) => format!("思考 · {elapsed}"),
-        None => "思考".to_string(),
-    };
-    let st = Style::new().fg(theme.fg_secondary).bg(theme.bg);
-    Line::from(vec![
-        Span::styled(format!("{}{arrow}", " ".repeat(CONTENT_PAD)), st),
-        Span::styled(label, st),
-    ])
-}
-
-fn render_thinking_part(
-    t: &ThinkingPart,
-    w: usize,
-    open: bool,
-    writing: bool,
-    now_ms: i64,
-    theme: &WidgetTheme,
-) -> Vec<Line<'static>> {
-    let mut out = vec![thinking_header_line(t, open, writing, now_ms, theme)];
-    if open && !t.text.trim().is_empty() {
-        out.push(blank_line_bg(w, theme.bg));
-        let mut body = render_lines_at(&t.text, w, theme.markdown_thinking(), CONTENT_PAD + LEAD);
-        body.retain(|l| !l.spans.is_empty());
-        out.extend(body);
-    }
-    out
-}
-
-pub fn render_tool_part(
-    tool: &ToolPart,
-    w: usize,
-    open: bool,
-    tick_ms: u64,
-    now_ms: i64,
-    theme: &WidgetTheme,
-) -> Vec<Line<'static>> {
-    let w = w.max(1);
-    let mut out = vec![tool_header_line(tool, w, open, tick_ms, now_ms, theme)];
-    if !open && tool.status == ToolStatus::Running {
-        let stdout = tool.output.as_deref().unwrap_or_default().trim_end();
-        let stderr = tool.stderr.as_deref().unwrap_or_default().trim_end();
-        for text in [stdout, stderr] {
-            if !text.is_empty() {
-                out.extend(tool_tail_lines(text, w, theme));
-            }
-        }
-    }
-    if open {
-        let mut body = tool_title_lines(tool, w, theme);
-        body.extend(tool_answer_lines(tool, w, theme));
-        if !body.is_empty() {
-            out.push(blank_line_bg(w, theme.bg));
-            out.extend(body);
-        }
-    }
-    out
-}
-
-fn tool_header_line(
-    tool: &ToolPart,
-    width: usize,
-    open: bool,
-    tick_ms: u64,
-    now_ms: i64,
-    theme: &WidgetTheme,
-) -> Line<'static> {
-    let lead = if tool.status == ToolStatus::Running {
-        spinner_frame(tick_ms)
-    } else if open {
-        "▾"
-    } else {
-        "▸"
-    };
-    let head = Style::new()
-        .fg(if tool.status == ToolStatus::Failed {
-            theme.error
-        } else {
-            theme.fg
-        })
-        .bg(theme.bg)
-        .bold();
-    let body = Style::new().fg(theme.fg_secondary).bg(theme.bg);
-    let warn = Style::new().fg(theme.warning).bg(theme.bg);
-
-    let mut verdict = String::new();
-    let live_ms = if tool.status == ToolStatus::Running {
-        tool.started_at
-            .as_deref()
-            .and_then(parse_rfc3339_ms)
-            .map(|since| now_ms - since)
-    } else {
-        None
-    };
-    let settled_ms = tool.elapsed_ms.map(|m| m as i64).filter(|m| *m > 0);
-    if let Some(ms) = live_ms.or(settled_ms).filter(|ms| *ms > 0) {
-        verdict.push_str(&format_elapsed(ms));
-    }
-    match tool.status {
-        ToolStatus::Failed => verdict.push_str(" ✗"),
-        ToolStatus::TimedOut => verdict.push_str(" · 已超时"),
-        ToolStatus::Unfinished => verdict.push_str(" · 未完成"),
-        ToolStatus::Succeeded => verdict.push_str(" ✓"),
-        ToolStatus::Running => {}
-    }
-    if !tool.media.is_empty() {
-        verdict.push_str(&format!(" · {} 张图片", tool.media.len()));
-    }
-    let tail = if verdict.is_empty() {
-        String::new()
-    } else {
-        format!(" · {verdict}")
-    };
-
-    let headline =
-        tool.verb
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(if tool.name.is_empty() {
-                "工具"
-            } else {
-                tool.name.as_str()
-            });
-    let front = CONTENT_PAD + lead.width() + 1;
-    let room = width
-        .saturating_sub(front + headline.width() + tail.width())
-        .max(1);
-    let mut spans = vec![
-        Span::styled(" ".repeat(CONTENT_PAD), body),
-        Span::styled(lead.to_string(), body),
-        Span::styled(" ", body),
-        Span::styled(headline.to_string(), head),
-    ];
-    let target = tool
-        .summary
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .or_else(|| tool.location.as_deref().filter(|s| !s.is_empty()));
-    if let Some(raw_target) = target {
-        let shown = if tool.display_style == ToolDisplayStyle::Path {
-            tildify(raw_target)
-        } else {
-            raw_target.to_string()
-        };
-        spans.push(Span::styled(" ", body));
-        spans.push(Span::styled(
-            clip_display_width(&shown, room.saturating_sub(1).max(1)),
-            body,
-        ));
-    }
-    if !tail.is_empty() {
-        let st = if tool.status == ToolStatus::Failed {
-            warn
-        } else {
-            body
-        };
-        spans.push(Span::styled(tail, st));
-    }
-    Line::from(spans)
-}
-
-fn tool_title_lines(tool: &ToolPart, width: usize, theme: &WidgetTheme) -> Vec<Line<'static>> {
-    let body_w = width.saturating_sub(CONTENT_PAD + LEAD).max(1);
-    let body = Style::new().fg(theme.fg_secondary).bg(theme.bg);
-    let target = tool
-        .summary
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .or_else(|| tool.location.as_deref().filter(|s| !s.is_empty()));
-    let title = match (tool.verb.as_deref().unwrap_or_default(), target) {
-        ("delegate", Some(t)) => format!("子任务：{t}"),
-        ("read" | "write" | "edit", Some(t)) => tildify(t),
-        (_, Some(t)) => t.to_string(),
-        (_, None) => tool.arguments.clone().unwrap_or_default(),
-    };
-    let mut out = Vec::new();
-    if !title.is_empty() {
-        out.extend(with_lead(wrapped(&title, body_w, body, 0), None, theme.bg));
-    }
-    if !tool.media.is_empty() {
-        out.extend(with_lead(
-            wrapped(
-                &format!("[{} 张参考图片]", tool.media.len()),
-                body_w,
-                body,
-                0,
-            ),
-            None,
-            theme.bg,
-        ));
-    }
-    out
-}
-
-fn tool_answer_lines(tool: &ToolPart, width: usize, theme: &WidgetTheme) -> Vec<Line<'static>> {
-    let warn = Style::new().fg(theme.warning).bg(theme.bg);
-    let body = Style::new().fg(theme.fg_secondary).bg(theme.bg);
-    let err_body = Style::new().fg(theme.error).bg(theme.bg);
-    let mut out = Vec::new();
-    let stdout = tool.output.as_deref().unwrap_or_default().trim_end();
-    let stderr = tool.stderr.as_deref().unwrap_or_default().trim_end();
-    if !stdout.is_empty() {
-        let st = if tool.status == ToolStatus::Failed {
-            warn
-        } else {
-            body
-        };
-        out.extend(preview_lines(stdout, st, tool.tail_preview, width, theme));
-    }
-    if !stderr.is_empty() {
-        out.extend(preview_lines(
-            stderr,
-            err_body,
-            tool.tail_preview,
-            width,
-            theme,
-        ));
-    }
-    if tool.status == ToolStatus::Unfinished {
-        out.push(Line::from(vec![
-            lead_span(None, theme.bg),
-            Span::styled("未完成", warn),
-        ]));
-    }
-    out
-}
-
-fn preview_lines(
-    text: &str,
-    style: Style,
-    newest: bool,
-    width: usize,
-    theme: &WidgetTheme,
-) -> Vec<Line<'static>> {
-    let lines: Vec<&str> = text.lines().collect();
-    let hidden = lines.len().saturating_sub(TOOL_PREVIEW_LINES);
-    let mut rows: Vec<String> = Vec::with_capacity(TOOL_PREVIEW_LINES + 1);
-    if newest && hidden > 0 {
-        rows.push(format!("… +{hidden} 条更早"));
-    }
-    let slice = if newest {
-        &lines[hidden..]
-    } else {
-        &lines[..lines.len().min(TOOL_PREVIEW_LINES)]
-    };
-    rows.extend(slice.iter().map(|line| (*line).to_string()));
-    if !newest && hidden > 0 {
-        rows.push(format!("… +{hidden} 条更多"));
-    }
-    let inner = width.saturating_sub(CONTENT_PAD + LEAD + 1).max(1);
-    rows.into_iter()
-        .flat_map(|r| wrap_chunks(&r, inner))
-        .map(|chunk| Line::from(vec![lead_span(None, theme.bg), Span::styled(chunk, style)]))
-        .collect()
-}
-
-fn tool_tail_lines(text: &str, width: usize, theme: &WidgetTheme) -> Vec<Line<'static>> {
-    let whole = text.strip_suffix('\n').unwrap_or(text);
-    if whole.is_empty() {
-        return Vec::new();
-    }
-    let body = Style::new().fg(theme.fg_secondary).bg(theme.bg);
-    let inner = width.saturating_sub(CONTENT_PAD + LEAD + 1).max(1);
-    let mut rows: Vec<&str> = whole
-        .rsplit('\n')
-        .take(TOOL_TAIL_LINES)
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
-        .collect();
-    rows.reverse();
-    rows.into_iter()
-        .flat_map(|r| wrap_chunks(r, inner))
-        .map(|chunk| Line::from(vec![lead_span(None, theme.bg), Span::styled(chunk, body)]))
-        .collect()
-}
-
-fn render_report_row(
-    row: &PromptView,
-    w: usize,
-    ctx: &RenderCtx<'_>,
-    out: &mut Vec<Line<'static>>,
-    toggles: &mut Vec<ToggleSpan>,
-) {
-    let key = format!("{}:report", row.id);
-    let open = ctx.open_activity.get(&key).copied().unwrap_or(false);
-    toggles.push(ToggleSpan {
-        local_line: out.len(),
-        key,
-    });
-    let theme = ctx.theme;
-    let head = Style::new().fg(theme.fg).bg(theme.bg);
-    let body = Style::new().fg(theme.fg_secondary).bg(theme.bg);
-    let muted = Style::new().fg(theme.muted).bg(theme.bg);
-    let name = row
-        .sender
-        .as_ref()
-        .map(|s| s.label.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("子任务");
-    let arrow = if open { "▾" } else { "▸" };
-    out.push(Line::from(vec![
-        lead_span(Some((arrow, head)), theme.bg),
-        Span::styled("新进度汇报", head.bold()),
-        Span::styled(" ", body),
-        Span::styled(name.to_string(), body),
-    ]));
-    if open {
-        let text = row
-            .parts
-            .iter()
-            .filter_map(|p| match p {
-                ChatPart::Content(c) => Some(c.text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let body_w = w.saturating_sub(CONTENT_PAD + LEAD).max(1);
-        out.push(blank_line_bg(w, theme.bg));
-        out.extend(with_lead(wrapped(&text, body_w, muted, 0), None, theme.bg));
-    }
-}
-
-fn render_compaction_row(
-    row: &PromptView,
-    w: usize,
-    theme: &WidgetTheme,
-    out: &mut Vec<Line<'static>>,
-) {
-    let accent = Style::new().fg(theme.accent).bg(theme.bg);
-    let dim = Style::new().fg(theme.border).bg(theme.bg);
-    out.push(rule_line(Some("上下文压缩开始"), w, accent, dim));
-    let text = row
-        .parts
-        .iter()
-        .filter_map(|p| match p {
-            ChatPart::Content(c) => Some(c.text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    if !text.trim().is_empty() {
-        out.push(blank_line_bg(w, theme.bg));
-        let mut md = render_lines_at(&text, w, theme.markdown_normal(), CONTENT_PAD);
-        md.retain(|l| !l.spans.is_empty());
-        out.extend(md);
-    }
-    if row.status == PromptStatus::Complete {
-        out.push(blank_line_bg(w, theme.bg));
-        out.push(rule_line(Some("上下文压缩完成"), w, accent, dim));
-    }
-}
-
-fn rule_line(label: Option<&str>, width: usize, accent: Style, dim: Style) -> Line<'static> {
-    match label.filter(|s| !s.is_empty()) {
-        Some(text) => {
-            let lw = text.width();
-            let tail = width.saturating_sub(lw + 3);
-            Line::from(vec![
-                Span::styled("─", dim),
-                Span::styled(format!(" {text} "), accent),
-                Span::styled("─".repeat(tail), dim),
-            ])
-        }
-        None => Line::from(Span::styled("─".repeat(width), dim)),
-    }
-}
-
-fn render_notice_row(
-    row: &PromptView,
-    w: usize,
-    theme: &WidgetTheme,
-    out: &mut Vec<Line<'static>>,
-) {
-    let body_w = w.saturating_sub(CONTENT_PAD + LEAD).max(1);
-    for part in &row.parts {
-        match part {
-            ChatPart::Notice(n) => out.extend(render_notice_part(n, w, theme)),
-            ChatPart::Content(c) => out.extend(with_lead(
-                wrapped(
-                    &c.text,
-                    body_w,
-                    Style::new().fg(theme.muted).bg(theme.bg),
-                    0,
-                ),
-                Some(("·", Style::new().fg(theme.muted).bg(theme.bg))),
-                theme.bg,
-            )),
-            _ => {}
-        }
-    }
-}
-
-fn render_notice_part(notice: &NoticePart, w: usize, theme: &WidgetTheme) -> Vec<Line<'static>> {
-    let body_w = w.saturating_sub(CONTENT_PAD + LEAD).max(1);
-    let (text, color) = match notice {
-        NoticePart::Interrupted => ("运行已中断".to_string(), theme.warning),
-        NoticePart::Failed(err) => (format!("错误：{err}"), theme.error),
-    };
-    let style = Style::new().fg(color).bg(theme.bg);
-    with_lead(
-        wrapped(&text, body_w, style, 0),
-        Some(("!", style.bold())),
-        theme.bg,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ContentPart, PromptRole};
-
-    fn line_text(line: &Line<'_>) -> String {
-        line.spans.iter().map(|s| s.content.as_ref()).collect()
-    }
 
     #[test]
-    fn tool_card_uses_transparent_bg_hides_raw_json_and_windows_output() {
+    fn tool_verdict_and_windowed_output_hide_raw_json() {
         let many_lines: Vec<String> = (1..=24).map(|i| format!("line-{i}")).collect();
         let tool = ToolPart {
             call_id: "c1".into(),
             name: "bash".into(),
             verb: Some("运行".into()),
-            summary: Some("/Users/demo/project/really/long/file.rs".into()),
+            summary: Some("/Users/demo/project/file.rs".into()),
             location: None,
             display_style: ToolDisplayStyle::Path,
             tail_preview: true,
@@ -743,28 +484,26 @@ mod tests {
             started_at: None,
             elapsed_ms: Some(8_400),
         };
-        let light = WidgetTheme::LIGHT_DEFAULT;
 
-        let collapsed = render_tool_part(&tool, 48, false, 0, 0, &light);
-        assert_eq!(collapsed.len(), 1);
-        let head = line_text(&collapsed[0]);
-        assert!(head.contains("▸ 运行"), "{head}");
-        assert!(head.contains("8.4s ✓ · 1 张图片"), "{head}");
-        assert!(!head.contains("\"cmd\""), "{head}");
-        assert_eq!(collapsed[0].spans[0].style.bg, Some(light.bg));
-
-        let opened = render_tool_part(&tool, 80, true, 0, 0, &light);
-        let joined: Vec<String> = opened.iter().map(line_text).collect();
+        let (headline, target) = tool_headline_and_target(&tool);
+        assert_eq!(headline, "运行");
+        assert!(target.is_some());
+        let (badge, tone) = tool_verdict(&tool, 0);
+        assert_eq!(tone, Tone::Success);
         assert!(
-            joined.iter().any(|l| l.contains("… +8 条更早")),
-            "{joined:?}"
+            badge
+                .as_deref()
+                .is_some_and(|b| b.contains("8.4s · ✓ · 1 张图片")),
+            "{badge:?}"
         );
-        assert!(joined.iter().any(|l| l.contains("line-24")), "{joined:?}");
-        assert!(!joined.iter().any(|l| l.contains("\"cmd\"")), "{joined:?}");
+        let preview = preview_lines(tool.output.as_deref().unwrap(), tool.tail_preview);
+        assert_eq!(preview[0], "… +8 条更早");
+        assert_eq!(preview.last().map(String::as_str), Some("line-24"));
+        assert!(!preview.iter().any(|l| l.contains("\"cmd\"")));
     }
 
     #[test]
-    fn running_tool_card_trails_last_three_lines_and_live_spinner() {
+    fn running_tool_trails_last_three_lines_with_live_timer() {
         let tool = ToolPart {
             call_id: "c2".into(),
             name: "bash".into(),
@@ -782,81 +521,14 @@ mod tests {
             started_at: Some("2026-12-09T00:00:00Z".into()),
             elapsed_ms: None,
         };
-        let dark = WidgetTheme::DARK_DEFAULT;
         let now_ms = parse_rfc3339_ms("2026-12-09T00:00:03.500Z").unwrap();
-        let lines = render_tool_part(&tool, 80, false, 100, now_ms, &dark);
-        assert_eq!(lines.len(), 4);
-        assert!(line_text(&lines[0]).contains("⠙ 运行 cargo test · 3.5s"));
-        assert!(line_text(&lines[1]).contains("l3"));
-        assert!(line_text(&lines[3]).contains("l5"));
-    }
-
-    #[test]
-    fn compaction_report_and_thinking_blocks_render_adaptively() {
-        let light = WidgetTheme::LIGHT_DEFAULT;
-        let ctx = RenderCtx {
-            width: 50,
-            theme: &light,
-            open_activity: &HashMap::new(),
-            tick_ms: 0,
-            now_ms: parse_rfc3339_ms("2026-12-09T00:00:05.000Z").unwrap(),
-            clocks_only: false,
-        };
-        let row = PromptView {
-            id: "r1".into(),
-            role: PromptRole::Compaction,
-            status: PromptStatus::Complete,
-            sender: None,
-            images: vec![],
-            parts: vec![ChatPart::Content(ContentPart {
-                text: "已压缩旧消息".into(),
-            })],
-        };
-        let mut cache = Vec::new();
-        let rendered = render_prompt_row(&row, &ctx, &mut cache);
-        let texts: Vec<String> = rendered.lines.iter().map(line_text).collect();
-        assert!(texts[0].contains("上下文压缩开始"));
-        assert!(texts.last().unwrap().contains("上下文压缩完成"));
-        assert_eq!(rendered.lines[0].spans[0].style.bg, Some(light.bg));
-    }
-
-    #[test]
-    fn tool_call_without_output_keeps_one_gap_under_its_header() {
-        let tool = ToolPart {
-            call_id: "c3".into(),
-            name: "bash".into(),
-            verb: Some("run".into()),
-            summary: Some("true".into()),
-            location: None,
-            display_style: ToolDisplayStyle::Code,
-            tail_preview: false,
-            arguments: Some("true".into()),
-            media: vec![],
-            output: None,
-            stderr: None,
-            exit_code: None,
-            status: ToolStatus::Succeeded,
-            started_at: None,
-            elapsed_ms: None,
-        };
-        let dark = WidgetTheme::DARK_DEFAULT;
-        let collapsed = render_tool_part(&tool, 80, false, 0, 0, &dark);
-        assert_eq!(
-            collapsed.len(),
-            1,
-            "a folded card with no answer is its header alone"
-        );
-
-        let lines = render_tool_part(&tool, 80, true, 0, 0, &dark);
-        let rows: Vec<String> = lines.iter().map(line_text).collect();
-        assert!(rows.len() >= 2, "an opened card has a body: {rows:?}");
+        let (badge, tone) = tool_verdict(&tool, now_ms);
+        assert_eq!(tone, Tone::Accent);
         assert!(
-            rows[1].trim().is_empty(),
-            "one blank line holds the gap under the header: {rows:?}"
+            badge.as_deref().is_some_and(|b| b.contains("3.5s")),
+            "{badge:?}"
         );
-        assert!(
-            rows.iter().skip(2).all(|r| !r.trim().is_empty()),
-            "nothing blank trails the gap: {rows:?}"
-        );
+        let tail = tool_tail_lines(tool.output.as_deref().unwrap());
+        assert_eq!(tail, vec!["    l3", "    l4", "    l5"]);
     }
 }

@@ -1,26 +1,16 @@
-//! Multiline composer with `◆` marker, SlashMenu, attachments, and legacy keybindings.
+//! Direct WIT `ride:tui@0.3.0` composer state, slash completion, history recall, and attachments.
 
 use base64::Engine;
-use ratatui::buffer::Buffer;
-use ratatui::layout::{Position, Rect};
-use ratatui::style::Style;
-use ratatui::text::{Line, Span};
-use ride_tui_sdk::types::KeyEvent;
-use ride_tui_widgets::editor::{
-    EDITOR_BORDER_V, EDITOR_MAX_ROWS, EDITOR_MIN_ROWS, Editor, all_wrapped_rows, cursor_visual_pos,
-};
-use ride_tui_widgets::text::{
-    CONTENT_PAD, LEAD, clip_display_width, lead_span, scroll_top, truncate_to_display_width,
-    visual_row_count,
-};
-use ride_tui_widgets::theme::WidgetTheme;
-use unicode_width::UnicodeWidthStr;
 
 use crate::model::SlashCommandItem;
+use crate::ride::tui::dom::{Node, Surface};
+use crate::ride::tui::types::{Dimension, InputProps, KeyEvent, ListItem, SurfaceTone, Tone};
+use crate::ui;
 
-const SLASH_MAX_ROWS: usize = 5;
-const SLASH_MARGIN: usize = 1;
-const SLASH_NAME_WIDTH: usize = 20;
+const HISTORY_LIMIT: usize = 64;
+const MOD_CTRL: u8 = 1 << 1;
+const MOD_ALT: u8 = 1 << 2;
+const MOD_SUPER: u8 = 1 << 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComposerAction {
@@ -42,23 +32,27 @@ pub struct StagedAttachment {
 }
 
 pub struct ComposerState {
-    pub editor: Editor,
+    pub input: String,
     pub focused: bool,
     pub slash_selected: usize,
-    pub slash_top: usize,
     pub slash_dismissed: bool,
     pub attachments: Vec<StagedAttachment>,
+    pub history: Vec<String>,
+    history_index: Option<usize>,
+    history_draft: String,
 }
 
 impl Default for ComposerState {
     fn default() -> Self {
         Self {
-            editor: Editor::new(),
+            input: String::new(),
             focused: true,
             slash_selected: 0,
-            slash_top: 0,
             slash_dismissed: false,
             attachments: Vec::new(),
+            history: Vec::new(),
+            history_index: None,
+            history_draft: String::new(),
         }
     }
 }
@@ -128,8 +122,8 @@ impl ComposerState {
             existing_url: None,
         });
         let n = self.attachments.len();
-        self.editor
-            .insert(&format!("{} ", Self::attachment_token(n)));
+        self.input
+            .push_str(&format!("{} ", Self::attachment_token(n)));
         n
     }
 
@@ -140,25 +134,24 @@ impl ComposerState {
         });
         let n = self.attachments.len();
         let token = Self::attachment_token(n);
-        if !self.editor.input.contains(&token) {
-            self.editor.insert(&format!("{token} "));
+        if !self.input.contains(&token) {
+            self.input.push_str(&format!("{token} "));
         }
         n
     }
 
     pub fn slash_menu_open(&self) -> bool {
-        naming_command(&self.editor.input) && !self.slash_dismissed
+        naming_command(&self.input) && !self.slash_dismissed
     }
 
     pub fn matching_slash<'a>(
         &self,
         commands: &'a [SlashCommandItem],
     ) -> Vec<&'a SlashCommandItem> {
-        if !naming_command(&self.editor.input) {
+        if !naming_command(&self.input) {
             return Vec::new();
         }
         let prefix = self
-            .editor
             .input
             .trim_start()
             .trim_start_matches('/')
@@ -172,71 +165,155 @@ impl ComposerState {
             .collect()
     }
 
-    pub fn slash_menu_height(&self, commands: &[SlashCommandItem]) -> u16 {
-        if !self.slash_menu_open() {
-            return 0;
-        }
-        match self.matching_slash(commands).len() {
-            0 => 1,
-            n => (n.min(SLASH_MAX_ROWS) + 1) as u16,
-        }
+    pub fn set_text(&mut self, text: String, commands: &[SlashCommandItem]) {
+        self.input = text;
+        self.slash_dismissed = false;
+        self.sync_attachments();
+        self.refresh_slash_state(commands);
     }
 
-    pub fn desired_height(
-        &self,
-        width: u16,
-        max_height: u16,
-        commands: &[SlashCommandItem],
-    ) -> u16 {
-        let text_w = (width as usize).saturating_sub(CONTENT_PAD + LEAD).max(1);
-        let visual = visual_row_count(&self.editor.input, text_w).max(1) as u16;
-        let slash_h = self.slash_menu_height(commands);
-        let max_box = max_height
-            .saturating_sub(slash_h)
-            .max(EDITOR_BORDER_V + EDITOR_MIN_ROWS);
-        let max_content = EDITOR_MAX_ROWS.min(max_box.saturating_sub(EDITOR_BORDER_V));
-        let box_h = visual.clamp(EDITOR_MIN_ROWS, max_content) + EDITOR_BORDER_V;
-        box_h + slash_h
+    pub fn apply_input_change(&mut self, next: String, commands: &[SlashCommandItem]) {
+        if let Some(removed) = self.detect_broken_attachment_index(&next) {
+            let token = Self::attachment_token(removed);
+            let stripped = next.replace(&token[..token.len().saturating_sub(1)], "");
+            self.attachments.remove(removed - 1);
+            self.input = stripped;
+        } else {
+            self.input = next;
+            self.sync_attachments();
+        }
+        self.history_index = None;
+        self.refresh_slash_state(commands);
+    }
+
+    fn detect_broken_attachment_index(&self, next: &str) -> Option<usize> {
+        for n in (1..=self.attachments.len()).rev() {
+            let token = Self::attachment_token(n);
+            let chopped = &token[..token.len().saturating_sub(1)];
+            if self.input.contains(&token) && !next.contains(&token) && next.contains(chopped) {
+                return Some(n);
+            }
+        }
+        None
+    }
+
+    fn sync_attachments(&mut self) {
+        let keep: Vec<StagedAttachment> = self
+            .attachments
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| self.input.contains(&Self::attachment_token(idx + 1)))
+            .map(|(_, a)| a.clone())
+            .collect();
+        if keep.len() != self.attachments.len() {
+            self.attachments = keep;
+        }
     }
 
     pub fn take_submission(&mut self) -> Option<(String, Vec<StagedAttachment>)> {
-        let text = self.editor.input.clone();
+        let text = self.input.clone();
         let attachments = std::mem::take(&mut self.attachments);
         if text.trim().is_empty() && attachments.is_empty() {
             return None;
         }
-        self.editor.push_history(text.trim());
+        let trimmed = text.trim();
+        if !trimmed.is_empty() && self.history.last().map(String::as_str) != Some(trimmed) {
+            self.history.push(trimmed.to_string());
+            if self.history.len() > HISTORY_LIMIT {
+                self.history.remove(0);
+            }
+        }
         self.clear();
         Some((text, attachments))
     }
 
     pub fn clear(&mut self) {
-        self.editor.clear();
+        self.input.clear();
         self.slash_selected = 0;
-        self.slash_top = 0;
         self.slash_dismissed = false;
         self.attachments.clear();
-    }
-
-    pub fn set_text(&mut self, text: String) {
-        self.editor.set_text(text);
-        self.slash_dismissed = false;
-        self.refresh_slash_state(&[]);
+        self.history_index = None;
+        self.history_draft.clear();
     }
 
     pub fn refresh_slash_state(&mut self, commands: &[SlashCommandItem]) {
-        if naming_command(&self.editor.input) {
+        if naming_command(&self.input) {
             let n = self.matching_slash(commands).len();
             self.slash_selected = if n > 0 {
                 self.slash_selected.min(n - 1)
             } else {
                 0
             };
-        } else if !is_slash_line(&self.editor.input) {
+        } else if !is_slash_line(&self.input) {
             self.slash_dismissed = false;
             self.slash_selected = 0;
-            self.slash_top = 0;
         }
+    }
+
+    fn matches_recalled(&self) -> bool {
+        self.history_index
+            .and_then(|i| self.history.get(i))
+            .is_some_and(|h| h == &self.input)
+    }
+
+    fn recall_prev(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        let next = match self.history_index {
+            None => {
+                self.history_draft = self.input.clone();
+                self.history.len() - 1
+            }
+            Some(i) => i.saturating_sub(1),
+        };
+        self.history_index = Some(next);
+        self.input = self.history[next].clone();
+    }
+
+    fn recall_next(&mut self) {
+        let Some(cur) = self.history_index else {
+            return;
+        };
+        if cur + 1 < self.history.len() {
+            let next = cur + 1;
+            self.history_index = Some(next);
+            self.input = self.history[next].clone();
+        } else {
+            self.history_index = None;
+            self.input = std::mem::take(&mut self.history_draft);
+        }
+    }
+
+    pub fn intercept_keys(&self) -> Vec<String> {
+        let mut keys = vec![
+            "Ctrl+v".into(),
+            "Alt+v".into(),
+            "Super+v".into(),
+            "Ctrl+r".into(),
+            "Ctrl+t".into(),
+            "Ctrl+n".into(),
+            "F2".into(),
+            "F3".into(),
+            "F4".into(),
+            "F6".into(),
+            "PageUp".into(),
+            "PageDown".into(),
+        ];
+        if self.slash_menu_open() {
+            keys.extend(["Up".into(), "Down".into(), "Tab".into(), "Enter".into()]);
+        } else if self.input.is_empty() {
+            keys.extend([
+                "Up".into(),
+                "Down".into(),
+                "Left".into(),
+                "Backspace".into(),
+                "Alt+Backspace".into(),
+            ]);
+        } else if !self.input.contains('\n') || self.matches_recalled() {
+            keys.extend(["Up".into(), "Down".into()]);
+        }
+        keys
     }
 
     pub fn handle_key(
@@ -255,7 +332,7 @@ impl ComposerState {
             if busy {
                 return ComposerAction::Interrupt;
             }
-            if !self.editor.input.is_empty() || !self.attachments.is_empty() {
+            if !self.input.is_empty() || !self.attachments.is_empty() {
                 return ComposerAction::ArmEsc;
             }
             return ComposerAction::Ignored;
@@ -271,352 +348,226 @@ impl ComposerState {
                         } else {
                             self.slash_selected - 1
                         };
-                        self.slash_top = scroll_top(
-                            self.slash_top,
-                            self.slash_selected,
-                            filtered.len(),
-                            SLASH_MAX_ROWS,
-                            SLASH_MARGIN,
-                        );
                         return ComposerAction::Redraw;
                     }
                     "Down" => {
                         self.slash_selected = (self.slash_selected + 1) % filtered.len();
-                        self.slash_top = scroll_top(
-                            self.slash_top,
-                            self.slash_selected,
-                            filtered.len(),
-                            SLASH_MAX_ROWS,
-                            SLASH_MARGIN,
-                        );
                         return ComposerAction::Redraw;
                     }
                     "Tab" => {
                         let idx = self.slash_selected.min(filtered.len() - 1);
-                        let next = complete_slash_line(&self.editor.input, &filtered[idx].name);
-                        self.set_text(next);
+                        let next = complete_slash_line(&self.input, &filtered[idx].name);
+                        self.set_text(next, commands);
                         self.slash_selected = 0;
                         return ComposerAction::Redraw;
                     }
+                    "Enter" => return ComposerAction::Submit,
                     _ => {}
                 }
             }
         }
 
-        let action = self.handle_edit_or_nav(key, has_inbox, has_subagent_panel);
-        self.editor.clamp_cursor();
-        self.refresh_slash_state(commands);
-        action
-    }
-
-    fn handle_edit_or_nav(
-        &mut self,
-        key: &KeyEvent,
-        has_inbox: bool,
-        has_subagent_panel: bool,
-    ) -> ComposerAction {
-        let no_mods = key.modifiers == 0;
-        match key.code.as_str() {
-            "Enter" if key.has_alt() || key.has_super() => return ComposerAction::Submit,
-            "Enter" if key.has_shift() || key.has_ctrl() => self.editor.insert("\n"),
-            "j" if key.has_ctrl() => self.editor.insert("\n"),
-            "Enter" => return ComposerAction::Submit,
-
-            c if c.eq_ignore_ascii_case("v")
-                && (key.has_ctrl() || key.has_alt() || key.has_super()) =>
-            {
-                return ComposerAction::AttachClipboardImage;
-            }
-
-            "Backspace" if key.has_super() => self.delete_to_line_start(),
-            "Backspace" if key.has_alt() => {
-                if self.editor.input.is_empty() && has_inbox {
-                    return ComposerAction::WithdrawInbox;
-                }
-                self.editor.delete_word_left();
-            }
-            "Backspace" | "w" if key.has_ctrl() => self.editor.delete_word_left(),
-            "Backspace" => self.backspace_with_attachments(),
-
-            "r" if key.has_ctrl() && self.editor.input.is_empty() => {
-                return ComposerAction::WithdrawInbox;
-            }
-            "u" if key.has_ctrl() => self.delete_to_line_start(),
-            "a" if key.has_ctrl() => self.editor.move_line_start(),
-            "e" if key.has_ctrl() => self.editor.move_line_end(),
-            "p" if key.has_ctrl() => self.editor.move_up(),
-            "n" if key.has_ctrl() => self.editor.move_down(),
-
-            "Left" if key.has_super() => self.editor.move_line_start(),
-            "Right" if key.has_super() => self.editor.move_line_end(),
-            "Home" => self.editor.move_line_start(),
-            "End" => self.editor.move_line_end(),
-
-            "Left" | "b" if key.has_alt() => self.editor.move_word_left(),
-            "Right" | "f" if key.has_alt() => self.editor.move_word_right(),
-
-            "Left" if no_mods && self.editor.input.is_empty() => {
-                return ComposerAction::OpenWorkspace;
-            }
-            "Left" => self.editor.move_left(),
-            "Right" => self.editor.move_right(),
-
-            "Up" if no_mods && self.editor.input.is_empty() && has_inbox => {
-                return ComposerAction::WithdrawInbox;
-            }
-            "Up" if self.editor.input.is_empty() || self.editor.matches_recalled() => {
-                self.editor.recall_prev();
-            }
-            "Up" => self.editor.move_up(),
-
-            "Down"
-                if no_mods
-                    && self.editor.input.is_empty()
-                    && has_subagent_panel
-                    && !self.slash_menu_open() =>
-            {
-                return ComposerAction::FocusSubAgents;
-            }
-            "Down" if self.editor.input.is_empty() || self.editor.matches_recalled() => {
-                self.editor.recall_next();
-            }
-            "Down" => self.editor.move_down(),
-
-            ch if !key.has_ctrl()
-                && !key.has_alt()
-                && !key.has_super()
-                && ch.chars().count() == 1 =>
-            {
-                self.editor.insert(ch);
-            }
-            _ => return ComposerAction::Ignored,
+        let mods = key.modifiers;
+        if key.code.eq_ignore_ascii_case("v") && (mods & (MOD_CTRL | MOD_ALT | MOD_SUPER) != 0) {
+            return ComposerAction::AttachClipboardImage;
         }
-        ComposerAction::Redraw
-    }
-
-    fn backspace_with_attachments(&mut self) {
-        if self.editor.input.is_empty() && !self.attachments.is_empty() {
+        if key.code == "r" && (mods & MOD_CTRL != 0) && self.input.is_empty() {
+            return ComposerAction::WithdrawInbox;
+        }
+        if key.code == "Backspace" && (mods & MOD_ALT != 0) && self.input.is_empty() && has_inbox {
+            return ComposerAction::WithdrawInbox;
+        }
+        if key.code == "Backspace" && self.input.is_empty() && !self.attachments.is_empty() {
             self.attachments.pop();
-            return;
+            return ComposerAction::Redraw;
         }
-        let cursor_byte = self.editor.cursor_byte();
-        for n in (1..=self.attachments.len()).rev() {
-            let token = Self::attachment_token(n);
-            let start_byte = cursor_byte.saturating_sub(token.len());
-            if self.editor.input.get(start_byte..cursor_byte) == Some(token.as_str()) {
-                let token_chars = token.chars().count();
-                self.editor.input.replace_range(start_byte..cursor_byte, "");
-                self.editor.cursor = self.editor.cursor.saturating_sub(token_chars);
-                self.attachments.remove(n - 1);
-                return;
-            }
+        if key.code == "Left" && mods == 0 && self.input.is_empty() {
+            return ComposerAction::OpenWorkspace;
         }
-        self.editor.backspace();
+        if key.code == "Up" && mods == 0 && self.input.is_empty() && has_inbox {
+            return ComposerAction::WithdrawInbox;
+        }
+        if key.code == "Up"
+            && (self.input.is_empty() || self.matches_recalled() || !self.input.contains('\n'))
+        {
+            self.recall_prev();
+            return ComposerAction::Redraw;
+        }
+        if key.code == "Down"
+            && mods == 0
+            && self.input.is_empty()
+            && has_subagent_panel
+            && !self.slash_menu_open()
+        {
+            return ComposerAction::FocusSubAgents;
+        }
+        if key.code == "Down"
+            && (self.input.is_empty() || self.matches_recalled() || !self.input.contains('\n'))
+        {
+            self.recall_next();
+            return ComposerAction::Redraw;
+        }
+        ComposerAction::Ignored
     }
 
-    fn delete_to_line_start(&mut self) {
-        let end = self.editor.cursor;
-        self.editor.move_line_start();
-        let start = self.editor.cursor;
-        if start >= end {
-            self.backspace_with_attachments();
-            return;
-        }
-        self.editor.drain_chars(start, end);
-    }
-
-    pub fn render(
-        &mut self,
-        buf: &mut Buffer,
-        area: Rect,
-        theme: &WidgetTheme,
-        top_meta: Option<(&str, Style)>,
-        commands: &[SlashCommandItem],
-    ) -> Option<Position> {
-        if area.width < 6 || area.height < 3 {
-            return None;
-        }
-        let w = area.width as usize;
-        let slash_h = self.slash_menu_height(commands);
-        let box_h = area
-            .height
-            .saturating_sub(slash_h)
-            .max(EDITOR_BORDER_V + EDITOR_MIN_ROWS);
-        let body_rows = box_h.saturating_sub(EDITOR_BORDER_V).max(1) as usize;
-        let text_w = w.saturating_sub(CONTENT_PAD + LEAD).max(1);
-        self.editor.text_width = text_w;
-        self.editor.sync_scroll(body_rows);
-
-        let rule_fg = if self.focused {
-            theme.border
-        } else {
-            theme.muted
-        };
-        let rule_style = Style::new().fg(rule_fg).bg(theme.bg);
-        let body_style = Style::new().fg(theme.fg).bg(theme.bg);
-        let muted_style = Style::new().fg(theme.muted).bg(theme.bg);
-        let mark_style = Style::new().fg(theme.user_fg).bg(theme.bg);
-
-        let mut y = area.y;
-        let top_line = match top_meta {
-            Some((text, meta_style)) if !text.is_empty() => {
-                let prefix_len = (CONTENT_PAD + LEAD).saturating_sub(1);
-                let shown = clip_display_width(text, w.saturating_sub(prefix_len + 3));
-                let tail = w.saturating_sub(prefix_len + 2 + shown.width());
-                Line::from(vec![
-                    Span::styled("─".repeat(prefix_len), rule_style),
-                    Span::styled(format!(" {shown} "), meta_style.bg(theme.bg)),
-                    Span::styled("─".repeat(tail), rule_style),
-                ])
-            }
-            _ => Line::from(Span::styled("─".repeat(w), rule_style)),
-        };
-        buf.set_line(area.x, y, &top_line, area.width);
-        y += 1;
-
-        let wrapped = all_wrapped_rows(&self.editor.input, text_w);
-        let input_start_y = y;
-        for row_idx in 0..body_rows {
-            if y >= area.y + area.height {
-                break;
-            }
-            let at_first = row_idx == 0 && self.editor.scroll == 0;
-            let prefix = lead_span(at_first.then_some(("◆", mark_style)), theme.bg);
-            let content = wrapped
-                .get(self.editor.scroll + row_idx)
-                .cloned()
-                .unwrap_or_default();
-            let mut spans = vec![prefix];
-            if self.editor.input.is_empty() && at_first {
-                spans.push(Span::styled(
-                    clip_display_width(
-                        "给 Ride 发消息（Shift+Enter 换行，/help 查看指令）",
-                        text_w,
-                    ),
-                    muted_style,
-                ));
-            } else {
-                spans.push(Span::styled(content, body_style));
-            }
-            let used: usize = spans.iter().map(|s| s.content.width()).sum();
-            if used < w {
-                spans.push(Span::styled(" ".repeat(w - used), body_style));
-            }
-            buf.set_line(area.x, y, &Line::from(spans), area.width);
-            y += 1;
-        }
-
-        if y < area.y + area.height {
-            buf.set_line(
-                area.x,
-                y,
-                &Line::from(Span::styled("─".repeat(w), rule_style)),
-                area.width,
-            );
-            y += 1;
-        }
-
-        if slash_h > 0 && y < area.y + area.height {
-            let menu_lines = self.render_slash_lines(w, theme, commands);
-            for line in menu_lines {
-                if y >= area.y + area.height {
-                    break;
-                }
-                buf.set_line(area.x, y, &line, area.width);
-                y += 1;
-            }
-        }
-
-        if !self.focused {
-            return None;
-        }
-        let (vrow, vcol) = cursor_visual_pos(&self.editor.input, self.editor.cursor, text_w);
-        let rel_y = vrow
-            .saturating_sub(self.editor.scroll)
-            .min(body_rows.saturating_sub(1));
-        let cx = area.x + (CONTENT_PAD + LEAD) as u16 + (vcol as u16).min(text_w as u16);
-        let cy = input_start_y + rel_y as u16;
-        Some(Position::new(cx, cy))
-    }
-
-    fn render_slash_lines(
-        &self,
-        width: usize,
-        theme: &WidgetTheme,
-        commands: &[SlashCommandItem],
-    ) -> Vec<Line<'static>> {
+    pub fn slash_items(&self, commands: &[SlashCommandItem]) -> (Vec<ListItem>, Option<u32>) {
         let filtered = self.matching_slash(commands);
-        let muted = Style::new().fg(theme.muted).bg(theme.bg);
-        let normal = Style::new().fg(theme.fg).bg(theme.bg);
-        let accent = Style::new().fg(theme.accent).bg(theme.row_focus_bg).bold();
-        const RAIL_IDLE: &str = "  ";
-        const RAIL_W: usize = 2;
-        if filtered.is_empty() {
-            let text = "（无匹配指令）";
-            let rest = width.saturating_sub(RAIL_W + text.width());
-            return vec![Line::from(vec![
-                Span::styled(RAIL_IDLE, muted),
-                Span::styled(text, muted),
-                Span::styled(" ".repeat(rest), muted),
-            ])];
-        }
+        let items: Vec<ListItem> = filtered
+            .iter()
+            .map(|cmd| ListItem {
+                id: cmd.name.clone(),
+                label: format!("/{}", cmd.name),
+                subtitle: None,
+                badge: Some(cmd.description.clone()),
+                badge_tone: Tone::Muted,
+                disabled: false,
+            })
+            .collect();
+        let sel = (!items.is_empty()).then(|| self.slash_selected.min(items.len() - 1) as u32);
+        (items, sel)
+    }
+}
 
-        let selected = self.slash_selected.min(filtered.len() - 1);
-        let start = scroll_top(
-            self.slash_top,
-            selected,
-            filtered.len(),
-            SLASH_MAX_ROWS,
-            SLASH_MARGIN,
+pub struct ComposerNodes {
+    pub root: Node,
+    slash_slot: Node,
+    slash_list: Option<Node>,
+    top_rule: Node,
+    pub input: Node,
+    bottom_rule: Node,
+    last_intercept: Vec<String>,
+    last_meta: Option<(String, Tone)>,
+}
+
+impl ComposerNodes {
+    pub fn mount(surface: &Surface, state: &ComposerState) -> Self {
+        let mut root_s = ui::col();
+        root_s.bg = SurfaceTone::Canvas;
+        let root = surface.create_box(&root_s);
+
+        let slash_slot = surface.create_box(&ui::col());
+        let mut div_s = ui::col();
+        div_s.fg = Tone::Secondary;
+        let top_rule = surface.create_divider(None, false, &div_s);
+        let bottom_rule = surface.create_divider(None, false, &div_s);
+
+        let mut row_s = ui::row();
+        row_s.gap = 1;
+        row_s.padding = ui::pad(2, 0);
+        row_s.bg = SurfaceTone::Canvas;
+        let input_row = surface.create_box(&row_s);
+        input_row.append_child(&ui::text(surface, "◆", Tone::User));
+
+        let intercept = state.intercept_keys();
+        let mut in_s = ui::col();
+        in_s.flex_grow = 1.0;
+        in_s.fg = Tone::Default;
+        in_s.id = Some("composer".into());
+        let input = surface.create_input(
+            &InputProps {
+                value: state.input.clone(),
+                placeholder: "给 Ride 发消息（Shift+Enter 换行，/help 查看指令）".into(),
+                multiline: true,
+                max_lines: 6,
+                submit_on_enter: true,
+                password: false,
+                intercept_keys: intercept.clone(),
+            },
+            &in_s,
         );
-        let content_w = width.saturating_sub(RAIL_W).max(1);
-        let mut out = Vec::new();
-        for (i, cmd) in filtered.iter().enumerate().skip(start).take(SLASH_MAX_ROWS) {
-            let is_sel = i == selected;
-            let row_bg = if is_sel { theme.row_focus_bg } else { theme.bg };
-            let name_st = if is_sel { accent } else { normal };
-            let desc_st = Style::new().fg(theme.muted).bg(row_bg);
-            let rail = if is_sel {
-                Span::styled("┃ ", Style::new().fg(theme.accent).bg(row_bg))
-            } else {
-                Span::styled(RAIL_IDLE, Style::new().bg(row_bg))
-            };
-            let name_txt = format!("/{}", cmd.name);
-            let gap = SLASH_NAME_WIDTH.saturating_sub(name_txt.width()).max(1) + 1;
-            let primary = format!("{name_txt}{}", " ".repeat(gap));
-            let desc_budget = content_w.saturating_sub(primary.width());
-            let desc = truncate_to_display_width(&cmd.description, desc_budget);
-            let mut spans = vec![
-                rail,
-                Span::styled(primary, name_st),
-                Span::styled(desc, desc_st),
-            ];
-            let used: usize = spans.iter().map(|s| s.content.width()).sum();
-            if used < width {
-                spans.push(Span::styled(" ".repeat(width - used), desc_st));
-            }
-            out.push(Line::from(spans));
+        input_row.append_child(&input);
+
+        root.append_child(&slash_slot);
+        root.append_child(&top_rule);
+        root.append_child(&input_row);
+        root.append_child(&bottom_rule);
+
+        Self {
+            root,
+            slash_slot,
+            slash_list: None,
+            top_rule,
+            input,
+            bottom_rule,
+            last_intercept: intercept,
+            last_meta: None,
+        }
+    }
+
+    pub fn sync(
+        &mut self,
+        surface: &Surface,
+        state: &ComposerState,
+        commands: &[SlashCommandItem],
+        meta: Option<(&str, Tone)>,
+    ) {
+        let rule_tone = meta.map(|(_, t)| t).unwrap_or(if state.focused {
+            Tone::Secondary
+        } else {
+            Tone::Muted
+        });
+        let meta_label = meta.map(|(s, _)| s.to_string());
+        let desired_meta = meta_label.clone().map(|s| (s, rule_tone));
+        if self.last_meta != desired_meta || meta.is_none() {
+            let mut ds = ui::col();
+            ds.fg = rule_tone;
+            self.top_rule.set_style(&ds);
+            self.top_rule.set_divider(meta_label.as_deref(), false);
+            self.bottom_rule.set_style(&ds);
+            self.last_meta = desired_meta;
         }
 
-        let count = format!("{RAIL_IDLE}{}/{}", selected + 1, filtered.len());
-        let tail = width.saturating_sub(count.width());
-        out.push(Line::from(vec![
-            Span::styled(count, muted),
-            Span::styled(" ".repeat(tail), muted),
-        ]));
-        out
+        let intercept = state.intercept_keys();
+        if intercept != self.last_intercept {
+            self.input.set_input(&InputProps {
+                value: state.input.clone(),
+                placeholder: "给 Ride 发消息（Shift+Enter 换行，/help 查看指令）".into(),
+                multiline: true,
+                max_lines: 6,
+                submit_on_enter: true,
+                password: false,
+                intercept_keys: intercept.clone(),
+            });
+            self.last_intercept = intercept;
+        }
+
+        if state.slash_menu_open() {
+            let (items, sel) = state.slash_items(commands);
+            let h_rows = (items.len().clamp(1, 5) + 1).min(6) as u16;
+            let mut ls = ui::col();
+            ls.height = Dimension::Cells(h_rows);
+            ls.padding = ui::pad(2, 0);
+            ls.bg = SurfaceTone::Elevated;
+            ls.id = Some("slash-menu".into());
+            match self.slash_list.as_ref() {
+                Some(list) => {
+                    list.set_style(&ls);
+                    list.set_list(&items, sel, Some("无匹配命令"));
+                }
+                None => {
+                    let list = surface.create_list(&items, sel, Some("无匹配命令"), &ls);
+                    self.slash_slot.append_child(&list);
+                    self.slash_list = Some(list);
+                }
+            }
+        } else if self.slash_list.take().is_some() {
+            self.slash_slot.clear_children();
+        }
+    }
+
+    pub fn set_value(&self, value: &str) {
+        self.input.set_input_value(value);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ride_tui_sdk::types::{MOD_ALT, MOD_CTRL, MOD_SHIFT};
 
-    fn key(code: &str, modifiers: u8) -> KeyEvent {
+    fn key(code: &str) -> KeyEvent {
         KeyEvent {
             code: code.to_string(),
-            modifiers,
+            modifiers: 0,
         }
     }
 
@@ -647,110 +598,59 @@ mod tests {
     fn empty_input_arrows_trigger_workspace_withdraw_and_subagent_panel() {
         let mut c = ComposerState::default();
         assert_eq!(
-            c.handle_key(&key("Left", 0), &[], false, false, false),
+            c.handle_key(&key("Left"), &[], false, false, false),
             ComposerAction::OpenWorkspace
         );
         assert_eq!(
-            c.handle_key(&key("Up", 0), &[], false, true, false),
+            c.handle_key(&key("Up"), &[], false, true, false),
             ComposerAction::WithdrawInbox
         );
         assert_eq!(
-            c.handle_key(&key("Down", 0), &[], false, false, true),
+            c.handle_key(&key("Down"), &[], false, false, true),
             ComposerAction::FocusSubAgents
         );
-
-        // With draft text, arrows move cursor instead of opening workspace/subagents.
-        c.set_text("hello".into());
-        assert_eq!(
-            c.handle_key(&key("Left", 0), &[], false, true, true),
-            ComposerAction::Redraw
-        );
-        assert_eq!(c.editor.cursor, 4);
     }
 
     #[test]
-    fn slash_menu_scrolls_completes_with_tab_and_dismisses_on_esc() {
+    fn slash_menu_selects_completes_with_tab_and_dismisses_on_esc() {
         let cmds = sample_commands();
         let mut c = ComposerState::default();
-        c.set_text("/".into());
+        c.set_text("/".into(), &cmds);
         assert!(c.slash_menu_open());
-        assert_eq!(c.slash_menu_height(&cmds), 4);
 
-        c.handle_key(&key("Down", 0), &cmds, false, false, false);
+        c.handle_key(&key("Down"), &cmds, false, false, false);
         assert_eq!(c.slash_selected, 1);
 
-        c.handle_key(&key("Tab", 0), &cmds, false, false, false);
-        assert_eq!(c.editor.input, "/models");
-        assert!(!c.slash_menu_open() || c.matching_slash(&cmds).len() == 1);
+        c.handle_key(&key("Tab"), &cmds, false, false, false);
+        assert_eq!(c.input, "/models");
 
-        c.handle_key(&key("Esc", 0), &cmds, false, false, false);
+        c.handle_key(&key("Esc"), &cmds, false, false, false);
         assert!(!c.slash_menu_open());
     }
 
     #[test]
     fn esc_ladder_interrupts_when_busy_and_arms_when_draft_present() {
         let mut c = ComposerState::default();
-        c.set_text("draft".into());
+        c.set_text("draft".into(), &[]);
         assert_eq!(
-            c.handle_key(&key("Esc", 0), &[], true, false, false),
+            c.handle_key(&key("Esc"), &[], true, false, false),
             ComposerAction::Interrupt
         );
         assert_eq!(
-            c.handle_key(&key("Esc", 0), &[], false, false, false),
+            c.handle_key(&key("Esc"), &[], false, false, false),
             ComposerAction::ArmEsc
         );
     }
 
     #[test]
-    fn backspace_removes_whole_attachment_token_and_cjk_cursor_stays_valid() {
-        let mut c = ComposerState::default();
-        c.editor.insert("你好");
-        let n = c.attach_bytes(b"png");
-        assert_eq!(n, 1);
-        assert_eq!(c.editor.input, "你好[image #1] ");
-        // Delete trailing space, then backspace removes whole `[image #1]` token.
-        c.handle_key(&key("Backspace", 0), &[], false, false, false);
-        c.handle_key(&key("Backspace", 0), &[], false, false, false);
-        assert_eq!(c.editor.input, "你好");
-        assert!(c.attachments.is_empty());
-
-        // Shift+Enter inserts newline; Alt+B / Ctrl+P / Ctrl+N work cleanly.
-        c.handle_key(&key("Enter", MOD_SHIFT), &[], false, false, false);
-        c.editor.insert("world");
-        c.handle_key(&key("b", MOD_ALT), &[], false, false, false);
-        assert_eq!(c.editor.cursor, 3);
-        c.handle_key(&key("p", MOD_CTRL), &[], false, false, false);
-        assert_eq!(c.editor.cursor, 0);
-    }
-
-    #[test]
-    fn slash_menu_aligns_selected_and_unselected_rows_at_same_column() {
+    fn slash_items_builds_declarative_menu_entries() {
         let cmds = sample_commands();
         let mut c = ComposerState::default();
-        c.set_text("/".into());
-        let lines = c.render_slash_lines(48, &WidgetTheme::DARK_DEFAULT, &cmds);
-        let texts: Vec<String> = lines
-            .iter()
-            .map(|l| {
-                l.spans
-                    .iter()
-                    .map(|s| s.content.as_ref())
-                    .collect::<String>()
-            })
-            .collect();
-        assert!(texts[0].starts_with("┃ /help"), "{texts:?}");
-        assert!(texts[1].starts_with("  /models"), "{texts:?}");
-        assert!(texts[2].starts_with("  /new"), "{texts:?}");
-        assert!(texts[3].starts_with("  1/3"), "{texts:?}");
-        let col0 = texts[0].split_once("查看帮助").unwrap().0.width();
-        let col1 = texts[1].split_once("切换模型").unwrap().0.width();
-        let col2 = texts[2].split_once("新建会话").unwrap().0.width();
-        assert_eq!(col0, col1, "{texts:?}");
-        assert_eq!(col1, col2, "{texts:?}");
-        assert_eq!(
-            texts[0].split_once("/help").unwrap().0.width(),
-            texts[1].split_once("/models").unwrap().0.width(),
-            "{texts:?}"
-        );
+        c.set_text("/".into(), &cmds);
+        let (items, sel) = c.slash_items(&cmds);
+        assert_eq!(sel, Some(0));
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].label, "/help");
+        assert_eq!(items[1].label, "/models");
     }
 }

@@ -1,29 +1,91 @@
-//! `ride:ratatui@0.2.0` WIT host extension, live route/command registry, and `RouteHandle`.
+//! `ride:tui@0.3.0` WIT host extension, live route/command registry, `SurfaceSession`,
+//! and [`RouteHandle`].
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
+use crate::types::{CommandSpec, RouteSpec, UiEvent};
 use ride_kernel::SyncedModule;
 use ride_kernel::wasm::{HostExtension, HostState};
-use ride_tui_sdk::types::{CommandSpec, FramePatch, HostAction, LogLevel, RouteSpec, TuiEvent};
 use tokio::sync::{mpsc, oneshot, watch};
-use wasmtime::component::{Accessor, HasSelf, Linker, StreamReader};
+use wasmtime::component::{Accessor, HasSelf, Linker, Resource, StreamReader};
 
-use super::extension_conv::{
-    ViewMessageProducer, from_wit_command_spec, from_wit_patch, from_wit_route_spec, to_wit_event,
-};
+use crate::engine::SurfaceDom;
+
+use super::dom_host::HostSurface;
+use super::extension_conv::{SurfaceStreamProducer, from_wit_command_spec, from_wit_route_spec};
 use super::proxy::{HostServices, RouterCommand, check_topic_cap};
 
 pub mod bindings {
     wasmtime::component::bindgen!({
-        path: "../ride-tui-sdk/wit",
-        world: "ratatui-host",
+        path: "wit",
+        world: "tui-host",
+        with: {
+            "ride:tui/dom.surface": crate::runtime::HostSurface,
+            "ride:tui/dom.node": crate::runtime::HostNode,
+        },
     });
 }
 
-use bindings::ride::ratatui::types as wit;
+use bindings::ride::tui::types as wit;
+
+pub struct SurfaceSession {
+    pub instance_id: u64,
+    pub view_id: u64,
+    pub dom: Mutex<SurfaceDom>,
+    pub event_tx: Mutex<Option<mpsc::UnboundedSender<UiEvent>>>,
+    pub event_rx: Mutex<Option<mpsc::UnboundedReceiver<UiEvent>>>,
+    pub ack_queue: Mutex<VecDeque<oneshot::Sender<bool>>>,
+    pub closed: AtomicBool,
+    pub registry: Arc<TuiRouteRegistry>,
+}
+
+impl SurfaceSession {
+    fn new(instance_id: u64, view_id: u64, registry: Arc<TuiRouteRegistry>) -> Arc<Self> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        Arc::new(Self {
+            instance_id,
+            view_id,
+            dom: Mutex::new(SurfaceDom::new()),
+            event_tx: Mutex::new(Some(tx)),
+            event_rx: Mutex::new(Some(rx)),
+            ack_queue: Mutex::new(VecDeque::new()),
+            closed: AtomicBool::new(false),
+            registry,
+        })
+    }
+
+    pub fn finish_ack(&self, handled: bool) {
+        if let Some(tx) = self
+            .ack_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
+        {
+            let _ = tx.send(handled);
+        }
+    }
+
+    pub fn close_from_guest(&self) {
+        self.closed.store(true, Ordering::Release);
+        *self.event_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.ack_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    pub fn close_from_host(&self) {
+        self.closed.store(true, Ordering::Release);
+        *self.event_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.ack_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+}
 
 #[derive(Clone)]
 pub struct RegisteredRouteEntry {
@@ -31,7 +93,7 @@ pub struct RegisteredRouteEntry {
     pub bundle: String,
     pub module: String,
     pub spec: RouteSpec,
-    pub tx: mpsc::UnboundedSender<wit::ViewMessage>,
+    pub tx: mpsc::UnboundedSender<Arc<SurfaceSession>>,
 }
 
 #[derive(Clone)]
@@ -49,8 +111,6 @@ struct RegistryInner {
     commands: Vec<RegisteredCommandEntry>,
     topics_by_instance: HashMap<u64, Vec<String>>,
     view_instances: HashMap<u64, u64>,
-    pending_events: HashMap<u64, oneshot::Sender<Result<bool, String>>>,
-    pending_frames: HashMap<u64, oneshot::Sender<Result<FramePatch, String>>>,
     pending_cmds: HashMap<u64, Vec<RouterCommand>>,
     view_streams: HashMap<u64, Vec<u64>>,
 }
@@ -136,8 +196,6 @@ impl TuiRouteRegistry {
                 .collect();
             for vid in dropped_views {
                 guard.view_instances.remove(&vid);
-                guard.pending_events.remove(&vid);
-                guard.pending_frames.remove(&vid);
             }
             guard.routes.len() != before_r || guard.commands.len() != before_c
         };
@@ -150,10 +208,10 @@ impl TuiRouteRegistry {
         &self,
         instance_id: u64,
         spec: RouteSpec,
-        tx: mpsc::UnboundedSender<wit::ViewMessage>,
+        tx: mpsc::UnboundedSender<Arc<SurfaceSession>>,
     ) -> Result<(), String> {
         if !spec.path.starts_with('/') || spec.path.contains("..") {
-            return Err(format!("invalid ratatui route path `{}`", spec.path));
+            return Err(format!("invalid tui route path `{}`", spec.path));
         }
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -298,12 +356,12 @@ impl TuiRouteRegistry {
             .unwrap_or_else(|e| e.into_inner())
             .view_instances
             .insert(view_id, entry.instance_id);
-        RouteHandle {
-            instance_id: entry.instance_id,
-            view_id,
-            tx: entry.tx.clone(),
-            registry: Arc::clone(self),
+        let session = SurfaceSession::new(entry.instance_id, view_id, Arc::clone(self));
+        let send_ok = entry.tx.send(Arc::clone(&session)).is_ok();
+        if !send_ok {
+            session.close_from_host();
         }
+        RouteHandle { session }
     }
 
     pub fn push_command(&self, view_id: u64, cmd: RouterCommand) {
@@ -336,7 +394,7 @@ impl TuiRouteRegistry {
             .unwrap_or_default()
     }
 
-    fn record_stream(&self, view_id: u64, sub_id: u64) {
+    pub(super) fn record_stream(&self, view_id: u64, sub_id: u64) {
         if view_id == 0 {
             return;
         }
@@ -348,158 +406,82 @@ impl TuiRouteRegistry {
             .or_default()
             .push(sub_id);
     }
-
-    fn finish_event(&self, view_id: u64, res: Result<bool, String>) {
-        if let Some(tx) = self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .pending_events
-            .remove(&view_id)
-        {
-            let _ = tx.send(res);
-        }
-    }
-
-    fn finish_frame(&self, view_id: u64, res: Result<FramePatch, String>) {
-        if let Some(tx) = self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .pending_frames
-            .remove(&view_id)
-        {
-            let _ = tx.send(res);
-        }
-    }
 }
 
 pub struct RouteHandle {
-    pub instance_id: u64,
-    pub view_id: u64,
-    tx: mpsc::UnboundedSender<wit::ViewMessage>,
-    registry: Arc<TuiRouteRegistry>,
+    pub session: Arc<SurfaceSession>,
 }
 
 impl RouteHandle {
+    pub fn view_id(&self) -> u64 {
+        self.session.view_id
+    }
+
     pub fn is_closed(&self) -> bool {
-        self.tx.is_closed()
+        self.session.closed.load(Ordering::Acquire)
     }
 
-    pub async fn handle_event(&self, ev: TuiEvent) -> Result<(bool, Vec<RouterCommand>), String> {
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut guard = self
-                .registry
-                .inner
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            guard.pending_events.insert(self.view_id, tx);
+    pub fn is_capturing_text(&self) -> bool {
+        self.session
+            .dom
+            .lock()
+            .map(|d| d.is_input_focused())
+            .unwrap_or(false)
+    }
+
+    pub async fn handle_event(&self, ev: UiEvent) -> Result<(bool, Vec<RouterCommand>), String> {
+        if self.is_closed() {
+            return Err("TUI surface closed".into());
         }
-        if self
-            .tx
-            .send(wit::ViewMessage::Event(wit::EventRequest {
-                view_id: self.view_id,
-                event: to_wit_event(ev),
-            }))
-            .is_err()
-        {
-            self.registry
-                .inner
+        let (tx, rx) = oneshot::channel();
+        self.session
+            .ack_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(tx);
+        let sent = self
+            .session
+            .event_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|ch| ch.send(ev).is_ok());
+        if !sent {
+            self.session
+                .ack_queue
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .pending_events
-                .remove(&self.view_id);
-            return Err("TUI route stream closed".into());
+                .pop_back();
+            return Err("TUI surface event stream closed".into());
         }
-        let timeout = self.registry.call_timeout();
+        let timeout = self.session.registry.call_timeout();
         match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(res)) => {
-                let handled = res?;
-                Ok((handled, self.registry.take_commands(self.view_id)))
-            }
+            Ok(Ok(handled)) => Ok((
+                handled,
+                self.session.registry.take_commands(self.session.view_id),
+            )),
             Ok(Err(_)) => Err("TUI view instance terminated while handling event".into()),
-            Err(_) => {
-                self.registry
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pending_events
-                    .remove(&self.view_id);
-                Err(format!("TUI handle_event timed out after {timeout:?}"))
-            }
-        }
-    }
-
-    pub async fn render_frame(
-        &self,
-        width: u16,
-        height: u16,
-        force_full: bool,
-    ) -> Result<(FramePatch, Vec<RouterCommand>), String> {
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut guard = self
-                .registry
-                .inner
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            guard.pending_frames.insert(self.view_id, tx);
-        }
-        if self
-            .tx
-            .send(wit::ViewMessage::Render(wit::RenderRequest {
-                view_id: self.view_id,
-                width,
-                height,
-                force_full,
-            }))
-            .is_err()
-        {
-            self.registry
-                .inner
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .pending_frames
-                .remove(&self.view_id);
-            return Err("TUI route stream closed".into());
-        }
-        let timeout = self.registry.call_timeout();
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(res)) => {
-                let patch = res?;
-                Ok((patch, self.registry.take_commands(self.view_id)))
-            }
-            Ok(Err(_)) => Err("TUI view instance terminated while rendering".into()),
-            Err(_) => {
-                self.registry
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pending_frames
-                    .remove(&self.view_id);
-                Err(format!("TUI render_frame timed out after {timeout:?}"))
-            }
+            Err(_) => Err(format!("TUI handle_event timed out after {timeout:?}")),
         }
     }
 }
 
 impl Drop for RouteHandle {
     fn drop(&mut self) {
-        let _ = self.tx.send(wit::ViewMessage::Close(self.view_id));
+        let vid = self.session.view_id;
+        self.session.close_from_host();
         let streams = {
             let mut guard = self
+                .session
                 .registry
                 .inner
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            guard.view_instances.remove(&self.view_id);
-            guard.pending_events.remove(&self.view_id);
-            guard.pending_frames.remove(&self.view_id);
-            guard.pending_cmds.remove(&self.view_id);
-            guard.view_streams.remove(&self.view_id).unwrap_or_default()
+            guard.view_instances.remove(&vid);
+            guard.pending_cmds.remove(&vid);
+            guard.view_streams.remove(&vid).unwrap_or_default()
         };
-        if let Some(services) = self.registry.services() {
+        if let Some(services) = self.session.registry.services() {
             for sub_id in streams {
                 services.stream_close(sub_id);
             }
@@ -509,68 +491,68 @@ impl Drop for RouteHandle {
 
 pub fn create_tui_extension() -> (Arc<TuiRouteRegistry>, Arc<dyn HostExtension>) {
     let registry = Arc::new(TuiRouteRegistry::new());
-    let ext = Arc::new(RatatuiHostExtension::new(Arc::clone(&registry)));
+    let ext = Arc::new(TuiHostExtension::new(Arc::clone(&registry)));
     (registry, ext)
 }
 
-struct RatatuiScopeState {
+struct TuiScopeState {
     registry: Arc<TuiRouteRegistry>,
     instance_id: u64,
 }
 
-impl Drop for RatatuiScopeState {
+impl Drop for TuiScopeState {
     fn drop(&mut self) {
         self.registry.remove_instance(self.instance_id);
     }
 }
 
-pub struct RatatuiHostExtension {
+pub struct TuiHostExtension {
     registry: Arc<TuiRouteRegistry>,
 }
 
-impl RatatuiHostExtension {
+impl TuiHostExtension {
     pub fn new(registry: Arc<TuiRouteRegistry>) -> Self {
         Self { registry }
     }
 }
 
-impl HostExtension for RatatuiHostExtension {
+impl HostExtension for TuiHostExtension {
     fn name(&self) -> &str {
-        "ride:ratatui@0.2.0"
+        "ride:tui@0.3.0"
     }
 
     fn on_store_init(&self, state: &mut HostState) {
         let bundle = state.bundle_context().bundle_name.clone();
         let module = state.module_manifest().name.clone();
         let instance_id = self.registry.alloc_instance(bundle, module);
-        state.insert_extension_state(RatatuiScopeState {
+        state.insert_extension_state(TuiScopeState {
             registry: Arc::clone(&self.registry),
             instance_id,
         });
     }
 
     fn add_to_linker(&self, linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
-        bindings::RatatuiHost::add_to_linker::<HostState, HasSelf<HostState>>(linker, |s| s)
+        bindings::TuiHost::add_to_linker::<HostState, HasSelf<HostState>>(linker, |s| s)
     }
 }
 
-impl bindings::ride::ratatui::types::Host for HostState {}
+impl bindings::ride::tui::types::Host for HostState {}
 
-impl bindings::ride::ratatui::host::HostWithStore<HostState> for HasSelf<HostState> {
+impl bindings::ride::tui::host::HostWithStore<HostState> for HasSelf<HostState> {
     async fn register_route(
         accessor: &Accessor<HostState, Self>,
         spec: wit::RouteSpec,
-    ) -> Result<StreamReader<wit::ViewMessage>, String> {
+    ) -> Result<StreamReader<Resource<HostSurface>>, String> {
         let (registry, instance_id) = accessor.with(|mut access| {
             access
                 .get()
-                .extension_state::<RatatuiScopeState>()
+                .extension_state::<TuiScopeState>()
                 .map(|s| (Arc::clone(&s.registry), s.instance_id))
-                .ok_or_else(|| "ride:ratatui@0.2.0 state not initialized".to_string())
+                .ok_or_else(|| "ride:tui@0.3.0 state not initialized".to_string())
         })?;
         let (tx, rx) = mpsc::unbounded_channel();
         registry.register_route(instance_id, from_wit_route_spec(spec), tx)?;
-        let producer = ViewMessageProducer { rx, peeked: None };
+        let producer = SurfaceStreamProducer { rx, peeked: None };
         accessor
             .with(|mut access| StreamReader::new(&mut access, producer))
             .map_err(|err| err.to_string())
@@ -579,9 +561,9 @@ impl bindings::ride::ratatui::host::HostWithStore<HostState> for HasSelf<HostSta
 
 fn scope_of(state: &HostState) -> Result<(Arc<TuiRouteRegistry>, u64), String> {
     state
-        .extension_state::<RatatuiScopeState>()
+        .extension_state::<TuiScopeState>()
         .map(|s| (Arc::clone(&s.registry), s.instance_id))
-        .ok_or_else(|| "ride:ratatui@0.2.0 state not initialized".to_string())
+        .ok_or_else(|| "ride:tui@0.3.0 state not initialized".to_string())
 }
 
 fn services_of(registry: &TuiRouteRegistry) -> Result<Arc<HostServices>, String> {
@@ -590,7 +572,7 @@ fn services_of(registry: &TuiRouteRegistry) -> Result<Arc<HostServices>, String>
         .ok_or_else(|| "TUI host services are not attached".to_string())
 }
 
-impl bindings::ride::ratatui::host::Host for HostState {
+impl bindings::ride::tui::host::Host for HostState {
     fn register_command(&mut self, spec: wit::CommandSpec) -> Result<(), String> {
         let (registry, instance_id) = scope_of(self)?;
         registry.register_command(instance_id, from_wit_command_spec(spec))
@@ -601,26 +583,8 @@ impl bindings::ride::ratatui::host::Host for HostState {
         registry.register_topics(instance_id, topics)
     }
 
-    fn reply_event(&mut self, view_id: u64, res: Result<bool, String>) {
-        if let Ok((registry, _)) = scope_of(self) {
-            registry.finish_event(view_id, res);
-        }
-    }
-
-    fn reply_frame(&mut self, view_id: u64, res: Result<wit::FramePatch, String>) {
-        if let Ok((registry, _)) = scope_of(self) {
-            registry.finish_frame(view_id, res.map(from_wit_patch));
-        }
-    }
-
     fn log(&mut self, level: wit::LogLevel, msg: String) {
-        let tag = match level {
-            wit::LogLevel::Debug => "DEBUG",
-            wit::LogLevel::Info => "INFO",
-            wit::LogLevel::Warn => "WARN",
-            wit::LogLevel::Error => "ERROR",
-        };
-        let _ = (tag, msg);
+        let _ = (level, msg);
     }
 
     fn rpc_call(
@@ -671,35 +635,6 @@ impl bindings::ride::ratatui::host::Host for HostState {
         )
     }
 
-    fn stream_open(
-        &mut self,
-        view_id: u64,
-        target_bundle: String,
-        target_module: String,
-        channel: String,
-        filter_json: Option<String>,
-    ) -> Result<u64, String> {
-        let (registry, _) = scope_of(self)?;
-        let services = services_of(&registry)?;
-        let caller = ride_kernel::ModuleAddress::new(
-            &self.bundle_context().bundle_name,
-            &self.module_manifest().name,
-        );
-        let target = ride_kernel::ModuleAddress::new(target_bundle, target_module);
-        let sub_id =
-            services.stream_open(view_id, &caller, &target, &channel, filter_json.as_deref())?;
-        registry.record_stream(view_id, sub_id);
-        Ok(sub_id)
-    }
-
-    fn stream_close(&mut self, _view_id: u64, sub_id: u64) {
-        if let Ok((registry, _)) = scope_of(self)
-            && let Some(services) = registry.services()
-        {
-            services.stream_close(sub_id);
-        }
-    }
-
     fn storage_get(&mut self, key: String) -> Result<Option<String>, String> {
         let (registry, _) = scope_of(self)?;
         let services = services_of(&registry)?;
@@ -731,93 +666,6 @@ impl bindings::ride::ratatui::host::Host for HostState {
         Ok(val)
     }
 
-    fn topic_set(
-        &mut self,
-        view_id: u64,
-        topic: String,
-        payload_json: String,
-    ) -> Result<(), String> {
-        let (registry, instance_id) = scope_of(self)?;
-        let topics = registry.topics_for_instance(instance_id);
-        check_topic_cap(&self.module_manifest().capabilities, &topics, &topic, true)?;
-        let services = services_of(&registry)?;
-        services
-            .topics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .set(topic.clone(), payload_json.clone());
-        registry.push_command(
-            view_id,
-            RouterCommand::TopicUpdated {
-                topic,
-                payload_json,
-            },
-        );
-        Ok(())
-    }
-
-    fn navigate(
-        &mut self,
-        view_id: u64,
-        route_path: String,
-        params_json: Option<String>,
-    ) -> Result<(), String> {
-        let (registry, _) = scope_of(self)?;
-        registry.push_command(
-            view_id,
-            RouterCommand::Navigate {
-                caller_bundle: self.bundle_context().bundle_name.clone(),
-                caller_module: self.module_manifest().name.clone(),
-                route_path,
-                params_json,
-            },
-        );
-        Ok(())
-    }
-
-    fn open_modal(
-        &mut self,
-        view_id: u64,
-        route_path: String,
-        params_json: Option<String>,
-    ) -> Result<(), String> {
-        let (registry, _) = scope_of(self)?;
-        registry.push_command(
-            view_id,
-            RouterCommand::OpenModal {
-                caller_bundle: self.bundle_context().bundle_name.clone(),
-                caller_module: self.module_manifest().name.clone(),
-                route_path,
-                params_json,
-            },
-        );
-        Ok(())
-    }
-
-    fn close_modal(&mut self, view_id: u64) -> Result<(), String> {
-        let (registry, _) = scope_of(self)?;
-        registry.push_command(view_id, RouterCommand::CloseModal);
-        Ok(())
-    }
-
-    fn go_back(&mut self, view_id: u64) -> Result<(), String> {
-        let (registry, _) = scope_of(self)?;
-        registry.push_command(view_id, RouterCommand::GoBack);
-        Ok(())
-    }
-
-    fn toast(&mut self, view_id: u64, level: wit::LogLevel, msg: String) {
-        if let Ok((registry, _)) = scope_of(self) {
-            let lvl = match level {
-                wit::LogLevel::Debug => LogLevel::Debug,
-                wit::LogLevel::Info => LogLevel::Info,
-                wit::LogLevel::Warn => LogLevel::Warn,
-                wit::LogLevel::Error => LogLevel::Error,
-            };
-            registry.push_command(view_id, RouterCommand::Toast { level: lvl, msg });
-        }
-    }
-
     fn clipboard_write(&mut self, text: String) -> Result<(), String> {
         let (registry, _) = scope_of(self)?;
         let services = services_of(&registry)?;
@@ -834,15 +682,5 @@ impl bindings::ride::ratatui::host::Host for HostState {
         let (registry, _) = scope_of(self)?;
         let services = services_of(&registry)?;
         services.clipboard_read_image(self.module_manifest())
-    }
-
-    fn request_host_action(&mut self, view_id: u64, action: wit::HostAction) -> Result<(), String> {
-        let (registry, _) = scope_of(self)?;
-        let mapped = match action {
-            wit::HostAction::OpenManager => HostAction::OpenManager,
-            wit::HostAction::Quit => HostAction::Quit,
-        };
-        registry.push_command(view_id, RouterCommand::HostAction(mapped));
-        Ok(())
     }
 }

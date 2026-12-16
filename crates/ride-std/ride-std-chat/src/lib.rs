@@ -1,7 +1,7 @@
-//! Isomorphic `ride-std-chat` UI module (`/chat` for Tauri ESM/iframe & Ratatui).
+//! Isomorphic `ride-std-chat` UI module (`/chat` for Tauri ESM/iframe & declarative TUI).
 
-mod chat_scroll;
 mod composer;
+mod dom;
 mod help_card;
 mod history;
 mod inbox;
@@ -9,6 +9,7 @@ mod model;
 mod row_render;
 mod status_bar;
 mod sub_agent_panel;
+mod ui;
 mod view;
 
 wit_bindgen::generate!({
@@ -22,8 +23,12 @@ use ride::kernel::bus::ModuleContext;
 use ride::kernel::sys::NodeRole;
 use ride::tauri::host as tauri_host;
 use ride::tauri::types::{
-    I18nEntry, RenderMode, RoutePlacement as TauriPlacement, RouteSpec, TrustLevel,
+    I18nEntry, RenderMode, RoutePlacement as TauriPlacement, RouteSpec as TauriRouteSpec,
+    TrustLevel,
 };
+use ride::tui::host as tui_host;
+use ride::tui::types::{CommandSpec, Presentation, RoutePlacement, RouteSpec};
+use wit_bindgen::rt::async_support::spawn_local;
 
 pub struct ChatComponent;
 
@@ -33,13 +38,13 @@ impl Guest for ChatComponent {
             return Ok(());
         }
         let has_tauri = ctx.has_extension("ride:tauri@0.2.0");
-        let has_ratatui = ctx.has_extension("ride:ratatui@0.2.0");
-        if !has_tauri && !has_ratatui {
+        let has_tui = ctx.has_extension("ride:tui@0.3.0");
+        if !has_tauri && !has_tui {
             return Ok(());
         }
         if has_tauri {
             tauri_host::register_topics(&["ride-std.active-agent".to_string()])?;
-            tauri_host::register_route(&RouteSpec {
+            tauri_host::register_route(&TauriRouteSpec {
                 path: "/chat".into(),
                 title: "Chat".into(),
                 title_i18n: vec![I18nEntry {
@@ -55,8 +60,8 @@ impl Guest for ChatComponent {
                 trust: TrustLevel::Sandboxed,
             })?;
         }
-        if has_ratatui {
-            mount_ratatui().await?;
+        if has_tui {
+            mount_tui().await?;
         }
         ctx.ready();
         ctx.wait_teardown().await;
@@ -64,18 +69,18 @@ impl Guest for ChatComponent {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-async fn mount_ratatui() -> Result<(), String> {
-    use ride_tui_sdk::types::{CommandSpec, Presentation, RoutePlacement, RouteSpec};
-
-    ride_tui_sdk::register_topics(&["ride-std.active-agent", "ride-std.pending-model"])?;
-    ride_tui_sdk::register_command(&CommandSpec {
+async fn mount_tui() -> Result<(), String> {
+    tui_host::register_topics(&[
+        "ride-std.active-agent".to_string(),
+        "ride-std.pending-model".to_string(),
+    ])?;
+    tui_host::register_command(&CommandSpec {
         id: "chat.open".into(),
         label: "对话：打开会话".into(),
         route_path: "/chat".into(),
         presentation: Presentation::Page,
     })?;
-    let rx = ride_tui_sdk::register_route(&RouteSpec {
+    let mut rx = tui_host::register_route(RouteSpec {
         path: "/chat".into(),
         label: "对话".into(),
         placement: RoutePlacement::TopBar,
@@ -85,12 +90,11 @@ async fn mount_ratatui() -> Result<(), String> {
         hide_chrome: true,
     })
     .await?;
-    ride_tui_sdk::spawn_local(ride_tui_sdk::run_route_stream::<view::ChatView>(rx));
-    Ok(())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-async fn mount_ratatui() -> Result<(), String> {
+    spawn_local(async move {
+        while let Some(surface) = rx.next().await {
+            spawn_local(view::run_surface(surface));
+        }
+    });
     Ok(())
 }
 

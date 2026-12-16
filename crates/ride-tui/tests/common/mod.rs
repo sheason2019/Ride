@@ -22,8 +22,8 @@ use ratatui::backend::TestBackend;
 use ratatui::layout::{Position, Rect};
 use ride_kernel::{KernelConfig, KernelRuntime, RidePaths};
 use ride_tui::runtime::{TuiRouteRegistry, create_tui_extension};
+use ride_tui::types::{CommandSpec, Presentation, RoutePlacement, RouteSpec};
 use ride_tui::{MemoryClipboard, SandboxLimits, TuiAppHost};
-use ride_tui_sdk::types::{CommandSpec, Presentation, RoutePlacement, RouteSpec};
 use tempfile::TempDir;
 
 static BUILD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -34,15 +34,12 @@ pub fn fixture_wasm_path() -> PathBuf {
 
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test-tui-guest");
     let artifact = dir.join("target/wasm32-wasip2/release/test_tui_guest.wasm");
-    let sdk_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ride-tui-sdk/src");
     let sources = [
         dir.join("src/lib.rs"),
         dir.join("Cargo.toml"),
         dir.join("wit/world.wit"),
         dir.join("wit/deps/kernel.wit"),
-        sdk_src.join("wit_guest.rs"),
-        sdk_src.join("types.rs"),
-        sdk_src.join("host_api.rs"),
+        dir.join("wit/deps/tui.wit"),
     ];
     let stale = match std::fs::metadata(&artifact) {
         Ok(meta) => {

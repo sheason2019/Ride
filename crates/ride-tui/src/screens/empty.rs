@@ -1,16 +1,15 @@
-//! Layer 2 fallback screen when connected to a daemon with 0 TUI modules.
+//! Layer 2 fallback screen when connected to a daemon with 0 TUI modules,
+//! rendered declaratively via `crate::engine`.
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
-use ratatui::text::Span;
 use ride_kernel::bundle::BundleCatalogEntry;
 
-use super::kit::{
-    SurfaceTheme, card_layout, fit_ellipsis, rail_span, render_keybar, render_two_tone_card_frame,
-    split_page_areas, styled_line_bg,
-};
+use crate::engine::widgets::text::fit_ellipsis;
+use crate::engine::{SurfaceTheme, SurfaceTone, TextSpan, Tone, vnode as h};
+
+use super::meta_ui::{blank_row, card_dims, line_row, rail_span, two_tone_page_vnode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmptyAction {
@@ -52,102 +51,11 @@ impl EmptyWorkspaceScreen {
         catalog: &[BundleCatalogEntry],
         theme: &SurfaceTheme,
     ) {
-        let (body_area, foot_area) = split_page_areas(frame, area, theme);
-
-        if body_area.height >= 5 && body_area.width >= 18 {
-            let layout = card_layout(body_area, 64);
-            let w = layout.inner_w;
-            let body_bg = theme.card_bg;
-            let mut lines = vec![
-                styled_line_bg(
-                    vec![
-                        rail_span(true, body_bg, theme),
-                        Span::styled(
-                            "工作区暂无 TUI 视图",
-                            Style::new().fg(theme.fg_primary).bg(body_bg).bold(),
-                        ),
-                    ],
-                    w,
-                    body_bg,
-                ),
-                styled_line_bg(
-                    vec![
-                        rail_span(true, body_bg, theme),
-                        Span::styled(
-                            format!("{url} · {module_count} 个后端模块"),
-                            Style::new().fg(theme.fg_secondary).bg(body_bg),
-                        ),
-                    ],
-                    w,
-                    body_bg,
-                ),
-            ];
-            if !catalog.is_empty() && layout.max_content_h >= 6 {
-                lines.push(styled_line_bg(Vec::new(), w, body_bg));
-                for (idx, entry) in catalog.iter().take(3).enumerate() {
-                    let key_hint = if idx == 0 {
-                        "i".to_string()
-                    } else {
-                        format!("{}", idx + 1)
-                    };
-                    let label = fit_ellipsis(
-                        &format!("[ {key_hint} 安装 {} ]", entry.title),
-                        w.saturating_sub(4),
-                    );
-                    let style = if idx == 0 {
-                        Style::new().fg(theme.cta_fg).bg(theme.cta_bg).bold()
-                    } else {
-                        Style::new().fg(theme.accent).bg(body_bg)
-                    };
-                    lines.push(styled_line_bg(
-                        vec![rail_span(true, body_bg, theme), Span::styled(label, style)],
-                        w,
-                        body_bg,
-                    ));
-                }
-            }
-            if layout.max_content_h >= 6 {
-                lines.push(styled_line_bg(Vec::new(), w, body_bg));
-            }
-            let back_style = if catalog.is_empty() {
-                Style::new().fg(theme.cta_fg).bg(theme.cta_bg).bold()
-            } else {
-                Style::new().fg(theme.fg_primary).bg(body_bg)
-            };
-            lines.push(styled_line_bg(
-                vec![
-                    rail_span(true, body_bg, theme),
-                    Span::styled("[ ↵ 返回节点 ]", back_style),
-                    Span::styled("   ", Style::new().bg(body_bg)),
-                    Span::styled("q 退出", Style::new().fg(theme.fg_muted).bg(body_bg)),
-                ],
-                w,
-                body_bg,
-            ));
-            let header_left = vec![
-                Span::styled(
-                    "Ride",
-                    Style::new()
-                        .fg(theme.accent)
-                        .bg(theme.card_header_bg)
-                        .bold(),
-                ),
-                Span::styled(
-                    " · 工作区",
-                    Style::new().fg(theme.fg_muted).bg(theme.card_header_bg),
-                ),
-            ];
-            render_two_tone_card_frame(
-                frame,
-                body_area,
-                &layout,
-                header_left,
-                None,
-                lines,
-                body_bg,
-                theme,
-            );
+        if area.width == 0 || area.height == 0 {
+            return;
         }
+        let body_h = area.height.saturating_sub(u16::from(area.height > 1));
+        let (card_w, h_pad, w, max_content_h) = card_dims(area.width, body_h, 64);
 
         let keys: &[(&str, &str)] = if catalog.is_empty() {
             &[("↵/Esc/Ctrl+D", "返回节点"), ("q", "退出")]
@@ -158,7 +66,101 @@ impl EmptyWorkspaceScreen {
                 ("q", "退出"),
             ]
         };
-        render_keybar(frame, foot_area, keys, theme);
+
+        let (header_rows, body_rows) = if body_h >= 5 && area.width >= 18 {
+            let body_bg = SurfaceTone::Elevated;
+            let mut rows = vec![
+                line_row(
+                    vec![
+                        rail_span(true, body_bg),
+                        TextSpan::styled("工作区暂无 TUI 视图", Tone::Default)
+                            .with_bg(body_bg)
+                            .bold(),
+                    ],
+                    w,
+                    body_bg,
+                ),
+                line_row(
+                    vec![
+                        rail_span(true, body_bg),
+                        TextSpan::styled(
+                            format!("{url} · {module_count} 个后端模块"),
+                            Tone::Secondary,
+                        )
+                        .with_bg(body_bg),
+                    ],
+                    w,
+                    body_bg,
+                ),
+            ];
+            if !catalog.is_empty() && max_content_h >= 6 {
+                rows.push(blank_row(w, body_bg));
+                for (idx, entry) in catalog.iter().take(3).enumerate() {
+                    let key_hint = if idx == 0 {
+                        "i".to_string()
+                    } else {
+                        format!("{}", idx + 1)
+                    };
+                    let label = fit_ellipsis(
+                        &format!("[ {key_hint} 安装 {} ]", entry.title),
+                        w.saturating_sub(4),
+                    );
+                    let cta = if idx == 0 {
+                        TextSpan::styled(label, Tone::Inverse)
+                            .with_bg(SurfaceTone::Cta)
+                            .bold()
+                    } else {
+                        TextSpan::styled(label, Tone::Accent).with_bg(body_bg)
+                    };
+                    rows.push(line_row(vec![rail_span(true, body_bg), cta], w, body_bg));
+                }
+            }
+            if max_content_h >= 6 {
+                rows.push(blank_row(w, body_bg));
+            }
+            let back_span = if catalog.is_empty() {
+                TextSpan::styled("[ ↵ 返回节点 ]", Tone::Inverse)
+                    .with_bg(SurfaceTone::Cta)
+                    .bold()
+            } else {
+                TextSpan::styled("[ ↵ 返回节点 ]", Tone::Default).with_bg(body_bg)
+            };
+            rows.push(line_row(
+                vec![
+                    rail_span(true, body_bg),
+                    back_span,
+                    TextSpan::raw("   ").with_bg(body_bg),
+                    TextSpan::styled("q 退出", Tone::Muted).with_bg(body_bg),
+                ],
+                w,
+                body_bg,
+            ));
+            let hdr = line_row(
+                vec![
+                    TextSpan::styled("Ride", Tone::Accent)
+                        .with_bg(SurfaceTone::Header)
+                        .bold(),
+                    TextSpan::styled(" · 工作区", Tone::Muted).with_bg(SurfaceTone::Header),
+                ],
+                w,
+                SurfaceTone::Header,
+            );
+            (vec![hdr], rows)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
+        let tree = two_tone_page_vnode(
+            area.width,
+            area.height,
+            card_w,
+            h_pad,
+            header_rows,
+            body_rows,
+            keys,
+            None,
+        );
+        h::render_vnode(frame, area, theme, tree);
     }
 }
 
@@ -169,9 +171,9 @@ mod tests {
     use crossterm::event::KeyModifiers;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use unicode_width::UnicodeWidthStr;
 
     fn buffer_text(buf: &ratatui::buffer::Buffer) -> String {
-        use unicode_width::UnicodeWidthStr;
         let mut out = String::new();
         for y in 0..buf.area.height {
             let mut x = 0u16;

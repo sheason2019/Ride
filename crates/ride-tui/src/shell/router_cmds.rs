@@ -1,13 +1,17 @@
-//! Post-call `RouterCommand` interpreter, slot event dispatch, and offscreen rendering.
+//! Post-call `RouterCommand` interpreter, slot event dispatch, DOM focus/input
+//! arbitration, and offscreen layout / virtual-viewport sync.
 
 use std::sync::Arc;
 
+use crate::types::{LogLevel, MouseEvent as SdkMouseEvent, Size, UiEvent, ViewportRange};
+use crossterm::event::{KeyCode, KeyEvent, MouseEvent};
 use ratatui::layout::Rect;
-use ride_tui_sdk::types::{LogLevel, Size, TuiEvent};
 
-use crate::runtime::{
-    HostServices, RouterCommand, TuiRouteRegistry, apply_frame_patch, check_topic_cap,
+use crate::engine::{
+    DomUiEvent, FocusResult, SurfaceTheme, handle_key_event, handle_mouse_event, handle_paste_event,
 };
+use crate::runtime::{HostServices, RouterCommand, TuiRouteRegistry, check_topic_cap};
+use crate::terminal::input::{to_sdk_key, to_sdk_mouse};
 
 use super::chrome::ShellRects;
 use super::router::{RouteSlot, Router, SlotState};
@@ -93,7 +97,7 @@ impl Router {
                         payload_json,
                     } => {
                         let mut fanout = Vec::new();
-                        let ev = TuiEvent::TopicChanged {
+                        let ev = UiEvent::TopicChanged {
                             topic: topic.clone(),
                             payload_json,
                         };
@@ -127,35 +131,17 @@ impl Router {
 
 pub(super) async fn send_event_to_slot(
     slot: &mut RouteSlot,
-    ev: TuiEvent,
+    ev: UiEvent,
     deferred: bool,
 ) -> (bool, Vec<RouterCommand>) {
-    let SlotState::Running {
-        wasm,
-        capturing_text_input,
-        dirty,
-        ..
-    } = &mut slot.state
-    else {
+    let SlotState::Running { wasm, .. } = &mut slot.state else {
         return (false, Vec::new());
     };
     if deferred && wasm.is_closed() {
-        if *capturing_text_input
-            && let TuiEvent::Key(k) = &ev
-            && k.code == "Esc"
-        {
-            *capturing_text_input = false;
-            return (true, Vec::new());
-        }
         return (false, Vec::new());
     }
     match wasm.handle_event(ev).await {
-        Ok((needs_render, cmds)) => {
-            if needs_render {
-                *dirty = true;
-            }
-            (needs_render, cmds)
-        }
+        Ok((handled, cmds)) => (handled, cmds),
         Err(err) => {
             slot.state = SlotState::Faulted { message: err };
             (false, Vec::new())
@@ -163,9 +149,172 @@ pub(super) async fn send_event_to_slot(
     }
 }
 
-pub(super) async fn render_slot_for_rect(
+pub(super) async fn send_dom_key_to_slot(
+    slot: &mut RouteSlot,
+    key: &KeyEvent,
+    deferred: bool,
+) -> (bool, Vec<RouterCommand>) {
+    let Some(sdk_key) = to_sdk_key(key) else {
+        return (false, Vec::new());
+    };
+    let focus_res = {
+        let SlotState::Running { wasm, layout, .. } = &mut slot.state else {
+            return (false, Vec::new());
+        };
+        if deferred && wasm.is_closed() {
+            if wasm.is_capturing_text() && key.code == KeyCode::Esc {
+                if let Ok(mut dom) = wasm.session.dom.lock() {
+                    dom.blur();
+                }
+                return (true, Vec::new());
+            }
+            return (false, Vec::new());
+        }
+        let Ok(mut dom) = wasm.session.dom.lock() else {
+            return (false, Vec::new());
+        };
+        handle_key_event(&mut dom, layout, key, &sdk_key.code, sdk_key.modifiers)
+    };
+    dispatch_focus_result(slot, focus_res, None).await
+}
+
+pub(super) async fn send_dom_paste_to_slot(
+    slot: &mut RouteSlot,
+    text: String,
+    deferred: bool,
+) -> (bool, Vec<RouterCommand>) {
+    let focus_res = {
+        let SlotState::Running { wasm, .. } = &mut slot.state else {
+            return (false, Vec::new());
+        };
+        if deferred && wasm.is_closed() {
+            return (false, Vec::new());
+        }
+        let Ok(mut dom) = wasm.session.dom.lock() else {
+            return (false, Vec::new());
+        };
+        handle_paste_event(&mut dom, &text)
+    };
+    dispatch_focus_result(slot, focus_res, None).await
+}
+
+pub(super) async fn send_dom_mouse_to_slot(
+    slot: &mut RouteSlot,
+    mouse: &MouseEvent,
+    rel_x: u16,
+    rel_y: u16,
+    deferred: bool,
+) -> (bool, Vec<RouterCommand>) {
+    let Some(sdk_mouse) = to_sdk_mouse(mouse, rel_x, rel_y) else {
+        return (false, Vec::new());
+    };
+    let focus_res = {
+        let SlotState::Running { wasm, layout, .. } = &mut slot.state else {
+            return (false, Vec::new());
+        };
+        if deferred && wasm.is_closed() {
+            return (false, Vec::new());
+        }
+        let Ok(mut dom) = wasm.session.dom.lock() else {
+            return (false, Vec::new());
+        };
+        handle_mouse_event(
+            &mut dom,
+            layout,
+            mouse,
+            mouse.column,
+            mouse.row,
+            sdk_mouse.modifiers,
+        )
+    };
+    dispatch_focus_result(slot, focus_res, Some(sdk_mouse)).await
+}
+
+async fn dispatch_focus_result(
+    slot: &mut RouteSlot,
+    result: FocusResult,
+    mouse_override: Option<SdkMouseEvent>,
+) -> (bool, Vec<RouterCommand>) {
+    let dom_events = match result {
+        FocusResult::ConsumedNoEvent => return (true, Vec::new()),
+        FocusResult::Passthrough => return (false, Vec::new()),
+        FocusResult::Events(evs) => evs,
+    };
+    let SlotState::Running { wasm, .. } = &slot.state else {
+        return (false, Vec::new());
+    };
+    let wasm_ref = Arc::clone(&wasm.session);
+    let _ = wasm_ref;
+    let mut handled_any = false;
+    let mut all_cmds = Vec::new();
+    for dev in dom_events {
+        let ev = match dev {
+            DomUiEvent::Mouse { .. } => match &mouse_override {
+                Some(m) => UiEvent::Mouse(m.clone()),
+                None => dom_event_to_ui_event(dev),
+            },
+            other => dom_event_to_ui_event(other),
+        };
+        let res = match &slot.state {
+            SlotState::Running { wasm, .. } => wasm.handle_event(ev).await,
+            SlotState::Faulted { .. } => break,
+        };
+        match res {
+            Ok((handled, cmds)) => {
+                handled_any |= handled;
+                all_cmds.extend(cmds);
+            }
+            Err(err) => {
+                slot.state = SlotState::Faulted { message: err };
+                return (false, all_cmds);
+            }
+        }
+    }
+    (handled_any, all_cmds)
+}
+
+fn dom_event_to_ui_event(ev: DomUiEvent) -> UiEvent {
+    match ev {
+        DomUiEvent::Key { code, modifiers } => {
+            UiEvent::Key(crate::types::KeyEvent { code, modifiers })
+        }
+        DomUiEvent::Paste(text) => UiEvent::Paste(text),
+        DomUiEvent::Mouse {
+            kind,
+            button,
+            x,
+            y,
+            modifiers,
+        } => UiEvent::Mouse(SdkMouseEvent {
+            kind,
+            button,
+            x,
+            y,
+            modifiers,
+        }),
+        DomUiEvent::Change { id, value } => UiEvent::Change { id, value },
+        DomUiEvent::Submit { id, value } => UiEvent::Submit { id, value },
+        DomUiEvent::Select { id, index } => UiEvent::Select { id, index },
+        DomUiEvent::ActivateItem { id, index } => UiEvent::ActivateItem { id, index },
+        DomUiEvent::Toggle { id, collapsed } => UiEvent::Toggle { id, collapsed },
+        DomUiEvent::ViewportChanged {
+            id,
+            start,
+            end,
+            total,
+        } => UiEvent::ViewportChanged(ViewportRange {
+            id,
+            start,
+            end,
+            total,
+        }),
+    }
+}
+
+pub(super) async fn prepare_slot_layout(
     slot: &mut RouteSlot,
     rect: Rect,
+    theme: &SurfaceTheme,
     deferred: bool,
 ) -> Vec<RouterCommand> {
     let size = Size {
@@ -173,43 +322,61 @@ pub(super) async fn render_slot_for_rect(
         height: rect.height.max(1),
     };
     let mut cmds = Vec::new();
-    let resized = slot.last_size != size;
-    if resized {
+    if slot.last_size != size {
         slot.last_size = size;
-        let (_, resize_cmds) = send_event_to_slot(slot, TuiEvent::Resize(size), deferred).await;
+        let (_, resize_cmds) = send_event_to_slot(slot, UiEvent::Resize(size), deferred).await;
         cmds.extend(resize_cmds);
     }
 
-    let SlotState::Running {
-        wasm,
-        buffer,
-        cursor,
-        capturing_text_input,
-        dirty,
-    } = &mut slot.state
-    else {
-        return cmds;
+    let vp_changes = {
+        let SlotState::Running {
+            wasm,
+            layout,
+            last_area,
+            ..
+        } = &mut slot.state
+        else {
+            return cmds;
+        };
+        *last_area = rect;
+        let Ok(mut dom) = wasm.session.dom.lock() else {
+            return cmds;
+        };
+        let changes = layout.layout_if_needed(&mut dom, rect, theme);
+        if deferred && wasm.is_closed() {
+            return cmds;
+        }
+        changes
     };
 
-    if deferred && wasm.is_closed() {
+    if vp_changes.is_empty() {
         return cmds;
     }
 
-    if !*dirty && !resized && buffer.area == Rect::new(0, 0, size.width, size.height) {
-        return cmds;
+    for vc in vp_changes {
+        let ev = UiEvent::ViewportChanged(ViewportRange {
+            id: vc.semantic_id,
+            start: vc.start,
+            end: vc.end,
+            total: vc.total,
+        });
+        let res = match &slot.state {
+            SlotState::Running { wasm, .. } => wasm.handle_event(ev).await,
+            SlotState::Faulted { .. } => break,
+        };
+        match res {
+            Ok((_, vp_cmds)) => cmds.extend(vp_cmds),
+            Err(err) => {
+                slot.state = SlotState::Faulted { message: err };
+                return cmds;
+            }
+        }
     }
 
-    match wasm.render_frame(size.width, size.height, resized).await {
-        Ok((patch, render_cmds)) => {
-            apply_frame_patch(buffer, &patch);
-            *cursor = patch.cursor;
-            *capturing_text_input = patch.capturing_text_input;
-            *dirty = false;
-            cmds.extend(render_cmds);
-        }
-        Err(err) => {
-            slot.state = SlotState::Faulted { message: err };
-        }
+    if let SlotState::Running { wasm, layout, .. } = &mut slot.state
+        && let Ok(mut dom) = wasm.session.dom.lock()
+    {
+        let _ = layout.layout_if_needed(&mut dom, rect, theme);
     }
     cmds
 }

@@ -1,17 +1,17 @@
-//! Host capabilities, IPC proxy authorization, and router command types for `ride:ratatui@0.2.0`.
+//! Host capabilities, IPC proxy authorization, and router command types for `ride:tui@0.3.0`.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::types::LogLevel;
 use ride_kernel::storage::{storage_get, storage_remove, storage_set};
 use ride_kernel::wasm::{BundleContext, ModuleManifest};
 use ride_kernel::{
     KernelRuntime, MODULE_RPC_CHANNEL, ModuleAddress, ScopedHttpRequest, SyncedModule,
     authorize_module_call,
 };
-use ride_tui_sdk::types::LogLevel;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::platform::ClipboardProvider;
@@ -55,7 +55,7 @@ pub enum RouterCommand {
         topic: String,
         payload_json: String,
     },
-    HostAction(ride_tui_sdk::types::HostAction),
+    HostAction(crate::types::HostAction),
 }
 
 #[derive(Debug, Clone)]

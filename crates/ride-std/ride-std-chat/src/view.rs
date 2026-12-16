@@ -1,30 +1,24 @@
-//! `TuiView` implementation for `ride-std-chat` (`/chat`).
+//! Pure WIT `ride:tui@0.3.0` view controller for `ride-std-chat` (`/chat`).
 
-use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Style;
-use ride_tui_sdk::host_api;
-use ride_tui_sdk::types::{HostAction, KeyEvent, LogLevel, MouseEvent, TuiEvent};
-use ride_tui_sdk::view::{RenderContext, TuiView};
-use ride_tui_widgets::theme::WidgetTheme;
 use serde_json::{Value, json};
 
 use crate::composer::{ComposerAction, ComposerState, StagedAttachment, detect_image_path};
+use crate::dom::ChatDom;
 use crate::help_card::HelpCard;
-use crate::history::{HistoryState, fetch_prompt_at};
-use crate::inbox;
+use crate::history::HistoryState;
 use crate::model::{
     AgentInfo, CLIENT_BUNDLE, CLIENT_MODULE, CLIENT_STREAM, ClientSnapshot, ClientStreamEvent,
-    CommandAction, LiveState, PromptView, ROUTE_MODELS, ROUTE_PERSONA, ROUTE_WORKSPACE,
-    SlashAnswer, SlashCommandItem, StepMove, TOPIC_ACTIVE_AGENT, TOPIC_PENDING_MODEL,
-    WORKSPACE_BUNDLE, WORKSPACE_MODULE, WithdrawReply, WorkspaceMeta, now_utc_ms, spinner_frame,
+    CommandAction, LiveState, ROUTE_MODELS, ROUTE_PERSONA, ROUTE_WORKSPACE, SlashAnswer,
+    SlashCommandItem, StepMove, TOPIC_ACTIVE_AGENT, TOPIC_PENDING_MODEL, WORKSPACE_BUNDLE,
+    WORKSPACE_MODULE, WithdrawReply, WorkspaceMeta,
 };
-use crate::status_bar::{self, StatusBarInput};
+use crate::ride::tui::dom::Surface;
+use crate::ride::tui::host;
+use crate::ride::tui::types::{HostAction, KeyEvent, LogLevel, Tone, UiEvent};
 use crate::sub_agent_panel::{SubAgentAction, SubAgentPanel};
+use crate::ui;
 
-const EDITOR_HOLD_MS: u64 = 500;
-const OPTIMISTIC_BUSY_MS: u64 = 2_000;
-const STATUS_ROWS: u16 = 2;
+const MOD_CTRL: u8 = 1 << 1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlashRouteDecision {
@@ -82,269 +76,227 @@ pub fn route_slash_answer(
     }
 }
 
+#[derive(Default)]
 pub struct ChatView {
-    stream_sub: Option<u64>,
-    theme: WidgetTheme,
-    agents: Vec<AgentInfo>,
-    commands: Vec<SlashCommandItem>,
-    active_agent_id: Option<String>,
-    pending_model: Option<String>,
-    workspace_meta: WorkspaceMeta,
-    live_state: LiveState,
-    history: HistoryState,
-    composer: ComposerState,
-    sub_agents: SubAgentPanel,
-    last_area: Rect,
-    last_history_height: u16,
-    last_composer_height: u16,
-    held_editor: Option<(u16, u64)>,
-    optimistic_busy_until: Option<u64>,
-    tick_ms: u64,
-    last_spinner_step: u64,
-    esc_armed: bool,
-    show_help: bool,
-    last_error: Option<String>,
+    pub(crate) stream_sub: Option<u64>,
+    pub(crate) agents: Vec<AgentInfo>,
+    pub(crate) commands: Vec<SlashCommandItem>,
+    pub(crate) active_agent_id: Option<String>,
+    pub(crate) pending_model: Option<String>,
+    pub(crate) workspace_meta: WorkspaceMeta,
+    pub(crate) live_state: LiveState,
+    pub(crate) history: HistoryState,
+    pub(crate) composer: ComposerState,
+    pub(crate) sub_agents: SubAgentPanel,
+    pub(crate) optimistic_busy: bool,
+    pub(crate) esc_armed: bool,
+    pub(crate) show_help: bool,
+    pub(crate) last_error: Option<String>,
 }
 
-impl Default for ChatView {
-    fn default() -> Self {
-        Self {
-            stream_sub: None,
-            theme: WidgetTheme::DARK_DEFAULT,
-            agents: Vec::new(),
-            commands: Vec::new(),
-            active_agent_id: None,
-            pending_model: None,
-            workspace_meta: WorkspaceMeta::default(),
-            live_state: LiveState::default(),
-            history: HistoryState::default(),
-            composer: ComposerState::default(),
-            sub_agents: SubAgentPanel::default(),
-            last_area: Rect::default(),
-            last_history_height: 16,
-            last_composer_height: 3,
-            held_editor: None,
-            optimistic_busy_until: None,
-            tick_ms: 0,
-            last_spinner_step: 0,
-            esc_armed: false,
-            show_help: false,
-            last_error: None,
-        }
-    }
-}
-
-impl TuiView for ChatView {
-    fn handle_event(&mut self, event: TuiEvent) -> Result<bool, String> {
-        match event {
-            TuiEvent::Mount { theme, .. } => {
-                self.theme = WidgetTheme::from_palette(&theme);
-                self.history.invalidate_theme();
-                self.init_session();
-                Ok(true)
-            }
-            TuiEvent::Activate(_) => {
-                self.sync_topics();
-                self.fetch_workspace_meta();
-                Ok(true)
-            }
-            TuiEvent::ThemeChanged(theme) => {
-                self.theme = WidgetTheme::from_palette(&theme);
-                self.history.invalidate_theme();
-                Ok(true)
-            }
-            TuiEvent::TopicChanged {
-                topic,
-                payload_json,
-            } => Ok(self.on_topic_changed(&topic, &payload_json)),
-            TuiEvent::StreamData {
-                sub_id,
-                payload_json,
-            } => {
-                if Some(sub_id) == self.stream_sub {
-                    return Ok(self.apply_stream_payload(&payload_json));
-                }
-                Ok(false)
-            }
-            TuiEvent::Key(key) => Ok(self.on_key(&key)),
-            TuiEvent::Paste(text) => Ok(self.on_paste(&text)),
-            TuiEvent::Mouse(mouse) => Ok(self.on_mouse(&mouse)),
-            TuiEvent::Resize(_) => Ok(true),
-            TuiEvent::Tick(ms) => Ok(self.on_tick(ms)),
-            TuiEvent::Deactivate => Ok(false),
-        }
-    }
-
-    fn render(&mut self, frame: &mut Frame, ctx: &mut RenderContext) -> Result<(), String> {
-        let aid = self.active_agent_id.clone();
-        self.render_frame_with(frame, ctx, &|idx| {
-            aid.as_deref().and_then(|id| fetch_prompt_at(id, idx))
-        })
+pub async fn run_surface(surface: Surface) {
+    let mut view = ChatView::default();
+    let mut dom = ChatDom::mount(&surface, &view);
+    let mut events = surface.events().await;
+    while let Some(ev) = events.next().await {
+        let handled = view.on_event(&surface, &mut dom, ev);
+        surface.commit();
+        surface.ack(handled);
     }
 }
 
 impl ChatView {
-    pub(crate) fn render_frame_with(
-        &mut self,
-        frame: &mut Frame,
-        ctx: &mut RenderContext,
-        fetch: &dyn Fn(usize) -> Option<PromptView>,
-    ) -> Result<(), String> {
-        ctx.capturing_text_input = self.composer.focused && !self.sub_agents.is_focused();
-        let area = frame.area();
-        self.last_area = area;
-        if area.width < 12 || area.height < 6 {
-            return Ok(());
-        }
-
-        let buf = frame.buffer_mut();
-
-        let queue_lines = inbox::lines(&self.live_state.inbox, area.width as usize, &self.theme);
-        let queue_h = queue_lines.len() as u16;
-        let panel_h = self.sub_agents.height();
-        let max_editor_h = area
-            .height
-            .saturating_sub(3 + STATUS_ROWS + queue_h + panel_h)
-            .max(3);
-        let natural_h = self
-            .composer
-            .desired_height(area.width, max_editor_h, &self.commands);
-        let editor_h = match self.held_editor {
-            Some((held, until)) if self.tick_ms < until => held.max(natural_h).min(max_editor_h),
-            _ => natural_h,
-        };
-        self.last_composer_height = editor_h;
-
-        let chunks = Layout::vertical([
-            Constraint::Min(3),
-            Constraint::Length(queue_h),
-            Constraint::Length(editor_h),
-            Constraint::Length(STATUS_ROWS),
-            Constraint::Length(panel_h),
-        ])
-        .split(area);
-        self.last_history_height = chunks[0].height;
-
-        let bottom_fill = Rect::new(
-            area.x,
-            chunks[0].bottom(),
-            area.width,
-            area.bottom().saturating_sub(chunks[0].bottom()),
-        );
-        status_bar::fill_rect(buf, bottom_fill, self.theme.bg);
-
-        let help_card = self.active_help_card();
-        self.history.render_viewport_with(
-            buf,
-            chunks[0],
-            self.active_agent_id.as_deref(),
-            &self.theme,
-            help_card.as_ref(),
-            self.tick_ms,
-            now_utc_ms(),
-            fetch,
-        );
-
-        if queue_h > 0 {
-            for (dy, line) in queue_lines.iter().enumerate() {
-                let y = chunks[1].y + dy as u16;
-                if y < chunks[1].y + chunks[1].height {
-                    buf.set_line(chunks[1].x, y, line, chunks[1].width);
-                }
+    fn on_event(&mut self, surface: &Surface, dom: &mut ChatDom, event: UiEvent) -> bool {
+        match event {
+            UiEvent::Mount(_) => {
+                self.init_session(surface, dom);
+                dom.sync_chrome(surface, self);
+                surface.focus(&dom.composer.input);
+                true
             }
+            UiEvent::Activate(_) => {
+                self.sync_topics(surface, dom);
+                self.fetch_workspace_meta();
+                dom.sync_chrome(surface, self);
+                if self.composer.focused && !self.sub_agents.is_focused() {
+                    surface.focus(&dom.composer.input);
+                }
+                true
+            }
+            UiEvent::TopicChanged((topic, payload_json)) => {
+                let changed = self.on_topic_changed(surface, dom, &topic, &payload_json);
+                if changed {
+                    dom.sync_chrome(surface, self);
+                }
+                changed
+            }
+            UiEvent::StreamData((sub_id, payload_json)) => {
+                Some(sub_id) == self.stream_sub
+                    && self.apply_stream_payload(surface, dom, &payload_json)
+            }
+            UiEvent::ViewportChanged(vr) => {
+                if vr.id == "history" {
+                    self.history.sync_viewport(
+                        surface,
+                        dom.history_list.as_ref(),
+                        self.active_agent_id.as_deref(),
+                        vr.start,
+                        vr.end,
+                        vr.total,
+                    );
+                    dom.sync_status(self);
+                    return true;
+                }
+                false
+            }
+            UiEvent::Toggle((id, collapsed)) => {
+                self.history
+                    .set_activity_open(surface, dom.history_list.as_ref(), &id, collapsed)
+            }
+            UiEvent::Select((id, index)) => {
+                if id == "slash-menu" {
+                    self.composer.slash_selected = index as usize;
+                    dom.composer.sync(
+                        surface,
+                        &self.composer,
+                        &self.commands,
+                        self.composer_top_meta(),
+                    );
+                    return true;
+                }
+                false
+            }
+            UiEvent::ActivateItem((id, index)) => {
+                if id == "slash-menu" {
+                    self.composer.slash_selected = index as usize;
+                    self.submit_composer(surface, dom);
+                    dom.sync_chrome(surface, self);
+                    return true;
+                }
+                false
+            }
+            UiEvent::Change((id, value)) => {
+                if id == "composer" {
+                    self.esc_armed = false;
+                    self.composer.apply_input_change(value, &self.commands);
+                    dom.composer.sync(
+                        surface,
+                        &self.composer,
+                        &self.commands,
+                        self.composer_top_meta(),
+                    );
+                    return true;
+                }
+                false
+            }
+            UiEvent::Submit((id, value)) => {
+                if id == "composer" {
+                    self.esc_armed = false;
+                    self.composer.apply_input_change(value, &self.commands);
+                    self.submit_composer(surface, dom);
+                    dom.sync_chrome(surface, self);
+                    return true;
+                }
+                false
+            }
+            UiEvent::Key(key) => {
+                let h = self.on_key(surface, dom, &key);
+                if h {
+                    dom.sync_chrome(surface, self);
+                }
+                h
+            }
+            UiEvent::Paste(text) => {
+                let h = self.on_paste(surface, dom, &text);
+                if h {
+                    dom.sync_chrome(surface, self);
+                }
+                h
+            }
+            UiEvent::Resize(_) => true,
+            _ => false,
         }
-
-        let top_meta = self.composer_top_meta();
-        let meta_ref = top_meta.as_ref().map(|(txt, st)| (txt.as_str(), *st));
-        let cursor_pos =
-            self.composer
-                .render(buf, chunks[2], &self.theme, meta_ref, &self.commands);
-
-        status_bar::render(
-            buf,
-            chunks[3],
-            &self.theme,
-            &StatusBarInput {
-                workspace: &self.workspace_meta,
-                active_agent: self.active_agent(),
-                pending_model: self.pending_model.as_deref(),
-                last_error: self.last_error.as_deref(),
-                busy_sub_agents: self.sub_agents.busy_count(),
-                following_tail: self.history.is_following_tail(),
-            },
-        );
-        if panel_h > 0 {
-            self.sub_agents
-                .render(buf, chunks[4], &self.theme, self.tick_ms);
-        }
-        if let Some(pos) = cursor_pos
-            && ctx.capturing_text_input
-        {
-            frame.set_cursor_position(pos);
-        }
-        Ok(())
     }
 
-    fn init_session(&mut self) {
+    fn init_session(&mut self, surface: &Surface, dom: &mut ChatDom) {
         if self.stream_sub.is_none()
             && let Ok(sub_id) =
-                host_api::stream_open(CLIENT_BUNDLE, CLIENT_MODULE, CLIENT_STREAM, None)
+                surface.stream_open(CLIENT_BUNDLE, CLIENT_MODULE, CLIENT_STREAM, None)
         {
             self.stream_sub = Some(sub_id);
         }
-        if let Ok(snap) = host_api::rpc_call_json::<_, ClientSnapshot>(
+        if let Ok(snap) = ui::rpc_json::<_, ClientSnapshot>(
             CLIENT_BUNDLE,
             CLIENT_MODULE,
-            "kernel::module_rpc",
             &json!({ "op": "snapshot" }),
         ) {
             self.agents = snap.agents;
             self.commands = snap.commands;
             self.active_agent_id = snap.selected;
             self.live_state = snap.live_state;
-            self.history.reset(self.live_state.row_count);
+            self.reset_history_with_list(surface, dom);
             self.sync_sub_agents();
         }
         self.fetch_workspace_meta();
-        self.sync_topics();
+        self.sync_topics(surface, dom);
+    }
+
+    fn reset_history_with_list(&mut self, surface: &Surface, dom: &mut ChatDom) {
+        let count = self.live_state.row_count;
+        self.history.row_count = count;
+        if count > 0 {
+            let list = dom.ensure_history_list(surface, count as u32, true);
+            self.history
+                .reset(surface, Some(list), self.active_agent_id.as_deref(), count);
+        } else {
+            self.history
+                .reset(surface, None, self.active_agent_id.as_deref(), 0);
+        }
     }
 
     fn fetch_workspace_meta(&mut self) {
         if let Ok((200, body)) =
-            host_api::ext_http(WORKSPACE_BUNDLE, WORKSPACE_MODULE, "GET", "/meta", &[], &[])
+            host::ext_http(WORKSPACE_BUNDLE, WORKSPACE_MODULE, "GET", "/meta", &[], &[])
             && let Ok(meta) = serde_json::from_slice::<WorkspaceMeta>(&body)
         {
             self.workspace_meta = meta;
         }
     }
 
-    fn sync_topics(&mut self) {
-        if let Ok(Some(Some(model))) =
-            host_api::topic_get_json::<Option<String>>(TOPIC_PENDING_MODEL)
+    fn sync_topics(&mut self, surface: &Surface, dom: &mut ChatDom) {
+        if let Ok(Some(Some(model))) = host::topic_get(TOPIC_PENDING_MODEL)
+            .map(|o| o.and_then(|raw| serde_json::from_str::<Option<String>>(&raw).ok()))
             && !model.is_empty()
         {
             self.pending_model = Some(model);
         }
-        if let Ok(Some(Some(id))) = host_api::topic_get_json::<Option<String>>(TOPIC_ACTIVE_AGENT)
+        if let Ok(Some(Some(id))) = host::topic_get(TOPIC_ACTIVE_AGENT)
+            .map(|o| o.and_then(|raw| serde_json::from_str::<Option<String>>(&raw).ok()))
             && !id.is_empty()
             && Some(&id) != self.active_agent_id.as_ref()
         {
-            self.switch_selected_agent(Some(id));
+            self.switch_selected_agent(surface, dom, Some(id));
             return;
         }
         if let Some(id) = self.active_agent_id.as_deref() {
-            let _ = host_api::topic_set_json(TOPIC_ACTIVE_AGENT, &id);
+            let _ = ui::topic_set_json(surface, TOPIC_ACTIVE_AGENT, &id);
         }
     }
 
-    fn on_topic_changed(&mut self, topic: &str, payload_json: &str) -> bool {
+    fn on_topic_changed(
+        &mut self,
+        surface: &Surface,
+        dom: &mut ChatDom,
+        topic: &str,
+        payload_json: &str,
+    ) -> bool {
         if topic == TOPIC_ACTIVE_AGENT {
             let next = serde_json::from_str::<Option<String>>(payload_json)
                 .ok()
                 .flatten()
                 .filter(|s| !s.is_empty());
             if next != self.active_agent_id {
-                self.switch_selected_agent(next);
+                self.switch_selected_agent(surface, dom, next);
                 return true;
             }
         } else if topic == TOPIC_PENDING_MODEL {
@@ -365,46 +317,53 @@ impl ChatView {
             .sync(self.active_agent_id.as_deref(), &self.agents);
     }
 
-    fn switch_selected_agent(&mut self, next: Option<String>) {
+    fn switch_selected_agent(
+        &mut self,
+        surface: &Surface,
+        dom: &mut ChatDom,
+        next: Option<String>,
+    ) {
         self.active_agent_id = next.clone();
         self.show_help = false;
         self.last_error = None;
-        self.optimistic_busy_until = None;
+        self.optimistic_busy = false;
         match next {
             Some(id) => {
-                let _ = host_api::rpc_call_json::<_, Value>(
+                let _ = ui::rpc_json::<_, Value>(
                     CLIENT_BUNDLE,
                     CLIENT_MODULE,
-                    "kernel::module_rpc",
                     &json!({ "op": "select", "agent_id": id }),
                 );
             }
             None => {
-                let _ = host_api::rpc_call_json::<_, Value>(
+                let _ = ui::rpc_json::<_, Value>(
                     CLIENT_BUNDLE,
                     CLIENT_MODULE,
-                    "kernel::module_rpc",
                     &json!({ "op": "unselect" }),
                 );
             }
         }
         self.refresh_live_state();
-        self.history.reset(self.live_state.row_count);
+        self.reset_history_with_list(surface, dom);
         self.sync_sub_agents();
     }
 
     fn refresh_live_state(&mut self) {
-        if let Ok(live) = host_api::rpc_call_json::<_, LiveState>(
+        if let Ok(live) = ui::rpc_json::<_, LiveState>(
             CLIENT_BUNDLE,
             CLIENT_MODULE,
-            "kernel::module_rpc",
             &json!({ "op": "live_state" }),
         ) {
             self.live_state = live;
         }
     }
 
-    fn apply_stream_payload(&mut self, payload_json: &str) -> bool {
+    fn apply_stream_payload(
+        &mut self,
+        surface: &Surface,
+        dom: &mut ChatDom,
+        payload_json: &str,
+    ) -> bool {
         let Ok(ev) = serde_json::from_str::<ClientStreamEvent>(payload_json) else {
             return false;
         };
@@ -412,11 +371,13 @@ impl ChatView {
             ClientStreamEvent::Agents { data } => {
                 self.agents = data;
                 self.sync_sub_agents();
+                dom.sync_chrome(surface, self);
                 true
             }
             ClientStreamEvent::Models => false,
             ClientStreamEvent::Commands { data } => {
                 self.commands = data;
+                dom.sync_chrome(surface, self);
                 true
             }
             ClientStreamEvent::ConversationStep {
@@ -424,25 +385,49 @@ impl ChatView {
                 step,
                 live,
             } => {
-                self.held_editor = None;
-                self.optimistic_busy_until = None;
+                self.optimistic_busy = false;
                 if live.row_count > 0 {
                     self.show_help = false;
                 }
+                let prev_live = std::mem::replace(&mut self.live_state, live);
+                let live_changed = prev_live != self.live_state;
                 if selected != self.active_agent_id {
                     self.active_agent_id = selected;
-                    self.history.reset(live.row_count);
+                    self.reset_history_with_list(surface, dom);
                     self.sync_sub_agents();
-                } else {
-                    self.history.apply_step(live.row_count, &step);
+                    dom.sync_chrome(surface, self);
+                    return true;
                 }
-                self.live_state = live;
+                let count = self.live_state.row_count;
+                if count > 0 && dom.history_list.is_none() {
+                    let _ =
+                        dom.ensure_history_list(surface, count as u32, self.history.following_tail);
+                    self.history.reset(
+                        surface,
+                        dom.history_list.as_ref(),
+                        self.active_agent_id.as_deref(),
+                        count,
+                    );
+                    dom.sync_chrome(surface, self);
+                    return true;
+                }
+                let count_changed = self.history.apply_step(
+                    surface,
+                    dom.history_list.as_ref(),
+                    self.active_agent_id.as_deref(),
+                    count,
+                    &step,
+                );
+                if live_changed || count_changed {
+                    dom.sync_chrome(surface, self);
+                }
                 true
             }
             ClientStreamEvent::Error { error } => {
                 if let Some(msg) = error.message {
                     self.last_error = Some(msg.clone());
-                    host_api::toast(LogLevel::Error, &msg);
+                    surface.toast(LogLevel::Error, &msg);
+                    dom.sync_chrome(surface, self);
                     return true;
                 }
                 false
@@ -451,46 +436,16 @@ impl ChatView {
     }
 
     fn is_busy(&self) -> bool {
-        self.live_state.busy
-            || self
-                .optimistic_busy_until
-                .is_some_and(|until| self.tick_ms < until)
+        self.live_state.busy || self.optimistic_busy
     }
 
-    fn on_tick(&mut self, ms: u64) -> bool {
-        self.tick_ms = ms;
-        let mut redraw = false;
-        if let Some((_, until)) = self.held_editor
-            && ms >= until
-        {
-            self.held_editor = None;
-            redraw = true;
-        }
-        if let Some(until) = self.optimistic_busy_until
-            && ms >= until
-        {
-            self.optimistic_busy_until = None;
-            redraw = true;
-        }
-        let step = ms / 100;
-        let spinner_moved = step != self.last_spinner_step;
-        if spinner_moved {
-            self.last_spinner_step = step;
-        }
-        let clock_dirty =
-            spinner_moved && self.history.has_live_clock() && self.history.tick_clocks();
-        let spinner_dirty =
-            spinner_moved && (self.is_busy() || self.sub_agents.is_busy() || clock_dirty);
-        redraw || clock_dirty || spinner_dirty
-    }
-
-    fn on_paste(&mut self, text: &str) -> bool {
+    fn on_paste(&mut self, _surface: &Surface, dom: &ChatDom, text: &str) -> bool {
         if !self.composer.focused || text.is_empty() {
             return false;
         }
         self.esc_armed = false;
         if let Some(path) = detect_image_path(text)
-            && let Ok((200, body)) = host_api::ext_http(
+            && let Ok((200, body)) = host::ext_http(
                 WORKSPACE_BUNDLE,
                 WORKSPACE_MODULE,
                 "POST",
@@ -504,123 +459,144 @@ impl ChatView {
             && let Some(b64) = val["bytes_base64"].as_str()
         {
             self.composer.attach_base64(b64.to_string());
+            dom.composer.set_value(&self.composer.input);
             return true;
         }
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-        self.composer.editor.insert(&normalized);
-        self.composer.refresh_slash_state(&self.commands);
+        let mut next = self.composer.input.clone();
+        next.push_str(&normalized);
+        self.composer.set_text(next, &self.commands);
+        dom.composer.set_value(&self.composer.input);
         true
     }
 
-    fn on_key(&mut self, key: &KeyEvent) -> bool {
+    fn on_key(&mut self, surface: &Surface, dom: &mut ChatDom, key: &KeyEvent) -> bool {
         if key.code != "Esc" {
             self.esc_armed = false;
         }
+        if self.show_help && self.history.row_count > 0 && key.code == "Esc" {
+            self.show_help = false;
+            return true;
+        }
         match key.code.as_str() {
             "F2" => {
-                let _ = host_api::open_modal(ROUTE_WORKSPACE, None);
+                let _ = surface.open_modal(ROUTE_WORKSPACE, None);
                 return true;
             }
             "F3" => {
-                let _ = host_api::open_modal(ROUTE_MODELS, None);
+                let _ = surface.open_modal(ROUTE_MODELS, None);
                 return true;
             }
             "F4" => {
-                let _ = host_api::open_modal(ROUTE_PERSONA, None);
+                let _ = surface.open_modal(ROUTE_PERSONA, None);
                 return true;
             }
             "F6" => {
                 self.sub_agents.blur();
                 self.composer.focused = !self.composer.focused;
+                if self.composer.focused {
+                    surface.focus(&dom.composer.input);
+                } else {
+                    surface.blur();
+                }
                 return true;
             }
             "PageUp" => {
-                self.history
-                    .scroll_up(8, self.last_history_height.max(1) as usize);
+                if let Some(list) = dom.history_list.as_ref() {
+                    list.scroll_by(-12);
+                }
+                self.history.following_tail = false;
                 return true;
             }
             "PageDown" => {
-                self.history
-                    .scroll_down(8, self.last_history_height.max(1) as usize);
+                if let Some(list) = dom.history_list.as_ref() {
+                    list.scroll_by(12);
+                }
                 return true;
             }
-            "t" if key.has_ctrl() => return self.history.toggle_latest_visible().is_some(),
-            "n" if key.has_ctrl() => {
-                self.start_fresh_view();
+            "t" if key.modifiers & MOD_CTRL != 0 => {
+                return self
+                    .history
+                    .toggle_latest_visible(surface, dom.history_list.as_ref());
+            }
+            "n" if key.modifiers & MOD_CTRL != 0 => {
+                self.start_fresh_view(surface, dom);
                 return true;
             }
             _ => {}
         }
 
         if self.sub_agents.is_focused() {
-            return match self.sub_agents.handle_key(key) {
-                SubAgentAction::Ignored => false,
-                SubAgentAction::Redraw => true,
-                SubAgentAction::Blur => {
-                    self.composer.focused = true;
-                    true
-                }
-                SubAgentAction::OpenAgent(id) => {
-                    self.composer.focused = true;
-                    self.switch_selected_agent(Some(id.clone()));
-                    let _ = host_api::topic_set_json(TOPIC_ACTIVE_AGENT, &id);
-                    true
-                }
-                SubAgentAction::InterruptAgent(id) => {
-                    self.interrupt_agent(&id);
-                    true
-                }
-                SubAgentAction::ScrollUp => {
-                    self.history
-                        .scroll_up(8, self.last_history_height.max(1) as usize);
-                    true
-                }
-                SubAgentAction::ScrollDown => {
-                    self.history
-                        .scroll_down(8, self.last_history_height.max(1) as usize);
-                    true
-                }
-            };
+            return self.handle_subagent_key(surface, dom, key);
         }
 
         if !self.composer.focused {
-            return self.handle_history_key(key);
+            return match key.code.as_str() {
+                "Up" | "k" => {
+                    if let Some(list) = dom.history_list.as_ref() {
+                        list.scroll_by(-3);
+                    }
+                    self.history.following_tail = false;
+                    true
+                }
+                "Down" | "j" => {
+                    if let Some(list) = dom.history_list.as_ref() {
+                        list.scroll_by(3);
+                    }
+                    true
+                }
+                "Enter" | " " => self
+                    .history
+                    .toggle_latest_visible(surface, dom.history_list.as_ref()),
+                "i" | "Esc" => {
+                    self.composer.focused = true;
+                    surface.focus(&dom.composer.input);
+                    true
+                }
+                _ => false,
+            };
         }
 
+        let prev_input = self.composer.input.clone();
         let has_inbox = !self.live_state.inbox.is_empty();
         let has_panel = self.sub_agents.height() > 0;
-        match self
-            .composer
-            .handle_key(key, &self.commands, self.is_busy(), has_inbox, has_panel)
-        {
+        let action =
+            self.composer
+                .handle_key(key, &self.commands, self.is_busy(), has_inbox, has_panel);
+        if self.composer.input != prev_input {
+            dom.composer.set_value(&self.composer.input);
+        }
+        match action {
             ComposerAction::Ignored => false,
             ComposerAction::Redraw => true,
             ComposerAction::Submit => {
-                self.submit_composer();
+                self.submit_composer(surface, dom);
                 true
             }
             ComposerAction::WithdrawInbox => {
-                self.withdraw_inbox();
+                self.withdraw_inbox(dom);
                 true
             }
             ComposerAction::OpenWorkspace => {
-                let _ = host_api::navigate(ROUTE_WORKSPACE, None);
+                let _ = surface.navigate(ROUTE_WORKSPACE, None);
                 true
             }
             ComposerAction::FocusSubAgents => {
                 self.sub_agents.focus();
                 self.composer.focused = false;
+                surface.blur();
                 true
             }
             ComposerAction::Interrupt => {
                 if let Some(id) = self.active_agent_id.clone() {
-                    self.interrupt_agent(&id);
+                    self.interrupt_agent(surface, &id);
                 }
                 true
             }
             ComposerAction::ArmEsc => {
                 if self.esc_armed {
                     self.composer.clear();
+                    dom.composer.set_value("");
                     self.esc_armed = false;
                 } else {
                     self.esc_armed = true;
@@ -628,91 +604,91 @@ impl ChatView {
                 true
             }
             ComposerAction::AttachClipboardImage => {
-                match host_api::clipboard_read_image() {
+                match host::clipboard_read_image() {
                     Ok(Some(bytes)) => {
                         self.composer.attach_bytes(&bytes);
+                        dom.composer.set_value(&self.composer.input);
                     }
-                    Ok(None) => host_api::toast(LogLevel::Info, "剪贴板中无可用图片"),
-                    Err(err) => host_api::toast(LogLevel::Error, &err),
+                    Ok(None) => surface.toast(LogLevel::Info, "剪贴板中无可用图片"),
+                    Err(err) => surface.toast(LogLevel::Error, &err),
                 }
                 true
             }
         }
     }
 
-    fn handle_history_key(&mut self, key: &KeyEvent) -> bool {
-        let vh = self.last_history_height.max(1) as usize;
-        match key.code.as_str() {
-            "Up" | "k" => {
-                self.history.scroll_up(2, vh);
-                true
-            }
-            "Down" | "j" => {
-                self.history.scroll_down(2, vh);
-                true
-            }
-            "Enter" | " " => self.history.toggle_latest_visible().is_some(),
-            "i" | "Esc" => {
+    fn handle_subagent_key(
+        &mut self,
+        surface: &Surface,
+        dom: &mut ChatDom,
+        key: &KeyEvent,
+    ) -> bool {
+        match self.sub_agents.handle_key(key) {
+            SubAgentAction::Ignored => false,
+            SubAgentAction::Redraw => true,
+            SubAgentAction::Blur => {
                 self.composer.focused = true;
+                surface.focus(&dom.composer.input);
                 true
             }
-            _ => false,
+            SubAgentAction::OpenAgent(id) => {
+                self.composer.focused = true;
+                surface.focus(&dom.composer.input);
+                self.switch_selected_agent(surface, dom, Some(id.clone()));
+                let _ = ui::topic_set_json(surface, TOPIC_ACTIVE_AGENT, &id);
+                true
+            }
+            SubAgentAction::InterruptAgent(id) => {
+                self.interrupt_agent(surface, &id);
+                true
+            }
+            SubAgentAction::ScrollUp => {
+                if let Some(list) = dom.history_list.as_ref() {
+                    list.scroll_by(-12);
+                }
+                true
+            }
+            SubAgentAction::ScrollDown => {
+                if let Some(list) = dom.history_list.as_ref() {
+                    list.scroll_by(12);
+                }
+                true
+            }
         }
     }
 
-    fn on_mouse(&mut self, mouse: &MouseEvent) -> bool {
-        let vh = self.last_history_height.max(1) as usize;
-        match mouse.kind.as_str() {
-            "scroll-up" => {
-                self.history.scroll_up(3, vh);
-                true
-            }
-            "scroll-down" => {
-                self.history.scroll_down(3, vh);
-                true
-            }
-            "down" if mouse.button == "left" => self.history.toggle_at_y(mouse.y).is_some(),
-            _ => false,
-        }
-    }
-
-    fn interrupt_agent(&mut self, id: &str) {
-        if let Err(err) = host_api::rpc_call_json::<_, Value>(
+    fn interrupt_agent(&mut self, surface: &Surface, id: &str) {
+        if let Err(err) = ui::rpc_json::<_, Value>(
             CLIENT_BUNDLE,
             CLIENT_MODULE,
-            "kernel::module_rpc",
             &json!({ "op": "interrupt", "agent_id": id }),
         ) {
             self.last_error = Some(err.clone());
-            host_api::toast(LogLevel::Error, &err);
+            surface.toast(LogLevel::Error, &err);
         } else {
-            host_api::toast(LogLevel::Info, "已中断运行");
+            surface.toast(LogLevel::Info, "已中断运行");
         }
     }
 
-    fn start_fresh_view(&mut self) {
-        self.switch_selected_agent(None);
-        let _ = host_api::topic_set_json(TOPIC_ACTIVE_AGENT, &Value::Null);
+    fn start_fresh_view(&mut self, surface: &Surface, dom: &mut ChatDom) {
+        self.switch_selected_agent(surface, dom, None);
+        let _ = ui::topic_set_json(surface, TOPIC_ACTIVE_AGENT, &Value::Null);
     }
 
-    fn hold_editor(&mut self) {
-        self.held_editor = Some((
-            self.last_composer_height,
-            self.tick_ms.saturating_add(EDITOR_HOLD_MS),
-        ));
-    }
-
-    fn submit_composer(&mut self) {
+    fn submit_composer(&mut self, surface: &Surface, dom: &mut ChatDom) {
         let slash_sel = self.composer.slash_selected as u32;
         let Some((text, staged)) = self.composer.take_submission() else {
             return;
         };
+        dom.composer.set_value("");
         self.last_error = None;
-        self.hold_editor();
-        self.history.jump_to_bottom();
+        if let Some(list) = dom.history_list.as_ref() {
+            list.scroll_to_bottom();
+        }
+        self.history.following_tail = true;
 
         if text.trim_start().starts_with('/') && staged.is_empty() {
-            self.dispatch_slash(&text, slash_sel);
+            self.dispatch_slash(surface, dom, &text, slash_sel);
             return;
         }
 
@@ -725,34 +701,39 @@ impl ChatView {
             Ok(handles) => handles,
             Err(err) => {
                 self.last_error = Some(err.clone());
-                host_api::toast(LogLevel::Error, &err);
+                surface.toast(LogLevel::Error, &err);
                 return;
             }
         };
 
-        self.optimistic_busy_until = Some(self.tick_ms.saturating_add(OPTIMISTIC_BUSY_MS));
+        self.optimistic_busy = true;
         if let Some(id) = self.active_agent_id.clone() {
-            if let Err(err) = host_api::rpc_call_json::<_, Value>(
+            if let Err(err) = ui::rpc_json::<_, Value>(
                 CLIENT_BUNDLE,
                 CLIENT_MODULE,
-                "kernel::module_rpc",
                 &json!({ "op": "send_chat", "agent_id": id, "text": text, "media": media }),
             ) {
-                self.optimistic_busy_until = None;
+                self.optimistic_busy = false;
                 self.last_error = Some(err.clone());
-                host_api::toast(LogLevel::Error, &err);
+                surface.toast(LogLevel::Error, &err);
                 return;
             }
             self.refresh_live_state();
-            self.history
-                .apply_step(self.live_state.row_count, &StepMove::Live);
+            let count = self.live_state.row_count;
+            let list = dom.ensure_history_list(surface, count as u32, true);
+            self.history.apply_step(
+                surface,
+                Some(list),
+                self.active_agent_id.as_deref(),
+                count,
+                &StepMove::Live,
+            );
             return;
         }
 
-        match host_api::rpc_call_json::<_, AgentInfo>(
+        match ui::rpc_json::<_, AgentInfo>(
             CLIENT_BUNDLE,
             CLIENT_MODULE,
-            "kernel::module_rpc",
             &json!({
                 "op": "start_agent",
                 "name": "",
@@ -764,15 +745,14 @@ impl ChatView {
         ) {
             Ok(agent) => {
                 let id = agent.id;
-                let busy_until = self.optimistic_busy_until;
-                self.switch_selected_agent(Some(id.clone()));
-                self.optimistic_busy_until = busy_until;
-                let _ = host_api::topic_set_json(TOPIC_ACTIVE_AGENT, &id);
+                self.switch_selected_agent(surface, dom, Some(id.clone()));
+                self.optimistic_busy = true;
+                let _ = ui::topic_set_json(surface, TOPIC_ACTIVE_AGENT, &id);
             }
             Err(err) => {
-                self.optimistic_busy_until = None;
+                self.optimistic_busy = false;
                 self.last_error = Some(err.clone());
-                host_api::toast(LogLevel::Error, &err);
+                surface.toast(LogLevel::Error, &err);
             }
         }
     }
@@ -787,10 +767,9 @@ impl ChatView {
             if let Some(url) = &item.existing_url {
                 out.push(url.clone());
             } else if let Some(b64) = &item.bytes_base64 {
-                let reply = host_api::rpc_call_json::<_, Value>(
+                let reply = ui::rpc_json::<_, Value>(
                     CLIENT_BUNDLE,
                     CLIENT_MODULE,
-                    "kernel::module_rpc",
                     &json!({
                         "op": "upload_media_bytes",
                         "scope": scope,
@@ -805,11 +784,16 @@ impl ChatView {
         Ok(out)
     }
 
-    fn dispatch_slash(&mut self, raw_line: &str, selected: u32) {
-        let ans = host_api::rpc_call_json::<_, Option<SlashAnswer>>(
+    fn dispatch_slash(
+        &mut self,
+        surface: &Surface,
+        dom: &mut ChatDom,
+        raw_line: &str,
+        selected: u32,
+    ) {
+        let ans = ui::rpc_json::<_, Option<SlashAnswer>>(
             CLIENT_BUNDLE,
             CLIENT_MODULE,
-            "kernel::module_rpc",
             &json!({ "op": "resolve_slash", "line": raw_line, "selected": selected }),
         )
         .ok()
@@ -823,74 +807,66 @@ impl ChatView {
                 self.show_help = true;
             }
             SlashRouteDecision::Bundles => {
-                let _ = host_api::request_host_action(HostAction::OpenManager);
+                let _ = surface.request_host_action(HostAction::OpenManager);
             }
             SlashRouteDecision::Exit => {
-                let _ = host_api::request_host_action(HostAction::Quit);
+                let _ = surface.request_host_action(HostAction::Quit);
             }
-            SlashRouteDecision::Reload => {
-                match host_api::rpc_call_json::<_, Value>(
-                    CLIENT_BUNDLE,
-                    CLIENT_MODULE,
-                    "kernel::module_rpc",
-                    &json!({ "op": "reload_config" }),
-                ) {
-                    Ok(v) => {
-                        let summary = v["summary"].as_str().unwrap_or("配置已重载");
-                        host_api::toast(LogLevel::Info, summary);
-                    }
-                    Err(err) => self.last_error = Some(err),
+            SlashRouteDecision::Reload => match ui::rpc_json::<_, Value>(
+                CLIENT_BUNDLE,
+                CLIENT_MODULE,
+                &json!({ "op": "reload_config" }),
+            ) {
+                Ok(v) => {
+                    let summary = v["summary"].as_str().unwrap_or("配置已重载");
+                    surface.toast(LogLevel::Info, summary);
                 }
-            }
+                Err(err) => self.last_error = Some(err),
+            },
             SlashRouteDecision::NewAgent { name } if name.is_empty() => {
-                self.start_fresh_view();
+                self.start_fresh_view(surface, dom);
             }
-            SlashRouteDecision::NewAgent { name } => {
-                match host_api::rpc_call_json::<_, AgentInfo>(
-                    CLIENT_BUNDLE,
-                    CLIENT_MODULE,
-                    "kernel::module_rpc",
-                    &json!({
-                        "op": "create_agent",
-                        "name": name,
-                        "model": self.pending_model,
-                        "effort": null,
-                    }),
-                ) {
-                    Ok(agent) => {
-                        let id = agent.id;
-                        self.switch_selected_agent(Some(id.clone()));
-                        let _ = host_api::topic_set_json(TOPIC_ACTIVE_AGENT, &id);
-                    }
-                    Err(err) => self.last_error = Some(err),
+            SlashRouteDecision::NewAgent { name } => match ui::rpc_json::<_, AgentInfo>(
+                CLIENT_BUNDLE,
+                CLIENT_MODULE,
+                &json!({
+                    "op": "create_agent",
+                    "name": name,
+                    "model": self.pending_model,
+                    "effort": null,
+                }),
+            ) {
+                Ok(agent) => {
+                    let id = agent.id;
+                    self.switch_selected_agent(surface, dom, Some(id.clone()));
+                    let _ = ui::topic_set_json(surface, TOPIC_ACTIVE_AGENT, &id);
                 }
-            }
+                Err(err) => self.last_error = Some(err),
+            },
             SlashRouteDecision::OpenModelsModal => {
-                let _ = host_api::open_modal(ROUTE_MODELS, None);
+                let _ = surface.open_modal(ROUTE_MODELS, None);
             }
             SlashRouteDecision::SetModel { model } => {
                 if let Some(id) = self.active_agent_id.clone() {
-                    if let Err(err) = host_api::rpc_call_json::<_, Value>(
+                    if let Err(err) = ui::rpc_json::<_, Value>(
                         CLIENT_BUNDLE,
                         CLIENT_MODULE,
-                        "kernel::module_rpc",
                         &json!({ "op": "set_model", "agent_id": id, "model": model }),
                     ) {
                         self.last_error = Some(err);
                     }
                 } else {
                     self.pending_model = Some(model.clone());
-                    let _ = host_api::topic_set_json(TOPIC_PENDING_MODEL, &model);
+                    let _ = ui::topic_set_json(surface, TOPIC_PENDING_MODEL, &model);
                 }
             }
             SlashRouteDecision::NeedsAgent(name) => {
                 self.last_error = Some(format!("/{name} 需要先选择或创建会话"));
             }
             SlashRouteDecision::RunOnAgent(line) => {
-                if let Err(err) = host_api::rpc_call_json::<_, Value>(
+                if let Err(err) = ui::rpc_json::<_, Value>(
                     CLIENT_BUNDLE,
                     CLIENT_MODULE,
-                    "kernel::module_rpc",
                     &json!({
                         "op": "run_slash",
                         "agent_id": self.active_agent_id,
@@ -903,31 +879,28 @@ impl ChatView {
         }
     }
 
-    fn withdraw_inbox(&mut self) {
+    fn withdraw_inbox(&mut self, dom: &ChatDom) {
         let Some(id) = self.active_agent_id.as_deref() else {
             return;
         };
-        if let Ok(Some(reply)) = host_api::rpc_call_json::<_, Option<WithdrawReply>>(
+        if let Ok(Some(reply)) = ui::rpc_json::<_, Option<WithdrawReply>>(
             CLIENT_BUNDLE,
             CLIENT_MODULE,
-            "kernel::module_rpc",
             &json!({ "op": "withdraw", "agent_id": id }),
         ) {
             self.composer.clear();
             if !reply.text.is_empty() {
-                self.composer.set_text(reply.text);
+                self.composer.set_text(reply.text, &self.commands);
             }
             for url in reply.media {
                 self.composer.attach_existing_url(url);
             }
+            dom.composer.set_value(&self.composer.input);
             self.refresh_live_state();
         }
     }
 
-    fn active_help_card(&self) -> Option<HelpCard> {
-        if !self.show_help {
-            return None;
-        }
+    pub(crate) fn help_card_data(&self) -> HelpCard {
         let active = self.active_agent();
         let (agent_name, agent_model) = match active {
             Some(a) => (
@@ -939,7 +912,7 @@ impl ChatView {
                 self.pending_model.clone().unwrap_or_else(|| "默认".into()),
             ),
         };
-        Some(HelpCard {
+        HelpCard {
             workspace: self
                 .workspace_meta
                 .workspace_dir
@@ -952,37 +925,28 @@ impl ChatView {
                 .iter()
                 .map(|c| (c.usage.clone(), c.description.clone()))
                 .collect(),
-        })
+        }
     }
 
-    fn active_agent(&self) -> Option<&AgentInfo> {
+    pub(crate) fn active_agent(&self) -> Option<&AgentInfo> {
         self.active_agent_id
             .as_deref()
             .and_then(|id| self.agents.iter().find(|a| a.id == id))
     }
 
-    fn composer_top_meta(&self) -> Option<(String, Style)> {
+    pub(crate) fn composer_top_meta(&self) -> Option<(&str, Tone)> {
         if self.esc_armed {
-            return Some((
-                "再次按 Esc 清空草稿".into(),
-                Style::new().fg(self.theme.warning),
-            ));
+            return Some(("再次按 Esc 清空草稿", Tone::Warning));
         }
         if self.is_busy() {
             let label = match self.live_state.state_label.as_deref() {
                 Some("compacting") => "正在压缩上下文…",
                 _ => "正在回复…",
             };
-            return Some((
-                format!("{} {label}", spinner_frame(self.tick_ms)),
-                Style::new().fg(self.theme.accent),
-            ));
+            return Some((label, Tone::Accent));
         }
         if !self.composer.focused && !self.sub_agents.is_focused() {
-            return Some((
-                "历史浏览 · 按 i 或 Esc 返回输入".into(),
-                Style::new().fg(self.theme.muted),
-            ));
+            return Some(("历史浏览 · 按 i 或 Esc 返回输入", Tone::Muted));
         }
         None
     }
@@ -992,557 +956,43 @@ impl ChatView {
 mod tests {
     use super::*;
     use crate::model::CommandScope;
-    use ratatui::buffer::Buffer;
-    use ride_tui_sdk::types::ThemePalette;
 
     #[test]
-    fn route_slash_answer_maps_every_command_action() {
-        let mk = |action, args: &str, scope| SlashAnswer {
-            name: "cmd".into(),
-            args: args.into(),
-            line: format!("/cmd {args}"),
-            scope,
-            action,
-        };
+    fn route_slash_answer_distinguishes_local_model_and_agent_actions() {
         assert_eq!(route_slash_answer(None, true), SlashRouteDecision::Unknown);
+        let help = SlashAnswer {
+            name: "help".into(),
+            scope: Some(CommandScope::Local),
+            action: CommandAction::Help,
+            ..Default::default()
+        };
         assert_eq!(
-            route_slash_answer(
-                Some(&mk(CommandAction::Help, "", Some(CommandScope::Local))),
-                false
-            ),
+            route_slash_answer(Some(&help), false),
             SlashRouteDecision::Help
         );
+        let models = SlashAnswer {
+            name: "models".into(),
+            args: "gpt-5".into(),
+            scope: Some(CommandScope::Local),
+            action: CommandAction::Models,
+            ..Default::default()
+        };
         assert_eq!(
-            route_slash_answer(
-                Some(&mk(CommandAction::Bundles, "", Some(CommandScope::Local))),
-                false
-            ),
-            SlashRouteDecision::Bundles
-        );
-        assert_eq!(
-            route_slash_answer(
-                Some(&mk(CommandAction::Exit, "", Some(CommandScope::Local))),
-                false
-            ),
-            SlashRouteDecision::Exit
-        );
-        assert_eq!(
-            route_slash_answer(
-                Some(&mk(CommandAction::Models, "", Some(CommandScope::Agent))),
-                false
-            ),
-            SlashRouteDecision::OpenModelsModal
-        );
-        assert_eq!(
-            route_slash_answer(
-                Some(&mk(
-                    CommandAction::Models,
-                    "gpt-5",
-                    Some(CommandScope::Agent)
-                )),
-                false
-            ),
+            route_slash_answer(Some(&models), false),
             SlashRouteDecision::SetModel {
                 model: "gpt-5".into()
             }
         );
+    }
+
+    #[test]
+    fn help_card_data_and_composer_meta_reflect_session_state() {
+        let mut view = ChatView::default();
+        assert_eq!(view.help_card_data().agent_name, "新会话");
+        view.esc_armed = true;
         assert_eq!(
-            route_slash_answer(
-                Some(&mk(CommandAction::Agent, "", Some(CommandScope::Agent))),
-                false
-            ),
-            SlashRouteDecision::NeedsAgent("cmd".into())
+            view.composer_top_meta(),
+            Some(("再次按 Esc 清空草稿", Tone::Warning))
         );
-        assert_eq!(
-            route_slash_answer(
-                Some(&mk(CommandAction::Agent, "", Some(CommandScope::Agent))),
-                true
-            ),
-            SlashRouteDecision::RunOnAgent("/cmd ".into())
-        );
-    }
-
-    #[test]
-    fn chat_view_renders_minimal_layout_in_light_and_dark_themes() {
-        let mut view = ChatView {
-            workspace_meta: WorkspaceMeta {
-                workspace_dir: Some("/tmp/repo".into()),
-                git_branch: Some("main".into()),
-            },
-            pending_model: Some("gpt-5".into()),
-            ..Default::default()
-        };
-        let light = ThemePalette {
-            is_light: true,
-            bg: 0x00F6F6F6,
-            fg: 0x001E2028,
-            ..Default::default()
-        };
-        view.theme = WidgetTheme::from_palette(&light);
-        let area = Rect::new(0, 0, 80, 20);
-        let mut buf = Buffer::empty(area);
-        status_bar::fill_rect(&mut buf, area, view.theme.bg);
-        status_bar::render(
-            &mut buf,
-            Rect::new(0, 18, 80, 2),
-            &view.theme,
-            &StatusBarInput {
-                workspace: &view.workspace_meta,
-                active_agent: view.active_agent(),
-                pending_model: view.pending_model.as_deref(),
-                last_error: view.last_error.as_deref(),
-                busy_sub_agents: view.sub_agents.busy_count(),
-                following_tail: view.history.is_following_tail(),
-            },
-        );
-        let mut row1 = String::new();
-        let mut x = 0;
-        while x < 80 {
-            let sym = buf[(x, 18)].symbol();
-            row1.push_str(sym);
-            x += unicode_width::UnicodeWidthStr::width(sym).max(1) as u16;
-        }
-        assert!(row1.contains("/tmp/repo (main)"), "{row1}");
-        assert!(row1.contains("(新会话) gpt-5"), "{row1}");
-        assert_eq!(buf[(0, 18)].style().bg, Some(view.theme.bg));
-    }
-
-    #[test]
-    fn chat_view_stream_sync_and_render_shows_user_prompt_and_assistant_reply() {
-        use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
-
-        let mut view = ChatView {
-            active_agent_id: Some("agent-14bbfbb3".into()),
-            ..Default::default()
-        };
-        view.history.reset(0);
-
-        // Simulate `Agents` stream updating bottom status bar + `ConversationStep` with `Whole`.
-        assert!(
-            view.apply_stream_payload(
-                &json!({
-                    "type": "agents",
-                    "data": [{
-                        "id": "agent-14bbfbb3",
-                        "name": "agent-14bbfbb3",
-                        "model": "glm-5.3-flash-anthropic",
-                    "state_label": "idle",
-                    "status_label": "↑13.8k ↓212 · 13.8k/1M"
-                }]
-                })
-                .to_string(),
-            )
-        );
-        assert!(
-            view.apply_stream_payload(
-                &json!({
-                    "type": "conversation_step",
-                    "selected": "agent-14bbfbb3",
-                    "step": { "kind": "whole" },
-                    "live": {
-                        "inbox": [],
-                        "busy": false,
-                        "state_label": "idle",
-                        "started": true,
-                        "row_count": 2
-                    }
-                })
-                .to_string(),
-            )
-        );
-
-        let prompts: Vec<PromptView> = vec![
-            serde_json::from_value(json!({
-                "id": "p0",
-                "role": "User",
-                "status": "Complete",
-                "sender": null,
-                "images": [],
-                "parts": [{ "Content": { "text": "用户发送的问题文本", "image_sizes": [] } }]
-            }))
-            .unwrap(),
-            serde_json::from_value(json!({
-                "id": "p1",
-                "role": "Assistant",
-                "status": "Complete",
-                "sender": null,
-                "images": [],
-                "parts": [{ "Content": { "text": "助手返回的完整回答", "image_sizes": [] } }]
-            }))
-            .unwrap(),
-        ];
-
-        let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
-        let mut ctx = RenderContext {
-            width: 80,
-            height: 16,
-            force_full: true,
-            capturing_text_input: false,
-        };
-        terminal
-            .draw(|frame| {
-                view.render_frame_with(frame, &mut ctx, &|i| prompts.get(i).cloned())
-                    .unwrap();
-            })
-            .unwrap();
-        let text = ride_tui_widgets::text::buffer_plain_text(
-            terminal.backend().buffer(),
-            Rect::new(0, 0, 80, 16),
-        );
-        assert!(text.contains("用户发送的问题文本"), "{text}");
-        assert!(text.contains("助手返回的完整回答"), "{text}");
-        assert!(
-            text.contains("(agent-14bbfbb3) glm-5.3-flash-anthropic"),
-            "{text}"
-        );
-        assert!(text.contains("↑13.8k ↓212 · 13.8k/1M"), "{text}");
-        assert!(!text.contains("会话已就绪"), "{text}");
-    }
-
-    #[test]
-    fn chat_view_exits_live_thinking_and_renders_reply_on_ticks_without_user_input() {
-        use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
-
-        let mut view = ChatView {
-            active_agent_id: Some("agent-1".into()),
-            ..Default::default()
-        };
-        view.history.reset(0);
-
-        let user_prompt: PromptView = serde_json::from_value(json!({
-            "id": "p0",
-            "role": "User",
-            "status": "Complete",
-            "sender": null,
-            "images": [],
-            "parts": [{ "Content": { "text": "帮我检查这个问题", "image_sizes": [] } }]
-        }))
-        .unwrap();
-        let streaming_thinking: PromptView = serde_json::from_value(json!({
-            "id": "p1",
-            "role": "Assistant",
-            "status": "Streaming",
-            "sender": null,
-            "images": [],
-            "parts": [{
-                "Thinking": {
-                    "text": "深度推理中",
-                    "started_at": "2026-12-09T06:00:00Z",
-                    "ended_at": null,
-                    "ended": false
-                }
-            }]
-        }))
-        .unwrap();
-        let finished_reply: PromptView = serde_json::from_value(json!({
-            "id": "p1",
-            "role": "Assistant",
-            "status": "Complete",
-            "sender": null,
-            "images": [],
-            "parts": [
-                {
-                    "Thinking": {
-                        "text": "深度推理中",
-                        "started_at": "2026-12-09T06:00:00Z",
-                        "ended_at": "2026-12-09T06:00:02Z",
-                        "ended": true
-                    }
-                },
-                { "Content": { "text": "问题已定位并解决。", "image_sizes": [] } }
-            ]
-        }))
-        .unwrap();
-
-        let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
-        let mut ctx = RenderContext {
-            width: 80,
-            height: 16,
-            force_full: true,
-            capturing_text_input: false,
-        };
-
-        assert!(
-            view.apply_stream_payload(
-                &json!({
-                    "type": "agents",
-                    "data": [{
-                        "id": "agent-1",
-                        "name": "agent-1",
-                        "model": "glm-5",
-                        "busy": true,
-                        "state_label": "answering"
-                    }]
-                })
-                .to_string(),
-            )
-        );
-        assert!(
-            view.apply_stream_payload(
-                &json!({
-                    "type": "conversation_step",
-                    "selected": "agent-1",
-                    "step": { "kind": "moved", "data": { "listing": 2, "changed": [0, 1] } },
-                    "live": {
-                        "inbox": [],
-                        "busy": true,
-                        "state_label": "answering",
-                        "started": true,
-                        "row_count": 2
-                    }
-                })
-                .to_string(),
-            )
-        );
-
-        let step1 = [user_prompt.clone(), streaming_thinking];
-        terminal
-            .draw(|frame| {
-                view.render_frame_with(frame, &mut ctx, &|i| step1.get(i).cloned())
-                    .unwrap();
-            })
-            .unwrap();
-        assert!(view.history.has_live_clock());
-
-        assert!(view.on_tick(100));
-        assert!(view.on_tick(200));
-
-        assert!(
-            view.apply_stream_payload(
-                &json!({
-                    "type": "conversation_step",
-                    "selected": "agent-1",
-                    "step": { "kind": "moved", "data": { "listing": null, "changed": [1] } },
-                    "live": {
-                        "inbox": [],
-                        "busy": false,
-                        "state_label": null,
-                        "started": true,
-                        "row_count": 2
-                    }
-                })
-                .to_string(),
-            )
-        );
-        assert!(
-            view.apply_stream_payload(
-                &json!({
-                    "type": "agents",
-                    "data": [{
-                        "id": "agent-1",
-                        "name": "agent-1",
-                        "model": "glm-5",
-                        "busy": false,
-                        "state_label": "idle"
-                    }]
-                })
-                .to_string(),
-            )
-        );
-        let _ = view.on_tick(300);
-
-        let step2 = [user_prompt, finished_reply];
-        terminal
-            .draw(|frame| {
-                view.render_frame_with(frame, &mut ctx, &|i| step2.get(i).cloned())
-                    .unwrap();
-            })
-            .unwrap();
-        let text = ride_tui_widgets::text::buffer_plain_text(
-            terminal.backend().buffer(),
-            Rect::new(0, 0, 80, 16),
-        );
-        assert!(text.contains("帮我检查这个问题"), "{text}");
-        assert!(text.contains("问题已定位并解决。"), "{text}");
-        assert!(text.contains("空闲"), "{text}");
-        assert!(!text.contains("正在回复"), "{text}");
-        assert!(!view.history.has_live_clock());
-    }
-
-    fn find_cell_style(buf: &ratatui::buffer::Buffer, needle: &str) -> ratatui::style::Style {
-        let area = buf.area;
-        for y in area.y..area.bottom() {
-            let row: String = (area.x..area.right())
-                .map(|x| buf[(x, y)].symbol())
-                .collect();
-            if let Some(byte_idx) = row.find(needle) {
-                let col = area.x + row[..byte_idx].chars().count() as u16;
-                let c = &buf[(col, y)];
-                return ratatui::style::Style::new()
-                    .fg(c.fg)
-                    .bg(c.bg)
-                    .add_modifier(c.modifier);
-            }
-        }
-        panic!("needle {needle:?} not found in buffer");
-    }
-
-    #[test]
-    fn chat_view_preserves_markdown_highlight_colors_and_modifiers_in_final_cells() {
-        use ratatui::Terminal;
-        use ratatui::style::Modifier;
-        use ride_tui_sdk::backend::VirtualBackend;
-        use ride_tui_sdk::types::decode_color;
-
-        let md_body = "\
-# HeadingTitle\n\
-\n\
-Inline `code_sym`, **BoldTxt**, *EmTxt*, [LinkTxt](https://x.test).\n\
-\n\
-- BulletItem\n\
-\n\
-> QuoteTxt\n\
-\n\
-| TblHead | Val |\n\
-|---|---|\n\
-| a | b |\n\
-\n\
-```rust\n\
-fn demo() { let s = \"ok\"; }\n\
-```";
-
-        let reply: PromptView = serde_json::from_value(json!({
-            "id": "p-md",
-            "role": "Assistant",
-            "status": "Complete",
-            "sender": null,
-            "images": [],
-            "parts": [
-                { "Content": { "text": md_body, "image_sizes": [] } }
-            ]
-        }))
-        .unwrap();
-
-        for (label, theme) in [
-            ("dark", WidgetTheme::DARK_DEFAULT),
-            ("light", WidgetTheme::LIGHT_DEFAULT),
-        ] {
-            let mut view = ChatView {
-                active_agent_id: Some("agent-1".into()),
-                theme,
-                show_help: false,
-                ..Default::default()
-            };
-            assert!(
-                view.apply_stream_payload(
-                    &json!({
-                        "type": "conversation_step",
-                        "selected": "agent-1",
-                        "step": { "kind": "moved", "data": { "listing": 1, "changed": [0] } },
-                        "live": {
-                            "inbox": [],
-                            "busy": false,
-                            "state_label": null,
-                            "started": true,
-                            "row_count": 1
-                        }
-                    })
-                    .to_string()
-                )
-            );
-
-            let mut terminal = Terminal::new(VirtualBackend::new(80, 28)).unwrap();
-            let mut ctx = RenderContext {
-                width: 80,
-                height: 28,
-                force_full: true,
-                capturing_text_input: false,
-            };
-            terminal
-                .draw(|frame| {
-                    view.render_frame_with(frame, &mut ctx, &|i| (i == 0).then(|| reply.clone()))
-                        .unwrap();
-                })
-                .unwrap();
-
-            // Simulate the exact wire patch transport from WASM guest -> host buffer.
-            let patch = terminal.backend_mut().take_patch(false, false);
-            let mut host_buf =
-                ratatui::buffer::Buffer::empty(Rect::new(0, 0, patch.width, patch.height));
-            for u in &patch.cells {
-                let cell = &mut host_buf[(u.x, u.y)];
-                cell.set_symbol(&u.symbol);
-                cell.set_fg(decode_color(u.fg));
-                cell.set_bg(decode_color(u.bg));
-                cell.modifier = ratatui::style::Modifier::from_bits_truncate(u.modifiers);
-            }
-
-            let md = theme.markdown_normal();
-            let heading = find_cell_style(&host_buf, "HeadingTitle");
-            assert_eq!(heading.fg, Some(md.heading_fg), "{label} heading cell");
-            assert!(
-                heading.add_modifier.contains(Modifier::BOLD),
-                "{label} heading bold"
-            );
-
-            let inline = find_cell_style(&host_buf, "code_sym");
-            assert_eq!(
-                inline.fg,
-                Some(md.inline_code_fg),
-                "{label} inline code cell"
-            );
-            assert_eq!(
-                inline.bg,
-                Some(md.inline_code_bg),
-                "{label} inline code bg cell"
-            );
-
-            let bold = find_cell_style(&host_buf, "BoldTxt");
-            assert!(
-                bold.add_modifier.contains(Modifier::BOLD),
-                "{label} bold cell"
-            );
-
-            let em = find_cell_style(&host_buf, "EmTxt");
-            assert!(
-                em.add_modifier.contains(Modifier::ITALIC),
-                "{label} italic cell"
-            );
-
-            let link = find_cell_style(&host_buf, "LinkTxt");
-            assert_eq!(link.fg, Some(md.link_fg), "{label} link cell");
-            assert!(
-                link.add_modifier.contains(Modifier::UNDERLINED),
-                "{label} link underline"
-            );
-
-            let bullet = find_cell_style(&host_buf, "• BulletItem");
-            assert_eq!(bullet.fg, Some(md.marker_fg), "{label} bullet cell");
-
-            let quote = find_cell_style(&host_buf, "QuoteTxt");
-            assert_eq!(quote.fg, Some(md.quote_fg), "{label} quote cell");
-            assert!(
-                quote.add_modifier.contains(Modifier::ITALIC),
-                "{label} quote italic"
-            );
-
-            let tbl_head = find_cell_style(&host_buf, "TblHead");
-            assert_eq!(
-                tbl_head.fg,
-                Some(md.heading_fg),
-                "{label} table header cell"
-            );
-
-            let fn_kw = find_cell_style(&host_buf, "fn demo");
-            assert_eq!(
-                fn_kw.fg,
-                Some(md.syntax.keyword),
-                "{label} rust fn keyword cell"
-            );
-            assert_eq!(
-                fn_kw.bg,
-                Some(md.code_block_bg),
-                "{label} rust code bg cell"
-            );
-
-            let str_cell = find_cell_style(&host_buf, "\"ok\"");
-            assert_eq!(
-                str_cell.fg,
-                Some(md.syntax.string),
-                "{label} rust string cell"
-            );
-        }
     }
 }

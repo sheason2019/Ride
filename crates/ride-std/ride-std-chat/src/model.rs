@@ -15,13 +15,6 @@ pub const ROUTE_WORKSPACE: &str = "/m/ride-std/ride-std-workspace/workspace";
 pub const ROUTE_MODELS: &str = "/m/ride-std/ride-std-workspace/models";
 pub const ROUTE_PERSONA: &str = "/m/ride-std/ride-std-persona/persona";
 
-const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-
-pub fn spinner_frame(tick_ms: u64) -> &'static str {
-    let idx = ((tick_ms / 100) as usize) % SPINNER_FRAMES.len();
-    SPINNER_FRAMES[idx]
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct AgentInfo {
@@ -308,4 +301,32 @@ pub fn format_local_time(raw: &str) -> Option<String> {
             .format("%Y-%m-%d %H:%M:%S")
             .to_string()
     })
+}
+
+pub fn format_elapsed(ms: i64) -> String {
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else if ms < 60_000 {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    } else {
+        let secs = ms / 1000;
+        format!("{}m{:02}s", secs / 60, secs % 60)
+    }
+}
+
+pub fn tildify(path: &str) -> String {
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+        && let Some(home_str) = home.to_str()
+        && !home_str.is_empty()
+        && let Some(rest) = path.strip_prefix(home_str)
+    {
+        return if rest.is_empty() {
+            "~".to_string()
+        } else if rest.starts_with('/') || rest.starts_with('\\') {
+            format!("~{rest}")
+        } else {
+            format!("~/{rest}")
+        };
+    }
+    path.to_string()
 }

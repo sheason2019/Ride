@@ -2,9 +2,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::engine::widgets::editor::Editor;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ride_kernel::bundle::{BundleSource, BundleView};
-use ride_tui_widgets::editor::Editor;
 
 use super::daemon::{DaemonAction, DaemonScreen, DaemonSubView, DetailZone};
 use super::daemon_forms::{Panel, PanelOutcome, edit_line, flatten_pending};

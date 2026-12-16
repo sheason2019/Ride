@@ -1,16 +1,7 @@
-//! Headless integration test WASM guest built on `ride-tui-sdk`.
+//! Headless integration test WASM guest talking directly to WIT `ride:tui@0.3.0`.
 
-use ride_tui_sdk::ratatui::Frame;
-use ride_tui_sdk::ratatui::layout::Position;
-use ride_tui_sdk::ratatui::style::{Color, Style};
-use ride_tui_sdk::ratatui::widgets::Paragraph;
-use ride_tui_sdk::types::{
-    CommandSpec, HostAction, KeyEvent, LogLevel, Presentation, RouteMode, RoutePlacement,
-    RouteSpec, TuiEvent,
-};
-use ride_tui_sdk::{RenderContext, TuiView, host_api};
 use serde::Deserialize;
-use unicode_width::UnicodeWidthStr;
+use wit_bindgen::rt::async_support::spawn_local;
 
 mod kernel_bindings {
     wit_bindgen::generate!({
@@ -23,13 +14,87 @@ mod kernel_bindings {
 use kernel_bindings::exports::ride::kernel::module_guest::Guest;
 use kernel_bindings::ride::kernel::bus::ModuleContext;
 use kernel_bindings::ride::kernel::sys::NodeRole;
+use kernel_bindings::ride::tui::dom::{Node, Surface};
+use kernel_bindings::ride::tui::host;
+use kernel_bindings::ride::tui::types::{
+    Align, Dimension, FlexDirection, HostAction, InputProps, Justify, KeyEvent, LogLevel,
+    Presentation, RouteMode, RoutePlacement, RouteSpec, Spacing, Style, SurfaceTone, TextAlign,
+    TextWrap, Tone, UiEvent,
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum JsonPlacement {
+    TopBar,
+    Hidden,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum JsonPresentation {
+    Page,
+    Modal,
+}
+
+#[derive(Deserialize)]
+struct JsonRouteSpec {
+    path: String,
+    label: String,
+    placement: JsonPlacement,
+    presentation: JsonPresentation,
+    order: i32,
+    is_default: bool,
+    hide_chrome: bool,
+}
+
+impl From<JsonRouteSpec> for RouteSpec {
+    fn from(r: JsonRouteSpec) -> Self {
+        Self {
+            path: r.path,
+            label: r.label,
+            placement: match r.placement {
+                JsonPlacement::TopBar => RoutePlacement::TopBar,
+                JsonPlacement::Hidden => RoutePlacement::Hidden,
+            },
+            presentation: match r.presentation {
+                JsonPresentation::Page => Presentation::Page,
+                JsonPresentation::Modal => Presentation::Modal,
+            },
+            order: r.order,
+            is_default: r.is_default,
+            hide_chrome: r.hide_chrome,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct JsonCommandSpec {
+    id: String,
+    label: String,
+    route_path: String,
+    presentation: JsonPresentation,
+}
+
+impl From<JsonCommandSpec> for kernel_bindings::ride::tui::types::CommandSpec {
+    fn from(c: JsonCommandSpec) -> Self {
+        Self {
+            id: c.id,
+            label: c.label,
+            route_path: c.route_path,
+            presentation: match c.presentation {
+                JsonPresentation::Page => Presentation::Page,
+                JsonPresentation::Modal => Presentation::Modal,
+            },
+        }
+    }
+}
 
 #[derive(Deserialize)]
 struct TestConfig {
     #[serde(default)]
-    routes: Vec<RouteSpec>,
+    routes: Vec<JsonRouteSpec>,
     #[serde(default)]
-    commands: Vec<CommandSpec>,
+    commands: Vec<JsonCommandSpec>,
     #[serde(default)]
     topics: Vec<String>,
 }
@@ -38,25 +103,33 @@ impl Default for TestConfig {
     fn default() -> Self {
         Self {
             routes: vec![
-                RouteSpec {
+                JsonRouteSpec {
                     path: "/page-a".into(),
                     label: "Page A".into(),
-                    placement: RoutePlacement::TopBar,
-                    presentation: Presentation::Page,
+                    placement: JsonPlacement::TopBar,
+                    presentation: JsonPresentation::Page,
                     order: 1,
                     is_default: true,
                     hide_chrome: false,
                 },
-                RouteSpec {
+                JsonRouteSpec {
                     path: "/page-b".into(),
                     label: "Page B".into(),
-                    placement: RoutePlacement::TopBar,
-                    presentation: Presentation::Page,
+                    placement: JsonPlacement::TopBar,
+                    presentation: JsonPresentation::Page,
                     order: 2,
                     is_default: false,
                     hide_chrome: false,
                 },
-                RouteSpec::modal("/modal", "Modal Box"),
+                JsonRouteSpec {
+                    path: "/modal".into(),
+                    label: "Modal Box".into(),
+                    placement: JsonPlacement::Hidden,
+                    presentation: JsonPresentation::Modal,
+                    order: 0,
+                    is_default: false,
+                    hide_chrome: false,
+                },
             ],
             commands: Vec::new(),
             topics: Vec::new(),
@@ -69,7 +142,7 @@ struct Component;
 impl Guest for Component {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
         let info = ctx.node_info();
-        if info.role != NodeRole::Peer || !ctx.has_extension("ride:ratatui@0.2.0") {
+        if info.role != NodeRole::Peer || !ctx.has_extension("ride:tui@0.3.0") {
             return Ok(());
         }
         let cfg: TestConfig = if info.assets_dir.is_some()
@@ -80,15 +153,18 @@ impl Guest for Component {
             TestConfig::default()
         };
         if !cfg.topics.is_empty() {
-            let refs: Vec<&str> = cfg.topics.iter().map(String::as_str).collect();
-            ride_tui_sdk::register_topics(&refs)?;
+            host::register_topics(&cfg.topics)?;
         }
-        for cmd in &cfg.commands {
-            ride_tui_sdk::register_command(cmd)?;
+        for cmd in cfg.commands {
+            host::register_command(&cmd.into())?;
         }
-        for route in &cfg.routes {
-            let rx = ride_tui_sdk::register_route(route).await?;
-            ride_tui_sdk::spawn_local(ride_tui_sdk::run_route_stream::<TestGuestView>(rx));
+        for route in cfg.routes {
+            let mut rx = host::register_route(route.into()).await?;
+            spawn_local(async move {
+                while let Some(surface) = rx.next().await {
+                    spawn_local(run_surface(surface));
+                }
+            });
         }
         ctx.ready();
         ctx.wait_teardown().await;
@@ -98,7 +174,63 @@ impl Guest for Component {
 
 kernel_bindings::export!(Component with_types_in kernel_bindings);
 
-#[derive(Default)]
+fn base_style() -> Style {
+    Style {
+        direction: FlexDirection::Column,
+        flex_grow: 0.0,
+        width: Dimension::Auto,
+        height: Dimension::Auto,
+        max_width: None,
+        gap: 0,
+        padding: Spacing {
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+        },
+        align_items: Align::Stretch,
+        justify_content: Justify::Start,
+        border: None,
+        fg: Tone::Default,
+        bg: SurfaceTone::Transparent,
+        bold: false,
+        id: None,
+    }
+}
+
+fn input_props(value: &str) -> InputProps {
+    InputProps {
+        value: value.to_string(),
+        placeholder: String::new(),
+        multiline: false,
+        max_lines: 1,
+        submit_on_enter: false,
+        password: false,
+        intercept_keys: Vec::new(),
+    }
+}
+
+enum ScreenNodes {
+    Uninitialized,
+    Cjk {
+        editor: Node,
+    },
+    Forbid {
+        text: Node,
+    },
+    Modal {
+        root: Node,
+        line: Node,
+        editor: Option<Node>,
+    },
+    Page {
+        root: Node,
+        line1: Node,
+        line2: Node,
+        editor: Option<Node>,
+    },
+}
+
 struct TestGuestView {
     route_path: String,
     mode: String,
@@ -110,16 +242,46 @@ struct TestGuestView {
     last_mouse: String,
     forbid_report: String,
     oom_sink: Vec<Vec<u8>>,
+    nodes: ScreenNodes,
+}
+
+impl Default for TestGuestView {
+    fn default() -> Self {
+        Self {
+            route_path: String::new(),
+            mode: String::new(),
+            params: String::new(),
+            count: 0,
+            text: String::new(),
+            editing: false,
+            topic_val: String::new(),
+            last_mouse: String::new(),
+            forbid_report: String::new(),
+            oom_sink: Vec::new(),
+            nodes: ScreenNodes::Uninitialized,
+        }
+    }
+}
+
+async fn run_surface(surface: Surface) {
+    let mut view = TestGuestView::default();
+    let mut events = surface.events().await;
+    while let Some(ev) = events.next().await {
+        let handled = view.on_event(&surface, ev);
+        surface.commit();
+        surface.ack(handled);
+    }
 }
 
 impl TestGuestView {
-    fn run_forbid_probe(&mut self) {
-        let r_rpc = host_api::rpc_call("other", "svc", "secret", "{}")
+    fn run_forbid_probe(&mut self, surface: &Surface) {
+        let r_rpc = host::rpc_call("other", "svc", "secret", "{}")
             .err()
             .unwrap_or_default();
-        let r_sto = host_api::storage_set("k", "v").err().unwrap_or_default();
-        let r_clip = host_api::clipboard_write("x").err().unwrap_or_default();
-        let r_top = host_api::topic_set("forbidden.topic", "{}")
+        let r_sto = host::storage_set("k", "v").err().unwrap_or_default();
+        let r_clip = host::clipboard_write("x").err().unwrap_or_default();
+        let r_top = surface
+            .topic_set("forbidden.topic", "{}")
             .err()
             .unwrap_or_default();
         self.forbid_report = format!(
@@ -130,31 +292,173 @@ impl TestGuestView {
             short_403(&r_top)
         );
     }
-}
 
-fn short_403(err: &str) -> &str {
-    if err.contains("403") { "403" } else { err }
-}
+    fn mount_dom(&mut self, surface: &Surface) {
+        match self.route_path.as_str() {
+            "/cjk" => {
+                let mut ed_style = base_style();
+                ed_style.width = Dimension::Cells(8);
+                ed_style.height = Dimension::Cells(1);
+                ed_style.fg = Tone::Warning;
+                ed_style.id = Some("editor".into());
+                let editor = surface.create_input(&input_props(&self.text), &ed_style);
 
-impl TuiView for TestGuestView {
-    fn handle_event(&mut self, event: TuiEvent) -> Result<bool, String> {
-        match event {
-            TuiEvent::Mount {
-                route_path,
-                params_json,
-                mode,
-                ..
+                let mut lbl_style = base_style();
+                lbl_style.flex_grow = 1.0;
+                lbl_style.fg = Tone::Warning;
+                let lbl = surface.create_text(
+                    "你好世界测试测试测试测试测试测试测试测试测试测试测试",
+                    TextWrap::Truncate,
+                    TextAlign::Left,
+                    &lbl_style,
+                );
+
+                let mut row_style = base_style();
+                row_style.direction = FlexDirection::Row;
+                row_style.height = Dimension::Cells(1);
+                row_style.bg = SurfaceTone::Chip;
+                let row = surface.create_box(&row_style);
+                row.append_child(&editor);
+                row.append_child(&lbl);
+
+                let mut root_style = base_style();
+                root_style.bg = SurfaceTone::Chip;
+                let root = surface.create_box(&root_style);
+                root.append_child(&row);
+                surface.set_root(&root);
+                surface.focus(&editor);
+                self.nodes = ScreenNodes::Cjk { editor };
+            }
+            "/forbid" => {
+                let text = surface.create_text(
+                    &self.forbid_report,
+                    TextWrap::Wrap,
+                    TextAlign::Left,
+                    &base_style(),
+                );
+                let root = surface.create_box(&base_style());
+                root.append_child(&text);
+                surface.set_root(&root);
+                self.nodes = ScreenNodes::Forbid { text };
+            }
+            "/modal" => {
+                let line = surface.create_text(
+                    &self.modal_text(),
+                    TextWrap::Wrap,
+                    TextAlign::Left,
+                    &base_style(),
+                );
+                let root = surface.create_box(&base_style());
+                root.append_child(&line);
+                let editor = self.editing.then(|| {
+                    let ed = create_editor_node(surface, &self.text);
+                    root.append_child(&ed);
+                    surface.focus(&ed);
+                    ed
+                });
+                surface.set_root(&root);
+                self.nodes = ScreenNodes::Modal { root, line, editor };
+            }
+            _ => {
+                let line1 = surface.create_text(
+                    &self.page_line1(),
+                    TextWrap::Wrap,
+                    TextAlign::Left,
+                    &base_style(),
+                );
+                let line2 = surface.create_text(
+                    &format!("mouse={}", self.last_mouse),
+                    TextWrap::Wrap,
+                    TextAlign::Left,
+                    &base_style(),
+                );
+                let root = surface.create_box(&base_style());
+                root.append_child(&line1);
+                root.append_child(&line2);
+                let editor = self.editing.then(|| {
+                    let ed = create_editor_node(surface, &self.text);
+                    root.append_child(&ed);
+                    surface.focus(&ed);
+                    ed
+                });
+                surface.set_root(&root);
+                self.nodes = ScreenNodes::Page {
+                    root,
+                    line1,
+                    line2,
+                    editor,
+                };
+            }
+        }
+    }
+
+    fn sync_dom(&mut self, surface: &Surface) {
+        let modal_txt = self.modal_text();
+        let line1_txt = self.page_line1();
+        match &mut self.nodes {
+            ScreenNodes::Uninitialized => self.mount_dom(surface),
+            ScreenNodes::Cjk { .. } => {}
+            ScreenNodes::Forbid { text } => {
+                text.set_text(&self.forbid_report, TextWrap::Wrap, TextAlign::Left);
+            }
+            ScreenNodes::Modal { root, line, editor } => {
+                line.set_text(&modal_txt, TextWrap::Wrap, TextAlign::Left);
+                sync_optional_editor(surface, root, editor, self.editing, &self.text);
+            }
+            ScreenNodes::Page {
+                root,
+                line1,
+                line2,
+                editor,
             } => {
-                self.route_path = route_path.clone();
-                self.params = params_json.unwrap_or_default();
-                self.mode = match mode {
+                line1.set_text(&line1_txt, TextWrap::Wrap, TextAlign::Left);
+                line2.set_text(
+                    &format!("mouse={}", self.last_mouse),
+                    TextWrap::Wrap,
+                    TextAlign::Left,
+                );
+                sync_optional_editor(surface, root, editor, self.editing, &self.text);
+            }
+        }
+    }
+
+    fn modal_text(&self) -> String {
+        format!("MODAL params={} count={}", self.params, self.count)
+    }
+
+    fn page_line1(&self) -> String {
+        format!(
+            "ROUTE={} mode={} count={} topic={} text=[{}]",
+            self.route_path, self.mode, self.count, self.topic_val, self.text
+        )
+    }
+
+    fn sync_editor_value(&self) {
+        match &self.nodes {
+            ScreenNodes::Cjk { editor } => editor.set_input_value(&self.text),
+            ScreenNodes::Modal {
+                editor: Some(ed), ..
+            }
+            | ScreenNodes::Page {
+                editor: Some(ed), ..
+            } => ed.set_input_value(&self.text),
+            _ => {}
+        }
+    }
+
+    fn on_event(&mut self, surface: &Surface, event: UiEvent) -> bool {
+        let handled = match event {
+            UiEvent::Mount(m) => {
+                self.route_path = m.route_path.clone();
+                self.params = m.params_json.unwrap_or_default();
+                self.mode = match m.mode {
                     RouteMode::Page => "page",
                     RouteMode::Modal => "modal",
                     RouteMode::SplitPane => "split",
                 }
                 .to_string();
 
-                match route_path.as_str() {
+                match m.route_path.as_str() {
                     "/panic" => panic!("intentional guest panic"),
                     "/loop" => loop {
                         std::hint::spin_loop();
@@ -164,7 +468,7 @@ impl TuiView for TestGuestView {
                             self.oom_sink.push(vec![0xA5u8; 1024 * 1024]);
                         }
                     }
-                    "/forbid" => self.run_forbid_probe(),
+                    "/forbid" => self.run_forbid_probe(surface),
                     "/cjk" => {
                         self.text = "你好".to_string();
                         self.editing = true;
@@ -174,122 +478,138 @@ impl TuiView for TestGuestView {
                     }
                     _ => {}
                 }
-                if let Ok(Some(val)) = host_api::topic_get("shared.status") {
+                if let Ok(Some(val)) = host::topic_get("shared.status") {
                     self.topic_val = val;
                 }
-                Ok(true)
+                self.mount_dom(surface);
+                return true;
             }
-            TuiEvent::Activate(params) => {
+            UiEvent::Activate(params) => {
                 if let Some(p) = params {
                     self.params = p;
                 }
-                Ok(true)
+                true
             }
-            TuiEvent::TopicChanged {
-                topic,
-                payload_json,
-            } => {
+            UiEvent::TopicChanged((topic, payload_json)) => {
                 if topic == "shared.status" {
                     self.topic_val = payload_json;
                 }
-                Ok(true)
+                true
             }
-            TuiEvent::Mouse(ev) => {
+            UiEvent::Mouse(ev) => {
                 self.last_mouse = format!("{}:{}:{},{}", ev.kind, ev.button, ev.x, ev.y);
-                Ok(true)
+                true
             }
-            TuiEvent::Paste(p) => {
+            UiEvent::Change((id, value)) | UiEvent::Submit((id, value)) => {
+                if id == "editor" {
+                    self.text = value;
+                }
+                true
+            }
+            UiEvent::Paste(p) => {
                 self.text.push_str(&p);
-                Ok(true)
+                self.sync_editor_value();
+                true
             }
-            TuiEvent::Key(KeyEvent { code, .. }) => {
-                if self.editing {
-                    match code.as_str() {
-                        "Backspace" => {
-                            self.text.pop();
-                        }
-                        "Esc" => self.editing = false,
-                        s if s.chars().count() == 1 => self.text.push_str(s),
-                        _ => {}
-                    }
-                    return Ok(true);
-                }
-                match code.as_str() {
-                    "+" => self.count += 1,
-                    "i" => self.editing = true,
-                    "m" => {
-                        let _ = host_api::open_modal("/modal", Some(r#"{"from":"page"}"#));
-                    }
-                    "q" if self.mode == "modal" => {
-                        let _ = host_api::close_modal();
-                    }
-                    "M" => {
-                        let _ = host_api::request_host_action(HostAction::OpenManager);
-                    }
-                    "Q" => {
-                        let _ = host_api::request_host_action(HostAction::Quit);
-                    }
-                    "C" => {
-                        let img = host_api::clipboard_read_image()
-                            .map(|o| o.map(|b| b.len()).unwrap_or(0))
-                            .unwrap_or(999_999);
-                        self.text = format!("img={img}");
-                    }
-                    "b" => {
-                        let _ = host_api::navigate("/page-b", Some(r#"{"via":"nav"}"#));
-                    }
-                    "t" => {
-                        let next = self.count + 1;
-                        self.count = next;
-                        let _ = host_api::topic_set("shared.status", &format!("\"v{next}\""));
-                        host_api::toast(LogLevel::Info, "topic updated");
-                    }
-                    "P" => panic!("triggered panic key"),
-                    "L" => loop {
-                        std::hint::spin_loop();
-                    },
-                    "O" => {
-                        for _ in 0..64 {
-                            self.oom_sink.push(vec![0x5Au8; 1024 * 1024]);
-                        }
-                    }
-                    "Esc" => return Ok(false),
-                    _ => {}
-                }
-                Ok(true)
-            }
-            TuiEvent::Resize(_) | TuiEvent::ThemeChanged(_) | TuiEvent::StreamData { .. } => {
-                Ok(true)
-            }
-            TuiEvent::Deactivate | TuiEvent::Tick(_) => Ok(false),
+            UiEvent::Key(KeyEvent { code, .. }) => self.on_key(surface, &code),
+            UiEvent::Resize(_)
+            | UiEvent::Select(_)
+            | UiEvent::ActivateItem(_)
+            | UiEvent::Toggle(_)
+            | UiEvent::ViewportChanged(_)
+            | UiEvent::StreamData(_) => true,
+            UiEvent::Deactivate => false,
+        };
+        if handled {
+            self.sync_dom(surface);
         }
+        handled
     }
 
-    fn render(&mut self, frame: &mut Frame, ctx: &mut RenderContext) -> Result<(), String> {
-        ctx.capturing_text_input = self.editing;
-        let area = frame.area();
-        let line1 = match self.route_path.as_str() {
-            "/cjk" => format!(
-                "{}你好世界测试测试测试测试测试测试测试测试测试测试测试",
-                self.text
-            ),
-            "/forbid" => self.forbid_report.clone(),
-            "/modal" => format!("MODAL params={} count={}", self.params, self.count),
-            _ => format!(
-                "ROUTE={} mode={} count={} topic={} text=[{}]\nmouse={}",
-                self.route_path, self.mode, self.count, self.topic_val, self.text, self.last_mouse
-            ),
-        };
-        let style = if self.route_path == "/cjk" {
-            Style::default().fg(Color::Yellow).bg(Color::Blue)
-        } else {
-            Style::default()
-        };
-        frame.render_widget(Paragraph::new(line1).style(style), area);
-        if self.editing && area.width > 0 && area.height > 0 {
-            let cx = (self.text.width() as u16).min(area.width.saturating_sub(1));
-            frame.set_cursor_position(Position::new(area.x + cx, area.y));
+    fn on_key(&mut self, surface: &Surface, code: &str) -> bool {
+        if self.editing {
+            if code == "Esc" {
+                self.editing = false;
+                surface.blur();
+            }
+            return true;
         }
-        Ok(())
+        match code {
+            "+" => self.count += 1,
+            "i" => self.editing = true,
+            "m" => {
+                let _ = surface.open_modal("/modal", Some(r#"{"from":"page"}"#));
+            }
+            "q" if self.mode == "modal" => {
+                let _ = surface.close_modal();
+            }
+            "M" => {
+                let _ = surface.request_host_action(HostAction::OpenManager);
+            }
+            "Q" => {
+                let _ = surface.request_host_action(HostAction::Quit);
+            }
+            "C" => {
+                let img = host::clipboard_read_image()
+                    .map(|o| o.map(|b| b.len()).unwrap_or(0))
+                    .unwrap_or(999_999);
+                self.text = format!("img={img}");
+            }
+            "b" => {
+                let _ = surface.navigate("/page-b", Some(r#"{"via":"nav"}"#));
+            }
+            "t" => {
+                let next = self.count + 1;
+                self.count = next;
+                let _ = surface.topic_set("shared.status", &format!("\"v{next}\""));
+                surface.toast(LogLevel::Info, "topic updated");
+            }
+            "P" => panic!("triggered panic key"),
+            "L" => loop {
+                std::hint::spin_loop();
+            },
+            "O" => {
+                for _ in 0..64 {
+                    self.oom_sink.push(vec![0x5Au8; 1024 * 1024]);
+                }
+            }
+            "Esc" => return false,
+            _ => {}
+        }
+        true
     }
+}
+
+fn create_editor_node(surface: &Surface, text: &str) -> Node {
+    let mut style = base_style();
+    style.height = Dimension::Cells(1);
+    style.id = Some("editor".into());
+    surface.create_input(&input_props(text), &style)
+}
+
+fn sync_optional_editor(
+    surface: &Surface,
+    root: &Node,
+    slot: &mut Option<Node>,
+    editing: bool,
+    text: &str,
+) {
+    match (editing, slot.is_some()) {
+        (true, false) => {
+            let ed = create_editor_node(surface, text);
+            root.append_child(&ed);
+            surface.focus(&ed);
+            *slot = Some(ed);
+        }
+        (false, true) => {
+            if let Some(ed) = slot.take() {
+                root.remove_child(&ed);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn short_403(err: &str) -> &str {
+    if err.contains("403") { "403" } else { err }
 }

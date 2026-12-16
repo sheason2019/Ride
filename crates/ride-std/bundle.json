@@ -83,7 +83,8 @@
         "ride:kernel/sys@0.2.0",
         "ride:kernel/bus@0.2.0",
         "ride:tauri/host@0.2.0",
-        "ride:ratatui/host@0.2.0",
+        "ride:tui/host@0.3.0",
+        "ride:tui/dom@0.3.0",
         "egress",
         "ride-std::persist::server",
         "ride-std::agent::cmd",
@@ -199,7 +200,8 @@
       "emits": [
         "ride:kernel/bus@0.2.0",
         "ride:tauri/host@0.2.0",
-        "ride:ratatui/host@0.2.0"
+        "ride:tui/host@0.3.0",
+        "ride:tui/dom@0.3.0"
       ],
       "listens": []
     },
@@ -294,7 +296,8 @@
       "emits": [
         "ride:kernel/bus@0.2.0",
         "ride:tauri/host@0.2.0",
-        "ride:ratatui/host@0.2.0",
+        "ride:tui/host@0.3.0",
+        "ride:tui/dom@0.3.0",
         "ride-std::agent::api",
         "ride-std::core::ext-state",
         "ride-std::persist::server"

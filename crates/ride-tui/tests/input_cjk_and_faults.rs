@@ -115,11 +115,11 @@ async fn input_ime_capture_cjk_clipping_cursor_offset_and_overlay_clear() {
                 path: "/modal".to_string(),
             },
             Some(r#"{"ok":true}"#.to_string()),
-            ride_tui_sdk::types::Size {
+            ride_tui::types::Size {
                 width: 40,
                 height: 8,
             },
-            ride_tui_sdk::types::Size {
+            ride_tui::types::Size {
                 width: 60,
                 height: 12,
             },

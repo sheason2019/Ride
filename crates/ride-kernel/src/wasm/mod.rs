@@ -29,7 +29,7 @@ pub type InstanceTask = Box<
 >;
 
 /// Host extension injected into [`WasmRuntime`] outside `ride-kernel`
-/// (e.g. `ride:tauri@0.2.0` or `ride:ratatui@0.2.0`).
+/// (e.g. `ride:tauri@0.2.0` or `ride:tui@0.3.0`).
 pub trait HostExtension: Send + Sync + 'static {
     /// Human-readable extension identifier (used for diagnostics).
     fn name(&self) -> &str;

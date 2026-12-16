@@ -1,18 +1,17 @@
-//! Page 1: Centered borderless floating Daemon Selector card.
+//! Page 1: Centered borderless floating Daemon Selector card rendered declaratively.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
-use ratatui::text::{Line, Span};
 use ride_kernel::ConnectionState;
-use ride_tui_widgets::text::scroll_top;
+
+use crate::engine::widgets::text::scroll_top;
+use crate::engine::{SurfaceTheme, SurfaceTone, TextSpan, Tone, vnode as h};
 
 use super::daemon::{DaemonProbeStatus, DaemonScreen};
-use super::daemon_modals::render_modal;
-use super::kit::{
-    SurfaceTheme, Tone, append_feedback_line, card_layout, card_top_actions, rail_span,
-    render_keybar, render_two_tone_card_frame, row_lr_bg, split_page_areas, status_spans,
-    styled_line_bg,
+use super::daemon_modals::build_modal_vnode;
+use super::meta_ui::{
+    BadgeTone, append_feedback_rows, blank_row, card_dims, card_top_actions, line_row, lr_row,
+    rail_span, status_spans, two_tone_page_vnode,
 };
 
 const LIST_MAX_WIDTH: u16 = 76;
@@ -23,12 +22,22 @@ pub(super) fn render_list_page(
     area: Rect,
     theme: &SurfaceTheme,
 ) {
-    let (body_area, foot_area) = split_page_areas(frame, area, theme);
+    let body_h = area.height.saturating_sub(u16::from(area.height > 1));
+    let (card_w, h_pad, w, max_content_h) = card_dims(area.width, body_h, LIST_MAX_WIDTH);
 
-    render_list_body(screen, frame, body_area, theme);
-    render_keybar(
-        frame,
-        foot_area,
+    let (header_rows, body_rows) = if body_h >= 6 && area.width >= 18 {
+        build_list_sections(screen, area, w, max_content_h as usize)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let modal = screen.panel.as_ref().map(|p| build_modal_vnode(p, area));
+    let tree = two_tone_page_vnode(
+        area.width,
+        area.height,
+        card_w,
+        h_pad,
+        header_rows,
+        body_rows,
         &[
             ("↑↓", "选择"),
             ("↵", "详情"),
@@ -38,28 +47,23 @@ pub(super) fn render_list_page(
             ("s", "设置"),
             ("?", ""),
         ],
-        theme,
+        modal,
     );
-
-    if let Some(panel) = &screen.panel {
-        render_modal(panel, frame, area, theme);
-    }
+    h::render_vnode(frame, area, theme, tree);
 }
 
-fn render_list_body(screen: &DaemonScreen, frame: &mut Frame, area: Rect, theme: &SurfaceTheme) {
-    if area.height < 6 || area.width < 18 {
-        return;
-    }
+fn build_list_sections(
+    screen: &DaemonScreen,
+    area: Rect,
+    w: usize,
+    max_content_h: usize,
+) -> (Vec<h::HostVNode>, Vec<h::HostVNode>) {
     let total = screen.saved_daemons.len() + 1;
-    let layout = card_layout(area, LIST_MAX_WIDTH);
-    let w = layout.inner_w;
-    let compact = layout.max_content_h < 14;
+    let compact = max_content_h < 14;
     let card_h = if compact { 2 } else { 3 };
     let bottom_h = 2 + usize::from(screen.busy.is_some() || screen.notice.is_some());
     let header_reserve = if area.height >= 12 { 3 } else { 2 };
-    let list_budget = layout
-        .max_content_h
-        .saturating_sub(header_reserve + bottom_h);
+    let list_budget = max_content_h.saturating_sub(header_reserve + bottom_h);
     let shown = (list_budget / card_h).max(1).min(total);
     let top = scroll_top(
         screen.list_scroll.get(),
@@ -70,85 +74,71 @@ fn render_list_body(screen: &DaemonScreen, frame: &mut Frame, area: Rect, theme:
     );
     screen.list_scroll.set(top);
 
-    let mut lines = Vec::new();
+    let mut rows = Vec::new();
     let end = (top + shown).min(total);
     for idx in top..end {
         let focused = !screen.list_add_focused && screen.list_cursor == idx;
-        render_daemon_row(screen, idx, focused, w, theme, &mut lines);
+        append_daemon_row(screen, idx, focused, w, &mut rows);
         if !compact && idx + 1 < end {
-            lines.push(styled_line_bg(Vec::new(), w, theme.card_bg));
+            rows.push(blank_row(w, SurfaceTone::Elevated));
         }
     }
     if !compact {
-        lines.push(styled_line_bg(Vec::new(), w, theme.card_bg));
+        rows.push(blank_row(w, SurfaceTone::Elevated));
     }
 
     let add_bg = if screen.list_add_focused {
-        theme.row_focus_bg
+        SurfaceTone::RowFocus
     } else {
-        theme.card_bg
+        SurfaceTone::Elevated
     };
-    let add_style = if screen.list_add_focused {
-        Style::new().fg(theme.accent).bg(add_bg).bold()
+    let add_span = if screen.list_add_focused {
+        TextSpan::styled("+ 添加守护进程", Tone::Accent)
+            .with_bg(add_bg)
+            .bold()
     } else {
-        Style::new().fg(theme.fg_muted).bg(add_bg)
+        TextSpan::styled("+ 添加守护进程", Tone::Muted).with_bg(add_bg)
     };
     let pos_label = format!("{}/{}", screen.list_cursor + 1, total);
-    lines.push(row_lr_bg(
-        vec![
-            rail_span(screen.list_add_focused, add_bg, theme),
-            Span::styled("+ 添加守护进程", add_style),
-        ],
-        vec![Span::styled(
-            pos_label,
-            Style::new().fg(theme.fg_muted).bg(add_bg),
-        )],
+    rows.push(lr_row(
+        vec![rail_span(screen.list_add_focused, add_bg), add_span],
+        vec![TextSpan::styled(pos_label, Tone::Muted).with_bg(add_bg)],
         w,
         add_bg,
     ));
-
-    append_feedback_line(
+    append_feedback_rows(
         screen.busy.as_deref(),
         screen.notice.as_ref(),
         w,
-        theme.card_bg,
-        theme,
-        &mut lines,
+        SurfaceTone::Elevated,
+        &mut rows,
     );
 
     let header_left = vec![
-        Span::styled(
-            "Ride",
-            Style::new()
-                .fg(theme.accent)
-                .bg(theme.card_header_bg)
-                .bold(),
-        ),
-        Span::styled(
-            " · 守护进程",
-            Style::new().fg(theme.fg_muted).bg(theme.card_header_bg),
-        ),
+        TextSpan::styled("Ride", Tone::Accent)
+            .with_bg(SurfaceTone::Header)
+            .bold(),
+        TextSpan::styled(" · 守护进程", Tone::Muted).with_bg(SurfaceTone::Header),
     ];
-    let header_right = card_top_actions(theme.card_header_bg, theme);
-    render_two_tone_card_frame(
-        frame,
-        area,
-        &layout,
-        header_left,
-        Some(header_right),
-        lines,
-        theme.card_bg,
-        theme,
-    );
+    let hdr = if area.width >= 36 {
+        lr_row(
+            header_left,
+            card_top_actions(SurfaceTone::Header),
+            w,
+            SurfaceTone::Header,
+        )
+    } else {
+        line_row(header_left, w, SurfaceTone::Header)
+    };
+    (vec![hdr], rows)
 }
 
-fn render_daemon_row(
+fn append_daemon_row(
     screen: &DaemonScreen,
     idx: usize,
     focused: bool,
     w: usize,
-    theme: &SurfaceTheme,
-    lines: &mut Vec<Line<'static>>,
+    out: &mut Vec<h::HostVNode>,
 ) {
     let (title, meta, tone, badge) = if idx == 0 {
         let (tone, badge) = if screen.active_is_local {
@@ -192,65 +182,64 @@ fn render_daemon_row(
     };
 
     let row_bg = if focused {
-        theme.row_focus_bg
+        SurfaceTone::RowFocus
     } else {
-        theme.card_bg
+        SurfaceTone::Elevated
     };
-    let title_style = if focused {
-        Style::new().fg(theme.fg_primary).bg(row_bg).bold()
+    let title_span = if focused {
+        TextSpan::styled(title, Tone::Default)
+            .with_bg(row_bg)
+            .bold()
     } else {
-        Style::new().fg(theme.fg_primary).bg(row_bg)
+        TextSpan::styled(title, Tone::Default).with_bg(row_bg)
     };
-    let meta_fg = if focused {
-        theme.fg_secondary
+    let meta_tone = if focused {
+        Tone::Secondary
     } else {
-        theme.fg_muted
+        Tone::Muted
     };
-    lines.push(row_lr_bg(
-        vec![
-            rail_span(focused, row_bg, theme),
-            Span::styled(title, title_style),
-        ],
-        status_spans(tone, &badge, row_bg, theme),
+    out.push(lr_row(
+        vec![rail_span(focused, row_bg), title_span],
+        status_spans(tone, &badge, row_bg),
         w,
         row_bg,
     ));
-    lines.push(styled_line_bg(
+    out.push(line_row(
         vec![
-            rail_span(focused, row_bg, theme),
-            Span::styled(meta, Style::new().fg(meta_fg).bg(row_bg)),
+            rail_span(focused, row_bg),
+            TextSpan::styled(meta, meta_tone).with_bg(row_bg),
         ],
         w,
         row_bg,
     ));
 }
 
-pub(super) fn conn_badge(state: &ConnectionState) -> (Tone, String) {
+pub(super) fn conn_badge(state: &ConnectionState) -> (BadgeTone, String) {
     match state {
-        ConnectionState::Connected { .. } => (Tone::Ok, "已连接".to_string()),
-        ConnectionState::Syncing => (Tone::Sync, "同步中".to_string()),
-        ConnectionState::Connecting => (Tone::Warn, "连接中".to_string()),
-        ConnectionState::Disconnected => (Tone::Muted, "未连接".to_string()),
+        ConnectionState::Connected { .. } => (BadgeTone::Ok, "已连接".to_string()),
+        ConnectionState::Syncing => (BadgeTone::Sync, "同步中".to_string()),
+        ConnectionState::Connecting => (BadgeTone::Warn, "连接中".to_string()),
+        ConnectionState::Disconnected => (BadgeTone::Muted, "未连接".to_string()),
         ConnectionState::Error { message } => {
             if message.to_lowercase().contains("auth") || message.contains("401") {
-                (Tone::Err, "需鉴权".to_string())
+                (BadgeTone::Err, "需鉴权".to_string())
             } else {
-                (Tone::Err, "异常".to_string())
+                (BadgeTone::Err, "异常".to_string())
             }
         }
     }
 }
 
-fn probe_badge(status: Option<DaemonProbeStatus>, has_token: bool) -> (Tone, String) {
+fn probe_badge(status: Option<DaemonProbeStatus>, has_token: bool) -> (BadgeTone, String) {
     match status.unwrap_or(DaemonProbeStatus::Unknown) {
-        DaemonProbeStatus::Online => (Tone::Ok, "在线".to_string()),
-        DaemonProbeStatus::AuthRequired => (Tone::Warn, "需鉴权".to_string()),
-        DaemonProbeStatus::Offline => (Tone::Muted, "离线".to_string()),
+        DaemonProbeStatus::Online => (BadgeTone::Ok, "在线".to_string()),
+        DaemonProbeStatus::AuthRequired => (BadgeTone::Warn, "需鉴权".to_string()),
+        DaemonProbeStatus::Offline => (BadgeTone::Muted, "离线".to_string()),
         DaemonProbeStatus::Unknown => {
             if has_token {
-                (Tone::Muted, "已存凭证".to_string())
+                (BadgeTone::Muted, "已存凭证".to_string())
             } else {
-                (Tone::Muted, "未连接".to_string())
+                (BadgeTone::Muted, "未连接".to_string())
             }
         }
     }

@@ -1,15 +1,15 @@
-//! Host extensions (`ride:ratatui@0.2.0`), route registry, host-API proxy helpers,
-//! offscreen compositor, and shared topic bus.
+//! Host extensions (`ride:tui@0.3.0`), route registry, DOM resource host,
+//! host-API proxy helpers, and shared topic bus.
 
-pub mod compositor;
+mod dom_host;
 pub mod extension;
 mod extension_conv;
 pub mod proxy;
 pub mod topics;
 
-pub use compositor::{apply_frame_patch, composite_into, place_cursor, render_error_pane};
+pub use dom_host::{HostNode, HostSurface};
 pub use extension::{
-    RatatuiHostExtension, RegisteredCommandEntry, RegisteredRouteEntry, RouteHandle,
+    RegisteredCommandEntry, RegisteredRouteEntry, RouteHandle, SurfaceSession, TuiHostExtension,
     TuiRouteRegistry, create_tui_extension,
 };
 pub use proxy::{HostServices, RouterCommand, SandboxLimits, StreamWake, check_topic_cap};

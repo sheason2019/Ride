@@ -1,14 +1,9 @@
-//! Two-row subtle status bar below the composer.
+//! Two-row subtle status bar below the composer via WIT `ride:tui@0.3.0`.
 
-use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
-use ratatui::style::Style;
-use ratatui::text::{Line, Span};
-use ride_tui_widgets::text::{CONTENT_PAD, clip_display_width, tildify};
-use ride_tui_widgets::theme::WidgetTheme;
-use unicode_width::UnicodeWidthStr;
-
-use crate::model::{AgentInfo, WorkspaceMeta, translate_agent_status};
+use crate::model::{AgentInfo, WorkspaceMeta, tildify, translate_agent_status};
+use crate::ride::tui::dom::{Node, Surface};
+use crate::ride::tui::types::{Dimension, Justify, SurfaceTone, TextAlign, TextWrap, Tone};
+use crate::ui;
 
 pub struct StatusBarInput<'a> {
     pub workspace: &'a WorkspaceMeta,
@@ -19,86 +14,101 @@ pub struct StatusBarInput<'a> {
     pub following_tail: bool,
 }
 
-pub fn render(buf: &mut Buffer, area: Rect, theme: &WidgetTheme, input: &StatusBarInput<'_>) {
-    if area.height == 0 || area.width < 12 {
-        return;
-    }
-    let w = area.width as usize;
-    let muted = Style::new().fg(theme.muted).bg(theme.bg);
-    let err_st = Style::new().fg(theme.error).bg(theme.bg);
+pub struct StatusBarNodes {
+    pub root: Node,
+    left1: Node,
+    right1: Node,
+    left2: Node,
+    right2: Node,
+}
 
-    let cwd = input
-        .workspace
-        .workspace_dir
-        .as_deref()
-        .map(tildify)
-        .unwrap_or_default();
-    let path_str = match (cwd.is_empty(), &input.workspace.git_branch) {
-        (false, Some(branch)) => format!("{cwd} ({branch})"),
-        (false, None) => cwd,
-        (true, Some(branch)) => format!("({branch})"),
-        (true, None) => String::new(),
-    };
+impl StatusBarNodes {
+    pub fn mount(surface: &Surface) -> Self {
+        let mut root_s = ui::col();
+        root_s.height = Dimension::Cells(2);
+        root_s.padding = ui::pad(2, 0);
+        root_s.bg = SurfaceTone::Canvas;
+        let root = surface.create_box(&root_s);
 
-    let (agent_label, agent_status) = match input.active_agent {
-        Some(a) => {
-            let model = a.model.as_deref().unwrap_or("未设置");
-            let status = a
-                .status_label
-                .as_deref()
-                .unwrap_or_else(|| translate_agent_status(&a.state_label));
-            (format!("({}) {model}", a.name), status.to_string())
+        let mut r_s = ui::row();
+        r_s.justify_content = Justify::SpaceBetween;
+        r_s.height = Dimension::Cells(1);
+
+        let row1 = surface.create_box(&r_s);
+        let left1 = ui::text_trunc(surface, "", Tone::Muted);
+        let right1 = ui::text(surface, "", Tone::Muted);
+        row1.append_child(&left1);
+        row1.append_child(&right1);
+
+        let row2 = surface.create_box(&r_s);
+        let left2 = ui::text_trunc(surface, "", Tone::Muted);
+        let right2 = ui::text(surface, "", Tone::Muted);
+        row2.append_child(&left2);
+        row2.append_child(&right2);
+
+        root.append_child(&row1);
+        root.append_child(&row2);
+
+        Self {
+            root,
+            left1,
+            right1,
+            left2,
+            right2,
         }
-        None => (
-            format!("(新会话) {}", input.pending_model.unwrap_or("未设置")),
-            String::new(),
-        ),
-    };
+    }
 
-    let row1 = status_row(&path_str, &agent_label, w, muted, muted);
-    buf.set_line(area.x, area.y, &row1, area.width);
-
-    if area.height > 1 {
-        let (left2, left2_st) = match input.last_error {
-            Some(err) => (err, err_st),
-            None => (agent_status.as_str(), muted),
+    pub fn update(&self, input: &StatusBarInput<'_>) {
+        let cwd = input
+            .workspace
+            .workspace_dir
+            .as_deref()
+            .map(tildify)
+            .unwrap_or_default();
+        let path_str = match (cwd.is_empty(), &input.workspace.git_branch) {
+            (false, Some(branch)) => format!("{cwd} ({branch})"),
+            (false, None) => cwd,
+            (true, Some(branch)) => format!("({branch})"),
+            (true, None) => String::new(),
         };
-        let right2 = if input.busy_sub_agents > 0 {
+
+        let (agent_label, agent_status) = match input.active_agent {
+            Some(a) => {
+                let model = a.model.as_deref().unwrap_or("未设置");
+                let status = a
+                    .status_label
+                    .as_deref()
+                    .unwrap_or_else(|| translate_agent_status(&a.state_label));
+                (format!("({}) {model}", a.name), status.to_string())
+            }
+            None => (
+                format!("(新会话) {}", input.pending_model.unwrap_or("未设置")),
+                String::new(),
+            ),
+        };
+
+        let (l2_txt, l2_tone) = match input.last_error {
+            Some(err) => (err.to_string(), Tone::Error),
+            None => (agent_status, Tone::Muted),
+        };
+        let r2_txt = if input.busy_sub_agents > 0 {
             format!("{} 个子任务", input.busy_sub_agents)
         } else if !input.following_tail {
             "已向上滚动".to_string()
         } else {
             String::new()
         };
-        let row2 = status_row(left2, &right2, w, left2_st, muted);
-        buf.set_line(area.x, area.y + 1, &row2, area.width);
-    }
-}
 
-pub fn fill_rect(buf: &mut Buffer, area: Rect, bg: ratatui::style::Color) {
-    let blank = " ".repeat(area.width as usize);
-    let st = Style::new().bg(bg);
-    for dy in 0..area.height {
-        buf.set_stringn(area.x, area.y + dy, &blank, area.width as usize, st);
+        self.left1
+            .set_text(&path_str, TextWrap::Truncate, TextAlign::Left);
+        self.right1
+            .set_text(&agent_label, TextWrap::Wrap, TextAlign::Left);
+        let mut l2_s = ui::col();
+        l2_s.fg = l2_tone;
+        self.left2.set_style(&l2_s);
+        self.left2
+            .set_text(&l2_txt, TextWrap::Truncate, TextAlign::Left);
+        self.right2
+            .set_text(&r2_txt, TextWrap::Wrap, TextAlign::Left);
     }
-}
-
-fn status_row(
-    left: &str,
-    right: &str,
-    width: usize,
-    left_style: Style,
-    right_style: Style,
-) -> Line<'static> {
-    let inner = width.saturating_sub(CONTENT_PAD + 1);
-    let right_w = right.width();
-    let left_cut = clip_display_width(left, inner.saturating_sub(right_w + 1));
-    let sep = inner.saturating_sub(left_cut.width() + right_w).max(1);
-    Line::from(vec![
-        Span::styled(" ".repeat(CONTENT_PAD), right_style),
-        Span::styled(left_cut, left_style),
-        Span::styled(" ".repeat(sep), right_style),
-        Span::styled(right.to_string(), right_style),
-        Span::styled(" ", right_style),
-    ])
 }

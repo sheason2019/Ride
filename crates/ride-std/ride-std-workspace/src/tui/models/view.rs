@@ -1,28 +1,22 @@
-//! `TuiView` implementation for `ride-std-workspace` (`/models`).
+//! Pure WIT `ride:tui@0.3.0` view controller for `ride-std-workspace` (`/models`).
 
-use std::cell::Cell;
+use serde_json::{Value, json};
 
+use crate::ride::tui::dom::{Node, Surface};
+use crate::ride::tui::host;
+use crate::ride::tui::types::{
+    Dimension, FlexDirection, Justify, KeyEvent, ListItem, LogLevel, RouteMode, SurfaceTone,
+    TextAlign, TextSpan, TextWrap, Tone, UiEvent,
+};
+
+use super::super::{box_style, pad_hv, parse_opt_string, rpc_json, topic_set_json};
 use super::model::{
     ActiveAgentModel, CLIENT_MODULE, ConfigView, ModelRecord, TOPIC_ACTIVE_AGENT,
     TOPIC_PENDING_MODEL, WORKSPACE_BUNDLE, WORKSPACE_MODULE, WorkspaceMeta,
 };
-use ratatui::Frame;
-use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Style};
-use ratatui::text::{Line, Span};
-use ride_tui_sdk::host_api;
-use ride_tui_sdk::types::{KeyEvent, LogLevel, RouteMode, TuiEvent};
-use ride_tui_sdk::view::{RenderContext, TuiView};
-use ride_tui_widgets::glass_list::{GlassList, GlassRow};
-use ride_tui_widgets::text::{blank_line_bg, clip_display_width};
-use ride_tui_widgets::theme::WidgetTheme;
-use serde_json::{Value, json};
 
-#[derive(Default)]
-pub struct ModelsView {
+pub struct ModelsState {
     mode: RouteMode,
-    theme: WidgetTheme,
     models: Vec<ModelRecord>,
     config: ConfigView,
     meta: WorkspaceMeta,
@@ -30,76 +24,375 @@ pub struct ModelsView {
     pending_model: Option<String>,
     agent_info: Option<ActiveAgentModel>,
     selected: usize,
-    top: Cell<usize>,
 }
 
-impl TuiView for ModelsView {
-    fn handle_event(&mut self, event: TuiEvent) -> Result<bool, String> {
-        match event {
-            TuiEvent::Mount { mode, theme, .. } => {
-                self.mode = mode;
-                self.theme = WidgetTheme::from_palette(&theme);
-                self.load_all();
-                Ok(true)
-            }
-            TuiEvent::Activate(_) => {
-                self.load_all();
-                Ok(true)
-            }
-            TuiEvent::ThemeChanged(theme) => {
-                self.theme = WidgetTheme::from_palette(&theme);
-                Ok(true)
-            }
-            TuiEvent::TopicChanged {
-                topic,
-                payload_json,
-            } => {
-                if topic == TOPIC_ACTIVE_AGENT {
-                    self.active_agent_id = parse_opt_string(&payload_json);
-                    self.load_agent_info();
-                    return Ok(true);
-                }
-                if topic == TOPIC_PENDING_MODEL {
-                    self.pending_model = parse_opt_string(&payload_json);
-                    return Ok(true);
-                }
-                Ok(false)
-            }
-            TuiEvent::Key(key) => Ok(self.on_key(&key)),
-            TuiEvent::Resize(_) => Ok(true),
-            TuiEvent::Deactivate
-            | TuiEvent::Paste(_)
-            | TuiEvent::Mouse(_)
-            | TuiEvent::StreamData { .. }
-            | TuiEvent::Tick(_) => Ok(false),
+impl Default for ModelsState {
+    fn default() -> Self {
+        Self {
+            mode: RouteMode::Page,
+            models: Vec::new(),
+            config: ConfigView::default(),
+            meta: WorkspaceMeta::default(),
+            active_agent_id: None,
+            pending_model: None,
+            agent_info: None,
+            selected: 0,
         }
-    }
-
-    fn render(&mut self, frame: &mut Frame, ctx: &mut RenderContext) -> Result<(), String> {
-        ctx.capturing_text_input = false;
-        let area = frame.area();
-        if area.width < 20 || area.height < 8 {
-            return Ok(());
-        }
-        let chunks = Layout::vertical([Constraint::Min(5), Constraint::Length(5)]).split(area);
-        let buf = frame.buffer_mut();
-        self.render_models_list(buf, chunks[0]);
-        self.render_provider_details(buf, chunks[1]);
-        Ok(())
     }
 }
 
-impl ModelsView {
-    fn surface_bg(&self) -> Color {
-        if self.mode == RouteMode::Modal {
-            self.theme.surface_elevated
+enum KeyAction {
+    Unhandled,
+    RedrawOnly,
+    SelectModel,
+    CycleEffort,
+    ReloadConfig,
+}
+
+struct MountedDom {
+    root: Node,
+    header: Node,
+    title: Node,
+    count: Node,
+    list: Node,
+    divider: Node,
+    details: Node,
+    keybar: Node,
+}
+
+impl MountedDom {
+    fn mount(surface: &Surface, bg: SurfaceTone) -> Self {
+        let mut root_s = box_style(FlexDirection::Column);
+        root_s.flex_grow = 1.0;
+        root_s.bg = bg;
+        let root = surface.create_box(&root_s);
+
+        let mut hdr_s = box_style(FlexDirection::Row);
+        hdr_s.justify_content = Justify::SpaceBetween;
+        hdr_s.padding = pad_hv(1, 0);
+        hdr_s.bg = bg;
+        let header = surface.create_box(&hdr_s);
+
+        let mut title_s = box_style(FlexDirection::Column);
+        title_s.fg = Tone::Accent;
+        title_s.bold = true;
+        let title = surface.create_text("", TextWrap::Truncate, TextAlign::Left, &title_s);
+
+        let mut count_s = box_style(FlexDirection::Column);
+        count_s.fg = Tone::Muted;
+        let count = surface.create_text("", TextWrap::Wrap, TextAlign::Left, &count_s);
+
+        header.append_child(&title);
+        header.append_child(&count);
+
+        let mut list_s = box_style(FlexDirection::Column);
+        list_s.flex_grow = 1.0;
+        list_s.padding = pad_hv(1, 0);
+        list_s.bg = bg;
+        list_s.id = Some("models-list".into());
+        let list = surface.create_list(&[], None, Some("config.json 中尚未配置模型。"), &list_s);
+
+        let mut div_s = box_style(FlexDirection::Column);
+        div_s.fg = Tone::Muted;
+        let divider = surface.create_divider(None, false, &div_s);
+
+        let mut det_s = box_style(FlexDirection::Column);
+        det_s.height = Dimension::Cells(3);
+        det_s.padding = pad_hv(2, 0);
+        det_s.bg = bg;
+        let details = surface.create_box(&det_s);
+
+        let mut kb_s = box_style(FlexDirection::Column);
+        kb_s.fg = Tone::Muted;
+        let keybar = surface.create_text("", TextWrap::Truncate, TextAlign::Left, &kb_s);
+
+        root.append_child(&header);
+        root.append_child(&list);
+        root.append_child(&divider);
+        root.append_child(&details);
+        root.append_child(&keybar);
+        surface.set_root(&root);
+
+        Self {
+            root,
+            header,
+            title,
+            count,
+            list,
+            divider,
+            details,
+            keybar,
+        }
+    }
+
+    fn apply_bg(&self, bg: SurfaceTone) {
+        let mut root_s = box_style(FlexDirection::Column);
+        root_s.flex_grow = 1.0;
+        root_s.bg = bg;
+        self.root.set_style(&root_s);
+
+        let mut hdr_s = box_style(FlexDirection::Row);
+        hdr_s.justify_content = Justify::SpaceBetween;
+        hdr_s.padding = pad_hv(1, 0);
+        hdr_s.bg = bg;
+        self.header.set_style(&hdr_s);
+
+        let mut list_s = box_style(FlexDirection::Column);
+        list_s.flex_grow = 1.0;
+        list_s.padding = pad_hv(1, 0);
+        list_s.bg = bg;
+        list_s.id = Some("models-list".into());
+        self.list.set_style(&list_s);
+
+        let mut det_s = box_style(FlexDirection::Column);
+        det_s.height = Dimension::Cells(3);
+        det_s.padding = pad_hv(2, 0);
+        det_s.bg = bg;
+        self.details.set_style(&det_s);
+        let _ = &self.divider;
+    }
+
+    fn sync(&self, surface: &Surface, state: &ModelsState) {
+        self.apply_bg(state.surface_bg());
+        self.title
+            .set_text(&state.title_text(), TextWrap::Truncate, TextAlign::Left);
+        self.count.set_text(
+            &format!("{} 个模型", state.models.len()),
+            TextWrap::Wrap,
+            TextAlign::Left,
+        );
+        let items = state.build_list_items();
+        let selected = (!items.is_empty()).then_some(state.selected as u32);
+        self.list
+            .set_list(&items, selected, Some("config.json 中尚未配置模型。"));
+
+        self.details.clear_children();
+        if let Some((provider_label, base_url, model_info)) = state.provider_detail_lines() {
+            for (prefix, val, val_tone, bold_val) in [
+                ("服务商：", provider_label, Tone::Default, true),
+                ("接口 URL：", base_url, Tone::Secondary, false),
+                ("模型 ID：", model_info, Tone::Secondary, false),
+            ] {
+                let row = surface.create_rich_text(
+                    &[
+                        span(prefix, Tone::Muted, false),
+                        span(&val, val_tone, bold_val),
+                    ],
+                    TextWrap::Truncate,
+                    TextAlign::Left,
+                    &box_style(FlexDirection::Column),
+                );
+                self.details.append_child(&row);
+            }
         } else {
-            self.theme.bg
+            let mut s = box_style(FlexDirection::Column);
+            s.fg = Tone::Muted;
+            let empty = surface.create_text("未选中服务商", TextWrap::Wrap, TextAlign::Left, &s);
+            self.details.append_child(&empty);
+        }
+
+        let keybar = if state.mode == RouteMode::Modal {
+            "  ↵ 切换模型   e 推理强度   r 重载   Esc 关闭"
+        } else {
+            "  ↵ 切换模型   e 推理强度   r 重载"
+        };
+        self.keybar
+            .set_text(keybar, TextWrap::Truncate, TextAlign::Left);
+    }
+}
+
+fn span(text: &str, fg: Tone, bold: bool) -> TextSpan {
+    TextSpan {
+        text: text.to_string(),
+        fg,
+        bg: SurfaceTone::Transparent,
+        bold,
+        italic: false,
+        dim: false,
+        underline: false,
+    }
+}
+
+pub async fn run_surface(surface: Surface) {
+    let mut state = ModelsState::default();
+    let mut dom: Option<MountedDom> = None;
+    let mut events = surface.events().await;
+    while let Some(ev) = events.next().await {
+        let mut focus_list = false;
+        let handled = match ev {
+            UiEvent::Mount(m) => {
+                state.mode = m.mode;
+                state.load_all();
+                let mounted =
+                    dom.get_or_insert_with(|| MountedDom::mount(&surface, state.surface_bg()));
+                mounted.sync(&surface, &state);
+                surface.focus(&mounted.list);
+                true
+            }
+            UiEvent::Activate(_) => {
+                state.load_all();
+                focus_list = true;
+                true
+            }
+            UiEvent::TopicChanged((topic, payload_json)) => {
+                if topic == TOPIC_ACTIVE_AGENT {
+                    state.active_agent_id = parse_opt_string(&payload_json);
+                    state.load_agent_info();
+                    true
+                } else if topic == TOPIC_PENDING_MODEL {
+                    state.pending_model = parse_opt_string(&payload_json);
+                    true
+                } else {
+                    false
+                }
+            }
+            UiEvent::Select((id, index)) => {
+                if id == "models-list" && (index as usize) < state.models.len() {
+                    state.selected = index as usize;
+                    true
+                } else {
+                    false
+                }
+            }
+            UiEvent::ActivateItem((id, index)) => {
+                if id == "models-list" && (index as usize) < state.models.len() {
+                    state.selected = index as usize;
+                    state.select_current_model(&surface);
+                    true
+                } else {
+                    false
+                }
+            }
+            UiEvent::Key(key) => match state.on_key(&key) {
+                KeyAction::Unhandled => false,
+                KeyAction::RedrawOnly => true,
+                KeyAction::SelectModel => {
+                    state.select_current_model(&surface);
+                    true
+                }
+                KeyAction::CycleEffort => {
+                    state.cycle_effort(&surface);
+                    true
+                }
+                KeyAction::ReloadConfig => {
+                    state.reload_config(&surface);
+                    true
+                }
+            },
+            UiEvent::Resize(_) => true,
+            _ => false,
+        };
+        if handled && let Some(mounted) = dom.as_ref() {
+            mounted.sync(&surface, &state);
+            if focus_list {
+                surface.focus(&mounted.list);
+            }
+        }
+        surface.commit();
+        surface.ack(handled);
+    }
+}
+
+impl ModelsState {
+    fn surface_bg(&self) -> SurfaceTone {
+        if self.mode == RouteMode::Modal {
+            SurfaceTone::Elevated
+        } else {
+            SurfaceTone::Canvas
+        }
+    }
+
+    fn title_text(&self) -> String {
+        match &self.agent_info {
+            Some(a) => format!(
+                "模型 · {}（{}/{}）",
+                a.name,
+                a.model.as_deref().unwrap_or("默认"),
+                a.effort.as_deref().unwrap_or("-")
+            ),
+            None => match &self.pending_model {
+                Some(m) => format!("模型 · 新会话预设（{m}）"),
+                None => "模型 · 服务商与配置".to_string(),
+            },
+        }
+    }
+
+    fn build_list_items(&self) -> Vec<ListItem> {
+        let active_model = self
+            .agent_info
+            .as_ref()
+            .and_then(|a| a.model.as_deref())
+            .or(self.pending_model.as_deref());
+        self.models
+            .iter()
+            .map(|m| {
+                let is_active = active_model == Some(m.name.as_str());
+                let ctx_len = m
+                    .context_length
+                    .map(|c| format!("{}k", c / 1000))
+                    .unwrap_or_else(|| "-".to_string());
+                let eff = if m.effort.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · [{}]", m.effort.join(","))
+                };
+                let label = if is_active {
+                    format!("{} ✓  ({})", m.name, m.provider)
+                } else if m.default {
+                    format!("{} · 默认  ({})", m.name, m.provider)
+                } else {
+                    format!("{}  ({})", m.name, m.provider)
+                };
+                ListItem {
+                    id: m.name.clone(),
+                    label,
+                    subtitle: None,
+                    badge: Some(format!("ctx {ctx_len}{eff}")),
+                    badge_tone: if is_active { Tone::Accent } else { Tone::Muted },
+                    disabled: false,
+                }
+            })
+            .collect()
+    }
+
+    fn provider_detail_lines(&self) -> Option<(String, String, String)> {
+        let model = self.models.get(self.selected)?;
+        let provider = self.config.providers.get(&model.provider);
+        let api_type = provider.map(|p| p.api_type.as_str()).unwrap_or("-");
+        let base_url = provider.map(|p| p.base_url.as_str()).unwrap_or("-");
+        let model_id = model.id.as_deref().unwrap_or(&model.name);
+        let max_out = model
+            .max_output_tokens
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "默认".to_string());
+        Some((
+            format!("{} ({api_type})", model.provider),
+            base_url.to_string(),
+            format!("{model_id} · 最大输出={max_out}"),
+        ))
+    }
+
+    fn on_key(&mut self, key: &KeyEvent) -> KeyAction {
+        match key.code.as_str() {
+            "Up" | "k" => {
+                self.selected = self.selected.saturating_sub(1);
+                KeyAction::RedrawOnly
+            }
+            "Down" | "j" => {
+                if self.selected + 1 < self.models.len() {
+                    self.selected += 1;
+                }
+                KeyAction::RedrawOnly
+            }
+            "Enter" => KeyAction::SelectModel,
+            "e" => KeyAction::CycleEffort,
+            "r" => KeyAction::ReloadConfig,
+            _ => KeyAction::Unhandled,
         }
     }
 
     fn load_all(&mut self) {
-        if let Ok((status, body)) = host_api::ext_http(
+        if let Ok((status, body)) = host::ext_http(
             WORKSPACE_BUNDLE,
             WORKSPACE_MODULE,
             "GET",
@@ -111,7 +404,7 @@ impl ModelsView {
         {
             self.models = models;
         }
-        if let Ok((status, body)) = host_api::ext_http(
+        if let Ok((status, body)) = host::ext_http(
             WORKSPACE_BUNDLE,
             WORKSPACE_MODULE,
             "GET",
@@ -124,16 +417,16 @@ impl ModelsView {
             self.config = cfg;
         }
         if let Ok((status, body)) =
-            host_api::ext_http(WORKSPACE_BUNDLE, WORKSPACE_MODULE, "GET", "/meta", &[], &[])
+            host::ext_http(WORKSPACE_BUNDLE, WORKSPACE_MODULE, "GET", "/meta", &[], &[])
             && (200..300).contains(&status)
             && let Ok(meta) = serde_json::from_slice::<WorkspaceMeta>(&body)
         {
             self.meta = meta;
         }
-        if let Ok(Some(raw)) = host_api::topic_get(TOPIC_ACTIVE_AGENT) {
+        if let Ok(Some(raw)) = host::topic_get(TOPIC_ACTIVE_AGENT) {
             self.active_agent_id = parse_opt_string(&raw);
         }
-        if let Ok(Some(raw)) = host_api::topic_get(TOPIC_PENDING_MODEL) {
+        if let Ok(Some(raw)) = host::topic_get(TOPIC_PENDING_MODEL) {
             self.pending_model = parse_opt_string(&raw);
         }
         self.load_agent_info();
@@ -147,77 +440,47 @@ impl ModelsView {
         let Some(id) = self.active_agent_id.as_deref() else {
             return;
         };
-        if let Ok(info) = host_api::rpc_call_json::<_, ActiveAgentModel>(
+        if let Ok(info) = rpc_json::<_, ActiveAgentModel>(
             WORKSPACE_BUNDLE,
             CLIENT_MODULE,
-            "kernel::module_rpc",
             &json!({ "op": "get_agent", "id": id }),
         ) {
             self.agent_info = Some(info);
         }
     }
 
-    fn on_key(&mut self, key: &KeyEvent) -> bool {
-        match key.code.as_str() {
-            "Up" | "k" => {
-                self.selected = self.selected.saturating_sub(1);
-                true
-            }
-            "Down" | "j" => {
-                if self.selected + 1 < self.models.len() {
-                    self.selected += 1;
-                }
-                true
-            }
-            "Enter" => {
-                self.select_current_model();
-                true
-            }
-            "e" => {
-                self.cycle_effort();
-                true
-            }
-            "r" => {
-                self.reload_config();
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn select_current_model(&mut self) {
+    fn select_current_model(&mut self, surface: &Surface) {
         let Some(model) = self.models.get(self.selected).cloned() else {
             return;
         };
         if let Some(id) = self.active_agent_id.clone() {
-            match host_api::rpc_call_json::<_, Value>(
+            match rpc_json::<_, Value>(
                 WORKSPACE_BUNDLE,
                 CLIENT_MODULE,
-                "kernel::module_rpc",
                 &json!({ "op": "set_model", "agent_id": id, "model": model.name }),
             ) {
                 Ok(_) => {
                     self.load_agent_info();
-                    host_api::toast(LogLevel::Info, &format!("已切换模型为 {}", model.name));
+                    surface.toast(LogLevel::Info, &format!("已切换模型为 {}", model.name));
                     if self.mode == RouteMode::Modal {
-                        let _ = host_api::close_modal();
+                        let _ = surface.close_modal();
                     }
                 }
-                Err(err) => host_api::toast(LogLevel::Error, &err),
+                Err(err) => surface.toast(LogLevel::Error, &err),
             }
         } else {
             self.pending_model = Some(model.name.clone());
-            let _ = host_api::topic_set_json(TOPIC_PENDING_MODEL, &model.name);
-            host_api::toast(LogLevel::Info, &format!("已预设新会话模型：{}", model.name));
+            topic_set_json(surface, TOPIC_PENDING_MODEL, &model.name);
+            surface.toast(LogLevel::Info, &format!("已预设新会话模型：{}", model.name));
             if self.mode == RouteMode::Modal {
-                let _ = host_api::close_modal();
+                let _ = surface.close_modal();
             }
         }
     }
 
-    fn cycle_effort(&mut self) {
+    fn cycle_effort(&mut self, surface: &Surface) {
         let Some(id) = self.active_agent_id.clone() else {
-            host_api::toast(LogLevel::Warn, "当前没有激活的会话，无法设置推理强度");
+            surface.toast(LogLevel::Warn, "当前没有激活的会话，无法设置推理强度");
             return;
         };
         let efforts: &[String] = self
@@ -227,7 +490,7 @@ impl ModelsView {
             .map(|m| m.effort.as_slice())
             .unwrap_or(&self.meta.efforts);
         if efforts.is_empty() {
-            host_api::toast(LogLevel::Warn, "该模型未配置推理强度选项");
+            surface.toast(LogLevel::Warn, "该模型未配置推理强度选项");
             return;
         }
         let cur = self
@@ -241,22 +504,21 @@ impl ModelsView {
             .map(|i| (i + 1) % efforts.len())
             .unwrap_or(0);
         let next = efforts[idx].clone();
-        match host_api::rpc_call_json::<_, Value>(
+        match rpc_json::<_, Value>(
             WORKSPACE_BUNDLE,
             CLIENT_MODULE,
-            "kernel::module_rpc",
             &json!({ "op": "set_effort", "agent_id": id, "effort": next }),
         ) {
             Ok(_) => {
                 self.load_agent_info();
-                host_api::toast(LogLevel::Info, &format!("推理强度已设为 {next}"));
+                surface.toast(LogLevel::Info, &format!("推理强度已设为 {next}"));
             }
-            Err(err) => host_api::toast(LogLevel::Error, &err),
+            Err(err) => surface.toast(LogLevel::Error, &err),
         }
     }
 
-    fn reload_config(&mut self) {
-        match host_api::ext_http(
+    fn reload_config(&mut self, surface: &Surface) {
+        match host::ext_http(
             WORKSPACE_BUNDLE,
             WORKSPACE_MODULE,
             "POST",
@@ -266,188 +528,25 @@ impl ModelsView {
         ) {
             Ok((status, _)) if (200..300).contains(&status) => {
                 self.load_all();
-                host_api::toast(LogLevel::Info, "已重新加载 config.json");
+                surface.toast(LogLevel::Info, "已重新加载 config.json");
             }
             Ok((status, body)) => {
                 let msg = String::from_utf8_lossy(&body);
-                host_api::toast(LogLevel::Error, &format!("重载失败（{status}）：{msg}"));
+                surface.toast(LogLevel::Error, &format!("重载失败（{status}）：{msg}"));
             }
-            Err(err) => host_api::toast(LogLevel::Error, &err),
+            Err(err) => surface.toast(LogLevel::Error, &err),
         }
     }
-
-    fn render_models_list(&self, buf: &mut Buffer, area: Rect) {
-        let bg = self.surface_bg();
-        let active_model = self
-            .agent_info
-            .as_ref()
-            .and_then(|a| a.model.as_deref())
-            .or(self.pending_model.as_deref());
-        let rows: Vec<GlassRow> = self
-            .models
-            .iter()
-            .map(|m| {
-                let is_active = active_model == Some(m.name.as_str());
-                let ctx = m
-                    .context_length
-                    .map(|c| format!("{}k", c / 1000))
-                    .unwrap_or_else(|| "-".to_string());
-                let eff = if m.effort.is_empty() {
-                    String::new()
-                } else {
-                    format!(" · [{}]", m.effort.join(","))
-                };
-                let mut primary = vec![Span::styled(
-                    m.name.clone(),
-                    Style::new()
-                        .fg(if is_active {
-                            self.theme.accent
-                        } else {
-                            self.theme.fg
-                        })
-                        .bg(bg),
-                )];
-                if is_active {
-                    primary.push(Span::styled(
-                        " ✓",
-                        Style::new().fg(self.theme.accent).bg(bg),
-                    ));
-                } else if m.default {
-                    primary.push(Span::styled(
-                        " · 默认",
-                        Style::new().fg(self.theme.muted).bg(bg),
-                    ));
-                }
-                primary.push(Span::styled(
-                    format!("  ({})", m.provider),
-                    Style::new().fg(self.theme.muted).bg(bg),
-                ));
-                GlassRow::new(primary).right(vec![Span::styled(
-                    format!("ctx {ctx}{eff}"),
-                    Style::new().fg(self.theme.muted).bg(bg),
-                )])
-            })
-            .collect();
-
-        let title = match &self.agent_info {
-            Some(a) => format!(
-                "模型 · {}（{}/{}）",
-                a.name,
-                a.model.as_deref().unwrap_or("默认"),
-                a.effort.as_deref().unwrap_or("-")
-            ),
-            None => match &self.pending_model {
-                Some(m) => format!("模型 · 新会话预设（{m}）"),
-                None => "模型 · 服务商与配置".to_string(),
-            },
-        };
-        let keybar: &[(&str, &str)] = if self.mode == RouteMode::Modal {
-            &[
-                ("↵", "切换模型"),
-                ("e", "推理强度"),
-                ("r", "重载"),
-                ("Esc", "关闭"),
-            ]
-        } else {
-            &[("↵", "切换模型"), ("e", "推理强度"), ("r", "重载")]
-        };
-        let list = GlassList {
-            title: Some(&title),
-            title_right: vec![Span::styled(
-                format!("{} 个模型", self.models.len()),
-                Style::new().fg(self.theme.muted).bg(bg),
-            )],
-            rows: &rows,
-            selected: self.selected,
-            top: &self.top,
-            empty: "config.json 中尚未配置模型。",
-            keybar,
-            theme: self.theme,
-            surface_bg: bg,
-        };
-        list.render(buf, area);
-    }
-
-    fn render_provider_details(&self, buf: &mut Buffer, area: Rect) {
-        let bg = self.surface_bg();
-        let w = area.width as usize;
-        for dy in 0..area.height {
-            buf.set_line(area.x, area.y + dy, &blank_line_bg(w, bg), area.width);
-        }
-        buf.set_stringn(
-            area.x,
-            area.y,
-            "─".repeat(w),
-            w,
-            Style::new().fg(self.theme.border).bg(bg),
-        );
-        let Some(model) = self.models.get(self.selected) else {
-            buf.set_stringn(
-                area.x,
-                area.y + 1,
-                "  未选中服务商",
-                w,
-                Style::new().fg(self.theme.muted).bg(bg),
-            );
-            return;
-        };
-        let provider = self.config.providers.get(&model.provider);
-        let api_type = provider.map(|p| p.api_type.as_str()).unwrap_or("-");
-        let base_url = provider.map(|p| p.base_url.as_str()).unwrap_or("-");
-        let model_id = model.id.as_deref().unwrap_or(&model.name);
-        let max_out = model
-            .max_output_tokens
-            .map(|v| v.to_string())
-            .unwrap_or_else(|| "默认".to_string());
-
-        let lines = [
-            Line::from(vec![
-                Span::styled("  服务商：", Style::new().fg(self.theme.muted).bg(bg)),
-                Span::styled(
-                    format!("{} ({api_type})", model.provider),
-                    Style::new().fg(self.theme.fg).bg(bg).bold(),
-                ),
-            ]),
-            Line::from(vec![
-                Span::styled("  接口 URL：", Style::new().fg(self.theme.muted).bg(bg)),
-                Span::styled(
-                    clip_display_width(base_url, w.saturating_sub(12)),
-                    Style::new().fg(self.theme.fg_secondary).bg(bg),
-                ),
-            ]),
-            Line::from(vec![
-                Span::styled("  模型 ID：", Style::new().fg(self.theme.muted).bg(bg)),
-                Span::styled(
-                    format!("{model_id} · 最大输出={max_out}"),
-                    Style::new().fg(self.theme.fg_secondary).bg(bg),
-                ),
-            ]),
-        ];
-        for (i, line) in lines.iter().enumerate() {
-            let y = area.y + 1 + i as u16;
-            if y < area.y + area.height {
-                buf.set_line(area.x, y, line, area.width);
-            }
-        }
-    }
-}
-
-fn parse_opt_string(payload_json: &str) -> Option<String> {
-    serde_json::from_str::<Option<String>>(payload_json)
-        .ok()
-        .flatten()
-        .filter(|s| !s.is_empty())
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::model::ProviderSummary;
     use super::*;
-    use ride_tui_sdk::types::ThemePalette;
 
     #[test]
-    fn renders_borderless_glass_list_with_pending_model_in_light_theme() {
-        let mut v = ModelsView {
+    fn renders_models_state_with_pending_model_and_esc_passes_through() {
+        let mut s = ModelsState {
             mode: RouteMode::Modal,
             models: vec![
                 ModelRecord {
@@ -468,37 +567,27 @@ mod tests {
             pending_model: Some("claude".into()),
             ..Default::default()
         };
-        v.config.providers.insert(
+        s.config.providers.insert(
             "openai".into(),
             ProviderSummary {
                 api_type: "responses".into(),
                 base_url: "https://api.example/v1".into(),
             },
         );
-        v.theme = WidgetTheme::from_palette(&ThemePalette {
-            is_light: true,
-            bg: 0x00F6F6F6,
-            surface_elevated: 0x00ECEDF1,
-            fg: 0x001E2028,
-            ..Default::default()
-        });
 
-        let area = Rect::new(0, 0, 72, 12);
-        let mut buf = Buffer::empty(area);
-        let chunks = Layout::vertical([Constraint::Min(5), Constraint::Length(5)]).split(area);
-        v.render_models_list(&mut buf, chunks[0]);
-        v.render_provider_details(&mut buf, chunks[1]);
-
-        let text = ride_tui_widgets::text::buffer_plain_text(&buf, area);
-        let lines: Vec<&str> = text.lines().collect();
-        assert!(text.contains("模型 · 新会话预设（claude）"), "{text}");
-        assert!(lines[1].starts_with("┃ gpt-5 · 默认"), "{text}");
-        assert!(lines[2].starts_with("  claude ✓"), "{text}");
-        assert!(!text.contains('╭') && !text.contains('│'));
-        assert_eq!(buf[(0, 7)].style().bg, Some(v.theme.surface_elevated));
-        assert!(!v.on_key(&KeyEvent {
-            code: "Esc".into(),
-            modifiers: 0,
-        }));
+        assert_eq!(s.title_text(), "模型 · 新会话预设（claude）");
+        let items = s.build_list_items();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].label, "gpt-5 · 默认  (openai)");
+        assert_eq!(items[1].label, "claude ✓  (anthropic)");
+        let (_, base_url, _) = s.provider_detail_lines().expect("details present");
+        assert_eq!(base_url, "https://api.example/v1");
+        assert!(matches!(
+            s.on_key(&KeyEvent {
+                code: "Esc".into(),
+                modifiers: 0,
+            }),
+            KeyAction::Unhandled
+        ));
     }
 }

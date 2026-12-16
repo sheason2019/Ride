@@ -8,7 +8,7 @@ use crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 use ride_tui::HostInput;
 use ride_tui::shell::RouteId;
-use ride_tui_sdk::types::{CommandSpec, Presentation};
+use ride_tui::types::{CommandSpec, Presentation};
 
 use common::{
     TestModuleSpec, boot_isolated_daemon, build_tui_bundle_tar, char_key, ctrl, fixture_wasm_path,

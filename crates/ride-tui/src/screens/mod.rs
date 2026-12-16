@@ -8,10 +8,10 @@ mod daemon_modals;
 #[cfg(test)]
 mod daemon_tests;
 pub mod empty;
-pub mod kit;
+pub mod meta_ui;
 
+pub use crate::engine::{SurfaceTheme, ThemeBrightness};
 pub use daemon::{
     DaemonAction, DaemonProbeStatus, DaemonScreen, DaemonSubView, DetailZone, SavedDaemon,
 };
 pub use empty::{EmptyAction, EmptyWorkspaceScreen};
-pub use kit::{SurfaceTheme, ThemeBrightness};

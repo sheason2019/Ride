@@ -44,8 +44,8 @@
 - **Commit Message 规范**：使用**全小写、英文祈使句**，一句话说明用户可见的变化或代码简化的事实（例如：`fold waiting state into conversation doc`、`lazily decode and render chat rows by viewport index`）。
 - **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，它跑的不是「能不能编译」，而是「这份代码配不配 commit」：
   1. `cargo clippy --tests -- -D warnings`（native crates，含 `ride-tauri`）
-  2. 十四个 wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip2 --tests -- -D warnings`（合并依赖 features 并行检查）
-     （`ride-std-agent` / `ride-std-instructions` / `ride-std-provider` / `ride-std-workspace` / `ride-std-client` / `ride-std-dispatch` / `ride-std-persist` / `ride-std-subagents` / `ride-std-persona` / `ride-std-sources` / `ride-std-time` / `ride-std-chat` + `ride-tui-widgets` / `ride-tui-sdk`）
+  2. 十二个 `ride-std` wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip2 --tests -- -D warnings`（合并依赖 features 并行检查）
+     （`ride-std-agent` / `ride-std-instructions` / `ride-std-provider` / `ride-std-workspace` / `ride-std-client` / `ride-std-dispatch` / `ride-std-persist` / `ride-std-subagents` / `ride-std-persona` / `ride-std-sources` / `ride-std-time` / `ride-std-chat`；TUI guest 仅通过 `wit/deps/tui.wit` 与纯原生 Host `ride-tui` 解耦，不依赖 `ride-tui` Cargo 包）
   3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust 与 `crates/ride-tauri/ui` TypeScript/TSX）
   4. 文件生产行数 ≤ 1000（超标存量文件冻结，只准缩）
   5. 每个 `wit/deps/*.wit` 与其唯一源逐字节相同（各模块只 vendor 自己需要的契约，拷贝不许漂移）

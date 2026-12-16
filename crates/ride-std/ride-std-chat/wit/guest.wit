@@ -2,5 +2,6 @@ package ride:std-chat@0.2.0;
 
 world chat-guest {
     include ride:kernel/ride-module@0.2.0;
+    include ride:tui/tui-host@0.3.0;
     import ride:tauri/host@0.2.0;
 }

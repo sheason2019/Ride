@@ -1,10 +1,9 @@
-//! Adaptive Stained Glass welcome & shortcut help card rendered inside `/chat`.
+//! Adaptive Stained Glass welcome & shortcut help card rendered via WIT `ride:tui@0.3.0`.
 
-use ratatui::style::Style;
-use ratatui::text::{Line, Span};
-use ride_tui_widgets::text::{CONTENT_PAD, tildify};
-use ride_tui_widgets::theme::WidgetTheme;
-use unicode_width::UnicodeWidthStr;
+use crate::model::tildify;
+use crate::ride::tui::dom::{Node, Surface};
+use crate::ride::tui::types::{Dimension, SurfaceTone, Tone};
+use crate::ui;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelpCard {
@@ -26,128 +25,101 @@ pub const SHORTCUT_HINTS: [&str; 9] = [
     "9. 点击思考 / 工具 / 进度标题行可单独折叠或展开（或 Ctrl+T 切换最新项）。",
 ];
 
-fn card_inner_width(rows: &[String], max_width: usize) -> usize {
-    let cap = max_width.saturating_sub(6).max(24);
-    rows.iter()
-        .map(|r| UnicodeWidthStr::width(r.as_str()).max(1))
-        .chain([46usize])
-        .max()
-        .unwrap_or(46)
-        .min(cap)
-        .clamp(24, 72)
-}
-
-pub fn lines(data: &HelpCard, width: usize, theme: &WidgetTheme) -> Vec<Line<'static>> {
-    let width = width.max(20);
-    let dim = Style::new().fg(theme.fg_secondary).bg(theme.bg);
-    let muted = Style::new().fg(theme.muted).bg(theme.bg);
-    let card_bg = Style::new().fg(theme.fg).bg(theme.card_header_bg);
-    let card_muted = Style::new().fg(theme.muted).bg(theme.card_header_bg);
-    let card_dim = Style::new().fg(theme.fg_secondary).bg(theme.card_header_bg);
-
+pub fn welcome_lines(data: &HelpCard) -> [String; 4] {
     let ws_shown = if data.workspace.is_empty() {
         "未探测到工作目录".to_string()
     } else {
         tildify(&data.workspace)
     };
-    let agent_line = format!("会话  {} · {}", data.agent_name, data.agent_model);
-    let cwd_line = format!("目录  {ws_shown}");
-    let title = "* 欢迎使用 Ride！";
-    let subtitle = "输入 /help 查看说明，/new 开启新对话，/models 切换模型";
-    let inner = card_inner_width(
-        &[
-            title.to_string(),
-            subtitle.to_string(),
-            cwd_line.clone(),
-            agent_line.clone(),
-        ],
-        width,
-    );
+    [
+        "* 欢迎使用 Ride！".to_string(),
+        "输入 /help 查看说明，/new 开启新对话，/models 切换模型".to_string(),
+        format!("目录  {ws_shown}"),
+        format!("会话  {} · {}", data.agent_name, data.agent_model),
+    ]
+}
 
-    let pad = " ".repeat(CONTENT_PAD);
-    let card_row = |text: &str, style: Style| {
-        let shown = ride_tui_widgets::text::clip_display_width(text, inner);
-        let used = UnicodeWidthStr::width(shown.as_str());
-        let right_pad = inner.saturating_sub(used);
-        Line::from(vec![
-            Span::styled(pad.clone(), Style::new().bg(theme.bg)),
-            Span::styled("┃ ", Style::new().fg(theme.accent).bg(theme.card_header_bg)),
-            Span::styled(shown, style),
-            Span::styled(" ".repeat(right_pad + 1), style),
-        ])
-    };
+pub fn build(surface: &Surface, data: &HelpCard) -> Node {
+    let lines = welcome_lines(data);
 
-    let mut out = vec![
-        card_row(title, card_bg.bold()),
-        card_row("", card_bg),
-        card_row(subtitle, card_muted),
-        card_row("", card_bg),
-        card_row(&cwd_line, card_dim),
-        card_row(&agent_line, card_dim),
-        Line::from(Span::styled(" ".repeat(width), Style::new().bg(theme.bg))),
-    ];
+    let mut banner_s = ui::col();
+    banner_s.bg = SurfaceTone::Header;
+    banner_s.border = Some(ui::rounded_border(Tone::Accent));
+    banner_s.padding = ui::pad(2, 1);
+    banner_s.max_width = Some(74);
+    let banner = surface.create_box(&banner_s);
 
-    let usage_w = data
-        .commands
-        .iter()
-        .map(|(u, _)| UnicodeWidthStr::width(u.as_str()))
-        .max()
-        .unwrap_or(0);
-    let tip = |text: &str, st: Style| {
-        Line::from(vec![
-            Span::styled(pad.clone(), Style::new().bg(theme.bg)),
-            Span::styled(text.to_string(), st),
-        ])
-    };
-    out.push(tip("※ 可用指令（输入 / 弹出补全）：", dim));
-    for (usage, desc) in &data.commands {
-        let gap = usage_w
-            .saturating_sub(UnicodeWidthStr::width(usage.as_str()))
-            .saturating_add(2);
-        out.push(tip(&format!("{usage}{}{desc}", " ".repeat(gap)), muted));
+    let mut hdr_s = ui::col();
+    hdr_s.fg = Tone::Default;
+    hdr_s.bold = true;
+    banner.append_child(&surface.create_text(
+        &lines[0],
+        crate::ride::tui::types::TextWrap::Wrap,
+        crate::ride::tui::types::TextAlign::Left,
+        &hdr_s,
+    ));
+    banner.append_child(&ui::text(surface, &lines[1], Tone::Muted));
+    banner.append_child(&ui::text(surface, &lines[2], Tone::Secondary));
+    banner.append_child(&ui::text(surface, &lines[3], Tone::Secondary));
+
+    let mut root_s = ui::col();
+    root_s.gap = 1;
+    root_s.padding = ui::pad(2, 1);
+    root_s.bg = SurfaceTone::Canvas;
+    let root = surface.create_box(&root_s);
+    root.append_child(&banner);
+
+    if !data.commands.is_empty() {
+        let cmds_box = surface.create_box(&ui::col());
+        cmds_box.append_child(&ui::text(
+            surface,
+            "※ 可用指令（输入 / 弹出补全）：",
+            Tone::Secondary,
+        ));
+        for (usage, desc) in &data.commands {
+            let mut rs = ui::row();
+            rs.gap = 2;
+            let row = surface.create_box(&rs);
+            let mut us = ui::col();
+            us.fg = Tone::Accent;
+            us.width = Dimension::Cells(20);
+            row.append_child(&surface.create_text(
+                usage,
+                crate::ride::tui::types::TextWrap::Wrap,
+                crate::ride::tui::types::TextAlign::Left,
+                &us,
+            ));
+            row.append_child(&ui::text(surface, desc, Tone::Muted));
+            cmds_box.append_child(&row);
+        }
+        root.append_child(&cmds_box);
     }
-    out.push(Line::from(Span::styled(
-        " ".repeat(width),
-        Style::new().bg(theme.bg),
-    )));
-    out.push(tip("※ 常用快捷键：", dim));
+
+    let hints_box = surface.create_box(&ui::col());
+    hints_box.append_child(&ui::text(surface, "※ 常用快捷键：", Tone::Secondary));
     for hint in SHORTCUT_HINTS {
-        out.push(tip(hint, muted));
+        hints_box.append_child(&ui::text(surface, hint, Tone::Muted));
     }
-    out
+    root.append_child(&hints_box);
+    root
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn text_of(lines: &[Line<'_>]) -> String {
-        lines
-            .iter()
-            .map(|l| {
-                l.spans
-                    .iter()
-                    .map(|s| s.content.as_ref())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
     #[test]
-    fn help_card_uses_theme_bg_and_mentions_left_arrow() {
+    fn help_card_includes_workspace_commands_and_shortcuts() {
         let card = HelpCard {
             workspace: "/tmp/proj".into(),
             agent_name: "默认".into(),
             agent_model: "gpt-5".into(),
             commands: vec![("/help".into(), "查看帮助".into())],
         };
-        let light = WidgetTheme::LIGHT_DEFAULT;
-        let out = lines(&card, 80, &light);
-        let text = text_of(&out);
-        assert!(text.contains("欢迎使用 Ride"), "{text}");
-        assert!(text.contains("空输入按 ←"), "{text}");
-        assert_eq!(out[0].spans[1].style.bg, Some(light.card_header_bg));
-        assert_eq!(out.last().unwrap().spans[0].style.bg, Some(light.bg));
+        let lines = welcome_lines(&card);
+        assert!(lines[0].contains("欢迎使用 Ride"));
+        assert!(lines[2].contains("/tmp/proj"));
+        assert!(lines[3].contains("默认 · gpt-5"));
+        assert!(SHORTCUT_HINTS.iter().any(|h| h.contains("空输入按 ←")));
     }
 }

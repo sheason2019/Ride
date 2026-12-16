@@ -1,29 +1,26 @@
-//! Zone 2 bundle list & expanded bundle card rendering for Page 2.
+//! Zone 2 bundle list & expanded bundle card declarative nodes for Page 2.
 
-use ratatui::style::Style;
-use ratatui::text::{Line, Span};
 use ride_kernel::bundle::{BundleSource, BundleView, permission_name};
-use ride_tui_widgets::text::{scroll_top, wrap_chunks};
+
+use crate::engine::widgets::text::{fit_ellipsis, scroll_top, wrap_chunks};
+use crate::engine::{SurfaceTone, TextSpan, Tone, vnode as h};
 
 use super::daemon::{DaemonScreen, DetailZone};
-use super::kit::{
-    SurfaceTheme, Tone, fit_ellipsis, rail_span, row_lr_bg, status_spans, styled_line_bg,
-};
+use super::meta_ui::{BadgeTone, blank_row, line_row, lr_row, rail_span, status_spans};
 
 pub(super) fn append_zone2_bundles(
     screen: &DaemonScreen,
     matches_active: bool,
     budget: usize,
     w: usize,
-    theme: &SurfaceTheme,
-    lines: &mut Vec<Line<'static>>,
+    out: &mut Vec<h::HostVNode>,
 ) {
     if budget == 0 {
         return;
     }
     let filtered = screen.filtered_bundles();
     let zone2_focused = screen.detail_zone == DetailZone::Bundles;
-    let body_bg = theme.card_bg;
+    let body_bg = SurfaceTone::Elevated;
 
     let title = if screen.filter_query.input.trim().is_empty() {
         format!("扩展包 ({})", screen.bundles.len())
@@ -34,57 +31,43 @@ pub(super) fn append_zone2_bundles(
         let mut q = screen.filter_query.input.clone();
         q.insert(screen.filter_query.cursor_byte(), '▏');
         vec![
-            Span::styled("/ ", Style::new().fg(theme.accent).bg(body_bg).bold()),
-            Span::styled(q, Style::new().fg(theme.fg_primary).bg(body_bg)),
+            TextSpan::styled("/ ", Tone::Accent).with_bg(body_bg).bold(),
+            TextSpan::styled(q, Tone::Default).with_bg(body_bg),
         ]
     } else {
         let mut spans = Vec::new();
         if zone2_focused && !filtered.is_empty() {
-            spans.push(Span::styled(
-                format!("[{}/{}]  ", screen.bundle_cursor + 1, filtered.len()),
-                Style::new().fg(theme.fg_muted).bg(body_bg),
-            ));
+            spans.push(
+                TextSpan::styled(
+                    format!("[{}/{}]  ", screen.bundle_cursor + 1, filtered.len()),
+                    Tone::Muted,
+                )
+                .with_bg(body_bg),
+            );
         }
-        spans.push(Span::styled(
-            "i ",
-            Style::new().fg(theme.accent).bg(body_bg).bold(),
-        ));
-        spans.push(Span::styled(
-            "安装  ",
-            Style::new().fg(theme.fg_muted).bg(body_bg),
-        ));
-        spans.push(Span::styled(
-            "/ ",
-            Style::new().fg(theme.accent).bg(body_bg).bold(),
-        ));
-        spans.push(Span::styled(
-            "过滤",
-            Style::new().fg(theme.fg_muted).bg(body_bg),
-        ));
+        spans.push(TextSpan::styled("i ", Tone::Accent).with_bg(body_bg).bold());
+        spans.push(TextSpan::styled("安装  ", Tone::Muted).with_bg(body_bg));
+        spans.push(TextSpan::styled("/ ", Tone::Accent).with_bg(body_bg).bold());
+        spans.push(TextSpan::styled("过滤", Tone::Muted).with_bg(body_bg));
         spans
     };
-    lines.push(row_lr_bg(
-        vec![Span::styled(
-            title,
-            Style::new()
-                .fg(if zone2_focused {
-                    theme.accent
-                } else {
-                    theme.fg_primary
-                })
-                .bg(body_bg)
-                .bold(),
-        )],
+    let title_tone = if zone2_focused {
+        Tone::Accent
+    } else {
+        Tone::Default
+    };
+    out.push(lr_row(
+        vec![TextSpan::styled(title, title_tone).with_bg(body_bg).bold()],
         right_hdr,
         w,
         body_bg,
     ));
 
     if !matches_active {
-        lines.push(styled_line_bg(
+        out.push(line_row(
             vec![
-                rail_span(false, body_bg, theme),
-                Span::styled("未连接", Style::new().fg(theme.fg_muted).bg(body_bg)),
+                rail_span(false, body_bg),
+                TextSpan::styled("未连接", Tone::Muted).with_bg(body_bg),
             ],
             w,
             body_bg,
@@ -97,10 +80,10 @@ pub(super) fn append_zone2_bundles(
         } else {
             "无匹配项"
         };
-        lines.push(styled_line_bg(
+        out.push(line_row(
             vec![
-                rail_span(false, body_bg, theme),
-                Span::styled(empty_msg, Style::new().fg(theme.fg_muted).bg(body_bg)),
+                rail_span(false, body_bg),
+                TextSpan::styled(empty_msg, Tone::Muted).with_bg(body_bg),
             ],
             w,
             body_bg,
@@ -122,14 +105,14 @@ pub(super) fn append_zone2_bundles(
     let mut used_rows = 0usize;
     for (pos, (_, b)) in filtered.iter().enumerate().skip(top) {
         let selected = zone2_focused && pos == screen.bundle_cursor;
-        let card = build_bundle_card(screen, b, selected, w, theme);
+        let card = build_bundle_card(screen, b, selected, w);
         if used_rows > 0 && used_rows + card.len() > list_rows {
             break;
         }
         used_rows += card.len();
-        lines.extend(card);
+        out.extend(card);
         if used_rows < list_rows && budget >= 8 {
-            lines.push(styled_line_bg(Vec::new(), w, body_bg));
+            out.push(blank_row(w, body_bg));
             used_rows += 1;
         }
         if used_rows >= list_rows {
@@ -143,28 +126,27 @@ fn build_bundle_card(
     b: &BundleView,
     selected: bool,
     w: usize,
-    theme: &SurfaceTheme,
-) -> Vec<Line<'static>> {
+) -> Vec<h::HostVNode> {
     let tui_n = screen
         .tui_counts_by_bundle
         .get(&b.name)
         .copied()
         .unwrap_or(0);
     let (tone, badge) = if !b.pending_modules.is_empty() && b.enabled {
-        (Tone::Warn, "部分待审")
+        (BadgeTone::Warn, "部分待审")
     } else if !b.pending_modules.is_empty() {
-        (Tone::Warn, "待审批")
+        (BadgeTone::Warn, "待审批")
     } else if b.last_error.is_some() {
-        (Tone::Err, "运行异常")
+        (BadgeTone::Err, "运行异常")
     } else if b.enabled {
-        (Tone::Ok, "已启用")
+        (BadgeTone::Ok, "已启用")
     } else {
-        (Tone::Muted, "已停用")
+        (BadgeTone::Muted, "已停用")
     };
     let src_short = bundle_source_short(&b.source);
 
     if !selected {
-        let row_bg = theme.card_bg;
+        let row_bg = SurfaceTone::Elevated;
         let meta = if w >= 68 {
             format!(
                 "v{} · {} 模块 · {} 视图 · {src_short}",
@@ -175,37 +157,30 @@ fn build_bundle_card(
         } else {
             format!("v{}", b.version)
         };
-        return vec![row_lr_bg(
+        return vec![lr_row(
             vec![
-                rail_span(false, row_bg, theme),
-                Span::styled(
-                    fit_ellipsis(&b.name, 20),
-                    Style::new().fg(theme.fg_primary).bg(row_bg),
-                ),
-                Span::styled(
-                    format!("  {meta}"),
-                    Style::new().fg(theme.fg_muted).bg(row_bg),
-                ),
+                rail_span(false, row_bg),
+                TextSpan::styled(fit_ellipsis(&b.name, 20), Tone::Default).with_bg(row_bg),
+                TextSpan::styled(format!("  {meta}"), Tone::Muted).with_bg(row_bg),
             ],
-            status_spans(tone, badge, row_bg, theme),
+            status_spans(tone, badge, row_bg),
             w,
             row_bg,
         )];
     }
 
-    let row_bg = theme.row_focus_bg;
+    let row_bg = SurfaceTone::RowFocus;
     let mut out = Vec::new();
     let head_meta = format!("  v{} · {src_short}", b.version);
-    out.push(row_lr_bg(
+    out.push(lr_row(
         vec![
-            rail_span(true, row_bg, theme),
-            Span::styled(
-                b.name.clone(),
-                Style::new().fg(theme.fg_primary).bg(row_bg).bold(),
-            ),
-            Span::styled(head_meta, Style::new().fg(theme.fg_secondary).bg(row_bg)),
+            rail_span(true, row_bg),
+            TextSpan::styled(b.name.clone(), Tone::Default)
+                .with_bg(row_bg)
+                .bold(),
+            TextSpan::styled(head_meta, Tone::Secondary).with_bg(row_bg),
         ],
-        status_spans(tone, badge, row_bg, theme),
+        status_spans(tone, badge, row_bg),
         w,
         row_bg,
     ));
@@ -228,10 +203,10 @@ fn build_bundle_card(
         .into_iter()
         .take(2)
     {
-        out.push(styled_line_bg(
+        out.push(line_row(
             vec![
-                rail_span(true, row_bg, theme),
-                Span::styled(chunk, Style::new().fg(theme.fg_secondary).bg(row_bg)),
+                rail_span(true, row_bg),
+                TextSpan::styled(chunk, Tone::Secondary).with_bg(row_bg),
             ],
             w,
             row_bg,
@@ -247,13 +222,11 @@ fn build_bundle_card(
                     .map(move |p| format!("{module}:{}", permission_name(*p)))
             })
             .collect();
-        out.push(styled_line_bg(
+        out.push(line_row(
             vec![
-                rail_span(true, row_bg, theme),
-                Span::styled(
-                    format!("待审：{}", perms.join(" · ")),
-                    Style::new().fg(theme.status_warn).bg(row_bg),
-                ),
+                rail_span(true, row_bg),
+                TextSpan::styled(format!("待审：{}", perms.join(" · ")), Tone::Warning)
+                    .with_bg(row_bg),
             ],
             w,
             row_bg,
@@ -264,10 +237,10 @@ fn build_bundle_card(
             .into_iter()
             .take(2)
         {
-            out.push(styled_line_bg(
+            out.push(line_row(
                 vec![
-                    rail_span(true, row_bg, theme),
-                    Span::styled(chunk, Style::new().fg(theme.status_err).bg(row_bg)),
+                    rail_span(true, row_bg),
+                    TextSpan::styled(chunk, Tone::Error).with_bg(row_bg),
                 ],
                 w,
                 row_bg,
@@ -276,13 +249,12 @@ fn build_bundle_card(
     }
 
     let acts = bundle_action_labels(b);
-    out.push(styled_line_bg(
+    out.push(line_row(
         vec![
-            rail_span(true, row_bg, theme),
-            Span::styled(
-                acts.join("   "),
-                Style::new().fg(theme.accent).bg(row_bg).bold(),
-            ),
+            rail_span(true, row_bg),
+            TextSpan::styled(acts.join("   "), Tone::Accent)
+                .with_bg(row_bg)
+                .bold(),
         ],
         w,
         row_bg,

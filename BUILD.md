@@ -6,7 +6,7 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 
 标「**实测**」的在构建机上真跑过并附耗时/字节数；标「**未实测**」的只经代码审查。
 
-**引擎现在是 12 个同构模块、12 个 wasm，不是一个。** `crates/ride-std/bundle.json` 声明全部 12 个同构模块（按运行时 `NodeRole::Center / Peer` 与 `ride:tauri@0.2.0` / `ride:ratatui@0.2.0` 宿主扩展动态决定挂载行为）；下面所有命令都按那个声明来。
+**引擎现在是 12 个同构模块、12 个 wasm，不是一个。** `crates/ride-std/bundle.json` 声明全部 12 个同构模块（按运行时 `NodeRole::Center / Peer` 与 `ride:tauri@0.2.0` / `ride:tui@0.3.0` 宿主扩展动态决定挂载行为）；下面所有命令都按那个声明来。
 
 ---
 

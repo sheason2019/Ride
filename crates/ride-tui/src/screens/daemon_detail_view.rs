@@ -1,19 +1,18 @@
-//! Page 2: Centered borderless two-tone Stained-Glass Daemon Detail & Installed Bundles view.
+//! Page 2: Centered borderless two-tone Stained-Glass Daemon Detail & Bundles view.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
-use ratatui::text::{Line, Span};
 use ride_kernel::{BundleSyncState, ConnectionState};
+
+use crate::engine::{SurfaceTheme, SurfaceTone, TextSpan, Tone, vnode as h};
 
 use super::daemon::{DaemonScreen, DetailZone};
 use super::daemon_detail_bundles::append_zone2_bundles;
 use super::daemon_list_view::{conn_badge, format_endpoint_label};
-use super::daemon_modals::render_modal;
-use super::kit::{
-    SurfaceTheme, Tone, append_feedback_line, card_layout, card_top_actions, chip_span, rail_span,
-    render_keybar, render_two_tone_sections, row_lr_bg, split_page_areas, status_spans,
-    styled_line_bg,
+use super::daemon_modals::build_modal_vnode;
+use super::meta_ui::{
+    BadgeTone, append_feedback_rows, blank_row, card_dims, card_top_actions, line_row, lr_row,
+    rail_span, status_spans, two_tone_page_vnode,
 };
 
 const DETAIL_MAX_WIDTH: u16 = 90;
@@ -24,106 +23,89 @@ pub(super) fn render_detail_page(
     area: Rect,
     theme: &SurfaceTheme,
 ) {
-    let (body_area, foot_area) = split_page_areas(frame, area, theme);
+    let body_h = area.height.saturating_sub(u16::from(area.height > 1));
+    let (card_w, h_pad, w, _) = card_dims(area.width, body_h, DETAIL_MAX_WIDTH);
 
-    render_detail_body(screen, frame, body_area, theme);
-    render_detail_footer(screen, frame, foot_area, theme);
-
-    if let Some(panel) = &screen.panel {
-        render_modal(panel, frame, area, theme);
-    }
+    let (zone1, zone2) = if body_h >= 6 && area.width >= 18 {
+        build_detail_sections(screen, area, body_h, w)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let footer = detail_footer_items(screen);
+    let modal = screen.panel.as_ref().map(|p| build_modal_vnode(p, area));
+    let tree = two_tone_page_vnode(
+        area.width,
+        area.height,
+        card_w,
+        h_pad,
+        zone1,
+        zone2,
+        footer,
+        modal,
+    );
+    h::render_vnode(frame, area, theme, tree);
 }
 
-fn render_detail_body(screen: &DaemonScreen, frame: &mut Frame, area: Rect, theme: &SurfaceTheme) {
-    if area.height < 6 || area.width < 18 {
-        return;
-    }
-    let layout = card_layout(area, DETAIL_MAX_WIDTH);
-    let w = layout.inner_w;
+fn build_detail_sections(
+    screen: &DaemonScreen,
+    area: Rect,
+    body_h: u16,
+    w: usize,
+) -> (Vec<h::HostVNode>, Vec<h::HostVNode>) {
     let matches_active = screen.detail_matches_active();
     let ready = matches_active && screen.conn_state.is_ready();
     let zone1_focused = screen.detail_zone == DetailZone::Node;
 
-    let mut zone1_lines =
-        build_zone1_lines(screen, matches_active, ready, zone1_focused, area, w, theme);
+    let mut zone1 = build_zone1_rows(screen, matches_active, ready, zone1_focused, area, w);
     let top_pad = u16::from(area.height >= 8);
-    let seam_pad = u16::from(area.height >= 14);
-    let header_outer_h = (top_pad + zone1_lines.len() as u16 + seam_pad).min(area.height / 2 + 2);
-    zone1_lines.truncate(header_outer_h.saturating_sub(top_pad) as usize);
+    let seam_pad = u16::from(area.height >= 12);
+    let header_outer_h = (top_pad + zone1.len() as u16 + seam_pad).min(area.height / 2 + 2);
+    zone1.truncate(header_outer_h.saturating_sub(top_pad) as usize);
 
     let body_top_pad = u16::from(area.height >= 14);
     let bot_pad = u16::from(area.height >= 8);
-    let shadow_reserve = u16::from(area.height >= 6);
-    let avail_h = area.height.saturating_sub(shadow_reserve).max(1);
+    let shadow_reserve = u16::from(body_h >= 6);
+    let avail_h = body_h.saturating_sub(shadow_reserve).max(1);
     let reserve_feedback = usize::from(screen.busy.is_some() || screen.notice.is_some());
     let max_zone2_rows = (avail_h as usize)
         .saturating_sub(header_outer_h as usize + body_top_pad as usize + bot_pad as usize);
     let zone2_budget = max_zone2_rows.saturating_sub(reserve_feedback);
 
-    let mut zone2_lines = Vec::new();
-    append_zone2_bundles(
-        screen,
-        matches_active,
-        zone2_budget,
-        w,
-        theme,
-        &mut zone2_lines,
-    );
-    append_feedback_line(
+    let mut zone2 = Vec::new();
+    append_zone2_bundles(screen, matches_active, zone2_budget, w, &mut zone2);
+    append_feedback_rows(
         screen.busy.as_deref(),
         screen.notice.as_ref(),
         w,
-        theme.card_bg,
-        theme,
-        &mut zone2_lines,
+        SurfaceTone::Elevated,
+        &mut zone2,
     );
-
-    let zone2_content_h = (zone2_lines.len() as u16).max(1);
-    let card_h = (header_outer_h + body_top_pad + zone2_content_h + bot_pad)
-        .min(avail_h)
-        .max(4);
-    let y = area.y + avail_h.saturating_sub(card_h) / 2;
-    let rect = Rect::new(layout.outer.x, y, layout.outer.width, card_h);
-    render_two_tone_sections(
-        frame,
-        rect,
-        header_outer_h,
-        body_top_pad,
-        zone1_lines,
-        zone2_lines,
-        theme.card_bg,
-        theme,
-    );
+    (zone1, zone2)
 }
 
-fn build_zone1_lines(
+fn build_zone1_rows(
     screen: &DaemonScreen,
     matches_active: bool,
     ready: bool,
     focused: bool,
     area: Rect,
     w: usize,
-    theme: &SurfaceTheme,
-) -> Vec<Line<'static>> {
-    let hdr_bg = theme.card_header_bg;
-    let arrow_color = if focused {
-        theme.accent
-    } else {
-        theme.fg_muted
-    };
+) -> Vec<h::HostVNode> {
+    let hdr_bg = SurfaceTone::Header;
+    let arrow_tone = if focused { Tone::Accent } else { Tone::Muted };
     let breadcrumb = vec![
-        Span::styled("← ", Style::new().fg(arrow_color).bg(hdr_bg).bold()),
-        Span::styled("守护进程", Style::new().fg(theme.fg_secondary).bg(hdr_bg)),
+        TextSpan::styled("← ", arrow_tone).with_bg(hdr_bg).bold(),
+        TextSpan::styled("守护进程", Tone::Secondary).with_bg(hdr_bg),
     ];
     let header_row = if area.width >= 36 {
-        row_lr_bg(breadcrumb, card_top_actions(hdr_bg, theme), w, hdr_bg)
+        lr_row(breadcrumb, card_top_actions(hdr_bg), w, hdr_bg)
     } else {
-        styled_line_bg(breadcrumb, w, hdr_bg)
+        line_row(breadcrumb, w, hdr_bg)
     };
 
-    let mut lines = vec![header_row];
+    let mut rows = vec![header_row];
     if area.height >= 16 {
-        lines.push(styled_line_bg(Vec::new(), w, hdr_bg));
+        rows.push(blank_row(w, hdr_bg));
     }
 
     let name = if screen.detail_is_local {
@@ -134,38 +116,37 @@ fn build_zone1_lines(
     let (tone, badge) = if matches_active {
         conn_badge(&screen.conn_state)
     } else if screen.busy.is_some() {
-        (Tone::Sync, "连接中".to_string())
+        (BadgeTone::Sync, "连接中".to_string())
     } else {
-        (Tone::Muted, "未连接".to_string())
+        (BadgeTone::Muted, "未连接".to_string())
     };
-    lines.push(row_lr_bg(
+    rows.push(lr_row(
         vec![
-            rail_span(focused, hdr_bg, theme),
-            Span::styled(name, Style::new().fg(theme.fg_primary).bg(hdr_bg).bold()),
+            rail_span(focused, hdr_bg),
+            TextSpan::styled(name, Tone::Default).with_bg(hdr_bg).bold(),
         ],
-        status_spans(tone, &badge, hdr_bg, theme),
+        status_spans(tone, &badge, hdr_bg),
         w,
         hdr_bg,
     ));
 
     let sub = node_summary_line(screen, matches_active);
-    let sub_color = if matches!(screen.conn_state, ConnectionState::Error { .. }) && matches_active
-    {
-        theme.status_err
+    let sub_tone = if matches!(screen.conn_state, ConnectionState::Error { .. }) && matches_active {
+        Tone::Error
     } else {
-        theme.fg_secondary
+        Tone::Secondary
     };
-    lines.push(styled_line_bg(
+    rows.push(line_row(
         vec![
-            rail_span(focused, hdr_bg, theme),
-            Span::styled(sub, Style::new().fg(sub_color).bg(hdr_bg)),
+            rail_span(focused, hdr_bg),
+            TextSpan::styled(sub, sub_tone).with_bg(hdr_bg),
         ],
         w,
         hdr_bg,
     ));
 
     if area.height >= 18 {
-        lines.push(styled_line_bg(Vec::new(), w, hdr_bg));
+        rows.push(blank_row(w, hdr_bg));
     }
 
     let enter_disabled = ready && !screen.has_available_routes;
@@ -177,64 +158,61 @@ fn build_zone1_lines(
         "↵ 连接节点"
     };
     let cta_primary = !enter_disabled && (!focused || screen.zone_action_idx == 0);
-    let cta_style = if enter_disabled {
-        Style::new().fg(theme.fg_muted).bg(theme.chip_bg)
+    let cta_span = if enter_disabled {
+        TextSpan::styled(format!(" {cta_label} "), Tone::Muted).with_bg(SurfaceTone::Chip)
     } else if cta_primary {
-        Style::new().fg(theme.cta_fg).bg(theme.cta_bg).bold()
+        TextSpan::styled(format!(" {cta_label} "), Tone::Inverse)
+            .with_bg(SurfaceTone::Cta)
+            .bold()
     } else {
-        Style::new().fg(theme.accent).bg(theme.chip_bg).bold()
+        TextSpan::styled(format!(" {cta_label} "), Tone::Accent)
+            .with_bg(SurfaceTone::Chip)
+            .bold()
     };
-    let mut row = vec![
-        rail_span(focused, hdr_bg, theme),
-        Span::styled(format!(" {cta_label} "), cta_style),
-        Span::styled("  ", Style::new().bg(hdr_bg)),
+
+    let mut cta_spans = vec![
+        rail_span(focused, hdr_bg),
+        cta_span,
+        TextSpan::raw("  ").with_bg(hdr_bg),
     ];
-    for (idx, chip) in secondary_chips(screen, focused, ready, theme)
+    for (idx, chip) in secondary_chips(screen, focused, ready)
         .into_iter()
         .enumerate()
     {
         if idx > 0 {
-            row.push(Span::styled(" ", Style::new().bg(hdr_bg)));
+            cta_spans.push(TextSpan::raw(" ").with_bg(hdr_bg));
         }
-        row.push(chip);
+        cta_spans.push(chip);
     }
-    lines.push(styled_line_bg(row, w, hdr_bg));
-    lines
+    rows.push(line_row(cta_spans, w, hdr_bg));
+    rows
 }
 
-fn secondary_chips(
-    screen: &DaemonScreen,
-    zone1_focused: bool,
-    ready: bool,
-    theme: &SurfaceTheme,
-) -> Vec<Span<'static>> {
+fn secondary_chips(screen: &DaemonScreen, zone1_focused: bool, ready: bool) -> Vec<TextSpan> {
     let refresh_verb = if ready { "刷新" } else { "重连" };
+    let chip = |k: &str, v: &str, act: bool| {
+        if act {
+            TextSpan::styled(format!(" {k} {v} "), Tone::Accent)
+                .with_bg(SurfaceTone::RowFocus)
+                .bold()
+        } else {
+            TextSpan::styled(format!(" {k} {v} "), Tone::Muted).with_bg(SurfaceTone::Chip)
+        }
+    };
     let mut out = vec![
-        chip_span(
+        chip(
             "r",
             refresh_verb,
             zone1_focused && screen.zone_action_idx == 1,
-            theme,
         ),
-        chip_span(
-            "t",
-            "鉴权",
-            zone1_focused && screen.zone_action_idx == 2,
-            theme,
-        ),
-        chip_span(
-            "e",
-            "地址",
-            zone1_focused && screen.zone_action_idx == 3,
-            theme,
-        ),
+        chip("t", "鉴权", zone1_focused && screen.zone_action_idx == 2),
+        chip("e", "地址", zone1_focused && screen.zone_action_idx == 3),
     ];
     if !screen.detail_is_local {
-        out.push(chip_span(
+        out.push(chip(
             "x",
             "遗忘",
             zone1_focused && screen.zone_action_idx == 4,
-            theme,
         ));
     }
     out
@@ -278,92 +256,89 @@ fn node_summary_line(screen: &DaemonScreen, matches_active: bool) -> String {
     }
 }
 
-fn render_detail_footer(
-    screen: &DaemonScreen,
-    frame: &mut Frame,
-    area: Rect,
-    theme: &SurfaceTheme,
-) {
+fn detail_footer_items(screen: &DaemonScreen) -> &'static [(&'static str, &'static str)] {
     if screen.filter_active {
-        render_keybar(
-            frame,
-            area,
-            &[
-                ("/", "过滤中"),
-                ("↵", "锁定"),
-                ("Ctrl+U", "清空"),
-                ("Esc", "清除"),
-            ],
-            theme,
-        );
-        return;
+        return &[
+            ("/", "过滤中"),
+            ("↵", "锁定"),
+            ("Ctrl+U", "清空"),
+            ("Esc", "清除"),
+        ];
     }
     match screen.detail_zone {
         DetailZone::Node => {
             let ready = screen.detail_matches_active() && screen.conn_state.is_ready();
-            let primary_verb = if ready && screen.has_available_routes {
-                "进入工作区"
-            } else if ready {
-                "进入工作区（无可用路由）"
-            } else {
-                "连接节点"
-            };
-            render_keybar(
-                frame,
-                area,
+            if ready && screen.has_available_routes {
                 &[
-                    ("↵", primary_verb),
+                    ("↵", "进入工作区"),
                     ("←→", "动作"),
                     ("↓", "扩展包"),
                     ("Esc", "返回"),
                     ("?", ""),
-                ],
-                theme,
-            );
+                ]
+            } else if ready {
+                &[
+                    ("↵", "进入工作区（无可用路由）"),
+                    ("←→", "动作"),
+                    ("↓", "扩展包"),
+                    ("Esc", "返回"),
+                    ("?", ""),
+                ]
+            } else {
+                &[
+                    ("↵", "连接节点"),
+                    ("←→", "动作"),
+                    ("↓", "扩展包"),
+                    ("Esc", "返回"),
+                    ("?", ""),
+                ]
+            }
         }
         DetailZone::Bundles => {
-            let workspace_verb = if screen.detail_matches_active()
+            let no_routes = screen.detail_matches_active()
                 && screen.conn_state.is_ready()
-                && !screen.has_available_routes
-            {
-                "进入工作区（无可用路由）"
-            } else {
-                "工作区"
-            };
+                && !screen.has_available_routes;
             let has_pending = screen
                 .filtered_bundles()
                 .get(screen.bundle_cursor)
                 .is_some_and(|(_, b)| !b.pending_modules.is_empty());
-            if has_pending {
-                render_keybar(
-                    frame,
-                    area,
-                    &[
-                        ("↑↓", "选择"),
-                        ("p", "审批"),
-                        ("x", "卸载"),
-                        ("i", "安装"),
-                        ("/", "过滤"),
-                        ("w", workspace_verb),
-                        ("?", ""),
-                    ],
-                    theme,
-                );
-            } else {
-                render_keybar(
-                    frame,
-                    area,
-                    &[
-                        ("↑↓", "选择"),
-                        ("Space", "启停"),
-                        ("i", "安装"),
-                        ("x", "卸载"),
-                        ("/", "过滤"),
-                        ("w", workspace_verb),
-                        ("?", ""),
-                    ],
-                    theme,
-                );
+            match (has_pending, no_routes) {
+                (true, true) => &[
+                    ("↑↓", "选择"),
+                    ("p", "审批"),
+                    ("x", "卸载"),
+                    ("i", "安装"),
+                    ("/", "过滤"),
+                    ("w", "进入工作区（无可用路由）"),
+                    ("?", ""),
+                ],
+                (true, false) => &[
+                    ("↑↓", "选择"),
+                    ("p", "审批"),
+                    ("x", "卸载"),
+                    ("i", "安装"),
+                    ("/", "过滤"),
+                    ("w", "工作区"),
+                    ("?", ""),
+                ],
+                (false, true) => &[
+                    ("↑↓", "选择"),
+                    ("Space", "启停"),
+                    ("i", "安装"),
+                    ("x", "卸载"),
+                    ("/", "过滤"),
+                    ("w", "进入工作区（无可用路由）"),
+                    ("?", ""),
+                ],
+                (false, false) => &[
+                    ("↑↓", "选择"),
+                    ("Space", "启停"),
+                    ("i", "安装"),
+                    ("x", "卸载"),
+                    ("/", "过滤"),
+                    ("w", "工作区"),
+                    ("?", ""),
+                ],
             }
         }
     }

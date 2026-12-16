@@ -11,8 +11,8 @@ use ride_kernel::wasm::DangerousPermission;
 use ride_kernel::{BundleSyncState, ConnectionState, DaemonEntry};
 use unicode_width::UnicodeWidthStr;
 
-use super::kit::{SurfaceTheme, ThemeBrightness, apply_backdrop_scrim, paint_card_shadow};
 use super::{DaemonAction, DaemonProbeStatus, DaemonScreen, DaemonSubView, DetailZone};
+use crate::engine::{SurfaceTheme, ThemeBrightness, apply_backdrop_scrim, paint_card_shadow};
 
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)

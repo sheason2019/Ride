@@ -1,22 +1,15 @@
-//! Conditional sub-agent tree panel below the status bar (`MAX_ROWS = 5`).
+//! Conditional sub-agent tree panel below the status bar (`MAX_ROWS = 5`) via WIT `ride:tui@0.3.0`.
 
 use std::collections::HashMap;
 
-use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
-use ratatui::style::Style;
-use ratatui::text::{Line, Span};
-use ride_tui_sdk::types::KeyEvent;
-use ride_tui_widgets::text::{CONTENT_PAD, clip_display_width, format_elapsed, scroll_top};
-use ride_tui_widgets::theme::WidgetTheme;
-use unicode_width::UnicodeWidthStr;
-
 use crate::model::{
-    AgentInfo, now_utc_ms, parse_rfc3339_ms, spinner_frame, translate_agent_status,
+    AgentInfo, format_elapsed, now_utc_ms, parse_rfc3339_ms, translate_agent_status,
 };
+use crate::ride::tui::dom::{Node, Surface};
+use crate::ride::tui::types::{Dimension, Justify, KeyEvent, SurfaceTone, Tone};
+use crate::ui;
 
 pub const MAX_ROWS: usize = 5;
-const MARGIN: usize = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubAgentAction {
@@ -185,10 +178,6 @@ impl SubAgentPanel {
             .count()
     }
 
-    pub fn is_busy(&self) -> bool {
-        self.busy_count() > 0
-    }
-
     pub fn is_focused(&self) -> bool {
         self.focused && self.height() > 0
     }
@@ -203,8 +192,14 @@ impl SubAgentPanel {
 
     fn follow_cursor(&mut self) {
         let h = self.height() as usize;
-        if h > 0 {
-            self.top = scroll_top(self.top, self.selected, self.rows.len(), h, MARGIN);
+        if h == 0 {
+            self.top = 0;
+            return;
+        }
+        if self.selected < self.top {
+            self.top = self.selected;
+        } else if self.selected >= self.top + h {
+            self.top = self.selected + 1 - h;
         }
     }
 
@@ -246,95 +241,94 @@ impl SubAgentPanel {
         }
     }
 
-    pub fn render(&self, buf: &mut Buffer, area: Rect, theme: &WidgetTheme, tick_ms: u64) {
+    pub fn sync_slot(&self, surface: &Surface, slot: &Node) {
+        slot.clear_children();
         let h = self.height() as usize;
-        if h == 0 || area.height == 0 || area.width < 12 {
+        if h == 0 {
+            slot.set_style(&ui::col());
             return;
         }
-        let w = area.width as usize;
         let now = now_utc_ms();
         let end = (self.top + h).min(self.rows.len());
         let visible = &self.rows[self.top.min(end)..end];
+        let mut slot_s = ui::col();
+        slot_s.height = Dimension::Cells(visible.len() as u16);
+        slot_s.bg = SurfaceTone::Canvas;
+        slot.set_style(&slot_s);
+
         for (i, agent) in visible.iter().enumerate() {
-            let y = area.y + i as u16;
-            if y >= area.y + area.height {
-                break;
-            }
             let row_idx = self.top + i;
             let row_selected = self.focused && row_idx == self.selected;
-            let row_bg = if row_selected {
-                theme.row_focus_bg
-            } else {
-                theme.bg
-            };
             let is_open = agent.id == self.open;
             let mark = if is_open { "●" } else { "○" };
-            let mark_fg = if agent.failed.is_some() {
-                theme.error
+            let mark_tone = if agent.failed.is_some() {
+                Tone::Error
             } else if is_open || agent.busy {
-                theme.accent
+                Tone::Accent
             } else {
-                theme.muted
+                Tone::Muted
             };
-            let name_fg = if agent.failed.is_some() {
-                theme.error
+            let name_tone = if agent.failed.is_some() {
+                Tone::Error
             } else {
-                theme.fg
+                Tone::Default
             };
-            let status_txt = if agent.busy {
+            let prefix = if row_selected { "┃ " } else { "  " };
+            let right_node = if agent.busy {
                 let elapsed = agent
                     .seen_at
                     .as_deref()
                     .and_then(parse_rfc3339_ms)
                     .map(|s| format!(" {}", format_elapsed((now - s).max(0))))
                     .unwrap_or_default();
-                format!(
-                    "{} {}{}",
-                    spinner_frame(tick_ms),
-                    translate_agent_status(&agent.state_label),
-                    elapsed
+                surface.create_spinner(
+                    Some(&format!(
+                        "{}{elapsed}",
+                        translate_agent_status(&agent.state_label)
+                    )),
+                    Tone::Accent,
+                    &ui::col(),
                 )
             } else if agent.failed.is_some() {
-                "失败".to_string()
+                ui::text(surface, "失败", Tone::Error)
             } else {
-                translate_agent_status(&agent.state_label).to_string()
+                ui::text(
+                    surface,
+                    translate_agent_status(&agent.state_label),
+                    Tone::Muted,
+                )
             };
 
-            let prefix = if row_selected { "┃" } else { " " };
-            let prefix_fg = if row_selected {
-                theme.accent
+            let mut row_s = ui::row();
+            row_s.justify_content = Justify::SpaceBetween;
+            row_s.height = Dimension::Cells(1);
+            row_s.padding = ui::pad(1, 0);
+            row_s.bg = if row_selected {
+                SurfaceTone::RowFocus
             } else {
-                theme.muted
+                SurfaceTone::Canvas
             };
-            let status_w = status_txt.width();
-            let left_budget = w.saturating_sub(CONTENT_PAD + 3 + status_w + 2).max(4);
-            let name = clip_display_width(&agent.name, left_budget);
-            let mut spans = vec![
-                Span::styled(prefix, Style::new().fg(prefix_fg).bg(row_bg)),
-                Span::styled(
-                    " ".repeat(CONTENT_PAD.saturating_sub(1)),
-                    Style::new().bg(row_bg),
-                ),
-                Span::styled(format!("{mark} "), Style::new().fg(mark_fg).bg(row_bg)),
-                Span::styled(name, Style::new().fg(name_fg).bg(row_bg)),
-            ];
-            let used: usize = spans.iter().map(|s| s.content.width()).sum();
-            let gap = w.saturating_sub(used + status_w + 1).max(1);
-            spans.push(Span::styled(" ".repeat(gap), Style::new().bg(row_bg)));
-            let status_fg = if agent.failed.is_some() {
-                theme.error
-            } else {
-                theme.muted
-            };
-            spans.push(Span::styled(
-                status_txt,
-                Style::new().fg(status_fg).bg(row_bg),
+            let row = surface.create_box(&row_s);
+
+            let mut ls = ui::row();
+            ls.gap = 1;
+            ls.flex_grow = 1.0;
+            let left = surface.create_box(&ls);
+            left.append_child(&ui::text(
+                surface,
+                prefix,
+                if row_selected {
+                    Tone::Accent
+                } else {
+                    Tone::Muted
+                },
             ));
-            let total: usize = spans.iter().map(|s| s.content.width()).sum();
-            if total < w {
-                spans.push(Span::styled(" ".repeat(w - total), Style::new().bg(row_bg)));
-            }
-            buf.set_line(area.x, y, &Line::from(spans), area.width);
+            left.append_child(&ui::text(surface, mark, mark_tone));
+            left.append_child(&ui::text_trunc(surface, &agent.name, name_tone));
+
+            row.append_child(&left);
+            row.append_child(&right_node);
+            slot.append_child(&row);
         }
     }
 }
@@ -371,7 +365,6 @@ mod tests {
         );
         assert_eq!(panel.height(), 3);
         assert_eq!(panel.busy_count(), 2);
-        // Sorted by (name, id) under root: worker-a before worker-b.
         assert_eq!(panel.rows[1].id, "c2");
         assert_eq!(panel.rows[2].id, "c1");
 

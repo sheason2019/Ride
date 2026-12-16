@@ -6,17 +6,17 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 
+use crate::engine::widgets::editor::Editor;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ride_kernel::bundle::{BundleReport, BundleView, permission_name};
 use ride_kernel::{BundleSyncState, ConnectionState, DaemonEntry};
-use ride_tui_widgets::editor::Editor;
 
 use super::daemon_detail_view::render_detail_page;
 use super::daemon_forms::{Panel, flatten_pending, handle_panel_key, paste_into_panel};
 use super::daemon_list_view::render_list_page;
-use super::kit::SurfaceTheme;
+use crate::engine::SurfaceTheme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DaemonSubView {

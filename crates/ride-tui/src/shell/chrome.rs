@@ -1,15 +1,13 @@
-//! Top route tabs, bottom status bar Chrome, and Layer 2 viewport geometry.
+//! Top route tabs, bottom status bar Chrome, and Layer 2 viewport geometry
+//! rendered through the host declarative engine.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Style;
-use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
 use ride_kernel::ConnectionState;
-use ride_tui_widgets::text::clip_display_width;
 use unicode_width::UnicodeWidthStr;
 
-use crate::screens::kit::SurfaceTheme;
+use crate::engine::vnode::{self as h, render_vnode};
+use crate::engine::{Justify, Style, SurfaceTheme, SurfaceTone, TextSpan, Tone};
 
 use super::router::{RegisteredRoute, RouteId};
 
@@ -90,50 +88,46 @@ pub fn render_top_bar(
     split_active: bool,
     theme: &SurfaceTheme,
 ) {
-    if area.height == 0 {
+    if area.height == 0 || area.width == 0 {
         return;
     }
-    let bar_bg = theme.card_header_bg;
-    let w = area.width as usize;
-    let mut spans = vec![Span::styled(
-        " Ride ",
-        Style::new().fg(theme.accent).bg(bar_bg).bold(),
-    )];
+    let mut left_spans = vec![TextSpan::styled(" Ride ", Tone::Accent).bold()];
     for (idx, route) in pages.iter().enumerate() {
         let is_active = active == Some(&route.id);
-        let style = if is_active {
-            Style::new().fg(theme.accent).bg(theme.row_focus_bg).bold()
+        let sp = if is_active {
+            TextSpan::styled(format!(" [{}] {} ", idx + 1, route.label), Tone::Accent)
+                .with_bg(SurfaceTone::RowFocus)
+                .bold()
         } else {
-            Style::new().fg(theme.fg_muted).bg(bar_bg)
+            TextSpan::styled(format!(" [{}] {} ", idx + 1, route.label), Tone::Muted)
         };
-        spans.push(Span::styled(
-            format!(" [{}] {} ", idx + 1, route.label),
-            style,
-        ));
+        left_spans.push(sp);
     }
     if split_active {
-        spans.push(Span::styled(
-            " [分屏] ",
-            Style::new().fg(theme.status_ok).bg(bar_bg).bold(),
-        ));
+        left_spans.push(TextSpan::styled(" [分屏] ", Tone::Success).bold());
     }
-    let used: usize = spans.iter().map(|s| s.width()).sum();
+
     let right_hint = "[Ctrl+D] Daemon ";
-    let right_w = right_hint.width();
-    if w > used + right_w {
-        spans.push(Span::styled(
-            " ".repeat(w - used - right_w),
-            Style::new().bg(bar_bg),
-        ));
-        spans.push(Span::styled(
-            right_hint,
-            Style::new().fg(theme.fg_muted).bg(bar_bg),
+    let show_right = (area.width as usize) > right_hint.width() + 10;
+    let mut children = vec![h::rich_text_trunc(
+        left_spans,
+        Style::row().shrink(1.0).h(1),
+    )];
+    if show_right {
+        children.push(h::rich_text(
+            vec![TextSpan::styled(right_hint, Tone::Muted)],
+            Style::row().shrink(0.0).w(right_hint.width() as u16).h(1),
         ));
     }
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::new().bg(bar_bg)),
-        area,
+    let tree = h::row(
+        Style::row()
+            .w(area.width)
+            .h(1)
+            .bg(SurfaceTone::Header)
+            .justify(Justify::SpaceBetween),
+        children,
     );
+    render_vnode(frame, area, theme, tree);
 }
 
 pub fn render_bottom_bar(
@@ -145,16 +139,15 @@ pub fn render_bottom_bar(
     modal_depth: usize,
     theme: &SurfaceTheme,
 ) {
-    if area.height == 0 {
+    if area.height == 0 || area.width == 0 {
         return;
     }
-    let bar_bg = theme.card_header_bg;
     let w = area.width as usize;
-    let (dot, dot_color) = match conn_state {
-        ConnectionState::Connected { .. } => ("●", theme.status_ok),
-        ConnectionState::Syncing | ConnectionState::Connecting => ("◐", theme.status_warn),
-        ConnectionState::Disconnected => ("○", theme.fg_muted),
-        ConnectionState::Error { .. } => ("!", theme.status_err),
+    let (dot, dot_tone) = match conn_state {
+        ConnectionState::Connected { .. } => ("●", Tone::Success),
+        ConnectionState::Syncing | ConnectionState::Connecting => ("◐", Tone::Warning),
+        ConnectionState::Disconnected => ("○", Tone::Muted),
+        ConnectionState::Error { .. } => ("!", Tone::Error),
     };
     let uri = active_uri.unwrap_or("-");
     let input_badge = if capturing_text_input {
@@ -170,29 +163,36 @@ pub fn render_bottom_bar(
     let tail = format!("{modal_badge}{input_badge} {uri}");
     let right = " Ctrl+K 命令面板 · Ctrl+Tab 切换 · Ctrl+D Daemon · Ctrl+C 退出 ";
     let right_w = right.width();
-    let dot_span = Span::styled(format!(" {dot}"), Style::new().fg(dot_color).bg(bar_bg));
-    let spans = if w > right_w + 6 {
-        let tail_part = clip_display_width(&tail, (w - right_w).saturating_sub(3));
-        let gap = w.saturating_sub(2 + tail_part.width() + right_w);
-        vec![
-            dot_span,
-            Span::styled(tail_part, Style::new().fg(theme.fg_secondary).bg(bar_bg)),
-            Span::styled(" ".repeat(gap), Style::new().bg(bar_bg)),
-            Span::styled(right, Style::new().fg(theme.fg_muted).bg(bar_bg)),
-        ]
+    let show_right = w > right_w + 6;
+    let left_w = if show_right {
+        w.saturating_sub(right_w + 1)
     } else {
-        let tail_part = clip_display_width(&tail, w.saturating_sub(2));
-        let gap = w.saturating_sub(2 + tail_part.width());
-        vec![
-            dot_span,
-            Span::styled(tail_part, Style::new().fg(theme.fg_secondary).bg(bar_bg)),
-            Span::styled(" ".repeat(gap), Style::new().bg(bar_bg)),
-        ]
+        w
     };
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::new().bg(bar_bg)),
-        area,
+
+    let left_spans = vec![
+        TextSpan::styled(format!(" {dot}"), dot_tone),
+        TextSpan::styled(tail, Tone::Secondary),
+    ];
+    let mut children = vec![h::rich_text_trunc(
+        left_spans,
+        Style::row().w(left_w as u16).h(1),
+    )];
+    if show_right {
+        children.push(h::rich_text(
+            vec![TextSpan::styled(right, Tone::Muted)],
+            Style::row().w(right_w as u16).h(1),
+        ));
+    }
+    let tree = h::row(
+        Style::row()
+            .w(area.width)
+            .h(1)
+            .bg(SurfaceTone::Header)
+            .justify(Justify::SpaceBetween),
+        children,
     );
+    render_vnode(frame, area, theme, tree);
 }
 
 pub fn render_split_divider(
@@ -204,16 +204,21 @@ pub fn render_split_divider(
     if divider.width == 0 || divider.height == 0 {
         return;
     }
-    let color = if focus_right {
-        theme.accent
+    let tone = if focus_right {
+        Tone::Accent
     } else {
-        theme.fg_muted
+        Tone::Muted
     };
-    let canvas_bg = theme.canvas_bg();
-    let lines: Vec<Line<'static>> = (0..divider.height)
-        .map(|_| Line::from(Span::styled("│", Style::new().fg(color).bg(canvas_bg))))
-        .collect();
-    frame.render_widget(Paragraph::new(lines), divider);
+    let tree = h::divider(
+        None,
+        true,
+        Style::col()
+            .w(divider.width)
+            .h(divider.height)
+            .fg(tone)
+            .bg(SurfaceTone::Canvas),
+    );
+    render_vnode(frame, divider, theme, tree);
 }
 
 #[cfg(test)]

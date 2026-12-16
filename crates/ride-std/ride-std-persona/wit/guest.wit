@@ -10,5 +10,6 @@ world persona-guest {
     import ride:std-persist/types@0.1.0;
     import ride:std-workspace/ext@0.1.0;
     include ride:kernel/ride-module@0.2.0;
+    include ride:tui/tui-host@0.3.0;
     import ride:tauri/host@0.2.0;
 }

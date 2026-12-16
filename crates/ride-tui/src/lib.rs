@@ -1,11 +1,14 @@
-//! Pure Rust two-tier thin router TUI host shell + Wasmtime 51 cell compositor.
+//! Declarative Terminal DOM engine and two-tier Ratatui/taffy host shell
+//! for Ride (`ride:tui@0.3.0`).
 
 pub mod app;
+pub mod engine;
 pub mod platform;
 pub mod runtime;
 pub mod screens;
 pub mod shell;
 pub mod terminal;
+pub mod types;
 
 pub use app::{TuiAppHost, run_connect};
 pub use platform::{ClipboardProvider, MemoryClipboard, SystemClipboard};

@@ -1,22 +1,32 @@
-//! Ratatui TUI registration and stream runners for `ride-std-workspace`
-//! (`/workspace` and `/models`).
+//! Pure WIT `ride:tui@0.3.0` registration and shared helpers for
+//! `ride-std-workspace` (`/workspace` and `/models`).
 
 mod models;
 mod workspace;
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) async fn mount_ratatui() -> Result<(), String> {
-    use ride_tui_sdk::types::{CommandSpec, Presentation, RoutePlacement, RouteSpec};
+use serde::{Serialize, de::DeserializeOwned};
+use wit_bindgen::rt::async_support::spawn_local;
 
-    ride_tui_sdk::register_topics(&["ride-std.active-agent", "ride-std.pending-model"])?;
+use crate::ride::tui::dom::Surface;
+use crate::ride::tui::host;
+use crate::ride::tui::types::{
+    Align, CommandSpec, Dimension, FlexDirection, Justify, Presentation, RoutePlacement, RouteSpec,
+    Spacing, Style, SurfaceTone, Tone,
+};
 
-    ride_tui_sdk::register_command(&CommandSpec {
+pub(crate) async fn mount_tui() -> Result<(), String> {
+    host::register_topics(&[
+        "ride-std.active-agent".to_string(),
+        "ride-std.pending-model".to_string(),
+    ])?;
+
+    host::register_command(&CommandSpec {
         id: "workspace.switch_agent".into(),
         label: "切换 Agent".into(),
         route_path: "/workspace".into(),
         presentation: Presentation::Modal,
     })?;
-    let rx_workspace = ride_tui_sdk::register_route(&RouteSpec {
+    let mut rx_workspace = host::register_route(RouteSpec {
         path: "/workspace".into(),
         label: "工作区".into(),
         placement: RoutePlacement::TopBar,
@@ -26,17 +36,19 @@ pub(crate) async fn mount_ratatui() -> Result<(), String> {
         hide_chrome: true,
     })
     .await?;
-    ride_tui_sdk::spawn_local(ride_tui_sdk::run_route_stream::<
-        workspace::view::WorkspaceView,
-    >(rx_workspace));
+    spawn_local(async move {
+        while let Some(surface) = rx_workspace.next().await {
+            spawn_local(workspace::view::run_surface(surface));
+        }
+    });
 
-    ride_tui_sdk::register_command(&CommandSpec {
+    host::register_command(&CommandSpec {
         id: "models.select".into(),
         label: "选择模型".into(),
         route_path: "/models".into(),
         presentation: Presentation::Modal,
     })?;
-    let rx_models = ride_tui_sdk::register_route(&RouteSpec {
+    let mut rx_models = host::register_route(RouteSpec {
         path: "/models".into(),
         label: "模型".into(),
         placement: RoutePlacement::TopBar,
@@ -46,14 +58,67 @@ pub(crate) async fn mount_ratatui() -> Result<(), String> {
         hide_chrome: false,
     })
     .await?;
-    ride_tui_sdk::spawn_local(ride_tui_sdk::run_route_stream::<models::view::ModelsView>(
-        rx_models,
-    ));
+    spawn_local(async move {
+        while let Some(surface) = rx_models.next().await {
+            spawn_local(models::view::run_surface(surface));
+        }
+    });
 
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) async fn mount_ratatui() -> Result<(), String> {
-    Ok(())
+pub(super) fn parse_opt_string(payload_json: &str) -> Option<String> {
+    serde_json::from_str::<Option<String>>(payload_json)
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty())
+}
+
+pub(super) fn box_style(direction: FlexDirection) -> Style {
+    Style {
+        direction,
+        flex_grow: 0.0,
+        width: Dimension::Auto,
+        height: Dimension::Auto,
+        max_width: None,
+        gap: 0,
+        padding: Spacing {
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+        },
+        align_items: Align::Stretch,
+        justify_content: Justify::Start,
+        border: None,
+        fg: Tone::Default,
+        bg: SurfaceTone::Transparent,
+        bold: false,
+        id: None,
+    }
+}
+
+pub(super) fn pad_hv(h: u16, v: u16) -> Spacing {
+    Spacing {
+        top: v,
+        right: h,
+        bottom: v,
+        left: h,
+    }
+}
+
+pub(super) fn rpc_json<Req: Serialize, Resp: DeserializeOwned>(
+    bundle: &str,
+    module: &str,
+    req: &Req,
+) -> Result<Resp, String> {
+    let raw = serde_json::to_string(req).map_err(|e| e.to_string())?;
+    let out = host::rpc_call(bundle, module, "kernel::module_rpc", &raw)?;
+    serde_json::from_str(&out).map_err(|e| e.to_string())
+}
+
+pub(super) fn topic_set_json<T: Serialize>(surface: &Surface, topic: &str, value: &T) {
+    if let Ok(raw) = serde_json::to_string(value) {
+        let _ = surface.topic_set(topic, &raw);
+    }
 }

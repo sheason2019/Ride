@@ -1,157 +1,565 @@
-//! `TuiView` implementation for `ride-std-persona` (`/persona`).
+//! Pure WIT `ride:tui@0.3.0` view controller for `ride-std-persona` (`/persona`).
 
-use std::cell::Cell;
+use serde_json::{Value, json};
 
-use super::editor_pane::{PersonaEditorState, render_persona_editor};
+use crate::ride::tui::dom::{Node, Surface};
+use crate::ride::tui::host;
+use crate::ride::tui::types::{
+    Align, Dimension, FlexDirection, InputProps, KeyEvent, ListItem, LogLevel, RouteMode, Spacing,
+    SurfaceTone, TextAlign, TextSpan, TextWrap, Tone, UiEvent,
+};
+
+const MOD_CTRL: u8 = 1 << 1;
+
 use super::model::{
     AgentSelf, PERSONA_BUNDLE, PERSONA_MODULE, PRESETS, PersonaDraft, TOPIC_ACTIVE_AGENT,
 };
-use ratatui::Frame;
-use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Style};
-use ratatui::text::{Line, Span};
-use ride_tui_sdk::host_api;
-use ride_tui_sdk::types::{KeyEvent, LogLevel, RouteMode, TuiEvent};
-use ride_tui_sdk::view::{RenderContext, TuiView};
-use ride_tui_widgets::editor::Editor;
-use ride_tui_widgets::glass_list::{GlassList, GlassRow};
-use ride_tui_widgets::markdown::render_lines_at;
-use ride_tui_widgets::text::{blank_line_bg, clip_display_width};
-use ride_tui_widgets::theme::{MarkdownTheme, WidgetTheme};
-use serde_json::{Value, json};
+use super::{rounded_border, ui_style};
 
-#[derive(Default)]
-pub struct PersonaView {
+pub struct PersonaState {
     mode: RouteMode,
-    theme: WidgetTheme,
     agent_id: Option<String>,
     profile: Option<AgentSelf>,
     preset_idx: usize,
-    preset_top: Cell<usize>,
     editing: bool,
     active_field: usize,
-    name_ed: Editor,
-    desc_ed: Editor,
-    body_ed: Editor,
+    name_draft: String,
+    desc_draft: String,
+    body_draft: String,
 }
 
-impl TuiView for PersonaView {
-    fn handle_event(&mut self, event: TuiEvent) -> Result<bool, String> {
-        match event {
-            TuiEvent::Mount {
-                params_json,
-                mode,
-                theme,
-                ..
-            } => {
-                self.mode = mode;
-                self.theme = WidgetTheme::from_palette(&theme);
-                self.resolve_agent(params_json.as_deref());
-                self.load_profile();
-                Ok(true)
-            }
-            TuiEvent::Activate(params_json) => {
-                self.resolve_agent(params_json.as_deref());
-                self.load_profile();
-                Ok(true)
-            }
-            TuiEvent::ThemeChanged(theme) => {
-                self.theme = WidgetTheme::from_palette(&theme);
-                Ok(true)
-            }
-            TuiEvent::TopicChanged {
-                topic,
-                payload_json,
-            } => {
-                if topic == TOPIC_ACTIVE_AGENT {
-                    let next = serde_json::from_str::<Option<String>>(&payload_json)
-                        .ok()
-                        .flatten()
-                        .filter(|s| !s.is_empty());
-                    if next != self.agent_id {
-                        self.agent_id = next;
-                        self.editing = false;
-                        self.load_profile();
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
-            TuiEvent::Key(key) => Ok(self.on_key(&key)),
-            TuiEvent::Paste(text) => {
-                if self.editing && !text.is_empty() {
-                    self.current_editor_mut().insert(&text);
-                    self.save_draft();
-                    return Ok(true);
-                }
-                Ok(false)
-            }
-            TuiEvent::Resize(_) => Ok(true),
-            TuiEvent::Deactivate
-            | TuiEvent::Mouse(_)
-            | TuiEvent::StreamData { .. }
-            | TuiEvent::Tick(_) => Ok(false),
+impl Default for PersonaState {
+    fn default() -> Self {
+        Self {
+            mode: RouteMode::Page,
+            agent_id: None,
+            profile: None,
+            preset_idx: 0,
+            editing: false,
+            active_field: 0,
+            name_draft: String::new(),
+            desc_draft: String::new(),
+            body_draft: String::new(),
         }
-    }
-
-    fn render(&mut self, frame: &mut Frame, ctx: &mut RenderContext) -> Result<(), String> {
-        ctx.capturing_text_input = self.editing;
-        let area = frame.area();
-        if area.width < 20 || area.height < 8 {
-            return Ok(());
-        }
-        let bg = self.surface_bg();
-
-        if self.agent_id.is_none() {
-            let buf = frame.buffer_mut();
-            let w = area.width as usize;
-            for dy in 0..area.height {
-                buf.set_line(area.x, area.y + dy, &blank_line_bg(w, bg), area.width);
-            }
-            buf.set_stringn(
-                area.x + 2,
-                area.y + area.height / 2,
-                "未选择当前会话。请先打开工作区选择或新建会话。",
-                w.saturating_sub(4),
-                Style::new().fg(self.theme.muted).bg(bg),
-            );
-            return Ok(());
-        }
-
-        if self.editing {
-            if let Some(pos) = render_persona_editor(
-                frame.buffer_mut(),
-                area,
-                &self.theme,
-                bg,
-                PersonaEditorState {
-                    active_field: self.active_field,
-                    name_ed: &self.name_ed,
-                    desc_ed: &self.desc_ed,
-                    body_ed: &mut self.body_ed,
-                },
-            ) {
-                frame.set_cursor_position(pos);
-            }
-            return Ok(());
-        }
-
-        let chunks = Layout::vertical([Constraint::Min(6), Constraint::Length(8)]).split(area);
-        let buf = frame.buffer_mut();
-        self.render_profile_preview(buf, chunks[0]);
-        self.render_presets(buf, chunks[1]);
-        Ok(())
     }
 }
 
-impl PersonaView {
-    fn surface_bg(&self) -> Color {
-        if self.mode == RouteMode::Modal {
-            self.theme.surface_elevated
+enum KeyAction {
+    Unhandled,
+    Redraw,
+    CancelEdit,
+    FocusEditorField,
+    ApplyPreset,
+    Reload,
+    SaveProfile,
+}
+
+enum MountedScreen {
+    None,
+    Empty {
+        root: Node,
+    },
+    Browse {
+        root: Node,
+        header: Node,
+        md: Node,
+        list: Node,
+        keybar: Node,
+    },
+    Edit {
+        name: Node,
+        desc: Node,
+        body: Node,
+    },
+}
+
+fn pad(h: u16, v: u16) -> Spacing {
+    Spacing {
+        top: v,
+        right: h,
+        bottom: v,
+        left: h,
+    }
+}
+
+fn span(text: &str, fg: Tone, bold: bool) -> TextSpan {
+    TextSpan {
+        text: text.to_string(),
+        fg,
+        bg: SurfaceTone::Transparent,
+        bold,
+        italic: false,
+        dim: false,
+        underline: false,
+    }
+}
+
+impl MountedScreen {
+    fn ensure_and_sync(&mut self, surface: &Surface, state: &PersonaState, reset_inputs: bool) {
+        let bg = state.surface_bg();
+        if state.agent_id.is_none() {
+            self.sync_empty(surface, bg);
+        } else if state.editing {
+            self.sync_edit(surface, state, bg, reset_inputs);
         } else {
-            self.theme.bg
+            self.sync_browse(surface, state, bg);
         }
+    }
+
+    fn sync_empty(&mut self, surface: &Surface, bg: SurfaceTone) {
+        let mut rs = ui_style(FlexDirection::Column);
+        rs.flex_grow = 1.0;
+        rs.align_items = Align::Center;
+        rs.padding = pad(2, 2);
+        rs.bg = bg;
+        if let Self::Empty { root } = self {
+            root.set_style(&rs);
+            return;
+        }
+        let root = surface.create_box(&rs);
+        let mut ts = ui_style(FlexDirection::Column);
+        ts.fg = Tone::Muted;
+        let txt = surface.create_text(
+            "未选择当前会话。请先打开工作区选择或新建会话。",
+            TextWrap::Wrap,
+            TextAlign::Left,
+            &ts,
+        );
+        root.append_child(&txt);
+        surface.set_root(&root);
+        *self = Self::Empty { root };
+    }
+
+    fn sync_edit(&mut self, surface: &Surface, state: &PersonaState, bg: SurfaceTone, reset: bool) {
+        if let Self::Edit { name, desc, body } = self {
+            if reset {
+                name.set_input_value(&state.name_draft);
+                desc.set_input_value(&state.desc_draft);
+                body.set_input_value(&state.body_draft);
+            }
+            return;
+        }
+        let intercept = vec![
+            "Tab".to_string(),
+            "BackTab".to_string(),
+            "Ctrl+s".to_string(),
+        ];
+        let mut rs = ui_style(FlexDirection::Column);
+        rs.flex_grow = 1.0;
+        rs.gap = 1;
+        rs.padding = pad(2, 1);
+        rs.bg = bg;
+        let root = surface.create_box(&rs);
+
+        let mut title_s = ui_style(FlexDirection::Column);
+        title_s.fg = Tone::Accent;
+        title_s.bold = true;
+        root.append_child(&surface.create_text(
+            "编辑会话人设",
+            TextWrap::Wrap,
+            TextAlign::Left,
+            &title_s,
+        ));
+
+        let name = add_labeled_input(
+            surface,
+            &root,
+            "名称：",
+            &state.name_draft,
+            "输入名称…",
+            &intercept,
+            "name-input",
+        );
+        let desc = add_labeled_input(
+            surface,
+            &root,
+            "简介：",
+            &state.desc_draft,
+            "简短描述…",
+            &intercept,
+            "desc-input",
+        );
+
+        let mut lbl_s = ui_style(FlexDirection::Column);
+        lbl_s.fg = Tone::Muted;
+        root.append_child(&surface.create_text(
+            "人设正文：",
+            TextWrap::Wrap,
+            TextAlign::Left,
+            &lbl_s,
+        ));
+
+        let mut body_s = ui_style(FlexDirection::Column);
+        body_s.flex_grow = 1.0;
+        body_s.bg = SurfaceTone::Input;
+        body_s.border = Some(rounded_border(Tone::Muted));
+        body_s.padding = pad(1, 0);
+        body_s.id = Some("body-input".into());
+        let body = surface.create_input(
+            &InputProps {
+                value: state.body_draft.clone(),
+                placeholder: "输入系统人设指令…".into(),
+                multiline: true,
+                max_lines: 16,
+                submit_on_enter: false,
+                password: false,
+                intercept_keys: intercept,
+            },
+            &body_s,
+        );
+        root.append_child(&body);
+
+        let mut kb_s = ui_style(FlexDirection::Column);
+        kb_s.fg = Tone::Muted;
+        kb_s.height = Dimension::Cells(1);
+        root.append_child(&surface.create_text(
+            "Ctrl+S 保存   Tab 切换字段   Esc 取消",
+            TextWrap::Truncate,
+            TextAlign::Left,
+            &kb_s,
+        ));
+        surface.set_root(&root);
+        *self = Self::Edit { name, desc, body };
+    }
+
+    fn sync_browse(&mut self, surface: &Surface, state: &PersonaState, bg: SurfaceTone) {
+        if !matches!(self, Self::Browse { .. }) {
+            let mut rs = ui_style(FlexDirection::Column);
+            rs.flex_grow = 1.0;
+            rs.bg = bg;
+            let root = surface.create_box(&rs);
+
+            let mut hdr_s = ui_style(FlexDirection::Column);
+            hdr_s.height = Dimension::Cells(1);
+            hdr_s.bg = bg;
+            let header = surface.create_rich_text(&[], TextWrap::Truncate, TextAlign::Left, &hdr_s);
+
+            let mut div_s = ui_style(FlexDirection::Column);
+            div_s.fg = Tone::Muted;
+            let d1 = surface.create_divider(None, false, &div_s);
+
+            let mut md_s = ui_style(FlexDirection::Column);
+            md_s.flex_grow = 1.0;
+            md_s.padding = pad(2, 0);
+            md_s.bg = bg;
+            let md = surface.create_markdown("", false, false, &md_s);
+
+            let d2 = surface.create_divider(Some("预设与操作"), false, &div_s);
+
+            let mut list_s = ui_style(FlexDirection::Column);
+            list_s.height = Dimension::Cells(6);
+            list_s.padding = pad(1, 0);
+            list_s.bg = bg;
+            list_s.id = Some("presets-list".into());
+            let list = surface.create_list(&[], None, Some("暂无预设"), &list_s);
+
+            let mut kb_s = ui_style(FlexDirection::Column);
+            kb_s.fg = Tone::Muted;
+            kb_s.height = Dimension::Cells(1);
+            kb_s.bg = bg;
+            let keybar = surface.create_text("", TextWrap::Truncate, TextAlign::Left, &kb_s);
+
+            root.append_child(&header);
+            root.append_child(&d1);
+            root.append_child(&md);
+            root.append_child(&d2);
+            root.append_child(&list);
+            root.append_child(&keybar);
+            surface.set_root(&root);
+            *self = Self::Browse {
+                root,
+                header,
+                md,
+                list,
+                keybar,
+            };
+        }
+
+        if let Self::Browse {
+            root,
+            header,
+            md,
+            list,
+            keybar,
+        } = self
+        {
+            let mut rs = ui_style(FlexDirection::Column);
+            rs.flex_grow = 1.0;
+            rs.bg = bg;
+            root.set_style(&rs);
+
+            let (name, desc) = state.header_parts();
+            header.set_rich_text(
+                &[
+                    span("  人设 · ", Tone::Accent, true),
+                    span(name, Tone::Default, true),
+                    span(&format!(" — {desc}"), Tone::Muted, false),
+                ],
+                TextWrap::Truncate,
+                TextAlign::Left,
+            );
+            md.set_markdown(state.persona_markdown(), false, false);
+            let items = state.preset_items();
+            list.set_list(&items, Some(state.preset_idx as u32), Some("暂无预设"));
+            let kb = if state.mode == RouteMode::Modal {
+                "  ↵ 应用预设   e 编辑   r 刷新   Esc 关闭"
+            } else {
+                "  ↵ 应用预设   e 编辑   r 刷新"
+            };
+            keybar.set_text(kb, TextWrap::Truncate, TextAlign::Left);
+        }
+    }
+
+    fn focus_presets(&self, surface: &Surface) {
+        if let Self::Browse { list, .. } = self {
+            surface.focus(list);
+        }
+    }
+
+    fn focus_field(&self, surface: &Surface, field: usize) {
+        if let Self::Edit { name, desc, body } = self {
+            let target = match field {
+                0 => name,
+                1 => desc,
+                _ => body,
+            };
+            surface.focus(target);
+        }
+    }
+}
+
+fn add_labeled_input(
+    surface: &Surface,
+    parent: &Node,
+    label: &str,
+    value: &str,
+    placeholder: &str,
+    intercept: &[String],
+    id: &str,
+) -> Node {
+    let mut row_s = ui_style(FlexDirection::Row);
+    row_s.height = Dimension::Cells(1);
+    row_s.gap = 1;
+    let row = surface.create_box(&row_s);
+
+    let mut lbl_s = ui_style(FlexDirection::Column);
+    lbl_s.fg = Tone::Muted;
+    lbl_s.width = Dimension::Cells(8);
+    row.append_child(&surface.create_text(label, TextWrap::Wrap, TextAlign::Left, &lbl_s));
+
+    let mut in_s = ui_style(FlexDirection::Column);
+    in_s.flex_grow = 1.0;
+    in_s.height = Dimension::Cells(1);
+    in_s.bg = SurfaceTone::Input;
+    in_s.id = Some(id.to_string());
+    let input = surface.create_input(
+        &InputProps {
+            value: value.to_string(),
+            placeholder: placeholder.to_string(),
+            multiline: false,
+            max_lines: 1,
+            submit_on_enter: true,
+            password: false,
+            intercept_keys: intercept.to_vec(),
+        },
+        &in_s,
+    );
+    row.append_child(&input);
+    parent.append_child(&row);
+    input
+}
+
+pub async fn run_surface(surface: Surface) {
+    let mut state = PersonaState::default();
+    let mut screen = MountedScreen::None;
+    let mut events = surface.events().await;
+    while let Some(ev) = events.next().await {
+        let mut focus_presets = false;
+        let mut focus_field = None;
+        let mut reset_inputs = false;
+
+        if let UiEvent::Change((id, value)) = ev {
+            let handled = state.apply_draft_change(&id, value);
+            surface.commit();
+            surface.ack(handled);
+            continue;
+        }
+        let handled = handle_event(
+            &mut state,
+            &surface,
+            ev,
+            &mut focus_presets,
+            &mut focus_field,
+            &mut reset_inputs,
+        );
+
+        if handled {
+            screen.ensure_and_sync(&surface, &state, reset_inputs);
+            if let Some(f) = focus_field {
+                screen.focus_field(&surface, f);
+            } else if focus_presets && !state.editing {
+                screen.focus_presets(&surface);
+            }
+        }
+        surface.commit();
+        surface.ack(handled);
+    }
+}
+
+fn handle_event(
+    state: &mut PersonaState,
+    surface: &Surface,
+    ev: UiEvent,
+    focus_presets: &mut bool,
+    focus_field: &mut Option<usize>,
+    reset_inputs: &mut bool,
+) -> bool {
+    match ev {
+        UiEvent::Mount(m) => {
+            state.mode = m.mode;
+            state.resolve_agent(m.params_json.as_deref());
+            state.load_profile();
+            *focus_presets = true;
+            true
+        }
+        UiEvent::Activate(params_json) => {
+            state.resolve_agent(params_json.as_deref());
+            state.load_profile();
+            *reset_inputs = true;
+            if !state.editing {
+                *focus_presets = true;
+            }
+            true
+        }
+        UiEvent::TopicChanged((topic, payload_json)) => {
+            if topic == TOPIC_ACTIVE_AGENT {
+                let next = serde_json::from_str::<Option<String>>(&payload_json)
+                    .ok()
+                    .flatten()
+                    .filter(|s| !s.is_empty());
+                if next != state.agent_id {
+                    state.agent_id = next;
+                    state.editing = false;
+                    state.load_profile();
+                    *focus_presets = true;
+                    return true;
+                }
+            }
+            false
+        }
+        UiEvent::Select((id, index)) => {
+            if id == "presets-list" && !state.editing && (index as usize) < PRESETS.len() {
+                state.preset_idx = index as usize;
+                true
+            } else {
+                false
+            }
+        }
+        UiEvent::ActivateItem((id, index)) => {
+            if id == "presets-list" && !state.editing && (index as usize) < PRESETS.len() {
+                state.preset_idx = index as usize;
+                state.apply_selected_preset(surface);
+                true
+            } else {
+                false
+            }
+        }
+        UiEvent::Submit((id, value)) if state.editing => {
+            let next_field = match id.as_str() {
+                "name-input" => {
+                    state.name_draft = value;
+                    1
+                }
+                "desc-input" => {
+                    state.desc_draft = value;
+                    2
+                }
+                _ => return false,
+            };
+            state.active_field = next_field;
+            *focus_field = Some(next_field);
+            state.save_draft();
+            true
+        }
+        UiEvent::Key(key) => match state.on_key(&key) {
+            KeyAction::Unhandled => false,
+            KeyAction::Redraw => true,
+            KeyAction::CancelEdit => {
+                state.clear_draft();
+                *focus_presets = true;
+                true
+            }
+            KeyAction::FocusEditorField => {
+                *focus_field = Some(state.active_field);
+                true
+            }
+            KeyAction::ApplyPreset => {
+                state.apply_selected_preset(surface);
+                true
+            }
+            KeyAction::Reload => {
+                state.load_profile();
+                true
+            }
+            KeyAction::SaveProfile => {
+                state.save_profile(None, surface);
+                if !state.editing {
+                    *focus_presets = true;
+                }
+                true
+            }
+        },
+        UiEvent::Resize(_) => true,
+        _ => false,
+    }
+}
+
+impl PersonaState {
+    fn surface_bg(&self) -> SurfaceTone {
+        if self.mode == RouteMode::Modal {
+            SurfaceTone::Elevated
+        } else {
+            SurfaceTone::Canvas
+        }
+    }
+
+    fn header_parts(&self) -> (&str, &str) {
+        let name = self
+            .profile
+            .as_ref()
+            .map(|p| p.name.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("会话");
+        let desc = self
+            .profile
+            .as_ref()
+            .and_then(|p| p.description.as_deref())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("（无简介）");
+        (name, desc)
+    }
+
+    fn persona_markdown(&self) -> &str {
+        self.profile
+            .as_ref()
+            .and_then(|p| p.persona.as_ref())
+            .map(|p| p.text.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("_暂未设置人设指令。按 `e` 编写自定义人设，或在下方选择预设。_")
+    }
+
+    fn preset_items(&self) -> Vec<ListItem> {
+        PRESETS
+            .iter()
+            .map(|p| ListItem {
+                id: p.title.to_string(),
+                label: p.title.to_string(),
+                subtitle: None,
+                badge: Some(p.summary.to_string()),
+                badge_tone: Tone::Muted,
+                disabled: false,
+            })
+            .collect()
     }
 
     fn resolve_agent(&mut self, params_json: Option<&str>) {
@@ -163,7 +571,7 @@ impl PersonaView {
             self.agent_id = Some(id.to_string());
             return;
         }
-        if let Ok(Some(raw)) = host_api::topic_get(TOPIC_ACTIVE_AGENT)
+        if let Ok(Some(raw)) = host::topic_get(TOPIC_ACTIVE_AGENT)
             && let Ok(id) = serde_json::from_str::<Option<String>>(&raw)
         {
             self.agent_id = id.filter(|s| !s.is_empty());
@@ -177,29 +585,40 @@ impl PersonaView {
         };
         let path = format!("/agents/{id}/self");
         if let Ok((status, body)) =
-            host_api::ext_http(PERSONA_BUNDLE, PERSONA_MODULE, "GET", &path, &[], &[])
+            host::ext_http(PERSONA_BUNDLE, PERSONA_MODULE, "GET", &path, &[], &[])
             && (200..300).contains(&status)
             && let Ok(profile) = serde_json::from_slice::<AgentSelf>(&body)
         {
-            self.name_ed.set_text(profile.name.clone());
-            self.desc_ed
-                .set_text(profile.description.clone().unwrap_or_default());
-            self.body_ed.set_text(
-                profile
-                    .persona
-                    .as_ref()
-                    .map(|p| p.text.clone())
-                    .unwrap_or_default(),
-            );
+            self.name_draft = profile.name.clone();
+            self.desc_draft = profile.description.clone().unwrap_or_default();
+            self.body_draft = profile
+                .persona
+                .as_ref()
+                .map(|p| p.text.clone())
+                .unwrap_or_default();
             self.profile = Some(profile);
         }
-        if let Ok(Some(raw)) = host_api::storage_get(&format!("persona:draft:{id}"))
+        if let Ok(Some(raw)) = host::storage_get(&format!("persona:draft:{id}"))
             && let Ok(draft) = serde_json::from_str::<PersonaDraft>(&raw)
         {
-            self.name_ed.set_text(draft.name);
-            self.desc_ed.set_text(draft.description);
-            self.body_ed.set_text(draft.text);
+            self.name_draft = draft.name;
+            self.desc_draft = draft.description;
+            self.body_draft = draft.text;
         }
+    }
+
+    fn apply_draft_change(&mut self, id: &str, value: String) -> bool {
+        if !self.editing {
+            return false;
+        }
+        match id {
+            "name-input" => self.name_draft = value,
+            "desc-input" => self.desc_draft = value,
+            "body-input" => self.body_draft = value,
+            _ => return false,
+        }
+        self.save_draft();
+        true
     }
 
     fn save_draft(&self) {
@@ -207,300 +626,112 @@ impl PersonaView {
             return;
         };
         let draft = PersonaDraft {
-            name: self.name_ed.input.clone(),
-            description: self.desc_ed.input.clone(),
-            text: self.body_ed.input.clone(),
+            name: self.name_draft.clone(),
+            description: self.desc_draft.clone(),
+            text: self.body_draft.clone(),
         };
         if let Ok(json) = serde_json::to_string(&draft) {
-            let _ = host_api::storage_set(&format!("persona:draft:{id}"), &json);
+            let _ = host::storage_set(&format!("persona:draft:{id}"), &json);
         }
     }
 
     fn clear_draft(&self) {
         if let Some(id) = self.agent_id.as_deref() {
-            let _ = host_api::storage_remove(&format!("persona:draft:{id}"));
+            let _ = host::storage_remove(&format!("persona:draft:{id}"));
         }
     }
 
-    fn current_editor_mut(&mut self) -> &mut Editor {
-        match self.active_field {
-            0 => &mut self.name_ed,
-            1 => &mut self.desc_ed,
-            _ => &mut self.body_ed,
-        }
-    }
-
-    fn on_key(&mut self, key: &KeyEvent) -> bool {
+    fn on_key(&mut self, key: &KeyEvent) -> KeyAction {
         if self.agent_id.is_none() {
-            return false;
+            return KeyAction::Unhandled;
         }
         if self.editing {
-            return self.on_edit_key(key);
+            if key.modifiers & MOD_CTRL != 0 && key.code == "s" {
+                return KeyAction::SaveProfile;
+            }
+            if key.code == "Esc" {
+                self.editing = false;
+                return KeyAction::CancelEdit;
+            }
+            if key.code == "Tab" {
+                self.active_field = (self.active_field + 1) % 3;
+                return KeyAction::FocusEditorField;
+            }
+            if key.code == "BackTab" {
+                self.active_field = (self.active_field + 2) % 3;
+                return KeyAction::FocusEditorField;
+            }
+            return KeyAction::Unhandled;
         }
         match key.code.as_str() {
             "Up" | "k" => {
                 self.preset_idx = self.preset_idx.saturating_sub(1);
-                true
+                KeyAction::Redraw
             }
             "Down" | "j" => {
                 if self.preset_idx + 1 < PRESETS.len() {
                     self.preset_idx += 1;
                 }
-                true
+                KeyAction::Redraw
             }
             "e" => {
                 self.editing = true;
                 self.active_field = 2;
-                true
+                KeyAction::FocusEditorField
             }
-            "Enter" => {
-                self.apply_selected_preset();
-                true
-            }
-            "r" => {
-                self.load_profile();
-                true
-            }
-            _ => false,
+            "Enter" => KeyAction::ApplyPreset,
+            "r" => KeyAction::Reload,
+            _ => KeyAction::Unhandled,
         }
     }
 
-    fn on_edit_key(&mut self, key: &KeyEvent) -> bool {
-        if key.has_ctrl() && key.code == "s" {
-            self.save_profile(None);
-            return true;
-        }
-        match key.code.as_str() {
-            "Esc" => {
-                self.editing = false;
-                self.clear_draft();
-                true
-            }
-            "Tab" => {
-                self.active_field = (self.active_field + 1) % 3;
-                true
-            }
-            "Enter" => {
-                if self.active_field == 2 {
-                    self.body_ed.insert("\n");
-                } else {
-                    self.active_field = (self.active_field + 1) % 3;
-                }
-                self.save_draft();
-                true
-            }
-            "Backspace" if key.has_ctrl() || key.has_alt() => {
-                self.current_editor_mut().delete_word_left();
-                self.save_draft();
-                true
-            }
-            "Backspace" if key.has_super() => {
-                self.current_editor_mut().delete_to_line_start();
-                self.save_draft();
-                true
-            }
-            "Backspace" => {
-                self.current_editor_mut().backspace();
-                self.save_draft();
-                true
-            }
-            "w" if key.has_ctrl() => {
-                self.current_editor_mut().delete_word_left();
-                self.save_draft();
-                true
-            }
-            "u" if key.has_ctrl() => {
-                self.current_editor_mut().delete_to_line_start();
-                self.save_draft();
-                true
-            }
-            "a" if key.has_ctrl() => {
-                self.current_editor_mut().move_line_start();
-                true
-            }
-            "e" if key.has_ctrl() => {
-                self.current_editor_mut().move_line_end();
-                true
-            }
-            "Left" => {
-                self.current_editor_mut().move_left();
-                true
-            }
-            "Right" => {
-                self.current_editor_mut().move_right();
-                true
-            }
-            "Up" => {
-                self.current_editor_mut().move_up();
-                true
-            }
-            "Down" => {
-                self.current_editor_mut().move_down();
-                true
-            }
-            ch if !key.has_ctrl() && !key.has_alt() && ch.chars().count() == 1 => {
-                self.current_editor_mut().insert(ch);
-                self.save_draft();
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn apply_selected_preset(&mut self) {
+    fn apply_selected_preset(&mut self, surface: &Surface) {
         if self.preset_idx == 0 {
             if self.mode == RouteMode::Modal {
-                let _ = host_api::close_modal();
+                let _ = surface.close_modal();
             }
             return;
         }
         if let Some(preset) = PRESETS.get(self.preset_idx) {
-            self.save_profile(Some(preset.body));
+            self.save_profile(Some(preset.body), surface);
         }
     }
 
-    fn save_profile(&mut self, override_text: Option<&str>) {
+    fn save_profile(&mut self, override_text: Option<&str>, surface: &Surface) {
         let Some(id) = self.agent_id.clone() else {
             return;
         };
-        let text = override_text.unwrap_or(&self.body_ed.input).to_string();
+        let text = override_text.unwrap_or(&self.body_draft).to_string();
         let body = json!({
-            "name": self.name_ed.input.trim(),
-            "description": self.desc_ed.input.trim(),
+            "name": self.name_draft.trim(),
+            "description": self.desc_draft.trim(),
             "text": text,
         });
         let path = format!("/agents/{id}/self");
         let raw_body = serde_json::to_vec(&body).unwrap_or_default();
-        match host_api::ext_http(PERSONA_BUNDLE, PERSONA_MODULE, "PUT", &path, &[], &raw_body) {
+        match host::ext_http(PERSONA_BUNDLE, PERSONA_MODULE, "PUT", &path, &[], &raw_body) {
             Ok((status, resp)) if (200..300).contains(&status) => {
                 if let Ok(updated) = serde_json::from_slice::<AgentSelf>(&resp) {
-                    self.body_ed.set_text(
-                        updated
-                            .persona
-                            .as_ref()
-                            .map(|p| p.text.clone())
-                            .unwrap_or_default(),
-                    );
+                    self.body_draft = updated
+                        .persona
+                        .as_ref()
+                        .map(|p| p.text.clone())
+                        .unwrap_or_default();
                     self.profile = Some(updated);
                 }
                 self.editing = false;
                 self.clear_draft();
-                host_api::toast(LogLevel::Info, "人设已更新");
+                surface.toast(LogLevel::Info, "人设已更新");
                 if self.mode == RouteMode::Modal {
-                    let _ = host_api::close_modal();
+                    let _ = surface.close_modal();
                 }
             }
             Ok((status, resp)) => {
                 let msg = String::from_utf8_lossy(&resp);
-                host_api::toast(LogLevel::Error, &format!("保存失败（{status}）：{msg}"));
+                surface.toast(LogLevel::Error, &format!("保存失败（{status}）：{msg}"));
             }
-            Err(err) => host_api::toast(LogLevel::Error, &err),
+            Err(err) => surface.toast(LogLevel::Error, &err),
         }
-    }
-
-    fn render_profile_preview(&self, buf: &mut Buffer, area: Rect) {
-        let bg = self.surface_bg();
-        let w = area.width as usize;
-        for dy in 0..area.height {
-            buf.set_line(area.x, area.y + dy, &blank_line_bg(w, bg), area.width);
-        }
-        let name = self
-            .profile
-            .as_ref()
-            .map(|p| p.name.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("会话");
-        let desc = self
-            .profile
-            .as_ref()
-            .and_then(|p| p.description.as_deref())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("（无简介）");
-        let desc_budget = w.saturating_sub(12 + name.len());
-        buf.set_line(
-            area.x,
-            area.y,
-            &Line::from(vec![
-                Span::styled(
-                    "  人设 · ",
-                    Style::new().fg(self.theme.accent).bg(bg).bold(),
-                ),
-                Span::styled(
-                    name.to_string(),
-                    Style::new().fg(self.theme.fg).bg(bg).bold(),
-                ),
-                Span::styled(
-                    format!(" — {}", clip_display_width(desc, desc_budget)),
-                    Style::new().fg(self.theme.muted).bg(bg),
-                ),
-            ]),
-            area.width,
-        );
-        buf.set_stringn(
-            area.x,
-            area.y + 1,
-            "─".repeat(w),
-            w,
-            Style::new().fg(self.theme.border).bg(bg),
-        );
-        let persona_text = self
-            .profile
-            .as_ref()
-            .and_then(|p| p.persona.as_ref())
-            .map(|p| p.text.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("_暂未设置人设指令。按 `e` 编写自定义人设，或在下方选择预设。_");
-        let md_theme = MarkdownTheme {
-            bg,
-            ..self.theme.markdown_normal()
-        };
-        let lines = render_lines_at(persona_text, w.max(8), md_theme, 2);
-        for (i, line) in lines
-            .into_iter()
-            .take(area.height.saturating_sub(2) as usize)
-            .enumerate()
-        {
-            buf.set_line(area.x, area.y + 2 + i as u16, &line, area.width);
-        }
-    }
-
-    fn render_presets(&self, buf: &mut Buffer, area: Rect) {
-        let bg = self.surface_bg();
-        let rows: Vec<GlassRow> = PRESETS
-            .iter()
-            .map(|p| {
-                GlassRow::new(vec![Span::styled(
-                    p.title.to_string(),
-                    Style::new().fg(self.theme.fg).bg(bg),
-                )])
-                .right(vec![Span::styled(
-                    p.summary.to_string(),
-                    Style::new().fg(self.theme.muted).bg(bg),
-                )])
-            })
-            .collect();
-        let keybar: &[(&str, &str)] = if self.mode == RouteMode::Modal {
-            &[
-                ("↵", "应用预设"),
-                ("e", "编辑"),
-                ("r", "刷新"),
-                ("Esc", "关闭"),
-            ]
-        } else {
-            &[("↵", "应用预设"), ("e", "编辑"), ("r", "刷新")]
-        };
-        let list = GlassList {
-            title: Some("预设与操作"),
-            title_right: Vec::new(),
-            rows: &rows,
-            selected: self.preset_idx,
-            top: &self.preset_top,
-            empty: "暂无预设",
-            keybar,
-            theme: self.theme,
-            surface_bg: bg,
-        };
-        list.render(buf, area);
     }
 }
 
@@ -508,18 +739,10 @@ impl PersonaView {
 mod tests {
     use super::super::model::PersonaText;
     use super::*;
-    use ride_tui_sdk::types::ThemePalette;
-
-    fn key(code: &str) -> KeyEvent {
-        KeyEvent {
-            code: code.into(),
-            modifiers: 0,
-        }
-    }
 
     #[test]
-    fn adaptive_light_theme_renders_borderless_and_edit_esc_stays_in_modal() {
-        let mut v = PersonaView {
+    fn renders_browse_data_with_markdown_and_presets() {
+        let s = PersonaState {
             mode: RouteMode::Modal,
             agent_id: Some("a1".into()),
             profile: Some(AgentSelf {
@@ -533,47 +756,30 @@ mod tests {
             }),
             ..Default::default()
         };
-        v.theme = WidgetTheme::from_palette(&ThemePalette {
-            is_light: true,
-            bg: 0x00F6F6F6,
-            surface_elevated: 0x00ECEDF1,
-            fg: 0x001E2028,
+
+        assert_eq!(s.header_parts(), ("主会话", "Rust 架构师"));
+        assert_eq!(s.persona_markdown(), "保持简洁。");
+        let items = s.preset_items();
+        assert!(items.iter().any(|i| i.label == "精简系统工程师"));
+    }
+
+    #[test]
+    fn edit_esc_stays_in_modal() {
+        let mut s = PersonaState {
+            mode: RouteMode::Modal,
+            agent_id: Some("a1".into()),
             ..Default::default()
-        });
+        };
+        let k = |code: &str| KeyEvent {
+            code: code.into(),
+            modifiers: 0,
+        };
+        assert!(!matches!(s.on_key(&k("e")), KeyAction::Unhandled));
+        assert!(s.editing);
+        assert_eq!(s.active_field, 2);
 
-        let area = Rect::new(0, 0, 72, 14);
-        let mut buf = Buffer::empty(area);
-        let chunks = Layout::vertical([Constraint::Min(6), Constraint::Length(8)]).split(area);
-        v.render_profile_preview(&mut buf, chunks[0]);
-        v.render_presets(&mut buf, chunks[1]);
-
-        let text = ride_tui_widgets::text::buffer_plain_text(&buf, area);
-        assert!(text.contains("人设 · 主会话"), "{text}");
-        assert!(text.contains("保持简洁。"), "{text}");
-        assert!(text.contains("精简系统工程师"), "{text}");
-        assert!(!text.contains('╭') && !text.contains('│'));
-        assert_eq!(buf[(0, 0)].style().bg, Some(v.theme.surface_elevated));
-
-        // Enter edit mode, verify editor renders in light theme, and Esc only exits editing.
-        assert!(v.on_key(&key("e")));
-        assert!(v.editing);
-        let pos = render_persona_editor(
-            &mut buf,
-            area,
-            &v.theme,
-            v.surface_bg(),
-            PersonaEditorState {
-                active_field: v.active_field,
-                name_ed: &v.name_ed,
-                desc_ed: &v.desc_ed,
-                body_ed: &mut v.body_ed,
-            },
-        );
-        assert!(pos.is_some());
-        assert!(v.on_key(&key("Esc")));
-        assert!(!v.editing);
-
-        // Browse mode Esc yields false so host closes modal.
-        assert!(!v.on_key(&key("Esc")));
+        assert!(matches!(s.on_key(&k("Esc")), KeyAction::CancelEdit));
+        assert!(!s.editing);
+        assert!(matches!(s.on_key(&k("Esc")), KeyAction::Unhandled));
     }
 }

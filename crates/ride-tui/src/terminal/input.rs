@@ -1,11 +1,11 @@
 //! Input normalization between Crossterm events and `ride:tui-view` SDK events.
 
+use crate::types::{
+    KeyEvent as SdkKeyEvent, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER, MouseEvent as SdkMouseEvent,
+};
 use crossterm::event::{
     KeyCode, KeyEvent as CtKeyEvent, KeyModifiers, MouseButton, MouseEvent as CtMouseEvent,
     MouseEventKind,
-};
-use ride_tui_sdk::types::{
-    KeyEvent as SdkKeyEvent, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER, MouseEvent as SdkMouseEvent,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

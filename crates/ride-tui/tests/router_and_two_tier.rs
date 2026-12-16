@@ -15,7 +15,7 @@ use ride_tui::HostInput;
 use ride_tui::runtime::create_tui_extension;
 use ride_tui::screens::DaemonSubView;
 use ride_tui::shell::RouteId;
-use ride_tui_sdk::types::CommandSpec;
+use ride_tui::types::CommandSpec;
 use tempfile::TempDir;
 
 use common::{
